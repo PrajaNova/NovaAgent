@@ -30,7 +30,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.input.TextFieldState
@@ -90,7 +90,7 @@ fun HomeScreen(
     systemActions: SystemActions,
     iconLoader: AppIconLoader?,
     onOpenSettings: () -> Unit,
-    onRequestPermission: (String) -> Unit,
+    onRequestPermission: (Long, String) -> Unit,
 ) {
     val state by vm.state.collectAsState()
     val resets by vm.inputResets.collectAsState()
@@ -225,11 +225,11 @@ private fun HomeContent(
     onSubmit: () -> Unit,
     onLongPressBar: () -> Unit,
     onCloseThread: () -> Unit,
-    onAskCloud: () -> Unit,
-    onConfirm: () -> Unit,
-    onCancelCard: () -> Unit,
-    onPickContact: (ContactOption) -> Unit,
-    onRequestPermission: (String) -> Unit,
+    onAskCloud: (Long) -> Unit,
+    onConfirm: (Long) -> Unit,
+    onCancelCard: (Long) -> Unit,
+    onPickContact: (Long, ContactOption) -> Unit,
+    onRequestPermission: (Long, String) -> Unit,
     onAskGemini: () -> Unit,
     onSendToClaude: (String) -> Unit,
     onOpenDrawer: () -> Unit,
@@ -303,18 +303,27 @@ private fun HomeContent(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 contentPadding = PaddingValues(vertical = 8.dp),
             ) {
-                itemsIndexed(state.thread) { _, item ->
+                items(
+                    items = state.thread,
+                    key = { item ->
+                        when (item) {
+                            is ThreadItem.UserMsg -> "u:${item.turnId}"
+                            is ThreadItem.AgentItem -> "a:${item.turnId}"
+                        }
+                    },
+                ) { item ->
                     when (item) {
                         is ThreadItem.UserMsg -> Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
                             UserBubble(item.text)
                         }
                         is ThreadItem.AgentItem -> AgentCardView(
                             card = item.card,
-                            onAskCloud = onAskCloud,
-                            onConfirm = onConfirm,
-                            onCancel = onCancelCard,
-                            onPickContact = onPickContact,
-                            onRequestPermission = onRequestPermission,
+                            actionable = item.turnId == state.actionableTurnId,
+                            onAskCloud = { onAskCloud(item.turnId) },
+                            onConfirm = { onConfirm(item.turnId) },
+                            onCancel = { onCancelCard(item.turnId) },
+                            onPickContact = { onPickContact(item.turnId, it) },
+                            onRequestPermission = { perm -> onRequestPermission(item.turnId, perm) },
                             onAskGemini = onAskGemini,
                             onSendToClaude = onSendToClaude,
                         )

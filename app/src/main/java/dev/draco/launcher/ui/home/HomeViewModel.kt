@@ -49,12 +49,15 @@ sealed interface AgentCard {
         val cloudName: String?,
         val input: String,
     ) : AgentCard
-    data class Done(val text: String) : AgentCard
+    data class Done(val text: String, val collapsed: Boolean = false) : AgentCard
+    data class Status(val text: String) : AgentCard
     data class Confirm(val lines: List<String>, val steps: List<PreparedStep.Ready>) : AgentCard
     data class ChooseContact(
         val call: ToolCall,
         val options: List<ContactOption>,
-        val rest: List<ToolCall>,
+        val ready: List<PreparedStep.Ready> = emptyList(),
+        val remaining: List<PreparedStep> = emptyList(),
+        val input: String = "",
     ) : AgentCard
     data class NeedsPermission(
         val permission: String,
@@ -66,8 +69,9 @@ sealed interface AgentCard {
 
 /** Item in the home agent chat thread. */
 sealed interface ThreadItem {
-    data class UserMsg(val text: String) : ThreadItem
-    data class AgentItem(val card: AgentCard) : ThreadItem
+    val turnId: Long
+    data class UserMsg(override val turnId: Long, val text: String) : ThreadItem
+    data class AgentItem(override val turnId: Long, val card: AgentCard) : ThreadItem
 }
 
 /** Filter chips above the drawer panels. */
@@ -89,6 +93,8 @@ data class HomeUiState(
     val thread: List<ThreadItem> = emptyList(),
     /** The latest agent item in [thread], if any. */
     val card: AgentCard? = null,
+    /** Turn ID of the single actionable pending card, if any. */
+    val actionableTurnId: Long? = null,
     val settings: LauncherSettings = LauncherSettings(),
     /** Up to 4 most-launched apps (hidden and uninstalled skipped). */
     val recent: List<AppEntry> = emptyList(),
@@ -119,13 +125,15 @@ class HomeViewModel(
         val drawerOpen: Boolean = false,
         val composerOpen: Boolean = false,
         val thread: List<ThreadItem> = emptyList(),
+        val actionableTurnId: Long? = null,
         val chip: DrawerChip = DrawerChip.All,
         val menuFor: AppEntry? = null,
     )
 
     private val local = MutableStateFlow(Local())
+    private var nextTurnId = 1L
     private var agentJob: Job? = null
-    private var dismissJob: Job? = null
+    private val dismissJobs = mutableMapOf<Long, Job>()
 
     private val _inputResets = MutableStateFlow(0)
 
@@ -168,6 +176,7 @@ class HomeViewModel(
             composerOpen = l.composerOpen,
             thread = l.thread,
             card = (l.thread.lastOrNull() as? ThreadItem.AgentItem)?.card,
+            actionableTurnId = l.actionableTurnId,
             settings = settings,
             recent = recent,
             chips = chips,
@@ -192,93 +201,97 @@ class HomeViewModel(
         if (text.isEmpty()) return
 
         val history = historyFrom(local.value.thread).takeLast(HISTORY_LIMIT)
-        val replyIndex = local.value.thread.size + 1
-        local.update { it.copy(query = "", thread = it.thread + ThreadItem.UserMsg(text)) }
+        val turnId = nextTurnId++
+        supersedeInFlight()
+        local.update {
+            it.copy(
+                query = "",
+                thread = it.thread +
+                    ThreadItem.UserMsg(turnId, text) +
+                    ThreadItem.AgentItem(turnId, AgentCard.Working(THINKING_TEXT)),
+                actionableTurnId = turnId,
+            )
+        }
         _inputResets.update { it + 1 }
-        runRoute(text, history, replyIndex)
+        runRoute(turnId, text, history)
     }
 
-    fun onAskCloud() {
+    fun onAskCloud(turnId: Long) {
         val thread = local.value.thread
-        val idx = thread.lastIndex
+        val idx = findAgentIndex(thread, turnId)
         val answer = (thread.getOrNull(idx) as? ThreadItem.AgentItem)?.card as? AgentCard.Answer ?: return
+        if (!answer.canAskCloud) return
         val historyEnd = if (idx > 0 && thread[idx - 1] is ThreadItem.UserMsg) idx - 1 else idx
         val history = historyFrom(thread.subList(0, historyEnd)).takeLast(HISTORY_LIMIT)
-        dismissJob?.cancel()
-        agentJob?.cancel()
+        supersedeInFlight()
+        setAgentCard(turnId, AgentCard.Working(cloudWorkingLabel(answer.cloudName)))
         agentJob = viewModelScope.launch {
             val outcome = commandRouter.askCloud(answer.input, history) { src ->
-                workingLabel(src)?.let { setAgentItem(idx, AgentCard.Working(it)) }
+                workingLabel(src)?.let { setAgentCard(turnId, AgentCard.Working(it)) }
             }
-            val card = resolveOutcome(answer.input, outcome)
-            setAgentItem(idx, card)
-            scheduleDoneDismissIfNeeded(idx, card)
+            finishTurn(turnId, resolveOutcome(answer.input, outcome))
         }
     }
 
-    fun onConfirm() {
-        val thread = local.value.thread
-        val idx = thread.lastIndex
-        val confirm = (thread.getOrNull(idx) as? ThreadItem.AgentItem)?.card as? AgentCard.Confirm ?: return
-        dismissJob?.cancel()
-        agentJob?.cancel()
+    fun onConfirm(turnId: Long) {
+        val l = local.value
+        if (l.actionableTurnId != turnId) return
+        val idx = findAgentIndex(l.thread, turnId)
+        val confirm = (l.thread.getOrNull(idx) as? ThreadItem.AgentItem)?.card as? AgentCard.Confirm ?: return
+        supersedeInFlight()
+        setAgentCard(turnId, AgentCard.Working(WORKING_TEXT), actionable = turnId)
         agentJob = viewModelScope.launch {
             val texts = toolExecutor.runAll(confirm.steps)
             val done = AgentCard.Done(texts.filter { it.isNotBlank() }.joinToString("\n"))
-            setAgentItem(idx, done)
-            scheduleDoneDismissIfNeeded(idx, done)
+            finishTurn(turnId, done)
         }
     }
 
-    fun onPickContact(option: ContactOption) {
-        val thread = local.value.thread
-        val idx = thread.lastIndex
-        val choose = (thread.getOrNull(idx) as? ThreadItem.AgentItem)?.card as? AgentCard.ChooseContact ?: return
-        val input = (thread.getOrNull(idx - 1) as? ThreadItem.UserMsg)?.text.orEmpty()
-        dismissJob?.cancel()
-        agentJob?.cancel()
+    fun onPickContact(turnId: Long, option: ContactOption) {
+        val l = local.value
+        if (l.actionableTurnId != turnId) return
+        val idx = findAgentIndex(l.thread, turnId)
+        val choose = (l.thread.getOrNull(idx) as? ThreadItem.AgentItem)?.card as? AgentCard.ChooseContact ?: return
+        supersedeInFlight()
+        setAgentCard(turnId, AgentCard.Working(WORKING_TEXT), actionable = turnId)
         agentJob = viewModelScope.launch {
             val chosenStep = toolExecutor.prepareChosen(choose.call, option)
-            val restSteps = if (choose.rest.isEmpty()) emptyList() else toolExecutor.prepare(choose.rest, clock())
-            val calls = listOf(choose.call) + choose.rest
-            val card = resolveSteps(input, calls, listOf(chosenStep) + restSteps)
-            setAgentItem(idx, card)
-            scheduleDoneDismissIfNeeded(idx, card)
+            val card = resolveSteps(choose.input, choose.ready + chosenStep + choose.remaining)
+            finishTurn(turnId, card)
         }
     }
 
-    fun onPermissionResult(granted: Boolean) {
-        val thread = local.value.thread
-        val idx = thread.lastIndex
+    fun onPermissionResult(turnId: Long, granted: Boolean) {
+        val l = local.value
+        if (l.actionableTurnId != turnId) return
+        val thread = l.thread
+        val idx = findAgentIndex(thread, turnId)
         val perm = (thread.getOrNull(idx) as? ThreadItem.AgentItem)?.card as? AgentCard.NeedsPermission ?: return
         if (!granted) {
-            setAgentItem(idx, AgentCard.Fallback(perm.message, perm.input))
+            finishTurn(turnId, AgentCard.Fallback(perm.message, perm.input))
             return
         }
         val historyEnd = if (idx > 0 && thread[idx - 1] is ThreadItem.UserMsg) idx - 1 else idx
         val history = historyFrom(thread.subList(0, historyEnd)).takeLast(HISTORY_LIMIT)
-        runRoute(perm.input, history, idx)
+        supersedeInFlight()
+        setAgentCard(turnId, AgentCard.Working(THINKING_TEXT), actionable = turnId)
+        runRoute(turnId, perm.input, history)
     }
 
-    fun onCancelCard() {
-        dismissJob?.cancel()
+    fun onCancelCard(turnId: Long) {
+        val l = local.value
+        if (l.actionableTurnId != turnId) return
+        val idx = findAgentIndex(l.thread, turnId)
+        val card = (l.thread.getOrNull(idx) as? ThreadItem.AgentItem)?.card ?: return
+        if (!card.isPending() && card !is AgentCard.Working) return
         agentJob?.cancel()
-        local.update { l ->
-            val t = l.thread
-            if (t.isEmpty()) return@update l
-            val next = when {
-                t.size == 2 && t[0] is ThreadItem.UserMsg && t[1] is ThreadItem.AgentItem -> emptyList()
-                t.last() is ThreadItem.AgentItem -> t.dropLast(1)
-                else -> t
-            }
-            l.copy(thread = next)
-        }
+        agentJob = null
+        finishTurn(turnId, AgentCard.Status(CANCELLED_TEXT))
     }
 
     fun closeThread() {
-        dismissJob?.cancel()
-        agentJob?.cancel()
-        local.update { it.copy(thread = emptyList(), composerOpen = false) }
+        clearJobs()
+        local.update { it.copy(thread = emptyList(), actionableTurnId = null, composerOpen = false) }
     }
 
     fun onAskGemini() {
@@ -289,16 +302,12 @@ class HomeViewModel(
         systemActions.sendToClaude(text)
     }
 
-    private fun runRoute(input: String, history: List<ChatTurn>, replyIndex: Int) {
-        dismissJob?.cancel()
-        agentJob?.cancel()
+    private fun runRoute(turnId: Long, input: String, history: List<ChatTurn>) {
         agentJob = viewModelScope.launch {
             val outcome = commandRouter.route(input, history) { src ->
-                workingLabel(src)?.let { setAgentItem(replyIndex, AgentCard.Working(it)) }
+                workingLabel(src)?.let { setAgentCard(turnId, AgentCard.Working(it)) }
             }
-            val card = resolveOutcome(input, outcome)
-            setAgentItem(replyIndex, card)
-            scheduleDoneDismissIfNeeded(replyIndex, card)
+            finishTurn(turnId, resolveOutcome(input, outcome))
         }
     }
 
@@ -316,12 +325,11 @@ class HomeViewModel(
             AgentCard.Answer(outcome.text, outcome.source, outcome.canAskCloud, cloudName, input)
         }
         is AgentOutcome.Failure -> AgentCard.Fallback(outcome.message, input)
-        is AgentOutcome.Actions -> resolveSteps(input, outcome.calls, toolExecutor.prepare(outcome.calls, clock()))
+        is AgentOutcome.Actions -> resolveSteps(input, toolExecutor.prepare(outcome.calls, clock()))
     }
 
     private suspend fun resolveSteps(
         input: String,
-        calls: List<ToolCall>,
         steps: List<PreparedStep>,
     ): AgentCard {
         val unavailPerm = steps.filterIsInstance<PreparedStep.Unavailable>().firstOrNull { it.permission != null }
@@ -335,8 +343,9 @@ class HomeViewModel(
         val chooseIdx = steps.indexOfFirst { it is PreparedStep.ChooseContact }
         if (chooseIdx >= 0) {
             val choose = steps[chooseIdx] as PreparedStep.ChooseContact
-            val rest = calls.filterIndexed { i, _ -> i != chooseIdx }
-            return AgentCard.ChooseContact(choose.call, choose.options, rest)
+            val ready = steps.take(chooseIdx).filterIsInstance<PreparedStep.Ready>()
+            val remaining = steps.drop(chooseIdx + 1)
+            return AgentCard.ChooseContact(choose.call, choose.options, ready, remaining, input)
         }
         val ready = steps.filterIsInstance<PreparedStep.Ready>()
         if (ready.any { it.needsConfirm }) {
@@ -346,33 +355,92 @@ class HomeViewModel(
         return AgentCard.Done(texts.filter { it.isNotBlank() }.joinToString("\n"))
     }
 
-    private fun setAgentItem(index: Int, card: AgentCard) {
+    private fun supersedeInFlight() {
+        agentJob?.cancel()
+        agentJob = null
         local.update { l ->
-            val t = l.thread
-            val item = ThreadItem.AgentItem(card)
-            val next = when {
-                index < t.size -> t.toMutableList().apply { this[index] = item }
-                index == t.size -> t + item
-                else -> return@update l
+            var stoppedId: Long? = null
+            val next = l.thread.map { item ->
+                if (item is ThreadItem.AgentItem && item.card is AgentCard.Working) {
+                    stoppedId = item.turnId
+                    item.copy(card = AgentCard.Status(STOPPED_TEXT))
+                } else {
+                    item
+                }
             }
-            l.copy(thread = next)
+            if (stoppedId == null) return@update l
+            val nextActionable = if (l.actionableTurnId == stoppedId) null else l.actionableTurnId
+            l.copy(thread = next, actionableTurnId = nextActionable)
         }
     }
 
-    private fun scheduleDoneDismissIfNeeded(index: Int, card: AgentCard) {
-        if (card !is AgentCard.Done) return
-        dismissJob?.cancel()
-        dismissJob = viewModelScope.launch {
+    private fun finishTurn(turnId: Long, card: AgentCard) {
+        setAgentCard(
+            turnId = turnId,
+            card = card,
+            actionable = if (card.isPending()) turnId else null,
+            clearActionableIfTerminal = !card.isPending(),
+        )
+        scheduleDoneCollapse(turnId, card)
+    }
+
+    private fun setAgentCard(
+        turnId: Long,
+        card: AgentCard,
+        actionable: Long? = null,
+        clearActionableIfTerminal: Boolean = false,
+    ) {
+        local.update { l ->
+            val idx = findAgentIndex(l.thread, turnId)
+            if (idx < 0) return@update l
+            val nextThread = l.thread.toMutableList().apply {
+                this[idx] = ThreadItem.AgentItem(turnId, card)
+            }
+            val nextActionable = when {
+                actionable != null -> actionable
+                clearActionableIfTerminal && l.actionableTurnId == turnId -> null
+                else -> l.actionableTurnId
+            }
+            l.copy(thread = nextThread, actionableTurnId = nextActionable)
+        }
+    }
+
+    private fun scheduleDoneCollapse(turnId: Long, card: AgentCard) {
+        if (card !is AgentCard.Done || card.collapsed) return
+        dismissJobs.remove(turnId)?.cancel()
+        dismissJobs[turnId] = viewModelScope.launch {
             delay(DONE_DISMISS_MS)
             local.update { l ->
-                val t = l.thread
-                if (index != t.lastIndex || (t.getOrNull(index) as? ThreadItem.AgentItem)?.card != card) {
-                    return@update l
+                val idx = findAgentIndex(l.thread, turnId)
+                if (idx < 0) return@update l
+                val current = (l.thread[idx] as? ThreadItem.AgentItem)?.card
+                if (current != card) return@update l
+                val nextThread = l.thread.toMutableList().apply {
+                    this[idx] = ThreadItem.AgentItem(turnId, card.copy(collapsed = true))
                 }
-                val next = if (t.size == 2 && t[0] is ThreadItem.UserMsg) emptyList() else t.dropLast(1)
-                l.copy(thread = next)
+                l.copy(thread = nextThread)
             }
+            dismissJobs.remove(turnId)
         }
+    }
+
+    private fun findAgentIndex(thread: List<ThreadItem>, turnId: Long): Int =
+        thread.indexOfFirst { it is ThreadItem.AgentItem && it.turnId == turnId }
+
+    private fun clearJobs() {
+        agentJob?.cancel()
+        agentJob = null
+        dismissJobs.values.forEach { it.cancel() }
+        dismissJobs.clear()
+    }
+
+    private fun AgentCard.isPending(): Boolean =
+        this is AgentCard.Confirm || this is AgentCard.ChooseContact || this is AgentCard.NeedsPermission
+
+    private fun cloudWorkingLabel(cloudName: String?): String = when (cloudName) {
+        "Claude" -> "Asking Claude…"
+        "Gemini" -> "Asking Gemini (cloud)…"
+        else -> WORKING_TEXT
     }
 
     private fun historyFrom(items: List<ThreadItem>): List<ChatTurn> = items.mapNotNull { item ->
@@ -419,16 +487,14 @@ class HomeViewModel(
 
     /** Home pressed while already home: clear query, thread, drawer, chip and menu. */
     fun onHomePressed() {
-        dismissJob?.cancel()
-        agentJob?.cancel()
+        clearJobs()
         reset(clearThread = true)
     }
 
     fun openApp(app: AppEntry) {
         appActions.launch(app)
         viewModelScope.launch { launchStats.record(app.id) }
-        dismissJob?.cancel()
-        agentJob?.cancel()
+        clearJobs()
         reset(clearThread = true)
     }
 
@@ -453,13 +519,22 @@ class HomeViewModel(
 
     /** Clears query, drawer, chip and menu; optionally clears the chat thread. */
     private fun reset(clearThread: Boolean) {
-        local.update { Local(thread = if (clearThread) emptyList() else it.thread) }
+        local.update {
+            Local(
+                thread = if (clearThread) emptyList() else it.thread,
+                actionableTurnId = if (clearThread) null else it.actionableTurnId,
+            )
+        }
         _inputResets.update { it + 1 }
     }
 
     companion object {
         private const val HISTORY_LIMIT = 6
         private const val DONE_DISMISS_MS = 3_000L
+        private const val THINKING_TEXT = "Thinking…"
+        private const val WORKING_TEXT = "Working…"
+        private const val STOPPED_TEXT = "Stopped"
+        private const val CANCELLED_TEXT = "Cancelled"
 
         val Factory: ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")

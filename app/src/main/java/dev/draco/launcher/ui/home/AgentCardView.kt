@@ -23,10 +23,12 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.draco.launcher.agent.Source
@@ -60,6 +62,7 @@ fun UserBubble(text: String, modifier: Modifier = Modifier) {
 @Composable
 fun AgentCardView(
     card: AgentCard,
+    actionable: Boolean,
     onAskCloud: () -> Unit,
     onConfirm: () -> Unit,
     onCancel: () -> Unit,
@@ -70,8 +73,14 @@ fun AgentCardView(
     modifier: Modifier = Modifier,
 ) {
     val g = LocalGlass.current
+    val compact = (card is AgentCard.Done && card.collapsed) || card is AgentCard.Status
     GlassCard(modifier = modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp)) {
+        Column(
+            Modifier.padding(
+                horizontal = if (compact) 14.dp else 16.dp,
+                vertical = if (compact) 10.dp else 16.dp,
+            ),
+        ) {
             when (card) {
                 is AgentCard.Working -> {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -86,31 +95,62 @@ fun AgentCardView(
                 }
 
                 is AgentCard.Done -> {
-                    Row(verticalAlignment = Alignment.Top) {
-                        Box(
-                            Modifier
-                                .padding(top = 2.dp)
-                                .size(22.dp)
-                                .clip(CircleShape)
-                                .background(g.accent),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                GlassIcons.Check,
-                                contentDescription = null,
-                                tint = g.onAccent,
-                                modifier = Modifier.size(14.dp),
+                    if (card.collapsed) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                Modifier
+                                    .size(16.dp)
+                                    .clip(CircleShape)
+                                    .background(g.circle),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    GlassIcons.Check,
+                                    contentDescription = null,
+                                    tint = g.fgMuted,
+                                    modifier = Modifier.size(10.dp),
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                card.text,
+                                color = g.fgMuted,
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        Spacer(Modifier.width(10.dp))
-                        Text(
-                            card.text,
-                            color = g.fg,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Medium,
-                            lineHeight = 21.sp,
-                        )
+                    } else {
+                        Row(verticalAlignment = Alignment.Top) {
+                            Box(
+                                Modifier
+                                    .padding(top = 2.dp)
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .background(g.accent),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    GlassIcons.Check,
+                                    contentDescription = null,
+                                    tint = g.onAccent,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                card.text,
+                                color = g.fg,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium,
+                                lineHeight = 21.sp,
+                            )
+                        }
                     }
+                }
+
+                is AgentCard.Status -> {
+                    Text(card.text, color = g.fgMuted, fontSize = 13.sp)
                 }
 
                 is AgentCard.Answer -> {
@@ -139,13 +179,15 @@ fun AgentCardView(
                             lineHeight = 21.sp,
                         )
                     }
-                    Spacer(Modifier.height(14.dp))
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        PillButton("Do it", onClick = onConfirm, primary = true)
-                        PillButton("Cancel", onClick = onCancel, primary = false)
+                    if (actionable) {
+                        Spacer(Modifier.height(14.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            PillButton("Do it", onClick = onConfirm, primary = true)
+                            PillButton("Cancel", onClick = onCancel, primary = false)
+                        }
                     }
                 }
 
@@ -153,22 +195,26 @@ fun AgentCardView(
                     Text("Choose contact", color = g.fg, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(8.dp))
                     for (option in card.options) {
-                        ContactRow(option, onClick = { onPickContact(option) })
+                        ContactRow(option, enabled = actionable, onClick = { onPickContact(option) })
                         Spacer(Modifier.height(6.dp))
                     }
-                    Spacer(Modifier.height(4.dp))
-                    PillButton("Cancel", onClick = onCancel, primary = false)
+                    if (actionable) {
+                        Spacer(Modifier.height(4.dp))
+                        PillButton("Cancel", onClick = onCancel, primary = false)
+                    }
                 }
 
                 is AgentCard.NeedsPermission -> {
                     Text(card.message, color = g.fg, fontSize = 15.sp, lineHeight = 21.sp)
-                    Spacer(Modifier.height(14.dp))
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        PillButton("Allow", onClick = { onRequestPermission(card.permission) }, primary = true)
-                        PillButton("Cancel", onClick = onCancel, primary = false)
+                    if (actionable) {
+                        Spacer(Modifier.height(14.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            PillButton("Allow", onClick = { onRequestPermission(card.permission) }, primary = true)
+                            PillButton("Cancel", onClick = onCancel, primary = false)
+                        }
                     }
                 }
 
@@ -189,15 +235,16 @@ fun AgentCardView(
 }
 
 @Composable
-private fun ContactRow(option: ContactOption, onClick: () -> Unit) {
+private fun ContactRow(option: ContactOption, enabled: Boolean, onClick: () -> Unit) {
     val g = LocalGlass.current
+    val base = Modifier
+        .fillMaxWidth()
+        .clip(RoundedCornerShape(14.dp))
+        .background(g.circle)
+        .let { if (enabled) it.clickable(role = Role.Button, onClick = onClick) else it.alpha(0.45f) }
+        .padding(horizontal = 14.dp, vertical = 10.dp)
     Row(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(g.circle)
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+        base,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {

@@ -191,7 +191,8 @@ class HomeViewModelAgentTest {
         val vm = vm()
         vm.onQueryChange("capital of peru"); runCurrent()
         vm.onSubmit(); runCurrent()
-        vm.onAskCloud(); runCurrent()
+        val turn1Id = vm.state.value.thread.last().turnId
+        vm.onAskCloud(turn1Id); runCurrent()
         assertEquals(listOf("capital of peru"), router.cloudCalls.map { it.first })
         val card = vm.state.value.card as AgentCard.Answer
         assertEquals(Source.CLOUD_CLAUDE, card.source)
@@ -212,7 +213,7 @@ class HomeViewModelAgentTest {
         val confirm = vm.state.value.card as AgentCard.Confirm
         assertEquals(listOf("Text Mom (+123): hi"), confirm.lines)
         assertTrue(executor.ran.isEmpty())
-        vm.onConfirm(); runCurrent()
+        vm.onConfirm(vm.state.value.actionableTurnId!!); runCurrent()
         assertEquals(listOf("Texting Mom"), executor.ran)
         assertEquals(AgentCard.Done("Texting Mom"), vm.state.value.card)
     }
@@ -228,9 +229,16 @@ class HomeViewModelAgentTest {
         vm.onQueryChange("text mom hi"); runCurrent()
         vm.onSubmit(); runCurrent()
         assertTrue(vm.state.value.card is AgentCard.Confirm)
-        vm.onCancelCard(); runCurrent()
+        vm.onCancelCard(vm.state.value.actionableTurnId!!); runCurrent()
         assertTrue(executor.ran.isEmpty())
-        assertNull(vm.state.value.card)
+        assertEquals(
+            listOf(
+                ThreadItem.UserMsg(1L, "text mom hi"),
+                ThreadItem.AgentItem(1L, AgentCard.Status("Cancelled")),
+            ),
+            vm.state.value.thread,
+        )
+        assertNull(vm.state.value.actionableTurnId)
     }
 
     @Test fun permissionFlowRerunsInput() = runTest(dispatcher) {
@@ -253,7 +261,7 @@ class HomeViewModelAgentTest {
         assertEquals("text mom hi", perm.input)
 
         granted = true
-        vm.onPermissionResult(true); runCurrent()
+        vm.onPermissionResult(vm.state.value.actionableTurnId!!, true); runCurrent()
         assertEquals(2, router.routeCalls.size)
         assertEquals("text mom hi", router.routeCalls[1].first)
         assertTrue(vm.state.value.card is AgentCard.Confirm)
@@ -270,7 +278,7 @@ class HomeViewModelAgentTest {
         vm.onQueryChange("text mom hi"); runCurrent()
         vm.onSubmit(); runCurrent()
         assertTrue(vm.state.value.card is AgentCard.NeedsPermission)
-        vm.onPermissionResult(false); runCurrent()
+        vm.onPermissionResult(vm.state.value.actionableTurnId!!, false); runCurrent()
         val fb = vm.state.value.card as AgentCard.Fallback
         assertEquals("Allow contacts", fb.message)
         assertEquals("text mom hi", fb.input)
@@ -300,7 +308,8 @@ class HomeViewModelAgentTest {
         vm.onSubmit(); runCurrent()
         assertEquals(AgentCard.Done("Timer set for 1 min"), vm.state.value.card)
         advanceTimeBy(3001); runCurrent()
-        assertNull(vm.state.value.card)
+        assertEquals(AgentCard.Done("Timer set for 1 min", collapsed = true), vm.state.value.card)
+        assertEquals(2, vm.state.value.thread.size)
     }
 
     @Test fun homeSubmitNeverOpensAppDirectly() = runTest(dispatcher) {
@@ -320,8 +329,8 @@ class HomeViewModelAgentTest {
         vm.onSubmit(); runCurrent()
         assertEquals(
             listOf(
-                ThreadItem.UserMsg("capital of peru"),
-                ThreadItem.AgentItem(AgentCard.Answer("Lima.", Source.NANO, false, null, "capital of peru")),
+                ThreadItem.UserMsg(1L, "capital of peru"),
+                ThreadItem.AgentItem(1L, AgentCard.Answer("Lima.", Source.NANO, false, null, "capital of peru")),
             ),
             vm.state.value.thread,
         )
@@ -394,9 +403,9 @@ class HomeViewModelAgentTest {
         vm.onSubmit(); runCurrent()
         val choose = vm.state.value.card as AgentCard.ChooseContact
         assertEquals(listOf(momWork, momMobile), choose.options)
-        assertEquals(listOf(timerCall), choose.rest)
+        assertEquals(1, choose.remaining.size)
 
-        vm.onPickContact(momMobile); runCurrent()
+        vm.onPickContact(vm.state.value.actionableTurnId!!, momMobile); runCurrent()
         val confirm = vm.state.value.card as AgentCard.Confirm
         assertEquals(listOf("Text Mom (222): hi", "Set timer for 1 min"), confirm.lines)
     }
@@ -412,5 +421,211 @@ class HomeViewModelAgentTest {
         assertTrue(vm.state.value.thread.isEmpty())
         assertFalse(vm.state.value.composerOpen)
         assertNull(vm.state.value.card)
+    }
+
+    @Test fun submittingWhilePreviousTurnInFlightStopsOldSpinnerAndKeepsNewReply() = runTest(dispatcher) {
+        val gate1 = CompletableDeferred<AgentOutcome>()
+        val gate2 = CompletableDeferred<AgentOutcome>()
+        var callCount = 0
+        router.nextRoute = { input, _, _ ->
+            callCount++
+            if (input == "first") gate1.await() else gate2.await()
+        }
+        val vm = vm()
+        vm.onQueryChange("first"); runCurrent()
+        vm.onSubmit(); runCurrent()
+        assertEquals(
+            listOf(
+                ThreadItem.UserMsg(1L, "first"),
+                ThreadItem.AgentItem(1L, AgentCard.Working("Thinking…")),
+            ),
+            vm.state.value.thread,
+        )
+
+        vm.onQueryChange("second"); runCurrent()
+        vm.onSubmit(); runCurrent()
+        assertEquals(
+            listOf(
+                ThreadItem.UserMsg(1L, "first"),
+                ThreadItem.AgentItem(1L, AgentCard.Status("Stopped")),
+                ThreadItem.UserMsg(2L, "second"),
+                ThreadItem.AgentItem(2L, AgentCard.Working("Thinking…")),
+            ),
+            vm.state.value.thread,
+        )
+
+        gate2.complete(AgentOutcome.Answer("Second reply", Source.NANO, false))
+        runCurrent()
+        assertEquals(
+            listOf(
+                ThreadItem.UserMsg(1L, "first"),
+                ThreadItem.AgentItem(1L, AgentCard.Status("Stopped")),
+                ThreadItem.UserMsg(2L, "second"),
+                ThreadItem.AgentItem(2L, AgentCard.Answer("Second reply", Source.NANO, false, null, "second")),
+            ),
+            vm.state.value.thread,
+        )
+        assertEquals(2, callCount)
+    }
+
+    @Test fun callbacksTargetSpecificTurnAndIgnoreSupersededPendingCards() = runTest(dispatcher) {
+        settings.setCloudProvider(CloudProvider.CLAUDE)
+        router.nextRoute = { input, _, _ ->
+            when (input) {
+                "capital of peru" -> AgentOutcome.Answer("Lima (nano)", Source.NANO, canAskCloud = true)
+                else -> AgentOutcome.Actions(listOf(ToolCall("message", mapOf("who" to input, "text" to "hi"))), Source.LOCAL)
+            }
+        }
+        router.nextCloud = { _, _, _ ->
+            AgentOutcome.Answer("Lima (claude)", Source.CLOUD_CLAUDE, canAskCloud = false)
+        }
+        executor.nextPrepare = { calls ->
+            val who = calls.first().args["who"].orEmpty()
+            listOf(PreparedStep.Ready("Text $who: hi", needsConfirm = true) { "Texting $who" })
+        }
+        val vm = vm()
+        vm.onQueryChange("capital of peru"); runCurrent()
+        vm.onSubmit(); runCurrent()
+        val turn1Id = vm.state.value.thread.last().turnId
+
+        vm.onQueryChange("mom"); runCurrent()
+        vm.onSubmit(); runCurrent()
+        val turn2Id = vm.state.value.thread.last().turnId
+
+        vm.onQueryChange("dad"); runCurrent()
+        vm.onSubmit(); runCurrent()
+        val turn3Id = vm.state.value.thread.last().turnId
+        assertEquals(turn3Id, vm.state.value.actionableTurnId)
+
+        // Superseded pending card (turn 2) cannot be confirmed or cancelled.
+        vm.onConfirm(turn2Id); runCurrent()
+        vm.onCancelCard(turn2Id); runCurrent()
+        assertTrue(executor.ran.isEmpty())
+        assertTrue((vm.state.value.thread.last() as ThreadItem.AgentItem).card is AgentCard.Confirm)
+
+        // Ask Claude on older Answer (turn 1) updates turn 1, not turn 3.
+        vm.onAskCloud(turn1Id); runCurrent()
+        val turn1Card = (vm.state.value.thread[1] as ThreadItem.AgentItem).card as AgentCard.Answer
+        assertEquals("Lima (claude)", turn1Card.text)
+        assertEquals(Source.CLOUD_CLAUDE, turn1Card.source)
+        val turn3Card = (vm.state.value.thread.last() as ThreadItem.AgentItem).card as AgentCard.Confirm
+        assertEquals(listOf("Text dad: hi"), turn3Card.lines)
+    }
+
+    @Test fun doubleTapConfirmRunsActionOnlyOnce() = runTest(dispatcher) {
+        val gate = CompletableDeferred<String>()
+        var runs = 0
+        router.nextRoute = { _, _, _ ->
+            AgentOutcome.Actions(listOf(ToolCall("message", mapOf("who" to "mom", "text" to "hi"))), Source.LOCAL)
+        }
+        executor.nextPrepare = {
+            listOf(PreparedStep.Ready("Text Mom: hi", needsConfirm = true) {
+                runs++
+                gate.await()
+            })
+        }
+        val vm = vm()
+        vm.onQueryChange("text mom hi"); runCurrent()
+        vm.onSubmit(); runCurrent()
+        val turnId = vm.state.value.actionableTurnId!!
+
+        vm.onConfirm(turnId)
+        vm.onConfirm(turnId)
+        runCurrent()
+        assertTrue(vm.state.value.card is AgentCard.Working)
+        vm.onConfirm(turnId)
+        runCurrent()
+
+        gate.complete("Texting Mom")
+        runCurrent()
+        assertEquals(1, runs)
+        assertEquals(listOf("Texting Mom"), executor.ran)
+        assertEquals(AgentCard.Done("Texting Mom"), vm.state.value.card)
+    }
+
+    @Test fun multipleChooseContactStepsCarryReadyStepsWithoutRepreparing() = runTest(dispatcher) {
+        val momWork = ContactOption("Mom", "111", "Work")
+        val momMobile = ContactOption("Mom", "222", "Mobile")
+        val dadHome = ContactOption("Dad", "333", "Home")
+        val dadCell = ContactOption("Dad", "444", "Cell")
+        val timerCall = ToolCall("set_timer", mapOf("seconds" to "60"))
+        val momCall = ToolCall("message", mapOf("who" to "mom", "text" to "hi"))
+        val dadCall = ToolCall("message", mapOf("who" to "dad", "text" to "yo"))
+        var prepareCalls = 0
+        router.nextRoute = { _, _, _ ->
+            AgentOutcome.Actions(listOf(timerCall, momCall, dadCall), Source.LOCAL)
+        }
+        executor.nextPrepare = { calls ->
+            prepareCalls++
+            calls.map { c ->
+                when (c.args["who"]) {
+                    "mom" -> PreparedStep.ChooseContact(c, listOf(momWork, momMobile))
+                    "dad" -> PreparedStep.ChooseContact(c, listOf(dadHome, dadCell))
+                    else -> PreparedStep.Ready("Set timer for 1 min", needsConfirm = false) { "Timer set for 1 min" }
+                }
+            }
+        }
+        executor.nextChosen = { call, opt ->
+            val text = call.args["text"].orEmpty()
+            PreparedStep.Ready("Text ${opt.name} (${opt.number}): $text", needsConfirm = true) { "Texting ${opt.name}" }
+        }
+        val vm = vm()
+        vm.onQueryChange("timer 1 min and text mom hi and text dad yo"); runCurrent()
+        vm.onSubmit(); runCurrent()
+        val turnId = vm.state.value.actionableTurnId!!
+        val choose1 = vm.state.value.card as AgentCard.ChooseContact
+        assertEquals(listOf(momWork, momMobile), choose1.options)
+        assertEquals(1, prepareCalls)
+
+        vm.onPickContact(turnId, momMobile); runCurrent()
+        val choose2 = vm.state.value.card as AgentCard.ChooseContact
+        assertEquals(listOf(dadHome, dadCell), choose2.options)
+        assertEquals(1, prepareCalls)
+
+        vm.onPickContact(turnId, dadCell); runCurrent()
+        assertEquals(1, prepareCalls)
+        val confirm = vm.state.value.card as AgentCard.Confirm
+        assertEquals(
+            listOf("Set timer for 1 min", "Text Mom (222): hi", "Text Dad (444): yo"),
+            confirm.lines,
+        )
+
+        vm.onConfirm(turnId); runCurrent()
+        assertEquals(listOf("Timer set for 1 min", "Texting Mom", "Texting Dad"), executor.ran)
+    }
+
+    @Test fun cancelAndDoneCollapseKeepUserBubbleInThread() = runTest(dispatcher) {
+        router.nextRoute = { input, _, _ ->
+            if (input == "text mom hi") {
+                AgentOutcome.Actions(listOf(ToolCall("message", mapOf("who" to "mom", "text" to "hi"))), Source.LOCAL)
+            } else {
+                AgentOutcome.Actions(listOf(ToolCall("set_timer", mapOf("seconds" to "60"))), Source.LOCAL)
+            }
+        }
+        executor.nextPrepare = { calls ->
+            if (calls.first().tool == "message") {
+                listOf(PreparedStep.Ready("Text Mom: hi", needsConfirm = true) { "Texting Mom" })
+            } else {
+                listOf(PreparedStep.Ready("Set timer for 1 min", needsConfirm = false) { "Timer set for 1 min" })
+            }
+        }
+        val vm = vm()
+        vm.onQueryChange("text mom hi"); runCurrent()
+        vm.onSubmit(); runCurrent()
+        vm.onCancelCard(vm.state.value.actionableTurnId!!); runCurrent()
+
+        vm.onQueryChange("timer 1 min"); runCurrent()
+        vm.onSubmit(); runCurrent()
+        advanceTimeBy(3001); runCurrent()
+
+        assertEquals(
+            listOf(
+                ThreadItem.UserMsg(1L, "text mom hi"),
+                ThreadItem.AgentItem(1L, AgentCard.Status("Cancelled")),
+                ThreadItem.UserMsg(2L, "timer 1 min"),
+                ThreadItem.AgentItem(2L, AgentCard.Done("Timer set for 1 min", collapsed = true)),
+            ),
+            vm.state.value.thread,
+        )
     }
 }

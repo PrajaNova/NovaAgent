@@ -29,6 +29,7 @@ import dev.draco.launcher.settings.Theme
 import dev.draco.launcher.ui.home.AgentCard
 import dev.draco.launcher.ui.home.HomeScreen
 import dev.draco.launcher.ui.home.HomeViewModel
+import dev.draco.launcher.ui.home.ThreadItem
 import dev.draco.launcher.ui.theme.DracoTheme
 
 class MainActivity : ComponentActivity() {
@@ -49,16 +50,25 @@ class MainActivity : ComponentActivity() {
                 applyBarStyle(theme)
                 onDispose {}
             }
+            var pendingPermissionTurnId by rememberSaveable { mutableStateOf<Long?>(null) }
+            var lastAutoPromptedTurnId by rememberSaveable { mutableStateOf<Long?>(null) }
             val permissionLauncher = rememberLauncherForActivityResult(
                 ActivityResultContracts.RequestPermission(),
-            ) { granted -> vm.onPermissionResult(granted) }
-            var permissionPrompted by rememberSaveable { mutableStateOf(false) }
-            LaunchedEffect(state.card) {
-                val perm = state.card as? AgentCard.NeedsPermission
+            ) { granted ->
+                val turnId = pendingPermissionTurnId
+                pendingPermissionTurnId = null
+                if (turnId != null) vm.onPermissionResult(turnId, granted)
+            }
+            val actionableItem = state.actionableTurnId?.let { id ->
+                state.thread.lastOrNull { it is ThreadItem.AgentItem && it.turnId == id } as? ThreadItem.AgentItem
+            }
+            LaunchedEffect(actionableItem?.turnId, actionableItem?.card) {
+                val perm = actionableItem?.card as? AgentCard.NeedsPermission
                 if (perm == null) {
-                    permissionPrompted = false
-                } else if (!permissionPrompted) {
-                    permissionPrompted = true
+                    lastAutoPromptedTurnId = null
+                } else if (lastAutoPromptedTurnId != actionableItem.turnId) {
+                    lastAutoPromptedTurnId = actionableItem.turnId
+                    pendingPermissionTurnId = actionableItem.turnId
                     permissionLauncher.launch(perm.permission)
                 }
             }
@@ -79,7 +89,10 @@ class MainActivity : ComponentActivity() {
                         systemActions = AppGraph.systemActions,
                         iconLoader = AppGraph.appIconLoader,
                         onOpenSettings = { showSettings = true },
-                        onRequestPermission = { permissionLauncher.launch(it) },
+                        onRequestPermission = { turnId, permission ->
+                            pendingPermissionTurnId = turnId
+                            permissionLauncher.launch(permission)
+                        },
                     )
                 }
             }
