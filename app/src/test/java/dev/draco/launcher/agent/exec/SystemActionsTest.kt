@@ -1,8 +1,13 @@
 package dev.draco.launcher.agent.exec
 
 import android.app.Application
-import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.media.AudioManager
+import android.view.KeyEvent
+import org.robolectric.shadows.ShadowCameraCharacteristics
 import android.content.pm.ActivityInfo
 import android.content.pm.ResolveInfo
 import androidx.test.core.app.ApplicationProvider
@@ -41,6 +46,10 @@ class SystemActionsTest {
         assertEquals("5551234567", (resolver.resolve("(555) 123-4567") as Found).option.number)
     }
 
+    @Test fun punctuationOnlyIsNotANumber() {
+        assertEquals(NoPermission, resolver.resolve("-----"))
+    }
+
     @Test fun nameWithoutPermission() {
         assertEquals(NoPermission, resolver.resolve("mom"))
     }
@@ -67,8 +76,6 @@ class SystemActionsTest {
     }
 
     @Test fun sendToClaudeBlankUsesLaunchIntent() {
-        val launch = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-            .setComponent(ComponentName("com.anthropic.claude", "com.anthropic.claude.Main"))
         pm.addResolveInfoForIntent(
             Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage("com.anthropic.claude"),
             resolveInfo("com.anthropic.claude"),
@@ -76,6 +83,38 @@ class SystemActionsTest {
         assertTrue(actions.sendToClaude("  "))
         val started = shadowOf(app).nextStartedActivity
         assertEquals(Intent.ACTION_MAIN, started.action)
+        assertEquals("com.anthropic.claude", started.`package` ?: started.component?.packageName)
+    }
+
+    private fun addCamera(id: String, flash: Boolean) {
+        val ch = ShadowCameraCharacteristics.newCameraCharacteristics()
+        shadowOf(ch).set(CameraCharacteristics.FLASH_INFO_AVAILABLE, flash)
+        shadowOf(app.getSystemService(Context.CAMERA_SERVICE) as CameraManager).addCamera(id, ch)
+    }
+
+    @Test fun torchUsesFirstFlashCamera() {
+        addCamera("0", false)
+        addCamera("1", true)
+        assertTrue(actions.setTorch(true))
+        val cm = app.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+        assertTrue(shadowOf(cm).getTorchMode("1"))
+        assertTrue(actions.setTorch(false))
+        assertFalse(shadowOf(cm).getTorchMode("1"))
+    }
+
+    @Test fun torchWithoutFlashReturnsFalse() {
+        addCamera("0", false)
+        assertFalse(actions.setTorch(true))
+    }
+
+    @Test fun mediaKeyDispatchesDownAndUp() {
+        actions.mediaKey("next")
+        val audio = app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val events = shadowOf(audio).dispatchedMediaKeyEvents
+        assertEquals(2, events.size)
+        assertEquals(KeyEvent.ACTION_DOWN, events[0].action)
+        assertEquals(KeyEvent.ACTION_UP, events[1].action)
+        assertTrue(events.all { it.keyCode == KeyEvent.KEYCODE_MEDIA_NEXT })
     }
 
     @Test fun sendToClaudeNotInstalled() {

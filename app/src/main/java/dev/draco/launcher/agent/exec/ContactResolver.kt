@@ -63,6 +63,6 @@ class ContactResolver(context: Context) {
     }
 
     private companion object {
-        val PHONE_REGEX = Regex("^[+0-9 ()-]{5,}$")
+        val PHONE_REGEX = Regex("^(?=(?:\\D*\\d){3})[+0-9 ()-]{5,}$")
     }
 }
