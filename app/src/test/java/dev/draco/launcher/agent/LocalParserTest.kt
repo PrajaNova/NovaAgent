@@ -1,0 +1,73 @@
+package dev.draco.launcher.agent
+
+import dev.draco.launcher.apps.appEntryOf
+import java.time.LocalDateTime
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+class LocalParserTest {
+    private val now = LocalDateTime.parse("2026-12-14T09:00")
+    private val apps = listOf(
+        appEntryOf("Spotify", "com.spotify", "Main", 0, false),
+        appEntryOf("Maps", "com.maps", "Main", 0, false),
+        appEntryOf("Phone", "com.phone", "Main", 0, false),
+        appEntryOf("Gmail", "com.gmail", "Main", 10, true),
+        appEntryOf("Gmail", "com.gmail", "Main", 0, false),
+    )
+    private val registry = ToolRegistry()
+    private val parser = LocalParser({ apps }, registry)
+
+    private fun c(tool: String, vararg a: Pair<String, String>) = listOf(ToolCall(tool, mapOf(*a)))
+    private fun p(input: String) = parser.parse(input, now)
+
+    @Test fun table() {
+        val cases: List<Pair<String, List<ToolCall>?>> = listOf(
+            "open spotify" to c("open_app", "name" to "Spotify"),
+            "Spotify" to c("open_app", "name" to "Spotify"),
+            "launch spot" to c("open_app", "name" to "Spotify"),
+            "open gmail" to c("open_app", "name" to "Gmail"),
+            "call mom" to c("call", "who" to "mom"),
+            "text riya i'm late and sorry" to c("message", "who" to "riya", "text" to "i'm late and sorry"),
+            "message +919876543210 hi" to c("message", "who" to "+919876543210", "text" to "hi"),
+            "timer 10 min" to c("set_timer", "seconds" to "600"),
+            "set a timer for 10 minutes" to c("set_timer", "seconds" to "600"),
+            "timer 90 sec" to c("set_timer", "seconds" to "90"),
+            "timer 1 hr 30 min" to c("set_timer", "seconds" to "5400"),
+            "alarm 7am" to c("set_alarm", "time" to "07:00"),
+            "wake me at 7" to c("set_alarm", "time" to "07:00"),
+            "alarm 6:45 pm" to c("set_alarm", "time" to "18:45"),
+            "alarm 12am" to c("set_alarm", "time" to "00:00"),
+            "alarm 12pm" to c("set_alarm", "time" to "12:00"),
+            "alarm 18:30" to c("set_alarm", "time" to "18:30"),
+            "alarm 25:00" to null,
+            "play" to c("media", "action" to "play"),
+            "pause" to c("media", "action" to "pause"),
+            "next" to c("media", "action" to "next"),
+            "previous song" to c("media", "action" to "previous"),
+            "flashlight on" to c("flashlight", "state" to "on"),
+            "torch off" to c("flashlight", "state" to "off"),
+            "note Buy Milk" to c("note", "text" to "Buy Milk"),
+            "search kotlin flows" to c("web_search", "query" to "kotlin flows"),
+            "google weather delhi" to c("web_search", "query" to "weather delhi"),
+            "navigate to office" to c("navigate", "destination" to "office"),
+            "directions to airport" to c("navigate", "destination" to "airport"),
+            "wifi settings" to c("open_settings", "page" to "wifi"),
+            "battery settings" to c("open_settings", "page" to "battery"),
+            "set a 5 min timer and play music" to
+                (c("set_timer", "seconds" to "300") + c("media", "action" to "play")),
+            "what's the capital of peru" to null,
+            "open nonexistentapp" to null,
+            "" to null,
+            "timer 0 sec" to null,
+            "play and nonsense" to null,
+        )
+        for ((input, expected) in cases) assertEquals(input, expected, p(input))
+    }
+
+    @Test fun allOutputsValidate() {
+        for (i in listOf("open spotify", "call mom", "alarm 7am", "timer 1 hr")) {
+            p(i)!!.forEach { assertNull(registry.validate(it)) }
+        }
+    }
+}
