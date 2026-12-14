@@ -221,7 +221,7 @@ object Markdown {
         val textBuf = StringBuilder()
 
         var unclosedBackticks: UnclosedBackticks? = null
-        var noMoreLinkUrl = false
+        var parenMatches: IntArray? = null
         var noMoreDoubleStar = false
         var noMoreDoubleUnder = false
         var noMoreSingleStar = false
@@ -271,14 +271,14 @@ object Markdown {
             }
 
             if (c == '[') {
-                if (!noMoreLinkUrl) {
-                    val link = tryParseLink(s, i, end) { noMoreLinkUrl = true }
-                    if (link != null) {
-                        flushText()
-                        out.add(link.first)
-                        i = link.second
-                        continue
-                    }
+                val link = tryParseLink(s, i, start, end) {
+                    parenMatches ?: buildParenMatches(s, start, end).also { parenMatches = it }
+                }
+                if (link != null) {
+                    flushText()
+                    out.add(link.first)
+                    i = link.second
+                    continue
                 }
                 textBuf.append('[')
                 i++
@@ -365,11 +365,12 @@ object Markdown {
 
     private inline fun tryParseLink(
         s: String,
-        start: Int,
+        linkStart: Int,
+        inlineStart: Int,
         end: Int,
-        onUnclosedToEnd: () -> Unit,
+        getParenMatches: () -> IntArray,
     ): Pair<MdSpan.Link, Int>? {
-        var j = start + 1
+        var j = linkStart + 1
         while (j < end) {
             val ch = s[j]
             if (ch == '\\' && j + 1 < end) {
@@ -379,32 +380,39 @@ object Markdown {
             if (ch == '[') return null
             if (ch == ']') {
                 if (j + 1 >= end || s[j + 1] != '(') return null
-                var k = j + 2
-                var depth = 1
-                while (k < end && depth > 0) {
-                    val u = s[k]
-                    if (u == '\\' && k + 1 < end) {
-                        k += 2
-                        continue
-                    }
-                    when (u) {
-                        '(' -> depth++
-                        ')' -> depth--
-                    }
-                    k++
-                }
-                if (depth != 0) {
-                    onUnclosedToEnd()
-                    return null
-                }
-                val label = s.substring(start + 1, j)
-                val url = s.substring(j + 2, k - 1).trim()
-                return MdSpan.Link(label, url) to k
+                val closeParen = getParenMatches()[j + 1 - inlineStart]
+                if (closeParen == -1) return null
+                val label = s.substring(linkStart + 1, j)
+                val url = s.substring(j + 2, closeParen).trim()
+                return MdSpan.Link(label, url) to (closeParen + 1)
             }
             j++
         }
-        onUnclosedToEnd()
         return null
+    }
+
+    /** Precomputes matching ')' index for each '(' in [start, end), or -1 if unclosed. */
+    private fun buildParenMatches(s: String, start: Int, end: Int): IntArray {
+        val len = end - start
+        val matches = IntArray(len) { -1 }
+        val stack = IntArray(len)
+        var top = 0
+        var p = start
+        while (p < end) {
+            when (s[p]) {
+                '\\' -> p += if (p + 1 < end) 2 else 1
+                '(' -> {
+                    stack[top++] = p
+                    p++
+                }
+                ')' -> {
+                    if (top > 0) matches[stack[--top] - start] = p
+                    p++
+                }
+                else -> p++
+            }
+        }
+        return matches
     }
 
     private fun countRun(s: String, start: Int, ch: Char, end: Int): Int {

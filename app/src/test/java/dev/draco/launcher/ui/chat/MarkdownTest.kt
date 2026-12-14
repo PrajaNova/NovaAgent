@@ -188,6 +188,37 @@ class MarkdownTest {
     }
 
     @Test
+    fun validLinkAfterUnclosedLinkUrlIsParsed() {
+        assertEquals(
+            listOf(
+                MdBlock.Paragraph(
+                    listOf(
+                        MdSpan.Text("[a](unclosed "),
+                        MdSpan.Link("b", "https://example.com"),
+                    ),
+                ),
+            ),
+            Markdown.parse("[a](unclosed [b](https://example.com)"),
+        )
+        val prefix = "[a]( ".repeat(5_000)
+        val elapsedMs = measureTimeMillis {
+            val blocks = Markdown.parse(prefix + "[b](https://example.com)")
+            assertEquals(
+                listOf(
+                    MdBlock.Paragraph(
+                        listOf(
+                            MdSpan.Text(prefix),
+                            MdSpan.Link("b", "https://example.com"),
+                        ),
+                    ),
+                ),
+                blocks,
+            )
+        }
+        assertTrue("Expected < 200 ms, took $elapsedMs ms", elapsedMs < 200)
+    }
+
+    @Test
     fun tripleMarkersInsideItalic() {
         assertEquals(
             listOf(
