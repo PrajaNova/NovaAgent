@@ -488,8 +488,10 @@ private fun PermissionBlock(prompt: PermissionPrompt, enabled: Boolean, onChoice
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                PillButton("Allow once", onClick = { onChoice(PermissionChoice.ONCE) }, primary = true)
-                if (prompt.alwaysKey != null) {
+                if (prompt.allowOnceId != null) {
+                    PillButton("Allow once", onClick = { onChoice(PermissionChoice.ONCE) }, primary = true)
+                }
+                if (prompt.alwaysKey != null && prompt.allowOnceId != null) {
                     PillButton(
                         "Always allow ${prompt.alwaysLabel ?: prompt.alwaysKey}",
                         onClick = { onChoice(PermissionChoice.ALWAYS) },

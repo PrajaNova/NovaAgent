@@ -986,4 +986,24 @@ class HomeViewModelAgentTest {
         val turn2 = send(vm, "timer again")
         assertEquals(AgentCard.Done("Timer set"), vm.cardOf(turn2))
     }
+
+    @Test fun noAllowOnceOptionHidesAllowOnce() = runTest(dispatcher) {
+        val script = engine.script("odd agent")
+        val vm = vm()
+        val turn = send(vm, "odd agent")
+        val req = shellPermission("ls /sdcard").copy(
+            options = listOf(
+                PermissionOption("always-1", "Always", "allow_always"),
+                PermissionOption("deny-1", "Deny", "reject_once"),
+            ),
+        )
+        script.send(TurnEvent.Permission(req, PolicyDecision.Ask("prog:ls"))); runCurrent()
+        val perm = (vm.cardOf(turn) as AgentCard.Stream).permission!!
+        assertNull(perm.allowOnceId)
+        vm.onPermissionChoice(turn, PermissionChoice.ONCE); runCurrent()
+        vm.onPermissionChoice(turn, PermissionChoice.ALWAYS); runCurrent()
+        assertTrue(engine.answers.isEmpty())
+        vm.onPermissionChoice(turn, PermissionChoice.DENY); runCurrent()
+        assertEquals(listOf(FakeEngine.Answer(turn, req, "deny-1", null)), engine.answers)
+    }
 }

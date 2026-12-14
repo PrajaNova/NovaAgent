@@ -464,6 +464,14 @@ class RelayRequestHandler(socketserver.BaseRequestHandler):
                 _send_json_line(sock, {"ok": False, "error": "bad token"})
                 return
 
+            if hello.get("control") == "shutdown":
+                # Draco is rotating the token: stop agents and exit so a new relay can bind the ports.
+                _send_json_line(sock, {"ok": True, "shutdown": True})
+                for s in server.sessions.values():
+                    s.close()
+                threading.Thread(target=server.shutdown, daemon=True, name="draco-shutdown").start()
+                return
+
             agent_name = str(hello.get("agent", ""))
             session = server.sessions.get(agent_name)
             if session is None:

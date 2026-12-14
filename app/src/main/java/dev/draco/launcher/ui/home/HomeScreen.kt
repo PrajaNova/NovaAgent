@@ -17,6 +17,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -97,6 +98,7 @@ import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -343,10 +345,27 @@ private fun HomeContent(
     val g = LocalGlass.current
     val listState = rememberLazyListState()
 
-    LaunchedEffect(state.thread.size, state.card) {
-        if (state.thread.isNotEmpty()) {
-            listState.animateScrollToItem(state.thread.lastIndex)
+    // Follow the bottom of the thread while a reply streams, unless the user dragged up to read.
+    var followBottom by remember { mutableStateOf(true) }
+    LaunchedEffect(listState) {
+        var dragged = false
+        launch {
+            listState.interactionSource.interactions.collect { if (it is DragInteraction.Start) dragged = true }
         }
+        snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
+            if (!scrolling && dragged) {
+                dragged = false
+                followBottom = !listState.canScrollForward
+            }
+        }
+    }
+    LaunchedEffect(state.thread.size) {
+        followBottom = true
+        if (state.thread.isNotEmpty()) listState.animateScrollToItem(state.thread.lastIndex)
+    }
+    LaunchedEffect(state.card, followBottom) {
+        // A large offset is clamped by the list, which puts the end of the last item in view.
+        if (followBottom && state.thread.isNotEmpty()) listState.scrollToItem(state.thread.lastIndex, Int.MAX_VALUE)
     }
 
     Column(

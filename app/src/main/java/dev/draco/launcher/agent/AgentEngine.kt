@@ -189,6 +189,17 @@ class AgentEngine(
         }
     }
 
+    /**
+     * Drops the warm agy session and its relay connection, e.g. after "Reset agent connection"
+     * rotated the token: the next turn reconnects and passes the new MCP bearer token.
+     */
+    suspend fun resetSessions() {
+        sessionMutex.withLock {
+            for (session in sessions.values) session.client.close()
+            sessions.clear()
+        }
+    }
+
     suspend fun cancelAll() {
         turns.keys.toList().forEach { cancel(it) }
     }

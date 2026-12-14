@@ -58,6 +58,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import dev.draco.launcher.agent.AgentEngine
 import dev.draco.launcher.agent.relay.RelayManager
+import dev.draco.launcher.agent.relay.RelayResetResult
 import dev.draco.launcher.agent.relay.TermuxRelayStarter
 import dev.draco.launcher.security.ApiKeyStore
 import dev.draco.launcher.settings.Brain
@@ -82,6 +83,8 @@ fun SettingsScreen(
     repo: SettingsRepository,
     keyStore: ApiKeyStore,
     relay: RelayManager,
+    /** Stops the old relay, rotates the token, restarts the relay and drops the agent session. */
+    onResetAgent: suspend () -> RelayResetResult,
     onClose: () -> Unit,
 ) {
     val g = LocalGlass.current
@@ -109,6 +112,7 @@ fun SettingsScreen(
         )
     }
     var resetNote by remember { mutableStateOf<String?>(null) }
+    var resetting by remember { mutableStateOf(false) }
 
     Box(Modifier.fillMaxSize()) {
         Backdrop(settings.theme, settings.backgroundUri, Modifier.fillMaxSize())
@@ -170,10 +174,16 @@ fun SettingsScreen(
                 PillButton(
                     text = "Reset agent connection",
                     onClick = {
-                        scope.launch {
-                            withContext(Dispatchers.IO) { keyStore.rotateRelayToken() }
-                            relay.warmUp(AgentEngine.AGENT)
-                            resetNote = "New token made. Restarting the relay…"
+                        if (!resetting) {
+                            resetting = true
+                            resetNote = "Resetting…"
+                            scope.launch {
+                                resetNote = try {
+                                    AgentSetup.resetMessage(onResetAgent())
+                                } finally {
+                                    resetting = false
+                                }
+                            }
                         }
                     },
                     primary = false,

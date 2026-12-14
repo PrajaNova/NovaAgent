@@ -165,6 +165,39 @@ class DracoRelayTest(unittest.TestCase):
         assert reply is not None
         return client, reply
 
+    def test_shutdown_with_good_token_frees_both_ports(self) -> None:
+        # Start the agent so shutdown must also stop it.
+        agent, reply = self._connect_and_handshake()
+        self.assertTrue(reply["ok"])
+        client = LineSocket("127.0.0.1", self.port)
+        try:
+            client.send_json({"token": TEST_TOKEN, "agent": "agy", "control": "shutdown"})
+            self.assertEqual(client.recv_json(), {"ok": True, "shutdown": True})
+        finally:
+            client.close()
+            agent.close()
+        self.proc.wait(timeout=5)
+        for port in (self.port, self.port + 1):
+            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            try:
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                s.bind(("127.0.0.1", port))  # a new relay can bind now
+            finally:
+                s.close()
+
+    def test_shutdown_with_bad_token_refused_and_relay_keeps_running(self) -> None:
+        client = LineSocket("127.0.0.1", self.port)
+        try:
+            client.send_json({"token": "wrong-token", "agent": "agy", "control": "shutdown"})
+            self.assertEqual(client.recv_json(), {"ok": False, "error": "bad token"})
+        finally:
+            client.close()
+        time.sleep(0.3)
+        self.assertIsNone(self.proc.poll())
+        c2, reply = self._connect_and_handshake()
+        c2.close()
+        self.assertTrue(reply["ok"])
+
     def test_bad_token_refused(self) -> None:
         client, reply = self._connect_and_handshake(token="wrong-token")
         try:

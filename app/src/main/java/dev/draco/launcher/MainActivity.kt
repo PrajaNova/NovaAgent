@@ -14,6 +14,7 @@ import androidx.activity.viewModels
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import dev.draco.launcher.agent.AgentEngine
 import dev.draco.launcher.settings.Brain
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -79,6 +80,14 @@ class MainActivity : ComponentActivity() {
                         repo = AppGraph.settingsRepository,
                         keyStore = AppGraph.apiKeyStore,
                         relay = AppGraph.relayManager,
+                        onResetAgent = {
+                            val result = AppGraph.relayManager.resetConnection(AgentEngine.AGENT) {
+                                AppGraph.apiKeyStore.rotateRelayToken()
+                            }
+                            // The warm session still carries the old MCP bearer token.
+                            if (result.rotated) AppGraph.agentEngine.resetSessions()
+                            result
+                        },
                         onClose = { showSettings = false },
                     )
                 } else {

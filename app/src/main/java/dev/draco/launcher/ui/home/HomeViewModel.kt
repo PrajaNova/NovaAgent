@@ -112,6 +112,7 @@ data class PermissionPrompt(
     val alwaysLabel: String?,
     /** Policy says this always asks (shown with a red "risky" tag). */
     val risky: Boolean,
+    /** The agent's allow_once option; null hides Allow once and Always allow. */
     val allowOnceId: String?,
     val denyId: String?,
     /** Null while waiting for a tap; then what was chosen. */
@@ -131,8 +132,8 @@ internal fun permissionPromptOf(ev: TurnEvent.Permission): PermissionPrompt {
         alwaysKey = key,
         alwaysLabel = key?.substringAfter(':'),
         risky = ev.decision is PolicyDecision.AlwaysAsk,
-        allowOnceId = (options.firstOrNull { it.kind == "allow_once" } ?: options.firstOrNull { it.kind.startsWith("allow") })
-            ?.optionId,
+        // Only a real allow_once option: never turn "allow always" into a one-time allow.
+        allowOnceId = options.firstOrNull { it.kind == "allow_once" }?.optionId,
         denyId = (options.firstOrNull { it.kind == "reject_once" } ?: options.firstOrNull { it.kind.startsWith("reject") })
             ?.optionId,
     )
@@ -409,9 +410,10 @@ class HomeViewModel(
         val prompt = stream.permission ?: return
         if (!stream.running || prompt.answer != null) return
         val (optionId, rememberKey, answer) = when (choice) {
-            PermissionChoice.ONCE -> Triple(prompt.allowOnceId, null, "Allowed once")
+            PermissionChoice.ONCE -> Triple(prompt.allowOnceId ?: return, null, "Allowed once")
             PermissionChoice.ALWAYS -> {
                 val key = prompt.alwaysKey ?: return
+                if (prompt.allowOnceId == null) return
                 Triple(prompt.allowOnceId, key, "Always allowed ${prompt.alwaysLabel ?: key}")
             }
             PermissionChoice.DENY -> Triple(prompt.denyId, null, "Denied")

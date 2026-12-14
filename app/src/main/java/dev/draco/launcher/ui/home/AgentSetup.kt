@@ -1,6 +1,7 @@
 package dev.draco.launcher.ui.home
 
 import dev.draco.launcher.agent.relay.RelayHealth
+import dev.draco.launcher.agent.relay.RelayResetResult
 
 /** One "Agent setup" checklist item in Settings (spec §8). */
 enum class SetupItem(val title: String) {
@@ -31,8 +32,28 @@ data class SetupRow(val item: SetupItem, val state: SetupState, val fix: SetupFi
 
 /** Pure checklist logic: what each row shows for the current Termux/relay state. */
 object AgentSetup {
+    /** Safe to run twice: only appends the line when it isn't there yet. */
     const val ALLOW_EXTERNAL_APPS_COMMAND =
-        "mkdir -p ~/.termux && echo 'allow-external-apps=true' >> ~/.termux/termux.properties && termux-reload-settings"
+        "mkdir -p ~/.termux && touch ~/.termux/termux.properties && " +
+            "(grep -q '^allow-external-apps *= *true' ~/.termux/termux.properties || " +
+            "echo 'allow-external-apps=true' >> ~/.termux/termux.properties) && termux-reload-settings"
+
+    /** What Settings shows after "Reset agent connection". */
+    fun resetMessage(result: RelayResetResult): String = when {
+        !result.rotated ->
+            "Couldn't stop the running relay, so the connection was kept as is. Try again, or stop it in Termux."
+        result.staleRelay ->
+            "An old relay is still running with an unknown token. Stop it in Termux (exit the session), then tap Start relay."
+        else -> "Agent connection reset. " + when (result.health) {
+            RelayHealth.READY -> "Relay ready."
+            RelayHealth.STARTING -> "Relay starting…"
+            RelayHealth.NOT_INSTALLED -> "Termux is not installed."
+            RelayHealth.EXTERNAL_APPS_OFF -> "Termux doesn't allow external apps yet."
+            RelayHealth.NO_PERMISSION -> "Relay not started: no permission to run Termux commands."
+            RelayHealth.BAD_TOKEN -> "The relay refused the new token."
+            RelayHealth.DOWN -> "Relay not reachable yet; tap Start relay."
+        }
+    }
 
     fun rows(
         termuxInstalled: Boolean,

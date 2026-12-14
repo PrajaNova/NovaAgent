@@ -34,6 +34,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -246,6 +247,105 @@ class RelayManagerTest {
         assertTrue(result.isFailure)
         assertEquals(1, starter.calls)
         assertEquals(2, sockets.createdSockets.size)
+        assertEquals(RelayHealth.BAD_TOKEN, manager.health.value)
+    }
+
+    // ---- Task 6 fix round 1: reset agent connection ----
+
+    /** A relay on the port that answers with [token] and exits on a shutdown hello. */
+    private class FakeRelayProcess(var token: String, var obeysShutdown: Boolean = true) {
+        @Volatile var running = true
+        val events = mutableListOf<String>()
+
+        fun socket(): FakeSocket {
+            if (!running) throw ConnectException("Connection refused")
+            return FakeSocket { sock, line ->
+                val hello = Json.parseToJsonElement(line).jsonObject
+                val good = hello["token"]!!.jsonPrimitive.content == token
+                val control = hello["control"]?.jsonPrimitive?.content
+                when {
+                    !good -> sock.pushServerLine("""{"ok":false,"error":"bad token"}""")
+                    control == "shutdown" -> {
+                        synchronized(events) { events += "shutdown:${hello["token"]!!.jsonPrimitive.content}" }
+                        sock.pushServerLine("""{"ok":true,"shutdown":true}""")
+                        if (obeysShutdown) running = false
+                    }
+                    else -> sock.pushServerLine("""{"ok":true,"agent":"agy","warm":true}""")
+                }
+            }
+        }
+    }
+
+    @Test fun resetShutsDownOldRelayThenRotatesThenStarts() = runTest {
+        val io = StandardTestDispatcher(testScheduler)
+        val relay = FakeRelayProcess("old")
+        var current = "old"
+        val starter = FakeStarter { tok, _ ->
+            synchronized(relay.events) { relay.events += "start:$tok" }
+            relay.token = tok
+            relay.running = true
+        }
+        val manager = RelayManager({ current }, starter, FakeSocketFactory { _, _ -> relay.socket() }, port = 8766, io = io)
+
+        val result = manager.resetConnection("agy") {
+            synchronized(relay.events) { relay.events += "rotate" }
+            current = "new"
+            "new"
+        }
+
+        assertEquals(listOf("shutdown:old", "rotate", "start:new"), relay.events)
+        assertTrue(result.rotated)
+        assertEquals(RelayHealth.READY, result.health)
+        assertEquals(RelayHealth.READY, manager.health.value)
+    }
+
+    @Test fun resetWithNoRelayRunningRotatesAndStarts() = runTest {
+        val io = StandardTestDispatcher(testScheduler)
+        val relay = FakeRelayProcess("old").apply { running = false }
+        var current = "old"
+        val starter = FakeStarter { tok, _ ->
+            relay.token = tok
+            relay.running = true
+        }
+        val manager = RelayManager({ current }, starter, FakeSocketFactory { _, _ -> relay.socket() }, port = 8766, io = io)
+
+        val result = manager.resetConnection("agy") { current = "new"; "new" }
+
+        assertTrue(result.rotated)
+        assertEquals("new", starter.lastToken)
+        assertEquals(RelayHealth.READY, result.health)
+    }
+
+    @Test fun resetWhenOldRelayDoesNotExitKeepsToken() = runTest {
+        val io = StandardTestDispatcher(testScheduler)
+        val relay = FakeRelayProcess("old", obeysShutdown = false)
+        var rotated = false
+        val starter = FakeStarter()
+        val manager = RelayManager({ "old" }, starter, FakeSocketFactory { _, _ -> relay.socket() }, port = 8766, io = io)
+
+        val result = manager.resetConnection("agy") { rotated = true; "new" }
+
+        assertFalse(rotated)
+        assertFalse(result.rotated)
+        assertFalse(result.staleRelay)
+        assertEquals(0, starter.calls)
+        // The old relay still works with the old token.
+        assertEquals(RelayHealth.READY, manager.health.value)
+    }
+
+    @Test fun resetWithStaleRelayRotatesAndReportsBadToken() = runTest {
+        val io = StandardTestDispatcher(testScheduler)
+        // A relay from an older install: our token is already wrong and it won't exit.
+        val relay = FakeRelayProcess("ancient")
+        var current = "old"
+        val starter = FakeStarter()
+        val manager = RelayManager({ current }, starter, FakeSocketFactory { _, _ -> relay.socket() }, port = 8766, io = io)
+
+        val result = manager.resetConnection("agy") { current = "new"; "new" }
+
+        assertTrue(result.rotated)
+        assertTrue(result.staleRelay)
+        assertEquals(RelayHealth.BAD_TOKEN, result.health)
         assertEquals(RelayHealth.BAD_TOKEN, manager.health.value)
     }
 

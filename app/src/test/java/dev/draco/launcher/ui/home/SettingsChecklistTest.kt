@@ -1,6 +1,7 @@
 package dev.draco.launcher.ui.home
 
 import dev.draco.launcher.agent.relay.RelayHealth
+import dev.draco.launcher.agent.relay.RelayResetResult
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -79,5 +80,31 @@ class SettingsChecklistTest {
         val row = rows(termuxInstalled = false, health = RelayHealth.DOWN).getValue(SetupItem.TERMUX)
         assertEquals(SetupState.NOT_OK, row.state)
         assertEquals(SetupFix.GetTermux, row.fix)
+    }
+
+    @Test fun allowExternalAppsCommandIsIdempotent() {
+        val cmd = AgentSetup.ALLOW_EXTERNAL_APPS_COMMAND
+        assertTrue(cmd.contains("grep -q"))
+        assertTrue(cmd.contains("||"))
+        assertTrue(cmd.indexOf("grep -q") < cmd.indexOf("echo"))
+    }
+
+    @Test fun resetMessages() {
+        assertEquals(
+            "Agent connection reset. Relay ready.",
+            AgentSetup.resetMessage(RelayResetResult(rotated = true, staleRelay = false, health = RelayHealth.READY)),
+        )
+        assertTrue(
+            AgentSetup.resetMessage(RelayResetResult(rotated = true, staleRelay = true, health = RelayHealth.BAD_TOKEN))
+                .contains("Stop it in Termux"),
+        )
+        assertTrue(
+            AgentSetup.resetMessage(RelayResetResult(rotated = false, staleRelay = false, health = RelayHealth.READY))
+                .startsWith("Couldn't stop the running relay"),
+        )
+        assertTrue(
+            AgentSetup.resetMessage(RelayResetResult(rotated = true, staleRelay = false, health = RelayHealth.NO_PERMISSION))
+                .contains("no permission"),
+        )
     }
 }

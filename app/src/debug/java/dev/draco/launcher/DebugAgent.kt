@@ -25,7 +25,8 @@ internal object DebugAgent {
 
 /**
  * Scripted agent for screenshots, no Termux needed. Input with "rm" asks a risky permission,
- * "pdf"/"perm" asks an always-allowable one, "fail" fails mid-stream, anything else streams a reply.
+ * "pdf"/"perm" asks an always-allowable one, "long" streams a long reply, "fail" fails mid-stream,
+ * anything else streams a short reply with progress rows.
  */
 private class FakeAgentEngine : TurnEngine {
     private val waiting = ConcurrentHashMap<Long, CompletableDeferred<String?>>()
@@ -39,6 +40,11 @@ private class FakeAgentEngine : TurnEngine {
             "rm" in lower -> askThenReply(turnId, "rm -rf /sdcard/Download/old", PolicyDecision.AlwaysAsk, "Cleaned up 14 old files.")
             "pdf" in lower || "perm" in lower ->
                 askThenReply(turnId, "ls /sdcard/Download", PolicyDecision.Ask("prog:ls"), "You have 3 PDFs in Downloads.")
+            "long" in lower -> {
+                val para = "This is a long streamed reply that keeps growing so the thread has to follow it down. "
+                if (!stream(turnId, para.repeat(12).trim())) return@channelFlow
+                send(TurnEvent.Done)
+            }
             "fail" in lower -> {
                 if (!stream(turnId, "Reading your notes and ")) return@channelFlow
                 send(TurnEvent.Failed("agy stopped unexpectedly", retryable = true))

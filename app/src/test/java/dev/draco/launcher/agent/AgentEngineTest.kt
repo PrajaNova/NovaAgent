@@ -765,4 +765,33 @@ class AgentEngineTest {
         assertTrue(carried.endsWith("back to agy"))
         assertEquals(1, relay.connects.get())
     }
+
+    // ---- Task 6 fix round 1: reset agent connection ----
+
+    @Test fun resetSessionsDropsWarmSessionSoNextTurnReconnects() = runTest {
+        val t1 = FakeTransport()
+        val t2 = FakeTransport()
+        val transports = ArrayDeque(listOf(t1, t2))
+        val relay = FakeRelay(RelayHealth.READY) { _, _ -> Result.success(transports.removeFirst()) }
+        val engine = newEngine(relay)
+
+        val agent1 = launch {
+            handleHandshake(t1)
+            t1.finish(t1.nextSentJson())
+        }
+        engine.run(1L, "hello agy", Brain.AGY, emptyList()).toList()
+        agent1.join()
+        assertEquals(1, relay.connects.get())
+
+        engine.resetSessions()
+        assertTrue(t1.closed)
+
+        val agent2 = launch {
+            handleHandshake(t2)
+            t2.finish(t2.nextSentJson())
+        }
+        engine.run(2L, "hello again", Brain.AGY, emptyList()).toList()
+        agent2.join()
+        assertEquals(2, relay.connects.get())
+    }
 }

@@ -69,6 +69,15 @@ enum class RelayHealth {
     DOWN,
 }
 
+/** What "Reset agent connection" did; see [RelayManager.resetConnection]. */
+data class RelayResetResult(
+    /** False when the old relay couldn't be stopped; the old token is kept. */
+    val rotated: Boolean,
+    /** An old relay with an unknown token still owns the port; it must be stopped in Termux. */
+    val staleRelay: Boolean,
+    val health: RelayHealth,
+)
+
 /** The parts of [RelayManager] the agent engine needs; a seam for tests. */
 interface AgentRelay {
     suspend fun probe(agent: String, timeoutMs: Long = RelayManager.DEFAULT_PROBE_TIMEOUT_MS): RelayHealth
@@ -451,6 +460,84 @@ class RelayManager(
         }
     }
 
+    /**
+     * "Reset agent connection": stops the running relay with the OLD token, waits until its port is
+     * free, and only then calls [rotate] and starts a relay with the new token.
+     *
+     * If the old relay can't be stopped (no answer, or still holding the port), the token is NOT
+     * rotated, so the working relay keeps working. If the old relay already refuses our token
+     * (left over from an older install), the token is rotated anyway and the result is
+     * [RelayResetResult.staleRelay]: the owner has to stop that relay in Termux.
+     */
+    suspend fun resetConnection(agent: String, rotate: () -> String): RelayResetResult {
+        connectInFlight.incrementAndGet()
+        try {
+            warmUpJob.getAndSet(null)?.cancelAndJoin()
+            return connectMutex.withLock { resetLocked(agent, rotate) }
+        } finally {
+            connectInFlight.decrementAndGet()
+        }
+    }
+
+    private suspend fun resetLocked(agent: String, rotate: () -> String): RelayResetResult {
+        val oldToken = try {
+            withContext(io) { tokens() }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        }
+        var stale = false
+        if (oldToken != null) {
+            val reply = withTimeoutOrNull(SHUTDOWN_TIMEOUT_MS) {
+                tryHandshake(agent, oldToken, SHUTDOWN_TIMEOUT_MS, control = CONTROL_SHUTDOWN)
+            }
+            when (reply) {
+                is HandshakeResult.Ok -> {
+                    closeQuietly(reply.socket)
+                    if (!awaitPortFree()) return keepOldRelay(agent, oldToken)
+                }
+                is HandshakeResult.Refused ->
+                    if (reply.error == ERROR_BAD_TOKEN) stale = true else return keepOldRelay(agent, oldToken)
+                is HandshakeResult.Fatal -> {
+                    setHealth(reply.health)
+                    return RelayResetResult(rotated = false, staleRelay = false, health = reply.health)
+                }
+                // No answer: fine if nothing is listening, otherwise a hung relay still owns the port.
+                is HandshakeResult.IoError, null -> if (portAcceptsConnections()) return keepOldRelay(agent, oldToken)
+            }
+        }
+        withContext(io) { rotate() }
+        connectLocked(agent, RESET_CONNECT_TIMEOUT_MS).getOrNull()?.close()
+        return RelayResetResult(rotated = true, staleRelay = stale, health = _health.value)
+    }
+
+    private suspend fun keepOldRelay(agent: String, oldToken: String): RelayResetResult {
+        val health = probeOnce(agent, oldToken, DEFAULT_PROBE_TIMEOUT_MS)
+        setHealth(health)
+        return RelayResetResult(rotated = false, staleRelay = false, health = health)
+    }
+
+    /** Polls until connecting to the relay port is refused, for at most [PORT_RELEASE_TIMEOUT_MS]. */
+    private suspend fun awaitPortFree(): Boolean {
+        repeat((PORT_RELEASE_TIMEOUT_MS / RETRY_DELAY_MS).toInt()) {
+            if (!portAcceptsConnections()) return true
+            delay(RETRY_DELAY_MS)
+        }
+        return !portAcceptsConnections()
+    }
+
+    private suspend fun portAcceptsConnections(): Boolean = withContext(io) {
+        try {
+            sockets.createSocket(LOOPBACK_HOST, port).close()
+            true
+        } catch (_: IOException) {
+            false
+        } catch (_: SecurityException) {
+            false
+        }
+    }
+
     override suspend fun probe(agent: String, timeoutMs: Long): RelayHealth {
         warmUpJob.getAndSet(null)?.cancelAndJoin()
         val epochBefore = healthEpoch.get()
@@ -552,7 +639,12 @@ class RelayManager(
         }
     }
 
-    private suspend fun tryHandshake(agent: String, token: String, readTimeoutMs: Long): HandshakeResult =
+    private suspend fun tryHandshake(
+        agent: String,
+        token: String,
+        readTimeoutMs: Long,
+        control: String? = null,
+    ): HandshakeResult =
         suspendCancellableCoroutine { cont ->
             val socketRef = AtomicReference<Socket?>(null)
             val cancelled = AtomicBoolean(false)
@@ -567,6 +659,7 @@ class RelayManager(
                     val hello = buildJsonObject {
                         put("token", token)
                         put("agent", agent)
+                        if (control != null) put("control", control)
                     }.toString() + "\n"
                     val out = socket.getOutputStream()
                     out.write(hello.toByteArray(Charsets.UTF_8))
@@ -586,7 +679,7 @@ class RelayManager(
                             closeQuietly(socket)
                             HandshakeResult.IoError(IOException("Invalid handshake JSON"))
                         } else if ((obj["ok"] as? JsonPrimitive)?.booleanOrNull == true) {
-                            _signedIn.value = (obj["signedIn"] as? JsonPrimitive)?.booleanOrNull
+                            if (control == null) _signedIn.value = (obj["signedIn"] as? JsonPrimitive)?.booleanOrNull
                             HandshakeResult.Ok(socket)
                         } else {
                             val err = (obj["error"] as? JsonPrimitive)?.contentOrNull ?: "refused"
@@ -658,6 +751,10 @@ class RelayManager(
         private const val ERROR_BAD_TOKEN = "bad token"
         private const val MAX_HANDSHAKE_BYTES = 4096
         private const val HANDSHAKE_TIMEOUT_MS = 5_000L
+        private const val CONTROL_SHUTDOWN = "shutdown"
+        private const val SHUTDOWN_TIMEOUT_MS = 1_000L
+        private const val PORT_RELEASE_TIMEOUT_MS = 3_000L
+        private const val RESET_CONNECT_TIMEOUT_MS = 10_000L
         private const val RETRY_DELAY_MS = 100L
         private const val WARMUP_TIMEOUT_MS = 5_000L
         private val json = Json { ignoreUnknownKeys = true }
