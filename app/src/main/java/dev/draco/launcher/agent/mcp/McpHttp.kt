@@ -23,6 +23,7 @@ internal object McpHttp {
             val reason: String,
             val jsonBody: String,
             val extraHeaders: Map<String, String> = emptyMap(),
+            val omitBody: Boolean = false,
         ) : ReadResult
     }
 
@@ -53,6 +54,7 @@ internal object McpHttp {
         val method = parts[0]
         val path = parts[1].substringBefore('?')
         val version = parts[2]
+        val isHead = method == "HEAD"
 
         val authHeaders = ArrayList<ByteArray>(1)
         val contentLengths = ArrayList<String>(1)
@@ -63,30 +65,30 @@ internal object McpHttp {
         while (true) {
             val line = try {
                 readLineBytes(buffered, headerBudget)
-                    ?: return error(400, "Bad Request", "unexpected EOF in headers")
+                    ?: return error(400, "Bad Request", "unexpected EOF in headers", omitBody = isHead)
             } catch (_: HeaderTooLargeException) {
-                return error(431, "Request Header Fields Too Large", "headers too large")
+                return error(431, "Request Header Fields Too Large", "headers too large", omitBody = isHead)
             } catch (_: MalformedHttpException) {
-                return error(400, "Bad Request", "malformed header")
+                return error(400, "Bad Request", "malformed header", omitBody = isHead)
             }
 
             if (line.isEmpty()) break
             if (++lineCount > MAX_HEADER_LINES) {
-                return error(431, "Request Header Fields Too Large", "too many headers")
+                return error(431, "Request Header Fields Too Large", "too many headers", omitBody = isHead)
             }
 
             val colon = line.indexOf(':'.code.toByte())
             if (colon <= 0) {
-                return error(400, "Bad Request", "malformed header")
+                return error(400, "Bad Request", "malformed header", omitBody = isHead)
             }
             for (i in 0 until colon) {
                 if (!isTokenByte(line[i])) {
-                    return error(400, "Bad Request", "malformed header name")
+                    return error(400, "Bad Request", "malformed header name", omitBody = isHead)
                 }
             }
             val rawValue = trimOws(line, colon + 1, line.size)
             if (hasForbiddenCtl(rawValue)) {
-                return error(400, "Bad Request", "malformed header value")
+                return error(400, "Bad Request", "malformed header value", omitBody = isHead)
             }
             val name = String(line, 0, colon, Charsets.US_ASCII).lowercase(Locale.ROOT)
 
@@ -99,22 +101,22 @@ internal object McpHttp {
         }
 
         if ((version == "HTTP/1.1" && hostCount != 1) || hostCount > 1) {
-            return error(400, "Bad Request", "invalid Host header")
+            return error(400, "Bad Request", "invalid Host header", omitBody = isHead)
         }
         if (authHeaders.size > 1) {
-            return error(400, "Bad Request", "duplicate Authorization")
+            return error(400, "Bad Request", "duplicate Authorization", omitBody = isHead)
         }
         if (contentLengths.size > 1) {
-            return error(400, "Bad Request", "duplicate Content-Length")
+            return error(400, "Bad Request", "duplicate Content-Length", omitBody = isHead)
         }
         if (hasTransferEncoding && contentLengths.isNotEmpty()) {
-            return error(400, "Bad Request", "conflicting framing headers")
+            return error(400, "Bad Request", "conflicting framing headers", omitBody = isHead)
         }
         if (contentLengths.isNotEmpty() && !isDigitsOnly(contentLengths[0])) {
-            return error(400, "Bad Request", "invalid Content-Length")
+            return error(400, "Bad Request", "invalid Content-Length", omitBody = isHead)
         }
         if (hasTransferEncoding) {
-            return error(501, "Not Implemented", "transfer-encoding not supported")
+            return error(501, "Not Implemented", "transfer-encoding not supported", omitBody = isHead)
         }
 
         if (!isAuthorized(authHeaders, expectedBearerBytes)) {
@@ -123,11 +125,12 @@ internal object McpHttp {
                 reason = "Unauthorized",
                 message = "unauthorized",
                 extraHeaders = mapOf("WWW-Authenticate" to "Bearer"),
+                omitBody = isHead,
             )
         }
 
         if (path != "/mcp") {
-            return error(404, "Not Found", "not found")
+            return error(404, "Not Found", "not found", omitBody = isHead)
         }
 
         if (method != "POST") {
@@ -136,6 +139,7 @@ internal object McpHttp {
                 reason = "Method Not Allowed",
                 message = "method not allowed",
                 extraHeaders = mapOf("Allow" to "POST"),
+                omitBody = isHead,
             )
         }
 
@@ -297,10 +301,12 @@ internal object McpHttp {
         reason: String,
         message: String,
         extraHeaders: Map<String, String> = emptyMap(),
+        omitBody: Boolean = false,
     ) = ReadResult.Failure(
         status = status,
         reason = reason,
         jsonBody = """{"error":"$message"}""",
         extraHeaders = extraHeaders,
+        omitBody = omitBody,
     )
 }

@@ -106,6 +106,7 @@ object AppGraph {
             clock = { LocalDateTime.now() },
             scope = agentScope,
             onTurnStarted = { AgentService.start(appContext) },
+            toolRegistry = toolRegistry,
             debugLog = if (BuildConfig.DEBUG) { tag, msg -> Log.d(tag, msg) } else null,
         )
     }

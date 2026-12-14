@@ -45,9 +45,9 @@ If `rish` is installed (`command -v rish` or `~/.local/bin/rish`), you have ADB 
 
 If `rish` is missing and the user asks to silently toggle Wi-Fi/Bluetooth/Data, explain clearly that Shizuku (`rish`) is needed for silent toggles on Android 10+, or use Draco's `open_settings` tool when available.
 
-## 4. Phone Actions via Draco Tools
-When Draco's tools are available (`open_app`, `call`, `message`, `set_alarm`, `set_timer`, `add_event`, `note`, `list_notes`, `delete_note`, `remind`, `web_search`, `navigate`, `media`, `open_settings`, `flashlight`), always route phone actions like calls, SMS, alarms, timers, and calendar events through Draco's tools instead of raw shell/`am` commands so Draco can show its confirmation card.
+## 4. Phone Actions via `draco` MCP Tools
+When the `draco` MCP tools are available (`set_alarm`, `set_timer`, `call`, `message`, `add_event`, `note`, `list_notes`, `delete_note`, `remind`, `open_app`, `web_search`, `navigate`, `media`, `open_settings`, `flashlight`), ALWAYS use the `draco` tools for alarms, timers, calls, texts, calendar, notes, and reminders (as well as opening apps, navigation, media, web search, settings pages, and flashlight) instead of `phone_shell` or raw `am` commands. Draco executes safe actions directly and shows its confirmation card for `call`, `message`, and `delete_note`.
 
 ## 5. Safety
 - Never run `rm -rf`, format commands, or delete user files unless explicitly asked.
-- Never silently send SMS or place phone calls without confirmation (use Draco's `call` / `message` tools so the launcher's confirmation card appears).
+- Never silently send SMS, place phone calls, or delete notes without confirmation (use the `draco` MCP `call`, `message`, and `delete_note` tools so Draco's confirmation card appears).

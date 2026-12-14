@@ -235,7 +235,11 @@ class DracoMcpServer(
             when (outcome) {
                 McpHttp.ReadResult.Eof -> return
                 is McpHttp.ReadResult.Failure -> {
-                    McpHttp.writeJson(out, outcome.status, outcome.reason, outcome.jsonBody, outcome.extraHeaders)
+                    if (outcome.omitBody) {
+                        McpHttp.writeEmpty(out, outcome.status, outcome.reason, outcome.extraHeaders)
+                    } else {
+                        McpHttp.writeJson(out, outcome.status, outcome.reason, outcome.jsonBody, outcome.extraHeaders)
+                    }
                     drainBriefly(client)
                     return
                 }

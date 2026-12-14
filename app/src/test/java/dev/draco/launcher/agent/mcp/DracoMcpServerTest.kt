@@ -856,7 +856,55 @@ class DracoMcpServerTest {
             .build()
         http.newCall(getReq).execute().use { resp ->
             assertEquals(405, resp.code)
+            assertEquals("POST", resp.header("Allow"))
         }
+
+        val headReq = Request.Builder()
+            .url(endpoint.url)
+            .header("Authorization", "Bearer ${endpoint.token}")
+            .head()
+            .build()
+        http.newCall(headReq).execute().use { resp ->
+            assertEquals(405, resp.code)
+            assertEquals("POST", resp.header("Allow"))
+            assertEquals("", resp.body?.string() ?: "")
+        }
+
+        // Raw socket check: HEAD must not send any bytes after the headers.
+        val rawHead = (
+            "HEAD /mcp HTTP/1.1\r\n" +
+                "Host: ${uri.host}:${uri.port}\r\n" +
+                "Authorization: Bearer ${endpoint.token}\r\n" +
+                "Connection: close\r\n\r\n"
+            ).toByteArray(Charsets.US_ASCII)
+        val (headStatus, headBody) = sendRawRequest(uri.host, uri.port, rawHead)
+        assertEquals(405, headStatus)
+        assertEquals("", headBody)
+
+        val optionsRaw = (
+            "OPTIONS /mcp HTTP/1.1\r\n" +
+                "Host: ${uri.host}:${uri.port}\r\n" +
+                "Authorization: Bearer ${endpoint.token}\r\n" +
+                "Connection: close\r\n\r\n"
+            ).toByteArray(Charsets.US_ASCII)
+        val optionsReq = Request.Builder()
+            .url(endpoint.url)
+            .header("Authorization", "Bearer ${endpoint.token}")
+            .method("OPTIONS", null)
+            .build()
+        http.newCall(optionsReq).execute().use { resp ->
+            assertEquals(405, resp.code)
+            assertEquals("POST", resp.header("Allow"))
+        }
+        assertEquals(405, sendRawRequest(uri.host, uri.port, optionsRaw).first)
+
+        val rawGetOther = (
+            "GET /unknown HTTP/1.1\r\n" +
+                "Host: ${uri.host}:${uri.port}\r\n" +
+                "Authorization: Bearer ${endpoint.token}\r\n" +
+                "Connection: close\r\n\r\n"
+            ).toByteArray(Charsets.US_ASCII)
+        assertEquals(404, sendRawRequest(uri.host, uri.port, rawGetOther).first)
 
         // Stalled client hits per-connection socket timeout without blocking subsequent valid requests.
         server.socketTimeoutMs = 150

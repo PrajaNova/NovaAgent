@@ -180,57 +180,22 @@ fun AgentCardView(
                     }
                 }
 
-                is AgentCard.Confirm -> {
-                    Text("Confirm", color = g.fg, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                    Spacer(Modifier.height(6.dp))
-                    for (line in card.lines) {
-                        Text(
-                            if (card.lines.size > 1) "• $line" else line,
-                            color = g.fg,
-                            fontSize = 15.sp,
-                            lineHeight = 21.sp,
-                        )
-                    }
-                    if (actionable) {
-                        Spacer(Modifier.height(14.dp))
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            PillButton("Do it", onClick = onConfirm, primary = true)
-                            PillButton("Cancel", onClick = onCancel, primary = false)
-                        }
-                    }
-                }
+                is AgentCard.Confirm -> ConfirmBody(card, actionable, onConfirm, onCancel)
 
-                is AgentCard.ChooseContact -> {
-                    Text("Choose contact", color = g.fg, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                    Spacer(Modifier.height(8.dp))
-                    for (option in card.options) {
-                        ContactRow(option, enabled = actionable, onClick = { onPickContact(option) })
-                        Spacer(Modifier.height(6.dp))
-                    }
-                    if (actionable) {
-                        Spacer(Modifier.height(4.dp))
-                        PillButton("Cancel", onClick = onCancel, primary = false)
-                    }
-                }
+                is AgentCard.ChooseContact -> ChooseContactBody(card, actionable, onPickContact, onCancel)
 
-                is AgentCard.NeedsPermission -> {
-                    Text(card.message, color = g.fg, fontSize = 15.sp, lineHeight = 21.sp)
-                    if (actionable) {
-                        Spacer(Modifier.height(14.dp))
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            PillButton("Allow", onClick = { onRequestPermission(card.permission) }, primary = true)
-                            PillButton("Cancel", onClick = onCancel, primary = false)
-                        }
-                    }
-                }
+                is AgentCard.NeedsPermission -> NeedsPermissionBody(card, actionable, onRequestPermission, onCancel)
 
-                is AgentCard.Stream -> StreamCardBody(card, onPermissionChoice, onRetry, onStop = onCancel)
+                is AgentCard.Stream -> StreamCardBody(
+                    card = card,
+                    actionable = actionable,
+                    onConfirm = onConfirm,
+                    onCancel = onCancel,
+                    onPickContact = onPickContact,
+                    onRequestPermission = onRequestPermission,
+                    onPermissionChoice = onPermissionChoice,
+                    onRetry = onRetry,
+                )
 
                 is AgentCard.Fallback -> {
                     Text(card.message, color = g.fg, fontSize = 15.sp, lineHeight = 21.sp)
@@ -283,20 +248,97 @@ private fun sourceLabel(source: Source): String = when (source) {
 
 private val RiskyRed = Color(0xFFE5484D)
 
-/** Body of a streamed agent turn: status, thinking, progress rows, text, media chips, permission, failure. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ConfirmBody(
+    card: AgentCard.Confirm,
+    actionable: Boolean,
+    onConfirm: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    val g = LocalGlass.current
+    Text("Confirm", color = g.fg, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+    Spacer(Modifier.height(6.dp))
+    for (line in card.lines) {
+        Text(
+            if (card.lines.size > 1) "• $line" else line,
+            color = g.fg,
+            fontSize = 15.sp,
+            lineHeight = 21.sp,
+        )
+    }
+    if (actionable) {
+        Spacer(Modifier.height(14.dp))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            PillButton("Do it", onClick = onConfirm, primary = true)
+            PillButton("Cancel", onClick = onCancel, primary = false)
+        }
+    }
+}
+
+@Composable
+private fun ChooseContactBody(
+    card: AgentCard.ChooseContact,
+    actionable: Boolean,
+    onPickContact: (ContactOption) -> Unit,
+    onCancel: () -> Unit,
+) {
+    val g = LocalGlass.current
+    Text("Choose contact", color = g.fg, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+    Spacer(Modifier.height(8.dp))
+    for (option in card.options) {
+        ContactRow(option, enabled = actionable, onClick = { onPickContact(option) })
+        Spacer(Modifier.height(6.dp))
+    }
+    if (actionable) {
+        Spacer(Modifier.height(4.dp))
+        PillButton("Cancel", onClick = onCancel, primary = false)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun NeedsPermissionBody(
+    card: AgentCard.NeedsPermission,
+    actionable: Boolean,
+    onRequestPermission: (String) -> Unit,
+    onCancel: () -> Unit,
+) {
+    val g = LocalGlass.current
+    Text(card.message, color = g.fg, fontSize = 15.sp, lineHeight = 21.sp)
+    if (actionable) {
+        Spacer(Modifier.height(14.dp))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            PillButton("Allow", onClick = { onRequestPermission(card.permission) }, primary = true)
+            PillButton("Cancel", onClick = onCancel, primary = false)
+        }
+    }
+}
+
+/** Body of a streamed agent turn: status, thinking, progress rows, text, media chips, permission, tool card, failure. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun StreamCardBody(
     card: AgentCard.Stream,
+    actionable: Boolean,
+    onConfirm: () -> Unit,
+    onCancel: () -> Unit,
+    onPickContact: (ContactOption) -> Unit,
+    onRequestPermission: (String) -> Unit,
     onPermissionChoice: (PermissionChoice) -> Unit,
     onRetry: () -> Unit,
-    onStop: () -> Unit,
 ) {
     val g = LocalGlass.current
     var showThinking by rememberSaveable { mutableStateOf(false) }
     var progressExpanded by rememberSaveable { mutableStateOf(true) }
 
-    val statusLine = card.status ?: if (card.running && card.text.isEmpty() && card.permission == null) "Working…" else null
+    val statusLine = card.status ?: if (card.running && card.text.isEmpty() && card.permission == null && card.toolCard == null) "Working…" else null
     if (statusLine != null) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (card.running) {
@@ -351,7 +393,38 @@ private fun StreamCardBody(
     }
 
     card.permission?.let { prompt ->
-        PermissionBlock(prompt, enabled = card.running, queued = card.queuedPermissions, onChoice = onPermissionChoice)
+        if (card.toolCard == null || prompt.answer != null) {
+            PermissionBlock(prompt, enabled = card.running, queued = card.queuedPermissions, onChoice = onPermissionChoice)
+            Spacer(Modifier.height(10.dp))
+        }
+    }
+
+    card.toolCard?.let { tool ->
+        val shape = RoundedCornerShape(16.dp)
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(g.circle)
+                .border(1.dp, g.circleBorder, shape)
+                .padding(12.dp),
+        ) {
+            val toolActionable = actionable && card.running
+            when (tool) {
+                is AgentCard.Confirm -> ConfirmBody(tool, toolActionable, onConfirm, onCancel)
+                is AgentCard.ChooseContact -> ChooseContactBody(tool, toolActionable, onPickContact, onCancel)
+                is AgentCard.NeedsPermission -> NeedsPermissionBody(tool, toolActionable, onRequestPermission, onCancel)
+                else -> Unit
+            }
+            if (card.queuedTools > 0 && toolActionable) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    if (card.queuedTools == 1) "1 more request waiting" else "${card.queuedTools} more requests waiting",
+                    color = g.fgMuted,
+                    fontSize = 12.sp,
+                )
+            }
+        }
         Spacer(Modifier.height(10.dp))
     }
 
@@ -391,8 +464,8 @@ private fun StreamCardBody(
         }
     }
 
-    // Stop while running; hidden while a permission waits (Deny is the answer there).
-    if (card.running && card.permission?.let { it.answer != null } != false) {
+    // Stop while running; hidden while a permission or tool card waits (Deny / Cancel is the answer there).
+    if (card.running && card.permission?.let { it.answer != null } != false && card.toolCard == null) {
         Spacer(Modifier.height(10.dp))
         Text(
             "Stop",
@@ -402,7 +475,7 @@ private fun StreamCardBody(
             modifier = Modifier
                 .clip(RoundedCornerShape(50))
                 .border(1.dp, g.fg.copy(alpha = 0.25f), RoundedCornerShape(50))
-                .clickable(role = Role.Button, onClick = onStop)
+                .clickable(role = Role.Button, onClick = onCancel)
                 .padding(horizontal = 12.dp, vertical = 5.dp),
         )
     }

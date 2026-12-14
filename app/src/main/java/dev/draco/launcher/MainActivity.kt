@@ -61,12 +61,13 @@ class MainActivity : ComponentActivity() {
                 state.thread.lastOrNull { it is ThreadItem.AgentItem && it.turnId == id } as? ThreadItem.AgentItem
             }
             LaunchedEffect(actionableItem?.turnId, actionableItem?.card) {
-                val perm = actionableItem?.card as? AgentCard.NeedsPermission
+                val perm = (actionableItem?.card as? AgentCard.NeedsPermission)
+                    ?: ((actionableItem?.card as? AgentCard.Stream)?.toolCard as? AgentCard.NeedsPermission)
                 if (perm == null) {
                     lastAutoPromptedTurnId = null
-                } else if (lastAutoPromptedTurnId != actionableItem.turnId) {
-                    lastAutoPromptedTurnId = actionableItem.turnId
-                    pendingPermissionTurnId = actionableItem.turnId
+                } else if (lastAutoPromptedTurnId != actionableItem?.turnId) {
+                    lastAutoPromptedTurnId = actionableItem?.turnId
+                    pendingPermissionTurnId = actionableItem?.turnId
                     permissionLauncher.launch(perm.permission)
                 }
             }
