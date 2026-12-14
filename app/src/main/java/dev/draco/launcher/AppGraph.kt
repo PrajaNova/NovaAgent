@@ -18,6 +18,7 @@ object AppGraph {
         private set
 
     fun init(app: Application) {
+        if (::appRepository.isInitialized) appRepository.stop()
         appRepository = AppRepository(LauncherAppsSource(app), scope, Dispatchers.IO)
         appLauncher = AppLauncher(app)
     }

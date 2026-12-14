@@ -16,10 +16,11 @@ import org.junit.Test
 class AppRepositoryTest {
 
     private class FakeAppSource(var list: List<AppEntry>) : AppSource {
+        var failNext = false
         private var cb: (() -> Unit)? = null
         var loads = 0
         var unregistered = false
-        override fun load(): List<AppEntry> { loads++; return list }
+        override fun load(): List<AppEntry> { loads++; if (failNext) throw SecurityException("locked"); return list }
         override fun observeChanges(onChange: () -> Unit): () -> Unit {
             cb = onChange
             return { unregistered = true; cb = null }
@@ -84,6 +85,46 @@ class AppRepositoryTest {
         src.fire()
         advanceTimeBy(200); runCurrent()
         assertEquals(1, r.apps.value.size)
+    }
+
+    @Test fun stopUnregistersAndDropsPendingReload() = runTest {
+        val src = FakeAppSource(listOf(app("a")))
+        val r = repo(src)
+        r.start(); runCurrent()
+        src.list = src.list + app("x")
+        src.fire()
+        r.stop()
+        advanceTimeBy(500); runCurrent()
+        assertTrue(src.unregistered)
+        assertEquals(1, r.apps.value.size)
+    }
+
+    @Test fun equalLabelsPersonalBeforeWork() = runTest {
+        val work = appEntryOf("Gmail", "com.google.gm", "Main", 10L, true)
+        val personal = appEntryOf("Gmail", "com.google.gm", "Main", 0L, false)
+        val r = repo(FakeAppSource(listOf(work, personal)))
+        r.start(); runCurrent()
+        assertEquals(listOf(personal, work), r.apps.value)
+    }
+
+    @Test fun throwingLoadKeepsPreviousList() = runTest {
+        val src = FakeAppSource(listOf(app("a")))
+        val r = repo(src)
+        r.start(); runCurrent()
+        src.failNext = true
+        src.fire()
+        advanceTimeBy(301); runCurrent()
+        assertEquals(listOf("a"), r.apps.value.map { it.label })
+    }
+
+    @Test fun debouncedReloadWinsOverSlowInitialLoad() = runTest {
+        val src = FakeAppSource(listOf(app("a")))
+        val r = repo(src)
+        r.start()
+        src.list = listOf(app("b"))
+        src.fire()   // before the initial job ran
+        advanceTimeBy(301); runCurrent()
+        assertEquals(listOf("b"), r.apps.value.map { it.label })
     }
 
     @Test fun idFormat() {

@@ -5,6 +5,7 @@ import android.content.pm.LauncherApps
 import android.os.Process
 import android.os.UserHandle
 import android.os.UserManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -86,31 +87,44 @@ class AppRepository(
     private val order = compareBy<AppEntry>({ it.label.lowercase() }, { it.isWork }, { it.id })
 
     fun start() {
-        if (unregister != null) return
-        unregister = source.observeChanges(::scheduleReload)
-        scope.launch { reload() }
+        synchronized(this) {
+            if (unregister != null) return
+            unregister = source.observeChanges { scheduleReload(DEBOUNCE_MS) }
+            scheduleReload(0L)
+        }
     }
 
     fun stop() {
-        unregister?.invoke()
-        unregister = null
-        synchronized(this) { debounce?.cancel(); debounce = null }
+        synchronized(this) {
+            unregister?.invoke()
+            unregister = null
+            debounce?.cancel()
+            debounce = null
+        }
     }
 
     fun find(id: String): AppEntry? = _apps.value.firstOrNull { it.id == id }
 
-    private fun scheduleReload() {
+    /** Single job slot: a newer request cancels any older pending or in-flight reload. */
+    private fun scheduleReload(delayMs: Long) {
         synchronized(this) {
+            if (unregister == null) return
             debounce?.cancel()
             debounce = scope.launch {
-                delay(DEBOUNCE_MS)
+                if (delayMs > 0) delay(delayMs)
                 reload()
             }
         }
     }
 
     private suspend fun reload() {
-        _apps.value = withContext(io) { source.load().sortedWith(order) }
+        try {
+            _apps.value = withContext(io) { source.load().sortedWith(order) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: RuntimeException) {
+            // Keep the last known list (e.g. a locked or stopped profile).
+        }
     }
 
     private companion object {

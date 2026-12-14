@@ -7,7 +7,6 @@ import android.content.pm.LauncherApps
 import android.net.Uri
 import android.os.UserHandle
 import android.os.UserManager
-import android.provider.Settings
 
 class AppLauncher(context: Context) {
     private val ctx = context.applicationContext
