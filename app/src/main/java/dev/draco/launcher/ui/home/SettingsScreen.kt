@@ -35,8 +35,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import dev.draco.launcher.AppGraph
 import dev.draco.launcher.security.ApiKeyStore
+import dev.draco.launcher.settings.Brain
 import dev.draco.launcher.settings.CloudProvider
 import dev.draco.launcher.settings.FontScale
 import dev.draco.launcher.settings.LauncherSettings
@@ -62,10 +62,7 @@ fun SettingsScreen(
     val g = LocalGlass.current
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    var urlDraft by remember(settings.termuxAgyUrl) { mutableStateOf(settings.termuxAgyUrl) }
     var apiKeyDraft by remember(settings.cloudProvider) { mutableStateOf("") }
-    var bridgeStatus by remember { mutableStateOf<String?>(null) }
-    var testing by remember { mutableStateOf(false) }
 
     Box(Modifier.fillMaxSize()) {
         Backdrop(settings.theme, settings.backgroundUri, Modifier.fillMaxSize())
@@ -86,7 +83,26 @@ fun SettingsScreen(
                 PillButton("Done", onClick = onClose, primary = false)
             }
 
-            SectionCard("AI Agent Backend") {
+            SectionCard("Brain") {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Brain.entries.forEach { b ->
+                        GlassChip(
+                            text = when (b) {
+                                Brain.AUTO -> "Auto"
+                                Brain.AGY -> "agy"
+                                Brain.ON_DEVICE -> "On-device"
+                            },
+                            selected = settings.brain == b,
+                            onClick = { scope.launch { repo.setBrain(b) } },
+                        )
+                    }
+                }
+            }
+
+            SectionCard("On-device fallback cloud AI") {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -97,7 +113,6 @@ fun SettingsScreen(
                                 CloudProvider.NONE -> "Off"
                                 CloudProvider.GEMINI -> "Gemini"
                                 CloudProvider.CLAUDE -> "Claude"
-                                CloudProvider.TERMUX_AGY -> "Antigravity (Termux)"
                             },
                             selected = settings.cloudProvider == p,
                             onClick = { scope.launch { repo.setCloudProvider(p) } },
@@ -112,50 +127,7 @@ fun SettingsScreen(
                         onCheckedChange = { v -> scope.launch { repo.setUseCloud(v) } },
                     )
                 }
-                if (settings.cloudProvider == CloudProvider.TERMUX_AGY) {
-                    Spacer(Modifier.height(8.dp))
-                    ToggleRow(
-                        label = "Route AI requests straight to Antigravity (skip Nano)",
-                        checked = settings.preferTermuxAgy,
-                        onCheckedChange = { v -> scope.launch { repo.setPreferTermuxAgy(v) } },
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    Text("Termux ACP bridge URL", color = g.fgMuted, fontSize = 12.sp)
-                    Spacer(Modifier.height(6.dp))
-                    InputField(
-                        value = urlDraft,
-                        onValueChange = { urlDraft = it },
-                        placeholder = "http://127.0.0.1:8765",
-                        monospace = true,
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        PillButton(
-                            text = if (testing) "Testing…" else "Save & Test Bridge",
-                            onClick = {
-                                if (testing) return@PillButton
-                                testing = true
-                                bridgeStatus = null
-                                scope.launch {
-                                    repo.setTermuxAgyUrl(urlDraft)
-                                    val res = AppGraph.testTermuxBridge(urlDraft)
-                                    bridgeStatus = res.fold(
-                                        onSuccess = { "Connected: $it" },
-                                        onFailure = { "Not reachable: ${it.message ?: "start draco-agy-bridge in Termux"}" },
-                                    )
-                                    testing = false
-                                }
-                            },
-                        )
-                    }
-                    bridgeStatus?.let {
-                        Spacer(Modifier.height(8.dp))
-                        Text(it, color = g.fgMuted, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
-                    }
-                } else if (settings.cloudProvider == CloudProvider.GEMINI || settings.cloudProvider == CloudProvider.CLAUDE) {
+                if (settings.cloudProvider == CloudProvider.GEMINI || settings.cloudProvider == CloudProvider.CLAUDE) {
                     Spacer(Modifier.height(10.dp))
                     Text("API key (stored encrypted)", color = g.fgMuted, fontSize = 12.sp)
                     Spacer(Modifier.height(6.dp))

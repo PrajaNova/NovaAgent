@@ -326,7 +326,6 @@ class HomeViewModel(
                 when (settingsRepository.settings.first().cloudProvider) {
                     CloudProvider.CLAUDE -> "Claude"
                     CloudProvider.GEMINI -> "Gemini"
-                    CloudProvider.TERMUX_AGY -> "Antigravity"
                     CloudProvider.NONE -> null
                 }
             } else {

@@ -9,9 +9,13 @@ enum class FontScale(val factor: Float) {
     LARGE(1.15f),
 }
 
-enum class CloudProvider { NONE, GEMINI, CLAUDE, TERMUX_AGY }
+enum class CloudProvider { NONE, GEMINI, CLAUDE }
 
-const val DEFAULT_TERMUX_AGY_URL = "http://127.0.0.1:8765"
+/**
+ * Which brain answers chat turns. AUTO uses agy when its relay is ready, else on-device.
+ * ON_DEVICE is Nano with the optional cloud fallback ([CloudProvider]). Claude Code arrives in Phase 4.
+ */
+enum class Brain { AUTO, AGY, ON_DEVICE }
 
 data class LauncherSettings(
     val theme: Theme = Theme.GLASS,
@@ -22,8 +26,7 @@ data class LauncherSettings(
     val useCloud: Boolean = true,
     /** A `file://` URI of the background photo copied into app storage, or null for the built-in backdrop. */
     val backgroundUri: String? = null,
-    val termuxAgyUrl: String = DEFAULT_TERMUX_AGY_URL,
-    val preferTermuxAgy: Boolean = true,
+    val brain: Brain = Brain.AUTO,
     val voiceReply: Boolean = true,
     val voiceHandsFree: Boolean = false,
     val alwaysAllow: Set<String> = emptySet(),

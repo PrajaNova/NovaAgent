@@ -2,6 +2,8 @@ package dev.draco.launcher
 
 import android.app.Application
 import androidx.datastore.preferences.preferencesDataStore
+import dev.draco.launcher.agent.AgentEngine
+import dev.draco.launcher.agent.AgentService
 import dev.draco.launcher.agent.exec.ContactResolver
 import dev.draco.launcher.agent.CommandRouter
 import dev.draco.launcher.agent.LocalParser
@@ -10,7 +12,6 @@ import dev.draco.launcher.agent.NanoModel
 import dev.draco.launcher.agent.ToolRegistry
 import dev.draco.launcher.agent.cloud.ClaudeBackend
 import dev.draco.launcher.agent.cloud.GeminiBackend
-import dev.draco.launcher.agent.cloud.TermuxAcpBackend
 import dev.draco.launcher.agent.nano.NanoBackend
 import dev.draco.launcher.agent.relay.RelayManager
 import dev.draco.launcher.agent.relay.TermuxRelayStarter
@@ -20,7 +21,11 @@ import dev.draco.launcher.settings.CloudProvider
 import javax.net.SocketFactory
 import java.time.Duration
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -88,13 +93,25 @@ object AppGraph {
             nano = nanoModel,
             cloud = { cloudBackend() },
             clock = { LocalDateTime.now() },
-            termuxTimeoutMs = 90_000,
-            bypassNano = {
-                val s = settingsRepository.settings.first()
-                s.cloudProvider == CloudProvider.TERMUX_AGY && s.useCloud && s.preferTermuxAgy
-            },
         )
     }
+
+    /** Runs every chat turn (local parser, agy over the relay, or on-device). */
+    val agentEngine: AgentEngine by lazy {
+        AgentEngine(
+            localParser = LocalParser({ appRepository.apps.value }, toolRegistry),
+            commandRouter = commandRouter,
+            relay = relayManager,
+            relayToken = { withContext(Dispatchers.IO) { apiKeyStore.relayToken() } },
+            allowList = { settingsRepository.settings.first().alwaysAllow },
+            rememberAllow = { key -> settingsRepository.addAlwaysAllow(key) },
+            clock = { LocalDateTime.now() },
+            scope = agentScope,
+        )
+    }
+
+    /** ACP reader/writer loops and cancel grace timers; off the main thread. */
+    private val agentScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     lateinit var apiKeyStore: ApiKeyStore
         private set
@@ -107,50 +124,31 @@ object AppGraph {
         OkHttpClient.Builder().callTimeout(CLOUD_TIMEOUT_S, TimeUnit.SECONDS).build()
     }
 
-    /** Longer timeouts for agentic Termux/agy turns (file search + shell/Shizuku). */
-    private val termuxHttp: OkHttpClient by lazy {
-        OkHttpClient.Builder()
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(TERMUX_TIMEOUT_S, TimeUnit.SECONDS)
-            .writeTimeout(30, TimeUnit.SECONDS)
-            .callTimeout(TERMUX_TIMEOUT_S, TimeUnit.SECONDS)
-            .build()
-    }
-
     private val cloudLock = Mutex()
     private var cachedCloud: Triple<CloudProvider, String, ModelBackend>? = null
 
     /**
      * The backend for the configured cloud/remote provider, or null unless enabled.
-     * Gemini/Claude require an API key; Termux Antigravity uses [LauncherSettings.termuxAgyUrl].
+     * Gemini/Claude require an API key.
      */
     suspend fun cloudBackend(): ModelBackend? {
         val s = settingsRepository.settings.first()
         val provider = s.cloudProvider
         if (provider == CloudProvider.NONE || !s.useCloud) return null
-        val config = if (provider == CloudProvider.TERMUX_AGY) {
-            s.termuxAgyUrl.trim().trimEnd('/')
-        } else {
-            withContext(Dispatchers.IO) { apiKeyStore.get(provider) }?.takeIf { it.isNotBlank() } ?: return null
-        }
+        val config = withContext(Dispatchers.IO) { apiKeyStore.get(provider) }?.takeIf { it.isNotBlank() } ?: return null
         return cloudLock.withLock {
             cachedCloud?.takeIf { it.first == provider && it.second == config }?.third
                 ?: createCloud(provider, config).also { cachedCloud = Triple(provider, config, it) }
         }
     }
 
-    suspend fun testTermuxBridge(url: String): Result<String> =
-        TermuxAcpBackend(termuxHttp, toolRegistry, url).healthCheck()
-
     private fun createCloud(provider: CloudProvider, config: String): ModelBackend = when (provider) {
         CloudProvider.GEMINI -> GeminiBackend(geminiHttp, config, toolRegistry)
         CloudProvider.CLAUDE -> ClaudeBackend({ ClaudeBackend.client(config, Duration.ofSeconds(CLOUD_TIMEOUT_S)) }, toolRegistry)
-        CloudProvider.TERMUX_AGY -> TermuxAcpBackend(termuxHttp, toolRegistry, config)
         CloudProvider.NONE -> error("no cloud provider")
     }
 
     private const val CLOUD_TIMEOUT_S = 15L
-    private const val TERMUX_TIMEOUT_S = 90L
 
     private var schedulerFactory: Lazy<ReminderScheduler>? = null
 
@@ -158,7 +156,10 @@ object AppGraph {
     val reminderScheduler: ReminderScheduler
         get() = schedulerFactory!!.value
 
+    private var agentServiceWatch: Job? = null
+
     fun init(app: Application) {
+        agentServiceWatch?.cancel()
         if (::appRepository.isInitialized) appRepository.stop()
         if (::appIconLoader.isInitialized) appIconLoader.stopObserving()
         cachedCloud = null
@@ -192,5 +193,12 @@ object AppGraph {
             notes = notesRepository,
             reminders = { reminderScheduler },
         )
+        // Foreground service while any turn runs; the service stops itself when none do.
+        agentServiceWatch = scope.launch {
+            agentEngine.activeTurns
+                .map { it.isNotEmpty() }
+                .distinctUntilChanged()
+                .collect { busy -> if (busy) AgentService.start(app) }
+        }
     }
 }

@@ -69,6 +69,13 @@ enum class RelayHealth {
     DOWN,
 }
 
+/** The parts of [RelayManager] the agent engine needs; a seam for tests. */
+interface AgentRelay {
+    suspend fun probe(agent: String, timeoutMs: Long = RelayManager.DEFAULT_PROBE_TIMEOUT_MS): RelayHealth
+
+    suspend fun connect(agent: String, timeoutMs: Long): Result<AcpTransport>
+}
+
 sealed interface StartResult {
     data object Started : StartResult
     data object NotInstalled : StartResult
@@ -315,7 +322,7 @@ class RelayManager(
     private val sockets: SocketFactory,
     private val port: Int = DEFAULT_PORT,
     private val io: CoroutineDispatcher = Dispatchers.IO,
-) {
+) : AgentRelay {
     private val _health = MutableStateFlow(RelayHealth.DOWN)
     val health: StateFlow<RelayHealth> = _health.asStateFlow()
 
@@ -333,7 +340,7 @@ class RelayManager(
         data class Fatal(val health: RelayHealth, val cause: Throwable) : HandshakeResult
     }
 
-    suspend fun connect(agent: String, timeoutMs: Long): Result<AcpTransport> {
+    override suspend fun connect(agent: String, timeoutMs: Long): Result<AcpTransport> {
         val boundMs = timeoutMs.coerceIn(1L, MAX_CONNECT_TIMEOUT_MS)
         connectInFlight.incrementAndGet()
         try {
@@ -439,7 +446,7 @@ class RelayManager(
         }
     }
 
-    suspend fun probe(agent: String, timeoutMs: Long = DEFAULT_PROBE_TIMEOUT_MS): RelayHealth {
+    override suspend fun probe(agent: String, timeoutMs: Long): RelayHealth {
         warmUpJob.getAndSet(null)?.cancelAndJoin()
         val epochBefore = healthEpoch.get()
         val token = try {

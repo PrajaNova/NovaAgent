@@ -105,25 +105,30 @@ class SettingsRepositoryTest {
     @Test fun simpleSettingsRoundTrip() = runTest {
         repo.setTheme(Theme.LIGHT)
         repo.setFontScale(FontScale.LARGE)
-        repo.setCloudProvider(CloudProvider.TERMUX_AGY)
+        repo.setCloudProvider(CloudProvider.CLAUDE)
         repo.setUseCloud(false)
-        repo.setTermuxAgyUrl("  http://127.0.0.1:9999  ")
-        repo.setPreferTermuxAgy(false)
+        repo.setBrain(Brain.AGY)
         repo.setVoiceReply(false)
         repo.setVoiceHandsFree(true)
         assertEquals(
             LauncherSettings(
                 theme = Theme.LIGHT,
                 fontScale = FontScale.LARGE,
-                cloudProvider = CloudProvider.TERMUX_AGY,
+                cloudProvider = CloudProvider.CLAUDE,
                 useCloud = false,
-                termuxAgyUrl = "http://127.0.0.1:9999",
-                preferTermuxAgy = false,
+                brain = Brain.AGY,
                 voiceReply = false,
                 voiceHandsFree = true,
             ),
             repo.settings.first(),
         )
+    }
+
+    @Test fun storedTermuxProviderMigratesToAgyBrain() = runTest {
+        store.edit { it[stringPreferencesKey("cloud_provider")] = "TERMUX_AGY" }
+        val migrated = repo.settings.first()
+        assertEquals(Brain.AGY, migrated.brain)
+        assertEquals(CloudProvider.NONE, migrated.cloudProvider)
     }
 
     @Test fun alwaysAllowRoundTrip() = runTest {

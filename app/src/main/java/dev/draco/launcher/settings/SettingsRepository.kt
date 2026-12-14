@@ -12,6 +12,8 @@ import kotlinx.coroutines.flow.map
 /** The dock holds one row of favourites. */
 const val MAX_FAVORITES = 5
 
+private const val LEGACY_TERMUX_PROVIDER = "TERMUX_AGY"
+
 class SettingsRepository(private val dataStore: DataStore<Preferences>) {
     private object Keys {
         val theme = stringPreferencesKey("theme")
@@ -21,8 +23,7 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
         val cloudProvider = stringPreferencesKey("cloud_provider")
         val useCloud = booleanPreferencesKey("use_cloud")
         val backgroundUri = stringPreferencesKey("background_uri")
-        val termuxAgyUrl = stringPreferencesKey("termux_agy_url")
-        val preferTermuxAgy = booleanPreferencesKey("prefer_termux_agy")
+        val brain = stringPreferencesKey("brain")
         val voiceReply = booleanPreferencesKey("voice_reply")
         val voiceHandsFree = booleanPreferencesKey("voice_hands_free")
         val alwaysAllow = stringSetPreferencesKey("always_allow")
@@ -37,8 +38,7 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
             cloudProvider = p[Keys.cloudProvider].toEnum(CloudProvider.NONE),
             useCloud = p[Keys.useCloud] ?: true,
             backgroundUri = p[Keys.backgroundUri],
-            termuxAgyUrl = p[Keys.termuxAgyUrl]?.takeIf { it.isNotBlank() } ?: DEFAULT_TERMUX_AGY_URL,
-            preferTermuxAgy = p[Keys.preferTermuxAgy] ?: true,
+            brain = p.brain(),
             voiceReply = p[Keys.voiceReply] ?: true,
             voiceHandsFree = p[Keys.voiceHandsFree] ?: false,
             alwaysAllow = p[Keys.alwaysAllow] ?: emptySet(),
@@ -81,13 +81,15 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
 
     suspend fun setTheme(theme: Theme) { dataStore.edit { it[Keys.theme] = theme.name } }
     suspend fun setFontScale(scale: FontScale) { dataStore.edit { it[Keys.fontScale] = scale.name } }
-    suspend fun setCloudProvider(provider: CloudProvider) { dataStore.edit { it[Keys.cloudProvider] = provider.name } }
-    suspend fun setUseCloud(use: Boolean) { dataStore.edit { it[Keys.useCloud] = use } }
-    suspend fun setTermuxAgyUrl(url: String) {
-        val clean = url.trim().ifBlank { DEFAULT_TERMUX_AGY_URL }
-        dataStore.edit { it[Keys.termuxAgyUrl] = clean }
+    suspend fun setCloudProvider(provider: CloudProvider) {
+        dataStore.edit { p ->
+            // Keep a migrated brain once the legacy provider value is overwritten.
+            if (p[Keys.brain] == null && p[Keys.cloudProvider] == LEGACY_TERMUX_PROVIDER) p[Keys.brain] = Brain.AGY.name
+            p[Keys.cloudProvider] = provider.name
+        }
     }
-    suspend fun setPreferTermuxAgy(prefer: Boolean) { dataStore.edit { it[Keys.preferTermuxAgy] = prefer } }
+    suspend fun setUseCloud(use: Boolean) { dataStore.edit { it[Keys.useCloud] = use } }
+    suspend fun setBrain(brain: Brain) { dataStore.edit { it[Keys.brain] = brain.name } }
     suspend fun setVoiceReply(enabled: Boolean) { dataStore.edit { it[Keys.voiceReply] = enabled } }
     suspend fun setVoiceHandsFree(enabled: Boolean) { dataStore.edit { it[Keys.voiceHandsFree] = enabled } }
 
@@ -121,6 +123,13 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
     /** Capped: installs from when the limit was 7 may still store more; the extras are dropped on next write. */
     private fun Preferences.favorites(): List<String> =
         this[Keys.favorites]?.split("\n")?.filter { it.isNotEmpty() }?.take(MAX_FAVORITES) ?: emptyList()
+
+    /** Installs from before Stage 2 stored provider "TERMUX_AGY"; that now means brain AGY. */
+    private fun Preferences.brain(): Brain {
+        val stored = this[Keys.brain]
+        if (stored == null && this[Keys.cloudProvider] == LEGACY_TERMUX_PROVIDER) return Brain.AGY
+        return stored.toEnum(Brain.AUTO)
+    }
 
     private inline fun <reified E : Enum<E>> String?.toEnum(default: E): E =
         enumValues<E>().firstOrNull { it.name == this } ?: default

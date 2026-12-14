@@ -14,7 +14,7 @@ import androidx.activity.viewModels
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import dev.draco.launcher.settings.CloudProvider
+import dev.draco.launcher.settings.Brain
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -100,8 +100,7 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         lifecycleScope.launch {
             val s = AppGraph.settingsRepository.settings.first()
-            // Task 5 switches this check to Brain.AGY / Brain.AUTO once Brain is introduced.
-            if (s.cloudProvider == CloudProvider.TERMUX_AGY || s.preferTermuxAgy) {
+            if (s.brain == Brain.AGY || s.brain == Brain.AUTO) {
                 AppGraph.relayManager.warmUp("agy")
             }
         }

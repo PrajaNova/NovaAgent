@@ -32,8 +32,6 @@ class CommandRouter(
     private val clock: () -> LocalDateTime,
     private val nanoTimeoutMs: Long = 8_000,
     private val cloudTimeoutMs: Long = 15_000,
-    private val termuxTimeoutMs: Long = 60_000,
-    private val bypassNano: suspend () -> Boolean = { false },
 ) : AgentRouter {
     override suspend fun route(
         input: String,
@@ -44,10 +42,6 @@ class CommandRouter(
 
         val recent = history.takeLast(HISTORY_LIMIT)
         val backend = resolveCloud()
-        if (backend != null && safeBypassNano()) {
-            return viaCloud(backend, input, recent, onProgress, detailedErrors = true)
-                ?: AgentOutcome.Failure("I couldn't do that.")
-        }
         if (nano != null && nanoStatus(nano) == NanoStatus.AVAILABLE) {
             for (attempt in 1..2) {
                 onProgress(Source.NANO)
@@ -95,37 +89,19 @@ class CommandRouter(
             NanoStatus.UNAVAILABLE
         }
 
-    private suspend fun safeBypassNano(): Boolean =
-        try {
-            bypassNano()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            false
-        } catch (e: LinkageError) {
-            false
-        }
-
     private suspend fun viaCloud(
         backend: ModelBackend?,
         input: String,
         history: List<ChatTurn>,
         onProgress: (Source) -> Unit,
-        detailedErrors: Boolean = false,
     ): AgentOutcome? {
         if (backend == null) return null
         onProgress(backend.source)
-        val timeout = if (backend.source == Source.TERMUX_AGY) termuxTimeoutMs else cloudTimeoutMs
-        val reply = attempt(backend, input, history, timeout)
-            ?: return if (detailedErrors && backend.source == Source.TERMUX_AGY) {
-                AgentOutcome.Failure("Antigravity (Termux) timed out.")
-            } else null
+        val reply = attempt(backend, input, history, cloudTimeoutMs) ?: return null
         return when (val r = checked(reply)) {
             is ModelReply.Calls -> AgentOutcome.Actions(r.calls, backend.source)
             is ModelReply.Answer -> AgentOutcome.Answer(r.text, backend.source, canAskCloud = false)
-            is ModelReply.Invalid -> if (detailedErrors && backend.source == Source.TERMUX_AGY) {
-                AgentOutcome.Failure("Antigravity (Termux): ${r.reason}")
-            } else null
+            is ModelReply.Invalid -> null
         }
     }
 

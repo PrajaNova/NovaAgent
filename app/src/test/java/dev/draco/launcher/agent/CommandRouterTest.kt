@@ -222,21 +222,4 @@ class CommandRouterTest {
         router(null, cloud).askCloud("make it 10", history = history)
         assertEquals(history.takeLast(6), cloud.seenHistories.single())
     }
-
-    @Test fun bypassNanoRoutesDirectlyToTermuxAgyWithLongerTimeout() = runTest {
-        val nano = FakeNano(replies = listOf(ModelReply.Answer("nano shouldn't run")))
-        val termux = FakeCloud(Source.TERMUX_AGY, 20_000L)
-        val r = CommandRouter(
-            parser = parser,
-            registry = registry,
-            nano = nano,
-            cloud = { termux },
-            clock = { NOW },
-            termuxTimeoutMs = 30_000,
-            bypassNano = { true },
-        )
-        assertEquals(Answer("late", Source.TERMUX_AGY, false), r.route("find my resume"))
-        assertEquals(0, nano.calls)
-        assertEquals(1, termux.calls)
-    }
 }
