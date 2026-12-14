@@ -2,6 +2,7 @@ package dev.draco.launcher
 
 import android.app.Application
 import androidx.datastore.preferences.preferencesDataStore
+import dev.draco.launcher.agent.exec.ContactResolver
 import dev.draco.launcher.agent.exec.SystemActions
 import dev.draco.launcher.apps.AppLauncher
 import dev.draco.launcher.apps.AppRepository
@@ -33,6 +34,9 @@ object AppGraph {
     lateinit var systemActions: SystemActions
         private set
 
+    lateinit var contactResolver: ContactResolver
+        private set
+
     lateinit var notesRepository: NotesRepository
         private set
 
@@ -48,6 +52,7 @@ object AppGraph {
         appLauncher = AppLauncher(app)
         settingsRepository = SettingsRepository(app.settingsDataStore)
         systemActions = SystemActions(app)
+        contactResolver = ContactResolver(app)
         notesRepository = NotesRepository(
             Room.databaseBuilder(app, NotesDb::class.java, "notes.db").build().dao(),
             System::currentTimeMillis,
