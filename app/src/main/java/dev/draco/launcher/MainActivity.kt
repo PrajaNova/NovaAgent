@@ -11,6 +11,10 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import dev.draco.launcher.settings.CloudProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -88,6 +92,17 @@ class MainActivity : ComponentActivity() {
                         },
                     )
                 }
+            }
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        lifecycleScope.launch {
+            val s = AppGraph.settingsRepository.settings.first()
+            // Task 5 switches this check to Brain.AGY / Brain.AUTO once Brain is introduced.
+            if (s.cloudProvider == CloudProvider.TERMUX_AGY || s.preferTermuxAgy) {
+                AppGraph.relayManager.warmUp("agy")
             }
         }
     }

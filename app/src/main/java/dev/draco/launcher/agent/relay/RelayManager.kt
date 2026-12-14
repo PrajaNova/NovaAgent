@@ -1,5 +1,9 @@
 package dev.draco.launcher.agent.relay
 
+import android.app.Activity
+import android.app.ForegroundServiceStartNotAllowedException
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -13,10 +17,15 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.InputStreamReader
 import java.net.Socket
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import java.util.logging.Logger
 import javax.net.SocketFactory
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -24,9 +33,12 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -39,8 +51,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -69,13 +79,40 @@ sealed interface StartResult {
 
 interface RelayStarter {
     fun start(token: String, port: Int): StartResult
+
+    /** Non-blocking one-time read of an asynchronous result delivered after [start]. */
+    fun consumeLastResult(): StartResult? = null
+}
+
+/**
+ * Receives asynchronous `com.termux.RUN_COMMAND` result callbacks sent via Termux's
+ * `EXTRA_PENDING_INTENT` and routes them to the active [TermuxRelayStarter] request.
+ */
+class TermuxResultReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val requestId = intent.getIntExtra(EXTRA_REQUEST_ID, -1)
+        if (requestId != -1) {
+            callbacks.remove(requestId)?.invoke(intent)
+        }
+    }
+
+    companion object {
+        const val EXTRA_REQUEST_ID = "dev.draco.launcher.agent.relay.REQUEST_ID"
+        internal val callbacks = ConcurrentHashMap<Int, (Intent) -> Unit>()
+    }
 }
 
 /**
  * Starts `draco-relay` in Termux via `com.termux.RUN_COMMAND` targeting `RunCommandService`.
+ *
+ * Attaches Termux's `EXTRA_PENDING_INTENT` so Termux can report errors (including
+ * `allow-external-apps` policy refusal in the `"result"` bundle's `errmsg`/`stderr`).
  */
 class TermuxRelayStarter(context: Context) : RelayStarter {
     private val appContext = context.applicationContext
+    private val nextRequestId = AtomicInteger(0)
+    private val activeRequestId = AtomicInteger(0)
+    private val lastResult = AtomicReference<StartResult?>(null)
 
     override fun start(token: String, port: Int): StartResult {
         if (!isTermuxInstalled()) {
@@ -86,28 +123,77 @@ class TermuxRelayStarter(context: Context) : RelayStarter {
             Log.i(TAG, "Missing permission $PERMISSION_RUN_COMMAND")
             return StartResult.NoPermission
         }
+        val requestId = nextRequestId.incrementAndGet()
+        lastResult.set(null)
+        activeRequestId.getAndSet(requestId).takeIf { it != 0 }?.let {
+            TermuxResultReceiver.callbacks.remove(it)
+        }
+        TermuxResultReceiver.callbacks[requestId] = { resultIntent ->
+            parseResultIntent(resultIntent)?.let { parsed ->
+                if (activeRequestId.get() == requestId) {
+                    lastResult.set(parsed)
+                }
+            }
+        }
+        val resultIntent = Intent(appContext, TermuxResultReceiver::class.java)
+            .putExtra(TermuxResultReceiver.EXTRA_REQUEST_ID, requestId)
+        val pendingFlags = PendingIntent.FLAG_ONE_SHOT or
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
+        val pendingIntent = PendingIntent.getBroadcast(appContext, requestId, resultIntent, pendingFlags)
+
         val intent = Intent(ACTION_RUN_COMMAND).apply {
             setClassName(TERMUX_PACKAGE, SERVICE_RUN_COMMAND)
             putExtra(EXTRA_COMMAND_PATH, RELAY_BIN_PATH)
             putExtra(EXTRA_ARGUMENTS, arrayOf("--token", token, "--port", port.toString()))
             putExtra(EXTRA_BACKGROUND, true)
+            putExtra(EXTRA_PENDING_INTENT, pendingIntent)
         }
         return try {
-            val started = appContext.startForegroundService(intent)
-            if (started == null) {
-                Log.w(TAG, "Termux RunCommandService not found")
-                StartResult.NotInstalled
-            } else {
-                Log.i(TAG, "Sent RUN_COMMAND to start relay on port $port")
-                StartResult.Started
-            }
+            ContextCompat.startForegroundService(appContext, intent)
+            Log.i(TAG, "Sent RUN_COMMAND to start relay on port $port")
+            StartResult.Started
         } catch (e: SecurityException) {
+            TermuxResultReceiver.callbacks.remove(requestId)
             Log.w(TAG, "SecurityException starting Termux RunCommandService: ${e.message}")
             StartResult.NoPermission
+        } catch (e: ForegroundServiceStartNotAllowedException) {
+            TermuxResultReceiver.callbacks.remove(requestId)
+            Log.w(TAG, "ForegroundServiceStartNotAllowedException starting Termux RunCommandService: ${e.message}")
+            StartResult.Failed("Foreground service start not allowed: ${e.message}")
         } catch (e: IllegalStateException) {
-            Log.w(TAG, "Unable to start Termux RunCommandService: ${e.message}")
+            TermuxResultReceiver.callbacks.remove(requestId)
+            Log.w(TAG, "IllegalStateException starting Termux RunCommandService: ${e.message}")
             StartResult.Failed(e.message ?: "Unable to start Termux service")
         }
+    }
+
+    override fun consumeLastResult(): StartResult? = lastResult.getAndSet(null)
+
+    private fun parseResultIntent(intent: Intent): StartResult? {
+        val bundle = intent.getBundleExtra(EXTRA_PLUGIN_RESULT_BUNDLE) ?: return null
+        val err = bundle.getInt(EXTRA_RESULT_ERR, Activity.RESULT_OK)
+        val errmsg = bundle.getString(EXTRA_RESULT_ERRMSG).orEmpty()
+        val stderr = bundle.getString(EXTRA_RESULT_STDERR).orEmpty()
+        if (errmsg.contains(ALLOW_EXTERNAL_APPS_TOKEN, ignoreCase = true) ||
+            stderr.contains(ALLOW_EXTERNAL_APPS_TOKEN, ignoreCase = true)
+        ) {
+            Log.w(TAG, "Termux rejected RUN_COMMAND: allow-external-apps is disabled")
+            return StartResult.ExternalAppsOff
+        }
+        if (err > 0 || errmsg.isNotBlank()) {
+            val message = errmsg.ifBlank { "Termux error $err" }
+            Log.w(TAG, "Termux RUN_COMMAND internal error ($err): $message")
+            return StartResult.Failed(message)
+        }
+        if (bundle.containsKey(EXTRA_RESULT_EXIT_CODE)) {
+            val exitCode = bundle.getInt(EXTRA_RESULT_EXIT_CODE, 0)
+            if (exitCode != 0) {
+                val message = stderr.ifBlank { "Relay exited with code $exitCode" }
+                Log.w(TAG, "Termux RUN_COMMAND failed (exitCode=$exitCode): $message")
+                return StartResult.Failed(message)
+            }
+        }
+        return null
     }
 
     private fun isTermuxInstalled(): Boolean = try {
@@ -124,6 +210,7 @@ class TermuxRelayStarter(context: Context) : RelayStarter {
 
     companion object {
         private const val TAG = "DracoRelay"
+        private const val ALLOW_EXTERNAL_APPS_TOKEN = "allow-external-apps"
         const val TERMUX_PACKAGE = "com.termux"
         const val SERVICE_RUN_COMMAND = "com.termux.app.RunCommandService"
         const val ACTION_RUN_COMMAND = "com.termux.RUN_COMMAND"
@@ -131,6 +218,13 @@ class TermuxRelayStarter(context: Context) : RelayStarter {
         const val EXTRA_COMMAND_PATH = "com.termux.RUN_COMMAND_PATH"
         const val EXTRA_ARGUMENTS = "com.termux.RUN_COMMAND_ARGUMENTS"
         const val EXTRA_BACKGROUND = "com.termux.RUN_COMMAND_BACKGROUND"
+        const val EXTRA_PENDING_INTENT = "com.termux.RUN_COMMAND_PENDING_INTENT"
+        const val EXTRA_PLUGIN_RESULT_BUNDLE = "result"
+        const val EXTRA_RESULT_ERR = "err"
+        const val EXTRA_RESULT_ERRMSG = "errmsg"
+        const val EXTRA_RESULT_STDERR = "stderr"
+        const val EXTRA_RESULT_STDOUT = "stdout"
+        const val EXTRA_RESULT_EXIT_CODE = "exitCode"
         const val RELAY_BIN_PATH = "/data/data/com.termux/files/home/.local/bin/draco-relay"
     }
 }
@@ -145,7 +239,6 @@ class SocketRelayTransport(
     private val closed = AtomicBoolean(false)
     private val writeLock = Any()
     private val output = socket.getOutputStream()
-    private val readerScope = CoroutineScope(SupervisorJob() + io)
 
     override suspend fun send(line: String) {
         if (closed.get()) throw IOException("relay transport closed")
@@ -160,46 +253,51 @@ class SocketRelayTransport(
     }
 
     override val incoming: Flow<String> = flow {
-        val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
-        try {
-            while (currentCoroutineContext().isActive && !closed.get()) {
-                val line = readNextLine(reader) ?: break
-                emit(line)
+        if (closed.get()) return@flow
+        coroutineScope {
+            // Close the socket immediately on cancellation so blocked readLine() unblocks.
+            val closeWatcher = launch(start = CoroutineStart.UNDISPATCHED) {
+                try {
+                    awaitCancellation()
+                } finally {
+                    close()
+                }
             }
-        } finally {
-            close()
+            try {
+                val reader = withContext(io) {
+                    if (closed.get()) {
+                        null
+                    } else {
+                        try {
+                            BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
+                        } catch (e: IOException) {
+                            if (closed.get()) null else throw e
+                        }
+                    }
+                } ?: return@coroutineScope
+
+                while (isActive && !closed.get()) {
+                    val line = readNextLine(reader) ?: break
+                    emit(line)
+                }
+            } finally {
+                closeWatcher.cancel()
+                close()
+            }
         }
     }
 
-    private suspend fun readNextLine(reader: BufferedReader): String? =
-        suspendCancellableCoroutine { cont ->
-            val cancelled = AtomicBoolean(false)
-            val task = readerScope.launch {
-                try {
-                    val line = try {
-                        reader.readLine()
-                    } catch (e: IOException) {
-                        if (closed.get()) null else throw e
-                    }
-                    if (!cancelled.get() && cont.isActive) {
-                        cont.resume(line)
-                    }
-                } catch (t: Throwable) {
-                    if (!cancelled.get() && cont.isActive) {
-                        cont.resumeWithException(t)
-                    }
-                }
-            }
-            cont.invokeOnCancellation {
-                cancelled.set(true)
-                close()
-                task.cancel()
-            }
+    private suspend fun readNextLine(reader: BufferedReader): String? = withContext(io) {
+        if (closed.get()) return@withContext null
+        try {
+            reader.readLine()
+        } catch (e: IOException) {
+            if (closed.get()) null else throw e
         }
+    }
 
     override fun close() {
         if (closed.compareAndSet(false, true)) {
-            readerScope.cancel()
             try {
                 socket.close()
             } catch (_: IOException) {
@@ -222,6 +320,9 @@ class RelayManager(
     val health: StateFlow<RelayHealth> = _health.asStateFlow()
 
     private val connectMutex = Mutex()
+    private val healthLock = Any()
+    private val connectInFlight = AtomicInteger(0)
+    private val healthEpoch = AtomicLong(0L)
     private val warmUpScope = CoroutineScope(SupervisorJob() + io)
     private val warmUpJob = AtomicReference<Job?>(null)
 
@@ -229,132 +330,197 @@ class RelayManager(
         data class Ok(val socket: Socket) : HandshakeResult
         data class Refused(val error: String) : HandshakeResult
         data class IoError(val cause: IOException) : HandshakeResult
+        data class Fatal(val health: RelayHealth, val cause: Throwable) : HandshakeResult
     }
 
     suspend fun connect(agent: String, timeoutMs: Long): Result<AcpTransport> {
-        warmUpJob.getAndSet(null)?.cancel()
-        return connectMutex.withLock {
+        val boundMs = timeoutMs.coerceIn(1L, MAX_CONNECT_TIMEOUT_MS)
+        connectInFlight.incrementAndGet()
+        try {
+            warmUpJob.getAndSet(null)?.cancelAndJoin()
+            return connectMutex.withLock {
+                connectLocked(agent, boundMs)
+            }
+        } finally {
+            connectInFlight.decrementAndGet()
+        }
+    }
+
+    private suspend fun connectLocked(agent: String, boundMs: Long): Result<AcpTransport> {
+        var startAttempted = false
+        val connected = withTimeoutOrNull(boundMs) {
             val token = try {
                 withContext(io) { tokens() }
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
-                _health.value = RelayHealth.DOWN
-                return@withLock Result.failure(t)
+                setHealth(RelayHealth.DOWN)
+                return@withTimeoutOrNull Result.failure(t)
             }
 
-            val boundMs = timeoutMs.coerceAtLeast(1L)
             when (val initial = tryHandshake(agent, token, minOf(boundMs, HANDSHAKE_TIMEOUT_MS))) {
                 is HandshakeResult.Ok -> {
                     initial.socket.soTimeout = 0
-                    _health.value = RelayHealth.READY
-                    return@withLock Result.success(SocketRelayTransport(initial.socket, io))
+                    setHealth(RelayHealth.READY)
+                    return@withTimeoutOrNull Result.success<AcpTransport>(
+                        SocketRelayTransport(initial.socket, io),
+                    )
                 }
                 is HandshakeResult.Refused -> {
                     if (initial.error != ERROR_BAD_TOKEN) {
-                        _health.value = RelayHealth.DOWN
-                        return@withLock Result.failure(IOException("Relay refused connection: ${initial.error}"))
+                        setHealth(RelayHealth.DOWN)
+                        return@withTimeoutOrNull Result.failure<AcpTransport>(
+                            IOException("Relay refused connection: ${initial.error}"),
+                        )
                     }
+                }
+                is HandshakeResult.Fatal -> {
+                    setHealth(initial.health)
+                    return@withTimeoutOrNull Result.failure<AcpTransport>(initial.cause)
                 }
                 is HandshakeResult.IoError -> Unit
             }
 
-            _health.value = RelayHealth.STARTING
+            setHealth(RelayHealth.STARTING)
             val startResult = try {
                 withContext(io) { starter.start(token, port) }
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
-                _health.value = RelayHealth.DOWN
-                return@withLock Result.failure(t)
+                setHealth(RelayHealth.DOWN)
+                return@withTimeoutOrNull Result.failure<AcpTransport>(t)
             }
             mapStartFailure(startResult)?.let { failedHealth ->
-                _health.value = failedHealth
-                return@withLock Result.failure(IOException("Relay start failed: $failedHealth"))
+                setHealth(failedHealth)
+                return@withTimeoutOrNull Result.failure<AcpTransport>(IOException("Relay start failed: $failedHealth"))
             }
+            startAttempted = true
 
-            val connected = withTimeoutOrNull(boundMs) {
-                while (currentCoroutineContext().isActive) {
-                    when (val attempt = tryHandshake(agent, token, minOf(boundMs, HANDSHAKE_TIMEOUT_MS))) {
-                        is HandshakeResult.Ok -> {
-                            attempt.socket.soTimeout = 0
-                            _health.value = RelayHealth.READY
-                            return@withTimeoutOrNull Result.success<AcpTransport>(
-                                SocketRelayTransport(attempt.socket, io),
-                            )
-                        }
-                        is HandshakeResult.Refused -> {
-                            val next = if (attempt.error == ERROR_BAD_TOKEN) RelayHealth.BAD_TOKEN else RelayHealth.DOWN
-                            _health.value = next
-                            return@withTimeoutOrNull Result.failure<AcpTransport>(
-                                IOException("Relay refused after start: ${attempt.error}"),
-                            )
-                        }
-                        is HandshakeResult.IoError -> delay(RETRY_DELAY_MS)
+            while (currentCoroutineContext().isActive) {
+                starter.consumeLastResult()?.let { asyncResult ->
+                    mapStartFailure(asyncResult)?.let { failedHealth ->
+                        setHealth(failedHealth)
+                        return@withTimeoutOrNull Result.failure<AcpTransport>(
+                            IOException("Relay start failed: $failedHealth"),
+                        )
                     }
                 }
-                Result.failure(IOException("Relay connection cancelled"))
+                when (val attempt = tryHandshake(agent, token, minOf(boundMs, HANDSHAKE_TIMEOUT_MS))) {
+                    is HandshakeResult.Ok -> {
+                        attempt.socket.soTimeout = 0
+                        setHealth(RelayHealth.READY)
+                        return@withTimeoutOrNull Result.success<AcpTransport>(
+                            SocketRelayTransport(attempt.socket, io),
+                        )
+                    }
+                    is HandshakeResult.Refused -> {
+                        val next = if (attempt.error == ERROR_BAD_TOKEN) RelayHealth.BAD_TOKEN else RelayHealth.DOWN
+                        setHealth(next)
+                        return@withTimeoutOrNull Result.failure<AcpTransport>(
+                            IOException("Relay refused after start: ${attempt.error}"),
+                        )
+                    }
+                    is HandshakeResult.Fatal -> {
+                        setHealth(attempt.health)
+                        return@withTimeoutOrNull Result.failure<AcpTransport>(attempt.cause)
+                    }
+                    is HandshakeResult.IoError -> delay(RETRY_DELAY_MS)
+                }
             }
-            connected ?: run {
-                _health.value = RelayHealth.DOWN
-                Result.failure(IOException("Timed out connecting to relay after ${timeoutMs}ms"))
-            }
+            Result.failure(IOException("Relay connection cancelled"))
+        }
+
+        return connected ?: run {
+            // One-time check of any late Termux result when started and deadline elapsed without a handshake answer.
+            val asyncHealth = if (startAttempted) starter.consumeLastResult()?.let(::mapStartFailure) else null
+            val finalHealth = asyncHealth ?: RelayHealth.DOWN
+            setHealth(finalHealth)
+            Result.failure(IOException("Timed out connecting to relay after ${boundMs}ms ($finalHealth)"))
         }
     }
 
     suspend fun probe(agent: String, timeoutMs: Long = DEFAULT_PROBE_TIMEOUT_MS): RelayHealth {
-        warmUpJob.getAndSet(null)?.cancel()
+        warmUpJob.getAndSet(null)?.cancelAndJoin()
+        val epochBefore = healthEpoch.get()
         val token = try {
             withContext(io) { tokens() }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Throwable) {
-            _health.value = RelayHealth.DOWN
+            updateHealthFromProbe(RelayHealth.DOWN, epochBefore)
             return RelayHealth.DOWN
         }
         val next = probeOnce(agent, token, timeoutMs.coerceAtLeast(1L))
-        _health.value = next
+        updateHealthFromProbe(next, epochBefore)
         return next
     }
 
     fun warmUp(agent: String) {
+        if (connectInFlight.get() > 0) return
+        val prevRef = AtomicReference<Job?>(null)
         val job = warmUpScope.launch(start = CoroutineStart.LAZY) {
-            try {
-                val token = tokens()
-                if (probeOnce(agent, token, DEFAULT_PROBE_TIMEOUT_MS) == RelayHealth.READY) {
-                    _health.value = RelayHealth.READY
-                    LOG.info("warmUp($agent) -> READY (already running)")
-                    return@launch
-                }
-                val startResult = starter.start(token, port)
-                val failed = mapStartFailure(startResult)
-                if (failed != null) {
-                    _health.value = failed
-                    LOG.info("warmUp($agent) -> $failed")
-                    return@launch
-                }
-                _health.value = RelayHealth.STARTING
-                val finalHealth = withTimeoutOrNull(WARMUP_TIMEOUT_MS) {
-                    while (isActive) {
-                        val h = probeOnce(agent, token, DEFAULT_PROBE_TIMEOUT_MS)
-                        if (h == RelayHealth.READY || h == RelayHealth.BAD_TOKEN) {
-                            return@withTimeoutOrNull h
-                        }
-                        delay(RETRY_DELAY_MS)
+            prevRef.get()?.join()
+            connectMutex.withLock {
+                if (connectInFlight.get() > 0) return@withLock
+                try {
+                    val token = tokens()
+                    val initial = probeOnce(agent, token, DEFAULT_PROBE_TIMEOUT_MS)
+                    if (initial == RelayHealth.READY || initial == RelayHealth.NO_PERMISSION) {
+                        setHealth(initial)
+                        LOG.info("warmUp($agent) -> $initial")
+                        return@withLock
                     }
-                    RelayHealth.DOWN
-                } ?: RelayHealth.DOWN
-                _health.value = finalHealth
-                LOG.info("warmUp($agent) -> $finalHealth")
-            } catch (e: CancellationException) {
-                throw e
-            } catch (t: Throwable) {
-                LOG.warning("warmUp($agent) failed: ${t.message}")
-                _health.value = RelayHealth.DOWN
+                    val startResult = starter.start(token, port)
+                    currentCoroutineContext().ensureActive()
+                    val failed = mapStartFailure(startResult)
+                    if (failed != null) {
+                        setHealth(failed)
+                        LOG.info("warmUp($agent) -> $failed")
+                        return@withLock
+                    }
+                    setHealth(RelayHealth.STARTING)
+                    val finalHealth = withTimeoutOrNull(WARMUP_TIMEOUT_MS) {
+                        while (isActive) {
+                            starter.consumeLastResult()?.let { asyncResult ->
+                                mapStartFailure(asyncResult)?.let { return@withTimeoutOrNull it }
+                            }
+                            val h = probeOnce(agent, token, DEFAULT_PROBE_TIMEOUT_MS)
+                            if (h == RelayHealth.READY || h == RelayHealth.BAD_TOKEN || h == RelayHealth.NO_PERMISSION) {
+                                return@withTimeoutOrNull h
+                            }
+                            delay(RETRY_DELAY_MS)
+                        }
+                        RelayHealth.DOWN
+                    } ?: (starter.consumeLastResult()?.let(::mapStartFailure) ?: RelayHealth.DOWN)
+                    setHealth(finalHealth)
+                    LOG.info("warmUp($agent) -> $finalHealth")
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    LOG.warning("warmUp($agent) failed: ${t.message}")
+                    setHealth(RelayHealth.DOWN)
+                }
             }
         }
-        warmUpJob.getAndSet(job)?.cancel()
+        val previous = warmUpJob.getAndSet(job)
+        prevRef.set(previous)
+        previous?.cancel()
         job.start()
+    }
+
+    private fun setHealth(value: RelayHealth) {
+        synchronized(healthLock) {
+            healthEpoch.incrementAndGet()
+            _health.value = value
+        }
+    }
+
+    private fun updateHealthFromProbe(value: RelayHealth, expectedEpoch: Long) {
+        synchronized(healthLock) {
+            if (connectInFlight.get() == 0 && healthEpoch.get() == expectedEpoch) {
+                _health.value = value
+            }
+        }
     }
 
     private suspend fun probeOnce(agent: String, token: String, timeoutMs: Long): RelayHealth {
@@ -369,6 +535,7 @@ class RelayManager(
             is HandshakeResult.Refused -> {
                 if (result.error == ERROR_BAD_TOKEN) RelayHealth.BAD_TOKEN else RelayHealth.DOWN
             }
+            is HandshakeResult.Fatal -> result.health
             is HandshakeResult.IoError, null -> RelayHealth.DOWN
         }
     }
@@ -414,9 +581,19 @@ class RelayManager(
                             HandshakeResult.Refused(err)
                         }
                     }
+                } catch (e: CancellationException) {
+                    closeQuietly(socketRef.get())
+                    if (!cancelled.get() && cont.isActive) {
+                        cont.resumeWithException(e)
+                    }
+                    throw e
                 } catch (e: IOException) {
                     closeQuietly(socketRef.get())
                     HandshakeResult.IoError(e)
+                } catch (t: Throwable) {
+                    closeQuietly(socketRef.get())
+                    val health = if (t is SecurityException) RelayHealth.NO_PERMISSION else RelayHealth.DOWN
+                    HandshakeResult.Fatal(health, t)
                 }
                 if (!cancelled.get() && cont.isActive) {
                     cont.resume(result)
@@ -463,6 +640,7 @@ class RelayManager(
     companion object {
         const val DEFAULT_PORT = 8766
         const val DEFAULT_PROBE_TIMEOUT_MS = 300L
+        const val MAX_CONNECT_TIMEOUT_MS = 20_000L
         private const val LOOPBACK_HOST = "127.0.0.1"
         private const val ERROR_BAD_TOKEN = "bad token"
         private const val MAX_HANDSHAKE_BYTES = 4096

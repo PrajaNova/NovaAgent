@@ -8,16 +8,27 @@ import java.net.ConnectException
 import java.net.InetAddress
 import java.net.Socket
 import java.net.SocketException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import javax.net.SocketFactory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.currentTime
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -28,13 +39,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.Timeout
-import java.util.concurrent.TimeUnit
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class RelayManagerTest {
     @get:Rule val timeout: Timeout = Timeout(5, TimeUnit.SECONDS)
 
     private class FakeSocket(
+        private val onReadEntered: (() -> Unit)? = null,
         private val onLine: (FakeSocket, String) -> Unit,
     ) : Socket() {
         private val incoming = LinkedBlockingQueue<Int>()
@@ -63,6 +74,7 @@ class RelayManagerTest {
 
         override fun getInputStream(): InputStream = object : InputStream() {
             override fun read(): Int {
+                onReadEntered?.invoke()
                 if (isSocketClosed) throw SocketException("Socket closed")
                 val v = incoming.take()
                 if (v == CLOSED_MARKER) throw SocketException("Socket closed")
@@ -134,7 +146,9 @@ class RelayManagerTest {
 
     private class FakeStarter(
         var result: StartResult = StartResult.Started,
-        val onStart: (token: String, port: Int) -> Unit = { _, _ -> },
+        var asyncResult: StartResult? = null,
+        var onConsumeResult: () -> StartResult? = { null },
+        var onStart: (token: String, port: Int) -> Unit = { _, _ -> },
     ) : RelayStarter {
         var calls = 0
             private set
@@ -150,6 +164,9 @@ class RelayManagerTest {
             onStart(token, port)
             return result
         }
+
+        override fun consumeLastResult(): StartResult? =
+            asyncResult?.also { asyncResult = null } ?: onConsumeResult()
     }
 
     @Test fun connectsWhenRelayAlreadyUp() = runTest {
@@ -217,22 +234,43 @@ class RelayManagerTest {
         assertEquals(RelayHealth.BAD_TOKEN, manager.health.value)
     }
 
-    @Test fun probeTimesOutFast() = runTest {
-        val starter = FakeStarter()
-        val sockets = FakeSocketFactory { _, _ ->
-            FakeSocket { _, _ ->
-                // Never answers.
-            }
+    private fun TestScope.awaitLatch(latch: CountDownLatch) {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+        while (latch.count > 0 && System.nanoTime() < deadline) {
+            runCurrent()
+            if (latch.count > 0) Thread.sleep(5)
         }
-        val manager = RelayManager({ "tok-4" }, starter, sockets, port = 8766, io = Dispatchers.IO)
+        assertEquals("Latch timed out", 0L, latch.count)
+    }
 
-        val health = manager.probe("agy", timeoutMs = 300)
+    @Test fun probeTimesOutFast() = runTest {
+        val ioExecutor = Executors.newSingleThreadExecutor()
+        val io = ioExecutor.asCoroutineDispatcher()
+        try {
+            val readEntered = CountDownLatch(1)
+            val starter = FakeStarter()
+            val sockets = FakeSocketFactory { _, _ ->
+                FakeSocket(onReadEntered = { readEntered.countDown() }) { _, _ ->
+                    // Never answers.
+                }
+            }
+            val manager = RelayManager({ "tok-4" }, starter, sockets, port = 8766, io = io)
 
-        assertEquals(RelayHealth.DOWN, health)
-        assertEquals(RelayHealth.DOWN, manager.health.value)
-        assertTrue("Expected virtual time <= 300ms, was $currentTime", currentTime <= 300L)
-        assertTrue(sockets.createdSockets.single().isSocketClosed)
-        assertEquals(0, starter.calls)
+            val probeJob = async { manager.probe("agy", timeoutMs = 300) }
+            awaitLatch(readEntered)
+
+            advanceTimeBy(300)
+            runCurrent()
+            val health = probeJob.await()
+
+            assertEquals(RelayHealth.DOWN, health)
+            assertEquals(RelayHealth.DOWN, manager.health.value)
+            assertEquals(300L, currentTime)
+            assertTrue(sockets.createdSockets.single().isSocketClosed)
+            assertEquals(0, starter.calls)
+        } finally {
+            ioExecutor.shutdownNow()
+        }
     }
 
     @Test fun notInstalledMapsHealth() = runTest {
@@ -374,5 +412,248 @@ class RelayManagerTest {
 
         assertEquals(RelayHealth.READY, manager.health.value)
         assertEquals(1, starter.calls)
+    }
+
+    @Test fun connectCapsTotalWaitAtTwentySeconds() = runTest {
+        val io = StandardTestDispatcher(testScheduler)
+        val starter = FakeStarter(StartResult.Started)
+        val sockets = FakeSocketFactory { _, _ -> throw ConnectException("Connection refused") }
+        val manager = RelayManager({ "tok-cap" }, starter, sockets, port = 8766, io = io)
+
+        val result = manager.connect("agy", timeoutMs = 60_000)
+
+        assertTrue(result.isFailure)
+        assertEquals(20_000L, currentTime)
+        assertEquals(1, starter.calls)
+        assertEquals(RelayHealth.DOWN, manager.health.value)
+    }
+
+    @Test fun connectSharesSingleDeadlineAcrossInitialHandshakeStartAndRetries() = runTest {
+        val ioExecutor = Executors.newSingleThreadExecutor()
+        val io = ioExecutor.asCoroutineDispatcher()
+        try {
+            val initialReadEntered = CountDownLatch(1)
+            val startCalled = CountDownLatch(1)
+            val attemptCount = AtomicInteger(0)
+            val starter = FakeStarter(StartResult.Started).apply {
+                onStart = { _, _ -> startCalled.countDown() }
+            }
+            val sockets = FakeSocketFactory { _, _ ->
+                if (attemptCount.incrementAndGet() == 1) {
+                    FakeSocket(onReadEntered = { initialReadEntered.countDown() }) { _, _ -> }
+                } else {
+                    throw ConnectException("Connection refused")
+                }
+            }
+            val manager = RelayManager({ "tok-deadline" }, starter, sockets, port = 8766, io = io)
+
+            val connectJob = async { manager.connect("agy", timeoutMs = 250) }
+            awaitLatch(initialReadEntered)
+
+            // Burn 150ms in initial handshake, then close initial socket with EOF so starter + retries run.
+            advanceTimeBy(150)
+            sockets.createdSockets.single().pushEof()
+            awaitLatch(startCalled)
+            advanceTimeBy(100)
+            runCurrent()
+
+            val result = connectJob.await()
+            assertTrue(result.isFailure)
+            assertEquals(250L, currentTime)
+            assertEquals(1, starter.calls)
+            assertEquals(RelayHealth.DOWN, manager.health.value)
+        } finally {
+            ioExecutor.shutdownNow()
+        }
+    }
+
+    @Test fun connectMapsAsyncExternalAppsOffFromStarterResult() = runTest {
+        val io = StandardTestDispatcher(testScheduler)
+        val starter = FakeStarter(StartResult.Started).apply {
+            onStart = { _, _ -> asyncResult = StartResult.ExternalAppsOff }
+        }
+        val sockets = FakeSocketFactory { _, _ -> throw ConnectException("Connection refused") }
+        val manager = RelayManager({ "tok-ext" }, starter, sockets, port = 8766, io = io)
+
+        val result = manager.connect("agy", timeoutMs = 5_000)
+
+        assertTrue(result.isFailure)
+        assertEquals(1, starter.calls)
+        assertEquals(RelayHealth.EXTERNAL_APPS_OFF, manager.health.value)
+        assertTrue("Expected early exit before full timeout, was $currentTime", currentTime < 5_000L)
+    }
+
+    @Test fun connectChecksStarterResultOnceAtDeadlineWhenRelayNeverAnswers() = runTest {
+        val io = StandardTestDispatcher(testScheduler)
+        var deliverAtDeadline = false
+        val starter = FakeStarter(
+            result = StartResult.Started,
+            onConsumeResult = {
+                if (deliverAtDeadline) StartResult.ExternalAppsOff else null
+            },
+        )
+        val sockets = FakeSocketFactory { _, _ -> throw ConnectException("Connection refused") }
+        val manager = RelayManager({ "tok-deadline-ext" }, starter, sockets, port = 8766, io = io)
+
+        val job = async { manager.connect("agy", timeoutMs = 250) }
+        advanceTimeBy(250)
+        deliverAtDeadline = true
+        runCurrent()
+
+        val result = job.await()
+        assertTrue(result.isFailure)
+        assertEquals(RelayHealth.EXTERNAL_APPS_OFF, manager.health.value)
+    }
+
+    @Test fun warmUpAndConnectSerializeAndJoinBeforeConnectProceeds() = runBlocking {
+        val inStart = CountDownLatch(1)
+        val releaseStart = CountDownLatch(1)
+        val concurrentStartDetected = AtomicBoolean(false)
+        val activeStarts = AtomicInteger(0)
+        var relayUp = false
+        val starter = object : RelayStarter {
+            var calls = 0
+            override fun start(token: String, port: Int): StartResult {
+                calls++
+                if (activeStarts.incrementAndGet() > 1) concurrentStartDetected.set(true)
+                try {
+                    if (calls == 1) {
+                        inStart.countDown()
+                        releaseStart.await(2, TimeUnit.SECONDS)
+                    }
+                    relayUp = true
+                    return StartResult.Started
+                } finally {
+                    activeStarts.decrementAndGet()
+                }
+            }
+        }
+        val sockets = FakeSocketFactory { _, _ ->
+            if (!relayUp) throw ConnectException("Connection refused")
+            FakeSocket { sock, _ ->
+                sock.pushServerLine("""{"ok":true,"agent":"agy","warm":false}""")
+            }
+        }
+        val manager = RelayManager({ "tok-race" }, starter, sockets, port = 8766, io = Dispatchers.IO)
+
+        manager.warmUp("agy")
+        assertTrue(inStart.await(2, TimeUnit.SECONDS))
+
+        val connectDeferred = async { manager.connect("agy", timeoutMs = 2_000) }
+        delay(50)
+        // connect must have waited for warmUp's start to finish before proceeding.
+        assertEquals(1, starter.calls)
+
+        releaseStart.countDown()
+        val result = connectDeferred.await()
+
+        assertTrue(result.isSuccess)
+        assertTrue(!concurrentStartDetected.get())
+        assertEquals(RelayHealth.READY, manager.health.value)
+        result.getOrThrow().close()
+    }
+
+    @Test fun probeDoesNotOverwriteStartingSetByInFlightConnect() = runBlocking {
+        val retryReadEntered = CountDownLatch(1)
+        var started = false
+        val attempt = AtomicInteger(0)
+        val starter = FakeStarter { _, _ -> started = true }
+        val sockets = FakeSocketFactory { _, _ ->
+            val idx = attempt.incrementAndGet()
+            if (!started) throw ConnectException("Connection refused")
+            if (idx == 2) {
+                // Connect's retry socket: blocks after signalling entry so connect stays in STARTING.
+                FakeSocket(onReadEntered = { retryReadEntered.countDown() }) { _, _ -> }
+            } else {
+                // Probe's socket (or subsequent connect retry): fails immediately.
+                throw ConnectException("Connection refused")
+            }
+        }
+        val manager = RelayManager({ "tok-probe-race" }, starter, sockets, port = 8766, io = Dispatchers.IO)
+
+        val connectJob = launch(Dispatchers.IO) { manager.connect("agy", timeoutMs = 2_000) }
+        assertTrue(retryReadEntered.await(2, TimeUnit.SECONDS))
+        assertEquals(RelayHealth.STARTING, manager.health.value)
+
+        val probeObserved = manager.probe("agy", timeoutMs = 50)
+        assertEquals(RelayHealth.DOWN, probeObserved)
+        assertEquals(RelayHealth.STARTING, manager.health.value)
+
+        connectJob.cancel()
+        connectJob.join()
+    }
+
+    @Test fun probeCancelsAndJoinsInFlightWarmUp() = runBlocking {
+        val inStart = CountDownLatch(1)
+        val releaseStart = CountDownLatch(1)
+        var relayUp = false
+        val starter = FakeStarter { _, _ ->
+            inStart.countDown()
+            releaseStart.await(2, TimeUnit.SECONDS)
+            relayUp = true
+        }
+        val sockets = FakeSocketFactory { _, _ ->
+            if (!relayUp) throw ConnectException("Connection refused")
+            FakeSocket { sock, _ ->
+                sock.pushServerLine("""{"ok":true,"agent":"agy","warm":true}""")
+            }
+        }
+        val manager = RelayManager({ "tok-probe-warm" }, starter, sockets, port = 8766, io = Dispatchers.IO)
+
+        manager.warmUp("agy")
+        assertTrue(inStart.await(2, TimeUnit.SECONDS))
+
+        val probeDeferred = async { manager.probe("agy", timeoutMs = 300) }
+        delay(40)
+        releaseStart.countDown()
+        val observed = probeDeferred.await()
+
+        assertEquals(RelayHealth.READY, observed)
+        assertEquals(RelayHealth.READY, manager.health.value)
+    }
+
+    @Test fun tryHandshakeSecurityExceptionFailsPromptlyAndClosesSocket() = runTest {
+        val io = StandardTestDispatcher(testScheduler)
+        val starter = FakeStarter()
+        val sockets = FakeSocketFactory { _, _ -> throw SecurityException("socket denied") }
+        val manager = RelayManager({ "tok-sec" }, starter, sockets, port = 8766, io = io)
+
+        val result = manager.connect("agy", timeoutMs = 5_000)
+
+        assertTrue(result.isFailure)
+        assertTrue(result.exceptionOrNull() is SecurityException)
+        assertEquals(0, starter.calls)
+        assertEquals(0L, currentTime)
+        assertEquals(RelayHealth.NO_PERMISSION, manager.health.value)
+    }
+
+    @Test fun tryHandshakeNonIoExceptionAfterCreateClosesSocketAndFailsPromptly() = runTest {
+        val io = StandardTestDispatcher(testScheduler)
+        val starter = FakeStarter()
+        val sockets = FakeSocketFactory { _, _ ->
+            FakeSocket { _, _ ->
+                throw IllegalStateException("unexpected failure")
+            }
+        }
+        val manager = RelayManager({ "tok-ise" }, starter, sockets, port = 8766, io = io)
+
+        val result = manager.connect("agy", timeoutMs = 5_000)
+
+        assertTrue(result.isFailure)
+        assertEquals(0, starter.calls)
+        assertEquals(0L, currentTime)
+        assertEquals(RelayHealth.DOWN, manager.health.value)
+        assertTrue(sockets.createdSockets.single().isSocketClosed)
+    }
+
+    @Test fun socketRelayTransportCloseBeforeReadDoesNotHang() = runTest {
+        val sock = FakeSocket { _, _ -> }
+        val transport = SocketRelayTransport(sock, StandardTestDispatcher(testScheduler))
+
+        transport.close()
+        val lines = transport.incoming.toList()
+
+        assertEquals(emptyList<String>(), lines)
+        assertTrue(sock.isSocketClosed)
     }
 }

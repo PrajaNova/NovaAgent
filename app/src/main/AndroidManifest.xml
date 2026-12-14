@@ -35,5 +35,9 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
+
+        <receiver
+            android:name=".agent.relay.TermuxResultReceiver"
+            android:exported="false" />
     </application>
 </manifest>
