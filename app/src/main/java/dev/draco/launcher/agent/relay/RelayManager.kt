@@ -578,7 +578,8 @@ class RelayManager(
                 if (connectInFlight.get() > 0) return@withLock
                 try {
                     val token = tokens()
-                    val initial = probeOnce(agent, token, DEFAULT_PROBE_TIMEOUT_MS)
+                    // "start": the relay also pre-starts agy, so the first turn skips its launch.
+                    val initial = probeOnce(agent, token, DEFAULT_PROBE_TIMEOUT_MS, start = true)
                     if (initial == RelayHealth.READY || initial == RelayHealth.NO_PERMISSION) {
                         setHealth(initial)
                         LOG.info("warmUp($agent) -> $initial")
@@ -598,7 +599,7 @@ class RelayManager(
                             starter.consumeLastResult()?.let { asyncResult ->
                                 mapStartFailure(asyncResult)?.let { return@withTimeoutOrNull it }
                             }
-                            val h = probeOnce(agent, token, DEFAULT_PROBE_TIMEOUT_MS)
+                            val h = probeOnce(agent, token, DEFAULT_PROBE_TIMEOUT_MS, start = true)
                             if (h == RelayHealth.READY || h == RelayHealth.BAD_TOKEN || h == RelayHealth.NO_PERMISSION) {
                                 return@withTimeoutOrNull h
                             }
@@ -641,9 +642,9 @@ class RelayManager(
      * Health check with the relay's non-attaching `ping`: a plain handshake would attach and evict
      * the client of a running turn (final-review C1).
      */
-    private suspend fun probeOnce(agent: String, token: String, timeoutMs: Long): RelayHealth {
+    private suspend fun probeOnce(agent: String, token: String, timeoutMs: Long, start: Boolean = false): RelayHealth {
         val result = withTimeoutOrNull(timeoutMs) {
-            tryHandshake(agent, token, timeoutMs, control = CONTROL_PING)
+            tryHandshake(agent, token, timeoutMs, control = CONTROL_PING, start = start)
         }
         return when (result) {
             is HandshakeResult.Ok -> {
@@ -663,6 +664,8 @@ class RelayManager(
         token: String,
         readTimeoutMs: Long,
         control: String? = null,
+        /** With [CONTROL_PING]: ask the relay to pre-start the agent process. */
+        start: Boolean = false,
     ): HandshakeResult =
         suspendCancellableCoroutine { cont ->
             val socketRef = AtomicReference<Socket?>(null)
@@ -679,6 +682,7 @@ class RelayManager(
                         put("token", token)
                         put("agent", agent)
                         if (control != null) put("control", control)
+                        if (start) put("start", true)
                     }.toString() + "\n"
                     val out = socket.getOutputStream()
                     out.write(hello.toByteArray(Charsets.UTF_8))

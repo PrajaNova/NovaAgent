@@ -677,6 +677,30 @@ class DracoRelayTest(unittest.TestCase):
         # Still cold: a ping never starts the agent.
         self.assertFalse(self._ping()["warm"])
 
+    def test_ping_with_start_prestarts_agent_without_attaching(self) -> None:
+        c = LineSocket("127.0.0.1", self.port)
+        try:
+            c.send_json({"token": TEST_TOKEN, "control": "ping", "agent": "agy", "start": True})
+            self.assertEqual(c.recv_json(), {"ok": True, "warm": False, "signedIn": None})
+        finally:
+            c.close()
+        self.assertTrue(self._ping()["warm"])
+        # The pre-started agent is the one the next client gets (warm attach, same process).
+        c1, r1 = self._connect_and_handshake()
+        try:
+            self.assertTrue(r1["warm"])
+            pid = self._rpc(c1, 1, "stats")["result"]["pid"]
+            c2 = LineSocket("127.0.0.1", self.port)
+            try:
+                c2.send_json({"token": TEST_TOKEN, "control": "ping", "agent": "agy", "start": True})
+                self.assertTrue(c2.recv_json()["warm"])
+            finally:
+                c2.close()
+            # Still attached, same agent.
+            self.assertEqual(self._rpc(c1, 2, "stats")["result"]["pid"], pid)
+        finally:
+            c1.close()
+
     def test_ping_bad_token_and_unknown_agent_refused(self) -> None:
         self.assertEqual(self._ping(token="nope"), {"ok": False, "error": "bad token"})
         self.assertEqual(self._ping(agent="nope"), {"ok": False, "error": "unknown agent"})

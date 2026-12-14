@@ -275,7 +275,8 @@ class RelayManagerTest {
                         if (obeysShutdown) running = false
                     }
                     control == "ping" -> {
-                        synchronized(events) { events += "ping" }
+                        val start = hello["start"]?.jsonPrimitive?.content == "true"
+                        synchronized(events) { events += if (start) "ping+start" else "ping" }
                         sock.pushServerLine("""{"ok":true,"warm":true,"signedIn":$signedIn}""")
                     }
                     else -> {
@@ -300,12 +301,13 @@ class RelayManagerTest {
         assertEquals(RelayHealth.READY, manager.probe("agy", timeoutMs = 1_000))
         manager.warmUp("agy")
         var waited = 0
-        while (synchronized(relay.events) { relay.events.count { it == "ping" } } < 2 && waited < 2_000) {
+        while (synchronized(relay.events) { relay.events.size } < 3 && waited < 2_000) {
             delay(10)
             waited += 10
         }
 
-        assertEquals(listOf("attach", "ping", "ping"), synchronized(relay.events) { relay.events.toList() })
+        // A probe only checks; the warm-up also pre-starts agy. Neither attaches.
+        assertEquals(listOf("attach", "ping", "ping+start"), synchronized(relay.events) { relay.events.toList() })
         assertTrue(relay.attached === live)
         assertFalse(live.isSocketClosed)
         assertEquals(0, starter.calls)
@@ -360,7 +362,7 @@ class RelayManagerTest {
         }
         assertEquals(RelayHealth.READY, manager.health.value)
         assertEquals(RelayHealth.READY, manager.checkHealth("agy"))
-        assertEquals(listOf("ping", "ping"), synchronized(relay.events) { relay.events.toList() })
+        assertEquals(listOf("ping+start", "ping"), synchronized(relay.events) { relay.events.toList() })
     }
 
     @Test fun connectionLostMarksHealthDown() = runTest {

@@ -374,8 +374,11 @@ class AgentSession:
         self._init_waiters: list[tuple[ClientConn, Any]] = []
         self._active_client: ClientConn | None = None
 
-    def attach_client(self, client: ClientConn) -> bool:
-        """Attach a verified client, replacing any previous one. Returns warm state."""
+    def attach_client(self, client: ClientConn, hello: Any = None) -> bool:
+        """Attach a verified client, replacing any previous one. Returns warm state.
+
+        ``hello(warm)`` builds the handshake reply; it is sent before the client is published as
+        active, so agent output can never reach the client ahead of it."""
         with self._attach_lock:
             with self._lock:
                 old_client = self._active_client
@@ -393,12 +396,24 @@ class AgentSession:
                 warm = self._proc is not None and self._proc.poll() is None
                 if not warm:
                     self._start_proc_locked()
+                if hello is not None:
+                    client.send((json.dumps(hello(warm)) + "\n").encode("utf-8"))
                 self._active_client = client
                 return warm
 
     def is_warm(self) -> bool:
         with self._lock:
             return self._proc is not None and self._proc.poll() is None
+
+    def ensure_started(self) -> bool:
+        """Starts the agent process if it isn't running, without touching the attached client.
+        Returns whether it was already running."""
+        with self._attach_lock:
+            with self._lock:
+                if self._proc is not None and self._proc.poll() is None:
+                    return True
+                self._start_proc_locked()
+                return False
 
     def detach_client(self, client: ClientConn) -> None:
         with self._lock:
@@ -749,18 +764,19 @@ class RelayRequestHandler(socketserver.BaseRequestHandler):
                 return
 
             if hello.get("control") == "ping":
-                # Health check: never attaches, so it can't evict a client mid-turn or start the agent.
-                _send_json_line(
-                    sock,
-                    {"ok": True, "warm": session.is_warm(), "signedIn": agent_signed_in(agent_name)},
-                )
+                # Health check: never attaches, so it can't evict a client mid-turn. With "start" it
+                # also pre-starts the agent process (Draco's warm-up); "warm" is the state before that.
+                warm = session.ensure_started() if hello.get("start") is True else session.is_warm()
+                _send_json_line(sock, {"ok": True, "warm": warm, "signedIn": agent_signed_in(agent_name)})
                 return
 
             sock.settimeout(None)
             client = ClientConn(sock)
-            warm = session.attach_client(client)
-            hello_reply = {"ok": True, "agent": agent_name, "warm": warm, "signedIn": agent_signed_in(agent_name)}
-            client.send((json.dumps(hello_reply) + "\n").encode("utf-8"))
+            signed_in = agent_signed_in(agent_name)
+            session.attach_client(
+                client,
+                lambda warm: {"ok": True, "agent": agent_name, "warm": warm, "signedIn": signed_in},
+            )
 
             while True:
                 too_big = False
