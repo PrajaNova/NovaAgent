@@ -3,7 +3,9 @@ package dev.draco.launcher
 import android.app.Application
 import androidx.datastore.preferences.preferencesDataStore
 import dev.draco.launcher.agent.exec.ContactResolver
+import dev.draco.launcher.agent.ToolRegistry
 import dev.draco.launcher.agent.exec.SystemActions
+import dev.draco.launcher.agent.exec.ToolExecutor
 import dev.draco.launcher.apps.AppLauncher
 import dev.draco.launcher.apps.AppRepository
 import dev.draco.launcher.apps.LauncherAppsSource
@@ -40,6 +42,11 @@ object AppGraph {
     lateinit var notesRepository: NotesRepository
         private set
 
+    val toolRegistry = ToolRegistry()
+
+    lateinit var toolExecutor: ToolExecutor
+        private set
+
     private var schedulerFactory: Lazy<ReminderScheduler>? = null
 
     /** Created on first use so WorkManager is not touched during app startup. */
@@ -58,5 +65,15 @@ object AppGraph {
             System::currentTimeMillis,
         )
         schedulerFactory = lazy { ReminderScheduler(WorkManager.getInstance(app)) }
+        toolExecutor = ToolExecutor(
+            context = app,
+            registry = toolRegistry,
+            apps = appRepository,
+            appActions = appLauncher,
+            contacts = contactResolver,
+            system = systemActions,
+            notes = notesRepository,
+            reminders = { reminderScheduler },
+        )
     }
 }
