@@ -14,7 +14,6 @@ import dev.draco.launcher.agent.ToolCall
 import dev.draco.launcher.agent.TurnEngine
 import dev.draco.launcher.agent.TurnEvent
 import dev.draco.launcher.agent.acp.AcpEvent
-import dev.draco.launcher.agent.acp.ContentBlock
 import dev.draco.launcher.agent.mcp.McpToolResult
 import dev.draco.launcher.agent.relay.RelayHealth
 import dev.draco.launcher.agent.exec.AssistantHandoff
@@ -33,6 +32,10 @@ import dev.draco.launcher.settings.CloudProvider
 import dev.draco.launcher.settings.LauncherSettings
 import dev.draco.launcher.settings.MAX_FAVORITES
 import dev.draco.launcher.settings.SettingsRepository
+import dev.draco.launcher.ui.chat.ChatMedia
+import dev.draco.launcher.ui.chat.chatMediaOf
+import dev.draco.launcher.ui.chat.extractFileCardsFromText
+import dev.draco.launcher.ui.chat.normalizedPathKey
 import java.time.LocalDateTime
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -99,8 +102,8 @@ sealed interface AgentCard {
         val thoughts: String = "",
         /** Tool-call rows, oldest first, updated in place by id. */
         val progress: List<ProgressRow> = emptyList(),
-        /** Placeholder chips in Phase 1; rendered inline in Phase 2. */
-        val media: List<MediaChip> = emptyList(),
+        /** Images and file cards attached by the agent or detected in the final reply. */
+        val media: List<ChatMedia> = emptyList(),
         /** Every permission request of this turn, oldest first; answered ones keep their answer. */
         val permissions: List<PermissionPrompt> = emptyList(),
         /** Active MCP tool card waiting for user action (Confirm / ChooseContact / NeedsPermission). */
@@ -130,8 +133,6 @@ sealed interface AgentCard {
 }
 
 data class ProgressRow(val id: String, val title: String, val status: String)
-
-data class MediaChip(val label: String, val kind: String)
 
 /** An agent permission request shown on a [AgentCard.Stream]. */
 data class PermissionPrompt(
@@ -224,16 +225,6 @@ private val PRETTY_JSON = Json {
 
 /** Longest permission detail shown before "Show all". */
 internal const val PERMISSION_DETAIL_MAX = 600
-
-internal fun mediaChipOf(block: ContentBlock): MediaChip = when (block) {
-    is ContentBlock.Image -> MediaChip("Image · ${block.mimeType}", "image")
-    is ContentBlock.ResourceLink -> MediaChip(block.name.ifBlank { block.uri.substringAfterLast('/') }, "file")
-    is ContentBlock.Resource -> MediaChip(block.uri.substringAfterLast('/').ifBlank { block.uri }, "file")
-    is ContentBlock.Text -> MediaChip(block.text.take(MEDIA_LABEL_MAX), "text")
-    is ContentBlock.Unknown -> MediaChip(block.type, "other")
-}
-
-private const val MEDIA_LABEL_MAX = 40
 
 /** Item in the home agent chat thread. */
 sealed interface ThreadItem {
@@ -673,7 +664,18 @@ class HomeViewModel(
                 val at = s.progress.indexOfFirst { it.id == ev.id }
                 s.copy(progress = if (at < 0) s.progress + row else s.progress.toMutableList().apply { this[at] = row })
             }
-            is TurnEvent.Media -> updateStream(turnId, input) { it.copy(media = it.media + mediaChipOf(ev.block)) }
+            is TurnEvent.Media -> chatMediaOf(ev.block)?.let { item ->
+                updateStream(turnId, input) { s ->
+                    if (item is ChatMedia.File && s.media.any {
+                            it is ChatMedia.File && normalizedPathKey(it.model.path) == normalizedPathKey(item.model.path)
+                        }
+                    ) {
+                        s
+                    } else {
+                        s.copy(media = s.media + item)
+                    }
+                }
+            }
             is TurnEvent.Permission -> {
                 // Queue it: the agent waits on every request, so none may be dropped.
                 updateStream(turnId, input) { s ->
@@ -695,7 +697,21 @@ class HomeViewModel(
                 if (card is AgentCard.Working) {
                     finishTurn(turnId, AgentCard.Status(NO_REPLY_TEXT))
                 } else {
-                    updateStream(turnId) { it.copy(running = false, status = null, toolCard = null, queuedTools = 0) }
+                    updateStream(turnId) { s ->
+                        val existingPaths = s.media.mapNotNull {
+                            (it as? ChatMedia.File)?.model?.path?.let(::normalizedPathKey)
+                        }.toSet()
+                        val textFiles = extractFileCardsFromText(s.text)
+                            .filter { normalizedPathKey(it.path) !in existingPaths }
+                            .map { ChatMedia.File(it) }
+                        s.copy(
+                            running = false,
+                            status = null,
+                            toolCard = null,
+                            queuedTools = 0,
+                            media = s.media + textFiles,
+                        )
+                    }
                     clearActionable(turnId)
                 }
             }

@@ -1612,4 +1612,57 @@ class HomeViewModelAgentTest {
         assertEquals(Triple(turn, Manifest.permission.READ_CONTACTS, thirdPerm.requestSeq), thirdKey)
         assertTrue(thirdKey != firstKey && thirdKey != secondKey)
     }
+
+    // ---- Stage 2 Phase 2 Task 4: Images and file cards ----
+
+    @Test fun streamExtractsTextPathsOnDoneAndDeduplicatesMedia() = runTest(dispatcher) {
+        val script = engine.script("find files")
+        val vm = vm()
+        val turn = send(vm, "find files")
+        script.send(
+            TurnEvent.Media(
+                dev.draco.launcher.agent.acp.ContentBlock.ResourceLink(
+                    uri = "file:///sdcard/Download/a.pdf",
+                    name = "a.pdf",
+                    mimeType = "application/pdf",
+                    size = 2048L,
+                ),
+            ),
+        )
+        script.send(
+            TurnEvent.TextDelta(
+                "Found /storage/emulated/0/Download/a.pdf and /sdcard/Documents/notes.txt, " +
+                    "skipping /sdcard/.hidden/secret.txt and /sdcard/../etc/passwd.",
+            ),
+        )
+        runCurrent()
+
+        val mid = vm.cardOf(turn) as AgentCard.Stream
+        assertEquals(listOf("a.pdf"), mid.media.map { it.label })
+
+        script.send(TurnEvent.Done); runCurrent()
+        val done = vm.cardOf(turn) as AgentCard.Stream
+        assertEquals(listOf("a.pdf", "notes.txt"), done.media.map { it.label })
+        val firstFile = done.media[0] as dev.draco.launcher.ui.chat.ChatMedia.File
+        assertEquals("2 KB", firstFile.model.sizeLabel)
+    }
+
+    @Test fun streamKeepsImageMediaAndFileMediaInOrder() = runTest(dispatcher) {
+        val script = engine.script("show screenshot")
+        val vm = vm()
+        val turn = send(vm, "show screenshot")
+        script.send(
+            TurnEvent.Media(
+                dev.draco.launcher.agent.acp.ContentBlock.Image("image/png", "AAAA"),
+            ),
+        )
+        script.send(TurnEvent.TextDelta("Also saved /sdcard/Pictures/shot.png"))
+        script.send(TurnEvent.Done); runCurrent()
+
+        val done = vm.cardOf(turn) as AgentCard.Stream
+        assertEquals(2, done.media.size)
+        assertTrue(done.media[0] is dev.draco.launcher.ui.chat.ChatMedia.Image)
+        assertTrue(done.media[1] is dev.draco.launcher.ui.chat.ChatMedia.File)
+        assertEquals("shot.png", done.media[1].label)
+    }
 }

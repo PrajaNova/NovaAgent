@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.draco.launcher.agent.Source
 import dev.draco.launcher.agent.exec.ContactOption
+import dev.draco.launcher.ui.chat.MediaCardsList
 import dev.draco.launcher.ui.glass.GlassCard
 import dev.draco.launcher.ui.glass.GlassIcons
 import dev.draco.launcher.ui.glass.PillButton
@@ -457,26 +458,10 @@ private fun StreamCardBody(
     }
 
     if (card.media.isNotEmpty()) {
-        Spacer(Modifier.height(10.dp))
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            for (chip in card.media) {
-                Text(
-                    chip.label,
-                    color = g.fg,
-                    fontSize = 12.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(g.circle)
-                        .border(1.dp, g.circleBorder, RoundedCornerShape(50))
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                )
-            }
+        if (card.text.isNotEmpty() || card.progress.isNotEmpty() || card.thoughts.isNotBlank() || statusLine != null) {
+            Spacer(Modifier.height(10.dp))
         }
+        MediaCardsList(card.media)
     }
 
     card.failed?.let { failure ->
