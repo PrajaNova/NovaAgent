@@ -6,6 +6,11 @@ import dev.draco.launcher.agent.exec.SystemActions
 import dev.draco.launcher.apps.AppLauncher
 import dev.draco.launcher.apps.AppRepository
 import dev.draco.launcher.apps.LauncherAppsSource
+import androidx.room.Room
+import androidx.work.WorkManager
+import dev.draco.launcher.notes.NotesDb
+import dev.draco.launcher.notes.NotesRepository
+import dev.draco.launcher.notes.ReminderScheduler
 import dev.draco.launcher.settings.SettingsRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -28,11 +33,25 @@ object AppGraph {
     lateinit var systemActions: SystemActions
         private set
 
+    lateinit var notesRepository: NotesRepository
+        private set
+
+    private var schedulerFactory: Lazy<ReminderScheduler>? = null
+
+    /** Created on first use so WorkManager is not touched during app startup. */
+    val reminderScheduler: ReminderScheduler
+        get() = schedulerFactory!!.value
+
     fun init(app: Application) {
         if (::appRepository.isInitialized) appRepository.stop()
         appRepository = AppRepository(LauncherAppsSource(app), scope, Dispatchers.IO)
         appLauncher = AppLauncher(app)
         settingsRepository = SettingsRepository(app.settingsDataStore)
         systemActions = SystemActions(app)
+        notesRepository = NotesRepository(
+            Room.databaseBuilder(app, NotesDb::class.java, "notes.db").build().dao(),
+            System::currentTimeMillis,
+        )
+        schedulerFactory = lazy { ReminderScheduler(WorkManager.getInstance(app)) }
     }
 }
