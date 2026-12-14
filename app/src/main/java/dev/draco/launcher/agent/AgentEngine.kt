@@ -471,7 +471,7 @@ class AgentEngine(
         Source.NANO -> "Thinking…"
         Source.CLOUD_GEMINI -> "Asking Gemini…"
         Source.CLOUD_CLAUDE -> "Asking Claude…"
-        Source.LOCAL, Source.TERMUX_AGY -> null
+        Source.LOCAL, Source.AGY -> null
     }
 
     companion object {

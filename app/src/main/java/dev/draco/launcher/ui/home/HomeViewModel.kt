@@ -745,7 +745,7 @@ class HomeViewModel(
         Source.NANO -> "Thinking…"
         Source.CLOUD_CLAUDE -> "Asking Claude…"
         Source.CLOUD_GEMINI -> "Asking Gemini (cloud)…"
-        Source.TERMUX_AGY -> "Asking Antigravity…"
+        Source.AGY -> "Asking agy…"
         Source.LOCAL -> null
     }
 
