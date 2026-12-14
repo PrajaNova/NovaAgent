@@ -74,7 +74,8 @@ This is a personal project, built for the owner's own phone.
 └─────────────────────────┘
 ```
 
-- Swipe up anywhere, or tap the bar while it's empty, to open the **all-apps list** with the keyboard up.
+- **Swipe up** anywhere to open the **all-apps drawer**. This is the only way to open it.
+- **Tap the agent bar** to open the agent input right there on home, with the keyboard up. Live app matches appear just above the bar, and sending runs the command. Back or tapping outside closes it. *(Owner change 2026-12-14.)*
 - Swipe down to open the notification shade. *(Uses the hidden `StatusBarManager.expandNotificationsPanel` method, called by reflection, with the `EXPAND_STATUS_BAR` permission. Test this early on the S26 Ultra. If it doesn't work, drop the gesture. Stage 1 never adds an accessibility service for it. Settled by the builder check.)*
 - Double-tap the empty area to lock the screen. *(Builder's call: on Android 9+ a launcher can only lock the screen through an accessibility service. If that would force accessibility access in Stage 1, drop this gesture. Owner decision: optional, fine to drop.)*
 - Long-press the empty area to open launcher settings.
