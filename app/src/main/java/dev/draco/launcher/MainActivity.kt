@@ -110,17 +110,21 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         lifecycleScope.launch {
             val s = AppGraph.settingsRepository.settings.first()
-            if (s.brain == Brain.AGY || s.brain == Brain.AUTO) {
-                AppGraph.relayManager.warmUp("agy")
+            // Not while a turn runs or the session is warm: nothing to warm, and no extra relay traffic.
+            if ((s.brain == Brain.AGY || s.brain == Brain.AUTO) && !AppGraph.agentEngine.isBusy) {
+                AppGraph.relayManager.warmUp(AgentEngine.AGENT)
             }
         }
     }
 
     override fun onNewIntent(intent: Intent) {
+        // Home while Draco was already in front (focused, not brought forward from another app),
+        // as Launcher3 does. Coming back from another app must not clear the thread (final-review I1).
+        val alreadyHome = hasWindowFocus() && (intent.flags and Intent.FLAG_ACTIVITY_BROUGHT_TO_FRONT) == 0
         super.onNewIntent(intent)
         if (intent.action == Intent.ACTION_MAIN && intent.hasCategory(Intent.CATEGORY_HOME)) {
             showSettings = false
-            vm.onHomePressed()
+            vm.onHomePressed(alreadyHome)
         }
     }
 

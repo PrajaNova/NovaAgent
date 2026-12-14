@@ -114,7 +114,9 @@ Stage 2 replaces the bridge design. It reuses whatever is sound: the voice/setti
 - **Claude Code:** Anthropic ships no Android build, and plain-Termux installs break on recent versions. Install it inside **Ubuntu via proot-distro** and run Claude Code's ACP adapter from there. The relay launches it with `proot-distro login ubuntu -- <claude acp command>`.
   - **Phase-1 spike:** confirm the adapter's current package name and that it runs under proot on the S26. If it can't run, the picker hides Claude Code and says why.
 - **The relay keeps one warm process per agent** and restarts it if it dies.
-- `termux-wake-lock` runs while the relay is up, so Android doesn't kill it.
+- `termux-wake-lock` is held only while agy is replying: from `session/prompt` until its final response, and while a permission request is waiting for an answer. It is released about 10 s after the last reply (owner decision, battery). The idle relay holds no lock. On exit the relay unlocks (only if it holds the lock) before it closes its ports.
+- `{"token","control":"ping","agent"}` is a health check that never attaches: it replies `{"ok":true,"warm":<bool>,"signedIn":<bool|null>}` and closes, so probes can't evict a running turn. Draco's warm-up adds `"start":true`, which also pre-starts the agent process (still without attaching).
+- Relay and agy output goes to `~/.draco-relay.log` (rotated at 1 MB, one `.1` copy), not to Termux's command-result buffer.
 - **Setup:** an updated `termux/setup_termux.sh` installs:
   - the relay
   - optionally proot Ubuntu and Claude Code

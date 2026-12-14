@@ -25,6 +25,9 @@ sealed interface PolicyDecision {
  * complex, obfuscated, path-qualified, env-prefixed, or containing risky commands falls back to
  * [PolicyDecision.AlwaysAsk]; other simple non-risky programs fall back to [PolicyDecision.Ask]
  * with a null key.
+ *
+ * Non-shell tools (file reads, searches, fetches, anything else) always ask without "Always allow";
+ * `tool:` allow-list keys are ignored. `phone_shell` is only unwrapped for the relay (`draco-phone`).
  */
 object PermissionPolicy {
     private val RISKY_WORDS = setOf(
@@ -53,8 +56,13 @@ object PermissionPolicy {
         "killall",
     )
 
-    private val READ_ONLY_KINDS = setOf("read", "search", "think", "fetch")
-    private val READ_ONLY_TOOLS = setOf("find_files", "read_file_text")
+    private const val RELAY_SERVER = "draco-phone"
+
+    /** A wrapper without a server field is the relay only for these (agy's older shape). */
+    private val RELAY_TOOLS = setOf("find_files", "read_file_text", "phone_shell")
+    private val SERVER_FIELDS = listOf("ServerName", "serverName", "server_name")
+    private val SHELL_NAMES = setOf("phone_shell", "run_command", "execute")
+    /** Tools that run shell commands; without an extractable command they always ask. */
     private val SHELL_WRAPPER_TOOLS = setOf("phone_shell", "run_command", "call_mcp_tool", "execute")
 
     private val SAFE_AUTO_PROGRAMS = setOf(
@@ -63,7 +71,6 @@ object PermissionPolicy {
         "termux-telephony-deviceinfo",
         "termux-audio-info",
         "termux-info",
-        "termux-notification-list",
         "ls",
         "cat",
         "head",
@@ -86,8 +93,6 @@ object PermissionPolicy {
         "getprop",
     )
 
-    private val SUDO_ARG_FLAGS = setOf("-u", "-g", "-C", "-p", "-h", "-r", "-t", "-U", "-T")
-    private val ENV_ASSIGN_RE = Regex("^[A-Za-z_][A-Za-z0-9_]*=.*", RegexOption.DOT_MATCHES_ALL)
     private val WORD_BOUNDARY_RISKY_RE = Regex(
         "(?:^|[^A-Za-z0-9_-])(" +
             RISKY_WORDS.joinToString("|") { Regex.escape(it) } +
@@ -108,21 +113,35 @@ object PermissionPolicy {
         val toolName = toolNameOf(req)
         val isShellTool = toolName in SHELL_WRAPPER_TOOLS ||
             req.toolCall.kind == "execute" ||
-            (req.toolCall.title.trim() == "call_mcp_tool" && toolName == null)
+            (isMcpWrapper(req) && toolName == null)
         if (isShellTool) {
             return PolicyDecision.AlwaysAsk
         }
-        val isReadOnly = req.toolCall.kind in READ_ONLY_KINDS ||
-            (req.toolCall.kind == "other" && toolName in READ_ONLY_TOOLS)
-        if (isReadOnly && toolName != null) {
-            val key = "tool:$toolName"
-            if (key in allowList) {
-                val optionId = allowOnceOptionId(req.options)
-                if (optionId != null) return PolicyDecision.AutoAllow(optionId)
-            }
-            return PolicyDecision.Ask(key)
-        }
+        // Every non-shell tool (file reads included) asks each time: no always-allow, and stored
+        // `tool:` keys are ignored. Argument-based scoping proved too easy to decoy.
         return PolicyDecision.Ask(null)
+    }
+
+    private fun wrapperArgsOf(raw: JsonObject): JsonObject? =
+        when (val argsElem = raw["Arguments"] ?: raw["arguments"]) {
+            is JsonObject -> argsElem
+            is JsonPrimitive if argsElem.isString -> runCatching {
+                AcpProtocol.json.parseToJsonElement(argsElem.content) as? JsonObject
+            }.getOrNull()
+            else -> null
+        }
+
+    /**
+     * Whether the wrapper targets the relay. An explicit server field (any spelling) must say
+     * [RELAY_SERVER]; an absent one counts only for the relay's own tool names (agy's older shape).
+     */
+    private fun isRelayServer(raw: JsonObject): Boolean {
+        val fields = SERVER_FIELDS.filter { raw.containsKey(it) }
+        if (fields.isEmpty()) {
+            val toolName = (raw.str("ToolName") ?: raw.str("toolName"))?.trim()
+            return toolName in RELAY_TOOLS
+        }
+        return fields.all { raw.str(it)?.trim() == RELAY_SERVER }
     }
 
     private fun decideShell(
@@ -166,15 +185,11 @@ object PermissionPolicy {
     fun shellCommandOf(req: AcpEvent.PermissionRequest): String? {
         val raw = req.toolCall.rawInput as? JsonObject ?: return null
         val title = req.toolCall.title.trim()
-        if (title == "call_mcp_tool") {
+        if (isMcpWrapper(req)) {
+            // Another MCP server's phone_shell/run_command is not ours: no command, so it always asks.
+            if (!isRelayServer(raw)) return null
             val toolName = (raw.str("ToolName") ?: raw.str("toolName"))?.trim()
-            val argsObj = when (val argsElem = raw["Arguments"] ?: raw["arguments"]) {
-                is JsonObject -> argsElem
-                is JsonPrimitive if argsElem.isString -> runCatching {
-                    AcpProtocol.json.parseToJsonElement(argsElem.content) as? JsonObject
-                }.getOrNull()
-                else -> null
-            } ?: return null
+            val argsObj = wrapperArgsOf(raw) ?: return null
             return when (toolName) {
                 "phone_shell" -> argsObj.str("command")?.takeIf { it.isNotBlank() }
                 "run_command", "execute" -> (
@@ -185,53 +200,32 @@ object PermissionPolicy {
                 else -> null
             }
         }
-        if (title == "run_command" || req.toolCall.kind == "execute") {
+        // Only shell tools carry a command; another tool's "command" field is just data.
+        val isShell = req.toolCall.kind == "execute" || title in SHELL_NAMES || req.toolCall.name in SHELL_NAMES
+        if (!isShell) return null
+        if (title == "run_command" || req.toolCall.name == "run_command" || req.toolCall.kind == "execute") {
             (raw.str("CommandLine") ?: raw.str("commandLine"))?.takeIf { it.isNotBlank() }?.let { return it }
         }
         raw.str("command")?.takeIf { it.isNotBlank() }?.let { return it }
         return null
     }
 
-    /** Returns the primary program name after stripping env assignments and `sudo`, for display. */
-    fun programOf(command: String): String? {
-        val words = splitDisplayWords(command)
-        var idx = 0
-        while (idx < words.size) {
-            val word = words[idx]
-            if (ENV_ASSIGN_RE.matches(word)) {
-                idx++
-                continue
-            }
-            val base = word.substringAfterLast('/')
-            if (base == "sudo") {
-                idx++
-                while (idx < words.size) {
-                    val opt = words[idx]
-                    when {
-                        opt in SUDO_ARG_FLAGS -> idx += 2
-                        opt == "--" -> {
-                            idx++
-                            break
-                        }
-                        opt.startsWith("-") -> idx++
-                        else -> break
-                    }
-                }
-                continue
-            }
-            return base.takeIf { it.isNotEmpty() }
-        }
-        return null
-    }
-
-    private fun toolNameOf(req: AcpEvent.PermissionRequest): String? {
-        val title = req.toolCall.title.trim()
-        if (title == "call_mcp_tool") {
+    /** The tool being called: the MCP tool inside `call_mcp_tool`, else the tool title. */
+    fun toolNameOf(req: AcpEvent.PermissionRequest): String? {
+        if (isMcpWrapper(req)) {
             val raw = req.toolCall.rawInput as? JsonObject ?: return null
             return (raw.str("ToolName") ?: raw.str("toolName"))?.trim()?.takeIf { it.isNotEmpty() }
         }
-        return title.takeIf { it.isNotEmpty() }
+        // agy's `name` is the tool id; its title is display text such as "File <path>".
+        return req.toolCall.name ?: req.toolCall.title.trim().takeIf { it.isNotEmpty() }
     }
+
+    /**
+     * agy's MCP wrapper: title `call_mcp_tool` (older shape), or `name: "call_mcp_tool"` with title
+     * "MCP Tool <tool>" (captured from `agy acp` on-device).
+     */
+    private fun isMcpWrapper(req: AcpEvent.PermissionRequest): Boolean =
+        req.toolCall.title.trim() == "call_mcp_tool" || req.toolCall.name == "call_mcp_tool"
 
     private fun allowOnceOptionId(options: List<PermissionOption>): String? =
         options.firstOrNull { it.kind == "allow_once" }?.optionId
@@ -287,71 +281,5 @@ object PermissionPolicy {
             }
         }
         return SimpleCommand(program, args)
-    }
-
-    private fun splitDisplayWords(input: String): List<String> {
-        val words = mutableListOf<String>()
-        val cur = StringBuilder()
-        var hasWord = false
-        var i = 0
-        val n = input.length
-
-        fun flush() {
-            if (hasWord) {
-                words += cur.toString()
-                cur.clear()
-                hasWord = false
-            }
-        }
-
-        while (i < n) {
-            when (val ch = input[i]) {
-                ' ', '\t', '\n', '\r', ';', '|', '&', '(', ')', '<', '>' -> {
-                    flush()
-                    i++
-                }
-                '\'' -> {
-                    hasWord = true
-                    val close = input.indexOf('\'', i + 1)
-                    if (close == -1) {
-                        cur.append(input.substring(i + 1))
-                        i = n
-                    } else {
-                        cur.append(input.substring(i + 1, close))
-                        i = close + 1
-                    }
-                }
-                '"' -> {
-                    hasWord = true
-                    i++
-                    while (i < n && input[i] != '"') {
-                        if (input[i] == '\\' && i + 1 < n) {
-                            cur.append(input[i + 1])
-                            i += 2
-                        } else {
-                            cur.append(input[i])
-                            i++
-                        }
-                    }
-                    if (i < n) i++
-                }
-                '\\' -> {
-                    hasWord = true
-                    if (i + 1 < n) {
-                        cur.append(input[i + 1])
-                        i += 2
-                    } else {
-                        i++
-                    }
-                }
-                else -> {
-                    hasWord = true
-                    cur.append(ch)
-                    i++
-                }
-            }
-        }
-        flush()
-        return words
     }
 }

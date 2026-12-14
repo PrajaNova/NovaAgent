@@ -14,6 +14,9 @@ const val MAX_FAVORITES = 5
 
 private const val LEGACY_TERMUX_PROVIDER = "TERMUX_AGY"
 
+/** Allow-list prefix for agent file-tool approvals, retired: those tools always ask. */
+private const val RETIRED_TOOL_PREFIX = "tool:"
+
 class SettingsRepository(private val dataStore: DataStore<Preferences>) {
     private object Keys {
         val theme = stringPreferencesKey("theme")
@@ -41,7 +44,7 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
             brain = p.brain(),
             voiceReply = p[Keys.voiceReply] ?: true,
             voiceHandsFree = p[Keys.voiceHandsFree] ?: false,
-            alwaysAllow = p[Keys.alwaysAllow] ?: emptySet(),
+            alwaysAllow = p.alwaysAllow(),
         )
     }
 
@@ -93,22 +96,17 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
     suspend fun setVoiceReply(enabled: Boolean) { dataStore.edit { it[Keys.voiceReply] = enabled } }
     suspend fun setVoiceHandsFree(enabled: Boolean) { dataStore.edit { it[Keys.voiceHandsFree] = enabled } }
 
+    /** `tool:` keys are refused: agent file tools always ask (see PermissionPolicy). */
     suspend fun addAlwaysAllow(key: String) {
         val clean = key.trim()
-        if (clean.isEmpty()) return
-        dataStore.edit { p ->
-            val cur = p[Keys.alwaysAllow] ?: emptySet()
-            p[Keys.alwaysAllow] = cur + clean
-        }
+        if (clean.isEmpty() || clean.startsWith(RETIRED_TOOL_PREFIX)) return
+        dataStore.edit { p -> p[Keys.alwaysAllow] = p.alwaysAllow() + clean }
     }
 
     suspend fun removeAlwaysAllow(key: String) {
         val clean = key.trim()
         if (clean.isEmpty()) return
-        dataStore.edit { p ->
-            val cur = p[Keys.alwaysAllow] ?: emptySet()
-            p[Keys.alwaysAllow] = cur - clean
-        }
+        dataStore.edit { p -> p[Keys.alwaysAllow] = p.alwaysAllow() - clean }
     }
 
     suspend fun clearAlwaysAllow() {
@@ -123,6 +121,10 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
     /** Capped: installs from when the limit was 7 may still store more; the extras are dropped on next write. */
     private fun Preferences.favorites(): List<String> =
         this[Keys.favorites]?.split("\n")?.filter { it.isNotEmpty() }?.take(MAX_FAVORITES) ?: emptyList()
+
+    /** Stored allow-list minus retired `tool:` keys, so stale file-tool approvals vanish. */
+    private fun Preferences.alwaysAllow(): Set<String> =
+        (this[Keys.alwaysAllow] ?: emptySet()).filterTo(LinkedHashSet()) { !it.startsWith(RETIRED_TOOL_PREFIX) }
 
     /** Installs from before Stage 2 stored provider "TERMUX_AGY"; that now means brain AGY. */
     private fun Preferences.brain(): Brain {

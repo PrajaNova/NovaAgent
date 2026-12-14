@@ -86,6 +86,8 @@ sealed interface AcpEvent {
         val kind: String,
         val status: String,
         val rawInput: JsonElement? = null,
+        /** agy's non-spec tool id (e.g. `call_mcp_tool`, `read_file`); its [title] is display text. */
+        val name: String? = null,
     ) : AcpEvent
 
     data class ToolCallUpdate(
@@ -264,6 +266,7 @@ internal object AcpProtocol {
         status = obj.str("status") ?: "pending",
         rawInput = obj["rawInput"]?.takeUnless { it is JsonNull }
             ?: obj["args"]?.takeUnless { it is JsonNull },
+        name = obj.str("name")?.trim()?.takeIf { it.isNotEmpty() },
     )
 
     fun parseSessionUpdate(update: JsonObject): AcpEvent? = when (update.str("sessionUpdate")) {

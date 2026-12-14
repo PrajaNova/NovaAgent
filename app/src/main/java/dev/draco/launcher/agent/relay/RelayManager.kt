@@ -83,6 +83,9 @@ interface AgentRelay {
     suspend fun probe(agent: String, timeoutMs: Long = RelayManager.DEFAULT_PROBE_TIMEOUT_MS): RelayHealth
 
     suspend fun connect(agent: String, timeoutMs: Long): Result<AcpTransport>
+
+    /** The engine's connection to the relay dropped unexpectedly. */
+    fun onConnectionLost() {}
 }
 
 sealed interface StartResult {
@@ -239,7 +242,6 @@ class TermuxRelayStarter(context: Context) : RelayStarter {
         const val EXTRA_RESULT_ERR = "err"
         const val EXTRA_RESULT_ERRMSG = "errmsg"
         const val EXTRA_RESULT_STDERR = "stderr"
-        const val EXTRA_RESULT_STDOUT = "stdout"
         const val EXTRA_RESULT_EXIT_CODE = "exitCode"
         const val RELAY_BIN_PATH = "/data/data/com.termux/files/home/.local/bin/draco-relay"
     }
@@ -337,7 +339,7 @@ class RelayManager(
 
     private val _signedIn = MutableStateFlow<Boolean?>(null)
 
-    /** The relay's last handshake `"signedIn"` (agent login state); null when it didn't say. */
+    /** The relay's last `"signedIn"` (agent login state, from a ping or handshake); null when unknown. */
     val signedIn: StateFlow<Boolean?> = _signedIn.asStateFlow()
 
     private val connectMutex = Mutex()
@@ -512,6 +514,10 @@ class RelayManager(
         return RelayResetResult(rotated = true, staleRelay = stale, health = _health.value)
     }
 
+    override fun onConnectionLost() {
+        setHealth(RelayHealth.DOWN)
+    }
+
     private suspend fun keepOldRelay(agent: String, oldToken: String): RelayResetResult {
         val health = probeOnce(agent, oldToken, DEFAULT_PROBE_TIMEOUT_MS)
         setHealth(health)
@@ -554,6 +560,15 @@ class RelayManager(
         return next
     }
 
+    /**
+     * Refreshes health with a ping, e.g. when Settings resumes. While a start or connect is in
+     * flight it just reports the current health, so it never cancels "Start relay".
+     */
+    suspend fun checkHealth(agent: String): RelayHealth {
+        if (connectInFlight.get() > 0 || warmUpJob.get()?.isActive == true) return _health.value
+        return probe(agent, DEFAULT_PROBE_TIMEOUT_MS)
+    }
+
     fun warmUp(agent: String) {
         if (connectInFlight.get() > 0) return
         val prevRef = AtomicReference<Job?>(null)
@@ -563,12 +578,14 @@ class RelayManager(
                 if (connectInFlight.get() > 0) return@withLock
                 try {
                     val token = tokens()
-                    val initial = probeOnce(agent, token, DEFAULT_PROBE_TIMEOUT_MS)
+                    // "start": the relay also pre-starts agy, so the first turn skips its launch.
+                    val initial = probeOnce(agent, token, DEFAULT_PROBE_TIMEOUT_MS, start = true)
                     if (initial == RelayHealth.READY || initial == RelayHealth.NO_PERMISSION) {
                         setHealth(initial)
                         LOG.info("warmUp($agent) -> $initial")
                         return@withLock
                     }
+                    setHealth(RelayHealth.STARTING)
                     val startResult = starter.start(token, port)
                     currentCoroutineContext().ensureActive()
                     val failed = mapStartFailure(startResult)
@@ -577,13 +594,12 @@ class RelayManager(
                         LOG.info("warmUp($agent) -> $failed")
                         return@withLock
                     }
-                    setHealth(RelayHealth.STARTING)
                     val finalHealth = withTimeoutOrNull(WARMUP_TIMEOUT_MS) {
                         while (isActive) {
                             starter.consumeLastResult()?.let { asyncResult ->
                                 mapStartFailure(asyncResult)?.let { return@withTimeoutOrNull it }
                             }
-                            val h = probeOnce(agent, token, DEFAULT_PROBE_TIMEOUT_MS)
+                            val h = probeOnce(agent, token, DEFAULT_PROBE_TIMEOUT_MS, start = true)
                             if (h == RelayHealth.READY || h == RelayHealth.BAD_TOKEN || h == RelayHealth.NO_PERMISSION) {
                                 return@withTimeoutOrNull h
                             }
@@ -622,9 +638,13 @@ class RelayManager(
         }
     }
 
-    private suspend fun probeOnce(agent: String, token: String, timeoutMs: Long): RelayHealth {
+    /**
+     * Health check with the relay's non-attaching `ping`: a plain handshake would attach and evict
+     * the client of a running turn (final-review C1).
+     */
+    private suspend fun probeOnce(agent: String, token: String, timeoutMs: Long, start: Boolean = false): RelayHealth {
         val result = withTimeoutOrNull(timeoutMs) {
-            tryHandshake(agent, token, timeoutMs)
+            tryHandshake(agent, token, timeoutMs, control = CONTROL_PING, start = start)
         }
         return when (result) {
             is HandshakeResult.Ok -> {
@@ -644,6 +664,8 @@ class RelayManager(
         token: String,
         readTimeoutMs: Long,
         control: String? = null,
+        /** With [CONTROL_PING]: ask the relay to pre-start the agent process. */
+        start: Boolean = false,
     ): HandshakeResult =
         suspendCancellableCoroutine { cont ->
             val socketRef = AtomicReference<Socket?>(null)
@@ -660,6 +682,7 @@ class RelayManager(
                         put("token", token)
                         put("agent", agent)
                         if (control != null) put("control", control)
+                        if (start) put("start", true)
                     }.toString() + "\n"
                     val out = socket.getOutputStream()
                     out.write(hello.toByteArray(Charsets.UTF_8))
@@ -679,7 +702,9 @@ class RelayManager(
                             closeQuietly(socket)
                             HandshakeResult.IoError(IOException("Invalid handshake JSON"))
                         } else if ((obj["ok"] as? JsonPrimitive)?.booleanOrNull == true) {
-                            if (control == null) _signedIn.value = (obj["signedIn"] as? JsonPrimitive)?.booleanOrNull
+                            if (control != CONTROL_SHUTDOWN) {
+                                _signedIn.value = (obj["signedIn"] as? JsonPrimitive)?.booleanOrNull
+                            }
                             HandshakeResult.Ok(socket)
                         } else {
                             val err = (obj["error"] as? JsonPrimitive)?.contentOrNull ?: "refused"
@@ -752,6 +777,7 @@ class RelayManager(
         private const val MAX_HANDSHAKE_BYTES = 4096
         private const val HANDSHAKE_TIMEOUT_MS = 5_000L
         private const val CONTROL_SHUTDOWN = "shutdown"
+        private const val CONTROL_PING = "ping"
         private const val SHUTDOWN_TIMEOUT_MS = 1_000L
         private const val PORT_RELEASE_TIMEOUT_MS = 3_000L
         private const val RESET_CONNECT_TIMEOUT_MS = 10_000L

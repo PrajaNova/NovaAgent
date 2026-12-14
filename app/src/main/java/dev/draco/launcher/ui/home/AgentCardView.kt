@@ -22,8 +22,10 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -44,6 +46,7 @@ import dev.draco.launcher.ui.glass.GlassCard
 import dev.draco.launcher.ui.glass.GlassIcons
 import dev.draco.launcher.ui.glass.PillButton
 import dev.draco.launcher.ui.theme.LocalGlass
+import kotlinx.coroutines.delay
 
 /** Light glass bubble echoing the user's message (Stitch agent-command reference). */
 @Composable
@@ -348,7 +351,7 @@ private fun StreamCardBody(
     }
 
     card.permission?.let { prompt ->
-        PermissionBlock(prompt, enabled = card.running, onChoice = onPermissionChoice)
+        PermissionBlock(prompt, enabled = card.running, queued = card.queuedPermissions, onChoice = onPermissionChoice)
         Spacer(Modifier.height(10.dp))
     }
 
@@ -428,10 +431,15 @@ private fun ProgressRowView(row: ProgressRow, turnRunning: Boolean) {
     }
 }
 
-/** "agy wants to use <tool>": command in monospace, Allow once / Always allow <x> / Deny. */
+/** "agy wants to use <tool>": command (or tool + input JSON) in monospace, Allow once / Always allow <x> / Deny. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun PermissionBlock(prompt: PermissionPrompt, enabled: Boolean, onChoice: (PermissionChoice) -> Unit) {
+private fun PermissionBlock(
+    prompt: PermissionPrompt,
+    enabled: Boolean,
+    queued: Int,
+    onChoice: (PermissionChoice) -> Unit,
+) {
     val g = LocalGlass.current
     val shape = RoundedCornerShape(16.dp)
     Column(
@@ -464,19 +472,31 @@ private fun PermissionBlock(prompt: PermissionPrompt, enabled: Boolean, onChoice
                 )
             }
         }
-        prompt.command?.let { cmd ->
-            Spacer(Modifier.height(8.dp))
+        // Always show what will run: the command, or the tool name and its input JSON.
+        var expanded by remember(prompt.req.requestId) { mutableStateOf(false) }
+        val full = prompt.detailFull
+        Spacer(Modifier.height(8.dp))
+        Text(
+            if (expanded && full != null) full else prompt.detail,
+            color = g.fg,
+            fontSize = if (prompt.detailIsCommand) 13.sp else 12.sp,
+            fontFamily = FontFamily.Monospace,
+            lineHeight = if (prompt.detailIsCommand) 18.sp else 16.sp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(Color.Black.copy(alpha = 0.25f))
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+        )
+        if (full != null) {
             Text(
-                cmd,
-                color = g.fg,
-                fontSize = 13.sp,
-                fontFamily = FontFamily.Monospace,
-                lineHeight = 18.sp,
+                if (expanded) "Show less" else "Show all",
+                color = g.fgMuted,
+                fontSize = 12.sp,
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Color.Black.copy(alpha = 0.25f))
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                    .clip(RoundedCornerShape(50))
+                    .clickable { expanded = !expanded }
+                    .padding(horizontal = 4.dp, vertical = 6.dp),
             )
         }
         Spacer(Modifier.height(10.dp))
@@ -484,22 +504,44 @@ private fun PermissionBlock(prompt: PermissionPrompt, enabled: Boolean, onChoice
         if (answer != null || !enabled) {
             Text(answer ?: "Not answered", color = g.fgMuted, fontSize = 13.sp)
         } else {
+            // Buttons stay inert for PERMISSION_ARM_MS after the prompt appears or changes (the VM
+            // enforces it too), so a tap meant for something else can't approve it.
+            var armed by remember(prompt.req.requestId, prompt.shownAtMs) {
+                mutableStateOf(permissionClockMs() - prompt.shownAtMs >= PERMISSION_ARM_MS)
+            }
+            LaunchedEffect(prompt.req.requestId, prompt.shownAtMs) {
+                val wait = prompt.shownAtMs + PERMISSION_ARM_MS - permissionClockMs()
+                if (wait > 0) delay(wait)
+                armed = true
+            }
+            val buttons = Modifier.alpha(if (armed) 1f else 0.4f)
+            fun tap(choice: PermissionChoice) { if (armed) onChoice(choice) }
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                // Risky prompts make Deny the primary (filled) button.
                 if (prompt.allowOnceId != null) {
-                    PillButton("Allow once", onClick = { onChoice(PermissionChoice.ONCE) }, primary = true)
+                    PillButton("Allow once", onClick = { tap(PermissionChoice.ONCE) }, modifier = buttons, primary = !prompt.risky)
                 }
                 if (prompt.alwaysKey != null && prompt.allowOnceId != null) {
                     PillButton(
                         "Always allow ${prompt.alwaysLabel ?: prompt.alwaysKey}",
-                        onClick = { onChoice(PermissionChoice.ALWAYS) },
+                        onClick = { tap(PermissionChoice.ALWAYS) },
+                        modifier = buttons,
                         primary = false,
                     )
                 }
-                PillButton("Deny", onClick = { onChoice(PermissionChoice.DENY) }, primary = false)
+                PillButton("Deny", onClick = { tap(PermissionChoice.DENY) }, modifier = buttons, primary = prompt.risky)
             }
+        }
+        if (queued > 0 && answer == null && enabled) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                if (queued == 1) "1 more request waiting" else "$queued more requests waiting",
+                color = g.fgMuted,
+                fontSize = 12.sp,
+            )
         }
     }
 }

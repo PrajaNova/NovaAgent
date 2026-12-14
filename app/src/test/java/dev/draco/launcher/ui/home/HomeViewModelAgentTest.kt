@@ -217,9 +217,16 @@ class HomeViewModelAgentTest {
             engine = engine,
             clock = { LocalDateTime.of(2026, 12, 14, 9, 0) },
             compute = dispatcher,
+            uptimeMs = { testScheduler.currentTime },
         )
         runCurrent()
         return vm
+    }
+
+    /** A permission tap once the buttons are armed. */
+    private fun TestScope.choose(vm: HomeViewModel, turnId: Long, choice: PermissionChoice) {
+        advanceTimeBy(PERMISSION_ARM_MS)
+        vm.onPermissionChoice(turnId, choice)
     }
 
     @Test fun showsCloudLabelWhileWaiting() = runTest(dispatcher) {
@@ -824,6 +831,8 @@ class HomeViewModelAgentTest {
         val perm = (vm.cardOf(turn) as AgentCard.Stream).permission!!
         assertEquals("phone_shell", perm.title)
         assertEquals("fd -e pdf", perm.command)
+        assertEquals("fd -e pdf", perm.detail)
+        assertTrue(perm.detailIsCommand)
         assertEquals("prog:fd", perm.alwaysKey)
         assertEquals("fd", perm.alwaysLabel)
         assertFalse(perm.risky)
@@ -837,12 +846,12 @@ class HomeViewModelAgentTest {
         val turn = send(vm, "list pdfs")
         val req = shellPermission("fd -e pdf")
         script.send(TurnEvent.Permission(req, PolicyDecision.Ask("prog:fd"))); runCurrent()
-        vm.onPermissionChoice(turn, PermissionChoice.ALWAYS); runCurrent()
+        choose(vm, turn, PermissionChoice.ALWAYS); runCurrent()
         assertEquals(listOf(FakeEngine.Answer(turn, req, "allow-1", "prog:fd")), engine.answers)
         val perm = (vm.cardOf(turn) as AgentCard.Stream).permission!!
         assertNotNull(perm.answer)
         // A second tap does nothing.
-        vm.onPermissionChoice(turn, PermissionChoice.ONCE); runCurrent()
+        choose(vm, turn, PermissionChoice.ONCE); runCurrent()
         assertEquals(1, engine.answers.size)
     }
 
@@ -853,9 +862,9 @@ class HomeViewModelAgentTest {
         val req1 = shellPermission("ls /sdcard", id = 1)
         val req2 = shellPermission("ls /sdcard/Download", id = 2)
         script.send(TurnEvent.Permission(req1, PolicyDecision.Ask("prog:ls"))); runCurrent()
-        vm.onPermissionChoice(turn, PermissionChoice.ONCE); runCurrent()
+        choose(vm, turn, PermissionChoice.ONCE); runCurrent()
         script.send(TurnEvent.Permission(req2, PolicyDecision.Ask("prog:ls"))); runCurrent()
-        vm.onPermissionChoice(turn, PermissionChoice.DENY); runCurrent()
+        choose(vm, turn, PermissionChoice.DENY); runCurrent()
         assertEquals(
             listOf(
                 FakeEngine.Answer(turn, req1, "allow-1", null),
@@ -874,20 +883,20 @@ class HomeViewModelAgentTest {
         val perm = (vm.cardOf(turn) as AgentCard.Stream).permission!!
         assertNull(perm.alwaysKey)
         assertTrue(perm.risky)
-        vm.onPermissionChoice(turn, PermissionChoice.ALWAYS); runCurrent()
+        choose(vm, turn, PermissionChoice.ALWAYS); runCurrent()
         assertTrue(engine.answers.isEmpty())
     }
 
-    @Test fun closingThreadCancelsPendingPermission() = runTest(dispatcher) {
+    @Test fun homeWhileHomeKeepsTurnWaitingOnPermission() = runTest(dispatcher) {
         val script = engine.script("list pdfs")
         val vm = vm()
         val turn = send(vm, "list pdfs")
         val req = shellPermission("fd -e pdf")
         script.send(TurnEvent.Permission(req, PolicyDecision.Ask("prog:fd"))); runCurrent()
-        vm.onHomePressed(); runCurrent()
-        assertEquals(listOf(FakeEngine.Answer(turn, req, null, null)), engine.answers)
-        assertTrue(turn in engine.cancels)
-        assertTrue(vm.state.value.thread.isEmpty())
+        vm.onHomePressed(alreadyHome = true); runCurrent()
+        assertTrue(engine.answers.isEmpty())
+        assertTrue(engine.cancels.isEmpty())
+        assertNull((vm.cardOf(turn) as AgentCard.Stream).permission!!.answer)
     }
 
     @Test fun closeThreadButtonAlsoCancelsPendingPermission() = runTest(dispatcher) {
@@ -1000,10 +1009,195 @@ class HomeViewModelAgentTest {
         script.send(TurnEvent.Permission(req, PolicyDecision.Ask("prog:ls"))); runCurrent()
         val perm = (vm.cardOf(turn) as AgentCard.Stream).permission!!
         assertNull(perm.allowOnceId)
-        vm.onPermissionChoice(turn, PermissionChoice.ONCE); runCurrent()
-        vm.onPermissionChoice(turn, PermissionChoice.ALWAYS); runCurrent()
+        choose(vm, turn, PermissionChoice.ONCE); runCurrent()
+        choose(vm, turn, PermissionChoice.ALWAYS); runCurrent()
         assertTrue(engine.answers.isEmpty())
-        vm.onPermissionChoice(turn, PermissionChoice.DENY); runCurrent()
+        choose(vm, turn, PermissionChoice.DENY); runCurrent()
         assertEquals(listOf(FakeEngine.Answer(turn, req, "deny-1", null)), engine.answers)
+    }
+
+    // ---- Final review I1: leaving home never kills a running turn ----
+
+    @Test fun openingAnAppMidTurnKeepsTheTurnRunning() = runTest(dispatcher) {
+        val script = engine.script("what is the time")
+        val vm = vm()
+        val turn = send(vm, "what is the time")
+        script.send(TurnEvent.TextDelta("It is")); runCurrent()
+        vm.openApp(maps); runCurrent()
+        assertEquals(listOf(maps), actions.launched)
+        assertTrue(engine.cancels.isEmpty())
+        script.send(TurnEvent.TextDelta(" 9:00")); runCurrent()
+        script.send(TurnEvent.Done); runCurrent()
+        val card = vm.cardOf(turn) as AgentCard.Stream
+        assertEquals("It is 9:00", card.text)
+        assertFalse(card.running)
+        assertNull(card.status)
+    }
+
+    @Test fun homeReturningFromAnotherAppKeepsRunningTurn() = runTest(dispatcher) {
+        val script = engine.script("what is the time")
+        val vm = vm()
+        val turn = send(vm, "what is the time")
+        script.send(TurnEvent.TextDelta("It is")); runCurrent()
+        vm.onHomePressed(alreadyHome = false); runCurrent()
+        assertTrue(engine.cancels.isEmpty())
+        script.send(TurnEvent.Done); runCurrent()
+        assertEquals("It is", (vm.cardOf(turn) as AgentCard.Stream).text)
+    }
+
+    @Test fun homeReturningFromAnotherAppKeepsFinishedThread() = runTest(dispatcher) {
+        val script = engine.script("what is the time")
+        val vm = vm()
+        val turn = send(vm, "what is the time")
+        script.send(TurnEvent.TextDelta("9:00")); runCurrent()
+        script.send(TurnEvent.Done); runCurrent()
+        vm.openDrawer(); runCurrent()
+        vm.onHomePressed(alreadyHome = false); runCurrent()
+        assertEquals("9:00", (vm.cardOf(turn) as AgentCard.Stream).text)
+        assertFalse(vm.state.value.drawerOpen)
+    }
+
+    @Test fun homeWhileHomeWithRunningTurnKeepsThreadButResetsUi() = runTest(dispatcher) {
+        val script = engine.script("long task")
+        val vm = vm()
+        val turn = send(vm, "long task")
+        script.send(TurnEvent.TextDelta("Working")); runCurrent()
+        vm.openComposer(); vm.onQueryChange("draft"); runCurrent()
+        vm.onHomePressed(alreadyHome = true); runCurrent()
+        assertTrue(engine.cancels.isEmpty())
+        assertTrue((vm.cardOf(turn) as AgentCard.Stream).running)
+        assertEquals("", vm.state.value.query)
+        assertFalse(vm.state.value.composerOpen)
+    }
+
+    @Test fun homeWhileHomeWithNoActiveTurnClearsThread() = runTest(dispatcher) {
+        val script = engine.script("hello")
+        val vm = vm()
+        send(vm, "hello")
+        script.send(TurnEvent.TextDelta("Hi")); runCurrent()
+        script.send(TurnEvent.Done); runCurrent()
+        vm.onHomePressed(alreadyHome = true); runCurrent()
+        assertTrue(vm.state.value.thread.isEmpty())
+    }
+
+    @Test fun openingAnAppWithNoActiveTurnClearsThread() = runTest(dispatcher) {
+        val script = engine.script("hello")
+        val vm = vm()
+        send(vm, "hello")
+        script.send(TurnEvent.Done); runCurrent()
+        vm.openApp(maps); runCurrent()
+        assertTrue(vm.state.value.thread.isEmpty())
+    }
+
+    // ---- Final review I2: permission prompts queue ----
+
+    @Test fun secondPermissionQueuesBehindFirst() = runTest(dispatcher) {
+        val script = engine.script("two asks")
+        val vm = vm()
+        val turn = send(vm, "two asks")
+        val req1 = shellPermission("ls /sdcard", id = 1)
+        val req2 = shellPermission("ls /sdcard/Download", id = 2)
+        script.send(TurnEvent.Permission(req1, PolicyDecision.Ask("prog:ls"))); runCurrent()
+        script.send(TurnEvent.Permission(req2, PolicyDecision.Ask("prog:ls"))); runCurrent()
+        var card = vm.cardOf(turn) as AgentCard.Stream
+        assertEquals(req1, card.permission!!.req)
+        assertEquals(1, card.queuedPermissions)
+
+        choose(vm, turn, PermissionChoice.DENY); runCurrent()
+        card = vm.cardOf(turn) as AgentCard.Stream
+        assertEquals(req2, card.permission!!.req)
+        assertNull(card.permission!!.answer)
+        assertEquals(0, card.queuedPermissions)
+        assertEquals(turn, vm.state.value.actionableTurnId)
+
+        choose(vm, turn, PermissionChoice.ONCE); runCurrent()
+        assertEquals(
+            listOf(FakeEngine.Answer(turn, req1, "deny-1", null), FakeEngine.Answer(turn, req2, "allow-1", null)),
+            engine.answers,
+        )
+    }
+
+    @Test fun closeThreadCancelsEveryQueuedPermission() = runTest(dispatcher) {
+        val script = engine.script("two asks")
+        val vm = vm()
+        val turn = send(vm, "two asks")
+        val req1 = shellPermission("ls /sdcard", id = 1)
+        val req2 = shellPermission("ls /sdcard/Download", id = 2)
+        script.send(TurnEvent.Permission(req1, PolicyDecision.Ask("prog:ls"))); runCurrent()
+        script.send(TurnEvent.Permission(req2, PolicyDecision.Ask("prog:ls"))); runCurrent()
+        vm.closeThread(); runCurrent()
+        assertEquals(
+            listOf(FakeEngine.Answer(turn, req1, null, null), FakeEngine.Answer(turn, req2, null, null)),
+            engine.answers,
+        )
+        assertTrue(turn in engine.cancels)
+    }
+
+    @Test fun stopMarksEveryQueuedPermissionCancelled() = runTest(dispatcher) {
+        val script = engine.script("two asks")
+        val vm = vm()
+        val turn = send(vm, "two asks")
+        script.send(TurnEvent.Permission(shellPermission("ls a", id = 1), PolicyDecision.Ask("prog:ls"))); runCurrent()
+        script.send(TurnEvent.Permission(shellPermission("ls b", id = 2), PolicyDecision.Ask("prog:ls"))); runCurrent()
+        vm.onCancelCard(turn); runCurrent()
+        val card = vm.cardOf(turn) as AgentCard.Stream
+        assertTrue(card.permissions.all { it.answer == "Cancelled" })
+        assertEquals(0, card.queuedPermissions)
+    }
+
+    // ---- Final review I3: no instant taps ----
+
+    @Test fun permissionTapsIgnoredUntilArmed() = runTest(dispatcher) {
+        val script = engine.script("two asks")
+        val vm = vm()
+        val turn = send(vm, "two asks")
+        val req1 = shellPermission("ls a", id = 1)
+        val req2 = shellPermission("ls b", id = 2)
+        script.send(TurnEvent.Permission(req1, PolicyDecision.Ask("prog:ls"))); runCurrent()
+        val shownAt = (vm.cardOf(turn) as AgentCard.Stream).permission!!.shownAtMs
+        assertEquals(testScheduler.currentTime, shownAt)
+
+        vm.onPermissionChoice(turn, PermissionChoice.ONCE); runCurrent()
+        advanceTimeBy(PERMISSION_ARM_MS - 1)
+        vm.onPermissionChoice(turn, PermissionChoice.ONCE); runCurrent()
+        assertTrue(engine.answers.isEmpty())
+
+        advanceTimeBy(1)
+        vm.onPermissionChoice(turn, PermissionChoice.DENY); runCurrent()
+        assertEquals(listOf(FakeEngine.Answer(turn, req1, "deny-1", null)), engine.answers)
+
+        // The next prompt arrives later; its delay starts when it is shown.
+        advanceTimeBy(5_000)
+        script.send(TurnEvent.Permission(req2, PolicyDecision.Ask("prog:ls"))); runCurrent()
+        vm.onPermissionChoice(turn, PermissionChoice.ONCE); runCurrent()
+        assertEquals(1, engine.answers.size)
+        advanceTimeBy(PERMISSION_ARM_MS)
+        vm.onPermissionChoice(turn, PermissionChoice.ONCE); runCurrent()
+        assertEquals(2, engine.answers.size)
+    }
+
+    @Test fun queuedPromptArmsWhenItBecomesFront() = runTest(dispatcher) {
+        val script = engine.script("two asks")
+        val vm = vm()
+        val turn = send(vm, "two asks")
+        script.send(TurnEvent.Permission(shellPermission("ls a", id = 1), PolicyDecision.Ask("prog:ls"))); runCurrent()
+        script.send(TurnEvent.Permission(shellPermission("ls b", id = 2), PolicyDecision.Ask("prog:ls"))); runCurrent()
+        advanceTimeBy(10_000)
+        vm.onPermissionChoice(turn, PermissionChoice.DENY); runCurrent()
+        // The second prompt just replaced the first under the finger: a quick second tap is ignored.
+        vm.onPermissionChoice(turn, PermissionChoice.ONCE); runCurrent()
+        assertEquals(1, engine.answers.size)
+        assertEquals(testScheduler.currentTime, (vm.cardOf(turn) as AgentCard.Stream).permission!!.shownAtMs)
+    }
+
+    @Test fun pendingPermissionFlagDrivesScrollPause() = runTest(dispatcher) {
+        val script = engine.script("ask")
+        val vm = vm()
+        val turn = send(vm, "ask")
+        assertFalse(vm.state.value.permissionPending)
+        script.send(TurnEvent.Permission(shellPermission("ls a", id = 1), PolicyDecision.Ask("prog:ls"))); runCurrent()
+        assertTrue(vm.state.value.permissionPending)
+        choose(vm, turn, PermissionChoice.DENY); runCurrent()
+        assertFalse(vm.state.value.permissionPending)
     }
 }

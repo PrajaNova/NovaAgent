@@ -19,12 +19,15 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ProducerScope
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -84,6 +87,9 @@ class AgentEngine(
     private val onTurnStarted: () -> Unit = {},
     private val cwd: String = DEFAULT_CWD,
     private val mcpUrl: String = DEFAULT_MCP_URL,
+    /** Debug builds only: `(tag, message)` sink for raw ACP JSON ([ACP_LOG_TAG]) and turn timings ([TIMING_LOG_TAG]). */
+    private val debugLog: ((String, String) -> Unit)? = null,
+    private val nanoTime: () -> Long = System::nanoTime,
 ) : TurnEngine {
     private class TrackedTransport(private val inner: AcpTransport) : AcpTransport {
         private val lostFlag = AtomicBoolean(false)
@@ -126,9 +132,42 @@ class AgentEngine(
     /** Turn ids currently running. */
     val activeTurns: StateFlow<Set<Long>> = _activeTurns.asStateFlow()
 
+    private val _awaitingApproval = MutableStateFlow(false)
+
+    /** True while some running turn waits for the owner to answer a permission request. */
+    val awaitingApproval: StateFlow<Boolean> = _awaitingApproval.asStateFlow()
+
+    /** A turn is running or the agy session is warm: a relay warm-up would only add work. */
+    val isBusy: Boolean get() = turns.isNotEmpty() || warmSession() != null
+
     @Volatile private var lastBrain: Brain? = null
 
-    override fun run(turnId: Long, input: String, brain: Brain, history: List<ChatTurn>): Flow<TurnEvent> = channelFlow {
+    override fun run(turnId: Long, input: String, brain: Brain, history: List<ChatTurn>): Flow<TurnEvent> {
+        val turn = runUntimed(turnId, input, brain, history)
+        val log = debugLog ?: return turn
+        return flow {
+            val start = nanoTime()
+            val warm = warmSession() != null
+            fun ms() = (nanoTime() - start) / 1_000_000
+            var firstEvent = -1L
+            var firstText = -1L
+            turn.collect { ev ->
+                if (firstEvent < 0) firstEvent = ms()
+                if (firstText < 0 && ev is TurnEvent.TextDelta) firstText = ms()
+                if (ev is TurnEvent.Done || ev is TurnEvent.Failed) {
+                    log(
+                        TIMING_LOG_TAG,
+                        "turn=$turnId brain=$brain warm=$warm firstEvent=${firstEvent}ms " +
+                            "firstText=${if (firstText < 0) "none" else "${firstText}ms"} " +
+                            "${if (ev is TurnEvent.Done) "done" else "failed"}=${ms()}ms",
+                    )
+                }
+                emit(ev)
+            }
+        }
+    }
+
+    private fun runUntimed(turnId: Long, input: String, brain: Brain, history: List<ChatTurn>): Flow<TurnEvent> = channelFlow {
         localParser.parse(input, clock())?.let { calls ->
             send(TurnEvent.LocalOutcome(AgentOutcome.Actions(calls, Source.LOCAL)))
             send(TurnEvent.Done)
@@ -163,6 +202,7 @@ class AgentEngine(
     ) {
         val ctx = turns[turnId] ?: return
         if (ctx.pending.remove(req.requestId) == null) return
+        refreshAwaitingApproval()
         if (rememberKey != null && optionId != null) rememberAllow(rememberKey)
         val session = ctx.session ?: return
         respondQuietly(session, req.requestId, optionId)
@@ -287,46 +327,84 @@ class AgentEngine(
         val titles = HashMap<String, String>()
         val statuses = HashMap<String, String>()
         var terminal = false
-        session.client.prompt(session.sessionId, listOf(ContentBlock.Text(text))).collect { ev ->
-            when (ev) {
-                is AcpEvent.MessageChunk -> when (val block = ev.block) {
-                    is ContentBlock.Text -> if (block.text.isNotEmpty()) out.send(TurnEvent.TextDelta(block.text))
-                    is ContentBlock.Unknown -> Unit
-                    else -> out.send(TurnEvent.Media(block))
-                }
-                is AcpEvent.ThoughtChunk -> out.send(TurnEvent.Thought(ev.text))
-                is AcpEvent.ToolCall -> {
-                    titles[ev.id] = ev.title
-                    statuses[ev.id] = ev.status
-                    out.send(TurnEvent.Progress(ev.id, ev.title, ev.status))
-                }
-                is AcpEvent.ToolCallUpdate -> {
-                    val status = ev.status.ifBlank { statuses[ev.id] ?: "in_progress" }
-                    statuses[ev.id] = status
-                    out.send(TurnEvent.Progress(ev.id, titles[ev.id] ?: ev.id, status))
-                }
-                is AcpEvent.Plan -> Unit
-                is AcpEvent.PermissionRequest -> onPermission(out, ctx, session, ev)
-                is AcpEvent.Finished -> {
-                    terminal = true
-                    ctx.promptDone = true
-                    if (!ctx.cancelled.get()) sendTerminal(out, ctx, TurnEvent.Done)
-                }
-                is AcpEvent.Error -> {
-                    terminal = true
-                    ctx.promptDone = true
-                    val lost = !session.alive
-                    if (lost) dropSession(session)
-                    if (!ctx.cancelled.get()) {
-                        sendTerminal(out, ctx, TurnEvent.Failed(if (lost) AGY_LOST else ev.message, retryable = true))
-                    }
+        var timedOut = false
+        coroutineScope {
+            val activity = Channel<Unit>(Channel.CONFLATED)
+            val collector = launch {
+                session.client.prompt(session.sessionId, listOf(ContentBlock.Text(text))).collect { ev ->
+                    activity.trySend(Unit)
+                    onAcpEvent(out, ctx, session, ev, titles, statuses) { terminal = true }
                 }
             }
+            // No ACP traffic for IDLE_TIMEOUT_MS (and no permission waiting on the owner): give up.
+            val watchdog = launch {
+                while (true) {
+                    if (withTimeoutOrNull(IDLE_TIMEOUT_MS) { activity.receive() } != null) continue
+                    if (ctx.pending.isNotEmpty()) continue
+                    timedOut = true
+                    collector.cancel()
+                    return@launch
+                }
+            }
+            collector.join()
+            watchdog.cancel()
+        }
+        if (timedOut && !terminal) {
+            stopAgent(ctx, session)
+            // The agent may be wedged: the next turn starts on a fresh session.
+            dropSession(session, lost = false)
+            if (!ctx.cancelled.get()) sendTerminal(out, ctx, TurnEvent.Failed(AGY_NO_REPLY, retryable = true))
+            return
         }
         if (!terminal) {
             ctx.promptDone = true
-            if (!session.alive) dropSession(session)
+            if (!session.alive) dropSession(session, lost = true)
             if (!ctx.cancelled.get()) sendTerminal(out, ctx, TurnEvent.Failed(AGY_LOST, retryable = true))
+        }
+    }
+
+    private suspend fun onAcpEvent(
+        out: ProducerScope<TurnEvent>,
+        ctx: TurnCtx,
+        session: AgentSession,
+        ev: AcpEvent,
+        titles: MutableMap<String, String>,
+        statuses: MutableMap<String, String>,
+        onTerminal: () -> Unit,
+    ) {
+        when (ev) {
+            is AcpEvent.MessageChunk -> when (val block = ev.block) {
+                is ContentBlock.Text -> if (block.text.isNotEmpty()) out.send(TurnEvent.TextDelta(block.text))
+                is ContentBlock.Unknown -> Unit
+                else -> out.send(TurnEvent.Media(block))
+            }
+            is AcpEvent.ThoughtChunk -> out.send(TurnEvent.Thought(ev.text))
+            is AcpEvent.ToolCall -> {
+                titles[ev.id] = ev.title
+                statuses[ev.id] = ev.status
+                out.send(TurnEvent.Progress(ev.id, ev.title, ev.status))
+            }
+            is AcpEvent.ToolCallUpdate -> {
+                val status = ev.status.ifBlank { statuses[ev.id] ?: "in_progress" }
+                statuses[ev.id] = status
+                out.send(TurnEvent.Progress(ev.id, titles[ev.id] ?: ev.id, status))
+            }
+            is AcpEvent.Plan -> Unit
+            is AcpEvent.PermissionRequest -> onPermission(out, ctx, session, ev)
+            is AcpEvent.Finished -> {
+                onTerminal()
+                ctx.promptDone = true
+                if (!ctx.cancelled.get()) sendTerminal(out, ctx, TurnEvent.Done)
+            }
+            is AcpEvent.Error -> {
+                onTerminal()
+                ctx.promptDone = true
+                val lost = !session.alive
+                if (lost) dropSession(session, lost = true)
+                if (!ctx.cancelled.get()) {
+                    sendTerminal(out, ctx, TurnEvent.Failed(if (lost) AGY_LOST else ev.message, retryable = true))
+                }
+            }
         }
     }
 
@@ -353,6 +431,7 @@ class AgentEngine(
             if (ctx.pending.remove(req.requestId) != null) respondQuietly(session, req.requestId, null)
             return
         }
+        refreshAwaitingApproval()
         out.send(TurnEvent.Permission(req, decision))
     }
 
@@ -379,6 +458,7 @@ class AgentEngine(
         for (id in ctx.pending.keys.toList()) {
             if (ctx.pending.remove(id) != null) respondQuietly(session, id, null)
         }
+        refreshAwaitingApproval()
         try {
             session.client.cancel(session.sessionId)
         } catch (e: CancellationException) {
@@ -421,7 +501,7 @@ class AgentEngine(
             throw AgentUnavailable(it.message ?: "relay not ready")
         }
         val link = TrackedTransport(transport)
-        val client = AcpClient(link, scope)
+        val client = AcpClient(link, scope, debugLog = debugLog?.let { log -> { msg -> logChunked(log, msg) } })
         try {
             val token = relayToken()
             client.initialize()
@@ -442,8 +522,24 @@ class AgentEngine(
         }
     }
 
-    private fun dropSession(session: AgentSession) {
+    /** Logcat truncates long lines; split raw JSON into numbered pieces. */
+    private fun logChunked(log: (String, String) -> Unit, msg: String) {
+        val parts = msg.chunked(LOG_CHUNK)
+        if (parts.size == 1) {
+            log(ACP_LOG_TAG, msg)
+        } else {
+            parts.forEachIndexed { i, part -> log(ACP_LOG_TAG, "[${i + 1}/${parts.size}] $part") }
+        }
+    }
+
+    /** Forgets [session]; [lost] means the relay connection dropped, so relay health goes DOWN. */
+    private fun dropSession(session: AgentSession, lost: Boolean) {
         if (sessions.remove(Brain.AGY, session)) session.client.close()
+        if (lost) relay.onConnectionLost()
+    }
+
+    private fun refreshAwaitingApproval() {
+        _awaitingApproval.value = turns.values.any { it.pending.isNotEmpty() }
     }
 
     private fun register(turnId: Long, ctx: TurnCtx) {
@@ -458,6 +554,7 @@ class AgentEngine(
 
     private fun unregister(turnId: Long, ctx: TurnCtx) {
         if (turns.remove(turnId, ctx)) _activeTurns.update { it - turnId }
+        refreshAwaitingApproval()
     }
 
     private fun contextBlock(history: List<ChatTurn>): String =
@@ -489,6 +586,13 @@ class AgentEngine(
         const val STARTING_AGY = "Starting agy…"
         const val AGY_STARTING_FALLBACK = "agy is starting… using on-device"
         const val AGY_LOST = "agy stopped unexpectedly"
+        const val AGY_NO_REPLY = "agy didn't respond"
+
+        /** A turn fails when agy sends nothing for this long (a pending permission doesn't count). */
+        const val IDLE_TIMEOUT_MS = 10 * 60_000L
         const val STOPPED = "Stopped"
+        const val ACP_LOG_TAG = "DracoAcp"
+        const val TIMING_LOG_TAG = "DracoTiming"
+        private const val LOG_CHUNK = 3_000
     }
 }

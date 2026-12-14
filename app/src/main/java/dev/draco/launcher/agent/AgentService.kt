@@ -34,6 +34,7 @@ import kotlinx.coroutines.launch
 class AgentService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var watcher: Job? = null
+    private var approvalWatcher: Job? = null
     @Volatile private var lastStartId = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -54,6 +55,17 @@ class AgentService : Service() {
                 turns.collect { active ->
                     // stopSelf(id) is ignored if a newer start arrived; keep watching then.
                     if (active.isEmpty() && stopSelfResult(lastStartId)) cancel()
+                }
+            }
+        }
+        if (approvalWatcher?.isActive != true) {
+            approvalWatcher = scope.launch {
+                var shown = false
+                awaitingApproval().collect { needsApproval ->
+                    if (needsApproval != shown) {
+                        shown = needsApproval
+                        postNotification(needsApproval)
+                    }
                 }
             }
         }
@@ -81,7 +93,15 @@ class AgentService : Service() {
         false
     }
 
-    private fun buildNotification(): Notification {
+    private fun postNotification(needsApproval: Boolean) {
+        try {
+            getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification(needsApproval))
+        } catch (e: SecurityException) {
+            Log.w(TAG, "Can't update notification", e)
+        }
+    }
+
+    private fun buildNotification(needsApproval: Boolean = false): Notification {
         val nm = getSystemService(NotificationManager::class.java)
         if (nm.getNotificationChannel(CHANNEL_ID) == null) {
             nm.createNotificationChannel(
@@ -102,7 +122,7 @@ class AgentService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle("Draco is working")
+            .setContentTitle(if (needsApproval) TITLE_APPROVAL else TITLE_WORKING)
             .setOngoing(true)
             .setSilent(true)
             .setContentIntent(open)
@@ -114,11 +134,14 @@ class AgentService : Service() {
     companion object {
         private const val TAG = "DracoAgentService"
         private const val CHANNEL_ID = "agent_work"
-        private const val NOTIFICATION_ID = 4201
+        @VisibleForTesting internal const val NOTIFICATION_ID = 4201
+        private const val TITLE_WORKING = "Draco is working"
+        private const val TITLE_APPROVAL = "Draco needs your approval"
         const val ACTION_STOP = "dev.draco.launcher.agent.STOP"
 
         private val DEFAULT_ACTIVE_TURNS: () -> StateFlow<Set<Long>> = { AppGraph.agentEngine.activeTurns }
         private val DEFAULT_STOP_ALL: suspend () -> Unit = { AppGraph.agentEngine.cancelAll() }
+        private val DEFAULT_AWAITING_APPROVAL: () -> StateFlow<Boolean> = { AppGraph.agentEngine.awaitingApproval }
 
         /** Running turn ids; swapped in tests. */
         @VisibleForTesting
@@ -128,10 +151,15 @@ class AgentService : Service() {
         @VisibleForTesting
         internal var stopAll: suspend () -> Unit = DEFAULT_STOP_ALL
 
+        /** True while a turn waits on a permission answer; swapped in tests. */
+        @VisibleForTesting
+        internal var awaitingApproval: () -> StateFlow<Boolean> = DEFAULT_AWAITING_APPROVAL
+
         @VisibleForTesting
         internal fun resetSources() {
             activeTurns = DEFAULT_ACTIVE_TURNS
             stopAll = DEFAULT_STOP_ALL
+            awaitingApproval = DEFAULT_AWAITING_APPROVAL
         }
 
         /** Starts the service (once per turn); a no-op when Android refuses (for example from the background). */
