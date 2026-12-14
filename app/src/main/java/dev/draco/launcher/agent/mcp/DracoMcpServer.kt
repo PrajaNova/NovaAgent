@@ -4,20 +4,23 @@ import dev.draco.launcher.agent.ToolCall
 import dev.draco.launcher.agent.ToolRegistry
 import dev.draco.launcher.agent.cloud.CloudTools
 import java.io.IOException
+import java.io.InputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
 import java.security.SecureRandom
-import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Semaphore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.SerializationException
@@ -57,7 +60,8 @@ class DracoMcpServer(
 ) {
     private val lock = Any()
     private val random = SecureRandom()
-    private val activeSockets = ConcurrentHashMap.newKeySet<Socket>()
+    private val activeSockets = HashSet<Socket>()
+    private var stopped = false
 
     @Volatile
     private var serverSocket: ServerSocket? = null
@@ -75,11 +79,17 @@ class DracoMcpServer(
     @Volatile
     internal var socketTimeoutMs: Int = SOCKET_TIMEOUT_MS
 
+    @Volatile
+    internal var requestReadTimeoutMs: Long = REQUEST_READ_TIMEOUT_MS
+
     private val toolsJson: JsonArray by lazy { buildToolsJson() }
 
     /** Starts listening on `127.0.0.1` with an ephemeral port and a fresh 32-byte hex bearer token. */
     fun start(): McpEndpoint {
         synchronized(lock) {
+            if (!scope.isActive) {
+                throw CancellationException("Server scope is cancelled")
+            }
             endpoint?.let { return it }
 
             val token = generateToken()
@@ -93,15 +103,28 @@ class DracoMcpServer(
 
             val job = SupervisorJob(scope.coroutineContext[Job])
             val serverScope = CoroutineScope(scope.coroutineContext + job + io)
-            job.invokeOnCompletion { closeAllSockets(socket) }
+            val permits = Semaphore(MAX_CONCURRENT_CONNECTIONS)
 
+            stopped = false
             serverSocket = socket
             serverJob = job
             endpoint = created
             boundAddress = socket.inetAddress
 
+            job.invokeOnCompletion { stopRun(expectedJob = job) }
+            if (job.isCancelled) {
+                throw CancellationException("Server scope is cancelled")
+            }
+
             serverScope.launch {
-                acceptLoop(socket, expectedAuth, serverScope)
+                try {
+                    awaitCancellation()
+                } finally {
+                    stopRun(expectedJob = job)
+                }
+            }
+            serverScope.launch {
+                acceptLoop(socket, job, expectedAuth, serverScope, permits)
             }
             return created
         }
@@ -109,62 +132,105 @@ class DracoMcpServer(
 
     /** Stops the server, closes the listening socket and active client sockets, and cancels pending calls. */
     fun stop() {
+        stopRun(expectedJob = null)
+    }
+
+    private fun stopRun(expectedJob: Job?) {
         val ss: ServerSocket?
         val job: Job?
+        val socketsToClose: List<Socket>
         synchronized(lock) {
+            if (expectedJob != null && serverJob !== expectedJob) return
+            stopped = true
             ss = serverSocket
             job = serverJob
             serverSocket = null
             serverJob = null
             endpoint = null
             boundAddress = null
+            socketsToClose = activeSockets.toList()
+            activeSockets.clear()
         }
-        closeAllSockets(ss)
-        job?.cancel()
-    }
-
-    private fun closeAllSockets(ss: ServerSocket?) {
         try {
             ss?.close()
         } catch (_: IOException) {
         }
-        val iterator = activeSockets.iterator()
-        while (iterator.hasNext()) {
-            val client = iterator.next()
-            iterator.remove()
+        for (client in socketsToClose) {
             closeQuietly(client)
+        }
+        if (expectedJob == null) {
+            job?.cancel()
         }
     }
 
-    private fun acceptLoop(ss: ServerSocket, expectedAuth: ByteArray, serverScope: CoroutineScope) {
+    private fun acceptLoop(
+        ss: ServerSocket,
+        job: Job,
+        expectedAuth: ByteArray,
+        serverScope: CoroutineScope,
+        permits: Semaphore,
+    ) {
         while (serverScope.isActive && !ss.isClosed) {
             val client = try {
                 ss.accept()
             } catch (_: IOException) {
                 break
             }
-            if (!serverScope.isActive || ss.isClosed) {
+            if (!permits.tryAcquire()) {
+                closeQuietly(client)
+                continue
+            }
+            val accepted = synchronized(lock) {
+                if (stopped || serverJob !== job || !serverScope.isActive || ss.isClosed) {
+                    false
+                } else {
+                    activeSockets.add(client)
+                    true
+                }
+            }
+            if (!accepted) {
+                permits.release()
                 closeQuietly(client)
                 break
             }
-            activeSockets.add(client)
-            serverScope.launch {
-                handleConnection(client, expectedAuth)
+            val launched = serverScope.launch {
+                try {
+                    handleConnection(client, expectedAuth)
+                } finally {
+                    synchronized(lock) {
+                        activeSockets.remove(client)
+                    }
+                    closeQuietly(client)
+                    permits.release()
+                }
+            }
+            if (launched.isCancelled) {
+                synchronized(lock) {
+                    activeSockets.remove(client)
+                }
+                closeQuietly(client)
             }
         }
     }
 
     private suspend fun handleConnection(client: Socket, expectedAuth: ByteArray) {
         try {
-            client.soTimeout = socketTimeoutMs
+            val readDeadlineNanos = System.nanoTime() + requestReadTimeoutMs * 1_000_000L
+            val timedInput = DeadlineInputStream(
+                delegate = client.getInputStream(),
+                socket = client,
+                deadlineNanos = readDeadlineNanos,
+                maxSoTimeoutMs = socketTimeoutMs,
+            )
             val outcome = try {
-                McpHttp.readRequest(client.getInputStream(), expectedAuth)
+                McpHttp.readRequest(timedInput, expectedAuth)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: IOException) {
                 return
             }
 
+            client.soTimeout = socketTimeoutMs
             val out = client.getOutputStream()
             when (outcome) {
                 McpHttp.ReadResult.Eof -> return
@@ -185,9 +251,6 @@ class DracoMcpServer(
         } catch (e: CancellationException) {
             throw e
         } catch (_: IOException) {
-        } finally {
-            activeSockets.remove(client)
-            closeQuietly(client)
         }
     }
 
@@ -216,30 +279,59 @@ class DracoMcpServer(
             ?: return RpcHttpReply(400, "Bad Request", jsonRpcError(JsonNull, -32600, "Invalid Request"))
 
         val idElem = msg["id"]
-        val method = (msg["method"] as? JsonPrimitive)?.takeIf { it.isString }?.content
-            ?: return RpcHttpReply(400, "Bad Request", jsonRpcError(idElem ?: JsonNull, -32600, "Invalid Request"))
+        val validId = idElem == null ||
+            idElem is JsonNull ||
+            (idElem is JsonPrimitive && (idElem.isString || idElem.booleanOrNull == null))
+        if (!validId) {
+            return RpcHttpReply(400, "Bad Request", jsonRpcError(JsonNull, -32600, "Invalid Request"))
+        }
+        val errorId = idElem ?: JsonNull
 
-        if (method == "notifications/initialized" || idElem == null) {
+        val jsonrpc = (msg["jsonrpc"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        if (jsonrpc != "2.0") {
+            return RpcHttpReply(400, "Bad Request", jsonRpcError(errorId, -32600, "Invalid Request"))
+        }
+
+        val method = (msg["method"] as? JsonPrimitive)?.takeIf { it.isString && it.content.isNotEmpty() }?.content
+            ?: return RpcHttpReply(400, "Bad Request", jsonRpcError(errorId, -32600, "Invalid Request"))
+
+        if (method.startsWith("notifications/")) {
+            if (idElem != null) {
+                return RpcHttpReply(400, "Bad Request", jsonRpcError(idElem, -32600, "Notification must not include id"))
+            }
             return RpcHttpReply(202, "Accepted", null)
         }
 
+        if (idElem == null) {
+            return RpcHttpReply(202, "Accepted", null)
+        }
+
+        val paramsElem = msg["params"]
         val body = when (method) {
-            "initialize" -> jsonRpcResult(idElem) {
-                put("protocolVersion", PROTOCOL_VERSION)
-                putJsonObject("capabilities") {
-                    putJsonObject("tools") {}
-                }
-                putJsonObject("serverInfo") {
-                    put("name", SERVER_NAME)
-                    put("version", SERVER_VERSION)
+            "initialize" -> if (paramsElem != null && paramsElem !is JsonNull && paramsElem !is JsonObject) {
+                jsonRpcError(idElem, -32602, "Params must be an object")
+            } else {
+                jsonRpcResult(idElem) {
+                    put("protocolVersion", PROTOCOL_VERSION)
+                    putJsonObject("capabilities") {
+                        putJsonObject("tools") {}
+                    }
+                    putJsonObject("serverInfo") {
+                        put("name", SERVER_NAME)
+                        put("version", SERVER_VERSION)
+                    }
                 }
             }
 
-            "tools/list" -> jsonRpcResult(idElem) {
-                put("tools", toolsJson)
+            "tools/list" -> if (paramsElem != null && paramsElem !is JsonNull && paramsElem !is JsonObject) {
+                jsonRpcError(idElem, -32602, "Params must be an object")
+            } else {
+                jsonRpcResult(idElem) {
+                    put("tools", toolsJson)
+                }
             }
 
-            "tools/call" -> handleToolCall(idElem, msg["params"])
+            "tools/call" -> handleToolCall(idElem, paramsElem)
 
             else -> jsonRpcError(idElem, -32601, "Method not found: $method")
         }
@@ -373,11 +465,14 @@ class DracoMcpServer(
     private fun drainBriefly(socket: Socket) {
         try {
             socket.shutdownOutput()
-            socket.soTimeout = DRAIN_TIMEOUT_MS
+            val deadlineNanos = System.nanoTime() + DRAIN_TIMEOUT_MS * 1_000_000L
             val inp = socket.getInputStream()
             val buf = ByteArray(8192)
             var remaining = MAX_DRAIN_BYTES
             while (remaining > 0) {
+                val remainingMs = (deadlineNanos - System.nanoTime()) / 1_000_000L
+                if (remainingMs <= 0L) break
+                socket.soTimeout = remainingMs.coerceAtLeast(1L).toInt()
                 val n = inp.read(buf, 0, minOf(buf.size, remaining))
                 if (n <= 0) break
                 remaining -= n
@@ -393,14 +488,39 @@ class DracoMcpServer(
         }
     }
 
+    private class DeadlineInputStream(
+        private val delegate: InputStream,
+        private val socket: Socket,
+        private val deadlineNanos: Long,
+        private val maxSoTimeoutMs: Int,
+    ) : InputStream() {
+        override fun read(): Int {
+            prepareRead()
+            return delegate.read()
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            prepareRead()
+            return delegate.read(b, off, len)
+        }
+
+        private fun prepareRead() {
+            val remainingMs = (deadlineNanos - System.nanoTime()) / 1_000_000L
+            if (remainingMs <= 0L) throw SocketTimeoutException("Request read deadline exceeded")
+            socket.soTimeout = minOf(maxSoTimeoutMs.toLong(), remainingMs).coerceAtLeast(1L).toInt()
+        }
+    }
+
     private companion object {
         const val PROTOCOL_VERSION = "2025-06-18"
         const val SERVER_NAME = "draco-phone-actions"
         const val SERVER_VERSION = "0.1.0"
         const val TOKEN_BYTES = 32
         const val LISTEN_BACKLOG = 50
+        const val MAX_CONCURRENT_CONNECTIONS = 8
+        const val REQUEST_READ_TIMEOUT_MS = 10_000L
         const val SOCKET_TIMEOUT_MS = 30_000
-        const val DRAIN_TIMEOUT_MS = 50
+        const val DRAIN_TIMEOUT_MS = 50L
         const val MAX_DRAIN_BYTES = 2 * McpHttp.MAX_BODY_BYTES
         const val HEX_CHARS = "0123456789abcdef"
         val json = Json { ignoreUnknownKeys = true }

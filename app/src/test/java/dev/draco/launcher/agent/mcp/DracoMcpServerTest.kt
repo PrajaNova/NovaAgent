@@ -15,9 +15,11 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
@@ -70,6 +72,27 @@ class DracoMcpServerTest {
         }
     }
 
+    private fun sendRawRequest(host: String, port: Int, rawBytes: ByteArray): Pair<Int, String> {
+        Socket().use { sock ->
+            sock.soTimeout = 5_000
+            sock.connect(InetSocketAddress(host, port), 2_000)
+            val out = sock.getOutputStream()
+            out.write(rawBytes)
+            out.flush()
+            return readHttpResponse(sock)
+        }
+    }
+
+    private fun readHttpResponse(sock: Socket): Pair<Int, String> {
+        val inp = BufferedInputStream(sock.getInputStream())
+        val raw = inp.readBytes().toString(Charsets.ISO_8859_1)
+        val split = raw.indexOf("\r\n\r\n")
+        val headerPart = if (split >= 0) raw.substring(0, split) else raw
+        val bodyPart = if (split >= 0) raw.substring(split + 4) else ""
+        val status = headerPart.lineSequence().first().split(" ")[1].toInt()
+        return status to bodyPart
+    }
+
     private fun rawHttpPost(
         host: String,
         port: Int,
@@ -90,14 +113,7 @@ class DracoMcpServerTest {
             out.write("Content-Length: ${body.size}\r\nConnection: close\r\n\r\n".toByteArray(Charsets.US_ASCII))
             out.write(body)
             out.flush()
-
-            val inp = BufferedInputStream(sock.getInputStream())
-            val raw = inp.readBytes().toString(Charsets.ISO_8859_1)
-            val split = raw.indexOf("\r\n\r\n")
-            val headerPart = if (split >= 0) raw.substring(0, split) else raw
-            val bodyPart = if (split >= 0) raw.substring(split + 4) else ""
-            val status = headerPart.lineSequence().first().split(" ")[1].toInt()
-            return status to bodyPart
+            return readHttpResponse(sock)
         }
     }
 
@@ -435,32 +451,392 @@ class DracoMcpServerTest {
     }
 
     @Test
-    fun chunkedBodyOverOneMiBReturns413AndOkHttpOversizeReturns413() = withServer { _, endpoint ->
+    fun transferEncodingReturns501AndCloses() = withServer { _, endpoint ->
         val uri = URI(endpoint.url)
+        for (te in listOf("chunked", "gzip")) {
+            Socket().use { sock ->
+                sock.soTimeout = 5_000
+                sock.connect(InetSocketAddress(uri.host, uri.port), 2_000)
+                val out = sock.getOutputStream()
+                out.write(
+                    (
+                        "POST /mcp HTTP/1.1\r\n" +
+                            "Host: ${uri.host}:${uri.port}\r\n" +
+                            "Authorization: Bearer ${endpoint.token}\r\n" +
+                            "Transfer-Encoding: $te\r\n" +
+                            "Connection: close\r\n\r\n" +
+                            "5\r\nhello\r\n0\r\n\r\n"
+                        ).toByteArray(Charsets.US_ASCII),
+                )
+                out.flush()
+                val (status, _) = readHttpResponse(sock)
+                assertEquals(501, status)
+                assertEquals(-1, sock.getInputStream().read())
+            }
+        }
+    }
+
+    @Test
+    fun okHttpBodyOverOneMiBReturns413() = withServer { _, endpoint ->
+        val oversize = ByteArray(1024 * 1024 + 1) { 'a'.code.toByte() }
+        val req = Request.Builder()
+            .url(endpoint.url)
+            .header("Authorization", "Bearer ${endpoint.token}")
+            .post(oversize.toRequestBody(jsonMedia))
+            .build()
+        http.newCall(req).execute().use { resp ->
+            assertEquals(413, resp.code)
+        }
+    }
+
+    @Test
+    fun missingContentLengthOnPostReturns411() = withServer { _, endpoint ->
+        val uri = URI(endpoint.url)
+        val raw = (
+            "POST /mcp HTTP/1.1\r\n" +
+                "Host: ${uri.host}:${uri.port}\r\n" +
+                "Authorization: Bearer ${endpoint.token}\r\n" +
+                "Connection: close\r\n\r\n"
+            ).toByteArray(Charsets.US_ASCII)
+        val (status, _) = sendRawRequest(uri.host, uri.port, raw)
+        assertEquals(411, status)
+    }
+
+    @Test
+    fun conflictingAndDuplicateHeadersReturn400() = withServer { _, endpoint ->
+        val uri = URI(endpoint.url)
+        val auth = "Authorization: Bearer ${endpoint.token}"
+        val host = "Host: ${uri.host}:${uri.port}"
+
+        val badRequests = listOf(
+            // Transfer-Encoding + Content-Length
+            "POST /mcp HTTP/1.1\r\n$host\r\n$auth\r\nTransfer-Encoding: chunked\r\nContent-Length: 2\r\n\r\n{}",
+            // Duplicate Content-Length (same & differing)
+            "POST /mcp HTTP/1.1\r\n$host\r\n$auth\r\nContent-Length: 2\r\nContent-Length: 2\r\n\r\n{}",
+            "POST /mcp HTTP/1.1\r\n$host\r\n$auth\r\nContent-Length: 2\r\nContent-Length: 5\r\n\r\n{}",
+            // Duplicate Authorization
+            "POST /mcp HTTP/1.1\r\n$host\r\n$auth\r\n$auth\r\nContent-Length: 2\r\n\r\n{}",
+            // Non-digit Content-Length
+            "POST /mcp HTTP/1.1\r\n$host\r\n$auth\r\nContent-Length: +2\r\n\r\n{}",
+            "POST /mcp HTTP/1.1\r\n$host\r\n$auth\r\nContent-Length: -1\r\n\r\n",
+            "POST /mcp HTTP/1.1\r\n$host\r\n$auth\r\nContent-Length: abc\r\n\r\n",
+            "POST /mcp HTTP/1.1\r\n$host\r\n$auth\r\nContent-Length: \r\n\r\n",
+            // Missing or duplicate Host on HTTP/1.1
+            "POST /mcp HTTP/1.1\r\n$auth\r\nContent-Length: 2\r\n\r\n{}",
+            "POST /mcp HTTP/1.1\r\n$host\r\n$host\r\n$auth\r\nContent-Length: 2\r\n\r\n{}",
+        )
+        for (req in badRequests) {
+            val (status, _) = sendRawRequest(uri.host, uri.port, req.toByteArray(Charsets.US_ASCII))
+            assertEquals("Expected 400 for:\n$req", 400, status)
+        }
+
+        // HTTP/1.0 without Host is accepted.
+        val body = """{"jsonrpc":"2.0","id":20,"method":"tools/list"}"""
+        val http10 = "POST /mcp HTTP/1.0\r\n$auth\r\nContent-Length: ${body.length}\r\n\r\n$body"
+        val (status10, _) = sendRawRequest(uri.host, uri.port, http10.toByteArray(Charsets.US_ASCII))
+        assertEquals(200, status10)
+    }
+
+    @Test
+    fun strictHttpSyntaxAndLimits() = withServer { _, endpoint ->
+        val uri = URI(endpoint.url)
+        val auth = "Authorization: Bearer ${endpoint.token}"
+        val host = "Host: ${uri.host}:${uri.port}"
+
+        val malformed = listOf(
+            // Bare LF in request line and header
+            "POST /mcp HTTP/1.1\n$host\r\n$auth\r\nContent-Length: 2\r\n\r\n{}",
+            "POST /mcp HTTP/1.1\r\n$host\n$auth\r\nContent-Length: 2\r\n\r\n{}",
+            // Whitespace before ':' and invalid token char in header name
+            "POST /mcp HTTP/1.1\r\n$host\r\n$auth\r\nContent-Length : 2\r\n\r\n{}",
+            "POST /mcp HTTP/1.1\r\n$host\r\n$auth\r\nX Bad: 1\r\nContent-Length: 2\r\n\r\n{}",
+            // Invalid HTTP version
+            "POST /mcp HTTP/1.foo\r\n$host\r\n$auth\r\nContent-Length: 2\r\n\r\n{}",
+            "POST /mcp HTTP/2.0\r\n$host\r\n$auth\r\nContent-Length: 2\r\n\r\n{}",
+        )
+        for (req in malformed) {
+            val (status, _) = sendRawRequest(uri.host, uri.port, req.toByteArray(Charsets.US_ASCII))
+            assertEquals("Expected 400 for:\n$req", 400, status)
+        }
+
+        // 65 headers -> 431; 64 headers -> 200
+        val body = """{"jsonrpc":"2.0","id":21,"method":"tools/list"}"""
+        val baseHeaders = "$host\r\n$auth\r\nContent-Length: ${body.length}\r\n"
+        val extra62 = (1..62).joinToString("") { "X-H$it: v\r\n" } // 3 + 62 = 65 headers
+        val overHeaderCount = "POST /mcp HTTP/1.1\r\n$baseHeaders$extra62\r\n$body"
+        assertEquals(431, sendRawRequest(uri.host, uri.port, overHeaderCount.toByteArray(Charsets.US_ASCII)).first)
+
+        val extra61 = (1..61).joinToString("") { "X-H$it: v\r\n" } // 3 + 61 = 64 headers
+        val atHeaderLimit = "POST /mcp HTTP/1.1\r\n$baseHeaders$extra61\r\n$body"
+        assertEquals(200, sendRawRequest(uri.host, uri.port, atHeaderLimit.toByteArray(Charsets.US_ASCII)).first)
+
+        // Header section > 16 KiB -> 431
+        val hugeHeaderValue = "x".repeat(16 * 1024)
+        val overHeaderBytes = "POST /mcp HTTP/1.1\r\n$baseHeaders" + "X-Big: $hugeHeaderValue\r\n\r\n$body"
+        assertEquals(431, sendRawRequest(uri.host, uri.port, overHeaderBytes.toByteArray(Charsets.US_ASCII)).first)
+    }
+
+    @Test
+    fun concurrentConnectionCapClosesNinthSocket() {
+        val entered = AtomicInteger(0)
+        val allEightInHandler = CompletableDeferred<Unit>()
+        val releaseHandlers = CompletableDeferred<Unit>()
+        withServer(
+            handler = {
+                if (entered.incrementAndGet() == 8) {
+                    allEightInHandler.complete(Unit)
+                }
+                releaseHandlers.await()
+                McpToolResult("ok")
+            },
+        ) { _, endpoint ->
+            val uri = URI(endpoint.url)
+            val authHeader = listOf("Authorization" to "Bearer ${endpoint.token}".toByteArray(Charsets.US_ASCII))
+            val callBody = """{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_notes","arguments":{}}}"""
+                .toByteArray(Charsets.UTF_8)
+            coroutineScope {
+                val inFlight = (1..8).map {
+                    async(Dispatchers.IO) {
+                        rawHttpPost(uri.host, uri.port, authHeader, callBody)
+                    }
+                }
+                allEightInHandler.await()
+
+                Socket().use { ninth ->
+                    ninth.soTimeout = 1_000
+                    ninth.connect(InetSocketAddress(uri.host, uri.port), 1_000)
+                    val read = try {
+                        ninth.getInputStream().read()
+                    } catch (_: IOException) {
+                        -1
+                    }
+                    assertEquals(-1, read)
+                }
+
+                releaseHandlers.complete(Unit)
+                for (job in inFlight) {
+                    assertEquals(200, job.await().first)
+                }
+            }
+
+            val (afterCode, _) = post(endpoint.url, endpoint.token, """{"jsonrpc":"2.0","id":9,"method":"tools/list"}""")
+            assertEquals(200, afterCode)
+        }
+    }
+
+    @Test
+    fun slowTrickleClientCutOffByReadDeadlineIndependentOfSoTimeout() = withServer { server, endpoint ->
+        val uri = URI(endpoint.url)
+        // Keep socketTimeoutMs high (30s) and override wall-clock read deadline to 200ms.
+        server.socketTimeoutMs = 30_000
+        server.requestReadTimeoutMs = 200L
+
+        val startNanos = System.nanoTime()
+        Socket().use { trickle ->
+            trickle.soTimeout = 2_000
+            trickle.connect(InetSocketAddress(uri.host, uri.port), 1_000)
+            val out = trickle.getOutputStream()
+            out.write("POST /mcp HTTP/1.1\r\nHost: ${uri.host}:${uri.port}\r\n".toByteArray(Charsets.US_ASCII))
+            out.flush()
+            var cutOff = false
+            for (i in 0 until 30) {
+                delay(50)
+                try {
+                    out.write('X'.code)
+                    out.flush()
+                } catch (_: IOException) {
+                    cutOff = true
+                    break
+                }
+                if (trickle.getInputStream().available() == 0 && i >= 10) {
+                    // Check if server closed its side
+                    try {
+                        trickle.soTimeout = 50
+                        if (trickle.getInputStream().read() == -1) {
+                            cutOff = true
+                            break
+                        }
+                    } catch (_: IOException) {
+                        // Timed out waiting for server close, keep trickling
+                    }
+                }
+            }
+            if (!cutOff) {
+                trickle.soTimeout = 500
+                val r = try {
+                    trickle.getInputStream().read()
+                } catch (_: IOException) {
+                    -1
+                }
+                assertEquals(-1, r)
+            }
+        }
+        val elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L
+        assertTrue("Expected trickle cutoff well under 5s, took ${elapsedMs}ms", elapsedMs < 5_000L)
+
+        // Also test trickle inside body after valid headers.
+        Socket().use { bodyTrickle ->
+            bodyTrickle.soTimeout = 2_000
+            bodyTrickle.connect(InetSocketAddress(uri.host, uri.port), 1_000)
+            val out = bodyTrickle.getOutputStream()
+            out.write(
+                (
+                    "POST /mcp HTTP/1.1\r\n" +
+                        "Host: ${uri.host}:${uri.port}\r\n" +
+                        "Authorization: Bearer ${endpoint.token}\r\n" +
+                        "Content-Length: 200\r\n\r\n"
+                    ).toByteArray(Charsets.US_ASCII),
+            )
+            out.flush()
+            for (i in 0 until 20) {
+                delay(50)
+                try {
+                    out.write('a'.code)
+                    out.flush()
+                } catch (_: IOException) {
+                    break
+                }
+            }
+            bodyTrickle.soTimeout = 500
+            val r = try {
+                bodyTrickle.getInputStream().read()
+            } catch (_: IOException) {
+                -1
+            }
+            assertEquals(-1, r)
+        }
+
+        val (okCode, _) = post(endpoint.url, endpoint.token, """{"jsonrpc":"2.0","id":22,"method":"tools/list"}""")
+        assertEquals(200, okCode)
+    }
+
+    @Test
+    fun drainBrieflyCapsWallTimeAt50Ms() = withServer { _, endpoint ->
+        val uri = URI(endpoint.url)
+        val startNanos = System.nanoTime()
         Socket().use { sock ->
-            sock.soTimeout = 5_000
-            sock.connect(InetSocketAddress(uri.host, uri.port), 2_000)
+            sock.soTimeout = 2_000
+            sock.connect(InetSocketAddress(uri.host, uri.port), 1_000)
             val out = sock.getOutputStream()
             out.write(
                 (
                     "POST /mcp HTTP/1.1\r\n" +
                         "Host: ${uri.host}:${uri.port}\r\n" +
                         "Authorization: Bearer ${endpoint.token}\r\n" +
-                        "Transfer-Encoding: chunked\r\n" +
+                        "Content-Length: 2097152\r\n" +
                         "Connection: close\r\n\r\n"
                     ).toByteArray(Charsets.US_ASCII),
             )
-            val chunk = ByteArray(512 * 1024 + 1) { 'x'.code.toByte() }
-            val chunkHeader = "${chunk.size.toString(16)}\r\n".toByteArray(Charsets.US_ASCII)
-            repeat(2) {
-                out.write(chunkHeader)
-                out.write(chunk)
-                out.write("\r\n".toByteArray(Charsets.US_ASCII))
-            }
             out.flush()
-            val head = BufferedInputStream(sock.getInputStream()).readBytes().toString(Charsets.ISO_8859_1)
-            val status = head.lineSequence().first().split(" ")[1].toInt()
-            assertEquals(413, status)
+            // Trickle 1 byte every 20 ms while reading server response; server's drainBriefly must cap at ~50 ms.
+            val trickleJob = coroutineScope {
+                val writer = async(Dispatchers.IO) {
+                    for (i in 0 until 25) {
+                        delay(20)
+                        try {
+                            out.write('x'.code)
+                            out.flush()
+                        } catch (_: IOException) {
+                            break
+                        }
+                    }
+                }
+                val (status, _) = readHttpResponse(sock)
+                assertEquals(413, status)
+                writer.cancel()
+            }
+            trickleJob
+        }
+        val elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L
+        assertTrue("Expected drainBriefly to close well under 500ms, took ${elapsedMs}ms", elapsedMs < 500L)
+    }
+
+    @Test
+    fun externalScopeCancellationClearsEndpointAndPreventsDeadStart() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val server = DracoMcpServer(ToolRegistry(), { McpToolResult("ok") }, scope, Dispatchers.IO)
+        val ep = server.start()
+        val uri = URI(ep.url)
+
+        scope.cancel()
+        scope.coroutineContext[Job]!!.join()
+
+        assertEquals(null, server.boundAddress)
+        try {
+            Socket().use { sock ->
+                sock.connect(InetSocketAddress(uri.host, uri.port), 500)
+            }
+            fail("Expected ConnectException after external scope cancel")
+        } catch (_: ConnectException) {
+            // Expected
+        }
+
+        try {
+            server.start()
+            fail("Expected CancellationException when starting on cancelled scope")
+        } catch (_: CancellationException) {
+            // Expected
+        }
+    }
+
+    @Test
+    fun jsonRpcValidationAndHandlerException() {
+        withServer(
+            handler = { throw IllegalStateException("boom") },
+        ) { _, endpoint ->
+            val uri = URI(endpoint.url)
+            val authHeader = listOf("Authorization" to "Bearer ${endpoint.token}".toByteArray(Charsets.US_ASCII))
+
+            // Missing jsonrpc -> 400, -32600
+            val (s1, b1) = post(endpoint.url, endpoint.token, """{"id":1,"method":"tools/list"}""")
+            assertEquals(400, s1)
+            assertEquals(-32600, json.parseToJsonElement(b1).jsonObject["error"]!!.jsonObject["code"]!!.jsonPrimitive.int)
+
+            // Wrong jsonrpc -> 400, -32600
+            val (s2, b2) = post(endpoint.url, endpoint.token, """{"jsonrpc":"1.0","id":2,"method":"tools/list"}""")
+            assertEquals(400, s2)
+            assertEquals(-32600, json.parseToJsonElement(b2).jsonObject["error"]!!.jsonObject["code"]!!.jsonPrimitive.int)
+
+            // Notification method with id -> 400, -32600 (not 202)
+            val (s3, b3) = post(
+                endpoint.url,
+                endpoint.token,
+                """{"jsonrpc":"2.0","id":3,"method":"notifications/initialized"}""",
+            )
+            assertEquals(400, s3)
+            assertEquals(-32600, json.parseToJsonElement(b3).jsonObject["error"]!!.jsonObject["code"]!!.jsonPrimitive.int)
+
+            // Parse error: malformed JSON and invalid UTF-8 -> 400, -32700
+            val (s4, b4) = post(endpoint.url, endpoint.token, "{bad json")
+            assertEquals(400, s4)
+            assertEquals(-32700, json.parseToJsonElement(b4).jsonObject["error"]!!.jsonObject["code"]!!.jsonPrimitive.int)
+
+            val (s5, b5) = rawHttpPost(uri.host, uri.port, authHeader, byteArrayOf(0xFF.toByte(), 0xFE.toByte()))
+            assertEquals(400, s5)
+            assertEquals(-32700, json.parseToJsonElement(b5).jsonObject["error"]!!.jsonObject["code"]!!.jsonPrimitive.int)
+
+            // Bad params -> 200, -32602
+            for (badParamsReq in listOf(
+                """{"jsonrpc":"2.0","id":4,"method":"tools/call"}""",
+                """{"jsonrpc":"2.0","id":5,"method":"tools/call","params":"nope"}""",
+                """{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{}}""",
+                """{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"list_notes","arguments":"bad"}}""",
+            )) {
+                val (sp, bp) = post(endpoint.url, endpoint.token, badParamsReq)
+                assertEquals(200, sp)
+                assertEquals(-32602, json.parseToJsonElement(bp).jsonObject["error"]!!.jsonObject["code"]!!.jsonPrimitive.int)
+            }
+
+            // Handler exception -> 200, result.isError == true with message
+            val (s6, b6) = post(
+                endpoint.url,
+                endpoint.token,
+                """{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"list_notes","arguments":{}}}""",
+            )
+            assertEquals(200, s6)
+            val result = json.parseToJsonElement(b6).jsonObject["result"]!!.jsonObject
+            assertTrue(result["isError"]!!.jsonPrimitive.boolean)
+            assertEquals("boom", result["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content)
         }
     }
 
