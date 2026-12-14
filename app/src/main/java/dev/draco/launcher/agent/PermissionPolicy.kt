@@ -20,9 +20,11 @@ sealed interface PolicyDecision {
 /**
  * Evaluates ACP permission requests using a strict allow-side simple-command check.
  *
- * Only plain single-command shell invocations with safe characters and non-executor programs
- * may ever be remembered (`prog:<program>`) or auto-allowed (`allow_once`). Anything complex,
- * obfuscated, path-qualified, env-prefixed, or containing risky commands falls back to [PolicyDecision.AlwaysAsk].
+ * Only plain single-command shell invocations whose program is in [SAFE_AUTO_PROGRAMS] (with no
+ * `--` flags) may ever be remembered (`prog:<program>`) or auto-allowed (`allow_once`). Anything
+ * complex, obfuscated, path-qualified, env-prefixed, or containing risky commands falls back to
+ * [PolicyDecision.AlwaysAsk]; other simple non-risky programs fall back to [PolicyDecision.Ask]
+ * with a null key.
  */
 object PermissionPolicy {
     private val RISKY_WORDS = setOf(
@@ -39,26 +41,51 @@ object PermissionPolicy {
         "shutdown",
         "termux-sms-send",
         "termux-telephony-call",
+        "unlink",
+        "rmdir",
+        "truncate",
+        "shred",
+        "termux-share",
+        "termux-camera-photo",
+        "termux-microphone-record",
+        "kill",
+        "pkill",
+        "killall",
     )
 
     private val READ_ONLY_KINDS = setOf("read", "search", "think", "fetch")
     private val READ_ONLY_TOOLS = setOf("find_files", "read_file_text")
     private val SHELL_WRAPPER_TOOLS = setOf("phone_shell", "run_command", "call_mcp_tool", "execute")
 
-    private val EXECUTOR_CAPABLE_PROGRAMS = setOf(
-        "sh", "bash", "zsh", "dash", "ash", "ksh", "mksh", "csh", "tcsh", "fish",
-        "env", "nohup", "timeout", "nice", "ionice", "stdbuf", "setsid", "time", "flock",
-        "xargs", "find", "fd", "busybox", "toybox", "su", "sudo", "doas",
-        "eval", "exec", "command", "builtin", ".", "source", "watch",
-        "awk", "gawk", "mawk", "nawk", "sed",
-        "git", "tar", "curl", "wget", "ssh", "scp", "rsync", "sqlite3", "tee",
-        "cp", "mv", "chmod", "chown", "ln", "install", "make", "npm", "npx",
-        "termux-open", "termux-open-url", "termux-am", "termux-am-socket", "xdg-open",
-        "nc", "ncat", "netcat", "socat", "chroot",
-    )
-
-    private val EXECUTOR_CAPABLE_PREFIXES = listOf(
-        "python", "perl", "ruby", "node", "php", "lua", "pip",
+    private val SAFE_AUTO_PROGRAMS = setOf(
+        "termux-battery-status",
+        "termux-wifi-connectioninfo",
+        "termux-telephony-deviceinfo",
+        "termux-audio-info",
+        "termux-info",
+        "termux-notification-list",
+        "ls",
+        "cat",
+        "head",
+        "tail",
+        "wc",
+        "stat",
+        "du",
+        "df",
+        "date",
+        "uptime",
+        "whoami",
+        "id",
+        "uname",
+        "pwd",
+        "file",
+        "grep",
+        "basename",
+        "dirname",
+        "realpath",
+        "nproc",
+        "free",
+        "getprop",
     )
 
     private val SUDO_ARG_FLAGS = setOf("-u", "-g", "-C", "-p", "-h", "-r", "-t", "-U", "-T")
@@ -68,10 +95,9 @@ object PermissionPolicy {
             RISKY_WORDS.joinToString("|") { Regex.escape(it) } +
             "|mkfs\\.[A-Za-z0-9_+-]+)(?=$|[^A-Za-z0-9_-])",
     )
-    private val DEV_REDIRECT_RE = Regex("(?:^|\\s)[0-9&]*>>?\\s*/+dev(?:/|\\s|$)")
+    private val DEV_REDIRECT_RE = Regex(">>?\\s*/+dev(?:/|\\s|$)")
 
-    private data class Arg(val value: String, val isQuoted: Boolean)
-    private data class SimpleCommand(val program: String, val args: List<Arg>)
+    private data class SimpleCommand(val program: String, val args: List<String>)
 
     fun decide(req: AcpEvent.PermissionRequest, allowList: Set<String>): PolicyDecision {
         val shellCmd = shellCommandOf(req)
@@ -102,27 +128,21 @@ object PermissionPolicy {
         allowList: Set<String>,
     ): PolicyDecision {
         val simple = parseSimpleCommand(shellCmd) ?: return PolicyDecision.AlwaysAsk
-        val executorCapable = isExecutorCapable(simple.program)
 
         if (isRiskyName(simple.program)) {
             return PolicyDecision.AlwaysAsk
         }
         for (arg in simple.args) {
-            if (isRiskyName(arg.value)) {
-                return PolicyDecision.AlwaysAsk
-            }
-            if (executorCapable && isRiskyName(arg.value.substringAfterLast('/'))) {
-                return PolicyDecision.AlwaysAsk
-            }
-            if (executorCapable && arg.isQuoted && (
-                    WORD_BOUNDARY_RISKY_RE.containsMatchIn(arg.value) ||
-                        DEV_REDIRECT_RE.containsMatchIn(arg.value)
-                    )
+            if (
+                isRiskyName(arg) ||
+                isRiskyName(arg.substringAfterLast('/')) ||
+                WORD_BOUNDARY_RISKY_RE.containsMatchIn(arg) ||
+                DEV_REDIRECT_RE.containsMatchIn(arg)
             ) {
                 return PolicyDecision.AlwaysAsk
             }
         }
-        if (executorCapable) {
+        if (simple.program !in SAFE_AUTO_PROGRAMS || simple.args.any { it.startsWith("--") }) {
             return PolicyDecision.Ask(null)
         }
 
@@ -152,10 +172,10 @@ object PermissionPolicy {
             }
             return argsObj?.str("command")?.takeIf { it.isNotBlank() }
         }
-        raw.str("command")?.takeIf { it.isNotBlank() }?.let { return it }
         if (title == "run_command" || req.toolCall.kind == "execute") {
             (raw.str("CommandLine") ?: raw.str("commandLine"))?.takeIf { it.isNotBlank() }?.let { return it }
         }
+        raw.str("command")?.takeIf { it.isNotBlank() }?.let { return it }
         return null
     }
 
@@ -206,9 +226,6 @@ object PermissionPolicy {
     private fun isRiskyName(name: String): Boolean =
         name in RISKY_WORDS || name.startsWith("mkfs.")
 
-    private fun isExecutorCapable(program: String): Boolean =
-        program in EXECUTOR_CAPABLE_PROGRAMS || EXECUTOR_CAPABLE_PREFIXES.any { program.startsWith(it) }
-
     private fun isPlainProgChar(c: Char): Boolean =
         c in 'A'..'Z' || c in 'a'..'z' || c in '0'..'9' || c in "._,:@%+-"
 
@@ -216,7 +233,7 @@ object PermissionPolicy {
         isPlainProgChar(c) || c == '/' || c == '='
 
     private fun parseSimpleCommand(command: String): SimpleCommand? {
-        val s = command.trim()
+        val s = command.trim { it == ' ' }
         if (s.isEmpty()) return null
         val n = s.length
         var i = 0
@@ -228,7 +245,7 @@ object PermissionPolicy {
         if (i == 0) return null
         val program = s.substring(0, i)
 
-        val args = mutableListOf<Arg>()
+        val args = mutableListOf<String>()
         while (i < n) {
             if (s[i] != ' ') return null
             while (i < n && s[i] == ' ') i++
@@ -243,7 +260,7 @@ object PermissionPolicy {
                 for (c in inner) {
                     if (c in "$`\\\"'\u0000") return null
                 }
-                args += Arg(inner, isQuoted = true)
+                args += inner
                 i = close + 1
             } else {
                 val start = i
@@ -251,7 +268,7 @@ object PermissionPolicy {
                     if (!isPlainArgChar(s[i])) return null
                     i++
                 }
-                args += Arg(s.substring(start, i), isQuoted = false)
+                args += s.substring(start, i)
             }
         }
         return SimpleCommand(program, args)
