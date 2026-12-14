@@ -125,4 +125,19 @@ class SettingsRepositoryTest {
             repo.settings.first(),
         )
     }
+
+    @Test fun alwaysAllowRoundTrip() = runTest {
+        assertEquals(emptySet<String>(), repo.settings.first().alwaysAllow)
+        repo.addAlwaysAllow("tool:find_files")
+        repo.addAlwaysAllow("prog:termux-battery-status")
+        repo.addAlwaysAllow("   ")
+        assertEquals(
+            setOf("tool:find_files", "prog:termux-battery-status"),
+            repo.settings.first().alwaysAllow,
+        )
+        repo.removeAlwaysAllow("tool:find_files")
+        assertEquals(setOf("prog:termux-battery-status"), repo.settings.first().alwaysAllow)
+        repo.clearAlwaysAllow()
+        assertEquals(emptySet<String>(), repo.settings.first().alwaysAllow)
+    }
 }

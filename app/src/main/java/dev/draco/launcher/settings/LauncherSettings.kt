@@ -26,4 +26,5 @@ data class LauncherSettings(
     val preferTermuxAgy: Boolean = true,
     val voiceReply: Boolean = true,
     val voiceHandsFree: Boolean = false,
+    val alwaysAllow: Set<String> = emptySet(),
 )

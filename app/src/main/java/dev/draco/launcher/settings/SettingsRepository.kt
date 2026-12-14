@@ -25,6 +25,7 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
         val preferTermuxAgy = booleanPreferencesKey("prefer_termux_agy")
         val voiceReply = booleanPreferencesKey("voice_reply")
         val voiceHandsFree = booleanPreferencesKey("voice_hands_free")
+        val alwaysAllow = stringSetPreferencesKey("always_allow")
     }
 
     val settings: Flow<LauncherSettings> = dataStore.data.map { p ->
@@ -40,6 +41,7 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
             preferTermuxAgy = p[Keys.preferTermuxAgy] ?: true,
             voiceReply = p[Keys.voiceReply] ?: true,
             voiceHandsFree = p[Keys.voiceHandsFree] ?: false,
+            alwaysAllow = p[Keys.alwaysAllow] ?: emptySet(),
         )
     }
 
@@ -88,6 +90,28 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
     suspend fun setPreferTermuxAgy(prefer: Boolean) { dataStore.edit { it[Keys.preferTermuxAgy] = prefer } }
     suspend fun setVoiceReply(enabled: Boolean) { dataStore.edit { it[Keys.voiceReply] = enabled } }
     suspend fun setVoiceHandsFree(enabled: Boolean) { dataStore.edit { it[Keys.voiceHandsFree] = enabled } }
+
+    suspend fun addAlwaysAllow(key: String) {
+        val clean = key.trim()
+        if (clean.isEmpty()) return
+        dataStore.edit { p ->
+            val cur = p[Keys.alwaysAllow] ?: emptySet()
+            p[Keys.alwaysAllow] = cur + clean
+        }
+    }
+
+    suspend fun removeAlwaysAllow(key: String) {
+        val clean = key.trim()
+        if (clean.isEmpty()) return
+        dataStore.edit { p ->
+            val cur = p[Keys.alwaysAllow] ?: emptySet()
+            p[Keys.alwaysAllow] = cur - clean
+        }
+    }
+
+    suspend fun clearAlwaysAllow() {
+        dataStore.edit { it.remove(Keys.alwaysAllow) }
+    }
 
     /** null returns to the built-in backdrop. */
     suspend fun setBackgroundUri(uri: String?) {
