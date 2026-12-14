@@ -75,7 +75,13 @@ This is a personal project, built for the owner's own phone.
 ```
 
 - **Swipe up** anywhere to open the **all-apps drawer**. This is the only way to open it.
-- **Tap the agent bar** to open the agent input right there on home, with the keyboard up. Live app matches appear just above the bar, and sending runs the command. Back or tapping outside closes it. *(Owner change 2026-12-14.)*
+- **Tap the agent bar** to open the **agent chat** right there on home, with the keyboard up. *(Owner change 2026-12-14; replaces the earlier "live app matches" idea.)*
+  - The home bar is **only for talking to the agent**, like the Gemini or Claude chat apps. It never suggests apps while you type.
+  - Each message you send appears as your bubble. The agent replies in glass cards below it: answers, "done" results, confirm cards, contact choices, and fallback cards. These form a scrolling chat thread above the bar.
+  - The thread lasts until you close it (Home press, or the ✕ on the thread). Nothing is saved after that.
+  - **Context:** for the cloud and Nano models, the last 6 messages of the open thread are sent along, so follow-ups like "make it 10 minutes instead" work. The instant command reader only sees the latest message.
+  - Back or tapping outside hides the keyboard. A second Back closes the chat.
+- **Drawer search is only for app search.** The drawer's search pill filters apps and has no agent or spark button. Enter opens the top match.
 - Swipe down to open the notification shade. *(Uses the hidden `StatusBarManager.expandNotificationsPanel` method, called by reflection, with the `EXPAND_STATUS_BAR` permission. Test this early on the S26 Ultra. If it doesn't work, drop the gesture. Stage 1 never adds an accessibility service for it. Settled by the builder check.)*
 - Double-tap the empty area to lock the screen. *(Builder's call: on Android 9+ a launcher can only lock the screen through an accessibility service. If that would force accessibility access in Stage 1, drop this gesture. Owner decision: optional, fine to drop.)*
 - Long-press the empty area to open launcher settings.
@@ -124,7 +130,7 @@ The owner chose the glass design from their Stitch project "Clean Native Agent L
 - A light glass card for the request the owner typed.
 - **Home:** a large clock and date at top-left, an empty middle area where agent cards appear, a **dock** of favourite apps as glass icon buttons with labels, and a glass agent bar: "✦ Ask Draco or search apps…" with a mic.
 - **App drawer:**
-  - a glass search pill, "Filter apps or run an action…", with a spark button that sends the text to the agent
+  - a glass search pill, "Search apps…", for app search only (no agent button)
   - filter chips
   - glass panels holding a 4-column icon grid
   - an A–Z letter index on the right
@@ -230,7 +236,7 @@ input text
   - Nano's valid answers stand by default. Actions always stay on the phone unless Nano can't handle them.
   - There is no up-front "is this hard?" classifier.
 - **Nano not available** (still downloading, or not supported): skip step 2. The settings screen shows the status.
-- **Conversation memory:** none in Stage 1. Each request stands alone.
+- **Conversation memory:** only while the home chat thread is open, the last 6 messages are passed to the Nano and cloud models as context (spec §6.1). Nothing is saved after the thread closes.
 - **Timeouts:** Nano 8 s, cloud 15 s. After that, show the fallback card.
 
 ## 9. Performance targets

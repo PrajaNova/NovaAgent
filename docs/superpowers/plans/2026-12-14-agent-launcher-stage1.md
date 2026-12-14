@@ -670,6 +670,28 @@ git add -A && git commit -m "Scaffold Draco Launcher home app"
 
 ### Task 14: Agent in the UI (cards, confirm, permissions, handoff)
 
+> **Owner change (2026-12-14), binding for this task. It overrides the card-only wording below.**
+> - The home agent bar is a **chat**, like the Gemini or Claude apps. It never shows app suggestions: remove the composer's live app-match list.
+> - Each sent message appears as a user bubble. Agent replies are the `AgentCard`s below, rendered as items in a scrolling thread (`LazyColumn`, newest at the bottom, above the bar).
+> - The thread closes on Home or on its ✕.
+> - The **drawer search pill is apps-only**: remove its spark/agent button. Enter opens the top match.
+> - **Context:** add `data class ChatTurn(val fromUser: Boolean, val text: String)`.
+>   - Change `ModelBackend.complete(input, now, history: List<ChatTurn> = emptyList())`.
+>   - Change `CommandRouter.route(input, history = emptyList(), onProgress)` and `askCloud(input, history = emptyList(), onProgress)` to pass `history.takeLast(6)` to Nano and cloud.
+>   - `NanoPrompt.build` includes the turns as a short transcript.
+>   - Gemini and Claude send them as prior `contents` / `messages` (alternating roles, merged if needed).
+>   - `LocalParser` ignores history.
+>   - Update their tests.
+> - `HomeUiState` gets `thread: List<ThreadItem>`, where `ThreadItem` is either a `UserMsg(text)` or an `AgentItem(card: AgentCard)`. The old single `card` field becomes "the latest agent item".
+> - `onSubmit()` on home always goes to the agent: no single-match app opening. The local parser still handles "open spotify" instantly.
+> - Tests:
+>   - Home `onSubmit` never opens an app directly.
+>   - The thread appends a user bubble, then the agent card.
+>   - The history passed to the router is the last 6 turns.
+>   - Home press clears the thread.
+>   - Drawer Enter opens the top match.
+
+
 **Files:**
 - Modify: `ui/home/HomeViewModel.kt`, `ui/home/AgentBar.kt`, `MainActivity.kt`, `AppGraph.kt`
 - Create: `ui/home/AgentCardView.kt`
