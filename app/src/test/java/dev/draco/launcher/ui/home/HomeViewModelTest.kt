@@ -4,6 +4,15 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
+import dev.draco.launcher.agent.AgentOutcome
+import dev.draco.launcher.agent.AgentRouter
+import dev.draco.launcher.agent.ChatTurn
+import dev.draco.launcher.agent.Source
+import dev.draco.launcher.agent.ToolCall
+import dev.draco.launcher.agent.exec.AssistantHandoff
+import dev.draco.launcher.agent.exec.ContactOption
+import dev.draco.launcher.agent.exec.PreparedStep
+import dev.draco.launcher.agent.exec.StepExecutor
 import dev.draco.launcher.apps.AppActions
 import dev.draco.launcher.apps.AppCategory
 import dev.draco.launcher.apps.AppEntry
@@ -12,6 +21,7 @@ import dev.draco.launcher.apps.FakeAppSource
 import dev.draco.launcher.apps.LaunchStats
 import dev.draco.launcher.apps.appEntryOf
 import dev.draco.launcher.settings.SettingsRepository
+import java.time.LocalDateTime
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -54,6 +64,28 @@ class HomeViewModelTest {
         override fun uninstall(app: AppEntry) { uninstalled += app }
     }
 
+    private class StubRouter : AgentRouter {
+        val routed = mutableListOf<String>()
+        override suspend fun route(input: String, history: List<ChatTurn>, onProgress: (Source) -> Unit): AgentOutcome {
+            routed += input
+            return AgentOutcome.Failure("stub")
+        }
+        override suspend fun askCloud(input: String, history: List<ChatTurn>, onProgress: (Source) -> Unit): AgentOutcome =
+            AgentOutcome.Failure("stub")
+    }
+
+    private class StubExecutor : StepExecutor {
+        override suspend fun prepare(calls: List<ToolCall>, now: LocalDateTime): List<PreparedStep> = emptyList()
+        override fun prepareChosen(call: ToolCall, option: ContactOption): PreparedStep =
+            PreparedStep.Unavailable("stub")
+        override suspend fun runAll(steps: List<PreparedStep.Ready>): List<String> = emptyList()
+    }
+
+    private class StubHandoff : AssistantHandoff {
+        override fun askGemini() = true
+        override fun sendToClaude(text: String) = true
+    }
+
     private val dispatcher = StandardTestDispatcher()
     private val insta = app("Insta")
     private val spotify = app("Spotify")
@@ -63,6 +95,7 @@ class HomeViewModelTest {
     private lateinit var prefs: InMemoryPrefs
     private lateinit var actions: FakeActions
     private lateinit var stats: LaunchStats
+    private lateinit var router: StubRouter
 
     private fun app(label: String) = appEntryOf(label, "pkg.${label.lowercase()}", "Main", 0L, false)
 
@@ -73,6 +106,7 @@ class HomeViewModelTest {
         settings = SettingsRepository(prefs)
         actions = FakeActions()
         stats = LaunchStats(InMemoryPrefs())
+        router = StubRouter()
     }
 
     @After fun tearDown() { Dispatchers.resetMain() }
@@ -80,7 +114,11 @@ class HomeViewModelTest {
     private fun TestScope.vm(): HomeViewModel {
         val repo = AppRepository(src, backgroundScope, dispatcher)
         repo.start()
-        val vm = HomeViewModel(repo, settings, actions, stats, compute = dispatcher)
+        val vm = HomeViewModel(
+            repo, settings, actions, stats,
+            router, StubExecutor(), StubHandoff(),
+            compute = dispatcher,
+        )
         runCurrent()
         return vm
     }
@@ -122,12 +160,14 @@ class HomeViewModelTest {
         assertFalse(vm.state.value.drawerOpen)
     }
 
-    @Test fun submitWithSeveralMatchesDoesNothing() = runTest(dispatcher) {
+    @Test fun drawerSubmitWithSeveralMatchesOpensTopMatch() = runTest(dispatcher) {
         val vm = vm()
+        vm.openDrawer()
         vm.onQueryChange("s"); runCurrent()   // Spotify, Insta, Maps all contain "s"
+        val top = vm.state.value.matches.first().app
         vm.onSubmit(); runCurrent()
-        assertTrue(actions.launched.isEmpty())
-        assertEquals("s", vm.state.value.query)
+        assertEquals(listOf(top), actions.launched)
+        assertFalse(vm.state.value.drawerOpen)
     }
 
     @Test fun homePressResets() = runTest(dispatcher) {
@@ -302,12 +342,12 @@ class HomeViewModelTest {
         assertFalse(vm.state.value.composerOpen)
     }
 
-    @Test fun composerSubmitWithSingleMatchOpensApp() = runTest(dispatcher) {
+    @Test fun homeSubmitWithSingleAppMatchRoutesToAgentInsteadOfOpeningDirectly() = runTest(dispatcher) {
         val vm = vm()
         vm.openComposer(); vm.onQueryChange("spoti"); runCurrent()
         vm.onSubmit(); runCurrent()
-        assertEquals(listOf(spotify), actions.launched)
-        assertFalse(vm.state.value.composerOpen)
+        assertTrue(actions.launched.isEmpty())
+        assertEquals(listOf("spoti"), router.routed)
     }
 
     @Test fun dockCappedAtFiveForOldInstalls() = runTest(dispatcher) {

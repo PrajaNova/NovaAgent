@@ -1,6 +1,7 @@
 package dev.draco.launcher.agent.cloud
 
 import com.anthropic.client.okhttp.AnthropicOkHttpClient
+import dev.draco.launcher.agent.ChatTurn
 import dev.draco.launcher.agent.ModelReply
 import dev.draco.launcher.agent.Source
 import dev.draco.launcher.agent.ToolCall
@@ -135,5 +136,26 @@ class ClaudeBackendTest {
         reply("""[{"type":"text","text":"Lima."}]""", "end_turn")
         runBlocking { lazyBackend.complete("x", now) }
         assertEquals(1, built)
+    }
+
+    @Test fun sendsHistoryAsAlternatingMessagesAndMergesSameRole() {
+        reply("""[{"type":"text","text":"10 min."}]""", "end_turn")
+        val history = listOf(
+            ChatTurn(fromUser = false, text = "orphan"),
+            ChatTurn(fromUser = true, text = "hi"),
+            ChatTurn(fromUser = true, text = "timer 1 min"),
+            ChatTurn(fromUser = false, text = "Timer set"),
+            ChatTurn(fromUser = false, text = "Ready"),
+        )
+        runBlocking { b.complete("make it 10", now, history) }
+        val body = Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+        val msgs = body["messages"]!!.jsonArray
+        assertEquals(3, msgs.size)
+        assertEquals("user", msgs[0].jsonObject["role"]!!.jsonPrimitive.content)
+        assertEquals("hi\ntimer 1 min", msgs[0].jsonObject["content"]!!.jsonPrimitive.content)
+        assertEquals("assistant", msgs[1].jsonObject["role"]!!.jsonPrimitive.content)
+        assertEquals("Timer set\nReady", msgs[1].jsonObject["content"]!!.jsonPrimitive.content)
+        assertEquals("user", msgs[2].jsonObject["role"]!!.jsonPrimitive.content)
+        assertEquals("make it 10", msgs[2].jsonObject["content"]!!.jsonPrimitive.content)
     }
 }

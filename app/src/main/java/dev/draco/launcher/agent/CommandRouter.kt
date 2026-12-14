@@ -10,6 +10,20 @@ sealed interface AgentOutcome {
     data class Failure(val message: String) : AgentOutcome
 }
 
+interface AgentRouter {
+    suspend fun route(
+        input: String,
+        history: List<ChatTurn> = emptyList(),
+        onProgress: (Source) -> Unit = {},
+    ): AgentOutcome
+
+    suspend fun askCloud(
+        input: String,
+        history: List<ChatTurn> = emptyList(),
+        onProgress: (Source) -> Unit = {},
+    ): AgentOutcome
+}
+
 class CommandRouter(
     private val parser: LocalParser,
     private val registry: ToolRegistry,
@@ -18,15 +32,20 @@ class CommandRouter(
     private val clock: () -> LocalDateTime,
     private val nanoTimeoutMs: Long = 8_000,
     private val cloudTimeoutMs: Long = 15_000,
-) {
-    suspend fun route(input: String, onProgress: (Source) -> Unit = {}): AgentOutcome {
+) : AgentRouter {
+    override suspend fun route(
+        input: String,
+        history: List<ChatTurn>,
+        onProgress: (Source) -> Unit,
+    ): AgentOutcome {
         parser.parse(input, clock())?.let { return AgentOutcome.Actions(it, Source.LOCAL) }
 
+        val recent = history.takeLast(HISTORY_LIMIT)
         val backend = resolveCloud()
         if (nano != null && nanoStatus(nano) == NanoStatus.AVAILABLE) {
             for (attempt in 1..2) {
                 onProgress(Source.NANO)
-                val reply = attempt(nano, input, nanoTimeoutMs) ?: break // timeout: no retry
+                val reply = attempt(nano, input, recent, nanoTimeoutMs) ?: break // timeout: no retry
                 when (val r = checked(reply)) {
                     is ModelReply.Calls -> return AgentOutcome.Actions(r.calls, Source.NANO)
                     is ModelReply.Answer ->
@@ -35,12 +54,17 @@ class CommandRouter(
                 }
             }
         }
-        return viaCloud(backend, input, onProgress) ?: AgentOutcome.Failure("I couldn't do that.")
+        return viaCloud(backend, input, recent, onProgress) ?: AgentOutcome.Failure("I couldn't do that.")
     }
 
-    suspend fun askCloud(input: String, onProgress: (Source) -> Unit = {}): AgentOutcome {
+    override suspend fun askCloud(
+        input: String,
+        history: List<ChatTurn>,
+        onProgress: (Source) -> Unit,
+    ): AgentOutcome {
         val backend = resolveCloud() ?: return AgentOutcome.Failure("No cloud AI is set up.")
-        return viaCloud(backend, input, onProgress) ?: AgentOutcome.Failure("I couldn't do that.")
+        return viaCloud(backend, input, history.takeLast(HISTORY_LIMIT), onProgress)
+            ?: AgentOutcome.Failure("I couldn't do that.")
     }
 
     private suspend fun resolveCloud(): ModelBackend? =
@@ -65,10 +89,15 @@ class CommandRouter(
             NanoStatus.UNAVAILABLE
         }
 
-    private suspend fun viaCloud(backend: ModelBackend?, input: String, onProgress: (Source) -> Unit): AgentOutcome? {
+    private suspend fun viaCloud(
+        backend: ModelBackend?,
+        input: String,
+        history: List<ChatTurn>,
+        onProgress: (Source) -> Unit,
+    ): AgentOutcome? {
         if (backend == null) return null
         onProgress(backend.source)
-        val reply = attempt(backend, input, cloudTimeoutMs) ?: return null
+        val reply = attempt(backend, input, history, cloudTimeoutMs) ?: return null
         return when (val r = checked(reply)) {
             is ModelReply.Calls -> AgentOutcome.Actions(r.calls, backend.source)
             is ModelReply.Answer -> AgentOutcome.Answer(r.text, backend.source, canAskCloud = false)
@@ -77,9 +106,14 @@ class CommandRouter(
     }
 
     /** Null means timeout. Exceptions other than cancellation become Invalid. */
-    private suspend fun attempt(backend: ModelBackend, input: String, timeoutMs: Long): ModelReply? =
+    private suspend fun attempt(
+        backend: ModelBackend,
+        input: String,
+        history: List<ChatTurn>,
+        timeoutMs: Long,
+    ): ModelReply? =
         try {
-            withTimeoutOrNull(timeoutMs) { backend.complete(input, clock()) }
+            withTimeoutOrNull(timeoutMs) { backend.complete(input, clock(), history) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -101,5 +135,9 @@ class CommandRouter(
         val spec = registry.spec(call.tool) ?: return call
         val optional = spec.params.filter { !it.required }.map { it.name }.toSet()
         return call.copy(args = call.args.filterNot { (k, v) -> k in optional && v.isBlank() })
+    }
+
+    private companion object {
+        const val HISTORY_LIMIT = 6
     }
 }

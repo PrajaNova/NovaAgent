@@ -102,6 +102,12 @@ object ToolTexts {
     private val WHEN = DateTimeFormatter.ofPattern("EEE d MMM, HH:mm", Locale.ENGLISH)
 }
 
+interface StepExecutor {
+    suspend fun prepare(calls: List<ToolCall>, now: LocalDateTime): List<PreparedStep>
+    fun prepareChosen(call: ToolCall, option: ContactOption): PreparedStep
+    suspend fun runAll(steps: List<PreparedStep.Ready>): List<String>
+}
+
 /**
  * Turns validated [ToolCall]s into [PreparedStep]s: what will happen, whether it needs a tap,
  * and a `run` that does it. Nothing leaves the phone without a tap: calls open the dialer,
@@ -117,17 +123,17 @@ class ToolExecutor(
     private val notes: NotesRepository,
     private val reminders: () -> ReminderScheduler,
     private val io: CoroutineDispatcher = Dispatchers.IO,
-) {
+) : StepExecutor {
     private val ctx = context.applicationContext
 
-    suspend fun prepare(calls: List<ToolCall>, now: LocalDateTime): List<PreparedStep> =
+    override suspend fun prepare(calls: List<ToolCall>, now: LocalDateTime): List<PreparedStep> =
         calls.map { prepareOne(it, now) }
 
     /** Prepares a call/message after the user picked [option] from a [PreparedStep.ChooseContact]. */
-    fun prepareChosen(call: ToolCall, option: ContactOption): PreparedStep =
+    override fun prepareChosen(call: ToolCall, option: ContactOption): PreparedStep =
         contactStep(registry.normalize(call), option)
 
-    suspend fun runAll(steps: List<PreparedStep.Ready>): List<String> = steps.map { step ->
+    override suspend fun runAll(steps: List<PreparedStep.Ready>): List<String> = steps.map { step ->
         try {
             step.run()
         } catch (e: CancellationException) {

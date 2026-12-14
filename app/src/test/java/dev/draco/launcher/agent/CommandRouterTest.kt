@@ -23,11 +23,13 @@ private class FakeNano(
 ) : NanoModel {
     private val queue = ArrayDeque(replies)
     var calls = 0
+    val seenHistories = mutableListOf<List<ChatTurn>>()
     override val source = Source.NANO
     override suspend fun status(): NanoStatus { statusError?.let { throw it }; return status }
     override fun download(): Flow<NanoStatus> = emptyFlow()
-    override suspend fun complete(input: String, now: LocalDateTime): ModelReply {
+    override suspend fun complete(input: String, now: LocalDateTime, history: List<ChatTurn>): ModelReply {
         calls++
+        seenHistories += history
         return when (val r = queue.removeFirst()) {
             is ModelReply -> r
             is Throwable -> throw r
@@ -39,8 +41,10 @@ private class FakeNano(
 
 private class FakeCloud(override val source: Source, private val reply: Any) : ModelBackend {
     var calls = 0
-    override suspend fun complete(input: String, now: LocalDateTime): ModelReply {
+    val seenHistories = mutableListOf<List<ChatTurn>>()
+    override suspend fun complete(input: String, now: LocalDateTime, history: List<ChatTurn>): ModelReply {
         calls++
+        seenHistories += history
         return when (reply) {
             is ModelReply -> reply
             is Throwable -> throw reply
@@ -201,5 +205,21 @@ class CommandRouterTest {
     @Test fun linkageErrorFromBackendIsInvalid() = runTest {
         val nano = FakeNano(replies = listOf(NoClassDefFoundError("mlkit"), ModelReply.Answer("ok")))
         assertEquals(Answer("ok", Source.NANO, false), router(nano, null).route("x"))
+    }
+
+    @Test fun passesLastSixHistoryTurnsToNanoAndCloud() = runTest {
+        val history = (1..10).map { ChatTurn(it % 2 == 1, "turn $it") }
+        val nano = FakeNano(replies = listOf(inv, inv))
+        val cloud = FakeCloud(Source.CLOUD_CLAUDE, ModelReply.Answer("ok"))
+        router(nano, cloud).route("make it 10", history = history)
+        assertEquals(history.takeLast(6), nano.seenHistories.first())
+        assertEquals(history.takeLast(6), cloud.seenHistories.single())
+    }
+
+    @Test fun askCloudPassesLastSixHistoryTurns() = runTest {
+        val history = (1..8).map { ChatTurn(it % 2 == 1, "turn $it") }
+        val cloud = FakeCloud(Source.CLOUD_GEMINI, ModelReply.Answer("ok"))
+        router(null, cloud).askCloud("make it 10", history = history)
+        assertEquals(history.takeLast(6), cloud.seenHistories.single())
     }
 }

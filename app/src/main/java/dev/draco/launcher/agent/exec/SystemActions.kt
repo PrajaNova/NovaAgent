@@ -8,8 +8,13 @@ import android.hardware.camera2.CameraManager
 import android.media.AudioManager
 import android.view.KeyEvent
 
+interface AssistantHandoff {
+    fun askGemini(): Boolean
+    fun sendToClaude(text: String): Boolean
+}
+
 /** System-level actions: notification shade, torch, media keys and handoff to other assistants. */
-class SystemActions(context: Context) {
+class SystemActions(context: Context) : AssistantHandoff {
     private val ctx = context.applicationContext
 
     /**
@@ -60,10 +65,10 @@ class SystemActions(context: Context) {
     }
 
     /** Opens the system assistant. False if none resolves. */
-    fun askGemini(): Boolean = start(Intent(Intent.ACTION_ASSIST))
+    override fun askGemini(): Boolean = start(Intent(Intent.ACTION_ASSIST))
 
     /** Shares [text] to the Claude app, or just opens it if [text] is blank or the send can't resolve. */
-    fun sendToClaude(text: String): Boolean {
+    override fun sendToClaude(text: String): Boolean {
         if (text.isNotBlank()) {
             val send = Intent(Intent.ACTION_SEND)
                 .setType("text/plain")

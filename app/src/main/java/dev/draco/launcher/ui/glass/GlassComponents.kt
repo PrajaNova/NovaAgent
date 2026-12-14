@@ -288,6 +288,12 @@ object GlassIcons {
             "M18,13 L18.9,15.1 L21,16 L18.9,16.9 L18,19 L17.1,16.9 L15,16 L17.1,15.1 Z" +
             "M17.5,2.5 L18.2,4.3 L20,5 L18.2,5.7 L17.5,7.5 L16.8,5.7 L15,5 L16.8,4.3 Z",
     )
+    val Check: ImageVector = icon(
+        "M9,16.17 L4.83,12 L3.41,13.41 L9,19 L21,7 L19.59,5.59 Z",
+    )
+    val Close: ImageVector = icon(
+        "M19,6.41 L17.59,5 L12,10.59 L6.41,5 L5,6.41 L10.59,12 L5,17.59 L6.41,19 L12,13.41 L17.59,19 L19,17.59 L13.41,12 Z",
+    )
 
     private fun icon(path: String): ImageVector =
         ImageVector.Builder(defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f)

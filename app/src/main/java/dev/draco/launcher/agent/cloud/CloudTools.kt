@@ -1,5 +1,6 @@
 package dev.draco.launcher.agent.cloud
 
+import dev.draco.launcher.agent.ChatTurn
 import dev.draco.launcher.agent.ParamSpec
 import dev.draco.launcher.agent.ParamType
 import java.math.BigDecimal
@@ -23,4 +24,23 @@ internal object CloudTools {
         } catch (e: NumberFormatException) {
             raw
         }
+
+    /** Appends [input] as the final user turn, drops leading non-user turns, and merges consecutive same-role turns. */
+    fun mergeTurns(history: List<ChatTurn>, input: String): List<ChatTurn> {
+        val raw = (history + ChatTurn(fromUser = true, text = input)).filter { it.text.isNotBlank() }
+        val merged = ArrayList<ChatTurn>(raw.size)
+        for (turn in raw) {
+            if (merged.isEmpty()) {
+                if (turn.fromUser) merged += turn
+                continue
+            }
+            val last = merged.last()
+            if (last.fromUser == turn.fromUser) {
+                merged[merged.lastIndex] = last.copy(text = "${last.text}\n${turn.text}")
+            } else {
+                merged += turn
+            }
+        }
+        return merged
+    }
 }

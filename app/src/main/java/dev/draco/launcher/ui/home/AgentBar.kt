@@ -1,7 +1,10 @@
 package dev.draco.launcher.ui.home
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
@@ -16,6 +19,7 @@ import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -35,16 +39,19 @@ import dev.draco.launcher.ui.glass.PillStyle
 import dev.draco.launcher.ui.theme.LocalGlass
 
 /**
- * The glass bar at the bottom of home: "✦ Ask Draco or search apps…" with a mic. Tapping it focuses the
- * field in place (composer mode, keyboard up); it never opens the drawer. Enter calls [onSubmit].
+ * The glass bar at the bottom of home: "✦ Ask Draco…" with a mic. Tapping it focuses the field in place
+ * (chat composer mode, keyboard up); long-pressing opens the bar menu. Enter calls [onSubmit].
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun AgentBar(
     input: TextFieldState,
     focusRequester: FocusRequester,
+    composerOpen: Boolean,
     onFocused: () -> Unit,
     onSubmit: () -> Unit,
     onMic: () -> Unit,
+    onLongPress: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val g = LocalGlass.current
@@ -52,34 +59,50 @@ fun AgentBar(
     GlassPill(
         modifier = modifier.fillMaxWidth(),
         style = PillStyle.Glass,
+        onLongClick = onLongPress,
         contentPadding = PaddingValues(start = 16.dp, end = 4.dp),
     ) {
         Icon(GlassIcons.Spark, contentDescription = null, tint = g.fg, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(10.dp))
-        BasicTextField(
-            state = input,
-            modifier = Modifier
-                .weight(1f)
-                .focusRequester(focusRequester)
-                .onFocusChanged { if (it.isFocused) onFocused() },
-            textStyle = style,
-            cursorBrush = SolidColor(g.fg),
-            lineLimits = TextFieldLineLimits.SingleLine,
-            keyboardOptions = KeyboardOptions(
-                capitalization = KeyboardCapitalization.None,
-                autoCorrectEnabled = false,
-                imeAction = ImeAction.Go,
-            ),
-            onKeyboardAction = { onSubmit() },
-            decorator = { inner ->
-                Box {
-                    if (input.text.isEmpty()) {
-                        Text("Ask Draco or search apps…", style = style.copy(color = g.fgMuted), maxLines = 1)
+        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+            BasicTextField(
+                state = input,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(focusRequester)
+                    .onFocusChanged { if (it.isFocused) onFocused() },
+                textStyle = style,
+                cursorBrush = SolidColor(g.fg),
+                lineLimits = TextFieldLineLimits.SingleLine,
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.None,
+                    autoCorrectEnabled = false,
+                    imeAction = ImeAction.Send,
+                ),
+                onKeyboardAction = { onSubmit() },
+                decorator = { inner ->
+                    Box {
+                        if (input.text.isEmpty()) {
+                            Text("Ask Draco…", style = style.copy(color = g.fgMuted), maxLines = 1)
+                        }
+                        inner()
                     }
-                    inner()
-                }
-            },
-        )
+                },
+            )
+            // While unfocused, catch tap (open composer) and long-press (bar menu) before BasicTextField consumes them.
+            if (!composerOpen) {
+                Box(
+                    Modifier
+                        .matchParentSize()
+                        .combinedClickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onFocused,
+                            onLongClick = onLongPress,
+                        ),
+                )
+            }
+        }
         Box(
             Modifier
                 .size(32.dp)
@@ -94,8 +117,8 @@ fun AgentBar(
 }
 
 /**
- * The drawer's light search pill: "Filter apps or run an action…" with a teal spark button. Enter and the
- * spark button both call [onSubmit] (Task 14 routes it to the agent).
+ * The drawer's light search pill: "Search apps…" (apps-only, no agent/spark button). Enter calls [onSubmit]
+ * to open the top match.
  */
 @Composable
 fun SearchPill(
@@ -109,7 +132,7 @@ fun SearchPill(
     GlassPill(
         modifier = modifier.fillMaxWidth(),
         style = PillStyle.Light,
-        contentPadding = PaddingValues(start = 14.dp, end = 4.dp),
+        contentPadding = PaddingValues(horizontal = 14.dp),
     ) {
         Icon(GlassIcons.Search, contentDescription = null, tint = g.onLightCard.copy(alpha = 0.7f), modifier = Modifier.size(20.dp))
         Spacer(Modifier.width(10.dp))
@@ -128,21 +151,11 @@ fun SearchPill(
             decorator = { inner ->
                 Box {
                     if (input.text.isEmpty()) {
-                        Text("Filter apps or run an action…", style = style.copy(color = g.onLightCard.copy(alpha = 0.5f)), maxLines = 1)
+                        Text("Search apps…", style = style.copy(color = g.onLightCard.copy(alpha = 0.5f)), maxLines = 1)
                     }
                     inner()
                 }
             },
         )
-        Box(
-            Modifier
-                .size(32.dp)
-                .clip(CircleShape)
-                .background(g.accent)
-                .clickable(role = Role.Button, onClickLabel = "Run", onClick = onSubmit),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(GlassIcons.Spark, contentDescription = "Run", tint = g.onAccent, modifier = Modifier.size(18.dp))
-        }
     }
 }

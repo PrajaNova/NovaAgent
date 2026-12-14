@@ -1,5 +1,6 @@
 package dev.draco.launcher.agent.cloud
 
+import dev.draco.launcher.agent.ChatTurn
 import dev.draco.launcher.agent.ModelBackend
 import dev.draco.launcher.agent.ModelReply
 import dev.draco.launcher.agent.Source
@@ -41,18 +42,20 @@ class GeminiBackend(
 
     private val tools: JsonArray by lazy { buildTools() }
 
-    override suspend fun complete(input: String, now: LocalDateTime): ModelReply {
+    override suspend fun complete(input: String, now: LocalDateTime, history: List<ChatTurn>): ModelReply {
         val body = buildJsonObject {
             putJsonObject("systemInstruction") {
                 putJsonArray("parts") { add(buildJsonObject { put("text", AgentSystemPrompt.text(now)) }) }
             }
             putJsonArray("contents") {
-                add(
-                    buildJsonObject {
-                        put("role", "user")
-                        putJsonArray("parts") { add(buildJsonObject { put("text", input) }) }
-                    },
-                )
+                for (turn in CloudTools.mergeTurns(history, input)) {
+                    add(
+                        buildJsonObject {
+                            put("role", if (turn.fromUser) "user" else "model")
+                            putJsonArray("parts") { add(buildJsonObject { put("text", turn.text) }) }
+                        },
+                    )
+                }
             }
             put("tools", tools)
         }

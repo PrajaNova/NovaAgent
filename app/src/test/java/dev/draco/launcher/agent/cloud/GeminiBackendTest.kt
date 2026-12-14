@@ -1,5 +1,6 @@
 package dev.draco.launcher.agent.cloud
 
+import dev.draco.launcher.agent.ChatTurn
 import dev.draco.launcher.agent.ModelReply
 import dev.draco.launcher.agent.Source
 import dev.draco.launcher.agent.ToolCall
@@ -137,5 +138,26 @@ class GeminiBackendTest {
         val decls = body["tools"]!!.jsonArray[0].jsonObject["functionDeclarations"]!!.jsonArray
         val listNotes = decls.first { it.jsonObject["name"]!!.jsonPrimitive.content == "list_notes" } as JsonObject
         assertFalse(listNotes.containsKey("parameters"))
+    }
+
+    @Test fun sendsHistoryAsAlternatingContentsAndMergesConsecutiveSameRole() {
+        reply("""[{"text":"10 min"}]""")
+        val history = listOf(
+            ChatTurn(fromUser = false, text = "stale leading model"),
+            ChatTurn(fromUser = true, text = "timer 1 min"),
+            ChatTurn(fromUser = true, text = "actually wait"),
+            ChatTurn(fromUser = false, text = "Timer set"),
+            ChatTurn(fromUser = false, text = "Done"),
+        )
+        runBlocking { b.complete("make it 10 min", now, history) }
+        val body = Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+        val contents = body["contents"]!!.jsonArray
+        assertEquals(3, contents.size)
+        assertEquals("user", contents[0].jsonObject["role"]!!.jsonPrimitive.content)
+        assertEquals("timer 1 min\nactually wait", contents[0].jsonObject["parts"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content)
+        assertEquals("model", contents[1].jsonObject["role"]!!.jsonPrimitive.content)
+        assertEquals("Timer set\nDone", contents[1].jsonObject["parts"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content)
+        assertEquals("user", contents[2].jsonObject["role"]!!.jsonPrimitive.content)
+        assertEquals("make it 10 min", contents[2].jsonObject["parts"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content)
     }
 }

@@ -1,5 +1,6 @@
 package dev.draco.launcher.agent.nano
 
+import dev.draco.launcher.agent.ChatTurn
 import dev.draco.launcher.agent.ModelReply
 import dev.draco.launcher.agent.ParamSpec
 import dev.draco.launcher.agent.ParamType
@@ -22,7 +23,12 @@ object NanoPrompt {
     private val timeFmt = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
     private val dayFmt = DateTimeFormatter.ofPattern("EEEE", Locale.ENGLISH)
 
-    fun build(registry: ToolRegistry, input: String, now: LocalDateTime): String = buildString {
+    fun build(
+        registry: ToolRegistry,
+        input: String,
+        now: LocalDateTime,
+        history: List<ChatTurn> = emptyList(),
+    ): String = buildString {
         appendLine("You control an Android phone. Choose tools to fulfil the request, or answer briefly.")
         appendLine("Tools:")
         registry.specs.forEach { s ->
@@ -33,6 +39,14 @@ object NanoPrompt {
         appendLine("""{"calls":[{"tool":"<name>","args":{"<param>":"<value>"}}]}""")
         appendLine("""{"answer":"<text>"}""")
         appendLine("All arg values are strings. Answers are at most 3 sentences.")
+        val turns = history.filter { it.text.isNotBlank() }
+        if (turns.isNotEmpty()) {
+            appendLine("Conversation so far:")
+            turns.forEach { turn ->
+                append(if (turn.fromUser) "User: " else "Assistant: ")
+                appendLine(turn.text)
+            }
+        }
         append("Request: ").append(input)
     }
 

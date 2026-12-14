@@ -7,38 +7,36 @@ import android.provider.AlarmClock
 import android.provider.CalendarContract
 import android.text.format.DateFormat
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.isImeVisible
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.text.input.TextFieldState
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.text.style.TextOverflow
-import dev.draco.launcher.ui.glass.AppIcon
-import dev.draco.launcher.ui.glass.GlassCard
-import dev.draco.launcher.ui.glass.Tag
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -53,12 +51,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -67,19 +67,21 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
+import dev.draco.launcher.agent.exec.ContactOption
 import dev.draco.launcher.agent.exec.SystemActions
 import dev.draco.launcher.apps.AppEntry
 import dev.draco.launcher.apps.AppIconLoader
 import dev.draco.launcher.settings.MAX_FAVORITES
 import dev.draco.launcher.ui.glass.AppTile
 import dev.draco.launcher.ui.glass.Backdrop
+import dev.draco.launcher.ui.glass.GlassIcons
 import dev.draco.launcher.ui.glass.LocalAppIconLoader
 import dev.draco.launcher.ui.glass.LocalHazeState
 import dev.draco.launcher.ui.theme.LocalGlass
-import kotlinx.coroutines.delay
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -88,6 +90,7 @@ fun HomeScreen(
     systemActions: SystemActions,
     iconLoader: AppIconLoader?,
     onOpenSettings: () -> Unit,
+    onRequestPermission: (String) -> Unit,
 ) {
     val state by vm.state.collectAsState()
     val resets by vm.inputResets.collectAsState()
@@ -96,6 +99,7 @@ fun HomeScreen(
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val haze = rememberHazeState()
+    var barMenuOpen by remember { mutableStateOf(false) }
 
     // The text field is owned here so typing never waits on a VM round-trip.
     LaunchedEffect(input) { snapshotFlow { input.text.toString() }.collect { vm.onQueryChange(it) } }
@@ -108,7 +112,7 @@ fun HomeScreen(
             input.clearText()
         }
     }
-    val menuOpen = state.menuFor != null
+    val menuOpen = state.menuFor != null || barMenuOpen
     LaunchedEffect(state.drawerOpen, state.composerOpen, menuOpen) {
         when {
             // The menu sits at the bottom; drop the keyboard so it isn't hidden behind it.
@@ -131,13 +135,15 @@ fun HomeScreen(
     val imeVisible = WindowInsets.isImeVisible
     var imeWasVisible by remember { mutableStateOf(false) }
     LaunchedEffect(imeVisible) {
-        // Not while the menu is open: the menu hid the keyboard itself, the composer stays underneath.
-        if (imeWasVisible && !imeVisible && state.composerOpen && state.menuFor == null) vm.closeComposer()
+        // Not while a menu is open: the menu hid the keyboard itself, the composer stays underneath.
+        if (imeWasVisible && !imeVisible && state.composerOpen && !menuOpen) vm.closeComposer()
         imeWasVisible = imeVisible
     }
+    BackHandler(enabled = state.thread.isNotEmpty() && !state.composerOpen) { vm.closeThread() }
     BackHandler(enabled = state.drawerOpen) { vm.closeDrawer() }
     BackHandler(enabled = state.composerOpen) { vm.closeComposer() }
     BackHandler(enabled = state.menuFor != null) { vm.dismissMenu() }
+    BackHandler(enabled = barMenuOpen) { barMenuOpen = false }
 
     CompositionLocalProvider(LocalHazeState provides haze, LocalAppIconLoader provides iconLoader) {
         Box(Modifier.fillMaxSize()) {
@@ -163,6 +169,15 @@ fun HomeScreen(
                         onOpenComposer = vm::openComposer,
                         onCloseComposer = vm::closeComposer,
                         onSubmit = vm::onSubmit,
+                        onLongPressBar = { barMenuOpen = true },
+                        onCloseThread = vm::closeThread,
+                        onAskCloud = vm::onAskCloud,
+                        onConfirm = vm::onConfirm,
+                        onCancelCard = vm::onCancelCard,
+                        onPickContact = vm::onPickContact,
+                        onRequestPermission = onRequestPermission,
+                        onAskGemini = vm::onAskGemini,
+                        onSendToClaude = vm::onSendToClaude,
                         onOpenDrawer = vm::openDrawer,
                         onSwipeDown = {
                             vm.closeComposer()
@@ -186,6 +201,14 @@ fun HomeScreen(
                     onUninstall = vm::uninstall,
                 )
             }
+            if (barMenuOpen) {
+                BarMenu(
+                    onDismiss = { barMenuOpen = false },
+                    onAskGemini = vm::onAskGemini,
+                    onSendToClaude = { vm.onSendToClaude(state.query) },
+                    onSettings = onOpenSettings,
+                )
+            }
         }
     }
 }
@@ -200,6 +223,15 @@ private fun HomeContent(
     onOpenComposer: () -> Unit,
     onCloseComposer: () -> Unit,
     onSubmit: () -> Unit,
+    onLongPressBar: () -> Unit,
+    onCloseThread: () -> Unit,
+    onAskCloud: () -> Unit,
+    onConfirm: () -> Unit,
+    onCancelCard: () -> Unit,
+    onPickContact: (ContactOption) -> Unit,
+    onRequestPermission: (String) -> Unit,
+    onAskGemini: () -> Unit,
+    onSendToClaude: (String) -> Unit,
     onOpenDrawer: () -> Unit,
     onSwipeDown: () -> Unit,
     onLongPress: () -> Unit,
@@ -211,6 +243,13 @@ private fun HomeContent(
     val closeComposer by rememberUpdatedState(onCloseComposer)
     val threshold = with(LocalDensity.current) { 56.dp.toPx() }
     val g = LocalGlass.current
+    val listState = rememberLazyListState()
+
+    LaunchedEffect(state.thread.size, state.card) {
+        if (state.thread.isNotEmpty()) {
+            listState.animateScrollToItem(state.thread.lastIndex)
+        }
+    }
 
     Column(
         Modifier
@@ -236,86 +275,85 @@ private fun HomeContent(
             .padding(horizontal = 16.dp),
     ) {
         Spacer(Modifier.height(40.dp))
-        Clock(onTap = onCloseComposer, modifier = Modifier.padding(horizontal = 12.dp))
-        // Reserved for agent cards (Task 14).
-        Spacer(Modifier.weight(1f))
-        if (state.composerOpen && state.query.isNotBlank()) {
-            Suggestions(state, onOpen, onLongPressApp)
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            Clock(onTap = onCloseComposer, modifier = Modifier.weight(1f))
+            if (state.thread.isNotEmpty()) {
+                Box(
+                    Modifier
+                        .padding(top = 6.dp)
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(g.circle)
+                        .border(1.dp, g.circleBorder, CircleShape)
+                        .clickable(role = Role.Button, onClickLabel = "Close chat", onClick = onCloseThread),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(GlassIcons.Close, contentDescription = "Close chat", tint = g.fg, modifier = Modifier.size(16.dp))
+                }
+            }
+        }
+        if (state.thread.isNotEmpty()) {
             Spacer(Modifier.height(8.dp))
-        } else if (state.favorites.isEmpty()) {
-            Text(
-                "Swipe up for all apps.\nLong-press an app to add it to the dock.",
-                fontSize = 14.sp,
-                color = g.fgMuted,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 16.dp),
-            )
-        } else {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                for (app in state.favorites) {
-                    Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                        AppTile(app, { onOpen(app) }, { onLongPressApp(app) })
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(vertical = 8.dp),
+            ) {
+                itemsIndexed(state.thread) { _, item ->
+                    when (item) {
+                        is ThreadItem.UserMsg -> Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+                            UserBubble(item.text)
+                        }
+                        is ThreadItem.AgentItem -> AgentCardView(
+                            card = item.card,
+                            onAskCloud = onAskCloud,
+                            onConfirm = onConfirm,
+                            onCancel = onCancelCard,
+                            onPickContact = onPickContact,
+                            onRequestPermission = onRequestPermission,
+                            onAskGemini = onAskGemini,
+                            onSendToClaude = onSendToClaude,
+                        )
                     }
                 }
             }
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(8.dp))
+        } else {
+            Spacer(Modifier.weight(1f))
+            if (state.favorites.isEmpty()) {
+                Text(
+                    "Swipe up for all apps.\nLong-press an app to add it to the dock.",
+                    fontSize = 14.sp,
+                    color = g.fgMuted,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 16.dp),
+                )
+            } else {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                    for (app in state.favorites) {
+                        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                            AppTile(app, { onOpen(app) }, { onLongPressApp(app) })
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+            }
         }
         AgentBar(
             input = input,
             focusRequester = focusRequester,
+            composerOpen = state.composerOpen,
             onFocused = onOpenComposer,
             onSubmit = onSubmit,
             onMic = { focusRequester.requestFocus() }, // voice input arrives with the agent wiring
+            onLongPress = onLongPressBar,
             modifier = Modifier.padding(bottom = 12.dp),
         )
     }
 }
-
-/** Live app matches for the composer text, in a small glass list just above the bar. */
-@Composable
-private fun Suggestions(state: HomeUiState, onOpen: (AppEntry) -> Unit, onLongPress: (AppEntry) -> Unit) {
-    val g = LocalGlass.current
-    val hidden = state.settings.hidden
-    GlassCard(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(vertical = 6.dp)) {
-            if (state.matches.isEmpty()) {
-                Text("No apps match", color = g.fgMuted, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp))
-            }
-            for (m in state.matches.take(MAX_SUGGESTIONS)) {
-                SuggestionRow(m.app, m.app.id in hidden, { onOpen(m.app) }, { onLongPress(m.app) })
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun SuggestionRow(app: AppEntry, hidden: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
-    val g = LocalGlass.current
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
-            .padding(horizontal = 14.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(Modifier.size(36.dp).clip(CircleShape).background(g.circle), contentAlignment = Alignment.Center) {
-            AppIcon(app, size = 22.dp)
-        }
-        Spacer(Modifier.width(12.dp))
-        Text(
-            app.label,
-            color = g.fg,
-            fontSize = 15.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false),
-        )
-        if (app.isWork) Tag("work", Modifier.padding(start = 8.dp))
-        if (hidden) Tag("hidden", Modifier.padding(start = 8.dp))
-    }
-}
-
-private const val MAX_SUGGESTIONS = 4
 
 /** Large clock (tap → alarms) and date (tap → calendar). Refreshes on the minute while started. */
 @Composable

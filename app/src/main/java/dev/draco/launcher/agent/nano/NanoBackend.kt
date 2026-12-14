@@ -4,6 +4,7 @@ import com.google.mlkit.genai.common.DownloadStatus
 import com.google.mlkit.genai.common.FeatureStatus
 import com.google.mlkit.genai.prompt.Generation
 import com.google.mlkit.genai.prompt.GenerativeModel
+import dev.draco.launcher.agent.ChatTurn
 import dev.draco.launcher.agent.ModelReply
 import dev.draco.launcher.agent.NanoModel
 import dev.draco.launcher.agent.NanoStatus
@@ -61,10 +62,10 @@ class NanoBackend(private val registry: ToolRegistry) : NanoModel {
             }
     }
 
-    override suspend fun complete(input: String, now: LocalDateTime): ModelReply {
+    override suspend fun complete(input: String, now: LocalDateTime, history: List<ChatTurn>): ModelReply {
         val c = client ?: return ModelReply.Invalid("Nano unavailable")
         val text = try {
-            c.generateContent(NanoPrompt.build(registry, input, now)).candidates.firstOrNull()?.text
+            c.generateContent(NanoPrompt.build(registry, input, now, history)).candidates.firstOrNull()?.text
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

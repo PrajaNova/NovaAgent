@@ -1,5 +1,6 @@
 package dev.draco.launcher.agent.nano
 
+import dev.draco.launcher.agent.ChatTurn
 import dev.draco.launcher.agent.ModelReply.Answer
 import dev.draco.launcher.agent.ModelReply.Calls
 import dev.draco.launcher.agent.ModelReply.Invalid
@@ -60,5 +61,16 @@ class NanoPromptTest {
 
     @Test fun bracesInsideStringsRespected() {
         assertEquals(Answer("a } b { c"), NanoPrompt.parse("""x {"answer":"a } b { c"} y"""))
+    }
+
+    @Test fun promptIncludesHistoryTranscript() {
+        val history = listOf(
+            ChatTurn(fromUser = true, text = "set timer 1 min"),
+            ChatTurn(fromUser = false, text = "Timer set for 1 min"),
+        )
+        val p = NanoPrompt.build(reg, "make it 10", LocalDateTime.of(2026, 12, 14, 9, 0), history)
+        assertTrue("set timer 1 min" in p)
+        assertTrue("Timer set for 1 min" in p)
+        assertTrue("make it 10" in p)
     }
 }

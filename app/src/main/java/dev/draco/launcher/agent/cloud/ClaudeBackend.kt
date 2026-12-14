@@ -7,6 +7,7 @@ import com.anthropic.models.messages.MessageCreateParams
 import com.anthropic.models.messages.OutputConfig
 import com.anthropic.models.messages.StopReason
 import com.anthropic.models.messages.Tool
+import dev.draco.launcher.agent.ChatTurn
 import dev.draco.launcher.agent.ModelBackend
 import dev.draco.launcher.agent.ModelReply
 import dev.draco.launcher.agent.Source
@@ -32,15 +33,19 @@ class ClaudeBackend(
     private val client by lazy(clientFactory)
     private val tools: List<Tool> by lazy { registry.specs.map(::toTool) }
 
-    override suspend fun complete(input: String, now: LocalDateTime): ModelReply {
+    override suspend fun complete(input: String, now: LocalDateTime, history: List<ChatTurn>): ModelReply {
         val message = runInterruptible(Dispatchers.IO) {
             val params = MessageCreateParams.builder()
                 .model(model)
                 .maxTokens(4096L)
                 .system(AgentSystemPrompt.text(now))
                 .outputConfig(OutputConfig.builder().effort(OutputConfig.Effort.LOW).build())
-                .apply { tools.forEach { addTool(it) } }
-                .addUserMessage(input)
+                .apply {
+                    tools.forEach { addTool(it) }
+                    for (turn in CloudTools.mergeTurns(history, input)) {
+                        if (turn.fromUser) addUserMessage(turn.text) else addAssistantMessage(turn.text)
+                    }
+                }
                 .putAdditionalHeader("anthropic-beta", "server-side-fallback-2026-07-01")
                 .putAdditionalBodyProperty("fallbacks", JsonValue.from("default"))
                 .build()

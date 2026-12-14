@@ -5,6 +5,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -35,7 +36,7 @@ import dev.draco.launcher.ui.glass.Tag
 import dev.draco.launcher.ui.theme.LocalGlass
 
 /**
- * The single long-press menu for the whole screen, drawn over everything as a glass sheet near the bottom.
+ * The single long-press menu for an app, drawn over everything as a glass sheet near the bottom.
  * Tapping outside dismisses it. Back is handled by the caller.
  */
 @Composable
@@ -51,6 +52,54 @@ fun AppMenu(
     onUninstall: (AppEntry) -> Unit,
 ) {
     val g = LocalGlass.current
+    GlassMenuSheet(onDismiss = onDismiss) {
+        Row(Modifier.padding(horizontal = 20.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(40.dp).clip(CircleShape).background(g.circle), contentAlignment = Alignment.Center) {
+                AppIcon(app, size = 24.dp)
+            }
+            Spacer(Modifier.width(14.dp))
+            Text(
+                app.label,
+                color = g.fg,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            if (app.isWork) Tag("work", Modifier.padding(start = 8.dp))
+            if (isHidden) Tag("hidden", Modifier.padding(start = 8.dp))
+        }
+        MenuItem(
+            if (isFavorite) "Remove from favourites" else "Add to favourites",
+            enabled = isFavorite || canAddFavorite,
+        ) { onDismiss(); onToggleFavorite(app) }
+        MenuItem(if (isHidden) "Unhide" else "Hide") { onDismiss(); onToggleHidden(app) }
+        MenuItem("App info") { onDismiss(); onAppInfo(app) }
+        MenuItem("Uninstall") { onDismiss(); onUninstall(app) }
+    }
+}
+
+/** Long-press menu for the home agent bar: Ask Gemini, Send to Claude, Settings. */
+@Composable
+fun BarMenu(
+    onDismiss: () -> Unit,
+    onAskGemini: () -> Unit,
+    onSendToClaude: () -> Unit,
+    onSettings: () -> Unit,
+) {
+    GlassMenuSheet(onDismiss = onDismiss) {
+        MenuItem("Ask Gemini") { onDismiss(); onAskGemini() }
+        MenuItem("Send to Claude") { onDismiss(); onSendToClaude() }
+        MenuItem("Settings") { onDismiss(); onSettings() }
+    }
+}
+
+@Composable
+private fun GlassMenuSheet(
+    onDismiss: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
     Box(
         Modifier
             .fillMaxSize()
@@ -68,32 +117,7 @@ fun AppMenu(
                 // Swallow taps on the card so they don't dismiss.
                 .clickable(remember { MutableInteractionSource() }, indication = null) {},
         ) {
-            Column(Modifier.padding(vertical = 12.dp)) {
-                Row(Modifier.padding(horizontal = 20.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(40.dp).clip(CircleShape).background(g.circle), contentAlignment = Alignment.Center) {
-                        AppIcon(app, size = 24.dp)
-                    }
-                    Spacer(Modifier.width(14.dp))
-                    Text(
-                        app.label,
-                        color = g.fg,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    if (app.isWork) Tag("work", Modifier.padding(start = 8.dp))
-                    if (isHidden) Tag("hidden", Modifier.padding(start = 8.dp))
-                }
-                MenuItem(
-                    if (isFavorite) "Remove from favourites" else "Add to favourites",
-                    enabled = isFavorite || canAddFavorite,
-                ) { onDismiss(); onToggleFavorite(app) }
-                MenuItem(if (isHidden) "Unhide" else "Hide") { onDismiss(); onToggleHidden(app) }
-                MenuItem("App info") { onDismiss(); onAppInfo(app) }
-                MenuItem("Uninstall") { onDismiss(); onUninstall(app) }
-            }
+            Column(Modifier.padding(vertical = 12.dp), content = content)
         }
     }
 }
