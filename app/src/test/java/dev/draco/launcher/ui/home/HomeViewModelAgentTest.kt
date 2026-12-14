@@ -4,6 +4,7 @@ import android.Manifest
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.emptyPreferences
+import dev.draco.launcher.autoPromptKey
 import dev.draco.launcher.agent.AgentOutcome
 import dev.draco.launcher.agent.AgentRouter
 import dev.draco.launcher.agent.ChatTurn
@@ -205,8 +206,10 @@ class HomeViewModelAgentTest {
 
     @After fun tearDown() { Dispatchers.resetMain() }
 
-    private fun TestScope.vm(): HomeViewModel {
-        val repo = AppRepository(FakeAppSource(listOf(spotify, maps)), backgroundScope, dispatcher)
+    private fun TestScope.vm(
+        mainDispatcher: kotlinx.coroutines.CoroutineDispatcher = dispatcher,
+    ): HomeViewModel {
+        val repo = AppRepository(FakeAppSource(listOf(spotify, maps)), backgroundScope, mainDispatcher)
         repo.start()
         val vm = HomeViewModel(
             appRepository = repo,
@@ -218,7 +221,7 @@ class HomeViewModelAgentTest {
             systemActions = handoff,
             engine = engine,
             clock = { LocalDateTime.of(2026, 12, 14, 9, 0) },
-            compute = dispatcher,
+            compute = mainDispatcher,
             uptimeMs = { testScheduler.currentTime },
         )
         runCurrent()
@@ -229,6 +232,21 @@ class HomeViewModelAgentTest {
     private fun TestScope.choose(vm: HomeViewModel, turnId: Long, choice: PermissionChoice) {
         advanceTimeBy(PERMISSION_ARM_MS)
         vm.onPermissionChoice(turnId, choice)
+    }
+
+    private fun TestScope.confirmTool(vm: HomeViewModel, turnId: Long) {
+        advanceTimeBy(PERMISSION_ARM_MS)
+        vm.onConfirm(turnId)
+    }
+
+    private fun TestScope.pickToolContact(vm: HomeViewModel, turnId: Long, option: ContactOption) {
+        advanceTimeBy(PERMISSION_ARM_MS)
+        vm.onPickContact(turnId, option)
+    }
+
+    private fun TestScope.cancelTool(vm: HomeViewModel, turnId: Long) {
+        advanceTimeBy(PERMISSION_ARM_MS)
+        vm.onCancelCard(turnId)
     }
 
     @Test fun showsCloudLabelWhileWaiting() = runTest(dispatcher) {
@@ -1224,7 +1242,7 @@ class HomeViewModelAgentTest {
         assertTrue(executor.ran.isEmpty())
         assertFalse(reply.isCompleted)
 
-        vm.onConfirm(turn); runCurrent()
+        confirmTool(vm, turn); runCurrent()
         assertEquals(listOf("Texting Mom"), executor.ran)
         assertEquals(McpToolResult("Texting Mom", isError = false), reply.await())
         val after = vm.cardOf(turn) as AgentCard.Stream
@@ -1255,13 +1273,13 @@ class HomeViewModelAgentTest {
         script.send(TurnEvent.ToolRequest(turn, deleteReq, r2)); runCurrent()
         assertEquals(1, (vm.cardOf(turn) as AgentCard.Stream).queuedTools)
 
-        vm.onConfirm(turn); runCurrent()
+        confirmTool(vm, turn); runCurrent()
         assertEquals(McpToolResult("Calling Mom", isError = false), r1.await())
         assertTrue((vm.cardOf(turn) as AgentCard.Stream).toolCard is AgentCard.Confirm)
         assertEquals(0, (vm.cardOf(turn) as AgentCard.Stream).queuedTools)
         assertFalse(r2.isCompleted)
 
-        vm.onConfirm(turn); runCurrent()
+        confirmTool(vm, turn); runCurrent()
         assertEquals(McpToolResult("Note deleted", isError = false), r2.await())
         assertEquals(listOf("Calling Mom", "Note deleted"), executor.ran)
     }
@@ -1275,7 +1293,7 @@ class HomeViewModelAgentTest {
         script.send(TurnEvent.ToolRequest(turn, ToolCall("message", mapOf("who" to "Mom", "text" to "hi")), reply))
         runCurrent()
 
-        vm.onCancelCard(turn); runCurrent()
+        cancelTool(vm, turn); runCurrent()
         assertTrue(executor.ran.isEmpty())
         assertEquals(McpToolResult("User cancelled", isError = true), reply.await())
         val stream = vm.cardOf(turn) as AgentCard.Stream
@@ -1333,13 +1351,13 @@ class HomeViewModelAgentTest {
         script.send(TurnEvent.ToolRequest(turn, call, reply)); runCurrent()
         assertTrue((vm.cardOf(turn) as AgentCard.Stream).toolCard is AgentCard.ChooseContact)
 
-        vm.onPickContact(turn, momWork); runCurrent()
+        pickToolContact(vm, turn, momWork); runCurrent()
         val confirm = (vm.cardOf(turn) as AgentCard.Stream).toolCard as AgentCard.Confirm
         assertEquals(listOf("Call Mom (555-0199)"), confirm.lines)
         assertTrue(executor.ran.isEmpty())
         assertFalse(reply.isCompleted)
 
-        vm.onConfirm(turn); runCurrent()
+        confirmTool(vm, turn); runCurrent()
         assertEquals(McpToolResult("Calling Mom", isError = false), reply.await())
         assertEquals(listOf("Calling Mom"), executor.ran)
     }
@@ -1362,7 +1380,7 @@ class HomeViewModelAgentTest {
         granted = true
         vm.onPermissionResult(turn, granted = true); runCurrent()
         assertTrue((vm.cardOf(turn) as AgentCard.Stream).toolCard is AgentCard.Confirm)
-        vm.onConfirm(turn); runCurrent()
+        confirmTool(vm, turn); runCurrent()
         assertEquals(McpToolResult("Calling Mom", isError = false), r1.await())
 
         executor.nextPrepare = { listOf(PreparedStep.Unavailable("No contact called Nobody")) }
@@ -1394,8 +1412,204 @@ class HomeViewModelAgentTest {
         assertTrue(stream.toolCard is AgentCard.Confirm)
         assertEquals(0, stream.queuedTools)
 
-        vm.onConfirm(turn); runCurrent()
+        confirmTool(vm, turn); runCurrent()
         assertEquals(McpToolResult("Texting Mom", isError = false), reply.await())
         assertEquals(listOf("Texting Mom"), executor.ran)
+    }
+
+    @Test fun toolRequestThenPermissionThenSecondToolRequestArmsPermissionOnTransition() = runTest(dispatcher) {
+        val script = engine.script("two tools with permission")
+        val vm = vm()
+        val turn = send(vm, "two tools with permission")
+        executor.nextPrepare = { calls ->
+            when (calls.single().tool) {
+                "message" -> listOf(PreparedStep.Ready("Text Mom: hi", needsConfirm = true) { "Texting Mom" })
+                else -> listOf(PreparedStep.Ready("Call Dad", needsConfirm = true) { "Calling Dad" })
+            }
+        }
+        val r1 = CompletableDeferred<McpToolResult>()
+        val r2 = CompletableDeferred<McpToolResult>()
+        val permReq = shellPermission("fd -e pdf", id = 42)
+
+        script.send(TurnEvent.ToolRequest(turn, ToolCall("message", mapOf("who" to "Mom", "text" to "hi")), r1))
+        runCurrent()
+        assertTrue((vm.cardOf(turn) as AgentCard.Stream).toolCard is AgentCard.Confirm)
+
+        script.send(TurnEvent.Permission(permReq, PolicyDecision.Ask("prog:fd")))
+        script.send(TurnEvent.ToolRequest(turn, ToolCall("call", mapOf("who" to "Dad")), r2))
+        runCurrent()
+
+        confirmTool(vm, turn); runCurrent()
+        assertEquals(McpToolResult("Texting Mom", isError = false), r1.await())
+
+        // First tool finished: permission is now visible instead of starting tool #2, and its 600 ms guard is armed NOW.
+        val streamAfterFirst = vm.cardOf(turn) as AgentCard.Stream
+        assertNull(streamAfterFirst.toolCard)
+        assertEquals(1, streamAfterFirst.queuedTools)
+        assertEquals(turn, vm.state.value.actionableTurnId)
+        val perm = streamAfterFirst.permission!!
+        assertEquals(permReq, perm.req)
+        assertEquals(testScheduler.currentTime, perm.shownAtMs)
+        assertTrue(perm.shownAtMs > 0L)
+        assertFalse(r2.isCompleted)
+
+        // Guard holds for PERMISSION_ARM_MS after the permission becomes visible.
+        vm.onPermissionChoice(turn, PermissionChoice.ONCE); runCurrent()
+        advanceTimeBy(PERMISSION_ARM_MS - 1)
+        vm.onPermissionChoice(turn, PermissionChoice.ONCE); runCurrent()
+        assertTrue(engine.answers.isEmpty())
+
+        advanceTimeBy(1)
+        vm.onPermissionChoice(turn, PermissionChoice.ONCE); runCurrent()
+        assertEquals(listOf(FakeEngine.Answer(turn, permReq, "allow-1", null)), engine.answers)
+
+        // Once permission is answered, tool #2 surfaces with its own 600 ms guard.
+        val streamSecond = vm.cardOf(turn) as AgentCard.Stream
+        assertTrue(streamSecond.toolCard is AgentCard.Confirm)
+        assertEquals(0, streamSecond.queuedTools)
+        assertEquals(testScheduler.currentTime, streamSecond.toolCardShownAtMs)
+
+        confirmTool(vm, turn); runCurrent()
+        assertEquals(McpToolResult("Calling Dad", isError = false), r2.await())
+        assertEquals(listOf("Texting Mom", "Calling Dad"), executor.ran)
+    }
+
+    @Test fun streamToolCardsEnforceTapGuardAndCancelPrimaryOnConfirm() = runTest(dispatcher) {
+        val script = engine.script("guarded tools")
+        val vm = vm()
+        val turn = send(vm, "guarded tools")
+        val call = ToolCall("call", mapOf("who" to "Mom"))
+        val momHome = ContactOption("Mom", "555-0100", "Home")
+        val momWork = ContactOption("Mom", "555-0199", "Work")
+        var granted = false
+        executor.nextPrepare = { calls ->
+            when (calls.single().tool) {
+                "message" -> listOf(PreparedStep.Ready("Text Mom: hi", needsConfirm = true) { "Texting Mom" })
+                "delete_note" -> listOf(PreparedStep.Ready("Delete note #1", needsConfirm = true) { "Deleted note" })
+                "custom_confirm" -> listOf(PreparedStep.Ready("Run custom", needsConfirm = true) { "Ran custom" })
+                else -> {
+                    if (!granted) listOf(PreparedStep.Unavailable("Allow contacts", Manifest.permission.READ_CONTACTS))
+                    else listOf(PreparedStep.ChooseContact(call, listOf(momHome, momWork)))
+                }
+            }
+        }
+        executor.nextChosen = { _, opt ->
+            PreparedStep.Ready("Call ${opt.name} (${opt.number})", needsConfirm = false) { "Calling ${opt.name}" }
+        }
+
+        // 1. NeedsPermission inside Stream: Cancel guarded for 600 ms; OS callback still works immediately.
+        val rCall = CompletableDeferred<McpToolResult>()
+        script.send(TurnEvent.ToolRequest(turn, call, rCall)); runCurrent()
+        val permCard = (vm.cardOf(turn) as AgentCard.Stream).toolCard as AgentCard.NeedsPermission
+        assertEquals(Manifest.permission.READ_CONTACTS, permCard.permission)
+        assertEquals(testScheduler.currentTime, (vm.cardOf(turn) as AgentCard.Stream).toolCardShownAtMs)
+        vm.onCancelCard(turn); runCurrent()
+        advanceTimeBy(PERMISSION_ARM_MS - 1)
+        vm.onCancelCard(turn); runCurrent()
+        assertFalse(rCall.isCompleted)
+        assertTrue((vm.cardOf(turn) as AgentCard.Stream).toolCard is AgentCard.NeedsPermission)
+
+        granted = true
+        vm.onPermissionResult(turn, granted = true); runCurrent()
+
+        // 2. ChooseContact inside Stream: pick & cancel guarded for 600 ms.
+        val afterGrant = vm.cardOf(turn) as AgentCard.Stream
+        assertTrue(afterGrant.toolCard is AgentCard.ChooseContact)
+        assertEquals(testScheduler.currentTime, afterGrant.toolCardShownAtMs)
+        vm.onPickContact(turn, momHome); runCurrent()
+        advanceTimeBy(PERMISSION_ARM_MS - 1)
+        vm.onPickContact(turn, momHome); runCurrent()
+        vm.onCancelCard(turn); runCurrent()
+        assertTrue((vm.cardOf(turn) as AgentCard.Stream).toolCard is AgentCard.ChooseContact)
+
+        advanceTimeBy(1)
+        vm.onPickContact(turn, momWork); runCurrent()
+
+        // 3. Confirm for call: cancelPrimary = true and fresh 600 ms guard.
+        val callConfirmStream = vm.cardOf(turn) as AgentCard.Stream
+        val callConfirm = callConfirmStream.toolCard as AgentCard.Confirm
+        assertTrue(callConfirm.cancelPrimary)
+        assertEquals(testScheduler.currentTime, callConfirmStream.toolCardShownAtMs)
+        vm.onConfirm(turn); runCurrent()
+        vm.onCancelCard(turn); runCurrent()
+        assertTrue(executor.ran.isEmpty())
+        assertFalse(rCall.isCompleted)
+        advanceTimeBy(PERMISSION_ARM_MS)
+        vm.onConfirm(turn); runCurrent()
+        assertEquals(McpToolResult("Calling Mom", isError = false), rCall.await())
+
+        // 4. message & delete_note have cancelPrimary = true; non-risky confirm has cancelPrimary = false.
+        val rMsg = CompletableDeferred<McpToolResult>()
+        script.send(TurnEvent.ToolRequest(turn, ToolCall("message", mapOf("who" to "Mom", "text" to "hi")), rMsg))
+        runCurrent()
+        assertTrue(((vm.cardOf(turn) as AgentCard.Stream).toolCard as AgentCard.Confirm).cancelPrimary)
+        vm.onCancelCard(turn); runCurrent() // ignored (< 600 ms)
+        assertFalse(rMsg.isCompleted)
+        cancelTool(vm, turn); runCurrent()
+        assertEquals(McpToolResult("User cancelled", isError = true), rMsg.await())
+
+        val rDel = CompletableDeferred<McpToolResult>()
+        script.send(TurnEvent.ToolRequest(turn, ToolCall("delete_note", mapOf("id" to "1")), rDel))
+        runCurrent()
+        assertTrue(((vm.cardOf(turn) as AgentCard.Stream).toolCard as AgentCard.Confirm).cancelPrimary)
+        confirmTool(vm, turn); runCurrent()
+        assertEquals(McpToolResult("Deleted note", isError = false), rDel.await())
+
+        val rCustom = CompletableDeferred<McpToolResult>()
+        script.send(TurnEvent.ToolRequest(turn, ToolCall("custom_confirm", emptyMap()), rCustom))
+        runCurrent()
+        assertFalse(((vm.cardOf(turn) as AgentCard.Stream).toolCard as AgentCard.Confirm).cancelPrimary)
+        confirmTool(vm, turn); runCurrent()
+        assertEquals(McpToolResult("Ran custom", isError = false), rCustom.await())
+    }
+
+    @Test fun secondNeedsPermissionInSameTurnGetsDistinctRequestSeq() = runTest(dispatcher) {
+        val unconfined = UnconfinedTestDispatcher(testScheduler)
+        Dispatchers.setMain(unconfined)
+        val script = engine.script("two permissions in same turn")
+        val vm = vm(unconfined)
+        val turn = send(vm, "two permissions in same turn")
+
+        var contactsGranted = false
+        var callPhoneGranted = false
+        executor.nextPrepare = { calls ->
+            when (calls.single().tool) {
+                "call" -> when {
+                    !contactsGranted -> listOf(PreparedStep.Unavailable("Need contacts", Manifest.permission.READ_CONTACTS))
+                    !callPhoneGranted -> listOf(PreparedStep.Unavailable("Need phone", Manifest.permission.CALL_PHONE))
+                    else -> listOf(PreparedStep.Ready("Call Mom", needsConfirm = true) { "Calling Mom" })
+                }
+                else -> listOf(PreparedStep.Unavailable("Need contacts again", Manifest.permission.READ_CONTACTS))
+            }
+        }
+
+        val r1 = CompletableDeferred<McpToolResult>()
+        script.send(TurnEvent.ToolRequest(turn, ToolCall("call", mapOf("who" to "Mom")), r1))
+        val firstPerm = (vm.cardOf(turn) as AgentCard.Stream).toolCard as AgentCard.NeedsPermission
+        assertEquals(Manifest.permission.READ_CONTACTS, firstPerm.permission)
+        val firstKey = autoPromptKey(vm.state.value.thread.lastOrNull { it is ThreadItem.AgentItem && it.turnId == vm.state.value.actionableTurnId } as? ThreadItem.AgentItem)
+        assertEquals(Triple(turn, Manifest.permission.READ_CONTACTS, firstPerm.requestSeq), firstKey)
+
+        // Granting READ_CONTACTS synchronously triggers CALL_PHONE in the same turn (StateFlow conflates null).
+        contactsGranted = true
+        vm.onPermissionResult(turn, granted = true)
+        val secondPerm = (vm.cardOf(turn) as AgentCard.Stream).toolCard as AgentCard.NeedsPermission
+        assertEquals(Manifest.permission.CALL_PHONE, secondPerm.permission)
+        assertTrue(secondPerm.requestSeq > firstPerm.requestSeq)
+        val secondKey = autoPromptKey(vm.state.value.thread.lastOrNull { it is ThreadItem.AgentItem && it.turnId == vm.state.value.actionableTurnId } as? ThreadItem.AgentItem)
+        assertEquals(Triple(turn, Manifest.permission.CALL_PHONE, secondPerm.requestSeq), secondKey)
+        assertTrue(secondKey != firstKey)
+
+        // Denying CALL_PHONE and starting another tool requesting READ_CONTACTS still increments requestSeq.
+        val r2 = CompletableDeferred<McpToolResult>()
+        script.send(TurnEvent.ToolRequest(turn, ToolCall("message", mapOf("who" to "Mom", "text" to "hi")), r2))
+        contactsGranted = false
+        vm.onPermissionResult(turn, granted = false)
+        val thirdPerm = (vm.cardOf(turn) as AgentCard.Stream).toolCard as AgentCard.NeedsPermission
+        assertEquals(Manifest.permission.READ_CONTACTS, thirdPerm.permission)
+        assertTrue(thirdPerm.requestSeq > secondPerm.requestSeq)
+        val thirdKey = autoPromptKey(vm.state.value.thread.lastOrNull { it is ThreadItem.AgentItem && it.turnId == vm.state.value.actionableTurnId } as? ThreadItem.AgentItem)
+        assertEquals(Triple(turn, Manifest.permission.READ_CONTACTS, thirdPerm.requestSeq), thirdKey)
+        assertTrue(thirdKey != firstKey && thirdKey != secondKey)
     }
 }

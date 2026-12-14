@@ -102,6 +102,7 @@ class AgentEngine(
     private val mcpUrl: String = DEFAULT_MCP_URL,
     private val toolRegistry: ToolRegistry = ToolRegistry(),
     private val mcpIo: CoroutineDispatcher = Dispatchers.IO,
+    private val idleTimeoutMs: Long = IDLE_TIMEOUT_MS,
     /** Debug builds only: `(tag, message)` sink for raw ACP JSON ([ACP_LOG_TAG]) and turn timings ([TIMING_LOG_TAG]). */
     private val debugLog: ((String, String) -> Unit)? = null,
     private val nanoTime: () -> Long = System::nanoTime,
@@ -378,7 +379,7 @@ class AgentEngine(
                 // No ACP traffic for IDLE_TIMEOUT_MS (and no permission/tool waiting on the owner): give up.
                 val watchdog = launch {
                     while (true) {
-                        if (withTimeoutOrNull(IDLE_TIMEOUT_MS) { activity.receive() } != null) continue
+                        if (withTimeoutOrNull(idleTimeoutMs) { activity.receive() } != null) continue
                         if (ctx.pending.isNotEmpty() || ctx.pendingTools.isNotEmpty()) continue
                         timedOut = true
                         collector.cancel()
@@ -527,13 +528,13 @@ class AgentEngine(
         val session = sessionRef.get()
         val ctx = ownerRef.get()
         if (session == null || session.closed.get() || ctx == null ||
-            ctx.cancelled.get() || ctx.promptDone || ctx.terminalSent.get()
+            ctx.cancelled.get() || ctx.agentStopped.get() || ctx.promptDone || ctx.terminalSent.get()
         ) {
             return McpToolResult(USER_CANCELLED, isError = true)
         }
         val reply = CompletableDeferred<McpToolResult>()
         ctx.pendingTools[reply] = Unit
-        if (session.closed.get() || ctx.cancelled.get() || ctx.promptDone || ctx.terminalSent.get()) {
+        if (session.closed.get() || ctx.cancelled.get() || ctx.agentStopped.get() || ctx.promptDone || ctx.terminalSent.get()) {
             ctx.pendingTools.remove(reply)
             reply.complete(McpToolResult(USER_CANCELLED, isError = true))
             return McpToolResult(USER_CANCELLED, isError = true)
@@ -541,7 +542,7 @@ class AgentEngine(
         refreshAwaitingApproval()
         return try {
             val out = ctx.out
-            if (out == null) {
+            if (out == null || ctx.agentStopped.get() || ctx.cancelled.get() || reply.isCompleted) {
                 reply.complete(McpToolResult(USER_CANCELLED, isError = true))
                 McpToolResult(USER_CANCELLED, isError = true)
             } else {

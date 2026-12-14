@@ -248,6 +248,19 @@ private fun sourceLabel(source: Source): String = when (source) {
 
 private val RiskyRed = Color(0xFFE5484D)
 
+@Composable
+private fun rememberTapArmed(key: Any?, shownAtMs: Long): Boolean {
+    var armed by remember(key, shownAtMs) {
+        mutableStateOf(permissionClockMs() - shownAtMs >= PERMISSION_ARM_MS)
+    }
+    LaunchedEffect(key, shownAtMs) {
+        val wait = shownAtMs + PERMISSION_ARM_MS - permissionClockMs()
+        if (wait > 0) delay(wait)
+        armed = true
+    }
+    return armed
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ConfirmBody(
@@ -255,6 +268,7 @@ private fun ConfirmBody(
     actionable: Boolean,
     onConfirm: () -> Unit,
     onCancel: () -> Unit,
+    armed: Boolean = true,
 ) {
     val g = LocalGlass.current
     Text("Confirm", color = g.fg, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
@@ -269,12 +283,13 @@ private fun ConfirmBody(
     }
     if (actionable) {
         Spacer(Modifier.height(14.dp))
+        val buttons = Modifier.alpha(if (armed) 1f else 0.4f)
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            PillButton("Do it", onClick = onConfirm, primary = true)
-            PillButton("Cancel", onClick = onCancel, primary = false)
+            PillButton("Do it", onClick = { if (armed) onConfirm() }, modifier = buttons, primary = !card.cancelPrimary)
+            PillButton("Cancel", onClick = { if (armed) onCancel() }, modifier = buttons, primary = card.cancelPrimary)
         }
     }
 }
@@ -285,17 +300,23 @@ private fun ChooseContactBody(
     actionable: Boolean,
     onPickContact: (ContactOption) -> Unit,
     onCancel: () -> Unit,
+    armed: Boolean = true,
 ) {
     val g = LocalGlass.current
     Text("Choose contact", color = g.fg, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
     Spacer(Modifier.height(8.dp))
     for (option in card.options) {
-        ContactRow(option, enabled = actionable, onClick = { onPickContact(option) })
+        ContactRow(option, enabled = actionable && armed, onClick = { if (armed) onPickContact(option) })
         Spacer(Modifier.height(6.dp))
     }
     if (actionable) {
         Spacer(Modifier.height(4.dp))
-        PillButton("Cancel", onClick = onCancel, primary = false)
+        PillButton(
+            "Cancel",
+            onClick = { if (armed) onCancel() },
+            modifier = Modifier.alpha(if (armed) 1f else 0.4f),
+            primary = false,
+        )
     }
 }
 
@@ -306,17 +327,19 @@ private fun NeedsPermissionBody(
     actionable: Boolean,
     onRequestPermission: (String) -> Unit,
     onCancel: () -> Unit,
+    armed: Boolean = true,
 ) {
     val g = LocalGlass.current
     Text(card.message, color = g.fg, fontSize = 15.sp, lineHeight = 21.sp)
     if (actionable) {
         Spacer(Modifier.height(14.dp))
+        val buttons = Modifier.alpha(if (armed) 1f else 0.4f)
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            PillButton("Allow", onClick = { onRequestPermission(card.permission) }, primary = true)
-            PillButton("Cancel", onClick = onCancel, primary = false)
+            PillButton("Allow", onClick = { if (armed) onRequestPermission(card.permission) }, modifier = buttons, primary = true)
+            PillButton("Cancel", onClick = { if (armed) onCancel() }, modifier = buttons, primary = false)
         }
     }
 }
@@ -410,10 +433,11 @@ private fun StreamCardBody(
                 .padding(12.dp),
         ) {
             val toolActionable = actionable && card.running
+            val armed = rememberTapArmed(tool, card.toolCardShownAtMs)
             when (tool) {
-                is AgentCard.Confirm -> ConfirmBody(tool, toolActionable, onConfirm, onCancel)
-                is AgentCard.ChooseContact -> ChooseContactBody(tool, toolActionable, onPickContact, onCancel)
-                is AgentCard.NeedsPermission -> NeedsPermissionBody(tool, toolActionable, onRequestPermission, onCancel)
+                is AgentCard.Confirm -> ConfirmBody(tool, toolActionable, onConfirm, onCancel, armed = armed)
+                is AgentCard.ChooseContact -> ChooseContactBody(tool, toolActionable, onPickContact, onCancel, armed = armed)
+                is AgentCard.NeedsPermission -> NeedsPermissionBody(tool, toolActionable, onRequestPermission, onCancel, armed = armed)
                 else -> Unit
             }
             if (card.queuedTools > 0 && toolActionable) {
@@ -579,14 +603,7 @@ private fun PermissionBlock(
         } else {
             // Buttons stay inert for PERMISSION_ARM_MS after the prompt appears or changes (the VM
             // enforces it too), so a tap meant for something else can't approve it.
-            var armed by remember(prompt.req.requestId, prompt.shownAtMs) {
-                mutableStateOf(permissionClockMs() - prompt.shownAtMs >= PERMISSION_ARM_MS)
-            }
-            LaunchedEffect(prompt.req.requestId, prompt.shownAtMs) {
-                val wait = prompt.shownAtMs + PERMISSION_ARM_MS - permissionClockMs()
-                if (wait > 0) delay(wait)
-                armed = true
-            }
+            val armed = rememberTapArmed(prompt.req.requestId, prompt.shownAtMs)
             val buttons = Modifier.alpha(if (armed) 1f else 0.4f)
             fun tap(choice: PermissionChoice) { if (armed) onChoice(choice) }
             FlowRow(

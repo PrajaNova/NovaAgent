@@ -49,7 +49,7 @@ class MainActivity : ComponentActivity() {
                 onDispose {}
             }
             var pendingPermissionTurnId by rememberSaveable { mutableStateOf<Long?>(null) }
-            var lastAutoPromptedTurnId by rememberSaveable { mutableStateOf<Long?>(null) }
+            var lastAutoPromptedKey by rememberSaveable { mutableStateOf<String?>(null) }
             val permissionLauncher = rememberLauncherForActivityResult(
                 ActivityResultContracts.RequestPermission(),
             ) { granted ->
@@ -61,14 +61,16 @@ class MainActivity : ComponentActivity() {
                 state.thread.lastOrNull { it is ThreadItem.AgentItem && it.turnId == id } as? ThreadItem.AgentItem
             }
             LaunchedEffect(actionableItem?.turnId, actionableItem?.card) {
-                val perm = (actionableItem?.card as? AgentCard.NeedsPermission)
-                    ?: ((actionableItem?.card as? AgentCard.Stream)?.toolCard as? AgentCard.NeedsPermission)
-                if (perm == null) {
-                    lastAutoPromptedTurnId = null
-                } else if (lastAutoPromptedTurnId != actionableItem?.turnId) {
-                    lastAutoPromptedTurnId = actionableItem?.turnId
-                    pendingPermissionTurnId = actionableItem?.turnId
-                    permissionLauncher.launch(perm.permission)
+                val key = autoPromptKey(actionableItem)
+                if (key == null) {
+                    lastAutoPromptedKey = null
+                } else {
+                    val serialized = "${key.first}:${key.third}:${key.second}"
+                    if (lastAutoPromptedKey != serialized) {
+                        lastAutoPromptedKey = serialized
+                        pendingPermissionTurnId = key.first
+                        permissionLauncher.launch(key.second)
+                    }
                 }
             }
             // Back on home is a no-op; screens register their own handlers after this one, which win.
@@ -136,4 +138,12 @@ class MainActivity : ComponentActivity() {
             enableEdgeToEdge(SystemBarStyle.dark(TRANSPARENT), SystemBarStyle.dark(TRANSPARENT))
         }
     }
+}
+
+internal fun autoPromptKey(item: ThreadItem.AgentItem?): Triple<Long, String, Long>? {
+    if (item == null) return null
+    val perm = (item.card as? AgentCard.NeedsPermission)
+        ?: ((item.card as? AgentCard.Stream)?.toolCard as? AgentCard.NeedsPermission)
+        ?: return null
+    return Triple(item.turnId, perm.permission, perm.requestSeq)
 }

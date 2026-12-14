@@ -60,7 +60,9 @@ class AgentEngineTest {
     private val registry = ToolRegistry()
     private val localParser = LocalParser({ emptyList() }, registry)
 
-    private class FakeTransport : AcpTransport {
+    private class FakeTransport(
+        var onSend: suspend (String) -> Unit = {},
+    ) : AcpTransport {
         val incomingChannel = Channel<String>(Channel.UNLIMITED)
         val outgoingChannel = Channel<String>(Channel.UNLIMITED)
         var closed = false
@@ -68,6 +70,7 @@ class AgentEngineTest {
         override val incoming: Flow<String> = incomingChannel.receiveAsFlow()
 
         override suspend fun send(line: String) {
+            onSend(line)
             outgoingChannel.send(line)
         }
 
@@ -1156,6 +1159,59 @@ class AgentEngineTest {
             } catch (_: ConnectException) {
                 // Expected
             }
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test fun racingMcpToolCallDuringIdleTimeoutIsRejectedWithoutRegistering() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val mcpEndpoint = CompletableDeferred<Pair<String, String>>()
+            val raceDone = CompletableDeferred<Pair<Int, String>>()
+            val transport = FakeTransport()
+            transport.onSend = { line ->
+                if (Json.parseToJsonElement(line).jsonObject.method() == "session/cancel") {
+                    val (mcpUrl, mcpToken) = mcpEndpoint.await()
+                    val result = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                        postMcp(
+                            mcpUrl,
+                            mcpToken,
+                            """{"jsonrpc":"2.0","id":99,"method":"tools/call","params":{"name":"message","arguments":{"who":"Mom","text":"hi"}}}""",
+                        )
+                    }
+                    raceDone.complete(result)
+                }
+            }
+            val engine = AgentEngine(
+                localParser = localParser,
+                commandRouter = FakeRouter(),
+                relay = FakeRelay(RelayHealth.READY) { _, _ -> Result.success(transport) },
+                relayToken = { "tok" },
+                allowList = { emptySet() },
+                rememberAllow = {},
+                clock = { now },
+                scope = scope,
+                idleTimeoutMs = 150L,
+            )
+            val events = mutableListOf<TurnEvent>()
+            val turn = launch(Dispatchers.Default) {
+                engine.run(1L, "text mom", Brain.AGY, emptyList()).collect { events += it }
+            }
+
+            val newReq = handleHandshake(transport)
+            mcpEndpoint.complete(newReq.dracoMcpEndpoint())
+            transport.nextSentJson() // session/prompt
+
+            val (code, respBody) = withTimeout(5_000) { raceDone.await() }
+            assertEquals(200, code)
+            val result = Json.parseToJsonElement(respBody).jsonObject["result"]!!.jsonObject
+            assertTrue(result["isError"]!!.jsonPrimitive.boolean)
+            assertEquals("User cancelled", result["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content)
+
+            turn.join()
+            assertTrue(events.none { it is TurnEvent.ToolRequest })
+            assertEquals(TurnEvent.Failed("agy didn't respond", retryable = true), events.last())
         } finally {
             scope.cancel()
         }

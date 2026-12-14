@@ -71,7 +71,11 @@ sealed interface AgentCard {
     ) : AgentCard
     data class Done(val text: String, val collapsed: Boolean = false) : AgentCard
     data class Status(val text: String) : AgentCard
-    data class Confirm(val lines: List<String>, val steps: List<PreparedStep.Ready>) : AgentCard
+    data class Confirm(
+        val lines: List<String>,
+        val steps: List<PreparedStep.Ready>,
+        val cancelPrimary: Boolean = false,
+    ) : AgentCard
     data class ChooseContact(
         val call: ToolCall,
         val options: List<ContactOption>,
@@ -83,6 +87,7 @@ sealed interface AgentCard {
         val permission: String,
         val message: String,
         val input: String,
+        val requestSeq: Long = 0L,
     ) : AgentCard
     data class Fallback(val message: String, val input: String) : AgentCard
 
@@ -100,6 +105,8 @@ sealed interface AgentCard {
         val permissions: List<PermissionPrompt> = emptyList(),
         /** Active MCP tool card waiting for user action (Confirm / ChooseContact / NeedsPermission). */
         val toolCard: AgentCard? = null,
+        /** [permissionClockMs] when [toolCard] became visible; taps count from [PERMISSION_ARM_MS] later. */
+        val toolCardShownAtMs: Long = 0L,
         /** Additional MCP tool requests queued behind [toolCard]. */
         val queuedTools: Int = 0,
         val status: String? = null,
@@ -300,6 +307,7 @@ class HomeViewModel(
 
     private val local = MutableStateFlow(Local())
     private var nextTurnId = 1L
+    private var permissionRequestSeq = 0L
 
     /** One job per turn, so stopping one card never strands another turn's work (Stage 1 finding). */
     private val turnJobs = mutableMapOf<Long, Job>()
@@ -439,6 +447,7 @@ class HomeViewModel(
         if (card is AgentCard.Stream) {
             if (!card.running) return
             val confirm = card.toolCard as? AgentCard.Confirm ?: return
+            if (uptimeMs() - card.toolCardShownAtMs < PERMISSION_ARM_MS) return
             val pending = activeTools[turnId] ?: return
             updateStream(turnId) { it.copy(toolCard = null) }
             launchMcpToolJob(turnId, card.input, pending) {
@@ -466,6 +475,7 @@ class HomeViewModel(
         if (card is AgentCard.Stream) {
             if (!card.running) return
             val choose = card.toolCard as? AgentCard.ChooseContact ?: return
+            if (uptimeMs() - card.toolCardShownAtMs < PERMISSION_ARM_MS) return
             val pending = activeTools[turnId] ?: return
             updateStream(turnId) { it.copy(toolCard = null) }
             launchMcpToolJob(turnId, card.input, pending) {
@@ -536,6 +546,7 @@ class HomeViewModel(
         if (card is AgentCard.Stream) {
             if (card.toolCard != null) {
                 if (l.actionableTurnId != turnId) return
+                if (uptimeMs() - card.toolCardShownAtMs < PERMISSION_ARM_MS) return
                 toolJobs.remove(turnId)?.cancel()
                 activeTools.remove(turnId)?.reply?.complete(McpToolResult(USER_CANCELLED, isError = true))
                 updateStream(turnId) { it.copy(toolCard = null) }
@@ -559,8 +570,9 @@ class HomeViewModel(
     /** A tap on a permission card's Allow once / Always allow / Deny. */
     fun onPermissionChoice(turnId: Long, choice: PermissionChoice) {
         val stream = streamCard(turnId) ?: return
+        if (!stream.running || stream.toolCard != null) return
         val prompt = stream.permission ?: return
-        if (!stream.running || prompt.answer != null) return
+        if (prompt.answer != null) return
         // A tap right as the prompt appears (or the next one slides in) was aimed at something else.
         val now = uptimeMs()
         if (now - prompt.shownAtMs < PERMISSION_ARM_MS) return
@@ -574,16 +586,7 @@ class HomeViewModel(
             PermissionChoice.DENY -> Triple(prompt.denyId, null, "Denied")
         }
         updateStream(turnId) { s ->
-            var nextArmed = false
-            s.copy(
-                permissions = s.permissions.map { p ->
-                    when {
-                        p === prompt -> p.copy(answer = answer)
-                        p.answer == null && !nextArmed -> { nextArmed = true; p.copy(shownAtMs = now) }
-                        else -> p
-                    }
-                },
-            )
+            s.copy(permissions = s.permissions.map { p -> if (p === prompt) p.copy(answer = answer) else p })
         }
         viewModelScope.launch { engine.answerPermission(turnId, prompt.req, optionId, rememberKey) }
         val updated = streamCard(turnId)
@@ -674,9 +677,7 @@ class HomeViewModel(
             is TurnEvent.Permission -> {
                 // Queue it: the agent waits on every request, so none may be dropped.
                 updateStream(turnId, input) { s ->
-                    val front = s.permissions.none { it.answer == null } && s.toolCard == null && !activeTools.containsKey(turnId)
-                    val prompt = permissionPromptOf(ev).copy(shownAtMs = if (front) uptimeMs() else 0L)
-                    s.copy(permissions = s.permissions + prompt)
+                    s.copy(permissions = s.permissions + permissionPromptOf(ev))
                 }
                 if (streamCard(turnId)?.toolCard == null) setActionable(turnId)
             }
@@ -721,6 +722,44 @@ class HomeViewModel(
 
     private fun streamCard(turnId: Long): AgentCard.Stream? = agentCard(turnId) as? AgentCard.Stream
 
+    private sealed interface VisiblePrompt {
+        class Tool(val card: AgentCard) : VisiblePrompt {
+            override fun equals(other: Any?): Boolean = other is Tool && card === other.card
+            override fun hashCode(): Int = System.identityHashCode(card)
+        }
+        data class Permission(val requestId: JsonElement) : VisiblePrompt
+    }
+
+    private fun visiblePromptOf(stream: AgentCard.Stream): VisiblePrompt? = when {
+        !stream.running -> null
+        stream.toolCard != null -> VisiblePrompt.Tool(stream.toolCard)
+        else -> stream.permissions.firstOrNull { it.answer == null }?.let { VisiblePrompt.Permission(it.req.requestId) }
+    }
+
+    private fun stampVisible(prev: AgentCard.Stream, next: AgentCard.Stream): AgentCard.Stream {
+        val prevVisible = visiblePromptOf(prev)
+        val nextVisible = visiblePromptOf(next)
+        if (prevVisible == nextVisible) return next
+        val now = uptimeMs()
+        return when (nextVisible) {
+            is VisiblePrompt.Tool -> next.copy(toolCardShownAtMs = now)
+            is VisiblePrompt.Permission -> {
+                var stamped = false
+                next.copy(
+                    permissions = next.permissions.map { p ->
+                        if (!stamped && p.answer == null && p.req.requestId == nextVisible.requestId) {
+                            stamped = true
+                            p.copy(shownAtMs = now)
+                        } else {
+                            p
+                        }
+                    },
+                )
+            }
+            null -> next
+        }
+    }
+
     /** Applies [change] to the turn's stream card; a Working card becomes a stream first when [input] is given. */
     private fun updateStream(turnId: Long, input: String? = null, change: (AgentCard.Stream) -> AgentCard.Stream) {
         val current = when (val c = agentCard(turnId)) {
@@ -728,7 +767,7 @@ class HomeViewModel(
             is AgentCard.Working -> AgentCard.Stream(input ?: return)
             else -> return
         }
-        setAgentCard(turnId, change(current))
+        setAgentCard(turnId, stampVisible(current, change(current)))
     }
 
     private fun setActionable(turnId: Long) {
@@ -809,7 +848,13 @@ class HomeViewModel(
         when (step) {
             is PreparedStep.Unavailable -> {
                 if (step.permission != null) {
-                    showToolCard(turnId, input, AgentCard.NeedsPermission(step.permission, step.message, input))
+                    val perm = AgentCard.NeedsPermission(
+                        permission = step.permission,
+                        message = step.message,
+                        input = input,
+                        requestSeq = ++permissionRequestSeq,
+                    )
+                    showToolCard(turnId, input, perm)
                 } else {
                     pending.reply.complete(McpToolResult(step.message, isError = true))
                     finishActiveTool(turnId, input)
@@ -819,9 +864,14 @@ class HomeViewModel(
                 showToolCard(turnId, input, AgentCard.ChooseContact(step.call, step.options, input = input))
             }
             is PreparedStep.Ready -> {
-                val needsConfirm = step.needsConfirm || pending.call.tool in AGENT_CONFIRM_TOOLS
+                val cancelPrimary = pending.call.tool in AGENT_CONFIRM_TOOLS
+                val needsConfirm = step.needsConfirm || cancelPrimary
                 if (needsConfirm) {
-                    showToolCard(turnId, input, AgentCard.Confirm(listOf(step.description), listOf(step)))
+                    showToolCard(
+                        turnId,
+                        input,
+                        AgentCard.Confirm(listOf(step.description), listOf(step), cancelPrimary = cancelPrimary),
+                    )
                 } else {
                     val text = runMcpSteps(listOf(step), fallback = step.description)
                     pending.reply.complete(McpToolResult(text, isError = false))
@@ -877,25 +927,16 @@ class HomeViewModel(
 
     private fun advanceAfterTool(turnId: Long, input: String) {
         updateToolQueueCount(turnId)
+        val stream = streamCard(turnId)
+        if (stream != null && stream.running && stream.permissions.any { it.answer == null }) {
+            setActionable(turnId)
+            return
+        }
         if (!toolQueues[turnId].isNullOrEmpty()) {
             processNextTool(turnId, input)
             return
         }
-        val stream = streamCard(turnId)
-        if (stream != null && stream.running && stream.permissions.any { it.answer == null }) {
-            val now = uptimeMs()
-            updateStream(turnId) { s ->
-                var armed = false
-                s.copy(
-                    permissions = s.permissions.map { p ->
-                        if (p.answer == null && !armed) { armed = true; p.copy(shownAtMs = now) } else p
-                    },
-                )
-            }
-            setActionable(turnId)
-        } else {
-            clearActionable(turnId)
-        }
+        clearActionable(turnId)
     }
 
     private fun cancelTurnTools(turnId: Long) {
@@ -947,7 +988,12 @@ class HomeViewModel(
     ): AgentCard {
         val unavailPerm = steps.filterIsInstance<PreparedStep.Unavailable>().firstOrNull { it.permission != null }
         if (unavailPerm != null) {
-            return AgentCard.NeedsPermission(unavailPerm.permission!!, unavailPerm.message, input)
+            return AgentCard.NeedsPermission(
+                permission = unavailPerm.permission!!,
+                message = unavailPerm.message,
+                input = input,
+                requestSeq = ++permissionRequestSeq,
+            )
         }
         val unavailOther = steps.filterIsInstance<PreparedStep.Unavailable>().firstOrNull()
         if (unavailOther != null) {
