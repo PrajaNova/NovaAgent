@@ -1,6 +1,6 @@
 package dev.draco.launcher.ui.theme
 
-import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -12,26 +12,39 @@ import androidx.compose.ui.unit.Density
 import dev.draco.launcher.settings.FontScale
 import dev.draco.launcher.settings.Theme
 
-private val BlackScheme = darkColorScheme(
-    background = Color.Black,
-    surface = Color.Black,
-    onBackground = Color.White,
-    onSurface = Color.White,
-)
+/** Every surface role is the background, so menus and containers never turn grey or tinted. */
+private fun flat(bg: Color, fg: Color, dark: Boolean): ColorScheme {
+    val muted = fg.copy(alpha = 0.6f)
+    return if (dark) {
+        darkColorScheme(
+            primary = fg, onPrimary = bg,
+            background = bg, onBackground = fg,
+            surface = bg, onSurface = fg,
+            surfaceVariant = bg, onSurfaceVariant = muted,
+            surfaceTint = bg,
+            surfaceBright = bg, surfaceDim = bg,
+            surfaceContainerLowest = bg, surfaceContainerLow = bg, surfaceContainer = bg,
+            surfaceContainerHigh = bg, surfaceContainerHighest = bg,
+            outline = fg.copy(alpha = 0.3f), outlineVariant = fg.copy(alpha = 0.15f),
+        )
+    } else {
+        lightColorScheme(
+            primary = fg, onPrimary = bg,
+            background = bg, onBackground = fg,
+            surface = bg, onSurface = fg,
+            surfaceVariant = bg, onSurfaceVariant = muted,
+            surfaceTint = bg,
+            surfaceBright = bg, surfaceDim = bg,
+            surfaceContainerLowest = bg, surfaceContainerLow = bg, surfaceContainer = bg,
+            surfaceContainerHigh = bg, surfaceContainerHighest = bg,
+            outline = fg.copy(alpha = 0.3f), outlineVariant = fg.copy(alpha = 0.15f),
+        )
+    }
+}
 
-private val DarkScheme = darkColorScheme(
-    background = Color(0xFF121212),
-    surface = Color(0xFF121212),
-    onBackground = Color.White,
-    onSurface = Color.White,
-)
-
-private val LightScheme = lightColorScheme(
-    background = Color.White,
-    surface = Color.White,
-    onBackground = Color.Black,
-    onSurface = Color.Black,
-)
+private val BlackScheme = flat(Color.Black, Color.White, dark = true)
+private val DarkScheme = flat(Color(0xFF121212), Color.White, dark = true)
+private val LightScheme = flat(Color.White, Color.Black, dark = false)
 
 @Composable
 fun DracoTheme(theme: Theme, fontScale: FontScale, content: @Composable () -> Unit) {

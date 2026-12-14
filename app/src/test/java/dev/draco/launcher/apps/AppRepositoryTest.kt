@@ -15,19 +15,6 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class AppRepositoryTest {
 
-    private class FakeAppSource(var list: List<AppEntry>) : AppSource {
-        var failNext = false
-        private var cb: (() -> Unit)? = null
-        var loads = 0
-        var unregistered = false
-        override fun load(): List<AppEntry> { loads++; if (failNext) throw SecurityException("locked"); return list }
-        override fun observeChanges(onChange: () -> Unit): () -> Unit {
-            cb = onChange
-            return { unregistered = true; cb = null }
-        }
-        fun fire() { cb?.invoke() }
-    }
-
     private fun app(label: String, pkg: String = "pkg.${label.lowercase()}") =
         appEntryOf(label, pkg, "Main", 0L, false)
 

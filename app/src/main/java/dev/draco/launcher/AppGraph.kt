@@ -2,6 +2,7 @@ package dev.draco.launcher
 
 import android.app.Application
 import androidx.datastore.preferences.preferencesDataStore
+import dev.draco.launcher.agent.exec.SystemActions
 import dev.draco.launcher.apps.AppLauncher
 import dev.draco.launcher.apps.AppRepository
 import dev.draco.launcher.apps.LauncherAppsSource
@@ -24,10 +25,14 @@ object AppGraph {
     lateinit var settingsRepository: SettingsRepository
         private set
 
+    lateinit var systemActions: SystemActions
+        private set
+
     fun init(app: Application) {
         if (::appRepository.isInitialized) appRepository.stop()
         appRepository = AppRepository(LauncherAppsSource(app), scope, Dispatchers.IO)
         appLauncher = AppLauncher(app)
         settingsRepository = SettingsRepository(app.settingsDataStore)
+        systemActions = SystemActions(app)
     }
 }
