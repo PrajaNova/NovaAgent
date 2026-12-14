@@ -1,0 +1,481 @@
+package dev.draco.launcher.agent.acp
+
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class AcpClientTest {
+    private class FakeTransport : AcpTransport {
+        val incomingChannel = Channel<String>(Channel.UNLIMITED)
+        val outgoingChannel = Channel<String>(Channel.UNLIMITED)
+        var closed = false
+
+        override val incoming: Flow<String> = incomingChannel.receiveAsFlow()
+
+        override suspend fun send(line: String) {
+            outgoingChannel.send(line)
+        }
+
+        override fun close() {
+            closed = true
+            incomingChannel.close()
+        }
+
+        suspend fun nextSentJson(): JsonObject =
+            Json.parseToJsonElement(withTimeout(2_000) { outgoingChannel.receive() }).jsonObject
+    }
+
+    @Test fun initializeAndNewSession() = runBlocking {
+        val transport = FakeTransport()
+        val client = AcpClient(transport, this)
+
+        val agentJob = launch {
+            val initReq = transport.nextSentJson()
+            assertEquals("initialize", initReq["method"]!!.jsonPrimitive.content)
+            val initParams = initReq["params"]!!.jsonObject
+            assertEquals(1, initParams["protocolVersion"]!!.jsonPrimitive.int)
+            val fs = initParams["clientCapabilities"]!!.jsonObject["fs"]!!.jsonObject
+            assertFalse(fs["readTextFile"]!!.jsonPrimitive.boolean)
+            assertFalse(fs["writeTextFile"]!!.jsonPrimitive.boolean)
+
+            transport.incomingChannel.send(
+                """{"jsonrpc":"2.0","id":${initReq["id"]},"result":{"protocolVersion":1,"agentInfo":{"name":"Antigravity","version":"1.5.30"}}}""",
+            )
+
+            val newReq = transport.nextSentJson()
+            assertEquals("session/new", newReq["method"]!!.jsonPrimitive.content)
+            val newParams = newReq["params"]!!.jsonObject
+            assertEquals("/sdcard", newParams["cwd"]!!.jsonPrimitive.content)
+            val mcp = newParams["mcpServers"]!!.jsonArray
+            assertEquals(1, mcp.size)
+            assertEquals("http", mcp[0].jsonObject["type"]!!.jsonPrimitive.content)
+
+            transport.incomingChannel.send(
+                """{"jsonrpc":"2.0","id":${newReq["id"]},"result":{"sessionId":"s1","configOptions":[{"id":"thought_level","name":"Thinking Level","type":"select","currentValue":"high"}]}}""",
+            )
+
+            val setCfgReq = transport.nextSentJson()
+            assertEquals("session/set_config_option", setCfgReq["method"]!!.jsonPrimitive.content)
+            val cfgParams = setCfgReq["params"]!!.jsonObject
+            assertEquals("s1", cfgParams["sessionId"]!!.jsonPrimitive.content)
+            assertEquals("thought_level", cfgParams["configId"]!!.jsonPrimitive.content)
+            assertEquals("low", cfgParams["value"]!!.jsonPrimitive.content)
+
+            transport.incomingChannel.send("""{"jsonrpc":"2.0","id":${setCfgReq["id"]},"result":{}}""")
+        }
+
+        val info = client.initialize()
+        assertEquals("Antigravity", info.name)
+        assertEquals("1.5.30", info.version)
+
+        val sessionId = client.newSession(
+            cwd = "/sdcard",
+            mcpServers = listOf(
+                McpServer.Http(
+                    name = "phone",
+                    url = "http://127.0.0.1:8767/mcp",
+                    headers = listOf(HttpHeader("Authorization", "Bearer tok")),
+                ),
+            ),
+        )
+        assertEquals("s1", sessionId)
+        agentJob.join()
+        client.close()
+    }
+
+    @Test fun promptStreamsChunksInOrder() = runBlocking {
+        val transport = FakeTransport()
+        val client = AcpClient(transport, this)
+
+        val agentJob = launch {
+            val promptReq = transport.nextSentJson()
+            assertEquals("session/prompt", promptReq["method"]!!.jsonPrimitive.content)
+            val id = promptReq["id"]!!
+            transport.incomingChannel.send(
+                """{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"One "}}}}""",
+            )
+            transport.incomingChannel.send(
+                """{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"two "}}}}""",
+            )
+            transport.incomingChannel.send(
+                """{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"three"}}}}""",
+            )
+            transport.incomingChannel.send(
+                """{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call","toolCallId":"tc1","title":"Search files","kind":"search","status":"in_progress","rawInput":{"query":"pdf"}}}}""",
+            )
+            transport.incomingChannel.send(
+                """{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call_update","toolCallId":"tc1","status":"completed","content":[{"type":"content","content":{"type":"text","text":"found 1 file"}}]}}}""",
+            )
+            transport.incomingChannel.send("""{"jsonrpc":"2.0","id":$id,"result":{"stopReason":"end_turn"}}""")
+        }
+
+        val events = client.prompt("s1", listOf(ContentBlock.Text("hi"))).toList()
+        agentJob.join()
+        client.close()
+
+        assertEquals(
+            listOf(
+                AcpEvent.MessageChunk(ContentBlock.Text("One ")),
+                AcpEvent.MessageChunk(ContentBlock.Text("two ")),
+                AcpEvent.MessageChunk(ContentBlock.Text("three")),
+                AcpEvent.ToolCall(
+                    id = "tc1",
+                    title = "Search files",
+                    kind = "search",
+                    status = "in_progress",
+                    rawInput = buildJsonObject { put("query", "pdf") },
+                ),
+                AcpEvent.ToolCallUpdate(
+                    id = "tc1",
+                    status = "completed",
+                    content = listOf(ContentBlock.Text("found 1 file")),
+                ),
+                AcpEvent.Finished("end_turn"),
+            ),
+            events,
+        )
+    }
+
+    @Test fun imageAndResourceLinkBlocks() = runBlocking {
+        val transport = FakeTransport()
+        val client = AcpClient(transport, this)
+        val b64 = "iVBORw0KGgo="
+
+        val agentJob = launch {
+            val promptReq = transport.nextSentJson()
+            val id = promptReq["id"]!!
+            transport.incomingChannel.send(
+                """{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"image","mimeType":"image/png","data":"$b64"}}}}""",
+            )
+            transport.incomingChannel.send(
+                """{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"resource_link","uri":"file:///sdcard/Download/a.pdf","name":"a.pdf","mimeType":"application/pdf","size":1024}}}}""",
+            )
+            transport.incomingChannel.send(
+                """{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"resource","resource":{"uri":"file:///sdcard/note.txt","mimeType":"text/plain","text":"hello"}}}}}""",
+            )
+            transport.incomingChannel.send(
+                """{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"audio","mimeType":"audio/wav","data":"AA=="}}}}""",
+            )
+            transport.incomingChannel.send("""{"jsonrpc":"2.0","id":$id,"result":{"stopReason":"end_turn"}}""")
+        }
+
+        val events = client.prompt("s1", listOf(ContentBlock.Text("show"))).toList()
+        agentJob.join()
+        client.close()
+
+        assertEquals(
+            listOf(
+                AcpEvent.MessageChunk(ContentBlock.Image("image/png", b64)),
+                AcpEvent.MessageChunk(
+                    ContentBlock.ResourceLink(
+                        uri = "file:///sdcard/Download/a.pdf",
+                        name = "a.pdf",
+                        mimeType = "application/pdf",
+                        size = 1024L,
+                    ),
+                ),
+                AcpEvent.MessageChunk(
+                    ContentBlock.Resource(
+                        uri = "file:///sdcard/note.txt",
+                        mimeType = "text/plain",
+                        text = "hello",
+                    ),
+                ),
+                AcpEvent.MessageChunk(ContentBlock.Unknown("audio")),
+                AcpEvent.Finished("end_turn"),
+            ),
+            events,
+        )
+    }
+
+    @Test fun permissionRoundTrip() = runBlocking {
+        val transport = FakeTransport()
+        val client = AcpClient(transport, this)
+
+        val eventsDeferred = async {
+            val collected = mutableListOf<AcpEvent>()
+            client.prompt("s1", listOf(ContentBlock.Text("run"))).collect { ev ->
+                collected += ev
+                if (ev is AcpEvent.PermissionRequest) {
+                    client.respondPermission(ev.requestId, "allow_once")
+                }
+            }
+            collected
+        }
+
+        val promptReq = transport.nextSentJson()
+        val promptId = promptReq["id"]!!
+        transport.incomingChannel.send(
+            """{"jsonrpc":"2.0","id":7,"method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"toolCallId":"tc7","title":"Run command","kind":"execute","status":"pending","rawInput":{"command":"ls"}},"options":[{"optionId":"allow_once","name":"Allow once","kind":"allow_once"},{"optionId":"reject_once","name":"Deny","kind":"reject_once"}]}}""",
+        )
+
+        val permReply = transport.nextSentJson()
+        assertEquals(7, permReply["id"]!!.jsonPrimitive.int)
+        val outcome = permReply["result"]!!.jsonObject["outcome"]!!.jsonObject
+        assertEquals("selected", outcome["outcome"]!!.jsonPrimitive.content)
+        assertEquals("allow_once", outcome["optionId"]!!.jsonPrimitive.content)
+
+        transport.incomingChannel.send("""{"jsonrpc":"2.0","id":$promptId,"result":{"stopReason":"end_turn"}}""")
+        val events = eventsDeferred.await()
+        client.close()
+
+        assertTrue(events.first() is AcpEvent.PermissionRequest)
+        val perm = events.first() as AcpEvent.PermissionRequest
+        assertEquals(JsonPrimitive(7), perm.requestId)
+        assertEquals("Run command", perm.toolCall.title)
+        assertEquals(2, perm.options.size)
+        assertEquals(AcpEvent.Finished("end_turn"), events.last())
+    }
+
+    @Test fun permissionCancelled() = runBlocking {
+        val transport = FakeTransport()
+        val client = AcpClient(transport, this)
+
+        client.respondPermission(JsonPrimitive(7), null)
+        val reply = transport.nextSentJson()
+        assertEquals(7, reply["id"]!!.jsonPrimitive.int)
+        val outcome = reply["result"]!!.jsonObject["outcome"]!!.jsonObject
+        assertEquals("cancelled", outcome["outcome"]!!.jsonPrimitive.content)
+        assertNull(outcome["optionId"])
+        client.close()
+    }
+
+    @Test fun cancelSendsNotification() = runBlocking {
+        val transport = FakeTransport()
+        val client = AcpClient(transport, this)
+
+        client.cancel("s1")
+        val msg = transport.nextSentJson()
+        assertEquals("session/cancel", msg["method"]!!.jsonPrimitive.content)
+        assertEquals("s1", msg["params"]!!.jsonObject["sessionId"]!!.jsonPrimitive.content)
+        assertNull(msg["id"])
+        client.close()
+    }
+
+    @Test fun malformedLineSkipped() = runBlocking {
+        val transport = FakeTransport()
+        val client = AcpClient(transport, this)
+
+        val agentJob = launch {
+            val promptReq = transport.nextSentJson()
+            val id = promptReq["id"]!!
+            transport.incomingChannel.send("not json")
+            transport.incomingChannel.send("12345")
+            transport.incomingChannel.send(
+                """{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ok"}}}}""",
+            )
+            transport.incomingChannel.send("""{"jsonrpc":"2.0","id":$id,"result":{"stopReason":"end_turn"}}""")
+        }
+
+        val events = client.prompt("s1", listOf(ContentBlock.Text("hi"))).toList()
+        agentJob.join()
+        client.close()
+
+        assertEquals(
+            listOf(
+                AcpEvent.MessageChunk(ContentBlock.Text("ok")),
+                AcpEvent.Finished("end_turn"),
+            ),
+            events,
+        )
+    }
+
+    @Test fun transportClosedMidTurn() = runBlocking {
+        val transport = FakeTransport()
+        val client = AcpClient(transport, this)
+
+        val agentJob = launch {
+            transport.nextSentJson()
+            transport.incomingChannel.send(
+                """{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"partial"}}}}""",
+            )
+            transport.incomingChannel.close()
+        }
+
+        val events = client.prompt("s1", listOf(ContentBlock.Text("hi"))).toList()
+        agentJob.join()
+        client.close()
+
+        assertEquals(
+            listOf(
+                AcpEvent.MessageChunk(ContentBlock.Text("partial")),
+                AcpEvent.Error("agent connection closed"),
+            ),
+            events,
+        )
+    }
+
+    @Test fun agyShapedToolCall() = runBlocking {
+        val transport = FakeTransport()
+        val client = AcpClient(transport, this)
+
+        val sawPermission = CompletableDeferred<AcpEvent.PermissionRequest>()
+        val promptJob = launch {
+            client.prompt("s1", listOf(ContentBlock.Text("find"))).collect { ev ->
+                if (ev is AcpEvent.PermissionRequest) {
+                    sawPermission.complete(ev)
+                    client.respondPermission(ev.requestId, "allow_once")
+                }
+            }
+        }
+
+        val promptReq = transport.nextSentJson()
+        val id = promptReq["id"]!!
+        transport.incomingChannel.send(
+            """{"jsonrpc":"2.0","id":9,"method":"session/request_permission","params":{"toolCall":{"name":"call_mcp_tool","args":{"ToolName":"find_files","Arguments":{"query":"a.pdf"}}},"options":[{"optionId":"allow_once","name":"Allow","kind":"allow_once"}]}}""",
+        )
+
+        val ev = withTimeout(2_000) { sawPermission.await() }
+        assertEquals("call_mcp_tool", ev.toolCall.title)
+        assertEquals("other", ev.toolCall.kind)
+        assertEquals(
+            "find_files",
+            ev.toolCall.rawInput!!.jsonObject["ToolName"]!!.jsonPrimitive.content,
+        )
+
+        transport.nextSentJson() // consume permission response
+        transport.incomingChannel.send("""{"jsonrpc":"2.0","id":$id,"result":{"stopReason":"end_turn"}}""")
+        promptJob.join()
+        client.close()
+    }
+
+    @Test fun thoughtAndPlanUpdatesEmitted() = runBlocking {
+        val transport = FakeTransport()
+        val client = AcpClient(transport, this)
+
+        val agentJob = launch {
+            val promptReq = transport.nextSentJson()
+            val id = promptReq["id"]!!
+            transport.incomingChannel.send(
+                """{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"thinking..."}}}}""",
+            )
+            transport.incomingChannel.send(
+                """{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"plan","entries":[{"content":"Step 1","priority":"high","status":"in_progress"},{"content":"Step 2","priority":"medium","status":"pending"}]}}}""",
+            )
+            transport.incomingChannel.send("""{"jsonrpc":"2.0","id":$id,"result":{"stopReason":"end_turn"}}""")
+        }
+
+        val events = client.prompt("s1", listOf(ContentBlock.Text("plan"))).toList()
+        agentJob.join()
+        client.close()
+
+        assertEquals(
+            listOf(
+                AcpEvent.ThoughtChunk("thinking..."),
+                AcpEvent.Plan(listOf("Step 1", "Step 2")),
+                AcpEvent.Finished("end_turn"),
+            ),
+            events,
+        )
+    }
+
+    @Test fun unknownServerRequestGetsMethodNotFound() = runBlocking {
+        val transport = FakeTransport()
+        val client = AcpClient(transport, this)
+
+        transport.incomingChannel.send(
+            """{"jsonrpc":"2.0","id":99,"method":"fs/read_text_file","params":{"path":"/etc/passwd"}}""",
+        )
+        val reply = transport.nextSentJson()
+        assertEquals(99, reply["id"]!!.jsonPrimitive.int)
+        assertEquals(-32601, reply["error"]!!.jsonObject["code"]!!.jsonPrimitive.int)
+        client.close()
+    }
+
+    @Test fun permissionRequestWithNoActiveTurnAutoCancelled() = runBlocking {
+        val transport = FakeTransport()
+        val client = AcpClient(transport, this)
+
+        transport.incomingChannel.send(
+            """{"jsonrpc":"2.0","id":42,"method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"name":"run_command","args":{"command":"ls"}},"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"}]}}""",
+        )
+        val reply = transport.nextSentJson()
+        assertEquals(42, reply["id"]!!.jsonPrimitive.int)
+        assertEquals("cancelled", reply["result"]!!.jsonObject["outcome"]!!.jsonObject["outcome"]!!.jsonPrimitive.content)
+        client.close()
+    }
+
+    @Test fun newSessionSkipsSetConfigWhenAlreadyLow() = runBlocking {
+        val transport = FakeTransport()
+        val client = AcpClient(transport, this)
+
+        val agentJob = launch {
+            val newReq = transport.nextSentJson()
+            assertEquals("session/new", newReq["method"]!!.jsonPrimitive.content)
+            transport.incomingChannel.send(
+                """{"jsonrpc":"2.0","id":${newReq["id"]},"result":{"sessionId":"s2","configOptions":[{"id":"thought_level","currentValue":"low"}]}}""",
+            )
+            val promptReq = transport.nextSentJson()
+            assertEquals("session/prompt", promptReq["method"]!!.jsonPrimitive.content)
+            transport.incomingChannel.send("""{"jsonrpc":"2.0","id":${promptReq["id"]},"result":{"stopReason":"end_turn"}}""")
+        }
+
+        assertEquals("s2", client.newSession("/sdcard", emptyList()))
+        val events = client.prompt("s2", listOf(ContentBlock.Text("hi"))).toList()
+        agentJob.join()
+        client.close()
+        assertEquals(listOf(AcpEvent.Finished("end_turn")), events)
+    }
+
+    @Test fun promptSerializesMultiModalBlocksAndHandlesRpcError() = runBlocking {
+        val transport = FakeTransport()
+        val warnings = mutableListOf<String>()
+        val client = AcpClient(transport, this) { warnings += it }
+
+        val agentJob = launch {
+            val promptReq = transport.nextSentJson()
+            val promptBlocks = promptReq["params"]!!.jsonObject["prompt"]!!.jsonArray
+            assertEquals(4, promptBlocks.size)
+            assertEquals("text", promptBlocks[0].jsonObject["type"]!!.jsonPrimitive.content)
+            assertEquals("image", promptBlocks[1].jsonObject["type"]!!.jsonPrimitive.content)
+            assertEquals("YWJj", promptBlocks[1].jsonObject["data"]!!.jsonPrimitive.content)
+            assertEquals("resource_link", promptBlocks[2].jsonObject["type"]!!.jsonPrimitive.content)
+            assertEquals("resource", promptBlocks[3].jsonObject["type"]!!.jsonPrimitive.content)
+            assertEquals(
+                "file:///sdcard/a.txt",
+                promptBlocks[3].jsonObject["resource"]!!.jsonObject["uri"]!!.jsonPrimitive.content,
+            )
+
+            transport.incomingChannel.send("\u0000\u0001\u0002binary-garbage")
+            transport.incomingChannel.send(
+                """{"jsonrpc":"2.0","id":${promptReq["id"]},"error":{"code":-32000,"message":"quota exceeded"}}""",
+            )
+        }
+
+        val events = client.prompt(
+            "s1",
+            listOf(
+                ContentBlock.Text("describe"),
+                ContentBlock.Image("image/png", "YWJj"),
+                ContentBlock.ResourceLink("file:///sdcard/b.pdf", "b.pdf", "application/pdf", 42L),
+                ContentBlock.Resource("file:///sdcard/a.txt", "text/plain", "note"),
+            ),
+        ).toList()
+        agentJob.join()
+        client.close()
+
+        assertEquals(1, warnings.size)
+        assertEquals(listOf(AcpEvent.Error("quota exceeded")), events)
+    }
+}
