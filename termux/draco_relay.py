@@ -21,6 +21,10 @@ import time
 from typing import Any
 
 _UNSET = object()
+MAX_HANDSHAKE_BYTES = 4096
+MAX_NDJSON_LINE_BYTES = 8 * 1024 * 1024
+MAX_MCP_BODY_BYTES = 1 * 1024 * 1024
+MCP_SOCKET_TIMEOUT = 10
 
 MCP_TOOLS = [
     {
@@ -141,6 +145,7 @@ class ClientConn:
         self.done = threading.Event()
         self._send_lock = threading.Lock()
         self._close_lock = threading.Lock()
+        self._signaled = False
         self._closed = False
 
     def send(self, data: bytes) -> None:
@@ -150,11 +155,15 @@ class ClientConn:
 
     def close_signal(self) -> None:
         with self._close_lock:
-            if self._closed:
+            if self._signaled:
                 return
-            self._closed = True
+            self._signaled = True
             try:
                 os.write(self.wake_w, b"x")
+            except OSError:
+                pass
+            try:
+                self.sock.shutdown(socket.SHUT_RDWR)
             except OSError:
                 pass
 
@@ -163,17 +172,18 @@ class ClientConn:
         self.done.wait(timeout=2.0)
 
     def cleanup(self) -> None:
-        with self._close_lock:
+        self.close_signal()
+        with self._send_lock:
             self._closed = True
+            try:
+                self.sock.close()
+            except OSError:
+                pass
         for fd in (self.wake_r, self.wake_w):
             try:
                 os.close(fd)
             except OSError:
                 pass
-        try:
-            self.sock.close()
-        except OSError:
-            pass
         self.done.set()
 
 
@@ -189,7 +199,10 @@ class AgentSession:
         self._write_lock = threading.Lock()
         self._proc: subprocess.Popen[bytes] | None = None
         self._cached_init_result: Any = _UNSET
-        self._pending_init_ids: set[Any] = set()
+        self._init_in_flight: bool = False
+        self._init_internal_id: str | None = None
+        self._init_seq: int = 0
+        self._init_waiters: list[tuple[ClientConn, Any]] = []
         self._active_client: ClientConn | None = None
 
     def attach_client(self, client: ClientConn) -> bool:
@@ -213,10 +226,24 @@ class AgentSession:
             if self._active_client is client:
                 self._active_client = None
 
+    def _clear_pending_init(self, internal_id: str | None) -> None:
+        if internal_id is None:
+            return
+        with self._lock:
+            if self._init_internal_id == internal_id:
+                self._init_in_flight = False
+                self._init_internal_id = None
+                self._init_waiters.clear()
+
+    def _reset_init_state_locked(self) -> None:
+        self._cached_init_result = _UNSET
+        self._init_in_flight = False
+        self._init_internal_id = None
+        self._init_waiters.clear()
+
     def _start_proc_locked(self) -> None:
         self._kill_proc_locked()
-        self._cached_init_result = _UNSET
-        self._pending_init_ids.clear()
+        self._reset_init_state_locked()
         proc = subprocess.Popen(
             self.cmd,
             cwd=self.cwd,
@@ -253,6 +280,7 @@ class AgentSession:
         except Exception:
             msg = None
 
+        internal_init_id: str | None = None
         if isinstance(msg, dict) and msg.get("method") == "initialize":
             req_id = msg.get("id")
             with self._lock:
@@ -267,14 +295,22 @@ class AgentSession:
                     except OSError:
                         client.close_signal()
                     return
-                try:
-                    self._pending_init_ids.add(req_id)
-                except TypeError:
-                    pass
+                if self._init_in_flight:
+                    self._init_waiters.append((client, req_id))
+                    return
+                self._init_seq += 1
+                internal_init_id = f"__draco_init_{self._init_seq}__"
+                self._init_in_flight = True
+                self._init_internal_id = internal_init_id
+                self._init_waiters.append((client, req_id))
+                forwarded = dict(msg)
+                forwarded["id"] = internal_init_id
+                raw_line = (json.dumps(forwarded) + "\n").encode("utf-8")
 
         with self._lock:
             proc = self._proc
         if proc is None or proc.stdin is None:
+            self._clear_pending_init(internal_init_id)
             client.close_signal()
             return
         with self._write_lock:
@@ -282,6 +318,7 @@ class AgentSession:
                 proc.stdin.write(raw_line)
                 proc.stdin.flush()
             except OSError:
+                self._clear_pending_init(internal_init_id)
                 client.close_signal()
 
     def _stdout_loop(self, proc: subprocess.Popen[bytes]) -> None:
@@ -294,21 +331,39 @@ class AgentSession:
                 if not line.endswith(b"\n"):
                     line += b"\n"
                 with self._lock:
-                    has_pending = bool(self._pending_init_ids)
-                if has_pending:
+                    init_id = self._init_internal_id
+                if init_id is not None:
                     try:
                         msg = json.loads(line)
                     except Exception:
                         msg = None
-                    if isinstance(msg, dict) and "result" in msg and "id" in msg:
+                    if isinstance(msg, dict) and msg.get("id") == init_id and ("result" in msg or "error" in msg):
                         with self._lock:
-                            try:
-                                if msg["id"] in self._pending_init_ids:
-                                    self._pending_init_ids.discard(msg["id"])
-                                    if self._cached_init_result is _UNSET:
-                                        self._cached_init_result = msg["result"]
-                            except TypeError:
-                                pass
+                            if self._init_internal_id == init_id:
+                                self._init_in_flight = False
+                                self._init_internal_id = None
+                                waiters = list(self._init_waiters)
+                                self._init_waiters.clear()
+                                is_ok = "result" in msg and "error" not in msg
+                                if is_ok:
+                                    self._cached_init_result = msg["result"]
+                                active = self._active_client
+                            else:
+                                waiters = []
+                                active = None
+                                is_ok = False
+                        for w_client, w_req_id in waiters:
+                            if w_client is active:
+                                reply = (
+                                    {"jsonrpc": "2.0", "id": w_req_id, "result": msg["result"]}
+                                    if is_ok
+                                    else {"jsonrpc": "2.0", "id": w_req_id, "error": msg["error"]}
+                                )
+                                try:
+                                    w_client.send((json.dumps(reply) + "\n").encode("utf-8"))
+                                except OSError:
+                                    w_client.close_signal()
+                        continue
                 with self._lock:
                     client = self._active_client
                 if client is not None:
@@ -324,8 +379,7 @@ class AgentSession:
             with self._lock:
                 if self._proc is proc:
                     self._proc = None
-                    self._cached_init_result = _UNSET
-                    self._pending_init_ids.clear()
+                    self._reset_init_state_locked()
                 client = self._active_client
             if client is not None:
                 client.close_signal()
@@ -349,9 +403,13 @@ def _read_handshake_line(sock: socket.socket, buf: bytearray, timeout: float = 5
     while True:
         nl = buf.find(b"\n")
         if nl >= 0:
+            if nl > MAX_HANDSHAKE_BYTES:
+                return None
             line = bytes(buf[:nl])
             del buf[: nl + 1]
             return line
+        if len(buf) > MAX_HANDSHAKE_BYTES:
+            return None
         rem = deadline - time.monotonic()
         if rem <= 0:
             return None
@@ -418,14 +476,27 @@ class RelayRequestHandler(socketserver.BaseRequestHandler):
             client.send((json.dumps({"ok": True, "agent": agent_name, "warm": warm}) + "\n").encode("utf-8"))
 
             while True:
+                too_big = False
                 while True:
                     nl = buf.find(b"\n")
                     if nl < 0:
+                        if len(buf) > MAX_NDJSON_LINE_BYTES:
+                            too_big = True
+                        break
+                    if nl > MAX_NDJSON_LINE_BYTES:
+                        too_big = True
                         break
                     line = bytes(buf[: nl + 1])
                     del buf[: nl + 1]
                     if line.strip():
                         session.handle_client_line(client, line)
+
+                if too_big:
+                    try:
+                        client.send((json.dumps({"ok": False, "error": "line too large"}) + "\n").encode("utf-8"))
+                    except OSError:
+                        pass
+                    break
 
                 ready, _, _ = select.select([sock, client.wake_r], [], [])
                 if client.wake_r in ready:
@@ -455,8 +526,11 @@ class McpHTTPServer(http.server.ThreadingHTTPServer):
 
 
 def make_mcp_handler(token: str, cwd: str) -> type[http.server.BaseHTTPRequestHandler]:
+    expected_auth = f"Bearer {token}".encode("utf-8")
+
     class McpHandler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        timeout = MCP_SOCKET_TIMEOUT
 
         def log_message(self, format: str, *args: Any) -> None:
             sys.stderr.write(f"[draco-mcp] {format % args}\n")
@@ -474,7 +548,7 @@ def make_mcp_handler(token: str, cwd: str) -> type[http.server.BaseHTTPRequestHa
 
         def _authorized(self) -> bool:
             auth = self.headers.get("Authorization", "")
-            return hmac.compare_digest(auth, f"Bearer {token}")
+            return hmac.compare_digest(auth.encode("utf-8", errors="replace"), expected_auth)
 
         def do_POST(self) -> None:
             if not self._authorized():
@@ -483,9 +557,40 @@ def make_mcp_handler(token: str, cwd: str) -> type[http.server.BaseHTTPRequestHa
             if self.path != "/mcp":
                 self._write_json(404, {"error": "not found"})
                 return
+            raw_len = self.headers.get("Content-Length")
+            if raw_len is None:
+                length = 0
+            else:
+                try:
+                    length = int(raw_len.strip())
+                except ValueError:
+                    self._write_json(400, {"error": "invalid Content-Length"})
+                    return
+            if length < 0:
+                self._write_json(400, {"error": "invalid Content-Length"})
+                return
+            if length > MAX_MCP_BODY_BYTES:
+                self._write_json(413, {"error": "payload too large"})
+                return
             try:
-                length = int(self.headers.get("Content-Length", "0"))
-                msg = json.loads(self.rfile.read(length).decode("utf-8"))
+                raw_body = self.rfile.read(length)
+                if len(raw_body) < length:
+                    self._write_json(400, {"error": "incomplete body"})
+                    return
+                try:
+                    msg = json.loads(raw_body.decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError):
+                    self._write_json(
+                        400,
+                        {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}},
+                    )
+                    return
+                if not isinstance(msg, dict):
+                    self._write_json(
+                        200,
+                        {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}},
+                    )
+                    return
                 method = msg.get("method", "")
                 req_id = msg.get("id")
                 if method == "server/discover":
@@ -512,12 +617,13 @@ def make_mcp_handler(token: str, cwd: str) -> type[http.server.BaseHTTPRequestHa
                     self._write_json(200, {"jsonrpc": "2.0", "id": req_id, "result": {"tools": MCP_TOOLS}})
                     return
                 if method == "tools/call":
-                    params = msg.get("params") or {}
-                    text = _run_mcp_tool(
-                        str(params.get("name", "")),
-                        params.get("arguments") or {},
-                        cwd,
-                    )
+                    params = msg.get("params")
+                    if not isinstance(params, dict):
+                        params = {}
+                    tool_args = params.get("arguments")
+                    if not isinstance(tool_args, dict):
+                        tool_args = {}
+                    text = _run_mcp_tool(str(params.get("name", "")), tool_args, cwd)
                     self._write_json(
                         200,
                         {"jsonrpc": "2.0", "id": req_id, "result": {"content": [{"type": "text", "text": text}]}},
@@ -534,6 +640,8 @@ def make_mcp_handler(token: str, cwd: str) -> type[http.server.BaseHTTPRequestHa
                     200,
                     {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": f"Unknown: {method}"}},
                 )
+            except OSError:
+                self.close_connection = True
             except Exception as exc:
                 self._write_json(500, {"error": str(exc)})
 

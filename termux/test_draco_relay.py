@@ -17,6 +17,7 @@ import unittest
 TERMUX_DIR = os.path.dirname(os.path.abspath(__file__))
 RELAY_PATH = os.path.join(TERMUX_DIR, "draco_relay.py")
 FAKE_AGENT_PATH = os.path.join(TERMUX_DIR, "fake_acp_agent.py")
+SETUP_SH_PATH = os.path.join(TERMUX_DIR, "setup_termux.sh")
 TEST_TOKEN = "0123456789abcdef0123456789abcdef"
 
 
@@ -329,6 +330,262 @@ class DracoRelayTest(unittest.TestCase):
             self.assertEqual(data3["result"]["content"][0]["text"], "draco relay test")
         finally:
             conn3.close()
+
+    def _raw_mcp_post(self, headers_lines: list[bytes], body: bytes = b"") -> tuple[int, bytes]:
+        s = socket.create_connection(("127.0.0.1", self.port + 1), timeout=5.0)
+        try:
+            req = b"POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n"
+            for h in headers_lines:
+                req += h + b"\r\n"
+            req += b"\r\n" + body
+            s.sendall(req)
+            chunks: list[bytes] = []
+            while True:
+                data = s.recv(65536)
+                if not data:
+                    break
+                chunks.append(data)
+            raw = b"".join(chunks)
+            head, _, resp_body = raw.partition(b"\r\n\r\n")
+            status_line = head.split(b"\r\n", 1)[0]
+            return int(status_line.split()[1]), resp_body
+        finally:
+            s.close()
+
+    def test_oversized_handshake_closed(self) -> None:
+        s = socket.create_connection(("127.0.0.1", self.port), timeout=2.0)
+        try:
+            s.settimeout(2.0)
+            try:
+                s.sendall(b"a" * 5000 + b"\n")
+            except OSError:
+                pass
+            data = s.recv(4096)
+            self.assertEqual(data, b"")
+        finally:
+            s.close()
+
+    def test_giant_ndjson_line_drops_client_and_keeps_relay_alive(self) -> None:
+        c1, r1 = self._connect_and_handshake()
+        try:
+            self.assertTrue(r1["ok"])
+            giant = (b'{"jsonrpc":"2.0","id":1,"method":"ping","data":"' + (b"x" * (8 * 1024 * 1024 + 1024)) + b'"}\n')
+            try:
+                c1.sock.sendall(giant)
+            except OSError:
+                pass
+            err_line = c1.recv_json()
+            self.assertIsNotNone(err_line)
+            assert err_line is not None
+            self.assertIn("error", err_line)
+            self.assertIsNone(c1.recv_line())
+        finally:
+            c1.close()
+
+        c2, r2 = self._connect_and_handshake()
+        try:
+            self.assertTrue(r2["ok"])
+            c2.send_json({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1}})
+            res = c2.recv_json()
+            assert res is not None
+            self.assertEqual(res["id"], 1)
+            self.assertEqual(res["result"]["agentInfo"]["name"], "Fake ACP")
+        finally:
+            c2.close()
+
+    def test_mcp_non_ascii_bearer_returns_401(self) -> None:
+        status, _ = self._raw_mcp_post(
+            [
+                b"Authorization: Bearer caf\xc3\xa9",
+                b"Content-Type: application/json",
+                b"Content-Length: 2",
+            ],
+            b"{}",
+        )
+        self.assertEqual(status, 401)
+
+    def test_mcp_content_length_validation(self) -> None:
+        auth = f"Authorization: Bearer {TEST_TOKEN}".encode("ascii")
+        for bad_len in (b"-1", b"abc"):
+            status, _ = self._raw_mcp_post(
+                [auth, b"Content-Type: application/json", b"Content-Length: " + bad_len],
+            )
+            self.assertEqual(status, 400, f"Expected 400 for Content-Length {bad_len!r}")
+
+        status_huge, _ = self._raw_mcp_post(
+            [auth, b"Content-Type: application/json", b"Content-Length: 2000000"],
+        )
+        self.assertEqual(status_huge, 413)
+
+    def test_mcp_non_object_json_returns_jsonrpc_error(self) -> None:
+        auth = f"Authorization: Bearer {TEST_TOKEN}".encode("ascii")
+        for payload in (b"[1, 2, 3]", b"123", b"null"):
+            status, body = self._raw_mcp_post(
+                [
+                    auth,
+                    b"Content-Type: application/json",
+                    f"Content-Length: {len(payload)}".encode("ascii"),
+                ],
+                payload,
+            )
+            self.assertNotEqual(status, 500)
+            data = json.loads(body)
+            self.assertEqual(data.get("jsonrpc"), "2.0")
+            self.assertIn("error", data)
+
+    def test_mcp_socket_timeout_configured(self) -> None:
+        import draco_relay
+
+        handler_cls = draco_relay.make_mcp_handler(TEST_TOKEN, self.tmpdir.name)
+        self.assertEqual(handler_cls.timeout, 10)
+
+    def test_replace_clients_while_streaming_stress(self) -> None:
+        c0, _ = self._connect_and_handshake()
+        c0.send_json({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1}})
+        self.assertIsNotNone(c0.recv_json())
+        c0.send_json({"jsonrpc": "2.0", "id": 2, "method": "stream", "params": {"count": 200, "delay": 0.002}})
+
+        prev = c0
+        for _ in range(30):
+            nxt, reply = self._connect_and_handshake()
+            self.assertTrue(reply["ok"])
+            prev.close()
+            prev = nxt
+            time.sleep(0.005)
+
+        # Wait for stream end or stats response on final client; must not raise or hang
+        prev.send_json({"jsonrpc": "2.0", "id": 999, "method": "stats", "params": {}})
+        got_stats = False
+        try:
+            for _ in range(300):
+                msg = prev.recv_json()
+                if msg is None:
+                    break
+                if msg.get("id") == 999:
+                    got_stats = True
+                    self.assertEqual(msg["result"]["initCount"], 1)
+                    break
+        finally:
+            prev.close()
+
+        self.assertTrue(got_stats)
+        self.assertIsNone(self.proc.poll())
+
+    def test_replace_client_mid_initialize_waits_for_result(self) -> None:
+        c1, _ = self._connect_and_handshake()
+        c2 = None
+        try:
+            c1.send_json(
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1, "delay": 0.25}}
+            )
+            time.sleep(0.05)
+            c2, r2 = self._connect_and_handshake()
+            self.assertTrue(r2["ok"])
+            self.assertIsNone(c1.recv_line())
+
+            c2.send_json({"jsonrpc": "2.0", "id": 77, "method": "initialize", "params": {"protocolVersion": 1}})
+            res2 = c2.recv_json()
+            assert res2 is not None
+            self.assertEqual(res2["id"], 77)
+            self.assertEqual(res2["result"]["initCount"], 1)
+
+            c2.send_json({"jsonrpc": "2.0", "id": 78, "method": "stats", "params": {}})
+            stats = c2.recv_json()
+            assert stats is not None
+            self.assertEqual(stats["result"]["initCount"], 1)
+        finally:
+            c1.close()
+            if c2:
+                c2.close()
+
+    def test_initialize_error_not_cached_and_clears_pending(self) -> None:
+        c1, _ = self._connect_and_handshake()
+        try:
+            c1.send_json(
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1, "fail": True}}
+            )
+            res1 = c1.recv_json()
+            assert res1 is not None
+            self.assertEqual(res1["id"], 1)
+            self.assertIn("error", res1)
+            self.assertNotIn("result", res1)
+
+            # Pending state must be cleared on error so reusing id=1 for stats is not cached
+            c1.send_json({"jsonrpc": "2.0", "id": 1, "method": "stats", "params": {}})
+            stats_res = c1.recv_json()
+            assert stats_res is not None
+            self.assertEqual(stats_res["id"], 1)
+            self.assertIn("initCount", stats_res["result"])
+
+            c1.send_json({"jsonrpc": "2.0", "id": 2, "method": "initialize", "params": {"protocolVersion": 1}})
+            res2 = c1.recv_json()
+            assert res2 is not None
+            self.assertEqual(res2["id"], 2)
+            self.assertEqual(res2["result"]["agentInfo"]["name"], "Fake ACP")
+            self.assertEqual(res2["result"]["initCount"], 1)
+        finally:
+            c1.close()
+
+    def test_other_rpc_reusing_id_not_cached_as_initialize(self) -> None:
+        c1, _ = self._connect_and_handshake()
+        try:
+            c1.send_json(
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1, "delay": 0.25}}
+            )
+            time.sleep(0.05)
+            c2, _ = self._connect_and_handshake()
+        finally:
+            c1.close()
+
+        try:
+            # Reuse id=1 for a different RPC while initialize(id=1) is in flight
+            c2.send_json({"jsonrpc": "2.0", "id": 1, "method": "stats", "params": {}})
+            stats_reply = c2.recv_json()
+            assert stats_reply is not None
+            self.assertEqual(stats_reply["id"], 1)
+            self.assertIn("initCount", stats_reply["result"])
+            self.assertNotIn("agentInfo", stats_reply["result"])
+
+            # Wait for in-flight initialize to complete, then request cached initialize
+            time.sleep(0.3)
+            c2.send_json({"jsonrpc": "2.0", "id": 99, "method": "initialize", "params": {"protocolVersion": 1}})
+            init_reply = c2.recv_json()
+            assert init_reply is not None
+            self.assertEqual(init_reply["id"], 99)
+            self.assertEqual(init_reply["result"]["agentInfo"]["name"], "Fake ACP")
+            self.assertEqual(init_reply["result"]["initCount"], 1)
+        finally:
+            c2.close()
+
+    def test_setup_termux_allow_external_apps_idempotent_and_newline_safe(self) -> None:
+        with open(SETUP_SH_PATH, "r", encoding="utf-8") as f:
+            lines = f.read().splitlines()
+        start = next(i for i, l in enumerate(lines) if l.startswith('TERMUX_PROPS='))
+        end = next(i for i in range(start, len(lines)) if lines[i] == "fi")
+        snippet = "set -euo pipefail\nmkdir -p \"$HOME/.termux\"\n" + "\n".join(lines[start : end + 1]) + "\n"
+
+        cases = [
+            ("allow-external-apps = true   \n", "allow-external-apps = true   \n"),
+            ("foo=bar", "foo=bar\nallow-external-apps=true\n"),
+            ("foo=bar\nallow-external-apps=false", "foo=bar\nallow-external-apps=true\n"),
+            ("", "allow-external-apps=true\n"),
+        ]
+        for initial, expected in cases:
+            with tempfile.TemporaryDirectory() as home:
+                props = os.path.join(home, ".termux", "termux.properties")
+                os.makedirs(os.path.dirname(props), exist_ok=True)
+                with open(props, "wb") as f:
+                    f.write(initial.encode("utf-8"))
+                env = dict(os.environ, HOME=home)
+                subprocess.run(["bash", "-c", snippet], env=env, check=True)
+                with open(props, "rb") as f:
+                    first = f.read().decode("utf-8")
+                self.assertEqual(first, expected, f"initial={initial!r}")
+                # Second run must be idempotent
+                subprocess.run(["bash", "-c", snippet], env=env, check=True)
+                with open(props, "rb") as f:
+                    second = f.read().decode("utf-8")
+                self.assertEqual(second, expected, f"second run for initial={initial!r}")
 
 
 if __name__ == "__main__":

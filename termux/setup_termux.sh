@@ -31,14 +31,13 @@ rm -f "$HOME/.local/bin/draco-agy-bridge"
 
 TERMUX_PROPS="$HOME/.termux/termux.properties"
 touch "$TERMUX_PROPS"
-if grep -qE '^[[:space:]]*allow-external-apps[[:space:]]*=[[:space:]]*true([[:space:]]*#.*)?$' "$TERMUX_PROPS"; then
-    :
-elif grep -qE '^[[:space:]]*#?[[:space:]]*allow-external-apps[[:space:]]*=' "$TERMUX_PROPS"; then
+if ! grep -qE '^[[:space:]]*allow-external-apps[[:space:]]*=[[:space:]]*true[[:space:]]*(#.*)?$' "$TERMUX_PROPS"; then
     grep -vE '^[[:space:]]*#?[[:space:]]*allow-external-apps[[:space:]]*=' "$TERMUX_PROPS" > "$TERMUX_PROPS.tmp" || true
+    if [ -s "$TERMUX_PROPS.tmp" ] && [ -n "$(tail -c 1 "$TERMUX_PROPS.tmp")" ]; then
+        printf '\n' >> "$TERMUX_PROPS.tmp"
+    fi
     printf 'allow-external-apps=true\n' >> "$TERMUX_PROPS.tmp"
     mv "$TERMUX_PROPS.tmp" "$TERMUX_PROPS"
-else
-    printf '\nallow-external-apps=true\n' >> "$TERMUX_PROPS"
 fi
 
 if command -v termux-reload-settings >/dev/null 2>&1; then
