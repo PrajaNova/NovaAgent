@@ -716,7 +716,7 @@ git add -A && git commit -m "Scaffold Draco Launcher home app"
 @Test fun failureShowsFallbackWithHandoff() { /* Failure → Fallback; onSendToClaude() → systemActions.sentText == input */ }
 @Test fun doneAutoDismisses() { /* advanceTimeBy(3001) → card null */ }
 ```
-- [ ] **Step 2: Run and see them fail.** → **Step 3: Implement the ViewModel and `AgentCardView`.** Cards sit above the bar, are plain text, and keep the same calm style. → **Step 4: Run the tests (expect PASS), then a manual check on the phone:**
+- [ ] **Step 2: Run and see them fail.** → **Step 3: Implement the ViewModel and `AgentCardView`.** Cards use Task 13b's `GlassCard`/`GlassPill` and match `docs/design/stitch/agent-command.png`: a light glass card echoing the request, result cards with a check mark and a title, a teal primary pill ("Do it" / "Ask Claude") and an outlined secondary pill ("Cancel"). The drawer's spark button routes to the agent. → **Step 4: Run the tests (expect PASS), then a manual check on the phone:**
   - "timer 1 min" runs instantly
   - "text mom see you soon" → confirm card → Messages opens prefilled
   - "what's the capital of peru" → a Nano answer
