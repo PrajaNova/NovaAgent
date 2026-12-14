@@ -22,14 +22,31 @@ else
     echo "3/4 Antigravity CLI already installed."
 fi
 
-echo "4/4 Installing phone-agent skill and bridge..."
-mkdir -p "$HOME/.gemini/skills/phone-agent" "$HOME/.local/bin"
+echo "4/4 Installing phone-agent skill, Draco relay, and Termux settings..."
+mkdir -p "$HOME/.gemini/skills/phone-agent" "$HOME/.local/bin" "$HOME/.termux"
 cp "$SCRIPT_DIR/phone-agent-SKILL.md" "$HOME/.gemini/skills/phone-agent/SKILL.md"
-cp "$SCRIPT_DIR/agy_bridge.py" "$HOME/.local/bin/draco-agy-bridge"
-chmod +x "$HOME/.local/bin/draco-agy-bridge"
+cp "$SCRIPT_DIR/draco_relay.py" "$HOME/.local/bin/draco-relay"
+chmod +x "$HOME/.local/bin/draco-relay"
+rm -f "$HOME/.local/bin/draco-agy-bridge"
+
+TERMUX_PROPS="$HOME/.termux/termux.properties"
+touch "$TERMUX_PROPS"
+if grep -qE '^[[:space:]]*allow-external-apps[[:space:]]*=[[:space:]]*true([[:space:]]*#.*)?$' "$TERMUX_PROPS"; then
+    :
+elif grep -qE '^[[:space:]]*#?[[:space:]]*allow-external-apps[[:space:]]*=' "$TERMUX_PROPS"; then
+    grep -vE '^[[:space:]]*#?[[:space:]]*allow-external-apps[[:space:]]*=' "$TERMUX_PROPS" > "$TERMUX_PROPS.tmp" || true
+    printf 'allow-external-apps=true\n' >> "$TERMUX_PROPS.tmp"
+    mv "$TERMUX_PROPS.tmp" "$TERMUX_PROPS"
+else
+    printf '\nallow-external-apps=true\n' >> "$TERMUX_PROPS"
+fi
+
+if command -v termux-reload-settings >/dev/null 2>&1; then
+    termux-reload-settings || true
+fi
 
 echo ""
 echo "Done! Next steps:"
 echo "  1. Sign in once:  ~/.local/bin/agy login"
-echo "  2. Start bridge:  termux-wake-lock && ~/.local/bin/draco-agy-bridge"
-echo "  3. In Draco Launcher Settings -> AI Backend -> select 'Antigravity (Termux)'."
+echo "  2. In Draco Launcher -> Settings -> Agent setup, check that all items are green."
+echo "     (Draco starts ~/.local/bin/draco-relay automatically when needed.)"
