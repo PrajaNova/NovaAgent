@@ -13,10 +13,12 @@ import dev.draco.launcher.settings.Brain
 import java.time.LocalDateTime
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.ProducerScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -66,6 +68,8 @@ class AgentEngine(
     private val rememberAllow: suspend (String) -> Unit,
     private val clock: () -> LocalDateTime,
     private val scope: CoroutineScope,
+    /** Called each time a turn registers; starts the foreground service. */
+    private val onTurnStarted: () -> Unit = {},
     private val cwd: String = DEFAULT_CWD,
     private val mcpUrl: String = DEFAULT_MCP_URL,
 ) {
@@ -85,14 +89,18 @@ class AgentEngine(
 
     private class AgentSession(val client: AcpClient, val sessionId: String, val link: TrackedTransport) {
         val alive: Boolean get() = !link.lost
+
+        /** The turn that last prompted on this session. */
+        val owner = AtomicReference<TurnCtx?>(null)
     }
 
-    private class TurnCtx {
+    private class TurnCtx(val turnId: Long) {
         @Volatile var work: Job? = null
         @Volatile var session: AgentSession? = null
         @Volatile var promptDone = false
         val cancelled = AtomicBoolean(false)
         val agentStopped = AtomicBoolean(false)
+        val terminalSent = AtomicBoolean(false)
         val pending = ConcurrentHashMap<JsonElement, AcpEvent.PermissionRequest>()
     }
 
@@ -114,14 +122,14 @@ class AgentEngine(
             send(TurnEvent.Done)
             return@channelFlow
         }
-        val ctx = TurnCtx()
+        val ctx = TurnCtx(turnId)
         register(turnId, ctx)
         try {
             val work = launch { runTurn(this@channelFlow, ctx, input, brain, history) }
             ctx.work = work
             if (ctx.cancelled.get()) work.cancel()
             work.join()
-            if (ctx.cancelled.get()) {
+            if (ctx.cancelled.get() && ctx.terminalSent.compareAndSet(false, true)) {
                 send(TurnEvent.Status(STOPPED))
                 send(TurnEvent.Done)
             }
@@ -151,7 +159,11 @@ class AgentEngine(
 
     /** Stops a running turn: answers pending permissions "cancelled" and sends `session/cancel`. */
     suspend fun cancel(turnId: Long) {
-        val ctx = turns[turnId] ?: return
+        cancelCtx(turns[turnId] ?: return)
+    }
+
+    private suspend fun cancelCtx(ctx: TurnCtx) {
+        if (ctx.terminalSent.get()) return // already finished; nothing to stop
         if (!ctx.cancelled.compareAndSet(false, true)) return
         val session = ctx.session
         val work = ctx.work
@@ -191,11 +203,16 @@ class AgentEngine(
         if (effective == Brain.AGY) {
             runAgy(out, ctx, input, explicit = brain == Brain.AGY, switched = switched, history = history)
         } else {
-            runOnDevice(out, input, history)
+            runOnDevice(out, ctx, input, history)
         }
     }
 
-    private suspend fun runOnDevice(out: ProducerScope<TurnEvent>, input: String, history: List<ChatTurn>) {
+    private suspend fun runOnDevice(
+        out: ProducerScope<TurnEvent>,
+        ctx: TurnCtx,
+        input: String,
+        history: List<ChatTurn>,
+    ) {
         val outcome = try {
             commandRouter.route(input, history) { src ->
                 progressLabel(src)?.let { out.trySend(TurnEvent.Status(it)) }
@@ -203,11 +220,11 @@ class AgentEngine(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            out.send(TurnEvent.Failed(e.message ?: "On-device AI failed.", retryable = true))
+            sendTerminal(out, ctx, TurnEvent.Failed(e.message ?: "On-device AI failed.", retryable = true))
             return
         }
         out.send(TurnEvent.LocalOutcome(outcome))
-        out.send(TurnEvent.Done)
+        sendTerminal(out, ctx, TurnEvent.Done)
     }
 
     private suspend fun runAgy(
@@ -223,21 +240,24 @@ class AgentEngine(
         if (session == null) {
             if (explicit) out.send(TurnEvent.Status(STARTING_AGY))
             session = try {
-                openSession()
+                openSession(if (explicit) EXPLICIT_BUDGET_MS else AUTO_BUDGET_MS)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 if (explicit) {
-                    out.send(TurnEvent.Failed("Couldn't reach agy: ${e.message ?: "relay not ready"}", retryable = true))
+                    val reason = e.message ?: "relay not ready"
+                    sendTerminal(out, ctx, TurnEvent.Failed("Couldn't reach agy: $reason", retryable = true))
                 } else {
                     out.send(TurnEvent.Status(AGY_STARTING_FALLBACK))
                     lastBrain = Brain.ON_DEVICE
-                    runOnDevice(out, input, history)
+                    runOnDevice(out, ctx, input, history)
                 }
                 return
             }
         }
         ctx.session = session
+        if (ctx.cancelled.get()) return
+        awaitPreviousTurn(session, ctx)
         if (ctx.cancelled.get()) return
 
         val carryHistory = switched || fresh
@@ -268,7 +288,7 @@ class AgentEngine(
                 is AcpEvent.Finished -> {
                     terminal = true
                     ctx.promptDone = true
-                    if (!ctx.cancelled.get()) out.send(TurnEvent.Done)
+                    if (!ctx.cancelled.get()) sendTerminal(out, ctx, TurnEvent.Done)
                 }
                 is AcpEvent.Error -> {
                     terminal = true
@@ -276,7 +296,7 @@ class AgentEngine(
                     val lost = !session.alive
                     if (lost) dropSession(session)
                     if (!ctx.cancelled.get()) {
-                        out.send(TurnEvent.Failed(if (lost) AGY_LOST else ev.message, retryable = true))
+                        sendTerminal(out, ctx, TurnEvent.Failed(if (lost) AGY_LOST else ev.message, retryable = true))
                     }
                 }
             }
@@ -284,7 +304,7 @@ class AgentEngine(
         if (!terminal) {
             ctx.promptDone = true
             if (!session.alive) dropSession(session)
-            if (!ctx.cancelled.get()) out.send(TurnEvent.Failed(AGY_LOST, retryable = true))
+            if (!ctx.cancelled.get()) sendTerminal(out, ctx, TurnEvent.Failed(AGY_LOST, retryable = true))
         }
     }
 
@@ -312,6 +332,24 @@ class AgentEngine(
             return
         }
         out.send(TurnEvent.Permission(req, decision))
+    }
+
+    /** Marks the turn finished, then emits its final event; a later cancel() then does nothing. */
+    private suspend fun sendTerminal(out: ProducerScope<TurnEvent>, ctx: TurnCtx, event: TurnEvent) {
+        if (ctx.terminalSent.compareAndSet(false, true)) out.send(event)
+    }
+
+    /**
+     * ACP routes updates by session id only, so a previous turn on [session] must be fully stopped
+     * before this one prompts, or its late output would land in this turn.
+     */
+    private suspend fun awaitPreviousTurn(session: AgentSession, ctx: TurnCtx) {
+        val prev = session.owner.getAndSet(ctx) ?: return
+        if (prev === ctx) return
+        val prevWork = prev.work ?: return
+        if (!prevWork.isActive) return
+        cancelCtx(prev)
+        if (withTimeoutOrNull(CANCEL_GRACE_MS) { prevWork.join() } == null) prevWork.cancelAndJoin()
     }
 
     private suspend fun stopAgent(ctx: TurnCtx, session: AgentSession) {
@@ -349,29 +387,32 @@ class AgentEngine(
             false
         }
 
-    private suspend fun openSession(): AgentSession = sessionMutex.withLock {
+    /** Connect + initialize + session/new, all within [budgetMs]. */
+    private suspend fun openSession(budgetMs: Long): AgentSession =
+        withTimeoutOrNull(budgetMs) { openSessionLocked(budgetMs) }
+            ?: throw AgentUnavailable("agy didn't answer in time")
+
+    private suspend fun openSessionLocked(budgetMs: Long): AgentSession = sessionMutex.withLock {
         warmSession()?.let { return@withLock it }
         sessions.remove(Brain.AGY)?.client?.close()
-        val transport = relay.connect(AGENT, CONNECT_TIMEOUT_MS).getOrElse {
+        val transport = relay.connect(AGENT, budgetMs).getOrElse {
             throw AgentUnavailable(it.message ?: "relay not ready")
         }
         val link = TrackedTransport(transport)
         val client = AcpClient(link, scope)
         try {
             val token = relayToken()
-            val sessionId = withTimeoutOrNull(HANDSHAKE_TIMEOUT_MS) {
-                client.initialize()
-                client.newSession(
-                    cwd,
-                    listOf(
-                        McpServer.Http(
-                            name = MCP_SERVER_NAME,
-                            url = mcpUrl,
-                            headers = listOf(HttpHeader("Authorization", "Bearer $token")),
-                        ),
+            client.initialize()
+            val sessionId = client.newSession(
+                cwd,
+                listOf(
+                    McpServer.Http(
+                        name = MCP_SERVER_NAME,
+                        url = mcpUrl,
+                        headers = listOf(HttpHeader("Authorization", "Bearer $token")),
                     ),
-                )
-            } ?: throw AgentUnavailable("agy didn't answer")
+                ),
+            )
             AgentSession(client, sessionId, link).also { sessions[Brain.AGY] = it }
         } catch (e: Throwable) {
             client.close()
@@ -386,6 +427,11 @@ class AgentEngine(
     private fun register(turnId: Long, ctx: TurnCtx) {
         turns[turnId] = ctx
         _activeTurns.update { it + turnId }
+        try {
+            onTurnStarted()
+        } catch (e: RuntimeException) {
+            // The service is best effort; the turn still runs without it.
+        }
     }
 
     private fun unregister(turnId: Long, ctx: TurnCtx) {
@@ -411,8 +457,11 @@ class AgentEngine(
         const val DEFAULT_CWD = "/sdcard"
         const val DEFAULT_MCP_URL = "http://127.0.0.1:${RelayManager.DEFAULT_PORT + 1}/mcp"
         const val MCP_SERVER_NAME = "draco-phone"
-        const val CONNECT_TIMEOUT_MS = 20_000L
-        const val HANDSHAKE_TIMEOUT_MS = 30_000L
+        /** Explicit agy: connect + initialize + session/new, in total (Global Constraint). */
+        const val EXPLICIT_BUDGET_MS = 20_000L
+
+        /** AUTO after a READY probe: beyond this, fall back to on-device. */
+        const val AUTO_BUDGET_MS = 3_000L
         const val CANCEL_GRACE_MS = 2_000L
         const val CONTEXT_TURNS = 6
         const val STARTING_AGY = "Starting agy…"

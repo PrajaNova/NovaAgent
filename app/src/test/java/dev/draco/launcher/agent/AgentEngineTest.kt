@@ -14,10 +14,14 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.yield
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
@@ -482,6 +486,283 @@ class AgentEngineTest {
         }
         assertTrue(firstPrompt.endsWith("follow up"))
         assertEquals("another question", promptTexts[1])
+        assertEquals(1, relay.connects.get())
+    }
+
+    // ---- Fix round 1 ----
+
+    private fun TestScope.newEngine(
+        relay: FakeRelay,
+        router: FakeRouter = FakeRouter(),
+        remembered: MutableSet<String> = mutableSetOf(),
+    ) = AgentEngine(
+        localParser = localParser,
+        commandRouter = router,
+        relay = relay,
+        relayToken = { "tok" },
+        allowList = { remembered.toSet() },
+        rememberAllow = { remembered += it },
+        clock = { now },
+        scope = backgroundScope,
+    )
+
+    private suspend fun FakeTransport.sendChunk(text: String) = sendJson(
+        """{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"$text"}}}}""",
+    )
+
+    private suspend fun FakeTransport.finish(promptReq: JsonObject, stopReason: String = "end_turn") =
+        sendJson("""{"jsonrpc":"2.0","id":${promptReq["id"]},"result":{"stopReason":"$stopReason"}}""")
+
+    private fun JsonObject.method(): String? = this["method"]?.jsonPrimitive?.content
+
+    private fun JsonObject.promptText(): String =
+        this["params"]!!.jsonObject["prompt"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
+
+    @Test fun lateOutputFromCancelledTurnDoesNotLeakIntoNextTurn() = runTest {
+        val transport = FakeTransport()
+        val engine = newEngine(FakeRelay(RelayHealth.READY) { _, _ -> Result.success(transport) })
+
+        val firstChunk = CompletableDeferred<Unit>()
+        val aJob = launch {
+            engine.run(1L, "find my resume", Brain.AGY, emptyList()).collect {
+                if (it is TurnEvent.TextDelta) firstChunk.complete(Unit)
+            }
+        }
+        val agentJob = launch {
+            handleHandshake(transport)
+            val pA = transport.nextSentJson()
+            transport.sendChunk("a-1")
+            assertEquals("session/cancel", transport.nextSentJson().method())
+            delay(100)
+            transport.sendChunk("late-A")
+            transport.finish(pA, "cancelled")
+            val pB = transport.nextSentJson()
+            assertEquals("session/prompt", pB.method())
+            transport.sendChunk("b-1")
+            transport.finish(pB)
+        }
+
+        firstChunk.await()
+        engine.cancel(1L)
+        val bEvents = engine.run(2L, "another question", Brain.AGY, emptyList()).toList()
+        aJob.join()
+        agentJob.join()
+
+        assertEquals(listOf(TurnEvent.TextDelta("b-1"), TurnEvent.Done), bEvents)
+    }
+
+    @Test fun cancelRightAfterFinishedEmitsSingleDone() = runTest {
+        val transport = FakeTransport()
+        val engine = newEngine(FakeRelay(RelayHealth.READY) { _, _ -> Result.success(transport) })
+        val agentJob = launch {
+            handleHandshake(transport)
+            val p = transport.nextSentJson()
+            transport.sendChunk("x")
+            transport.finish(p)
+        }
+
+        val events = mutableListOf<TurnEvent>()
+        engine.run(1L, "find my resume", Brain.AUTO, emptyList()).buffer(0).collect {
+            events += it
+            if (it == TurnEvent.Done) engine.cancel(1L)
+        }
+        agentJob.join()
+
+        assertEquals(1, events.count { it == TurnEvent.Done })
+        assertFalse(events.contains(TurnEvent.Status("Stopped")))
+    }
+
+    @Test fun explicitAgyWaitsAtMost20sForConnectAndSetup() = runTest {
+        val transport = FakeTransport() // never answers initialize
+        val engine = newEngine(
+            FakeRelay(RelayHealth.DOWN) { _, _ ->
+                delay(15_000L)
+                Result.success(transport)
+            },
+        )
+
+        val events = engine.run(1L, "find my resume", Brain.AGY, emptyList()).toList()
+
+        assertTrue("took ${currentTime} ms", currentTime <= 20_000L)
+        val last = events.last() as TurnEvent.Failed
+        assertTrue(last.retryable)
+        assertTrue(transport.closed)
+    }
+
+    @Test fun autoReadyButSlowSetupFallsBackWithinShortBudget() = runTest {
+        val transport = FakeTransport() // never answers initialize
+        var connectTimeout = -1L
+        val expected = AgentOutcome.Answer("On-device answer", Source.NANO, false)
+        val engine = newEngine(
+            FakeRelay(RelayHealth.READY) { _, timeoutMs ->
+                connectTimeout = timeoutMs
+                Result.success(transport)
+            },
+            FakeRouter(expected),
+        )
+
+        val events = engine.run(1L, "find my resume", Brain.AUTO, emptyList()).toList()
+
+        assertTrue("took ${currentTime} ms", currentTime <= 3_000L)
+        assertTrue(connectTimeout in 1L..3_000L)
+        assertEquals(
+            listOf(
+                TurnEvent.Status("agy is starting… using on-device"),
+                TurnEvent.LocalOutcome(expected),
+                TurnEvent.Done,
+            ),
+            events,
+        )
+    }
+
+    @Test fun cancelWhileConnectingStopsQuickly() = runTest {
+        val engine = newEngine(
+            FakeRelay(RelayHealth.DOWN) { _, _ ->
+                delay(5_000L)
+                Result.success(FakeTransport())
+            },
+        )
+        val events = mutableListOf<TurnEvent>()
+        val collectJob = launch { engine.run(1L, "find my resume", Brain.AGY, emptyList()).collect { events += it } }
+        advanceTimeBy(1_000L)
+        engine.cancel(1L)
+        collectJob.join()
+
+        assertTrue("took ${currentTime} ms", currentTime < 5_000L)
+        assertEquals(
+            listOf(TurnEvent.Status("Starting agy…"), TurnEvent.Status("Stopped"), TurnEvent.Done),
+            events,
+        )
+        assertTrue(engine.activeTurns.value.isEmpty())
+    }
+
+    @Test fun autoReadyProbeButConnectFailsUsesOnDevice() = runTest {
+        val expected = AgentOutcome.Answer("On-device answer", Source.NANO, false)
+        val router = FakeRouter(expected)
+        val engine = newEngine(
+            FakeRelay(RelayHealth.READY) { _, _ -> Result.failure(IOException("refused")) },
+            router,
+        )
+
+        val events = engine.run(1L, "find my resume", Brain.AUTO, emptyList()).toList()
+
+        assertEquals(
+            listOf(
+                TurnEvent.Status("agy is starting… using on-device"),
+                TurnEvent.LocalOutcome(expected),
+                TurnEvent.Done,
+            ),
+            events,
+        )
+        assertEquals(1, router.routeCalls.size)
+    }
+
+    @Test fun allowWithRememberKeyAddsToAllowList() = runTest {
+        val transport = FakeTransport()
+        val remembered = mutableSetOf<String>()
+        val engine = newEngine(FakeRelay(RelayHealth.READY) { _, _ -> Result.success(transport) }, remembered = remembered)
+
+        val permDeferred = CompletableDeferred<TurnEvent.Permission>()
+        val collectJob = launch {
+            engine.run(1L, "find my resume", Brain.AGY, emptyList()).collect {
+                if (it is TurnEvent.Permission) permDeferred.complete(it)
+            }
+        }
+        val agentJob = launch {
+            handleHandshake(transport)
+            val p = transport.nextSentJson()
+            transport.sendJson(
+                """{"jsonrpc":"2.0","id":55,"method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"name":"call_mcp_tool","args":{"ToolName":"find_files","Arguments":{"pattern":"resume"}}},"options":[{"optionId":"allow_once","name":"Allow once","kind":"allow_once"},{"optionId":"reject_once","name":"Deny","kind":"reject_once"}]}}""",
+            )
+            val reply = transport.nextSentJson()
+            assertEquals("55", reply["id"]!!.jsonPrimitive.content)
+            assertEquals(
+                "allow_once",
+                reply["result"]!!.jsonObject["outcome"]!!.jsonObject["optionId"]!!.jsonPrimitive.content,
+            )
+            transport.finish(p)
+        }
+
+        val perm = permDeferred.await()
+        assertEquals(PolicyDecision.Ask("tool:find_files"), perm.decision)
+        engine.answerPermission(1L, perm.req, optionId = "allow_once", rememberKey = "tool:find_files")
+        collectJob.join()
+        agentJob.join()
+
+        assertEquals(setOf("tool:find_files"), remembered)
+    }
+
+    @Test fun warmSessionAutoSkipsProbe() = runTest {
+        val transport = FakeTransport()
+        val relay = FakeRelay(RelayHealth.READY) { _, _ -> Result.success(transport) }
+        val engine = newEngine(relay)
+        val agentJob = launch {
+            handleHandshake(transport)
+            transport.finish(transport.nextSentJson())
+            transport.finish(transport.nextSentJson())
+        }
+
+        engine.run(1L, "find my resume", Brain.AUTO, emptyList()).toList()
+        engine.run(2L, "and my cv", Brain.AUTO, emptyList()).toList()
+        agentJob.join()
+
+        assertEquals(1, relay.probes.get())
+        assertEquals(1, relay.connects.get())
+    }
+
+    @Test fun collectorCancellationSendsSessionCancel() = runTest {
+        val transport = FakeTransport()
+        val engine = newEngine(FakeRelay(RelayHealth.READY) { _, _ -> Result.success(transport) })
+        val firstChunk = CompletableDeferred<Unit>()
+        val collectJob = launch {
+            engine.run(1L, "find my resume", Brain.AGY, emptyList()).collect {
+                if (it is TurnEvent.TextDelta) firstChunk.complete(Unit)
+            }
+        }
+        handleHandshakeAsync(transport)
+        firstChunk.await()
+        collectJob.cancel()
+        collectJob.join()
+
+        val cancelMsg = transport.nextSentJson()
+        assertEquals("session/cancel", cancelMsg.method())
+        assertEquals("s1", cancelMsg["params"]!!.jsonObject["sessionId"]!!.jsonPrimitive.content)
+        assertTrue(engine.activeTurns.value.isEmpty())
+    }
+
+    private fun TestScope.handleHandshakeAsync(transport: FakeTransport) = launch {
+        handleHandshake(transport)
+        transport.nextSentJson() // session/prompt
+        transport.sendChunk("partial")
+    }
+
+    @Test fun switchOnlyCarriesContextOnWarmSession() = runTest {
+        val transport = FakeTransport()
+        val relay = FakeRelay(RelayHealth.READY) { _, _ -> Result.success(transport) }
+        val engine = newEngine(relay)
+        val promptTexts = mutableListOf<String>()
+        val agentJob = launch {
+            handleHandshake(transport)
+            repeat(2) {
+                val p = transport.nextSentJson()
+                promptTexts += p.promptText()
+                transport.finish(p)
+            }
+        }
+
+        engine.run(1L, "first", Brain.AGY, emptyList()).toList()
+        engine.run(2L, "what is 2+2", Brain.ON_DEVICE, emptyList()).toList()
+        val history = (1..8).map { i -> ChatTurn(fromUser = i % 2 == 1, text = "turn-$i") }
+        engine.run(3L, "back to agy", Brain.AGY, history).toList()
+        yield()
+        agentJob.join()
+
+        assertEquals("first", promptTexts[0])
+        val carried = promptTexts[1]
+        assertTrue(carried.startsWith("Earlier in this chat:\n"))
+        assertFalse(carried.contains("turn-2"))
+        assertTrue(carried.contains("turn-3") && carried.contains("turn-8"))
+        assertTrue(carried.endsWith("back to agy"))
         assertEquals(1, relay.connects.get())
     }
 }

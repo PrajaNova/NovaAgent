@@ -21,11 +21,7 @@ import dev.draco.launcher.settings.CloudProvider
 import javax.net.SocketFactory
 import java.time.Duration
 import java.util.concurrent.TimeUnit
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -107,6 +103,7 @@ object AppGraph {
             rememberAllow = { key -> settingsRepository.addAlwaysAllow(key) },
             clock = { LocalDateTime.now() },
             scope = agentScope,
+            onTurnStarted = { AgentService.start(appContext) },
         )
     }
 
@@ -156,10 +153,10 @@ object AppGraph {
     val reminderScheduler: ReminderScheduler
         get() = schedulerFactory!!.value
 
-    private var agentServiceWatch: Job? = null
+    private lateinit var appContext: Application
 
     fun init(app: Application) {
-        agentServiceWatch?.cancel()
+        appContext = app
         if (::appRepository.isInitialized) appRepository.stop()
         if (::appIconLoader.isInitialized) appIconLoader.stopObserving()
         cachedCloud = null
@@ -193,12 +190,5 @@ object AppGraph {
             notes = notesRepository,
             reminders = { reminderScheduler },
         )
-        // Foreground service while any turn runs; the service stops itself when none do.
-        agentServiceWatch = scope.launch {
-            agentEngine.activeTurns
-                .map { it.isNotEmpty() }
-                .distinctUntilChanged()
-                .collect { busy -> if (busy) AgentService.start(app) }
-        }
     }
 }

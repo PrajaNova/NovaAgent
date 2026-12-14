@@ -12,6 +12,7 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.util.Log
+import androidx.annotation.VisibleForTesting
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import dev.draco.launcher.AppGraph
@@ -22,6 +23,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
 /**
@@ -38,15 +40,18 @@ class AgentService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         lastStartId = startId
+        val turns = activeTurns()
         if (intent?.action == ACTION_STOP) {
-            scope.launch { AppGraph.agentEngine.cancelAll() }
+            scope.launch { stopAll() }
         } else if (!enterForeground()) {
             stopSelf(startId)
             return START_NOT_STICKY
         }
+        // The turn may already have ended before this start arrived.
+        if (turns.value.isEmpty() && stopSelfResult(startId)) return START_NOT_STICKY
         if (watcher?.isActive != true) {
             watcher = scope.launch {
-                AppGraph.agentEngine.activeTurns.collect { active ->
+                turns.collect { active ->
                     // stopSelf(id) is ignored if a newer start arrived; keep watching then.
                     if (active.isEmpty() && stopSelfResult(lastStartId)) cancel()
                 }
@@ -112,7 +117,24 @@ class AgentService : Service() {
         private const val NOTIFICATION_ID = 4201
         const val ACTION_STOP = "dev.draco.launcher.agent.STOP"
 
-        /** Starts the service; a no-op when Android refuses (for example from the background). */
+        private val DEFAULT_ACTIVE_TURNS: () -> StateFlow<Set<Long>> = { AppGraph.agentEngine.activeTurns }
+        private val DEFAULT_STOP_ALL: suspend () -> Unit = { AppGraph.agentEngine.cancelAll() }
+
+        /** Running turn ids; swapped in tests. */
+        @VisibleForTesting
+        internal var activeTurns: () -> StateFlow<Set<Long>> = DEFAULT_ACTIVE_TURNS
+
+        /** Cancels every running turn (the notification's Stop action); swapped in tests. */
+        @VisibleForTesting
+        internal var stopAll: suspend () -> Unit = DEFAULT_STOP_ALL
+
+        @VisibleForTesting
+        internal fun resetSources() {
+            activeTurns = DEFAULT_ACTIVE_TURNS
+            stopAll = DEFAULT_STOP_ALL
+        }
+
+        /** Starts the service (once per turn); a no-op when Android refuses (for example from the background). */
         fun start(context: Context) {
             try {
                 ContextCompat.startForegroundService(context, Intent(context, AgentService::class.java))
