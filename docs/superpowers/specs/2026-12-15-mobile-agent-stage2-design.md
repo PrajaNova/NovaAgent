@@ -183,6 +183,34 @@ Stage 2 replaces the bridge design. It reuses whatever is sound: the voice/setti
 
 The owner asked that **agy (Antigravity CLI) implements and reviews** the remaining work. Claude coordinates.
 
+## 13B. Decisions from the builder check (Claude's calls; owner may override)
+
+1. **How agents reach Draco's tools:**
+   - Draco offers its tools as an HTTP MCP server with a bearer token.
+   - If agy's or Claude's ACP adapter accepts only stdio MCP servers, or drops custom headers, the relay provides a tiny stdio shim (`draco-mcp-shim`) that forwards to Draco's HTTP server with the token.
+   - Phase 1 spikes this first.
+2. **"Always allow" and shell commands** (safety rule; the owner should check this one):
+   - **Shell/exec tools never get a blanket "Always allow".**
+   - "Always allow" for shell is keyed on the **exact program** (for example `termux-battery-status`, `fd`, `rg`, `pdftotext`).
+   - Commands that delete, change system settings, or call `rish`/`am`/`pm`/`settings`/`svc`/`cmd`, or send SMS/calls, **always ask**.
+   - Read-only file tools (read, list, search) can be always-allowed per tool.
+   - The allow list is viewable and clearable in Settings.
+3. **Switching brains mid-chat:**
+   - Each brain keeps its own session.
+   - When you switch, the last 6 turns of the visible chat go to the new brain's first prompt as context.
+   - Auto's fallback to on-device works the same way.
+4. **Auto and a cold relay:**
+   - Draco starts the relay in the background when the launcher starts, if agy or Claude is configured.
+   - In Auto, a relay that isn't ready **within 300 ms** counts as unavailable for that turn: Auto uses on-device and shows "agy is starting…". No turn waits on a cold Termux start unless the owner picked agy or Claude explicitly. Then it waits, showing "Starting agy…".
+5. **Spoken length:**
+   - Speech starts with the first sentence as it streams, and stops after about **2 sentences or 20 seconds**, whichever comes first. Code blocks, lists and tables are never spoken.
+   - The rest shows on screen ("more on screen").
+   - The phone-agent skill and system prompt tell agents to **open every reply with a one- or two-sentence spoken summary**.
+6. **Restarts and backgrounding:**
+   - The relay token is generated once and stored in Draco's encrypted key store, then handed to the relay at each start, so a restarted Draco reconnects to the warm agent. "Reset agent connection" in Settings rotates it.
+   - While a turn is running or voice is active, Draco runs a **foreground service** with a small "Draco is working" notification. Turns and voice survive when an agent opens another app, or when you leave the launcher.
+7. **New message while one is still answering:** like chat apps, sending a new message (typed or spoken) **cancels** the running turn (`session/cancel`). That turn's card shows "Stopped", and the new one starts. Barge-in by voice first stops speech. If you then say something, it becomes the new message and cancels the old turn.
+
 ## 14. Left to the builder
 
 Exact sherpa-onnx model files and quantisation, the markdown library, relay internals, card layouts within the glass style, and the voice UI animation.
