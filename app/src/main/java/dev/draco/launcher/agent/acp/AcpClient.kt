@@ -33,6 +33,8 @@ class AcpClient(
     private val transport: AcpTransport,
     scope: CoroutineScope,
     private val warn: (String) -> Unit = { msg -> LOG.warning(msg) },
+    /** Debug builds only: receives raw permission-request params and tool_call / tool_call_update JSON. */
+    private val debugLog: ((String) -> Unit)? = null,
 ) {
     private class ActiveTurn(
         val requestId: Long,
@@ -314,6 +316,7 @@ class AcpClient(
             return
         }
 
+        debugLog?.invoke("session/request_permission params=$params")
         val req = try {
             AcpProtocol.parsePermissionRequest(idElem, params ?: JsonObject(emptyMap()))
         } catch (e: CancellationException) {
@@ -356,6 +359,10 @@ class AcpClient(
         val sid = params.str("sessionId")
         if (sid != null && sid != turn.sessionId) return
         val update = params["update"] as? JsonObject ?: return
+        if (debugLog != null) {
+            val kind = update.str("sessionUpdate")
+            if (kind == "tool_call" || kind == "tool_call_update") debugLog.invoke("$kind update=$update")
+        }
         val event = try {
             AcpProtocol.parseSessionUpdate(update)
         } catch (e: CancellationException) {

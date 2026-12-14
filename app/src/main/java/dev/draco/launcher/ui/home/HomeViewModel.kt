@@ -48,6 +48,13 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 /** Result card shown in the agent chat thread above the bar. */
 sealed interface AgentCard {
@@ -104,8 +111,14 @@ data class PermissionPrompt(
     val req: AcpEvent.PermissionRequest,
     /** The tool title. */
     val title: String,
-    /** The shell command, shown in monospace; null for non-shell tools. */
+    /** The shell command; null for non-shell tools or when it can't be extracted. */
     val command: String?,
+    /** What will run, shown in monospace: [command], else the tool name plus its input JSON. Never blank. */
+    val detail: String,
+    /** True when [detail] is the shell command. */
+    val detailIsCommand: Boolean,
+    /** The untruncated detail when [detail] was cut to [PERMISSION_DETAIL_MAX]; null when nothing was cut. */
+    val detailFull: String?,
     /** Null hides "Always allow". */
     val alwaysKey: String?,
     /** The program or tool name in "Always allow <label>". */
@@ -125,10 +138,16 @@ internal fun permissionPromptOf(ev: TurnEvent.Permission): PermissionPrompt {
     val req = ev.req
     val key = (ev.decision as? PolicyDecision.Ask)?.allowAlwaysKey
     val options = req.options
+    val command = PermissionPolicy.shellCommandOf(req)
+    val full = command ?: inputDetailOf(req)
+    val cut = full.length > PERMISSION_DETAIL_MAX
     return PermissionPrompt(
         req = req,
         title = req.toolCall.title.trim().ifEmpty { "Tool" },
-        command = PermissionPolicy.shellCommandOf(req),
+        command = command,
+        detail = if (cut) full.take(PERMISSION_DETAIL_MAX - 1) + "…" else full,
+        detailIsCommand = command != null,
+        detailFull = if (cut) full else null,
         alwaysKey = key,
         alwaysLabel = key?.substringAfter(':'),
         risky = ev.decision is PolicyDecision.AlwaysAsk,
@@ -138,6 +157,38 @@ internal fun permissionPromptOf(ev: TurnEvent.Permission): PermissionPrompt {
             ?.optionId,
     )
 }
+
+/** Tool name plus pretty-printed input, for requests whose command can't be extracted. */
+private fun inputDetailOf(req: AcpEvent.PermissionRequest): String {
+    val name = PermissionPolicy.toolNameOf(req) ?: req.toolCall.title.trim().ifEmpty { "Tool" }
+    val input = req.toolCall.rawInput?.takeUnless { it is JsonNull }
+        ?: return "$name\n(no input details sent by the agent)"
+    return name + "\n" + PRETTY_JSON.encodeToString(JsonElement.serializer(), expandJsonStrings(input))
+}
+
+/** Replaces string values that hold a JSON object or array (e.g. `"Arguments": "{...}"`) with the parsed JSON. */
+private fun expandJsonStrings(elem: JsonElement): JsonElement = when (elem) {
+    is JsonObject -> JsonObject(elem.mapValues { (_, v) -> expandJsonStrings(v) })
+    is JsonArray -> JsonArray(elem.map(::expandJsonStrings))
+    is JsonPrimitive -> {
+        val text = elem.takeIf { it.isString }?.content?.trim()
+        val parsed = if (text != null && (text.startsWith("{") || text.startsWith("["))) {
+            runCatching { PRETTY_JSON.parseToJsonElement(text) }.getOrNull()
+        } else {
+            null
+        }
+        parsed?.let(::expandJsonStrings) ?: elem
+    }
+}
+
+@OptIn(ExperimentalSerializationApi::class)
+private val PRETTY_JSON = Json {
+    prettyPrint = true
+    prettyPrintIndent = "  "
+}
+
+/** Longest permission detail shown before "Show all". */
+internal const val PERMISSION_DETAIL_MAX = 600
 
 internal fun mediaChipOf(block: ContentBlock): MediaChip = when (block) {
     is ContentBlock.Image -> MediaChip("Image · ${block.mimeType}", "image")

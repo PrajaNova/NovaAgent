@@ -24,6 +24,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -428,7 +429,7 @@ private fun ProgressRowView(row: ProgressRow, turnRunning: Boolean) {
     }
 }
 
-/** "agy wants to use <tool>": command in monospace, Allow once / Always allow <x> / Deny. */
+/** "agy wants to use <tool>": command (or tool + input JSON) in monospace, Allow once / Always allow <x> / Deny. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PermissionBlock(prompt: PermissionPrompt, enabled: Boolean, onChoice: (PermissionChoice) -> Unit) {
@@ -464,19 +465,31 @@ private fun PermissionBlock(prompt: PermissionPrompt, enabled: Boolean, onChoice
                 )
             }
         }
-        prompt.command?.let { cmd ->
-            Spacer(Modifier.height(8.dp))
+        // Always show what will run: the command, or the tool name and its input JSON.
+        var expanded by remember(prompt.req.requestId) { mutableStateOf(false) }
+        val full = prompt.detailFull
+        Spacer(Modifier.height(8.dp))
+        Text(
+            if (expanded && full != null) full else prompt.detail,
+            color = g.fg,
+            fontSize = if (prompt.detailIsCommand) 13.sp else 12.sp,
+            fontFamily = FontFamily.Monospace,
+            lineHeight = if (prompt.detailIsCommand) 18.sp else 16.sp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(Color.Black.copy(alpha = 0.25f))
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+        )
+        if (full != null) {
             Text(
-                cmd,
-                color = g.fg,
-                fontSize = 13.sp,
-                fontFamily = FontFamily.Monospace,
-                lineHeight = 18.sp,
+                if (expanded) "Show less" else "Show all",
+                color = g.fgMuted,
+                fontSize = 12.sp,
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Color.Black.copy(alpha = 0.25f))
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                    .clip(RoundedCornerShape(50))
+                    .clickable { expanded = !expanded }
+                    .padding(horizontal = 4.dp, vertical = 6.dp),
             )
         }
         Spacer(Modifier.height(10.dp))

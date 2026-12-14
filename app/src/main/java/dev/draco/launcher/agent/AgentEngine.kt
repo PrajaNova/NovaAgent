@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -84,6 +85,9 @@ class AgentEngine(
     private val onTurnStarted: () -> Unit = {},
     private val cwd: String = DEFAULT_CWD,
     private val mcpUrl: String = DEFAULT_MCP_URL,
+    /** Debug builds only: `(tag, message)` sink for raw ACP JSON ([ACP_LOG_TAG]) and turn timings ([TIMING_LOG_TAG]). */
+    private val debugLog: ((String, String) -> Unit)? = null,
+    private val nanoTime: () -> Long = System::nanoTime,
 ) : TurnEngine {
     private class TrackedTransport(private val inner: AcpTransport) : AcpTransport {
         private val lostFlag = AtomicBoolean(false)
@@ -128,7 +132,32 @@ class AgentEngine(
 
     @Volatile private var lastBrain: Brain? = null
 
-    override fun run(turnId: Long, input: String, brain: Brain, history: List<ChatTurn>): Flow<TurnEvent> = channelFlow {
+    override fun run(turnId: Long, input: String, brain: Brain, history: List<ChatTurn>): Flow<TurnEvent> {
+        val turn = runUntimed(turnId, input, brain, history)
+        val log = debugLog ?: return turn
+        return flow {
+            val start = nanoTime()
+            val warm = warmSession() != null
+            fun ms() = (nanoTime() - start) / 1_000_000
+            var firstEvent = -1L
+            var firstText = -1L
+            turn.collect { ev ->
+                if (firstEvent < 0) firstEvent = ms()
+                if (firstText < 0 && ev is TurnEvent.TextDelta) firstText = ms()
+                if (ev is TurnEvent.Done || ev is TurnEvent.Failed) {
+                    log(
+                        TIMING_LOG_TAG,
+                        "turn=$turnId brain=$brain warm=$warm firstEvent=${firstEvent}ms " +
+                            "firstText=${if (firstText < 0) "none" else "${firstText}ms"} " +
+                            "${if (ev is TurnEvent.Done) "done" else "failed"}=${ms()}ms",
+                    )
+                }
+                emit(ev)
+            }
+        }
+    }
+
+    private fun runUntimed(turnId: Long, input: String, brain: Brain, history: List<ChatTurn>): Flow<TurnEvent> = channelFlow {
         localParser.parse(input, clock())?.let { calls ->
             send(TurnEvent.LocalOutcome(AgentOutcome.Actions(calls, Source.LOCAL)))
             send(TurnEvent.Done)
@@ -421,7 +450,7 @@ class AgentEngine(
             throw AgentUnavailable(it.message ?: "relay not ready")
         }
         val link = TrackedTransport(transport)
-        val client = AcpClient(link, scope)
+        val client = AcpClient(link, scope, debugLog = debugLog?.let { log -> { msg -> logChunked(log, msg) } })
         try {
             val token = relayToken()
             client.initialize()
@@ -439,6 +468,16 @@ class AgentEngine(
         } catch (e: Throwable) {
             client.close()
             throw e
+        }
+    }
+
+    /** Logcat truncates long lines; split raw JSON into numbered pieces. */
+    private fun logChunked(log: (String, String) -> Unit, msg: String) {
+        val parts = msg.chunked(LOG_CHUNK)
+        if (parts.size == 1) {
+            log(ACP_LOG_TAG, msg)
+        } else {
+            parts.forEachIndexed { i, part -> log(ACP_LOG_TAG, "[${i + 1}/${parts.size}] $part") }
         }
     }
 
@@ -490,5 +529,8 @@ class AgentEngine(
         const val AGY_STARTING_FALLBACK = "agy is starting… using on-device"
         const val AGY_LOST = "agy stopped unexpectedly"
         const val STOPPED = "Stopped"
+        const val ACP_LOG_TAG = "DracoAcp"
+        const val TIMING_LOG_TAG = "DracoTiming"
+        private const val LOG_CHUNK = 3_000
     }
 }

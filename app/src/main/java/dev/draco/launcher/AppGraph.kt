@@ -1,6 +1,7 @@
 package dev.draco.launcher
 
 import android.app.Application
+import android.util.Log
 import androidx.datastore.preferences.preferencesDataStore
 import dev.draco.launcher.agent.AgentEngine
 import dev.draco.launcher.agent.AgentService
@@ -105,6 +106,7 @@ object AppGraph {
             clock = { LocalDateTime.now() },
             scope = agentScope,
             onTurnStarted = { AgentService.start(appContext) },
+            debugLog = if (BuildConfig.DEBUG) { tag, msg -> Log.d(tag, msg) } else null,
         )
     }
 

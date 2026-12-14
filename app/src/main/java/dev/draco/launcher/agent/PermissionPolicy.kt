@@ -108,7 +108,7 @@ object PermissionPolicy {
         val toolName = toolNameOf(req)
         val isShellTool = toolName in SHELL_WRAPPER_TOOLS ||
             req.toolCall.kind == "execute" ||
-            (req.toolCall.title.trim() == "call_mcp_tool" && toolName == null)
+            (isMcpWrapper(req) && toolName == null)
         if (isShellTool) {
             return PolicyDecision.AlwaysAsk
         }
@@ -166,7 +166,7 @@ object PermissionPolicy {
     fun shellCommandOf(req: AcpEvent.PermissionRequest): String? {
         val raw = req.toolCall.rawInput as? JsonObject ?: return null
         val title = req.toolCall.title.trim()
-        if (title == "call_mcp_tool") {
+        if (isMcpWrapper(req)) {
             val toolName = (raw.str("ToolName") ?: raw.str("toolName"))?.trim()
             val argsObj = when (val argsElem = raw["Arguments"] ?: raw["arguments"]) {
                 is JsonObject -> argsElem
@@ -185,7 +185,7 @@ object PermissionPolicy {
                 else -> null
             }
         }
-        if (title == "run_command" || req.toolCall.kind == "execute") {
+        if (title == "run_command" || req.toolCall.name == "run_command" || req.toolCall.kind == "execute") {
             (raw.str("CommandLine") ?: raw.str("commandLine"))?.takeIf { it.isNotBlank() }?.let { return it }
         }
         raw.str("command")?.takeIf { it.isNotBlank() }?.let { return it }
@@ -224,14 +224,22 @@ object PermissionPolicy {
         return null
     }
 
-    private fun toolNameOf(req: AcpEvent.PermissionRequest): String? {
-        val title = req.toolCall.title.trim()
-        if (title == "call_mcp_tool") {
+    /** The tool being called: the MCP tool inside `call_mcp_tool`, else the tool title. */
+    fun toolNameOf(req: AcpEvent.PermissionRequest): String? {
+        if (isMcpWrapper(req)) {
             val raw = req.toolCall.rawInput as? JsonObject ?: return null
             return (raw.str("ToolName") ?: raw.str("toolName"))?.trim()?.takeIf { it.isNotEmpty() }
         }
-        return title.takeIf { it.isNotEmpty() }
+        // agy's `name` is the tool id; its title is display text such as "File <path>".
+        return req.toolCall.name ?: req.toolCall.title.trim().takeIf { it.isNotEmpty() }
     }
+
+    /**
+     * agy's MCP wrapper: title `call_mcp_tool` (older shape), or `name: "call_mcp_tool"` with title
+     * "MCP Tool <tool>" (captured from `agy acp` on-device).
+     */
+    private fun isMcpWrapper(req: AcpEvent.PermissionRequest): Boolean =
+        req.toolCall.title.trim() == "call_mcp_tool" || req.toolCall.name == "call_mcp_tool"
 
     private fun allowOnceOptionId(options: List<PermissionOption>): String? =
         options.firstOrNull { it.kind == "allow_once" }?.optionId

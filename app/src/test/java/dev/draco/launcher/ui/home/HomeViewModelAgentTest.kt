@@ -824,6 +824,8 @@ class HomeViewModelAgentTest {
         val perm = (vm.cardOf(turn) as AgentCard.Stream).permission!!
         assertEquals("phone_shell", perm.title)
         assertEquals("fd -e pdf", perm.command)
+        assertEquals("fd -e pdf", perm.detail)
+        assertTrue(perm.detailIsCommand)
         assertEquals("prog:fd", perm.alwaysKey)
         assertEquals("fd", perm.alwaysLabel)
         assertFalse(perm.risky)
