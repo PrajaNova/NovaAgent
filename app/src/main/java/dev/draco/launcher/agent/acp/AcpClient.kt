@@ -40,10 +40,17 @@ class AcpClient(
         val channel: Channel<AcpEvent> = Channel(Channel.UNLIMITED),
     )
 
+    private class WriteRequest(
+        val line: String,
+        val ack: CompletableDeferred<Unit>? = null,
+    )
+
     private val nextId = AtomicLong(1L)
     private val pendingResponses = ConcurrentHashMap<Long, CompletableDeferred<JsonElement>>()
     private val activeTurn = AtomicReference<ActiveTurn?>(null)
+    private val outboundChannel = Channel<WriteRequest>(Channel.UNLIMITED)
     private val closed = AtomicBoolean(false)
+    private val writerJob: Job = scope.launch { writeLoop() }
     private val readerJob: Job = scope.launch { readLoop() }
 
     suspend fun initialize(): AgentInfo {
@@ -87,7 +94,11 @@ class AcpClient(
                 put("configId", "thought_level")
                 put("value", "low")
             }
-            rpc("session/set_config_option", cfgParams)
+            try {
+                rpc("session/set_config_option", cfgParams)
+            } catch (e: AcpException) {
+                warn("Ignoring rejected session/set_config_option: ${e.message}")
+            }
         }
         return sessionId
     }
@@ -113,7 +124,7 @@ class AcpClient(
                 }
             }
             try {
-                transport.send(AcpProtocol.jsonRpcRequest(reqId, "session/prompt", params))
+                sendLine(AcpProtocol.jsonRpcRequest(reqId, "session/prompt", params))
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
@@ -137,27 +148,20 @@ class AcpClient(
     }
 
     suspend fun respondPermission(requestId: JsonElement, optionId: String?) {
-        val result = buildJsonObject {
-            putJsonObject("outcome") {
-                if (optionId != null) {
-                    put("outcome", "selected")
-                    put("optionId", optionId)
-                } else {
-                    put("outcome", "cancelled")
-                }
-            }
-        }
-        transport.send(AcpProtocol.jsonRpcResult(requestId, result))
+        sendLine(AcpProtocol.jsonRpcResult(requestId, permissionOutcomeResult(optionId)))
     }
 
     suspend fun cancel(sessionId: String) {
         val params = buildJsonObject { put("sessionId", sessionId) }
-        transport.send(AcpProtocol.jsonRpcNotification("session/cancel", params))
+        sendLine(AcpProtocol.jsonRpcNotification("session/cancel", params))
     }
 
     fun close() {
         closed.set(true)
+        closeOutbound()
+        failPending("agent connection closed")
         readerJob.cancel()
+        writerJob.cancel()
         transport.close()
     }
 
@@ -170,11 +174,76 @@ class AcpClient(
             throw IOException("agent connection closed")
         }
         try {
-            transport.send(AcpProtocol.jsonRpcRequest(id, method, params))
+            sendLine(AcpProtocol.jsonRpcRequest(id, method, params))
             val result = deferred.await()
             return (result as? JsonObject) ?: JsonObject(emptyMap())
         } finally {
             pendingResponses.remove(id, deferred)
+        }
+    }
+
+    private suspend fun sendLine(line: String) {
+        if (closed.get()) throw IOException("agent connection closed")
+        val ack = CompletableDeferred<Unit>()
+        if (outboundChannel.trySend(WriteRequest(line, ack)).isFailure) {
+            throw IOException("agent connection closed")
+        }
+        ack.await()
+    }
+
+    private fun enqueueSend(line: String) {
+        if (closed.get()) return
+        if (outboundChannel.trySend(WriteRequest(line, ack = null)).isFailure && !closed.get()) {
+            warn("Failed enqueuing ACP message: writer channel closed")
+        }
+    }
+
+    private fun closeOutbound() {
+        outboundChannel.close()
+        val err = IOException("agent connection closed")
+        while (true) {
+            val req = outboundChannel.tryReceive().getOrNull() ?: break
+            req.ack?.completeExceptionally(err)
+        }
+    }
+
+    private fun failPending(failureMessage: String) {
+        val err = IOException(failureMessage)
+        for ((id, deferred) in pendingResponses) {
+            if (pendingResponses.remove(id, deferred)) {
+                deferred.completeExceptionally(err)
+            }
+        }
+        activeTurn.getAndSet(null)?.let { turn ->
+            turn.channel.trySend(AcpEvent.Error(failureMessage))
+            turn.channel.close()
+        }
+    }
+
+    private suspend fun writeLoop() {
+        var currentReq: WriteRequest? = null
+        try {
+            for (req in outboundChannel) {
+                currentReq = req
+                try {
+                    transport.send(req.line)
+                    req.ack?.complete(Unit)
+                } catch (e: CancellationException) {
+                    req.ack?.completeExceptionally(IOException("agent connection closed"))
+                    throw e
+                } catch (t: Throwable) {
+                    if (req.ack != null) {
+                        req.ack.completeExceptionally(t)
+                    } else {
+                        warn("Failed sending ACP message: ${t.message}")
+                    }
+                } finally {
+                    currentReq = null
+                }
+            }
+        } finally {
+            currentReq?.ack?.completeExceptionally(IOException("agent connection closed"))
+            closeOutbound()
         }
     }
 
@@ -192,20 +261,12 @@ class AcpClient(
             failureMessage = t.message?.takeIf { it.isNotBlank() } ?: "agent connection closed"
         } finally {
             closed.set(true)
-            val err = IOException(failureMessage)
-            for ((id, deferred) in pendingResponses) {
-                if (pendingResponses.remove(id, deferred)) {
-                    deferred.completeExceptionally(err)
-                }
-            }
-            activeTurn.getAndSet(null)?.let { turn ->
-                turn.channel.trySend(AcpEvent.Error(failureMessage))
-                turn.channel.close()
-            }
+            closeOutbound()
+            failPending(failureMessage)
         }
     }
 
-    private suspend fun handleLine(line: String) {
+    private fun handleLine(line: String) {
         val msg = try {
             AcpProtocol.json.parseToJsonElement(line) as? JsonObject
         } catch (e: CancellationException) {
@@ -243,19 +304,13 @@ class AcpClient(
         warn("Skipping unrecognized ACP message without method or id")
     }
 
-    private suspend fun handleServerRequest(
+    private fun handleServerRequest(
         idElem: JsonElement,
         method: String,
         params: JsonObject?,
     ) {
         if (method != "session/request_permission") {
-            try {
-                transport.send(AcpProtocol.jsonRpcError(idElem, -32601, "Method not found: $method"))
-            } catch (e: CancellationException) {
-                throw e
-            } catch (t: Throwable) {
-                warn("Failed sending JSON-RPC -32601 for $method: ${t.message}")
-            }
+            enqueueSend(AcpProtocol.jsonRpcError(idElem, -32601, "Method not found: $method"))
             return
         }
 
@@ -280,13 +335,18 @@ class AcpClient(
         }
     }
 
-    private suspend fun safeCancelPermission(requestId: JsonElement) {
-        try {
-            respondPermission(requestId, null)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (t: Throwable) {
-            warn("Failed cancelling orphaned permission request: ${t.message}")
+    private fun safeCancelPermission(requestId: JsonElement) {
+        enqueueSend(AcpProtocol.jsonRpcResult(requestId, permissionOutcomeResult(null)))
+    }
+
+    private fun permissionOutcomeResult(optionId: String?): JsonObject = buildJsonObject {
+        putJsonObject("outcome") {
+            if (optionId != null) {
+                put("outcome", "selected")
+                put("optionId", optionId)
+            } else {
+                put("outcome", "cancelled")
+            }
         }
     }
 
