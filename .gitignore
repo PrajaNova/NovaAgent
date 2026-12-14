@@ -1,2 +1,10 @@
 .avm.local.json
 .superpowers/
+local.properties
+.gradle/
+build/
+*.iml
+.idea/
+.DS_Store
+*.apk
+.kotlin/
