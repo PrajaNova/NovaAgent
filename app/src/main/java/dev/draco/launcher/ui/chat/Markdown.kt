@@ -1,23 +1,27 @@
 package dev.draco.launcher.ui.chat
 
+import androidx.compose.runtime.Immutable
+
 /** Block-level AST nodes produced by [Markdown.parse]. */
+@Immutable
 sealed interface MdBlock {
-    data class Paragraph(val spans: List<MdSpan>) : MdBlock
-    data class Heading(val level: Int, val spans: List<MdSpan>) : MdBlock
-    data class Bullet(val items: List<List<MdSpan>>) : MdBlock
-    data class Numbered(val start: Int, val items: List<List<MdSpan>>) : MdBlock
-    data class Code(val lang: String?, val text: String) : MdBlock
-    data class Quote(val spans: List<MdSpan>) : MdBlock
+    @Immutable data class Paragraph(val spans: List<MdSpan>) : MdBlock
+    @Immutable data class Heading(val level: Int, val spans: List<MdSpan>) : MdBlock
+    @Immutable data class Bullet(val items: List<List<MdSpan>>) : MdBlock
+    @Immutable data class Numbered(val start: Int, val items: List<List<MdSpan>>) : MdBlock
+    @Immutable data class Code(val lang: String?, val text: String) : MdBlock
+    @Immutable data class Quote(val spans: List<MdSpan>) : MdBlock
     data object Rule : MdBlock
 }
 
 /** Inline AST nodes inside blocks. */
+@Immutable
 sealed interface MdSpan {
-    data class Text(val s: String) : MdSpan
-    data class Bold(val children: List<MdSpan>) : MdSpan
-    data class Italic(val children: List<MdSpan>) : MdSpan
-    data class InlineCode(val s: String) : MdSpan
-    data class Link(val text: String, val url: String) : MdSpan
+    @Immutable data class Text(val s: String) : MdSpan
+    @Immutable data class Bold(val children: List<MdSpan>) : MdSpan
+    @Immutable data class Italic(val children: List<MdSpan>) : MdSpan
+    @Immutable data class InlineCode(val s: String) : MdSpan
+    @Immutable data class Link(val text: String, val url: String) : MdSpan
 }
 
 /** Pure-Kotlin linear-time Markdown parser (line-based block pass, then inline span pass). */
@@ -74,25 +78,17 @@ object Markdown {
             }
 
             if (parseBulletLine(line) != null) {
-                val items = ArrayList<List<MdSpan>>()
-                while (i < lines.size) {
-                    val item = parseBulletLine(lines[i]) ?: break
-                    items.add(parseInline(item))
-                    i++
-                }
-                blocks.add(MdBlock.Bullet(items))
+                val (items, nextIndex) = collectListItems(lines, i, ::parseBulletLine)
+                blocks.add(MdBlock.Bullet(items.map(::parseInline)))
+                i = nextIndex
                 continue
             }
 
             val firstNum = parseNumberedLine(line)
             if (firstNum != null) {
-                val items = ArrayList<List<MdSpan>>()
-                while (i < lines.size) {
-                    val item = parseNumberedLine(lines[i]) ?: break
-                    items.add(parseInline(item.second))
-                    i++
-                }
-                blocks.add(MdBlock.Numbered(firstNum.first, items))
+                val (items, nextIndex) = collectListItems(lines, i, ::parseNumberedLine)
+                blocks.add(MdBlock.Numbered(firstNum.first, items.map { parseInline(it.second) }))
+                i = nextIndex
                 continue
             }
 
@@ -104,6 +100,32 @@ object Markdown {
             blocks.add(MdBlock.Paragraph(parseInline(paraLines.joinToString("\n"))))
         }
         return blocks
+    }
+
+    private inline fun <T> collectListItems(
+        lines: List<String>,
+        startIndex: Int,
+        parseLine: (String) -> T?,
+    ): Pair<List<T>, Int> {
+        val items = ArrayList<T>()
+        var i = startIndex
+        while (i < lines.size) {
+            if (lines[i].isBlank()) {
+                var next = i + 1
+                while (next < lines.size && lines[next].isBlank()) next++
+                if (next >= lines.size || isRule(lines[next]) || parseLine(lines[next]) == null) {
+                    i = next
+                    break
+                }
+                i = next
+                continue
+            }
+            if (isRule(lines[i])) break
+            val item = parseLine(lines[i]) ?: break
+            items.add(item)
+            i++
+        }
+        return items to i
     }
 
     private fun startsSpecialBlock(line: String): Boolean =
@@ -198,7 +220,8 @@ object Markdown {
         val out = ArrayList<MdSpan>()
         val textBuf = StringBuilder()
 
-        var noMoreBacktick = false
+        var unclosedBackticks: UnclosedBackticks? = null
+        var noMoreLinkUrl = false
         var noMoreDoubleStar = false
         var noMoreDoubleUnder = false
         var noMoreSingleStar = false
@@ -222,29 +245,40 @@ object Markdown {
             }
 
             if (c == '`') {
-                if (!noMoreBacktick) {
-                    val close = findChar(s, '`', i + 1, end)
-                    if (close == -1) {
-                        noMoreBacktick = true
-                    } else if (close > i + 1) {
-                        flushText()
-                        out.add(MdSpan.InlineCode(s.substring(i + 1, close)))
-                        i = close + 1
-                        continue
+                val openLen = countRun(s, i, '`', end)
+                val cache = unclosedBackticks ?: UnclosedBackticks().also { unclosedBackticks = it }
+                val closeEnd = cache.findEnd(s, i, openLen, end)
+                if (closeEnd != -1) {
+                    val raw = s.substring(i + openLen, closeEnd - openLen)
+                    val code = if (
+                        raw.length >= 2 &&
+                        raw.first() == ' ' &&
+                        raw.last() == ' ' &&
+                        raw.any { it != ' ' }
+                    ) {
+                        raw.substring(1, raw.length - 1)
+                    } else {
+                        raw
                     }
+                    flushText()
+                    out.add(MdSpan.InlineCode(code))
+                    i = closeEnd
+                    continue
                 }
-                textBuf.append('`')
-                i++
+                repeat(openLen) { textBuf.append('`') }
+                i += openLen
                 continue
             }
 
             if (c == '[') {
-                val link = tryParseLink(s, i, end)
-                if (link != null) {
-                    flushText()
-                    out.add(link.first)
-                    i = link.second
-                    continue
+                if (!noMoreLinkUrl) {
+                    val link = tryParseLink(s, i, end) { noMoreLinkUrl = true }
+                    if (link != null) {
+                        flushText()
+                        out.add(link.first)
+                        i = link.second
+                        continue
+                    }
                 }
                 textBuf.append('[')
                 i++
@@ -329,7 +363,12 @@ object Markdown {
         return out
     }
 
-    private fun tryParseLink(s: String, start: Int, end: Int): Pair<MdSpan.Link, Int>? {
+    private inline fun tryParseLink(
+        s: String,
+        start: Int,
+        end: Int,
+        onUnclosedToEnd: () -> Unit,
+    ): Pair<MdSpan.Link, Int>? {
         var j = start + 1
         while (j < end) {
             val ch = s[j]
@@ -354,21 +393,57 @@ object Markdown {
                     }
                     k++
                 }
-                if (depth != 0) return null
+                if (depth != 0) {
+                    onUnclosedToEnd()
+                    return null
+                }
                 val label = s.substring(start + 1, j)
                 val url = s.substring(j + 2, k - 1).trim()
                 return MdSpan.Link(label, url) to k
             }
             j++
         }
+        onUnclosedToEnd()
         return null
     }
 
-    private fun findChar(s: String, target: Char, from: Int, end: Int): Int {
-        for (i in from until end) {
-            if (s[i] == target) return i
+    private fun countRun(s: String, start: Int, ch: Char, end: Int): Int {
+        var k = start
+        while (k < end && s[k] == ch) k++
+        return k - start
+    }
+
+    private fun findCodeSpanEnd(s: String, openStart: Int, openLen: Int, end: Int): Int {
+        var j = openStart + openLen
+        while (j < end) {
+            if (s[j] == '`') {
+                val runLen = countRun(s, j, '`', end)
+                if (runLen == openLen) return j + runLen
+                j += runLen
+            } else {
+                j++
+            }
         }
         return -1
+    }
+
+    private class UnclosedBackticks {
+        private var noMoreSingle = false
+        private var failedMulti: HashSet<Int>? = null
+
+        fun findEnd(s: String, openStart: Int, openLen: Int, end: Int): Int {
+            if (openLen == 1 && noMoreSingle) return -1
+            if (openLen > 1 && failedMulti?.contains(openLen) == true) return -1
+            val closeEnd = findCodeSpanEnd(s, openStart, openLen, end)
+            if (closeEnd == -1) {
+                if (openLen == 1) {
+                    noMoreSingle = true
+                } else {
+                    (failedMulti ?: HashSet<Int>().also { failedMulti = it }).add(openLen)
+                }
+            }
+            return closeEnd
+        }
     }
 
     private fun findDoubleCloser(
@@ -379,6 +454,7 @@ object Markdown {
         wordBoundary: Boolean = false,
     ): Int {
         var i = from
+        var unclosedBackticks: UnclosedBackticks? = null
         while (i + 1 < end) {
             val ch = s[i]
             if (ch == '\\' && i + 1 < end) {
@@ -386,11 +462,11 @@ object Markdown {
                 continue
             }
             if (ch == '`') {
-                val close = findChar(s, '`', i + 1, end)
-                if (close != -1) {
-                    i = close + 1
-                    continue
-                }
+                val openLen = countRun(s, i, '`', end)
+                val cache = unclosedBackticks ?: UnclosedBackticks().also { unclosedBackticks = it }
+                val closeEnd = cache.findEnd(s, i, openLen, end)
+                i = if (closeEnd != -1) closeEnd else i + openLen
+                continue
             }
             if (ch == marker && s[i + 1] == marker) {
                 // Align to end of a 3-char run (e.g. ***bold*** -> inner *bold*).
@@ -415,6 +491,8 @@ object Markdown {
         wordBoundary: Boolean,
     ): Int {
         var i = from
+        var inDouble = false
+        var unclosedBackticks: UnclosedBackticks? = null
         while (i < end) {
             val ch = s[i]
             if (ch == '\\' && i + 1 < end) {
@@ -422,20 +500,34 @@ object Markdown {
                 continue
             }
             if (ch == '`') {
-                val close = findChar(s, '`', i + 1, end)
-                if (close != -1) {
-                    i = close + 1
-                    continue
-                }
+                val openLen = countRun(s, i, '`', end)
+                val cache = unclosedBackticks ?: UnclosedBackticks().also { unclosedBackticks = it }
+                val closeEnd = cache.findEnd(s, i, openLen, end)
+                i = if (closeEnd != -1) closeEnd else i + openLen
+                continue
             }
             if (ch == marker) {
-                if (i + 1 < end && s[i + 1] == marker) {
-                    i += 2
-                    continue
+                val runLen = countRun(s, i, marker, end)
+                when {
+                    runLen == 1 -> {
+                        if (!wordBoundary || i + 1 >= end || !s[i + 1].isLetterOrDigit()) {
+                            return i
+                        }
+                    }
+                    runLen == 2 -> {
+                        if (!wordBoundary || !inDouble || i + 2 >= end || !s[i + 2].isLetterOrDigit()) {
+                            inDouble = !inDouble
+                        }
+                    }
+                    runLen == 3 && inDouble -> {
+                        val pos = i + 2
+                        if (!wordBoundary || pos + 1 >= end || !s[pos + 1].isLetterOrDigit()) {
+                            return pos
+                        }
+                    }
                 }
-                if (!wordBoundary || i + 1 >= end || !s[i + 1].isLetterOrDigit()) {
-                    return i
-                }
+                i += runLen
+                continue
             }
             i++
         }

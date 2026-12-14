@@ -177,6 +177,152 @@ class MarkdownTest {
     }
 
     @Test
+    fun repeatedUnclosedLinkUrlsParseLinearly() {
+        Markdown.parse("[a](https://warmup.example)")
+        val input = "[a](x ".repeat(10_000)
+        val elapsedMs = measureTimeMillis {
+            val blocks = Markdown.parse(input)
+            assertEquals(listOf(MdBlock.Paragraph(listOf(MdSpan.Text(input)))), blocks)
+        }
+        assertTrue("Expected < 200 ms, took $elapsedMs ms", elapsedMs < 200)
+    }
+
+    @Test
+    fun tripleMarkersInsideItalic() {
+        assertEquals(
+            listOf(
+                MdBlock.Paragraph(
+                    listOf(
+                        MdSpan.Italic(
+                            listOf(
+                                MdSpan.Text("a "),
+                                MdSpan.Bold(listOf(MdSpan.Italic(listOf(MdSpan.Text("b"))))),
+                                MdSpan.Text(" c"),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+            Markdown.parse("*a ***b*** c*"),
+        )
+        assertEquals(
+            listOf(
+                MdBlock.Paragraph(
+                    listOf(
+                        MdSpan.Italic(
+                            listOf(
+                                MdSpan.Text("a "),
+                                MdSpan.Bold(listOf(MdSpan.Text("b"))),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+            Markdown.parse("*a **b***"),
+        )
+        assertEquals(
+            listOf(
+                MdBlock.Paragraph(
+                    listOf(
+                        MdSpan.Text("*a "),
+                        MdSpan.Bold(listOf(MdSpan.Italic(listOf(MdSpan.Text("b"))))),
+                    ),
+                ),
+            ),
+            Markdown.parse("*a ***b***"),
+        )
+    }
+
+    @Test
+    fun blankLinesInsideBulletListContinueSameList() {
+        assertEquals(
+            listOf(
+                MdBlock.Bullet(
+                    items = listOf(
+                        listOf(MdSpan.Text("a")),
+                        listOf(MdSpan.Text("b")),
+                        listOf(MdSpan.Text("c")),
+                    ),
+                ),
+            ),
+            Markdown.parse("- a\n\n- b\n\n\n- c"),
+        )
+        assertEquals(
+            listOf(
+                MdBlock.Bullet(items = listOf(listOf(MdSpan.Text("a")))),
+                MdBlock.Paragraph(listOf(MdSpan.Text("para"))),
+            ),
+            Markdown.parse("- a\n\npara"),
+        )
+    }
+
+    @Test
+    fun blankLinesInsideNumberedListContinueSameList() {
+        assertEquals(
+            listOf(
+                MdBlock.Numbered(
+                    start = 1,
+                    items = listOf(
+                        listOf(MdSpan.Text("a")),
+                        listOf(MdSpan.Text("b")),
+                        listOf(MdSpan.Text("c")),
+                    ),
+                ),
+            ),
+            Markdown.parse("1. a\n\n2. b\n\n\n3. c"),
+        )
+        assertEquals(
+            listOf(
+                MdBlock.Numbered(start = 1, items = listOf(listOf(MdSpan.Text("a")))),
+                MdBlock.Bullet(items = listOf(listOf(MdSpan.Text("b")))),
+            ),
+            Markdown.parse("1. a\n\n- b"),
+        )
+    }
+
+    @Test
+    fun multiBacktickInlineCodeSpan() {
+        assertEquals(
+            listOf(MdBlock.Paragraph(listOf(MdSpan.InlineCode("`x`")))),
+            Markdown.parse("`` `x` ``"),
+        )
+        assertEquals(
+            listOf(MdBlock.Paragraph(listOf(MdSpan.InlineCode("``foo``")))),
+            Markdown.parse("``` ``foo`` ```"),
+        )
+        assertEquals(
+            listOf(MdBlock.Paragraph(listOf(MdSpan.InlineCode("a`b")))),
+            Markdown.parse("``a`b``"),
+        )
+        assertEquals(
+            listOf(
+                MdBlock.Paragraph(
+                    listOf(
+                        MdSpan.Italic(
+                            listOf(
+                                MdSpan.Text("a "),
+                                MdSpan.InlineCode("`*`"),
+                                MdSpan.Text(" b"),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+            Markdown.parse("*a `` `*` `` b*"),
+        )
+    }
+
+    @Test
+    fun unclosedMultiBacktickRunsParseLinearly() {
+        val input = (1..500).joinToString(" ") { "`".repeat(it) }
+        val elapsedMs = measureTimeMillis {
+            val blocks = Markdown.parse(input)
+            assertTrue(blocks.isNotEmpty())
+        }
+        assertTrue("Expected < 200 ms, took $elapsedMs ms", elapsedMs < 200)
+    }
+
+    @Test
     fun httpUrlFilterAllowsOnlyHttpAndHttps() {
         assertTrue(isSafeHttpUrl("https://example.com/path?q=1"))
         assertTrue(isSafeHttpUrl("HTTP://example.com"))

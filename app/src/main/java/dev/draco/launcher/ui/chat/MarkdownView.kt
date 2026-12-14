@@ -23,9 +23,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -54,11 +55,13 @@ import dev.draco.launcher.ui.theme.GlassTokens
 import dev.draco.launcher.ui.theme.LocalGlass
 import kotlinx.coroutines.delay
 
+@Immutable
+private data class SpanList(val items: List<MdSpan>)
+
 /** Renders parsed [MdBlock] elements using the launcher's glass colors and typography. */
 @Composable
 fun MarkdownView(blocks: List<MdBlock>, modifier: Modifier = Modifier) {
     val g = LocalGlass.current
-    val context = LocalContext.current
 
     Column(
         modifier = modifier,
@@ -67,12 +70,11 @@ fun MarkdownView(blocks: List<MdBlock>, modifier: Modifier = Modifier) {
         for (block in blocks) {
             when (block) {
                 is MdBlock.Paragraph -> RichSpansText(
-                    spans = block.spans,
+                    spans = SpanList(block.spans),
                     color = g.fg,
                     fontSize = 15.sp,
                     lineHeight = 21.sp,
                     glass = g,
-                    context = context,
                 )
 
                 is MdBlock.Heading -> {
@@ -83,13 +85,12 @@ fun MarkdownView(blocks: List<MdBlock>, modifier: Modifier = Modifier) {
                         else -> 15.sp to 21.sp
                     }
                     RichSpansText(
-                        spans = block.spans,
+                        spans = SpanList(block.spans),
                         color = g.fg,
                         fontSize = size,
                         lineHeight = lineHeight,
                         fontWeight = if (block.level == 1) FontWeight.Bold else FontWeight.SemiBold,
                         glass = g,
-                        context = context,
                     )
                 }
 
@@ -104,12 +105,11 @@ fun MarkdownView(blocks: List<MdBlock>, modifier: Modifier = Modifier) {
                                 modifier = Modifier.padding(end = 8.dp),
                             )
                             RichSpansText(
-                                spans = item,
+                                spans = SpanList(item),
                                 color = g.fg,
                                 fontSize = 15.sp,
                                 lineHeight = 21.sp,
                                 glass = g,
-                                context = context,
                                 modifier = Modifier.weight(1f),
                             )
                         }
@@ -127,12 +127,11 @@ fun MarkdownView(blocks: List<MdBlock>, modifier: Modifier = Modifier) {
                                 modifier = Modifier.padding(end = 8.dp),
                             )
                             RichSpansText(
-                                spans = item,
+                                spans = SpanList(item),
                                 color = g.fg,
                                 fontSize = 15.sp,
                                 lineHeight = 21.sp,
                                 glass = g,
-                                context = context,
                                 modifier = Modifier.weight(1f),
                             )
                         }
@@ -143,7 +142,6 @@ fun MarkdownView(blocks: List<MdBlock>, modifier: Modifier = Modifier) {
                     lang = block.lang,
                     text = block.text,
                     glass = g,
-                    context = context,
                 )
 
                 is MdBlock.Quote -> Box(
@@ -161,12 +159,11 @@ fun MarkdownView(blocks: List<MdBlock>, modifier: Modifier = Modifier) {
                         .padding(start = 12.dp),
                 ) {
                     RichSpansText(
-                        spans = block.spans,
+                        spans = SpanList(block.spans),
                         color = g.fgMuted,
                         fontSize = 15.sp,
                         lineHeight = 21.sp,
                         glass = g,
-                        context = context,
                     )
                 }
 
@@ -184,15 +181,16 @@ private fun CodeBlockView(
     lang: String?,
     text: String,
     glass: GlassTokens,
-    context: Context,
 ) {
+    val context = LocalContext.current
     val shape = RoundedCornerShape(12.dp)
-    var copied by remember(text) { mutableStateOf(false) }
+    var copyTick by remember(text) { mutableIntStateOf(0) }
+    val copied = copyTick > 0
 
-    LaunchedEffect(copied) {
-        if (copied) {
+    LaunchedEffect(copyTick) {
+        if (copyTick > 0) {
             delay(1500L)
-            copied = false
+            copyTick = 0
         }
     }
 
@@ -226,7 +224,7 @@ private fun CodeBlockView(
                     .clip(RoundedCornerShape(50))
                     .clickable(role = Role.Button) {
                         context.copyCode(text)
-                        copied = true
+                        copyTick++
                     }
                     .padding(horizontal = 8.dp, vertical = 2.dp),
             )
@@ -252,18 +250,18 @@ private fun CodeBlockView(
 
 @Composable
 private fun RichSpansText(
-    spans: List<MdSpan>,
+    spans: SpanList,
     color: Color,
     fontSize: TextUnit,
     lineHeight: TextUnit,
     glass: GlassTokens,
-    context: Context,
     modifier: Modifier = Modifier,
     fontWeight: FontWeight? = null,
 ) {
+    val context = LocalContext.current
     val annotated = remember(spans, glass, context) {
         buildAnnotatedString {
-            appendSpans(spans, glass, context)
+            appendSpans(spans.items, glass, context)
         }
     }
     Text(
