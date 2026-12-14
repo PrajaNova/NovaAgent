@@ -672,7 +672,7 @@ class AgentEngineTest {
             handleHandshake(transport)
             val p = transport.nextSentJson()
             transport.sendJson(
-                """{"jsonrpc":"2.0","id":55,"method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"name":"call_mcp_tool","args":{"ToolName":"find_files","Arguments":{"pattern":"resume"}}},"options":[{"optionId":"allow_once","name":"Allow once","kind":"allow_once"},{"optionId":"reject_once","name":"Deny","kind":"reject_once"}]}}""",
+                """{"jsonrpc":"2.0","id":55,"method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"name":"call_mcp_tool","args":{"ToolName":"find_files","Arguments":{"query":"resume","path":"/sdcard/Documents"}}},"options":[{"optionId":"allow_once","name":"Allow once","kind":"allow_once"},{"optionId":"reject_once","name":"Deny","kind":"reject_once"}]}}""",
             )
             val reply = transport.nextSentJson()
             assertEquals("55", reply["id"]!!.jsonPrimitive.content)

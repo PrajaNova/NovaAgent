@@ -4,6 +4,7 @@ import dev.draco.launcher.agent.acp.AcpEvent
 import dev.draco.launcher.agent.acp.AcpProtocol
 import dev.draco.launcher.agent.acp.PermissionOption
 import dev.draco.launcher.agent.acp.str
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -25,6 +26,10 @@ sealed interface PolicyDecision {
  * complex, obfuscated, path-qualified, env-prefixed, or containing risky commands falls back to
  * [PolicyDecision.AlwaysAsk]; other simple non-risky programs fall back to [PolicyDecision.Ask]
  * with a null key.
+ *
+ * File tools: only agy's read tools and the relay's (`draco-phone`) find_files / read_file_text may be
+ * remembered (`tool:<name>`), and only while every path argument is under shared storage with no
+ * `.`-prefixed segment; anything else asks without "Always allow".
  */
 object PermissionPolicy {
     private val RISKY_WORDS = setOf(
@@ -53,8 +58,17 @@ object PermissionPolicy {
         "killall",
     )
 
-    private val READ_ONLY_KINDS = setOf("read", "search", "think", "fetch")
-    private val READ_ONLY_TOOLS = setOf("find_files", "read_file_text")
+    /** agy's built-in read tools: the only native names that can earn a `tool:` key. */
+    private val NATIVE_READ_TOOLS = setOf("read_file", "list_dir", "find_by_name", "grep_search")
+
+    /** The relay's read tools: the only MCP tools that can earn a `tool:` key, and only from [RELAY_SERVER]. */
+    private val RELAY_READ_TOOLS = setOf("find_files", "read_file_text")
+    private const val RELAY_SERVER = "draco-phone"
+    private val MUTATING_KINDS = setOf("edit", "delete", "move", "execute")
+    private val SHELL_NAMES = setOf("phone_shell", "run_command", "execute")
+
+    /** A `tool:` key only ever auto-allows reads under shared storage. */
+    private val SHARED_ROOTS = listOf("/sdcard", "/storage/emulated/0")
     private val SHELL_WRAPPER_TOOLS = setOf("phone_shell", "run_command", "call_mcp_tool", "execute")
 
     private val SAFE_AUTO_PROGRAMS = setOf(
@@ -112,17 +126,78 @@ object PermissionPolicy {
         if (isShellTool) {
             return PolicyDecision.AlwaysAsk
         }
-        val isReadOnly = req.toolCall.kind in READ_ONLY_KINDS ||
-            (req.toolCall.kind == "other" && toolName in READ_ONLY_TOOLS)
-        if (isReadOnly && toolName != null) {
-            val key = "tool:$toolName"
-            if (key in allowList) {
-                val optionId = allowOnceOptionId(req.options)
-                if (optionId != null) return PolicyDecision.AutoAllow(optionId)
-            }
-            return PolicyDecision.Ask(key)
+        // Only known read tools with every path argument under shared storage can be remembered.
+        if (toolName == null || !isKeyableReadTool(req, toolName)) return PolicyDecision.Ask(null)
+        val args = toolArgsOf(req) ?: return PolicyDecision.Ask(null)
+        if (!pathsInSharedStorage(args)) return PolicyDecision.Ask(null)
+        val key = "tool:$toolName"
+        if (key in allowList) {
+            val optionId = allowOnceOptionId(req.options)
+            if (optionId != null) return PolicyDecision.AutoAllow(optionId)
         }
-        return PolicyDecision.Ask(null)
+        return PolicyDecision.Ask(key)
+    }
+
+    private fun isKeyableReadTool(req: AcpEvent.PermissionRequest, toolName: String): Boolean {
+        if (req.toolCall.kind in MUTATING_KINDS) return false
+        if (isMcpWrapper(req)) {
+            val raw = req.toolCall.rawInput as? JsonObject ?: return false
+            return toolName in RELAY_READ_TOOLS && isRelayServer(raw)
+        }
+        return toolName in NATIVE_READ_TOOLS
+    }
+
+    /** The tool's own arguments: `Arguments` inside an MCP wrapper, else `rawInput`. */
+    private fun toolArgsOf(req: AcpEvent.PermissionRequest): JsonObject? {
+        val raw = req.toolCall.rawInput as? JsonObject ?: return null
+        return if (isMcpWrapper(req)) wrapperArgsOf(raw) else raw
+    }
+
+    private fun wrapperArgsOf(raw: JsonObject): JsonObject? =
+        when (val argsElem = raw["Arguments"] ?: raw["arguments"]) {
+            is JsonObject -> argsElem
+            is JsonPrimitive if argsElem.isString -> runCatching {
+                AcpProtocol.json.parseToJsonElement(argsElem.content) as? JsonObject
+            }.getOrNull()
+            else -> null
+        }
+
+    /** agy's captured wrapper names the server ("draco-phone"); an absent name is the older shape. */
+    private fun isRelayServer(raw: JsonObject): Boolean {
+        if (!raw.containsKey("ServerName") && !raw.containsKey("serverName")) return true
+        return (raw.str("ServerName") ?: raw.str("serverName"))?.trim() == RELAY_SERVER
+    }
+
+    /**
+     * True when [args] has at least one path argument and every one (any key mentioning path/dir/file,
+     * strings or string arrays) is absolute under [SHARED_ROOTS] with no `.`-prefixed segment.
+     */
+    private fun pathsInSharedStorage(args: JsonObject): Boolean {
+        var found = 0
+        for ((key, value) in args) {
+            if (!isPathKey(key)) continue
+            val values = when (value) {
+                is JsonPrimitive -> listOf(value)
+                is JsonArray -> value.map { it as? JsonPrimitive ?: return false }
+                else -> return false
+            }
+            for (v in values) {
+                if (!v.isString || !isSharedStoragePath(v.content)) return false
+                found++
+            }
+        }
+        return found > 0
+    }
+
+    private fun isPathKey(key: String): Boolean {
+        val k = key.lowercase()
+        return "path" in k || "dir" in k || k == "file" || k == "filename" || k == "targetfile" || k == "uri"
+    }
+
+    private fun isSharedStoragePath(path: String): Boolean {
+        if (path.any { it == '\\' || it == '\u0000' || it == '~' }) return false
+        val root = SHARED_ROOTS.firstOrNull { path == it || path.startsWith("$it/") } ?: return false
+        return path.removePrefix(root).split('/').none { it.startsWith(".") }
     }
 
     private fun decideShell(
@@ -167,14 +242,10 @@ object PermissionPolicy {
         val raw = req.toolCall.rawInput as? JsonObject ?: return null
         val title = req.toolCall.title.trim()
         if (isMcpWrapper(req)) {
+            // Another MCP server's phone_shell/run_command is not ours: no command, so it always asks.
+            if (!isRelayServer(raw)) return null
             val toolName = (raw.str("ToolName") ?: raw.str("toolName"))?.trim()
-            val argsObj = when (val argsElem = raw["Arguments"] ?: raw["arguments"]) {
-                is JsonObject -> argsElem
-                is JsonPrimitive if argsElem.isString -> runCatching {
-                    AcpProtocol.json.parseToJsonElement(argsElem.content) as? JsonObject
-                }.getOrNull()
-                else -> null
-            } ?: return null
+            val argsObj = wrapperArgsOf(raw) ?: return null
             return when (toolName) {
                 "phone_shell" -> argsObj.str("command")?.takeIf { it.isNotBlank() }
                 "run_command", "execute" -> (
@@ -185,6 +256,9 @@ object PermissionPolicy {
                 else -> null
             }
         }
+        // Only shell tools carry a command; another tool's "command" field is just data.
+        val isShell = req.toolCall.kind == "execute" || title in SHELL_NAMES || req.toolCall.name in SHELL_NAMES
+        if (!isShell) return null
         if (title == "run_command" || req.toolCall.name == "run_command" || req.toolCall.kind == "execute") {
             (raw.str("CommandLine") ?: raw.str("commandLine"))?.takeIf { it.isNotBlank() }?.let { return it }
         }
