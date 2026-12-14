@@ -1,0 +1,80 @@
+package dev.draco.launcher.agent
+
+import java.time.LocalDateTime
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withTimeoutOrNull
+
+sealed interface AgentOutcome {
+    data class Actions(val calls: List<ToolCall>, val source: Source) : AgentOutcome
+    data class Answer(val text: String, val source: Source, val canAskCloud: Boolean) : AgentOutcome
+    data class Failure(val message: String) : AgentOutcome
+}
+
+class CommandRouter(
+    private val parser: LocalParser,
+    private val registry: ToolRegistry,
+    private val nano: NanoModel?,
+    private val cloud: suspend () -> ModelBackend?,
+    private val clock: () -> LocalDateTime,
+    private val nanoTimeoutMs: Long = 8_000,
+    private val cloudTimeoutMs: Long = 15_000,
+) {
+    suspend fun route(input: String, onProgress: (Source) -> Unit = {}): AgentOutcome {
+        parser.parse(input, clock())?.let { return AgentOutcome.Actions(it, Source.LOCAL) }
+
+        if (nano != null && nano.status() == NanoStatus.AVAILABLE) {
+            for (attempt in 1..2) {
+                onProgress(Source.NANO)
+                val reply = attempt(nano, input, nanoTimeoutMs) ?: break // timeout: no retry
+                when (val r = checked(reply)) {
+                    is ModelReply.Calls -> return AgentOutcome.Actions(r.calls, Source.NANO)
+                    is ModelReply.Answer ->
+                        return AgentOutcome.Answer(r.text, Source.NANO, canAskCloud = cloud() != null)
+                    is ModelReply.Invalid -> Unit
+                }
+            }
+        }
+        return viaCloud(input, onProgress) ?: AgentOutcome.Failure("I couldn't do that.")
+    }
+
+    suspend fun askCloud(input: String, onProgress: (Source) -> Unit = {}): AgentOutcome {
+        if (cloud() == null) return AgentOutcome.Failure("No cloud AI is set up.")
+        return viaCloud(input, onProgress) ?: AgentOutcome.Failure("I couldn't do that.")
+    }
+
+    private suspend fun viaCloud(input: String, onProgress: (Source) -> Unit): AgentOutcome? {
+        val backend = cloud() ?: return null
+        onProgress(backend.source)
+        val reply = attempt(backend, input, cloudTimeoutMs) ?: return null
+        return when (val r = checked(reply)) {
+            is ModelReply.Calls -> AgentOutcome.Actions(r.calls, backend.source)
+            is ModelReply.Answer -> AgentOutcome.Answer(r.text, backend.source, canAskCloud = false)
+            is ModelReply.Invalid -> null
+        }
+    }
+
+    /** Null means timeout. Exceptions other than cancellation become Invalid. */
+    private suspend fun attempt(backend: ModelBackend, input: String, timeoutMs: Long): ModelReply? =
+        try {
+            withTimeoutOrNull(timeoutMs) { backend.complete(input, clock()) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            ModelReply.Invalid(e.message ?: e.javaClass.simpleName)
+        }
+
+    /** Drops blank optional args, validates every call, and normalizes. Any bad call makes the reply Invalid. */
+    private fun checked(reply: ModelReply): ModelReply {
+        if (reply !is ModelReply.Calls) return reply
+        if (reply.calls.isEmpty()) return ModelReply.Invalid("No tool calls")
+        val cleaned = reply.calls.map(::dropBlankOptionals)
+        cleaned.forEach { registry.validate(it)?.let { reason -> return ModelReply.Invalid(reason) } }
+        return ModelReply.Calls(cleaned.map(registry::normalize))
+    }
+
+    private fun dropBlankOptionals(call: ToolCall): ToolCall {
+        val spec = registry.spec(call.tool) ?: return call
+        val optional = spec.params.filter { !it.required }.map { it.name }.toSet()
+        return call.copy(args = call.args.filterNot { (k, v) -> k in optional && v.isBlank() })
+    }
+}
