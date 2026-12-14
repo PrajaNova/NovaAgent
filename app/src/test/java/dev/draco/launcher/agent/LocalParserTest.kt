@@ -65,6 +65,41 @@ class LocalParserTest {
         for ((input, expected) in cases) assertEquals(input, expected, p(input))
     }
 
+    private fun at(now: String, input: String) =
+        parser.parse(input, LocalDateTime.parse("2026-12-14T$now"))
+
+    @Test fun ambiguousAlarmsUseNow() {
+        val seven = c("set_alarm", "time" to "07:00")
+        val nineteen = c("set_alarm", "time" to "19:00")
+        assertEquals(seven, at("06:00", "alarm 7"))
+        assertEquals(nineteen, at("09:00", "alarm 7"))
+        assertEquals(nineteen, at("14:00", "alarm 7"))
+        assertEquals(seven, at("21:00", "alarm 7"))
+        assertEquals(c("set_alarm", "time" to "00:00"), at("14:00", "alarm 12"))
+        assertEquals(c("set_alarm", "time" to "18:45"), at("14:00", "set an alarm for 6:45"))
+        assertEquals(seven, at("14:00", "wake me at 7"))
+        assertEquals(seven, at("21:00", "wake me up at 7"))
+        assertEquals(c("set_alarm", "time" to "00:00"), at("14:00", "alarm 0"))
+        assertEquals(c("set_alarm", "time" to "13:00"), at("14:00", "alarm 13"))
+    }
+
+    @Test fun invalidTimesAndHugeTimers() {
+        for (i in listOf("alarm 7:60", "alarm 0am", "alarm 13pm", "timer 99999999999999999999 hr", "timer 9999999999 hr")) {
+            assertNull(i, p(i))
+        }
+    }
+
+    @Test fun asciiDigitsUnderArabicLocale() {
+        val old = java.util.Locale.getDefault()
+        try {
+            java.util.Locale.setDefault(java.util.Locale.forLanguageTag("ar"))
+            assertEquals(c("set_alarm", "time" to "07:00"), p("alarm 7am"))
+            assertEquals(c("set_timer", "seconds" to "600"), p("timer 10 min"))
+        } finally {
+            java.util.Locale.setDefault(old)
+        }
+    }
+
     @Test fun allOutputsValidate() {
         for (i in listOf("open spotify", "call mom", "alarm 7am", "timer 1 hr")) {
             p(i)!!.forEach { assertNull(registry.validate(it)) }
