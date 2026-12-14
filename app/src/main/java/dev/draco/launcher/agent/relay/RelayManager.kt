@@ -326,6 +326,11 @@ class RelayManager(
     private val _health = MutableStateFlow(RelayHealth.DOWN)
     val health: StateFlow<RelayHealth> = _health.asStateFlow()
 
+    private val _signedIn = MutableStateFlow<Boolean?>(null)
+
+    /** The relay's last handshake `"signedIn"` (agent login state); null when it didn't say. */
+    val signedIn: StateFlow<Boolean?> = _signedIn.asStateFlow()
+
     private val connectMutex = Mutex()
     private val healthLock = Any()
     private val connectInFlight = AtomicInteger(0)
@@ -581,6 +586,7 @@ class RelayManager(
                             closeQuietly(socket)
                             HandshakeResult.IoError(IOException("Invalid handshake JSON"))
                         } else if ((obj["ok"] as? JsonPrimitive)?.booleanOrNull == true) {
+                            _signedIn.value = (obj["signedIn"] as? JsonPrimitive)?.booleanOrNull
                             HandshakeResult.Ok(socket)
                         } else {
                             val err = (obj["error"] as? JsonPrimitive)?.contentOrNull ?: "refused"

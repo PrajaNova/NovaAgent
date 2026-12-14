@@ -78,6 +78,7 @@ class MainActivity : ComponentActivity() {
                         settings = state.settings,
                         repo = AppGraph.settingsRepository,
                         keyStore = AppGraph.apiKeyStore,
+                        relay = AppGraph.relayManager,
                         onClose = { showSettings = false },
                     )
                 } else {

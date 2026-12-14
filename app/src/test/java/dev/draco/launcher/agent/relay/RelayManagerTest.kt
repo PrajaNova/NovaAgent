@@ -193,6 +193,21 @@ class RelayManagerTest {
         result.getOrThrow().close()
     }
 
+    @Test fun handshakeSignedInIsExposedElseUnknown() = runTest {
+        val io = StandardTestDispatcher(testScheduler)
+        var reply = """{"ok":true,"agent":"agy","warm":true,"signedIn":true}"""
+        val sockets = FakeSocketFactory { _, _ -> FakeSocket { sock, _ -> sock.pushServerLine(reply) } }
+        val manager = RelayManager({ "tok-1" }, FakeStarter(), sockets, port = 8766, io = io)
+        assertEquals(null, manager.signedIn.value)
+
+        manager.connect("agy", timeoutMs = 5_000).getOrThrow().close()
+        assertEquals(true, manager.signedIn.value)
+
+        reply = """{"ok":true,"agent":"agy","warm":true}"""
+        manager.connect("agy", timeoutMs = 5_000).getOrThrow().close()
+        assertEquals(null, manager.signedIn.value)
+    }
+
     @Test fun startsRelayOnceWhenDown() = runTest {
         val io = StandardTestDispatcher(testScheduler)
         var relayUp = false

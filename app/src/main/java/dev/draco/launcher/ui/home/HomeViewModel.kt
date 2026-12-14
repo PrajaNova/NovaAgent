@@ -7,8 +7,15 @@ import dev.draco.launcher.AppGraph
 import dev.draco.launcher.agent.AgentOutcome
 import dev.draco.launcher.agent.AgentRouter
 import dev.draco.launcher.agent.ChatTurn
+import dev.draco.launcher.agent.PermissionPolicy
+import dev.draco.launcher.agent.PolicyDecision
 import dev.draco.launcher.agent.Source
 import dev.draco.launcher.agent.ToolCall
+import dev.draco.launcher.agent.TurnEngine
+import dev.draco.launcher.agent.TurnEvent
+import dev.draco.launcher.agent.acp.AcpEvent
+import dev.draco.launcher.agent.acp.ContentBlock
+import dev.draco.launcher.agent.relay.RelayHealth
 import dev.draco.launcher.agent.exec.AssistantHandoff
 import dev.draco.launcher.agent.exec.ContactOption
 import dev.draco.launcher.agent.exec.PreparedStep
@@ -20,12 +27,15 @@ import dev.draco.launcher.apps.AppMatch
 import dev.draco.launcher.apps.AppRepository
 import dev.draco.launcher.apps.AppSearch
 import dev.draco.launcher.apps.LaunchStats
+import dev.draco.launcher.settings.Brain
 import dev.draco.launcher.settings.CloudProvider
 import dev.draco.launcher.settings.LauncherSettings
 import dev.draco.launcher.settings.MAX_FAVORITES
 import dev.draco.launcher.settings.SettingsRepository
 import java.time.LocalDateTime
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -65,7 +75,78 @@ sealed interface AgentCard {
         val input: String,
     ) : AgentCard
     data class Fallback(val message: String, val input: String) : AgentCard
+
+    /** A streamed agent turn (agy over ACP); built up from [dev.draco.launcher.agent.TurnEvent]s. */
+    data class Stream(
+        val input: String,
+        val text: String = "",
+        /** Hidden unless "show thinking" is toggled. */
+        val thoughts: String = "",
+        /** Tool-call rows, oldest first, updated in place by id. */
+        val progress: List<ProgressRow> = emptyList(),
+        /** Placeholder chips in Phase 1; rendered inline in Phase 2. */
+        val media: List<MediaChip> = emptyList(),
+        val permission: PermissionPrompt? = null,
+        val status: String? = null,
+        val failed: Failure? = null,
+        val running: Boolean = true,
+    ) : AgentCard {
+        data class Failure(val message: String, val retryable: Boolean)
+    }
 }
+
+data class ProgressRow(val id: String, val title: String, val status: String)
+
+data class MediaChip(val label: String, val kind: String)
+
+/** An agent permission request shown on a [AgentCard.Stream]. */
+data class PermissionPrompt(
+    val req: AcpEvent.PermissionRequest,
+    /** The tool title. */
+    val title: String,
+    /** The shell command, shown in monospace; null for non-shell tools. */
+    val command: String?,
+    /** Null hides "Always allow". */
+    val alwaysKey: String?,
+    /** The program or tool name in "Always allow <label>". */
+    val alwaysLabel: String?,
+    /** Policy says this always asks (shown with a red "risky" tag). */
+    val risky: Boolean,
+    val allowOnceId: String?,
+    val denyId: String?,
+    /** Null while waiting for a tap; then what was chosen. */
+    val answer: String? = null,
+)
+
+enum class PermissionChoice { ONCE, ALWAYS, DENY }
+
+internal fun permissionPromptOf(ev: TurnEvent.Permission): PermissionPrompt {
+    val req = ev.req
+    val key = (ev.decision as? PolicyDecision.Ask)?.allowAlwaysKey
+    val options = req.options
+    return PermissionPrompt(
+        req = req,
+        title = req.toolCall.title.trim().ifEmpty { "Tool" },
+        command = PermissionPolicy.shellCommandOf(req),
+        alwaysKey = key,
+        alwaysLabel = key?.substringAfter(':'),
+        risky = ev.decision is PolicyDecision.AlwaysAsk,
+        allowOnceId = (options.firstOrNull { it.kind == "allow_once" } ?: options.firstOrNull { it.kind.startsWith("allow") })
+            ?.optionId,
+        denyId = (options.firstOrNull { it.kind == "reject_once" } ?: options.firstOrNull { it.kind.startsWith("reject") })
+            ?.optionId,
+    )
+}
+
+internal fun mediaChipOf(block: ContentBlock): MediaChip = when (block) {
+    is ContentBlock.Image -> MediaChip("Image · ${block.mimeType}", "image")
+    is ContentBlock.ResourceLink -> MediaChip(block.name.ifBlank { block.uri.substringAfterLast('/') }, "file")
+    is ContentBlock.Resource -> MediaChip(block.uri.substringAfterLast('/').ifBlank { block.uri }, "file")
+    is ContentBlock.Text -> MediaChip(block.text.take(MEDIA_LABEL_MAX), "text")
+    is ContentBlock.Unknown -> MediaChip(block.type, "other")
+}
+
+private const val MEDIA_LABEL_MAX = 40
 
 /** Item in the home agent chat thread. */
 sealed interface ThreadItem {
@@ -105,6 +186,8 @@ data class HomeUiState(
     val gridApps: List<AppEntry> = emptyList(),
     /** The app whose long-press menu is open; one menu for the whole screen. */
     val menuFor: AppEntry? = null,
+    /** Drives the dot on the brain chip. */
+    val relayHealth: RelayHealth = RelayHealth.DOWN,
 )
 
 class HomeViewModel(
@@ -115,6 +198,8 @@ class HomeViewModel(
     private val commandRouter: AgentRouter,
     private val toolExecutor: StepExecutor,
     private val systemActions: AssistantHandoff,
+    private val engine: TurnEngine,
+    relayHealth: StateFlow<RelayHealth> = MutableStateFlow(RelayHealth.DOWN),
     private val clock: () -> LocalDateTime = { LocalDateTime.now() },
     /** Search and derivation run here, never on the main thread. */
     compute: CoroutineDispatcher = Dispatchers.Default,
@@ -132,7 +217,12 @@ class HomeViewModel(
 
     private val local = MutableStateFlow(Local())
     private var nextTurnId = 1L
-    private var agentJob: Job? = null
+
+    /** One job per turn, so stopping one card never strands another turn's work (Stage 1 finding). */
+    private val turnJobs = mutableMapOf<Long, Job>()
+
+    /** Turns whose engine flow is still being collected (until its Done/Failed). */
+    private val engineTurns = mutableSetOf<Long>()
     private val dismissJobs = mutableMapOf<Long, Job>()
 
     private val _inputResets = MutableStateFlow(0)
@@ -141,8 +231,14 @@ class HomeViewModel(
     val inputResets: StateFlow<Int> = _inputResets
 
     val state: StateFlow<HomeUiState> =
-        combine(appRepository.apps, settingsRepository.settings, local, launchStats.ranked) { apps, settings, l, ranked ->
-            derive(apps, settings, l, ranked)
+        combine(
+            appRepository.apps,
+            settingsRepository.settings,
+            local,
+            launchStats.ranked,
+            relayHealth,
+        ) { apps, settings, l, ranked, health ->
+            derive(apps, settings, l, ranked).copy(relayHealth = health)
         }.flowOn(compute).stateIn(viewModelScope, SharingStarted.Eagerly, HomeUiState())
 
     private fun derive(apps: List<AppEntry>, settings: LauncherSettings, l: Local, ranked: List<String>): HomeUiState {
@@ -221,7 +317,7 @@ class HomeViewModel(
             )
         }
         _inputResets.update { it + 1 }
-        runRoute(turnId, text, history)
+        runTurn(turnId, text, history)
         return turnId
     }
 
@@ -234,7 +330,7 @@ class HomeViewModel(
         val history = historyFrom(thread.subList(0, historyEnd)).takeLast(HISTORY_LIMIT)
         supersedeInFlight()
         setAgentCard(turnId, AgentCard.Working(cloudWorkingLabel(answer.cloudName)))
-        agentJob = viewModelScope.launch {
+        launchTurnJob(turnId) {
             val outcome = commandRouter.askCloud(answer.input, history) { src ->
                 workingLabel(src)?.let { setAgentCard(turnId, AgentCard.Working(it)) }
             }
@@ -249,7 +345,7 @@ class HomeViewModel(
         val confirm = (l.thread.getOrNull(idx) as? ThreadItem.AgentItem)?.card as? AgentCard.Confirm ?: return
         supersedeInFlight()
         setAgentCard(turnId, AgentCard.Working(WORKING_TEXT), actionable = turnId)
-        agentJob = viewModelScope.launch {
+        launchTurnJob(turnId) {
             val texts = toolExecutor.runAll(confirm.steps)
             val done = AgentCard.Done(texts.filter { it.isNotBlank() }.joinToString("\n"))
             finishTurn(turnId, done)
@@ -263,7 +359,7 @@ class HomeViewModel(
         val choose = (l.thread.getOrNull(idx) as? ThreadItem.AgentItem)?.card as? AgentCard.ChooseContact ?: return
         supersedeInFlight()
         setAgentCard(turnId, AgentCard.Working(WORKING_TEXT), actionable = turnId)
-        agentJob = viewModelScope.launch {
+        launchTurnJob(turnId) {
             val chosenStep = toolExecutor.prepareChosen(choose.call, option)
             val card = resolveSteps(choose.input, choose.ready + chosenStep + choose.remaining)
             finishTurn(turnId, card)
@@ -284,23 +380,62 @@ class HomeViewModel(
         val history = historyFrom(thread.subList(0, historyEnd)).takeLast(HISTORY_LIMIT)
         supersedeInFlight()
         setAgentCard(turnId, AgentCard.Working(THINKING_TEXT), actionable = turnId)
-        runRoute(turnId, perm.input, history)
+        runTurn(turnId, perm.input, history)
     }
 
+    /** Cancel on a pending card, or Stop on a running streamed turn. Only that turn is touched. */
     fun onCancelCard(turnId: Long) {
         val l = local.value
-        if (l.actionableTurnId != turnId) return
         val idx = findAgentIndex(l.thread, turnId)
         val card = (l.thread.getOrNull(idx) as? ThreadItem.AgentItem)?.card ?: return
+        if (card is AgentCard.Stream) {
+            if (card.running) stopTurns(listOf(turnId))
+            return
+        }
+        if (l.actionableTurnId != turnId) return
         if (!card.isPending() && card !is AgentCard.Working) return
-        agentJob?.cancel()
-        agentJob = null
+        stopWork(turnId)
         finishTurn(turnId, AgentCard.Status(CANCELLED_TEXT))
     }
 
     fun closeThread() {
         clearJobs()
         local.update { it.copy(thread = emptyList(), actionableTurnId = null, composerOpen = false) }
+    }
+
+    /** A tap on a permission card's Allow once / Always allow / Deny. */
+    fun onPermissionChoice(turnId: Long, choice: PermissionChoice) {
+        val stream = streamCard(turnId) ?: return
+        val prompt = stream.permission ?: return
+        if (!stream.running || prompt.answer != null) return
+        val (optionId, rememberKey, answer) = when (choice) {
+            PermissionChoice.ONCE -> Triple(prompt.allowOnceId, null, "Allowed once")
+            PermissionChoice.ALWAYS -> {
+                val key = prompt.alwaysKey ?: return
+                Triple(prompt.allowOnceId, key, "Always allowed ${prompt.alwaysLabel ?: key}")
+            }
+            PermissionChoice.DENY -> Triple(prompt.denyId, null, "Denied")
+        }
+        updateStream(turnId) { it.copy(permission = prompt.copy(answer = answer)) }
+        viewModelScope.launch { engine.answerPermission(turnId, prompt.req, optionId, rememberKey) }
+    }
+
+    /** Re-runs a failed streamed turn with the same input, in the same card. */
+    fun onRetry(turnId: Long) {
+        val stream = streamCard(turnId) ?: return
+        if (stream.running || stream.failed?.retryable != true) return
+        val thread = local.value.thread
+        val idx = findAgentIndex(thread, turnId)
+        val historyEnd = if (idx > 0 && thread[idx - 1] is ThreadItem.UserMsg) idx - 1 else idx
+        val history = historyFrom(thread.subList(0, historyEnd)).takeLast(HISTORY_LIMIT)
+        supersedeInFlight()
+        setAgentCard(turnId, AgentCard.Working(THINKING_TEXT), actionable = turnId)
+        runTurn(turnId, stream.input, history)
+    }
+
+    /** The brain chip; saved to settings and used from the next turn on. */
+    fun selectBrain(brain: Brain) {
+        viewModelScope.launch { settingsRepository.setBrain(brain) }
     }
 
     fun onAskGemini() {
@@ -311,12 +446,149 @@ class HomeViewModel(
         systemActions.sendToClaude(text)
     }
 
-    private fun runRoute(turnId: Long, input: String, history: List<ChatTurn>) {
-        agentJob = viewModelScope.launch {
-            val outcome = commandRouter.route(input, history) { src ->
-                workingLabel(src)?.let { setAgentCard(turnId, AgentCard.Working(it)) }
+    /** Runs [input] through the engine and folds its events into this turn's card. */
+    private fun runTurn(turnId: Long, input: String, history: List<ChatTurn>) {
+        engineTurns += turnId
+        launchTurnJob(turnId) {
+            try {
+                val brain = settingsRepository.settings.first().brain
+                engine.run(turnId, input, brain, history).collect { ev -> onTurnEvent(turnId, input, ev) }
+            } finally {
+                // Not if a retry already replaced this turn's job.
+                val current = turnJobs[turnId]
+                if (current == null || current === coroutineContext[Job]) engineTurns -= turnId
             }
-            finishTurn(turnId, resolveOutcome(input, outcome))
+        }
+    }
+
+    /** Replaces this turn's job. LAZY so the map holds it before the body runs (Main.immediate). */
+    private fun launchTurnJob(turnId: Long, block: suspend CoroutineScope.() -> Unit) {
+        turnJobs.remove(turnId)?.cancel()
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            try {
+                block()
+            } finally {
+                if (turnJobs[turnId] === coroutineContext[Job]) turnJobs.remove(turnId)
+            }
+        }
+        turnJobs[turnId] = job
+        job.start()
+    }
+
+    private suspend fun onTurnEvent(turnId: Long, input: String, ev: TurnEvent) {
+        val card = agentCard(turnId) ?: return
+        // A stopped, failed or finished card ignores late events (a cancelled turn may still stream a bit).
+        val live = card is AgentCard.Working || (card is AgentCard.Stream && card.running)
+        if (!live) return
+        when (ev) {
+            is TurnEvent.LocalOutcome -> {
+                val resolved = resolveOutcome(input, ev.outcome)
+                val now = agentCard(turnId)
+                if (now is AgentCard.Working || (now is AgentCard.Stream && now.running)) finishTurn(turnId, resolved)
+            }
+            is TurnEvent.Status -> when {
+                ev.text == STOPPED_TEXT -> markStopped(turnId)
+                card is AgentCard.Stream -> updateStream(turnId) { it.copy(status = ev.text) }
+                else -> setAgentCard(turnId, AgentCard.Working(ev.text))
+            }
+            is TurnEvent.TextDelta -> updateStream(turnId, input) { it.copy(text = it.text + ev.text) }
+            is TurnEvent.Thought -> updateStream(turnId, input) { it.copy(thoughts = it.thoughts + ev.text) }
+            is TurnEvent.Progress -> updateStream(turnId, input) { s ->
+                val row = ProgressRow(ev.id, ev.title, ev.status)
+                val at = s.progress.indexOfFirst { it.id == ev.id }
+                s.copy(progress = if (at < 0) s.progress + row else s.progress.toMutableList().apply { this[at] = row })
+            }
+            is TurnEvent.Media -> updateStream(turnId, input) { it.copy(media = it.media + mediaChipOf(ev.block)) }
+            is TurnEvent.Permission -> {
+                updateStream(turnId, input) { it.copy(permission = permissionPromptOf(ev)) }
+                setActionable(turnId)
+            }
+            is TurnEvent.Done -> {
+                if (card is AgentCard.Working) {
+                    finishTurn(turnId, AgentCard.Status(NO_REPLY_TEXT))
+                } else {
+                    updateStream(turnId) { it.copy(running = false, status = null) }
+                    clearActionable(turnId)
+                }
+            }
+            is TurnEvent.Failed -> {
+                updateStream(turnId, input) {
+                    it.copy(running = false, status = null, failed = AgentCard.Stream.Failure(ev.message, ev.retryable))
+                }
+                clearActionable(turnId)
+            }
+        }
+    }
+
+    private fun agentCard(turnId: Long): AgentCard? {
+        val thread = local.value.thread
+        return (thread.getOrNull(findAgentIndex(thread, turnId)) as? ThreadItem.AgentItem)?.card
+    }
+
+    private fun streamCard(turnId: Long): AgentCard.Stream? = agentCard(turnId) as? AgentCard.Stream
+
+    /** Applies [change] to the turn's stream card; a Working card becomes a stream first when [input] is given. */
+    private fun updateStream(turnId: Long, input: String? = null, change: (AgentCard.Stream) -> AgentCard.Stream) {
+        val current = when (val c = agentCard(turnId)) {
+            is AgentCard.Stream -> c
+            is AgentCard.Working -> AgentCard.Stream(input ?: return)
+            else -> return
+        }
+        setAgentCard(turnId, change(current))
+    }
+
+    private fun setActionable(turnId: Long) {
+        local.update { it.copy(actionableTurnId = turnId) }
+    }
+
+    private fun clearActionable(turnId: Long) {
+        local.update { if (it.actionableTurnId == turnId) it.copy(actionableTurnId = null) else it }
+    }
+
+    /** Marks a running card stopped: Working shows "Stopped"; a stream keeps its text with status "Stopped". */
+    private fun markStopped(turnId: Long) {
+        when (val c = agentCard(turnId)) {
+            is AgentCard.Working -> setAgentCard(turnId, AgentCard.Status(STOPPED_TEXT))
+            is AgentCard.Stream -> if (c.running) {
+                val prompt = c.permission?.let { p -> if (p.answer == null) p.copy(answer = CANCELLED_TEXT) else p }
+                setAgentCard(turnId, c.copy(running = false, status = STOPPED_TEXT, permission = prompt))
+            }
+            else -> return
+        }
+        clearActionable(turnId)
+    }
+
+    /** Stops these turns' cards now and their work: engine turns via cancel(), others by cancelling the job. */
+    private fun stopTurns(turnIds: List<Long>) {
+        turnIds.forEach { markStopped(it) }
+        turnIds.forEach { stopWork(it) }
+    }
+
+    private fun stopWork(turnId: Long) {
+        if (turnId !in engineTurns) {
+            turnJobs.remove(turnId)?.cancel()
+            return
+        }
+        cancelEngineTurns(listOf(turnId))
+    }
+
+    /**
+     * Keeps collecting after cancel(): the engine ends the flow once the agent confirms, so late output
+     * can't leak into the next turn (the card already ignores it). Pending permissions are answered
+     * "cancelled" first. If a flow still hasn't ended after [STOP_BACKSTOP_MS], its collector is dropped.
+     */
+    private fun cancelEngineTurns(
+        turnIds: List<Long>,
+        pending: List<Pair<Long, AcpEvent.PermissionRequest>> = emptyList(),
+    ) {
+        val jobs = turnIds.associateWith { turnJobs[it] }
+        viewModelScope.launch {
+            for ((turnId, req) in pending) engine.answerPermission(turnId, req, null, null)
+            for (turnId in turnIds) engine.cancel(turnId)
+            delay(STOP_BACKSTOP_MS)
+            for ((turnId, job) in jobs) {
+                if (job != null && turnJobs[turnId] === job) turnJobs.remove(turnId)?.cancel()
+            }
         }
     }
 
@@ -364,23 +636,13 @@ class HomeViewModel(
         return AgentCard.Done(texts.filter { it.isNotBlank() }.joinToString("\n"))
     }
 
+    /** A new message (or retry/ask-cloud) stops every running turn; their cards show "Stopped". */
     private fun supersedeInFlight() {
-        agentJob?.cancel()
-        agentJob = null
-        local.update { l ->
-            var stoppedId: Long? = null
-            val next = l.thread.map { item ->
-                if (item is ThreadItem.AgentItem && item.card is AgentCard.Working) {
-                    stoppedId = item.turnId
-                    item.copy(card = AgentCard.Status(STOPPED_TEXT))
-                } else {
-                    item
-                }
-            }
-            if (stoppedId == null) return@update l
-            val nextActionable = if (l.actionableTurnId == stoppedId) null else l.actionableTurnId
-            l.copy(thread = next, actionableTurnId = nextActionable)
+        val running = local.value.thread.mapNotNull { item ->
+            val card = (item as? ThreadItem.AgentItem)?.card
+            item.turnId.takeIf { card is AgentCard.Working || (card is AgentCard.Stream && card.running) }
         }
+        stopTurns(running)
     }
 
     private fun finishTurn(turnId: Long, card: AgentCard) {
@@ -436,9 +698,21 @@ class HomeViewModel(
     private fun findAgentIndex(thread: List<ThreadItem>, turnId: Long): Int =
         thread.indexOfFirst { it is ThreadItem.AgentItem && it.turnId == turnId }
 
+    /**
+     * The thread is going away: pending agent permissions are answered "cancelled" (so the agent never
+     * hangs), running engine turns are cancelled, and other work is dropped.
+     */
     private fun clearJobs() {
-        agentJob?.cancel()
-        agentJob = null
+        val pending = local.value.thread.mapNotNull { item ->
+            val stream = (item as? ThreadItem.AgentItem)?.card as? AgentCard.Stream ?: return@mapNotNull null
+            val prompt = stream.permission?.takeIf { stream.running && it.answer == null } ?: return@mapNotNull null
+            item.turnId to prompt.req
+        }
+        val running = engineTurns.toList()
+        if (pending.isNotEmpty() || running.isNotEmpty()) cancelEngineTurns(running, pending)
+        for (turnId in turnJobs.keys.toList()) {
+            if (turnId !in engineTurns) turnJobs.remove(turnId)?.cancel()
+        }
         dismissJobs.values.forEach { it.cancel() }
         dismissJobs.clear()
     }
@@ -459,6 +733,7 @@ class HomeViewModel(
             is ThreadItem.AgentItem -> when (val c = item.card) {
                 is AgentCard.Answer -> ChatTurn(fromUser = false, text = c.text)
                 is AgentCard.Done -> ChatTurn(fromUser = false, text = c.text)
+                is AgentCard.Stream -> c.text.takeIf { !c.running && it.isNotBlank() }?.let { ChatTurn(fromUser = false, text = it) }
                 else -> null
             }
         }
@@ -546,6 +821,10 @@ class HomeViewModel(
         private const val WORKING_TEXT = "Working…"
         private const val STOPPED_TEXT = "Stopped"
         private const val CANCELLED_TEXT = "Cancelled"
+        private const val NO_REPLY_TEXT = "No reply"
+
+        /** After cancel(), give the engine this long to end the flow before dropping the collector. */
+        private const val STOP_BACKSTOP_MS = 5_000L
 
         val Factory: ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
@@ -558,6 +837,8 @@ class HomeViewModel(
                     commandRouter = AppGraph.commandRouter,
                     toolExecutor = AppGraph.toolExecutor,
                     systemActions = AppGraph.systemActions,
+                    engine = AppGraph.turnEngine,
+                    relayHealth = AppGraph.relayManager.health,
                 ) as T
         }
     }

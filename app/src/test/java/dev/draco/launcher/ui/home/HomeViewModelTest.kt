@@ -9,6 +9,9 @@ import dev.draco.launcher.agent.AgentRouter
 import dev.draco.launcher.agent.ChatTurn
 import dev.draco.launcher.agent.Source
 import dev.draco.launcher.agent.ToolCall
+import dev.draco.launcher.agent.TurnEngine
+import dev.draco.launcher.agent.TurnEvent
+import dev.draco.launcher.agent.acp.AcpEvent
 import dev.draco.launcher.agent.exec.AssistantHandoff
 import dev.draco.launcher.agent.exec.ContactOption
 import dev.draco.launcher.agent.exec.PreparedStep
@@ -20,11 +23,13 @@ import dev.draco.launcher.apps.AppRepository
 import dev.draco.launcher.apps.FakeAppSource
 import dev.draco.launcher.apps.LaunchStats
 import dev.draco.launcher.apps.appEntryOf
+import dev.draco.launcher.settings.Brain
 import dev.draco.launcher.settings.SettingsRepository
 import java.time.LocalDateTime
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
@@ -74,6 +79,21 @@ class HomeViewModelTest {
             AgentOutcome.Failure("stub")
     }
 
+    /** The on-device path only: routes through [router] like the real engine does. */
+    private class StubEngine(private val router: AgentRouter) : TurnEngine {
+        override fun run(turnId: Long, input: String, brain: Brain, history: List<ChatTurn>): Flow<TurnEvent> = flow {
+            emit(TurnEvent.LocalOutcome(router.route(input, history) {}))
+            emit(TurnEvent.Done)
+        }
+        override suspend fun answerPermission(
+            turnId: Long,
+            req: AcpEvent.PermissionRequest,
+            optionId: String?,
+            rememberKey: String?,
+        ) = Unit
+        override suspend fun cancel(turnId: Long) = Unit
+    }
+
     private class StubExecutor : StepExecutor {
         override suspend fun prepare(calls: List<ToolCall>, now: LocalDateTime): List<PreparedStep> = emptyList()
         override fun prepareChosen(call: ToolCall, option: ContactOption): PreparedStep =
@@ -117,6 +137,7 @@ class HomeViewModelTest {
         val vm = HomeViewModel(
             repo, settings, actions, stats,
             router, StubExecutor(), StubHandoff(),
+            engine = StubEngine(router),
             compute = dispatcher,
         )
         runCurrent()

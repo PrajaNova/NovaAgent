@@ -1,6 +1,7 @@
 package dev.draco.launcher.ui.home
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,12 +22,18 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -71,6 +78,8 @@ fun AgentCardView(
     onAskGemini: () -> Unit,
     onSendToClaude: (String) -> Unit,
     modifier: Modifier = Modifier,
+    onPermissionChoice: (PermissionChoice) -> Unit = {},
+    onRetry: () -> Unit = {},
 ) {
     val g = LocalGlass.current
     val compact = (card is AgentCard.Done && card.collapsed) || card is AgentCard.Status
@@ -218,6 +227,8 @@ fun AgentCardView(
                     }
                 }
 
+                is AgentCard.Stream -> StreamCardBody(card, onPermissionChoice, onRetry, onStop = onCancel)
+
                 is AgentCard.Fallback -> {
                     Text(card.message, color = g.fg, fontSize = 15.sp, lineHeight = 21.sp)
                     Spacer(Modifier.height(14.dp))
@@ -265,4 +276,228 @@ private fun sourceLabel(source: Source): String = when (source) {
     Source.CLOUD_CLAUDE -> "Claude"
     Source.CLOUD_GEMINI -> "Gemini"
     Source.TERMUX_AGY -> "Antigravity (Termux)"
+}
+
+private val RiskyRed = Color(0xFFE5484D)
+
+/** Body of a streamed agent turn: status, thinking, progress rows, text, media chips, permission, failure. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun StreamCardBody(
+    card: AgentCard.Stream,
+    onPermissionChoice: (PermissionChoice) -> Unit,
+    onRetry: () -> Unit,
+    onStop: () -> Unit,
+) {
+    val g = LocalGlass.current
+    var showThinking by rememberSaveable { mutableStateOf(false) }
+    var progressExpanded by rememberSaveable { mutableStateOf(true) }
+
+    val statusLine = card.status ?: if (card.running && card.text.isEmpty() && card.permission == null) "Working…" else null
+    if (statusLine != null) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (card.running) {
+                CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 1.5.dp, color = g.accent)
+                Spacer(Modifier.width(8.dp))
+            }
+            Text(statusLine, color = g.fgMuted, fontSize = 13.sp)
+        }
+        Spacer(Modifier.height(8.dp))
+    }
+
+    if (card.thoughts.isNotBlank()) {
+        Text(
+            if (showThinking) "Hide thinking" else "Show thinking",
+            color = g.fgMuted,
+            fontSize = 12.sp,
+            fontFamily = FontFamily.Monospace,
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(role = Role.Button) { showThinking = !showThinking }
+                .padding(vertical = 4.dp),
+        )
+        if (showThinking) {
+            Text(
+                card.thoughts,
+                color = g.fgMuted,
+                fontSize = 13.sp,
+                fontStyle = FontStyle.Italic,
+                lineHeight = 18.sp,
+                modifier = Modifier.padding(bottom = 6.dp),
+            )
+        }
+        Spacer(Modifier.height(4.dp))
+    }
+
+    if (card.progress.isNotEmpty()) {
+        val rows = if (progressExpanded) card.progress else listOf(card.progress.last())
+        if (card.progress.size > 1) {
+            Text(
+                "${card.progress.size} steps " + if (progressExpanded) "▴" else "▾",
+                color = g.fgMuted,
+                fontSize = 12.sp,
+                fontFamily = FontFamily.Monospace,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(role = Role.Button) { progressExpanded = !progressExpanded }
+                    .padding(vertical = 4.dp),
+            )
+        }
+        for (row in rows) ProgressRowView(row, card.running)
+        Spacer(Modifier.height(8.dp))
+    }
+
+    card.permission?.let { prompt ->
+        PermissionBlock(prompt, enabled = card.running, onChoice = onPermissionChoice)
+        Spacer(Modifier.height(10.dp))
+    }
+
+    if (card.text.isNotEmpty()) {
+        Text(card.text, color = g.fg, fontSize = 15.sp, lineHeight = 21.sp)
+    }
+
+    if (card.media.isNotEmpty()) {
+        Spacer(Modifier.height(10.dp))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            for (chip in card.media) {
+                Text(
+                    chip.label,
+                    color = g.fg,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(g.circle)
+                        .border(1.dp, g.circleBorder, RoundedCornerShape(50))
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                )
+            }
+        }
+    }
+
+    card.failed?.let { failure ->
+        if (card.text.isNotEmpty() || card.progress.isNotEmpty()) Spacer(Modifier.height(10.dp))
+        Text(failure.message, color = g.fg, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+        if (failure.retryable) {
+            Spacer(Modifier.height(10.dp))
+            PillButton("Retry", onClick = onRetry, primary = true)
+        }
+    }
+
+    // Stop while running; hidden while a permission waits (Deny is the answer there).
+    if (card.running && card.permission?.let { it.answer != null } != false) {
+        Spacer(Modifier.height(10.dp))
+        Text(
+            "Stop",
+            color = g.fgMuted,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier
+                .clip(RoundedCornerShape(50))
+                .border(1.dp, g.fg.copy(alpha = 0.25f), RoundedCornerShape(50))
+                .clickable(role = Role.Button, onClick = onStop)
+                .padding(horizontal = 12.dp, vertical = 5.dp),
+        )
+    }
+}
+
+@Composable
+private fun ProgressRowView(row: ProgressRow, turnRunning: Boolean) {
+    val g = LocalGlass.current
+    Row(Modifier.padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(16.dp), contentAlignment = Alignment.Center) {
+            when {
+                row.status == "completed" -> Icon(GlassIcons.Check, null, tint = g.accent, modifier = Modifier.size(14.dp))
+                row.status == "failed" -> Icon(GlassIcons.Close, null, tint = RiskyRed, modifier = Modifier.size(14.dp))
+                turnRunning -> CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp, color = g.fgMuted)
+                else -> Box(Modifier.size(6.dp).clip(CircleShape).background(g.fgMuted))
+            }
+        }
+        Spacer(Modifier.width(8.dp))
+        Text(
+            row.title,
+            color = if (row.status == "completed") g.fgMuted else g.fg,
+            fontSize = 13.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/** "agy wants to use <tool>": command in monospace, Allow once / Always allow <x> / Deny. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PermissionBlock(prompt: PermissionPrompt, enabled: Boolean, onChoice: (PermissionChoice) -> Unit) {
+    val g = LocalGlass.current
+    val shape = RoundedCornerShape(16.dp)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(g.circle)
+            .border(1.dp, if (prompt.risky) RiskyRed.copy(alpha = 0.6f) else g.circleBorder, shape)
+            .padding(12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                prompt.title,
+                color = g.fg,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            if (prompt.risky) {
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    "risky",
+                    color = Color.White,
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(RiskyRed)
+                        .padding(horizontal = 7.dp, vertical = 1.dp),
+                )
+            }
+        }
+        prompt.command?.let { cmd ->
+            Spacer(Modifier.height(8.dp))
+            Text(
+                cmd,
+                color = g.fg,
+                fontSize = 13.sp,
+                fontFamily = FontFamily.Monospace,
+                lineHeight = 18.sp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color.Black.copy(alpha = 0.25f))
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        val answer = prompt.answer
+        if (answer != null || !enabled) {
+            Text(answer ?: "Not answered", color = g.fgMuted, fontSize = 13.sp)
+        } else {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                PillButton("Allow once", onClick = { onChoice(PermissionChoice.ONCE) }, primary = true)
+                if (prompt.alwaysKey != null) {
+                    PillButton(
+                        "Always allow ${prompt.alwaysLabel ?: prompt.alwaysKey}",
+                        onClick = { onChoice(PermissionChoice.ALWAYS) },
+                        primary = false,
+                    )
+                }
+                PillButton("Deny", onClick = { onChoice(PermissionChoice.DENY) }, primary = false)
+            }
+        }
+    }
 }

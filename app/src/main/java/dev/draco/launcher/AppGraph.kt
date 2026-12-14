@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.datastore.preferences.preferencesDataStore
 import dev.draco.launcher.agent.AgentEngine
 import dev.draco.launcher.agent.AgentService
+import dev.draco.launcher.agent.TurnEngine
 import dev.draco.launcher.agent.exec.ContactResolver
 import dev.draco.launcher.agent.CommandRouter
 import dev.draco.launcher.agent.LocalParser
@@ -106,6 +107,9 @@ object AppGraph {
             onTurnStarted = { AgentService.start(appContext) },
         )
     }
+
+    /** What the chat runs turns on: [agentEngine], or the scripted fake in `-PfakeAgent` debug builds. */
+    val turnEngine: TurnEngine by lazy { DebugAgent.engine() ?: agentEngine }
 
     /** ACP reader/writer loops and cancel grace timers; off the main thread. */
     private val agentScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)

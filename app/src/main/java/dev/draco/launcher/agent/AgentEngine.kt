@@ -54,6 +54,18 @@ sealed interface TurnEvent {
     data class Failed(val message: String, val retryable: Boolean) : TurnEvent
 }
 
+/** What the chat needs from [AgentEngine]; a seam for UI tests and the debug fake engine. */
+interface TurnEngine {
+    /** Streams one turn; ends with exactly one [TurnEvent.Done] or [TurnEvent.Failed]. */
+    fun run(turnId: Long, input: String, brain: Brain, history: List<ChatTurn>): Flow<TurnEvent>
+
+    /** Answers a surfaced [TurnEvent.Permission]. A null [optionId] answers "cancelled". */
+    suspend fun answerPermission(turnId: Long, req: AcpEvent.PermissionRequest, optionId: String?, rememberKey: String?)
+
+    /** Stops a running turn; its flow then ends with Status("Stopped") and Done. */
+    suspend fun cancel(turnId: Long)
+}
+
 /**
  * Runs chat turns: the local parser first, then agy over ACP (streaming) or the on-device router.
  *
@@ -72,7 +84,7 @@ class AgentEngine(
     private val onTurnStarted: () -> Unit = {},
     private val cwd: String = DEFAULT_CWD,
     private val mcpUrl: String = DEFAULT_MCP_URL,
-) {
+) : TurnEngine {
     private class TrackedTransport(private val inner: AcpTransport) : AcpTransport {
         private val lostFlag = AtomicBoolean(false)
         val lost: Boolean get() = lostFlag.get()
@@ -116,7 +128,7 @@ class AgentEngine(
 
     @Volatile private var lastBrain: Brain? = null
 
-    fun run(turnId: Long, input: String, brain: Brain, history: List<ChatTurn>): Flow<TurnEvent> = channelFlow {
+    override fun run(turnId: Long, input: String, brain: Brain, history: List<ChatTurn>): Flow<TurnEvent> = channelFlow {
         localParser.parse(input, clock())?.let { calls ->
             send(TurnEvent.LocalOutcome(AgentOutcome.Actions(calls, Source.LOCAL)))
             send(TurnEvent.Done)
@@ -143,8 +155,7 @@ class AgentEngine(
         }
     }
 
-    /** Answers a surfaced [TurnEvent.Permission]. A null [optionId] answers "cancelled". */
-    suspend fun answerPermission(
+    override suspend fun answerPermission(
         turnId: Long,
         req: AcpEvent.PermissionRequest,
         optionId: String?,
@@ -158,7 +169,7 @@ class AgentEngine(
     }
 
     /** Stops a running turn: answers pending permissions "cancelled" and sends `session/cancel`. */
-    suspend fun cancel(turnId: Long) {
+    override suspend fun cancel(turnId: Long) {
         cancelCtx(turns[turnId] ?: return)
     }
 

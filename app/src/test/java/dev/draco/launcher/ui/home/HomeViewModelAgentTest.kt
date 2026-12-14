@@ -6,8 +6,13 @@ import androidx.datastore.preferences.core.emptyPreferences
 import dev.draco.launcher.agent.AgentOutcome
 import dev.draco.launcher.agent.AgentRouter
 import dev.draco.launcher.agent.ChatTurn
+import dev.draco.launcher.agent.PolicyDecision
 import dev.draco.launcher.agent.Source
 import dev.draco.launcher.agent.ToolCall
+import dev.draco.launcher.agent.TurnEngine
+import dev.draco.launcher.agent.TurnEvent
+import dev.draco.launcher.agent.acp.AcpEvent
+import dev.draco.launcher.agent.acp.PermissionOption
 import dev.draco.launcher.agent.exec.AssistantHandoff
 import dev.draco.launcher.agent.exec.ContactOption
 import dev.draco.launcher.agent.exec.PreparedStep
@@ -18,26 +23,35 @@ import dev.draco.launcher.apps.AppRepository
 import dev.draco.launcher.apps.FakeAppSource
 import dev.draco.launcher.apps.LaunchStats
 import dev.draco.launcher.apps.appEntryOf
+import dev.draco.launcher.settings.Brain
 import dev.draco.launcher.settings.CloudProvider
 import dev.draco.launcher.settings.SettingsRepository
 import java.time.LocalDateTime
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -106,6 +120,59 @@ class HomeViewModelAgentTest {
             }
     }
 
+    /**
+     * Inputs with a [script] stream its events (a turn ends on Done/Failed); any other input runs the
+     * on-device path through [router], like [dev.draco.launcher.agent.AgentEngine] does.
+     */
+    private class FakeEngine(private val router: FakeRouter) : TurnEngine {
+        data class Answer(val turnId: Long, val req: AcpEvent.PermissionRequest, val optionId: String?, val rememberKey: String?)
+
+        val scripts = mutableMapOf<String, Channel<TurnEvent>>()
+        val runs = mutableListOf<Pair<Long, String>>()
+        val brains = mutableListOf<Brain>()
+        val cancels = mutableListOf<Long>()
+        val answers = mutableListOf<Answer>()
+
+        fun script(input: String): Channel<TurnEvent> = Channel<TurnEvent>(Channel.UNLIMITED).also { scripts[input] = it }
+
+        override fun run(turnId: Long, input: String, brain: Brain, history: List<ChatTurn>): Flow<TurnEvent> = channelFlow {
+            runs += turnId to input
+            brains += brain
+            val script = scripts[input]
+            if (script != null) {
+                for (ev in script) {
+                    send(ev)
+                    if (ev is TurnEvent.Done || ev is TurnEvent.Failed) break
+                }
+                return@channelFlow
+            }
+            val outcome = router.route(input, history) { src ->
+                val label = when (src) {
+                    Source.NANO -> "Thinking…"
+                    Source.CLOUD_CLAUDE -> "Asking Claude…"
+                    Source.CLOUD_GEMINI -> "Asking Gemini…"
+                    else -> null
+                }
+                label?.let { trySend(TurnEvent.Status(it)) }
+            }
+            send(TurnEvent.LocalOutcome(outcome))
+            send(TurnEvent.Done)
+        }
+
+        override suspend fun answerPermission(
+            turnId: Long,
+            req: AcpEvent.PermissionRequest,
+            optionId: String?,
+            rememberKey: String?,
+        ) {
+            answers += Answer(turnId, req, optionId, rememberKey)
+        }
+
+        override suspend fun cancel(turnId: Long) {
+            cancels += turnId
+        }
+    }
+
     private class FakeHandoff : AssistantHandoff {
         var geminiCalls = 0
         var sentText: String? = null
@@ -122,6 +189,7 @@ class HomeViewModelAgentTest {
     private lateinit var router: FakeRouter
     private lateinit var executor: FakeExecutor
     private lateinit var handoff: FakeHandoff
+    private lateinit var engine: FakeEngine
 
     @Before fun setUp() {
         Dispatchers.setMain(dispatcher)
@@ -130,6 +198,7 @@ class HomeViewModelAgentTest {
         router = FakeRouter()
         executor = FakeExecutor()
         handoff = FakeHandoff()
+        engine = FakeEngine(router)
     }
 
     @After fun tearDown() { Dispatchers.resetMain() }
@@ -145,6 +214,7 @@ class HomeViewModelAgentTest {
             commandRouter = router,
             toolExecutor = executor,
             systemActions = handoff,
+            engine = engine,
             clock = { LocalDateTime.of(2026, 12, 14, 9, 0) },
             compute = dispatcher,
         )
@@ -627,5 +697,293 @@ class HomeViewModelAgentTest {
             ),
             vm.state.value.thread,
         )
+    }
+
+    // ---- Stage 2: streaming agent turns ----
+
+    private fun shellPermission(command: String, id: Int = 7) = AcpEvent.PermissionRequest(
+        requestId = JsonPrimitive(id),
+        toolCall = AcpEvent.ToolCall(
+            id = "tc$id",
+            title = "phone_shell",
+            kind = "execute",
+            status = "pending",
+            rawInput = buildJsonObject { put("command", command) },
+        ),
+        options = listOf(
+            PermissionOption("allow-1", "Allow", "allow_once"),
+            PermissionOption("always-1", "Always", "allow_always"),
+            PermissionOption("deny-1", "Deny", "reject_once"),
+        ),
+    )
+
+    private fun HomeViewModel.cardOf(turnId: Long): AgentCard =
+        (state.value.thread.last { it is ThreadItem.AgentItem && it.turnId == turnId } as ThreadItem.AgentItem).card
+
+    private fun TestScope.send(vm: HomeViewModel, text: String): Long {
+        vm.onQueryChange(text); runCurrent()
+        vm.onSubmit(); runCurrent()
+        return vm.state.value.thread.last().turnId
+    }
+
+    @Test fun streamingAccumulatesText() = runTest(dispatcher) {
+        val script = engine.script("hi agy")
+        val vm = vm()
+        val turn = send(vm, "hi agy")
+        script.send(TurnEvent.TextDelta("Hel")); runCurrent()
+        script.send(TurnEvent.TextDelta("lo")); runCurrent()
+        val card = vm.cardOf(turn) as AgentCard.Stream
+        assertEquals("Hello", card.text)
+        assertTrue(card.running)
+        script.send(TurnEvent.Done); runCurrent()
+        val done = vm.cardOf(turn) as AgentCard.Stream
+        assertEquals("Hello", done.text)
+        assertFalse(done.running)
+    }
+
+    @Test fun thoughtsAndMediaKeptSeparateFromText() = runTest(dispatcher) {
+        val script = engine.script("think")
+        val vm = vm()
+        val turn = send(vm, "think")
+        script.send(TurnEvent.Thought("pondering")); runCurrent()
+        script.send(TurnEvent.TextDelta("Answer")); runCurrent()
+        script.send(
+            TurnEvent.Media(dev.draco.launcher.agent.acp.ContentBlock.ResourceLink("file:///sdcard/a.pdf", "a.pdf")),
+        ); runCurrent()
+        val card = vm.cardOf(turn) as AgentCard.Stream
+        assertEquals("Answer", card.text)
+        assertEquals("pondering", card.thoughts)
+        assertEquals(listOf("a.pdf"), card.media.map { it.label })
+    }
+
+    @Test fun progressRowsUpdateInPlace() = runTest(dispatcher) {
+        val script = engine.script("find pdfs")
+        val vm = vm()
+        val turn = send(vm, "find pdfs")
+        script.send(TurnEvent.Progress("id1", "Searching", "in_progress")); runCurrent()
+        script.send(TurnEvent.Progress("id2", "Reading", "in_progress")); runCurrent()
+        script.send(TurnEvent.Progress("id1", "Searching", "completed")); runCurrent()
+        val card = vm.cardOf(turn) as AgentCard.Stream
+        assertEquals(listOf("id1", "id2"), card.progress.map { it.id })
+        assertEquals("completed", card.progress.first().status)
+        assertEquals("Searching", card.progress.first().title)
+    }
+
+    @Test fun newMessageStopsRunningTurn() = runTest(dispatcher) {
+        val s1 = engine.script("first")
+        val s2 = engine.script("second")
+        val vm = vm()
+        val t1 = send(vm, "first")
+        s1.send(TurnEvent.TextDelta("one")); runCurrent()
+        val t2 = send(vm, "second")
+        assertEquals(listOf(t1), engine.cancels)
+        val c1 = vm.cardOf(t1) as AgentCard.Stream
+        assertEquals("Stopped", c1.status)
+        assertFalse(c1.running)
+        // The cancelled turn may still forward a late delta to its old collector: ignored.
+        s1.send(TurnEvent.TextDelta(" late")); runCurrent()
+        assertEquals("one", (vm.cardOf(t1) as AgentCard.Stream).text)
+        s2.send(TurnEvent.TextDelta("two")); runCurrent()
+        val c2 = vm.cardOf(t2) as AgentCard.Stream
+        assertEquals("two", c2.text)
+        assertTrue(c2.running)
+    }
+
+    @Test fun cancelOnOneCardDoesNotStrandOther() = runTest(dispatcher) {
+        settings.setCloudProvider(CloudProvider.CLAUDE)
+        val cloudGate = CompletableDeferred<AgentOutcome>()
+        router.nextRoute = { input, _, _ ->
+            if (input == "capital of peru") {
+                AgentOutcome.Answer("Lima (nano)", Source.NANO, canAskCloud = true)
+            } else {
+                AgentOutcome.Actions(listOf(ToolCall("message", mapOf("who" to "mom", "text" to "hi"))), Source.LOCAL)
+            }
+        }
+        router.nextCloud = { _, _, _ -> cloudGate.await() }
+        executor.nextPrepare = { listOf(PreparedStep.Ready("Text Mom: hi", needsConfirm = true) { "Texting Mom" }) }
+        val vm = vm()
+        val t1 = send(vm, "capital of peru")
+        val t2 = send(vm, "text mom hi")
+        assertTrue(vm.cardOf(t2) is AgentCard.Confirm)
+
+        vm.onAskCloud(t1); runCurrent()
+        assertTrue(vm.cardOf(t1) is AgentCard.Working)
+        vm.onCancelCard(t2); runCurrent()
+        assertEquals(AgentCard.Status("Cancelled"), vm.cardOf(t2))
+
+        cloudGate.complete(AgentOutcome.Answer("Lima (claude)", Source.CLOUD_CLAUDE, canAskCloud = false))
+        runCurrent()
+        assertEquals("Lima (claude)", (vm.cardOf(t1) as AgentCard.Answer).text)
+    }
+
+    @Test fun permissionCardShowsToolAndCommand() = runTest(dispatcher) {
+        val script = engine.script("list pdfs")
+        val vm = vm()
+        val turn = send(vm, "list pdfs")
+        script.send(TurnEvent.Permission(shellPermission("fd -e pdf"), PolicyDecision.Ask("prog:fd"))); runCurrent()
+        val perm = (vm.cardOf(turn) as AgentCard.Stream).permission!!
+        assertEquals("phone_shell", perm.title)
+        assertEquals("fd -e pdf", perm.command)
+        assertEquals("prog:fd", perm.alwaysKey)
+        assertEquals("fd", perm.alwaysLabel)
+        assertFalse(perm.risky)
+        assertNull(perm.answer)
+        assertEquals(turn, vm.state.value.actionableTurnId)
+    }
+
+    @Test fun allowAlwaysRemembersKey() = runTest(dispatcher) {
+        val script = engine.script("list pdfs")
+        val vm = vm()
+        val turn = send(vm, "list pdfs")
+        val req = shellPermission("fd -e pdf")
+        script.send(TurnEvent.Permission(req, PolicyDecision.Ask("prog:fd"))); runCurrent()
+        vm.onPermissionChoice(turn, PermissionChoice.ALWAYS); runCurrent()
+        assertEquals(listOf(FakeEngine.Answer(turn, req, "allow-1", "prog:fd")), engine.answers)
+        val perm = (vm.cardOf(turn) as AgentCard.Stream).permission!!
+        assertNotNull(perm.answer)
+        // A second tap does nothing.
+        vm.onPermissionChoice(turn, PermissionChoice.ONCE); runCurrent()
+        assertEquals(1, engine.answers.size)
+    }
+
+    @Test fun allowOnceAndDenyUseMatchingOptions() = runTest(dispatcher) {
+        val script = engine.script("two asks")
+        val vm = vm()
+        val turn = send(vm, "two asks")
+        val req1 = shellPermission("ls /sdcard", id = 1)
+        val req2 = shellPermission("ls /sdcard/Download", id = 2)
+        script.send(TurnEvent.Permission(req1, PolicyDecision.Ask("prog:ls"))); runCurrent()
+        vm.onPermissionChoice(turn, PermissionChoice.ONCE); runCurrent()
+        script.send(TurnEvent.Permission(req2, PolicyDecision.Ask("prog:ls"))); runCurrent()
+        vm.onPermissionChoice(turn, PermissionChoice.DENY); runCurrent()
+        assertEquals(
+            listOf(
+                FakeEngine.Answer(turn, req1, "allow-1", null),
+                FakeEngine.Answer(turn, req2, "deny-1", null),
+            ),
+            engine.answers,
+        )
+    }
+
+    @Test fun alwaysAskHasNoAlwaysButton() = runTest(dispatcher) {
+        val script = engine.script("clean up")
+        val vm = vm()
+        val turn = send(vm, "clean up")
+        val req = shellPermission("rm -rf /sdcard/tmp")
+        script.send(TurnEvent.Permission(req, PolicyDecision.AlwaysAsk)); runCurrent()
+        val perm = (vm.cardOf(turn) as AgentCard.Stream).permission!!
+        assertNull(perm.alwaysKey)
+        assertTrue(perm.risky)
+        vm.onPermissionChoice(turn, PermissionChoice.ALWAYS); runCurrent()
+        assertTrue(engine.answers.isEmpty())
+    }
+
+    @Test fun closingThreadCancelsPendingPermission() = runTest(dispatcher) {
+        val script = engine.script("list pdfs")
+        val vm = vm()
+        val turn = send(vm, "list pdfs")
+        val req = shellPermission("fd -e pdf")
+        script.send(TurnEvent.Permission(req, PolicyDecision.Ask("prog:fd"))); runCurrent()
+        vm.onHomePressed(); runCurrent()
+        assertEquals(listOf(FakeEngine.Answer(turn, req, null, null)), engine.answers)
+        assertTrue(turn in engine.cancels)
+        assertTrue(vm.state.value.thread.isEmpty())
+    }
+
+    @Test fun closeThreadButtonAlsoCancelsPendingPermission() = runTest(dispatcher) {
+        val script = engine.script("list pdfs")
+        val vm = vm()
+        val turn = send(vm, "list pdfs")
+        val req = shellPermission("fd -e pdf")
+        script.send(TurnEvent.Permission(req, PolicyDecision.Ask("prog:fd"))); runCurrent()
+        vm.closeThread(); runCurrent()
+        assertEquals(listOf(FakeEngine.Answer(turn, req, null, null)), engine.answers)
+    }
+
+    @Test fun failedRetryReRunsSameInput() = runTest(dispatcher) {
+        val script = engine.script("summarise downloads")
+        val vm = vm()
+        val turn = send(vm, "summarise downloads")
+        script.send(TurnEvent.TextDelta("Part")); runCurrent()
+        script.send(TurnEvent.Failed("agy stopped unexpectedly", retryable = true)); runCurrent()
+        val failed = vm.cardOf(turn) as AgentCard.Stream
+        assertEquals("agy stopped unexpectedly", failed.failed?.message)
+        assertTrue(failed.failed!!.retryable)
+        assertFalse(failed.running)
+
+        engine.script("summarise downloads")
+        vm.onRetry(turn); runCurrent()
+        assertEquals(listOf(turn to "summarise downloads", turn to "summarise downloads"), engine.runs)
+        assertTrue(vm.cardOf(turn) is AgentCard.Working)
+    }
+
+    @Test fun failureBeforeAnyOutputStillOffersRetry() = runTest(dispatcher) {
+        val script = engine.script("hello")
+        val vm = vm()
+        val turn = send(vm, "hello")
+        script.send(TurnEvent.Failed("Couldn't reach agy: relay not ready", retryable = true)); runCurrent()
+        val card = vm.cardOf(turn) as AgentCard.Stream
+        assertEquals("Couldn't reach agy: relay not ready", card.failed?.message)
+        assertEquals("hello", card.input)
+    }
+
+    @Test fun statusLineShowsOnStreamCard() = runTest(dispatcher) {
+        val script = engine.script("hello")
+        val vm = vm()
+        val turn = send(vm, "hello")
+        script.send(TurnEvent.Status("Starting agy…")); runCurrent()
+        assertEquals(AgentCard.Working("Starting agy…"), vm.cardOf(turn))
+        script.send(TurnEvent.TextDelta("Hi")); runCurrent()
+        script.send(TurnEvent.Status("Still working…")); runCurrent()
+        assertEquals("Still working…", (vm.cardOf(turn) as AgentCard.Stream).status)
+    }
+
+    @Test fun stopButtonCancelsOnlyThatTurn() = runTest(dispatcher) {
+        val script = engine.script("long task")
+        val vm = vm()
+        val turn = send(vm, "long task")
+        script.send(TurnEvent.TextDelta("Working on it")); runCurrent()
+        vm.onCancelCard(turn); runCurrent()
+        assertEquals(listOf(turn), engine.cancels)
+        val card = vm.cardOf(turn) as AgentCard.Stream
+        assertEquals("Stopped", card.status)
+        assertFalse(card.running)
+    }
+
+    @Test fun brainChipPersists() = runTest(dispatcher) {
+        val vm = vm()
+        vm.selectBrain(Brain.AGY); runCurrent()
+        assertEquals(Brain.AGY, settings.settings.first().brain)
+        assertEquals(Brain.AGY, vm.state.value.settings.brain)
+        send(vm, "hello")
+        assertEquals(Brain.AGY, engine.brains.last())
+    }
+
+    @Test fun finishedStreamTextIsHistoryForNextTurn() = runTest(dispatcher) {
+        val script = engine.script("first")
+        router.nextRoute = { _, _, _ -> AgentOutcome.Answer("ok", Source.NANO, false) }
+        val vm = vm()
+        send(vm, "first")
+        script.send(TurnEvent.TextDelta("streamed reply")); runCurrent()
+        script.send(TurnEvent.Done); runCurrent()
+        send(vm, "second")
+        assertEquals(
+            listOf(ChatTurn(true, "first"), ChatTurn(false, "streamed reply")),
+            router.routeCalls.last().second,
+        )
+    }
+
+    @Test fun turnThatFinishesWithoutSuspendingWorksOnImmediateMain() = runTest(dispatcher) {
+        // Production Main is immediate: a turn may run to completion inside launch() itself.
+        Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
+        router.nextRoute = { _, _, _ ->
+            AgentOutcome.Actions(listOf(ToolCall("set_timer", mapOf("seconds" to "60"))), Source.LOCAL)
+        }
+        executor.nextPrepare = { listOf(PreparedStep.Ready("Set timer", needsConfirm = false) { "Timer set" }) }
+        val vm = vm()
+        val turn = send(vm, "timer 1 min")
+        assertEquals(AgentCard.Done("Timer set"), vm.cardOf(turn))
+        val turn2 = send(vm, "timer again")
+        assertEquals(AgentCard.Done("Timer set"), vm.cardOf(turn2))
     }
 }

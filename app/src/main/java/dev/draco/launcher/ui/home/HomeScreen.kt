@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -59,6 +60,9 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -77,10 +81,14 @@ import dev.chrisbanes.haze.rememberHazeState
 import dev.draco.launcher.agent.exec.ContactOption
 import dev.draco.launcher.agent.exec.SystemActions
 import dev.draco.launcher.apps.AppEntry
+import dev.draco.launcher.agent.relay.RelayHealth
 import dev.draco.launcher.apps.AppIconLoader
+import dev.draco.launcher.settings.Brain
 import dev.draco.launcher.settings.MAX_FAVORITES
 import dev.draco.launcher.ui.glass.AppTile
 import dev.draco.launcher.ui.glass.Backdrop
+import dev.draco.launcher.ui.glass.GlassChip
+import dev.draco.launcher.ui.glass.GlassPill
 import dev.draco.launcher.ui.glass.GlassIcons
 import dev.draco.launcher.ui.glass.LocalAppIconLoader
 import dev.draco.launcher.ui.glass.LocalHazeState
@@ -161,6 +169,7 @@ fun HomeScreen(
             is AgentCard.Done -> c.text
             is AgentCard.Confirm -> "Confirm: ${c.lines.joinToString(", ")}"
             is AgentCard.Fallback -> c.message
+            is AgentCard.Stream -> if (c.running) null else c.failed?.message ?: c.text
             else -> null
         } ?: return@LaunchedEffect
         spokenTurnId = targetId
@@ -251,6 +260,9 @@ fun HomeScreen(
                             voice.stopSpeaking()
                             vm.closeThread()
                         },
+                        onSelectBrain = vm::selectBrain,
+                        onPermissionChoice = vm::onPermissionChoice,
+                        onRetry = vm::onRetry,
                         onAskCloud = vm::onAskCloud,
                         onConfirm = vm::onConfirm,
                         onCancelCard = vm::onCancelCard,
@@ -308,6 +320,9 @@ private fun HomeContent(
     onMic: () -> Unit,
     onLongPressBar: () -> Unit,
     onCloseThread: () -> Unit,
+    onSelectBrain: (Brain) -> Unit,
+    onPermissionChoice: (Long, PermissionChoice) -> Unit,
+    onRetry: (Long) -> Unit,
     onAskCloud: (Long) -> Unit,
     onConfirm: (Long) -> Unit,
     onCancelCard: (Long) -> Unit,
@@ -379,7 +394,14 @@ private fun HomeContent(
             }
         }
         if (state.thread.isNotEmpty()) {
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(10.dp))
+            BrainChip(
+                brain = state.settings.brain,
+                health = state.relayHealth,
+                onSelect = onSelectBrain,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+            Spacer(Modifier.height(4.dp))
             LazyColumn(
                 state = listState,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -409,6 +431,8 @@ private fun HomeContent(
                             onRequestPermission = { perm -> onRequestPermission(item.turnId, perm) },
                             onAskGemini = onAskGemini,
                             onSendToClaude = onSendToClaude,
+                            onPermissionChoice = { onPermissionChoice(item.turnId, it) },
+                            onRetry = { onRetry(item.turnId) },
                         )
                     }
                 }
@@ -447,6 +471,52 @@ private fun HomeContent(
             modifier = Modifier.padding(bottom = 12.dp),
         )
     }
+}
+
+/**
+ * "Auto ▾" at the top of an open thread: tap to pick Auto / agy / On-device. The dot shows relay
+ * health: green READY, amber STARTING, grey otherwise.
+ */
+@Composable
+private fun BrainChip(brain: Brain, health: RelayHealth, onSelect: (Brain) -> Unit, modifier: Modifier = Modifier) {
+    val g = LocalGlass.current
+    var open by remember { mutableStateOf(false) }
+    val dot = when (health) {
+        RelayHealth.READY -> Color(0xFF3DD68C)
+        RelayHealth.STARTING -> Color(0xFFF5A524)
+        else -> g.fgMuted.copy(alpha = 0.6f)
+    }
+    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        GlassPill(
+            onClick = { open = !open },
+            contentPadding = PaddingValues(horizontal = 14.dp),
+            modifier = Modifier.semantics { contentDescription = "Brain: ${brainLabel(brain)}, agy relay ${health.name.lowercase()}" },
+        ) {
+            Box(Modifier.size(8.dp).clip(CircleShape).background(dot))
+            Spacer(Modifier.width(8.dp))
+            Text(brainLabel(brain), color = g.fg, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.width(4.dp))
+            Text(if (open) "▴" else "▾", color = g.fgMuted, fontSize = 11.sp)
+        }
+        if (open) {
+            for (b in Brain.entries) {
+                GlassChip(
+                    text = brainLabel(b),
+                    selected = b == brain,
+                    onClick = {
+                        onSelect(b)
+                        open = false
+                    },
+                )
+            }
+        }
+    }
+}
+
+internal fun brainLabel(brain: Brain): String = when (brain) {
+    Brain.AUTO -> "Auto"
+    Brain.AGY -> "agy"
+    Brain.ON_DEVICE -> "On-device"
 }
 
 /** Large clock (tap → alarms) and date (tap → calendar). Refreshes on the minute while started. */

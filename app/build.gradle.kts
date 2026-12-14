@@ -19,6 +19,10 @@ android {
     }
 
     buildTypes {
+        debug {
+            // `-PfakeAgent` swaps in a scripted engine for screenshots; the class only exists in src/debug.
+            buildConfigField("boolean", "FAKE_AGENT", project.hasProperty("fakeAgent").toString())
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
@@ -33,6 +37,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     testOptions {
