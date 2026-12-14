@@ -6,6 +6,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -630,5 +631,146 @@ class PermissionPolicyTest {
                 PermissionPolicy.decide(req, setOf("tool:mutate_$kind")),
             )
         }
+    }
+
+    @Test
+    fun fileAndDateRequireAskEvenWhenAllowListed() {
+        assertEquals(
+            PolicyDecision.Ask(null),
+            PermissionPolicy.decide(phoneShellReq("file -C -m /sdcard/x"), setOf("prog:file")),
+        )
+        assertEquals(
+            PolicyDecision.Ask(null),
+            PermissionPolicy.decide(phoneShellReq("date -s 19700101"), setOf("prog:date")),
+        )
+    }
+
+    @Test
+    fun riskyCaseAndTrailingPunctuationVariantsAlwaysAsk() {
+        val progAllow = setOf("prog:RM", "prog:Rm", "prog:rm.", "prog:rm-", "prog:rm", "prog:MKFS.ext4")
+        for (cmd in listOf("RM x", "Rm x", "rm. x", "rm- x", "MKFS.ext4 /dev/sda")) {
+            assertEquals(
+                "Expected AlwaysAsk for risky program variant: $cmd",
+                PolicyDecision.AlwaysAsk,
+                PermissionPolicy.decide(phoneShellReq(cmd), progAllow),
+            )
+        }
+
+        val lsAllow = setOf("prog:ls")
+        for (cmd in listOf("ls RM", "ls rm-", "ls rm.", "ls /sdcard/RM", "ls MKFS.EXT4")) {
+            assertEquals(
+                "Expected AlwaysAsk for risky arg variant: $cmd",
+                PolicyDecision.AlwaysAsk,
+                PermissionPolicy.decide(phoneShellReq(cmd), lsAllow),
+            )
+        }
+    }
+
+    @Test
+    fun devPathArgumentsNeverAutoAllow() {
+        val allow = setOf("prog:cat", "prog:ls")
+        for (cmd in listOf("cat /dev/zero", "cat /dev/urandom", "cat /dev/tty", "ls //dev", "cat /dev")) {
+            assertEquals(
+                "Expected Ask(null) for /dev path: $cmd",
+                PolicyDecision.Ask(null),
+                PermissionPolicy.decide(phoneShellReq(cmd), allow),
+            )
+        }
+        assertEquals(
+            PolicyDecision.AutoAllow("allow_once"),
+            PermissionPolicy.decide(phoneShellReq("cat /sdcard/dev/notes.txt"), allow),
+        )
+        assertEquals(
+            PolicyDecision.AutoAllow("allow_once"),
+            PermissionPolicy.decide(phoneShellReq("cat /devfoo"), allow),
+        )
+    }
+
+    @Test
+    fun malformedOrUnextractableShellWrapperAlwaysAsksAndMcpRunCommandUnwraps() {
+        val badRequests = listOf(
+            toolReq(
+                kind = "other",
+                title = "run_command",
+                rawInput = buildJsonObject {
+                    putJsonArray("CommandLine") { add(JsonPrimitive("rm")) }
+                },
+            ),
+            toolReq(
+                kind = "other",
+                title = "run_command",
+                rawInput = buildJsonObject {
+                    put("CommandLine", "   ")
+                },
+            ),
+            toolReq(
+                kind = "other",
+                title = "call_mcp_tool",
+                rawInput = buildJsonObject {
+                    put("ToolName", "phone_shell")
+                    putJsonObject("Arguments") { put("command", 123) }
+                },
+            ),
+            toolReq(
+                kind = "other",
+                title = "call_mcp_tool",
+                rawInput = buildJsonObject {
+                    put("ToolName", "phone_shell")
+                    put("Arguments", "{bad")
+                },
+            ),
+            toolReq(
+                kind = "other",
+                title = "call_mcp_tool",
+                rawInput = buildJsonObject {
+                    put("ToolName", "run_command")
+                    putJsonObject("Arguments") {
+                        putJsonArray("CommandLine") { add(JsonPrimitive("rm")) }
+                    }
+                },
+            ),
+            toolReq(
+                kind = "execute",
+                title = "Run command",
+                rawInput = null,
+            ),
+            toolReq(
+                kind = "other",
+                title = "call_mcp_tool",
+                rawInput = null,
+            ),
+        )
+        for (req in badRequests) {
+            assertEquals(
+                "Expected AlwaysAsk for unextractable shell request: ${req.toolCall}",
+                PolicyDecision.AlwaysAsk,
+                PermissionPolicy.decide(req, setOf("tool:run_command", "tool:phone_shell", "tool:call_mcp_tool")),
+            )
+        }
+
+        val nestedRiskyRunCmd = toolReq(
+            kind = "other",
+            title = "call_mcp_tool",
+            rawInput = buildJsonObject {
+                put("ToolName", "run_command")
+                putJsonObject("Arguments") { put("CommandLine", "rm -rf /") }
+            },
+        )
+        assertEquals("rm -rf /", PermissionPolicy.shellCommandOf(nestedRiskyRunCmd))
+        assertEquals(PolicyDecision.AlwaysAsk, PermissionPolicy.decide(nestedRiskyRunCmd, emptySet()))
+
+        val nestedSafeRunCmd = toolReq(
+            kind = "other",
+            title = "call_mcp_tool",
+            rawInput = buildJsonObject {
+                put("ToolName", "run_command")
+                putJsonObject("Arguments") { put("CommandLine", "ls -la") }
+            },
+        )
+        assertEquals("ls -la", PermissionPolicy.shellCommandOf(nestedSafeRunCmd))
+        assertEquals(
+            PolicyDecision.AutoAllow("allow_once"),
+            PermissionPolicy.decide(nestedSafeRunCmd, setOf("prog:ls")),
+        )
     }
 }

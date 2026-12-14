@@ -72,13 +72,11 @@ object PermissionPolicy {
         "stat",
         "du",
         "df",
-        "date",
         "uptime",
         "whoami",
         "id",
         "uname",
         "pwd",
-        "file",
         "grep",
         "basename",
         "dirname",
@@ -94,8 +92,10 @@ object PermissionPolicy {
         "(?:^|[^A-Za-z0-9_-])(" +
             RISKY_WORDS.joinToString("|") { Regex.escape(it) } +
             "|mkfs\\.[A-Za-z0-9_+-]+)(?=$|[^A-Za-z0-9_-])",
+        RegexOption.IGNORE_CASE,
     )
     private val DEV_REDIRECT_RE = Regex(">>?\\s*/+dev(?:/|\\s|$)")
+    private val DEV_PATH_RE = Regex("^/+dev(?:/|$)")
 
     private data class SimpleCommand(val program: String, val args: List<String>)
 
@@ -106,11 +106,14 @@ object PermissionPolicy {
         }
 
         val toolName = toolNameOf(req)
-        val isShellTool = toolName in SHELL_WRAPPER_TOOLS
-        val isReadOnly = !isShellTool && (
-            req.toolCall.kind in READ_ONLY_KINDS ||
-                (req.toolCall.kind == "other" && toolName in READ_ONLY_TOOLS)
-            )
+        val isShellTool = toolName in SHELL_WRAPPER_TOOLS ||
+            req.toolCall.kind == "execute" ||
+            (req.toolCall.title.trim() == "call_mcp_tool" && toolName == null)
+        if (isShellTool) {
+            return PolicyDecision.AlwaysAsk
+        }
+        val isReadOnly = req.toolCall.kind in READ_ONLY_KINDS ||
+            (req.toolCall.kind == "other" && toolName in READ_ONLY_TOOLS)
         if (isReadOnly && toolName != null) {
             val key = "tool:$toolName"
             if (key in allowList) {
@@ -129,7 +132,7 @@ object PermissionPolicy {
     ): PolicyDecision {
         val simple = parseSimpleCommand(shellCmd) ?: return PolicyDecision.AlwaysAsk
 
-        if (isRiskyName(simple.program)) {
+        if (isRiskyName(simple.program) || WORD_BOUNDARY_RISKY_RE.containsMatchIn(simple.program)) {
             return PolicyDecision.AlwaysAsk
         }
         for (arg in simple.args) {
@@ -142,7 +145,10 @@ object PermissionPolicy {
                 return PolicyDecision.AlwaysAsk
             }
         }
-        if (simple.program !in SAFE_AUTO_PROGRAMS || simple.args.any { it.startsWith("--") }) {
+        if (
+            simple.program !in SAFE_AUTO_PROGRAMS ||
+            simple.args.any { it.startsWith("--") || DEV_PATH_RE.containsMatchIn(it) }
+        ) {
             return PolicyDecision.Ask(null)
         }
 
@@ -162,15 +168,22 @@ object PermissionPolicy {
         val title = req.toolCall.title.trim()
         if (title == "call_mcp_tool") {
             val toolName = (raw.str("ToolName") ?: raw.str("toolName"))?.trim()
-            if (toolName != "phone_shell") return null
             val argsObj = when (val argsElem = raw["Arguments"] ?: raw["arguments"]) {
                 is JsonObject -> argsElem
                 is JsonPrimitive if argsElem.isString -> runCatching {
                     AcpProtocol.json.parseToJsonElement(argsElem.content) as? JsonObject
                 }.getOrNull()
                 else -> null
+            } ?: return null
+            return when (toolName) {
+                "phone_shell" -> argsObj.str("command")?.takeIf { it.isNotBlank() }
+                "run_command", "execute" -> (
+                    argsObj.str("CommandLine")
+                        ?: argsObj.str("commandLine")
+                        ?: argsObj.str("command")
+                    )?.takeIf { it.isNotBlank() }
+                else -> null
             }
-            return argsObj?.str("command")?.takeIf { it.isNotBlank() }
         }
         if (title == "run_command" || req.toolCall.kind == "execute") {
             (raw.str("CommandLine") ?: raw.str("commandLine"))?.takeIf { it.isNotBlank() }?.let { return it }
@@ -223,8 +236,10 @@ object PermissionPolicy {
     private fun allowOnceOptionId(options: List<PermissionOption>): String? =
         options.firstOrNull { it.kind == "allow_once" }?.optionId
 
-    private fun isRiskyName(name: String): Boolean =
-        name in RISKY_WORDS || name.startsWith("mkfs.")
+    private fun isRiskyName(name: String): Boolean {
+        val lower = name.lowercase().trimEnd('.', '-')
+        return lower in RISKY_WORDS || lower.startsWith("mkfs.")
+    }
 
     private fun isPlainProgChar(c: Char): Boolean =
         c in 'A'..'Z' || c in 'a'..'z' || c in '0'..'9' || c in "._,:@%+-"
