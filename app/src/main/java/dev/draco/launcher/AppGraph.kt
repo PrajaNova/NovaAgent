@@ -5,9 +5,23 @@ import androidx.datastore.preferences.preferencesDataStore
 import dev.draco.launcher.agent.exec.ContactResolver
 import dev.draco.launcher.agent.CommandRouter
 import dev.draco.launcher.agent.LocalParser
+import dev.draco.launcher.agent.ModelBackend
 import dev.draco.launcher.agent.NanoModel
 import dev.draco.launcher.agent.ToolRegistry
+import dev.draco.launcher.agent.cloud.ClaudeBackend
+import dev.draco.launcher.agent.cloud.GeminiBackend
 import dev.draco.launcher.agent.nano.NanoBackend
+import com.anthropic.client.okhttp.AnthropicOkHttpClient
+import dev.draco.launcher.security.ApiKeyStore
+import dev.draco.launcher.security.KeystoreApiKeyStore
+import dev.draco.launcher.settings.CloudProvider
+import java.time.Duration
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
 import java.time.LocalDateTime
 import dev.draco.launcher.agent.exec.SystemActions
 import dev.draco.launcher.agent.exec.ToolExecutor
@@ -60,10 +74,52 @@ object AppGraph {
             parser = LocalParser({ appRepository.apps.value }, toolRegistry),
             registry = toolRegistry,
             nano = nanoModel,
-            cloud = { null }, // Task 13 replaces
+            cloud = { cloudBackend() },
             clock = { LocalDateTime.now() },
         )
     }
+
+    lateinit var apiKeyStore: ApiKeyStore
+        private set
+
+    /** Only built when Gemini is first used. */
+    private val geminiHttp: OkHttpClient by lazy {
+        OkHttpClient.Builder().callTimeout(CLOUD_TIMEOUT_S, TimeUnit.SECONDS).build()
+    }
+
+    private val cloudLock = Mutex()
+    private var cachedCloud: Triple<CloudProvider, String, ModelBackend>? = null
+
+    /**
+     * The backend for the configured cloud provider, or null unless the provider is not NONE, "use cloud" is on
+     * and a key is stored. Cached per provider + key; the Anthropic client itself is built on its first request.
+     */
+    suspend fun cloudBackend(): ModelBackend? {
+        val s = settingsRepository.settings.first()
+        val provider = s.cloudProvider
+        if (provider == CloudProvider.NONE || !s.useCloud) return null
+        val key = withContext(Dispatchers.IO) { apiKeyStore.get(provider) }?.takeIf { it.isNotBlank() } ?: return null
+        return cloudLock.withLock {
+            cachedCloud?.takeIf { it.first == provider && it.second == key }?.third
+                ?: createCloud(provider, key).also { cachedCloud = Triple(provider, key, it) }
+        }
+    }
+
+    private fun createCloud(provider: CloudProvider, key: String): ModelBackend = when (provider) {
+        CloudProvider.GEMINI -> GeminiBackend(geminiHttp, key, toolRegistry)
+        CloudProvider.CLAUDE -> ClaudeBackend(
+            {
+                AnthropicOkHttpClient.builder()
+                    .apiKey(key)
+                    .timeout(Duration.ofSeconds(CLOUD_TIMEOUT_S))
+                    .build()
+            },
+            toolRegistry,
+        )
+        CloudProvider.NONE -> error("no cloud provider")
+    }
+
+    private const val CLOUD_TIMEOUT_S = 15L
 
     private var schedulerFactory: Lazy<ReminderScheduler>? = null
 
@@ -76,6 +132,7 @@ object AppGraph {
         appRepository = AppRepository(LauncherAppsSource(app), scope, Dispatchers.IO)
         appLauncher = AppLauncher(app)
         settingsRepository = SettingsRepository(app.settingsDataStore)
+        apiKeyStore = KeystoreApiKeyStore(app)
         systemActions = SystemActions(app)
         contactResolver = ContactResolver(app)
         notesRepository = NotesRepository(
