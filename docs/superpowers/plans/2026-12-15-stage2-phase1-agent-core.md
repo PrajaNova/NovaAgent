@@ -86,7 +86,7 @@ app/src/main/AndroidManifest.xml MOD  com.termux.permission.RUN_COMMAND, FOREGRO
     - The relay answers a repeated `initialize` from a new client using the **cached** first `initialize` result, so the agent stays warm.
     - The agent process is restarted if it exited. The ok reply then has `warm:false`.
   - The relay serves the phone MCP on `http://127.0.0.1:<port+1>/mcp`. It requires header `Authorization: Bearer <token>` and returns 401 otherwise. Draco passes this URL and header to agy in `session/new`.
-  - The relay never binds anything except `127.0.0.1`. It holds `termux-wake-lock` while running, when the command exists.
+  - The relay never binds anything except `127.0.0.1`. It holds `termux-wake-lock` only while a reply is in flight or a permission request is outstanding, released ~10 s after idle (final-review I4).
 
 - [ ] **Step 1: Write failing tests** in `termux/test_draco_relay.py` (unittest; starts the relay as a subprocess with `--agent-cmd agy="python3 fake_acp_agent.py"`):
 ```python

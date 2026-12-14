@@ -102,9 +102,32 @@ class LineSocket:
 
 
 class DracoRelayTest(unittest.TestCase):
+    WAKE_IDLE_SECS = 0.4
+
     def setUp(self) -> None:
         self.port = _free_port_pair()
         self.tmpdir = tempfile.TemporaryDirectory()
+        self.home = os.path.join(self.tmpdir.name, "home")
+        os.makedirs(self.home)
+        self.log_path = os.path.join(self.tmpdir.name, "relay.log")
+        self.wake_log = os.path.join(self.tmpdir.name, "wake.log")
+        bin_dir = os.path.join(self.tmpdir.name, "bin")
+        os.makedirs(bin_dir)
+        # Fake termux-wake-lock/unlock: record each call so tests can count them.
+        for tool, word in (("termux-wake-lock", "lock"), ("termux-wake-unlock", "unlock")):
+            path = os.path.join(bin_dir, tool)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(f'#!/bin/sh\necho {word} >> "$DRACO_WAKE_LOG"\n')
+            os.chmod(path, 0o755)
+        self.env = dict(
+            os.environ,
+            HOME=self.home,
+            PATH=bin_dir + os.pathsep + os.environ.get("PATH", ""),
+            DRACO_WAKE_LOG=self.wake_log,
+        )
+        self._start_relay()
+
+    def _start_relay(self, extra_args: list[str] | None = None) -> None:
         cmd = [
             sys.executable,
             RELAY_PATH,
@@ -116,17 +139,22 @@ class DracoRelayTest(unittest.TestCase):
             self.tmpdir.name,
             "--agent-cmd",
             f"agy={sys.executable} {FAKE_AGENT_PATH}",
-        ]
+            "--log-file",
+            self.log_path,
+            "--wake-idle-secs",
+            str(self.WAKE_IDLE_SECS),
+        ] + (extra_args or [])
         self.proc = subprocess.Popen(
             cmd,
             cwd=TERMUX_DIR,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            env=self.env,
         )
         self._wait_ready()
 
-    def tearDown(self) -> None:
+    def _stop_relay(self) -> None:
         if self.proc.poll() is None:
             self.proc.terminate()
             try:
@@ -138,6 +166,24 @@ class DracoRelayTest(unittest.TestCase):
             self.proc.stdout.close()
         if self.proc.stderr:
             self.proc.stderr.close()
+
+    def _wake_calls(self) -> list[str]:
+        try:
+            with open(self.wake_log, "r", encoding="utf-8") as f:
+                return f.read().split()
+        except FileNotFoundError:
+            return []
+
+    def _wait_wake_calls(self, expected: list[str], timeout: float = 3.0) -> None:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if self._wake_calls() == expected:
+                return
+            time.sleep(0.02)
+        self.assertEqual(self._wake_calls(), expected)
+
+    def tearDown(self) -> None:
+        self._stop_relay()
         self.tmpdir.cleanup()
 
     def _wait_ready(self) -> None:
@@ -589,6 +635,215 @@ class DracoRelayTest(unittest.TestCase):
             self.assertEqual(init_reply["result"]["initCount"], 1)
         finally:
             c2.close()
+
+    def _ping(self, agent: str = "agy", token: str = TEST_TOKEN) -> dict:
+        c = LineSocket("127.0.0.1", self.port)
+        try:
+            c.send_json({"token": token, "control": "ping", "agent": agent})
+            reply = c.recv_json()
+            assert reply is not None
+            # The relay closes a ping connection after replying.
+            self.assertIsNone(c.recv_line())
+            return reply
+        finally:
+            c.close()
+
+    def _rpc(self, client: LineSocket, req_id: int, method: str, params: dict | None = None) -> dict:
+        client.send_json({"jsonrpc": "2.0", "id": req_id, "method": method, "params": params or {}})
+        while True:
+            msg = client.recv_json()
+            assert msg is not None, f"connection closed waiting for {method}"
+            if msg.get("id") == req_id and "method" not in msg:
+                return msg
+
+    def test_ping_does_not_evict_attached_client(self) -> None:
+        c1, r1 = self._connect_and_handshake()
+        try:
+            self.assertTrue(r1["ok"])
+            self._rpc(c1, 1, "initialize", {"protocolVersion": 1})
+            reply = self._ping()
+            self.assertEqual(reply["ok"], True)
+            self.assertEqual(reply["warm"], True)
+            self.assertIn("signedIn", reply)
+            # The attached client still works after the ping.
+            stats = self._rpc(c1, 2, "stats")
+            self.assertEqual(stats["result"]["initCount"], 1)
+        finally:
+            c1.close()
+
+    def test_ping_reports_cold_without_starting_agent(self) -> None:
+        reply = self._ping()
+        self.assertEqual(reply, {"ok": True, "warm": False, "signedIn": None})
+        # Still cold: a ping never starts the agent.
+        self.assertFalse(self._ping()["warm"])
+
+    def test_ping_bad_token_and_unknown_agent_refused(self) -> None:
+        self.assertEqual(self._ping(token="nope"), {"ok": False, "error": "bad token"})
+        self.assertEqual(self._ping(agent="nope"), {"ok": False, "error": "unknown agent"})
+
+    def test_signed_in_from_agy_credential_file(self) -> None:
+        cli_dir = os.path.join(self.home, ".gemini", "antigravity-cli")
+        os.makedirs(cli_dir)
+        self.assertEqual(self._ping()["signedIn"], False)
+        with open(os.path.join(cli_dir, "antigravity-oauth-token-unified"), "w", encoding="utf-8") as f:
+            f.write("secret")
+        self.assertEqual(self._ping()["signedIn"], True)
+        c, reply = self._connect_and_handshake()
+        c.close()
+        self.assertEqual(reply["signedIn"], True)
+
+    def test_no_wake_lock_while_idle(self) -> None:
+        c, _ = self._connect_and_handshake()
+        try:
+            self._rpc(c, 1, "initialize", {"protocolVersion": 1})
+            self._rpc(c, 2, "stats")
+            time.sleep(self.WAKE_IDLE_SECS + 0.3)
+            self.assertEqual(self._wake_calls(), [])
+        finally:
+            c.close()
+
+    def test_wake_lock_held_during_prompt_and_released_when_idle(self) -> None:
+        c, _ = self._connect_and_handshake()
+        try:
+            c.send_json({"jsonrpc": "2.0", "id": 5, "method": "session/prompt", "params": {"delay": 0.6}})
+            self._wait_wake_calls(["lock"], timeout=0.5)
+            while True:
+                msg = c.recv_json()
+                assert msg is not None
+                if msg.get("id") == 5:
+                    break
+            # Debounced: still held right after the reply...
+            self.assertEqual(self._wake_calls(), ["lock"])
+            # ...then released once idle.
+            self._wait_wake_calls(["lock", "unlock"])
+            # A second prompt soon after locks again (once).
+            self._rpc(c, 6, "session/prompt", {"delay": 0.2})
+            self._wait_wake_calls(["lock", "unlock", "lock", "unlock"])
+        finally:
+            c.close()
+
+    def test_back_to_back_prompts_keep_one_lock(self) -> None:
+        c, _ = self._connect_and_handshake()
+        try:
+            self._rpc(c, 1, "session/prompt", {"delay": 0.2})
+            self._rpc(c, 2, "session/prompt", {"delay": 0.2})
+            self._wait_wake_calls(["lock", "unlock"])
+        finally:
+            c.close()
+
+    def test_wake_lock_held_while_permission_outstanding(self) -> None:
+        c, _ = self._connect_and_handshake()
+        try:
+            perm_id = self._rpc(c, 1, "ask_permission", {"delay": 0.2})["result"]["permId"]
+            req = c.recv_json()
+            assert req is not None
+            self.assertEqual(req["method"], "session/request_permission")
+            self._wait_wake_calls(["lock"], timeout=0.5)
+            time.sleep(self.WAKE_IDLE_SECS + 0.3)
+            self.assertEqual(self._wake_calls(), ["lock"])
+            c.send_json({"jsonrpc": "2.0", "id": perm_id, "result": {"outcome": {"outcome": "cancelled"}}})
+            self._wait_wake_calls(["lock", "unlock"])
+        finally:
+            c.close()
+
+    def test_unlock_at_exit_only_when_held(self) -> None:
+        self._stop_relay()
+        self.assertEqual(self._wake_calls(), [])
+        self._start_relay()
+        c, _ = self._connect_and_handshake()
+        c.send_json({"jsonrpc": "2.0", "id": 1, "method": "session/prompt", "params": {"delay": 1.0}})
+        self._wait_wake_calls(["lock"], timeout=0.5)
+        shut = LineSocket("127.0.0.1", self.port)
+        try:
+            shut.send_json({"token": TEST_TOKEN, "agent": "agy", "control": "shutdown"})
+            self.assertEqual(shut.recv_json(), {"ok": True, "shutdown": True})
+        finally:
+            shut.close()
+            c.close()
+        self.proc.wait(timeout=5)
+        self.assertEqual(self._wake_calls(), ["lock", "unlock"])
+
+    def test_permission_request_without_client_is_cancelled(self) -> None:
+        c, _ = self._connect_and_handshake()
+        try:
+            perm_id = self._rpc(c, 1, "ask_permission", {"delay": 0.4})["result"]["permId"]
+        finally:
+            c.close()
+        time.sleep(0.8)
+        c2, _ = self._connect_and_handshake()
+        try:
+            stats = self._rpc(c2, 2, "stats")
+            self.assertIn(
+                {"jsonrpc": "2.0", "id": perm_id, "result": {"outcome": {"outcome": "cancelled"}}},
+                stats["result"]["responses"],
+            )
+        finally:
+            c2.close()
+        # Nothing left outstanding, so the wake lock is not held.
+        time.sleep(self.WAKE_IDLE_SECS + 0.3)
+        calls = self._wake_calls()
+        self.assertTrue(calls == [] or calls[-1] == "unlock", calls)
+
+    def test_replacing_client_cancels_its_outstanding_permission(self) -> None:
+        c1, _ = self._connect_and_handshake()
+        try:
+            perm_id = self._rpc(c1, 1, "ask_permission", {"delay": 0.1})["result"]["permId"]
+            req = c1.recv_json()
+            assert req is not None
+            self.assertEqual(req["id"], perm_id)
+            c2, _ = self._connect_and_handshake()
+        finally:
+            c1.close()
+        try:
+            stats = self._rpc(c2, 2, "stats")
+            self.assertIn(
+                {"jsonrpc": "2.0", "id": perm_id, "result": {"outcome": {"outcome": "cancelled"}}},
+                stats["result"]["responses"],
+            )
+        finally:
+            c2.close()
+
+    def test_unauthenticated_handshakes_capped(self) -> None:
+        idle = []
+        try:
+            for _ in range(16):
+                s = socket.create_connection(("127.0.0.1", self.port), timeout=2)
+                idle.append(s)
+            time.sleep(0.2)
+            extra = LineSocket("127.0.0.1", self.port, timeout=2)
+            try:
+                try:
+                    extra.send_json({"token": TEST_TOKEN, "control": "ping", "agent": "agy"})
+                    line = extra.recv_line()
+                except ConnectionResetError:
+                    line = None
+                self.assertIsNone(line)
+            finally:
+                extra.close()
+        finally:
+            for s in idle:
+                s.close()
+        time.sleep(0.2)
+        self.assertTrue(self._ping()["ok"])
+
+    def test_output_goes_to_capped_log_file(self) -> None:
+        self._stop_relay()
+        self._start_relay(["--log-max-bytes", "20000"])
+        c, _ = self._connect_and_handshake()
+        try:
+            self._rpc(c, 1, "spam_stderr", {"bytes": 50000})
+            time.sleep(0.5)
+        finally:
+            c.close()
+        self.assertTrue(os.path.exists(self.log_path))
+        self.assertTrue(os.path.exists(self.log_path + ".1"))
+        self.assertLessEqual(os.path.getsize(self.log_path), 20000 + 200)
+        self.assertLessEqual(os.path.getsize(self.log_path + ".1"), 20000 + 200)
+        self.proc.terminate()
+        self.proc.wait(timeout=3)
+        assert self.proc.stdout is not None and self.proc.stderr is not None
+        self.assertEqual(self.proc.stdout.read(), "")
+        self.assertEqual(self.proc.stderr.read(), "")
 
     def test_setup_termux_allow_external_apps_idempotent_and_newline_safe(self) -> None:
         with open(SETUP_SH_PATH, "r", encoding="utf-8") as f:

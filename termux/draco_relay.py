@@ -25,6 +25,11 @@ MAX_HANDSHAKE_BYTES = 4096
 MAX_NDJSON_LINE_BYTES = 8 * 1024 * 1024
 MAX_MCP_BODY_BYTES = 1 * 1024 * 1024
 MCP_SOCKET_TIMEOUT = 10
+MAX_PENDING_HANDSHAKES = 16
+DEFAULT_WAKE_IDLE_SECS = 10.0
+DEFAULT_LOG_MAX_BYTES = 1024 * 1024
+MAX_LOG_LINE_CHARS = 4096
+CANCELLED_PERMISSION = {"outcome": {"outcome": "cancelled"}}
 
 MCP_TOOLS = [
     {
@@ -136,6 +141,164 @@ def default_agy_cmd(agy_bin: str, cwd: str, add_dirs: list[str]) -> list[str]:
     return cmd
 
 
+def agent_signed_in(agent: str) -> bool | None:
+    """Best-effort login state, without running the agent.
+
+    agy keeps its OAuth token in ``~/.gemini/antigravity-cli/antigravity-oauth-token-unified``
+    (seen on device). A non-empty ``antigravity-oauth-token*`` file there means signed in; the
+    directory without one means signed out; no directory (or another agent) means unknown.
+    """
+    if agent != "agy":
+        return None
+    cli_dir = os.path.expanduser("~/.gemini/antigravity-cli")
+    try:
+        names = os.listdir(cli_dir)
+    except OSError:
+        return None
+    for name in names:
+        if name.startswith("antigravity-oauth-token"):
+            try:
+                if os.path.getsize(os.path.join(cli_dir, name)) > 0:
+                    return True
+            except OSError:
+                continue
+    return False
+
+
+def _run_wake_tool(acquire: bool) -> None:
+    tool = "termux-wake-lock" if acquire else "termux-wake-unlock"
+    path = shutil.which(tool)
+    if not path:
+        return
+    try:
+        subprocess.run(
+            [path],
+            check=False,
+            timeout=5,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except Exception:
+        pass
+
+
+class WakeLock:
+    """Holds ``termux-wake-lock`` only while some session is busy (a prompt in flight or a
+    permission request outstanding). Released ``idle_secs`` after the last session goes idle.
+    The termux commands run on a worker thread so ACP traffic never waits on them."""
+
+    def __init__(self, idle_secs: float, runner: Any = _run_wake_tool) -> None:
+        self.idle_secs = idle_secs
+        self._runner = runner
+        self._cv = threading.Condition()
+        self._busy: set[str] = set()
+        self._held = False
+        self._idle_since = time.monotonic()
+        self._stopped = False
+        self._thread = threading.Thread(target=self._loop, daemon=True, name="draco-wake")
+        self._thread.start()
+
+    def set_busy(self, key: str, busy: bool) -> None:
+        with self._cv:
+            was_busy = bool(self._busy)
+            if busy:
+                self._busy.add(key)
+            else:
+                self._busy.discard(key)
+            if was_busy and not self._busy:
+                self._idle_since = time.monotonic()
+            self._cv.notify_all()
+
+    def _loop(self) -> None:
+        while True:
+            with self._cv:
+                action: bool | None = None
+                while action is None:
+                    if self._stopped:
+                        return
+                    if self._busy and not self._held:
+                        self._held = True
+                        action = True
+                    elif not self._busy and self._held:
+                        remaining = self._idle_since + self.idle_secs - time.monotonic()
+                        if remaining <= 0:
+                            self._held = False
+                            action = False
+                        else:
+                            self._cv.wait(remaining)
+                    else:
+                        self._cv.wait()
+            self._runner(action)
+
+    def close(self) -> None:
+        """Stops the worker and releases the lock if held (never unlocks a lock it doesn't hold)."""
+        with self._cv:
+            self._stopped = True
+            self._cv.notify_all()
+        self._thread.join(timeout=12)
+        with self._cv:
+            held = self._held
+            self._held = False
+        if held:
+            self._runner(False)
+
+
+class RotatingLog:
+    """A text sink capped at ``max_bytes`` per file, keeping one rotated ``.1`` copy."""
+
+    def __init__(self, path: str, max_bytes: int) -> None:
+        self.path = path
+        self.max_bytes = max(1024, max_bytes)
+        self._lock = threading.Lock()
+        self._file = open(path, "ab")
+        self._size = self._file.tell()
+
+    def write(self, text: str) -> int:
+        data = text.encode("utf-8", errors="replace")
+        with self._lock:
+            if self._size > 0 and self._size + len(data) > self.max_bytes:
+                self._rotate_locked()
+            try:
+                self._file.write(data)
+                self._file.flush()
+            except (OSError, ValueError):
+                return len(text)
+            self._size += len(data)
+        return len(text)
+
+    def _rotate_locked(self) -> None:
+        try:
+            self._file.close()
+            os.replace(self.path, self.path + ".1")
+        except OSError:
+            pass
+        self._file = open(self.path, "ab")
+        self._size = self._file.tell()
+
+    def flush(self) -> None:
+        pass
+
+    def isatty(self) -> bool:
+        return False
+
+
+def _pump_stderr(name: str, stream: Any) -> None:
+    """Copies an agent's stderr into our (log) stderr, one bounded line at a time."""
+    try:
+        for raw in iter(stream.readline, b""):
+            line = raw.decode("utf-8", errors="replace").rstrip("\n")
+            if len(line) > MAX_LOG_LINE_CHARS:
+                line = line[:MAX_LOG_LINE_CHARS] + "…"
+            sys.stderr.write(f"[{name}] {line}\n")
+    except (OSError, ValueError):
+        pass
+
+
+def _id_key(req_id: Any) -> str:
+    return json.dumps(req_id, sort_keys=True)
+
+
 class ClientConn:
     """Thread-safe wrapper around one connected relay client socket."""
 
@@ -190,10 +353,16 @@ class ClientConn:
 class AgentSession:
     """Manages one persistent ACP stdio subprocess and its active client."""
 
-    def __init__(self, name: str, cmd: list[str], cwd: str) -> None:
+    def __init__(self, name: str, cmd: list[str], cwd: str, wake: WakeLock | None = None) -> None:
         self.name = name
         self.cmd = cmd
         self.cwd = cwd
+        self._wake = wake
+        # Request ids of session/prompt calls awaiting their response, and of the agent's
+        # session/request_permission calls awaiting the client's answer: "busy" while non-empty.
+        self._prompts: set[str] = set()
+        self._permissions: dict[str, Any] = {}
+        self._busy = False
         self._attach_lock = threading.Lock()
         self._lock = threading.Lock()
         self._write_lock = threading.Lock()
@@ -211,6 +380,12 @@ class AgentSession:
             with self._lock:
                 old_client = self._active_client
                 self._active_client = None
+                # The old client's unanswered permission requests can't be answered by the new one.
+                orphaned = list(self._permissions.values())
+                self._permissions.clear()
+                self._update_busy_locked()
+            for req_id in orphaned:
+                self._write_to_agent(_cancel_permission_line(req_id))
             if old_client is not None:
                 old_client.close_and_wait()
 
@@ -221,10 +396,41 @@ class AgentSession:
                 self._active_client = client
                 return warm
 
+    def is_warm(self) -> bool:
+        with self._lock:
+            return self._proc is not None and self._proc.poll() is None
+
     def detach_client(self, client: ClientConn) -> None:
         with self._lock:
-            if self._active_client is client:
-                self._active_client = None
+            if self._active_client is not client:
+                return
+            self._active_client = None
+            # Nobody is left to answer these: cancel them so the agent doesn't wait forever.
+            orphaned = list(self._permissions.values())
+            self._permissions.clear()
+            self._update_busy_locked()
+        for req_id in orphaned:
+            self._write_to_agent(_cancel_permission_line(req_id))
+
+    def _update_busy_locked(self) -> None:
+        busy = bool(self._prompts or self._permissions)
+        if busy != self._busy:
+            self._busy = busy
+            if self._wake is not None:
+                self._wake.set_busy(self.name, busy)
+
+    def _write_to_agent(self, raw_line: bytes) -> bool:
+        with self._lock:
+            proc = self._proc
+        if proc is None or proc.stdin is None:
+            return False
+        with self._write_lock:
+            try:
+                proc.stdin.write(raw_line)
+                proc.stdin.flush()
+                return True
+            except OSError:
+                return False
 
     def _clear_pending_init(self, internal_id: str | None) -> None:
         if internal_id is None:
@@ -240,6 +446,9 @@ class AgentSession:
         self._init_in_flight = False
         self._init_internal_id = None
         self._init_waiters.clear()
+        self._prompts.clear()
+        self._permissions.clear()
+        self._update_busy_locked()
 
     def _start_proc_locked(self) -> None:
         self._kill_proc_locked()
@@ -249,10 +458,16 @@ class AgentSession:
             cwd=self.cwd,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=None,
+            stderr=subprocess.PIPE,
             bufsize=0,
         )
         self._proc = proc
+        threading.Thread(
+            target=_pump_stderr,
+            args=(self.name, proc.stderr),
+            daemon=True,
+            name=f"acp-stderr-{self.name}",
+        ).start()
         threading.Thread(
             target=self._stdout_loop,
             args=(proc,),
@@ -279,6 +494,15 @@ class AgentSession:
             msg = json.loads(raw_line)
         except Exception:
             msg = None
+
+        if isinstance(msg, dict) and "id" in msg:
+            method = msg.get("method")
+            with self._lock:
+                if method == "session/prompt":
+                    self._prompts.add(_id_key(msg["id"]))
+                    self._update_busy_locked()
+                elif method is None and self._permissions.pop(_id_key(msg["id"]), _UNSET) is not _UNSET:
+                    self._update_busy_locked()
 
         internal_init_id: str | None = None
         if isinstance(msg, dict) and msg.get("method") == "initialize":
@@ -364,6 +588,31 @@ class AgentSession:
                                 except OSError:
                                     w_client.close_signal()
                         continue
+                cancel_id: Any = _UNSET
+                with self._lock:
+                    tracked = self._prompts
+                if b'"session/request_permission"' in line or (
+                    tracked and (b'"result"' in line or b'"error"' in line)
+                ):
+                    try:
+                        msg = json.loads(line)
+                    except Exception:
+                        msg = None
+                    if isinstance(msg, dict) and "id" in msg:
+                        key = _id_key(msg["id"])
+                        with self._lock:
+                            if msg.get("method") == "session/request_permission":
+                                if self._active_client is None:
+                                    cancel_id = msg["id"]
+                                else:
+                                    self._permissions[key] = msg["id"]
+                            elif "method" not in msg:
+                                self._prompts.discard(key)
+                            self._update_busy_locked()
+                if cancel_id is not _UNSET:
+                    # No client to ask: answer "cancelled" now so the agent never hangs.
+                    self._write_to_agent(_cancel_permission_line(cancel_id))
+                    continue
                 with self._lock:
                     client = self._active_client
                 if client is not None:
@@ -392,6 +641,10 @@ class AgentSession:
             client.close_and_wait()
         with self._lock:
             self._kill_proc_locked()
+
+
+def _cancel_permission_line(req_id: Any) -> bytes:
+    return (json.dumps({"jsonrpc": "2.0", "id": req_id, "result": CANCELLED_PERMISSION}) + "\n").encode("utf-8")
 
 
 def _send_json_line(sock: socket.socket, payload: dict[str, Any]) -> None:
@@ -434,6 +687,8 @@ class RelayTCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
     ) -> None:
         self.token = token
         self.sessions = sessions
+        # Caps connections that haven't proven the token yet (each may wait 5 s for its hello).
+        self.handshake_slots = threading.BoundedSemaphore(MAX_PENDING_HANDSHAKES)
         super().__init__(("127.0.0.1", port), RelayRequestHandler)
 
 
@@ -444,6 +699,20 @@ class RelayRequestHandler(socketserver.BaseRequestHandler):
         buf = bytearray()
         session: AgentSession | None = None
         client: ClientConn | None = None
+
+        if not server.handshake_slots.acquire(blocking=False):
+            try:
+                sock.close()
+            except OSError:
+                pass
+            return
+        slot_held = True
+
+        def release_slot() -> None:
+            nonlocal slot_held
+            if slot_held:
+                slot_held = False
+                server.handshake_slots.release()
 
         try:
             raw_line = _read_handshake_line(sock, buf)
@@ -463,6 +732,7 @@ class RelayRequestHandler(socketserver.BaseRequestHandler):
             if not hmac.compare_digest(client_token, server.token):
                 _send_json_line(sock, {"ok": False, "error": "bad token"})
                 return
+            release_slot()
 
             if hello.get("control") == "shutdown":
                 # Draco is rotating the token: stop agents and exit so a new relay can bind the ports.
@@ -478,10 +748,19 @@ class RelayRequestHandler(socketserver.BaseRequestHandler):
                 _send_json_line(sock, {"ok": False, "error": "unknown agent"})
                 return
 
+            if hello.get("control") == "ping":
+                # Health check: never attaches, so it can't evict a client mid-turn or start the agent.
+                _send_json_line(
+                    sock,
+                    {"ok": True, "warm": session.is_warm(), "signedIn": agent_signed_in(agent_name)},
+                )
+                return
+
             sock.settimeout(None)
             client = ClientConn(sock)
             warm = session.attach_client(client)
-            client.send((json.dumps({"ok": True, "agent": agent_name, "warm": warm}) + "\n").encode("utf-8"))
+            hello_reply = {"ok": True, "agent": agent_name, "warm": warm, "signedIn": agent_signed_in(agent_name)}
+            client.send((json.dumps(hello_reply) + "\n").encode("utf-8"))
 
             while True:
                 too_big = False
@@ -517,6 +796,7 @@ class RelayRequestHandler(socketserver.BaseRequestHandler):
         except OSError:
             pass
         finally:
+            release_slot()
             if session is not None and client is not None:
                 session.detach_client(client)
             if client is not None:
@@ -670,15 +950,6 @@ def _parse_agent_cmds(raw_items: list[str], agy_bin: str, cwd: str, add_dirs: li
     return cmds
 
 
-def _wake_lock(acquire: bool) -> None:
-    tool = "termux-wake-lock" if acquire else "termux-wake-unlock"
-    if shutil.which(tool):
-        try:
-            subprocess.run([tool], check=False, timeout=5)
-        except Exception:
-            pass
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(description="Token-protected ACP relay and phone MCP server for Draco.")
     parser.add_argument("--token", required=True, help="Hex authentication token")
@@ -692,11 +963,30 @@ def main() -> None:
     parser.add_argument("--cwd", default=default_cwd(), help="Working directory for agents and phone MCP")
     parser.add_argument("--add-dir", action="append", default=["/sdcard"], help="Extra dirs passed to default agy")
     parser.add_argument("--agy", default=os.path.expanduser("~/.local/bin/agy"), help="Path to agy binary")
+    parser.add_argument(
+        "--log-file",
+        default=os.path.expanduser("~/.draco-relay.log"),
+        help="Where relay and agent output goes ('-' keeps stdout/stderr)",
+    )
+    parser.add_argument("--log-max-bytes", type=int, default=DEFAULT_LOG_MAX_BYTES, help=argparse.SUPPRESS)
+    parser.add_argument(
+        "--wake-idle-secs",
+        type=float,
+        default=DEFAULT_WAKE_IDLE_SECS,
+        help="Release termux-wake-lock this long after the last reply finishes",
+    )
     args = parser.parse_args()
+
+    if args.log_file != "-":
+        # Termux keeps RUN_COMMAND output in memory for its result callback: log to a capped file instead.
+        log = RotatingLog(args.log_file, args.log_max_bytes)
+        sys.stdout = log  # type: ignore[assignment]
+        sys.stderr = log  # type: ignore[assignment]
 
     agy_bin = args.agy if os.path.exists(args.agy) else "agy"
     agent_cmds = _parse_agent_cmds(args.agent_cmd, agy_bin, args.cwd, args.add_dir)
-    sessions = {name: AgentSession(name, cmd, args.cwd) for name, cmd in agent_cmds.items()}
+    wake = WakeLock(args.wake_idle_secs)
+    sessions = {name: AgentSession(name, cmd, args.cwd, wake) for name, cmd in agent_cmds.items()}
 
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
 
@@ -704,7 +994,6 @@ def main() -> None:
     actual_port = tcp_server.server_address[1]
     mcp_server = McpHTTPServer(("127.0.0.1", actual_port + 1), make_mcp_handler(args.token, args.cwd))
 
-    _wake_lock(True)
     mcp_thread = threading.Thread(target=mcp_server.serve_forever, daemon=True, name="draco-mcp")
     mcp_thread.start()
 
@@ -719,6 +1008,14 @@ def main() -> None:
     finally:
         try:
             mcp_server.shutdown()
+        except Exception:
+            pass
+        for session in sessions.values():
+            session.close()
+        # Unlock (only if held) BEFORE the ports close: Draco starts a new relay once the port is
+        # free, and a late unlock from this process would drop the new relay's lock.
+        wake.close()
+        try:
             mcp_server.server_close()
         except Exception:
             pass
@@ -726,9 +1023,6 @@ def main() -> None:
             tcp_server.server_close()
         except Exception:
             pass
-        for session in sessions.values():
-            session.close()
-        _wake_lock(False)
 
 
 if __name__ == "__main__":
