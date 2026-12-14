@@ -122,11 +122,11 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
     private fun Preferences.favorites(): List<String> =
         this[Keys.favorites]?.split("\n")?.filter { it.isNotEmpty() }?.take(MAX_FAVORITES) ?: emptyList()
 
-    /** Installs from before Stage 2 stored provider "TERMUX_AGY"; that now means brain AGY. */
     /** Stored allow-list minus retired `tool:` keys, so stale file-tool approvals vanish. */
     private fun Preferences.alwaysAllow(): Set<String> =
         (this[Keys.alwaysAllow] ?: emptySet()).filterTo(LinkedHashSet()) { !it.startsWith(RETIRED_TOOL_PREFIX) }
 
+    /** Installs from before Stage 2 stored provider "TERMUX_AGY"; that now means brain AGY. */
     private fun Preferences.brain(): Brain {
         val stored = this[Keys.brain]
         if (stored == null && this[Keys.cloudProvider] == LEGACY_TERMUX_PROVIDER) return Brain.AGY

@@ -185,12 +185,13 @@ class PermissionPolicyTest {
     }
 
     @Test
-    fun envPrefixStripped() {
-        assertEquals("termux-torch", PermissionPolicy.programOf("FOO=1 termux-torch on"))
-        assertEquals("termux-torch", PermissionPolicy.programOf("""FOO="a b" sudo termux-torch on"""))
-        assertEquals("termux-torch", PermissionPolicy.programOf("sudo -u root termux-torch on"))
-        assertNull(PermissionPolicy.programOf("   "))
-        assertNull(PermissionPolicy.programOf("FOO=1"))
+    fun notificationListNeverAutoAllowedEvenWhenRemembered() {
+        // It can show one-time codes: always ask (Allow once still works).
+        val decision = PermissionPolicy.decide(
+            phoneShellReq("termux-notification-list"),
+            setOf("prog:termux-notification-list"),
+        )
+        assertTrue(decision !is PolicyDecision.AutoAllow)
     }
 
     @Test

@@ -62,7 +62,7 @@ object PermissionPolicy {
     private val RELAY_TOOLS = setOf("find_files", "read_file_text", "phone_shell")
     private val SERVER_FIELDS = listOf("ServerName", "serverName", "server_name")
     private val SHELL_NAMES = setOf("phone_shell", "run_command", "execute")
-    /** A `tool:` key only ever auto-allows reads under shared storage. */
+    /** Tools that run shell commands; without an extractable command they always ask. */
     private val SHELL_WRAPPER_TOOLS = setOf("phone_shell", "run_command", "call_mcp_tool", "execute")
 
     private val SAFE_AUTO_PROGRAMS = setOf(
@@ -71,7 +71,6 @@ object PermissionPolicy {
         "termux-telephony-deviceinfo",
         "termux-audio-info",
         "termux-info",
-        "termux-notification-list",
         "ls",
         "cat",
         "head",
@@ -94,8 +93,6 @@ object PermissionPolicy {
         "getprop",
     )
 
-    private val SUDO_ARG_FLAGS = setOf("-u", "-g", "-C", "-p", "-h", "-r", "-t", "-U", "-T")
-    private val ENV_ASSIGN_RE = Regex("^[A-Za-z_][A-Za-z0-9_]*=.*", RegexOption.DOT_MATCHES_ALL)
     private val WORD_BOUNDARY_RISKY_RE = Regex(
         "(?:^|[^A-Za-z0-9_-])(" +
             RISKY_WORDS.joinToString("|") { Regex.escape(it) } +
@@ -213,38 +210,6 @@ object PermissionPolicy {
         return null
     }
 
-    /** Returns the primary program name after stripping env assignments and `sudo`, for display. */
-    fun programOf(command: String): String? {
-        val words = splitDisplayWords(command)
-        var idx = 0
-        while (idx < words.size) {
-            val word = words[idx]
-            if (ENV_ASSIGN_RE.matches(word)) {
-                idx++
-                continue
-            }
-            val base = word.substringAfterLast('/')
-            if (base == "sudo") {
-                idx++
-                while (idx < words.size) {
-                    val opt = words[idx]
-                    when {
-                        opt in SUDO_ARG_FLAGS -> idx += 2
-                        opt == "--" -> {
-                            idx++
-                            break
-                        }
-                        opt.startsWith("-") -> idx++
-                        else -> break
-                    }
-                }
-                continue
-            }
-            return base.takeIf { it.isNotEmpty() }
-        }
-        return null
-    }
-
     /** The tool being called: the MCP tool inside `call_mcp_tool`, else the tool title. */
     fun toolNameOf(req: AcpEvent.PermissionRequest): String? {
         if (isMcpWrapper(req)) {
@@ -316,71 +281,5 @@ object PermissionPolicy {
             }
         }
         return SimpleCommand(program, args)
-    }
-
-    private fun splitDisplayWords(input: String): List<String> {
-        val words = mutableListOf<String>()
-        val cur = StringBuilder()
-        var hasWord = false
-        var i = 0
-        val n = input.length
-
-        fun flush() {
-            if (hasWord) {
-                words += cur.toString()
-                cur.clear()
-                hasWord = false
-            }
-        }
-
-        while (i < n) {
-            when (val ch = input[i]) {
-                ' ', '\t', '\n', '\r', ';', '|', '&', '(', ')', '<', '>' -> {
-                    flush()
-                    i++
-                }
-                '\'' -> {
-                    hasWord = true
-                    val close = input.indexOf('\'', i + 1)
-                    if (close == -1) {
-                        cur.append(input.substring(i + 1))
-                        i = n
-                    } else {
-                        cur.append(input.substring(i + 1, close))
-                        i = close + 1
-                    }
-                }
-                '"' -> {
-                    hasWord = true
-                    i++
-                    while (i < n && input[i] != '"') {
-                        if (input[i] == '\\' && i + 1 < n) {
-                            cur.append(input[i + 1])
-                            i += 2
-                        } else {
-                            cur.append(input[i])
-                            i++
-                        }
-                    }
-                    if (i < n) i++
-                }
-                '\\' -> {
-                    hasWord = true
-                    if (i + 1 < n) {
-                        cur.append(input[i + 1])
-                        i += 2
-                    } else {
-                        i++
-                    }
-                }
-                else -> {
-                    hasWord = true
-                    cur.append(ch)
-                    i++
-                }
-            }
-        }
-        flush()
-        return words
     }
 }
