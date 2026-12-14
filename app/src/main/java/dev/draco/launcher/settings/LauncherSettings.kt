@@ -1,6 +1,7 @@
 package dev.draco.launcher.settings
 
-enum class Theme { BLACK, DARK, LIGHT }
+/** GLASS is the default (spec §6A). DARK was removed; a stored "DARK" or unknown value reads as GLASS. */
+enum class Theme { GLASS, BLACK, LIGHT }
 
 enum class FontScale(val factor: Float) {
     SMALL(0.9f),
@@ -11,10 +12,12 @@ enum class FontScale(val factor: Float) {
 enum class CloudProvider { NONE, GEMINI, CLAUDE }
 
 data class LauncherSettings(
-    val theme: Theme = Theme.BLACK,
+    val theme: Theme = Theme.GLASS,
     val fontScale: FontScale = FontScale.MEDIUM,
     val favorites: List<String> = emptyList(),
     val hidden: Set<String> = emptySet(),
     val cloudProvider: CloudProvider = CloudProvider.NONE,
     val useCloud: Boolean = true,
+    /** A `file://` URI of the background photo copied into app storage, or null for the built-in backdrop. */
+    val backgroundUri: String? = null,
 )

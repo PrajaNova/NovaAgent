@@ -4,9 +4,11 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.emptyPreferences
 import dev.draco.launcher.apps.AppActions
+import dev.draco.launcher.apps.AppCategory
 import dev.draco.launcher.apps.AppEntry
 import dev.draco.launcher.apps.AppRepository
 import dev.draco.launcher.apps.FakeAppSource
+import dev.draco.launcher.apps.LaunchStats
 import dev.draco.launcher.apps.appEntryOf
 import dev.draco.launcher.settings.SettingsRepository
 import kotlinx.coroutines.Dispatchers
@@ -58,6 +60,7 @@ class HomeViewModelTest {
     private lateinit var src: FakeAppSource
     private lateinit var settings: SettingsRepository
     private lateinit var actions: FakeActions
+    private lateinit var stats: LaunchStats
 
     private fun app(label: String) = appEntryOf(label, "pkg.${label.lowercase()}", "Main", 0L, false)
 
@@ -66,6 +69,7 @@ class HomeViewModelTest {
         src = FakeAppSource(listOf(insta, spotify, maps))
         settings = SettingsRepository(InMemoryPrefs())
         actions = FakeActions()
+        stats = LaunchStats(InMemoryPrefs())
     }
 
     @After fun tearDown() { Dispatchers.resetMain() }
@@ -73,7 +77,7 @@ class HomeViewModelTest {
     private fun TestScope.vm(): HomeViewModel {
         val repo = AppRepository(src, backgroundScope, dispatcher)
         repo.start()
-        val vm = HomeViewModel(repo, settings, actions)
+        val vm = HomeViewModel(repo, settings, actions, stats, compute = dispatcher)
         runCurrent()
         return vm
     }
@@ -163,11 +167,11 @@ class HomeViewModelTest {
         assertTrue(vm.state.value.favorites.isEmpty())
     }
 
-    @Test fun toggleFavoriteAtSevenIsNoOp() = runTest(dispatcher) {
-        repeat(7) { settings.addFavorite("x$it/Main#0") }
+    @Test fun toggleFavoriteAtFiveIsNoOp() = runTest(dispatcher) {
+        repeat(5) { settings.addFavorite("x$it/Main#0") }
         val vm = vm()
         vm.toggleFavorite(maps); runCurrent()
-        assertEquals(7, settings.settings.first().favorites.size)
+        assertEquals(5, settings.settings.first().favorites.size)
         assertFalse(maps.id in settings.settings.first().favorites)
     }
 
@@ -175,5 +179,131 @@ class HomeViewModelTest {
         val vm = vm()
         assertEquals(listOf("Insta", "Maps", "Spotify"), vm.state.value.listApps.map { it.label })
         assertTrue(vm.state.value.matches.isEmpty())
+    }
+
+    private fun cat(label: String, c: AppCategory, work: Boolean = false) =
+        appEntryOf(label, "pkg.${label.lowercase()}", "Main", if (work) 10L else 0L, work, c)
+
+    @Test fun chipsOnlyForNonEmptyCategories() = runTest(dispatcher) {
+        src.list = listOf(cat("Chat", AppCategory.SOCIAL), cat("Calc", AppCategory.OTHER))
+        val vm = vm()
+        assertEquals(listOf(DrawerChip.All, DrawerChip.Category(AppCategory.SOCIAL)), vm.state.value.chips)
+        assertEquals(DrawerChip.All, vm.state.value.selectedChip)
+    }
+
+    @Test fun workChipOnlyWithWorkApps() = runTest(dispatcher) {
+        src.list = listOf(cat("Chat", AppCategory.SOCIAL), cat("Mail", AppCategory.PRODUCTIVITY, work = true))
+        val vm = vm()
+        assertEquals(
+            listOf(DrawerChip.All, DrawerChip.Work, DrawerChip.Category(AppCategory.SOCIAL), DrawerChip.Category(AppCategory.PRODUCTIVITY)),
+            vm.state.value.chips,
+        )
+        vm.selectChip(DrawerChip.Work); runCurrent()
+        assertEquals(listOf("Mail"), vm.state.value.gridApps.map { it.label })
+    }
+
+    @Test fun selectChipFiltersGrid() = runTest(dispatcher) {
+        val zed = cat("Zed", AppCategory.SOCIAL)
+        val chat = cat("Chat", AppCategory.SOCIAL)
+        val secret = cat("Secret", AppCategory.SOCIAL)
+        src.list = listOf(zed, cat("Calc", AppCategory.OTHER), secret, chat)
+        settings.setHidden(secret.id, true)
+        val vm = vm()
+        assertEquals(listOf("Calc", "Chat", "Zed"), vm.state.value.gridApps.map { it.label })
+        vm.selectChip(DrawerChip.Category(AppCategory.SOCIAL)); runCurrent()
+        assertEquals(DrawerChip.Category(AppCategory.SOCIAL), vm.state.value.selectedChip)
+        assertEquals(listOf("Chat", "Zed"), vm.state.value.gridApps.map { it.label })
+        assertTrue(vm.state.value.gridApps.all { it.category == AppCategory.SOCIAL })
+    }
+
+    @Test fun selectedChipFallsBackToAllWhenCategoryEmpties() = runTest(dispatcher) {
+        src.list = listOf(cat("Chat", AppCategory.SOCIAL), cat("Calc", AppCategory.OTHER))
+        val vm = vm()
+        vm.selectChip(DrawerChip.Category(AppCategory.SOCIAL)); runCurrent()
+        src.list = listOf(cat("Calc", AppCategory.OTHER))
+        src.fire(); advanceTimeBy(301); runCurrent()
+        assertEquals(DrawerChip.All, vm.state.value.selectedChip)
+        assertEquals(listOf("Calc"), vm.state.value.gridApps.map { it.label })
+    }
+
+    @Test fun openAppRecordsLaunch() = runTest(dispatcher) {
+        val vm = vm()
+        vm.openApp(maps); runCurrent()
+        assertTrue(maps.id in stats.recent.first())
+        assertEquals(listOf(maps), vm.state.value.recent)
+    }
+
+    @Test fun recentSkipsHiddenAndUninstalled() = runTest(dispatcher) {
+        stats.record(spotify.id); stats.record("gone/Main#0"); stats.record(insta.id)
+        settings.setHidden(insta.id, true)
+        val vm = vm()
+        assertEquals(listOf(spotify), vm.state.value.recent)
+    }
+
+    @Test fun menuShownAndClearedOnHome() = runTest(dispatcher) {
+        val vm = vm()
+        vm.showMenu(maps); runCurrent()
+        assertEquals(maps, vm.state.value.menuFor)
+        vm.onHomePressed(); runCurrent()
+        assertNull(vm.state.value.menuFor)
+        vm.showMenu(maps); vm.dismissMenu(); runCurrent()
+        assertNull(vm.state.value.menuFor)
+    }
+
+    @Test fun homeResetsChip() = runTest(dispatcher) {
+        src.list = listOf(cat("Chat", AppCategory.SOCIAL))
+        val vm = vm()
+        vm.selectChip(DrawerChip.Category(AppCategory.SOCIAL)); runCurrent()
+        vm.onHomePressed(); runCurrent()
+        assertEquals(DrawerChip.All, vm.state.value.selectedChip)
+    }
+
+    @Test fun openComposerDoesNotOpenDrawer() = runTest(dispatcher) {
+        val vm = vm()
+        vm.openComposer(); runCurrent()
+        assertTrue(vm.state.value.composerOpen)
+        assertFalse(vm.state.value.drawerOpen)
+    }
+
+    @Test fun typingInComposerFillsMatches() = runTest(dispatcher) {
+        val vm = vm()
+        vm.openComposer()
+        vm.onQueryChange("spo"); runCurrent()
+        assertTrue(vm.state.value.composerOpen)
+        assertEquals(listOf(spotify), vm.state.value.matches.map { it.app })
+    }
+
+    @Test fun closeComposerKeepsHomeAndDrawerClosed() = runTest(dispatcher) {
+        val vm = vm()
+        vm.openComposer(); vm.onQueryChange("spo"); runCurrent()
+        vm.closeComposer(); runCurrent()
+        assertFalse(vm.state.value.composerOpen)
+        assertFalse(vm.state.value.drawerOpen)
+    }
+
+    @Test fun homePressClosesComposerAndClearsQuery() = runTest(dispatcher) {
+        val vm = vm()
+        vm.openComposer(); vm.onQueryChange("spo"); runCurrent()
+        val resets = vm.inputResets.value
+        vm.onHomePressed(); runCurrent()
+        assertFalse(vm.state.value.composerOpen)
+        assertEquals("", vm.state.value.query)
+        assertTrue(vm.inputResets.value > resets)
+    }
+
+    @Test fun openDrawerClosesComposer() = runTest(dispatcher) {
+        val vm = vm()
+        vm.openComposer(); runCurrent()
+        vm.openDrawer(); runCurrent()
+        assertTrue(vm.state.value.drawerOpen)
+        assertFalse(vm.state.value.composerOpen)
+    }
+
+    @Test fun composerSubmitWithSingleMatchOpensApp() = runTest(dispatcher) {
+        val vm = vm()
+        vm.openComposer(); vm.onQueryChange("spoti"); runCurrent()
+        vm.onSubmit(); runCurrent()
+        assertEquals(listOf(spotify), actions.launched)
+        assertFalse(vm.state.value.composerOpen)
     }
 }

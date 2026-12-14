@@ -24,7 +24,9 @@ import okhttp3.OkHttpClient
 import java.time.LocalDateTime
 import dev.draco.launcher.agent.exec.SystemActions
 import dev.draco.launcher.agent.exec.ToolExecutor
+import dev.draco.launcher.apps.AppIconLoader
 import dev.draco.launcher.apps.AppLauncher
+import dev.draco.launcher.apps.LaunchStats
 import dev.draco.launcher.apps.AppRepository
 import dev.draco.launcher.apps.LauncherAppsSource
 import androidx.room.Room
@@ -38,6 +40,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 
 private val Application.settingsDataStore by preferencesDataStore(name = "launcher_settings")
+private val Application.launchStatsDataStore by preferencesDataStore(name = "launch_stats")
 
 /** Manual wiring of every singleton. Call [init] once from [LauncherApp.onCreate]. */
 object AppGraph {
@@ -52,6 +55,12 @@ object AppGraph {
         private set
 
     lateinit var systemActions: SystemActions
+        private set
+
+    lateinit var launchStats: LaunchStats
+        private set
+
+    lateinit var appIconLoader: AppIconLoader
         private set
 
     lateinit var contactResolver: ContactResolver
@@ -124,6 +133,8 @@ object AppGraph {
         appRepository = AppRepository(LauncherAppsSource(app), scope, Dispatchers.IO)
         appLauncher = AppLauncher(app)
         settingsRepository = SettingsRepository(app.settingsDataStore)
+        launchStats = LaunchStats(app.launchStatsDataStore)
+        appIconLoader = AppIconLoader(app)
         apiKeyStore = KeystoreApiKeyStore(app)
         systemActions = SystemActions(app)
         contactResolver = ContactResolver(app)

@@ -9,7 +9,8 @@ import androidx.datastore.preferences.core.stringSetPreferencesKey
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
-const val MAX_FAVORITES = 7
+/** The dock holds one row of favourites. */
+const val MAX_FAVORITES = 5
 
 class SettingsRepository(private val dataStore: DataStore<Preferences>) {
     private object Keys {
@@ -19,16 +20,18 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
         val hidden = stringSetPreferencesKey("hidden")
         val cloudProvider = stringPreferencesKey("cloud_provider")
         val useCloud = booleanPreferencesKey("use_cloud")
+        val backgroundUri = stringPreferencesKey("background_uri")
     }
 
     val settings: Flow<LauncherSettings> = dataStore.data.map { p ->
         LauncherSettings(
-            theme = p[Keys.theme].toEnum(Theme.BLACK),
+            theme = p[Keys.theme].toEnum(Theme.GLASS),
             fontScale = p[Keys.fontScale].toEnum(FontScale.MEDIUM),
             favorites = p.favorites(),
             hidden = p[Keys.hidden] ?: emptySet(),
             cloudProvider = p[Keys.cloudProvider].toEnum(CloudProvider.NONE),
             useCloud = p[Keys.useCloud] ?: true,
+            backgroundUri = p[Keys.backgroundUri],
         )
     }
 
@@ -70,6 +73,11 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
     suspend fun setFontScale(scale: FontScale) { dataStore.edit { it[Keys.fontScale] = scale.name } }
     suspend fun setCloudProvider(provider: CloudProvider) { dataStore.edit { it[Keys.cloudProvider] = provider.name } }
     suspend fun setUseCloud(use: Boolean) { dataStore.edit { it[Keys.useCloud] = use } }
+
+    /** null returns to the built-in backdrop. */
+    suspend fun setBackgroundUri(uri: String?) {
+        dataStore.edit { if (uri == null) it.remove(Keys.backgroundUri) else it[Keys.backgroundUri] = uri }
+    }
 
     private fun Preferences.favorites(): List<String> =
         this[Keys.favorites]?.split("\n")?.filter { it.isNotEmpty() } ?: emptyList()

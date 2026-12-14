@@ -16,7 +16,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** Builds an [AppEntry] with the canonical id `"$pkg/$activity#$serial"`. */
-fun appEntryOf(label: String, pkg: String, activity: String, serial: Long, isWork: Boolean): AppEntry =
+fun appEntryOf(
+    label: String,
+    pkg: String,
+    activity: String,
+    serial: Long,
+    isWork: Boolean,
+    category: AppCategory = AppCategory.OTHER,
+): AppEntry =
     AppEntry(
         id = "$pkg/$activity#$serial",
         label = label,
@@ -24,6 +31,7 @@ fun appEntryOf(label: String, pkg: String, activity: String, serial: Long, isWor
         activityName = activity,
         userSerial = serial,
         isWork = isWork,
+        category = category,
     )
 
 interface AppSource {
@@ -53,6 +61,7 @@ class LauncherAppsSource(context: Context) : AppSource {
                     activity = info.componentName.className,
                     serial = serial,
                     isWork = isWork,
+                    category = categoryOf(info.applicationInfo.category),
                 )
             }
         }

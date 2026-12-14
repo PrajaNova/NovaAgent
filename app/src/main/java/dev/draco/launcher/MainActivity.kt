@@ -34,7 +34,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        applyBarStyle(Theme.BLACK)
+        // Before the first frame: the theme the VM already holds (after recreation), else the GLASS default
+        // (dark bars), which is also what the first frame draws until settings load.
+        applyBarStyle(vm.state.value.settings.theme)
         setContent {
             val state by vm.state.collectAsState()
             val theme = state.settings.theme
@@ -42,6 +44,8 @@ class MainActivity : ComponentActivity() {
                 applyBarStyle(theme)
                 onDispose {}
             }
+            // Back on home is a no-op; screens register their own handlers after this one, which win.
+            BackHandler {}
             DracoTheme(theme = theme, fontScale = state.settings.fontScale) {
                 if (showSettings) {
                     BackHandler { showSettings = false }
@@ -55,6 +59,7 @@ class MainActivity : ComponentActivity() {
                     HomeScreen(
                         vm = vm,
                         systemActions = AppGraph.systemActions,
+                        iconLoader = AppGraph.appIconLoader,
                         onOpenSettings = { showSettings = true },
                     )
                 }

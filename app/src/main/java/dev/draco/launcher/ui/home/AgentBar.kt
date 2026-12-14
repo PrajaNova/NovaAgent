@@ -1,31 +1,42 @@
 package dev.draco.launcher.ui.home
 
-import androidx.compose.foundation.border
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.draco.launcher.ui.glass.GlassIcons
+import dev.draco.launcher.ui.glass.GlassPill
+import dev.draco.launcher.ui.glass.PillStyle
+import dev.draco.launcher.ui.theme.LocalGlass
 
 /**
- * The bar at the bottom of home. Focusing it (tapping it) opens the app list; Enter submits.
- * Stage 1 has no mic or agent yet.
+ * The glass bar at the bottom of home: "✦ Ask Draco or search apps…" with a mic. Tapping it focuses the
+ * field in place (composer mode, keyboard up); it never opens the drawer. Enter calls [onSubmit].
  */
 @Composable
 fun AgentBar(
@@ -33,39 +44,105 @@ fun AgentBar(
     focusRequester: FocusRequester,
     onFocused: () -> Unit,
     onSubmit: () -> Unit,
+    onMic: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val fg = MaterialTheme.colorScheme.onBackground
-    val style = MaterialTheme.typography.bodyLarge.copy(color = fg)
-    BasicTextField(
-        state = input,
-        modifier = modifier
-            .fillMaxWidth()
-            .focusRequester(focusRequester)
-            .onFocusChanged { if (it.isFocused) onFocused() },
-        textStyle = style,
-        cursorBrush = SolidColor(fg),
-        lineLimits = TextFieldLineLimits.SingleLine,
-        keyboardOptions = KeyboardOptions(
-            capitalization = KeyboardCapitalization.None,
-            autoCorrectEnabled = false,
-            imeAction = ImeAction.Go,
-        ),
-        onKeyboardAction = { onSubmit() },
-        decorator = { inner ->
-            Row(
-                modifier = Modifier
-                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(24.dp))
-                    .padding(horizontal = 20.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(Modifier.weight(1f)) {
+    val g = LocalGlass.current
+    val style = TextStyle(color = g.fg, fontSize = 15.sp)
+    GlassPill(
+        modifier = modifier.fillMaxWidth(),
+        style = PillStyle.Glass,
+        contentPadding = PaddingValues(start = 16.dp, end = 4.dp),
+    ) {
+        Icon(GlassIcons.Spark, contentDescription = null, tint = g.fg, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(10.dp))
+        BasicTextField(
+            state = input,
+            modifier = Modifier
+                .weight(1f)
+                .focusRequester(focusRequester)
+                .onFocusChanged { if (it.isFocused) onFocused() },
+            textStyle = style,
+            cursorBrush = SolidColor(g.fg),
+            lineLimits = TextFieldLineLimits.SingleLine,
+            keyboardOptions = KeyboardOptions(
+                capitalization = KeyboardCapitalization.None,
+                autoCorrectEnabled = false,
+                imeAction = ImeAction.Go,
+            ),
+            onKeyboardAction = { onSubmit() },
+            decorator = { inner ->
+                Box {
                     if (input.text.isEmpty()) {
-                        Text("Ask or search…", style = style.copy(color = fg.copy(alpha = 0.45f)))
+                        Text("Ask Draco or search apps…", style = style.copy(color = g.fgMuted), maxLines = 1)
                     }
                     inner()
                 }
-            }
-        },
-    )
+            },
+        )
+        Box(
+            Modifier
+                .size(32.dp)
+                .clip(CircleShape)
+                .background(g.circle)
+                .clickable(role = Role.Button, onClickLabel = "Voice input", onClick = onMic),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(GlassIcons.Mic, contentDescription = "Voice input", tint = g.fg, modifier = Modifier.size(18.dp))
+        }
+    }
+}
+
+/**
+ * The drawer's light search pill: "Filter apps or run an action…" with a teal spark button. Enter and the
+ * spark button both call [onSubmit] (Task 14 routes it to the agent).
+ */
+@Composable
+fun SearchPill(
+    input: TextFieldState,
+    focusRequester: FocusRequester,
+    onSubmit: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val g = LocalGlass.current
+    val style = TextStyle(color = g.onLightCard, fontSize = 15.sp)
+    GlassPill(
+        modifier = modifier.fillMaxWidth(),
+        style = PillStyle.Light,
+        contentPadding = PaddingValues(start = 14.dp, end = 4.dp),
+    ) {
+        Icon(GlassIcons.Search, contentDescription = null, tint = g.onLightCard.copy(alpha = 0.7f), modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(10.dp))
+        BasicTextField(
+            state = input,
+            modifier = Modifier.weight(1f).focusRequester(focusRequester),
+            textStyle = style,
+            cursorBrush = SolidColor(g.accent),
+            lineLimits = TextFieldLineLimits.SingleLine,
+            keyboardOptions = KeyboardOptions(
+                capitalization = KeyboardCapitalization.None,
+                autoCorrectEnabled = false,
+                imeAction = ImeAction.Go,
+            ),
+            onKeyboardAction = { onSubmit() },
+            decorator = { inner ->
+                Box {
+                    if (input.text.isEmpty()) {
+                        Text("Filter apps or run an action…", style = style.copy(color = g.onLightCard.copy(alpha = 0.5f)), maxLines = 1)
+                    }
+                    inner()
+                }
+            },
+        )
+        Box(
+            Modifier
+                .size(32.dp)
+                .clip(CircleShape)
+                .background(g.accent)
+                .clickable(role = Role.Button, onClickLabel = "Run", onClick = onSubmit),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(GlassIcons.Spark, contentDescription = "Run", tint = g.onAccent, modifier = Modifier.size(18.dp))
+        }
+    }
 }

@@ -1,6 +1,10 @@
 package dev.draco.launcher.settings
 
+import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -10,6 +14,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -21,10 +26,11 @@ class SettingsRepositoryTest {
     @get:Rule val tmp = TemporaryFolder()
     private lateinit var scope: CoroutineScope
     private lateinit var repo: SettingsRepository
+    private lateinit var store: DataStore<Preferences>
 
     @Before fun setUp() {
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        val store = PreferenceDataStoreFactory.create(scope = scope) { File(tmp.root, "s.preferences_pb") }
+        store = PreferenceDataStoreFactory.create(scope = scope) { File(tmp.root, "s.preferences_pb") }
         repo = SettingsRepository(store)
     }
 
@@ -32,10 +38,30 @@ class SettingsRepositoryTest {
 
     @Test fun defaults() = runTest { assertEquals(LauncherSettings(), repo.settings.first()) }
 
-    @Test fun favoritesCappedAtSeven() = runTest {
-        repeat(7) { assertTrue(repo.addFavorite("a$it")) }
+    @Test fun favoritesCappedAtFive() = runTest {
+        repeat(5) { assertTrue(repo.addFavorite("a$it")) }
         assertFalse(repo.addFavorite("x"))
-        assertEquals(7, repo.settings.first().favorites.size)
+        assertEquals(5, repo.settings.first().favorites.size)
+    }
+
+    @Test fun defaultThemeIsGlass() = runTest { assertEquals(Theme.GLASS, repo.settings.first().theme) }
+
+    @Test fun darkFallsBackToGlass() = runTest {
+        store.edit { it[stringPreferencesKey("theme")] = "DARK" }
+        assertEquals(Theme.GLASS, repo.settings.first().theme)
+    }
+
+    @Test fun unknownThemeFallsBackToGlass() = runTest {
+        store.edit { it[stringPreferencesKey("theme")] = "PURPLE" }
+        assertEquals(Theme.GLASS, repo.settings.first().theme)
+    }
+
+    @Test fun backgroundUriRoundTrip() = runTest {
+        assertNull(repo.settings.first().backgroundUri)
+        repo.setBackgroundUri("file:///data/bg.jpg")
+        assertEquals("file:///data/bg.jpg", repo.settings.first().backgroundUri)
+        repo.setBackgroundUri(null)
+        assertNull(repo.settings.first().backgroundUri)
     }
 
     @Test fun duplicateFavoriteRejected() = runTest {
