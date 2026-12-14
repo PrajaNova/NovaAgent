@@ -22,7 +22,7 @@
 - Activity: `HOME` + `DEFAULT` intent filter, `launchMode="singleTask"`, `excludeFromRecents="true"`, `stateNotNeeded="true"`.
 - Permissions are requested at first use, never at startup. Manifest declares: `READ_CONTACTS`, `RECORD_AUDIO`, `POST_NOTIFICATIONS`, `INTERNET`, `EXPAND_STATUS_BAR`, `SET_ALARM`, `QUERY_ALL_PACKAGES` (needed for the full app list; this is a personal sideloaded app).
 - Calls and SMS never go out without a user tap: `call` uses `ACTION_DIAL` and `message` uses `ACTION_SENDTO`.
-- Max 7 favourites. Theme default pure black (`#000000`).
+- Max 5 favourites (the dock); this changed from 7 when the glass design was adopted, in Task 13b. Default theme GLASS (spec §6A). BLACK stays pure `#000000`. Tasks 14–15 build their UI from the glass components in Task 13b.
 - Timeouts: Nano 8 s, cloud 15 s. Nano invalid output gets one retry.
 - Cloud is used only when provider ≠ NONE, the "use cloud" toggle is on, and a key is stored. Every cloud request shows "Asking Claude…" / "Asking Gemini (cloud)…" first.
 - Cloud model defaults: `gemini-flash-latest`, and `claude-opus-5-5` with effort `LOW`, server-side refusal fallbacks (`anthropic-beta: server-side-fallback-2026-07-01`, body `fallbacks: "default"`), and no forced `tool_choice`.
@@ -606,6 +606,65 @@ git add -A && git commit -m "Scaffold Draco Launcher home app"
 ```
 - [ ] **Step 2: Run and see them fail.** → **Step 3: Implement.** → **Step 4: Run** `./gradlew :app:testDebugUnitTest` and `./gradlew :app:connectedDebugAndroidTest --tests '*ApiKeyStoreTest'` (phone connected). Expected: PASS.
 - [ ] **Step 5: Commit.** `git commit -m "Add Gemini and Claude cloud backends and key store"`
+
+---
+
+### Task 13b: Glass visual redesign (spec §6A, Stitch)
+
+**Files:**
+- Create: `ui/glass/GlassComponents.kt` (`GlassCard`, `GlassPill`, `IconCircle`, `GlassChip`), `ui/glass/Backdrop.kt`, `apps/AppIconLoader.kt`, `apps/LaunchStats.kt`
+- Modify: `ui/theme/Theme.kt`, `settings/LauncherSettings.kt`, `settings/SettingsRepository.kt` (MAX_FAVORITES 5, DARK→GLASS fallback, `backgroundUri`), `apps/AppEntry.kt` (+`category: AppCategory`), `apps/AppRepository.kt` (`LauncherAppsSource` fills category), `ui/home/HomeViewModel.kt`, `ui/home/HomeScreen.kt`, `ui/home/AppListScreen.kt`, `ui/home/AgentBar.kt`, `ui/home/AppMenu.kt`, `MainActivity.kt`, `app/build.gradle.kts` (Haze)
+- Test: `settings/SettingsRepositoryTest.kt` (update), `apps/LaunchStatsTest.kt`, `ui/home/HomeViewModelTest.kt` (extend)
+
+**Interfaces:**
+- Consumes: everything from Tasks 2–5.
+- Produces:
+  - `enum class Theme { GLASS, BLACK, LIGHT }`, default GLASS. A stored unknown value or "DARK" → GLASS.
+  - `LauncherSettings.backgroundUri: String? = null`
+  - `SettingsRepository.setBackgroundUri(uri: String?)`
+  - `MAX_FAVORITES = 5`
+  - `enum class AppCategory { SOCIAL, PRODUCTIVITY, MEDIA, GAMES, MAPS, NEWS, OTHER }` and `fun categoryOf(androidCategory: Int): AppCategory`. AUDIO, VIDEO and IMAGE map to MEDIA.
+  - `AppEntry.category` (default OTHER, so existing call sites compile)
+  - `class LaunchStats(dataStore)`: `suspend fun record(id: String)`, `val recent: Flow<List<String>>`. `recent` = the top 4 ids by count. Ties go to the more recent launch.
+  - `class AppIconLoader(context, cache = LruCache(200))`: `suspend fun icon(app: AppEntry): ImageBitmap?`. It uses `AdaptiveIconDrawable.monochrome` on API 33+, tinted white, rendered off the main thread at 48 dp. It returns null when there is no monochrome layer; the UI then shows the first letter.
+  - `HomeUiState` adds:
+    - `recent: List<AppEntry>`
+    - `chips: List<DrawerChip>`: `All`, `Work` (only if any work app), then a `Category(c)` chip only for categories that have apps
+    - `selectedChip: DrawerChip`
+    - `gridApps: List<AppEntry>`: hidden excluded, filtered by the chip, A–Z
+  - `HomeViewModel.selectChip(c: DrawerChip)`. `openApp` also calls `LaunchStats.record`.
+  - Glass components follow `docs/design/stitch/*.png`:
+    - GLASS: cards at `Color(0xFF1E2226).copy(alpha=0.55f)`, a 1 dp `White.copy(alpha=0.15f)` border, 24 dp corners, and a Haze blur
+    - BLACK: solid `#121212` cards with no blur
+    - teal accent `#1F6F78`
+    - pill height 40 dp
+- Screens (spec §6A):
+  - **Home:** clock and date, the dock as an `IconCircle` row with labels (favourites, ≤ 5), the glass agent bar "✦ Ask Draco or search apps…" with a mic. The middle area is reserved for agent cards (Task 14).
+  - **Drawer:** a search pill "Filter apps or run an action…" with a spark button. For now the spark button calls `onSubmit()`; Task 14 routes it to the agent. Then the chips, a "Recent" panel, the A–Z grid panel with the letter index, and a results grid while typing.
+  - `Backdrop` draws the misty gradient, or the chosen photo (decoded once, downsampled to screen size), or black for the BLACK theme.
+- Carried fixes from the Task 5 review (all required):
+  - run the search/derive `combine` with `flowOn(Dispatchers.Default)`
+  - don't clear the restored text after activity recreation (compare against the last seen reset counter)
+  - set the system-bar style from the persisted theme before the first frame, or default to GLASS dark bars
+  - clear `menuFor` on Home reset
+  - use one hoisted long-press menu, not one per row or tile
+  - add `BackHandler` at the root so Back on home is a no-op
+  - make the letter index fit its height (weighted rows)
+  - show a "work" tag on work apps in the dock and grid
+
+- [ ] **Step 1: Write failing tests**
+```kotlin
+@Test fun favoritesCappedAtFive() { repeat(5) { assertTrue(repo.addFavorite("a$it")) }; assertFalse(repo.addFavorite("x")) }
+@Test fun darkFallsBackToGlass() { /* write "DARK" into the theme key → settings.first().theme == GLASS */ }
+@Test fun unknownThemeFallsBackToGlass() { /* "PURPLE" → GLASS */ }
+@Test fun recentTop4ByCount() { /* record a×3, b×1, c×2, d×1, e×1 (e last) → size 4, starts [a, c, e], e before b and d */ }
+@Test fun categoryMapping() { assertEquals(AppCategory.MEDIA, categoryOf(ApplicationInfo.CATEGORY_AUDIO)); assertEquals(AppCategory.OTHER, categoryOf(-1)) }
+@Test fun chipsOnlyForNonEmptyCategories() { /* apps SOCIAL + OTHER, no work → chips [All, Category(SOCIAL)] */ }
+@Test fun selectChipFiltersGrid() { /* selectChip(Category(SOCIAL)) → gridApps all SOCIAL, A–Z, hidden excluded */ }
+@Test fun openAppRecordsLaunch() { /* openApp(x) → LaunchStats recent contains x.id */ }
+```
+- [ ] **Step 2: Run and see them fail.** → **Step 3: Implement** the data parts first, then the glass components and screens. → **Step 4: Run** `./gradlew :app:testDebugUnitTest :app:assembleDebug` (expect PASS). Install on the phone and take screenshots of home and the drawer (GLASS and BLACK) with `adb exec-out screencap`. Compare them side by side with `docs/design/stitch/home.png` and `app-drawer.png`, and note the differences in the report. Don't change the phone's default home app.
+- [ ] **Step 5: Commit.** `git commit -m "Adopt Stitch glass design for home and drawer"`
 
 ---
 

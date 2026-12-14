@@ -1,7 +1,7 @@
 # Agent Launcher — Stage 1 Design
 
 Date: 2026-12-14
-Status: Draft, awaiting owner approval (builder check done)
+Status: Approved 2026-12-14; §6A (glass look) added 2026-12-14 by owner choice
 Working title: **Draco Launcher** (placeholder name — builder's call until the owner picks one)
 
 ## 1. Intent and why
@@ -110,6 +110,53 @@ This is a personal project, built for the owner's own phone.
   - API key field, stored encrypted
   - "Use cloud for hard requests" toggle
 - "Set as default home app" shortcut (opens the system's default-home setting).
+
+## 6A. Visual design: Stitch "glass" look (owner decision 2026-12-14, replaces the text-only look)
+
+The owner chose the glass design from their Stitch project "Clean Native Agent Launcher". Reference images are in `docs/design/stitch/` (`home.png`, `agent-command.png`, `app-drawer.png`). Where §6.1–6.3 say "text only" or "no icons", this section wins. The behaviour in §6 (gestures, menus, cards, confirm steps) is unchanged.
+
+**What we take from Stitch**
+- A misty, dusky backdrop with frosted-glass cards:
+  - translucent dark panels (around 55% opacity) with a thin light border (around 15% white) and large rounded corners (around 24 dp)
+  - a backdrop blur behind each card
+- Teal accent pills for the main action. Outlined pills for the secondary one.
+- A light glass card for the request the owner typed.
+- **Home:** a large clock and date at top-left, an empty middle area where agent cards appear, a **dock** of favourite apps as glass icon buttons with labels, and a glass agent bar: "✦ Ask Draco or search apps…" with a mic.
+- **App drawer:**
+  - a glass search pill, "Filter apps or run an action…", with a spark button that sends the text to the agent
+  - filter chips
+  - glass panels holding a 4-column icon grid
+  - an A–Z letter index on the right
+- **Icons:** white line-style icons inside glass circles. This uses Android 13+ *themed (monochrome) app icons*, tinted white. When an app has no monochrome icon, it shows the first letter of the app's name in the circle.
+
+**What we leave for Stage 2** (needs data we don't read in Stage 1)
+- Weather, the "brief items" line, and upcoming-event cards on home (calendar).
+- The Slack digest and other summaries (notification access).
+- "Suggested follow-ups" chips after an action.
+
+**Decisions** (builder's calls, the owner may object):
+- **Background:**
+  - New theme **GLASS** is the default.
+  - Its backdrop is a built-in misty dusk gradient (teal-grey to near-black, with a soft vignette). No photo ships with the app.
+  - Settings adds **"Choose background photo"** through the Android photo picker (no permission needed). The picked image is copied into app storage.
+  - Themes **BLACK** (pure black, solid dark cards, no blur; best for battery) and **LIGHT** stay available.
+  - DARK is removed. Stored DARK values fall back to GLASS.
+- **Blur:**
+  - Backdrop blur uses the Haze library (`dev.chrisbanes.haze`, RenderEffect).
+  - It applies only to the cards on screen, and only in GLASS theme.
+- **Favourites:**
+  - These are the dock. Max favourites becomes **5** (was 7) so the dock fits one row.
+- **Drawer layout:**
+  - "All apps" shows a **Recent** panel first: the 4 apps most often opened from this launcher, counted locally on the phone and never sent anywhere.
+  - Then one A–Z icon-grid panel, which the letter index jumps through.
+  - Chips:
+    - **All apps** and **Work** (work-profile apps)
+    - one chip per Android app category that has apps: Social, Productivity, Media, Games, Maps, News
+    - Categories come from `ApplicationInfo.category`.
+  - Typing replaces the panels with one results grid. Hidden matches show a "hidden" tag.
+- **Fonts:** the system sans-serif. Small details like times use monospace, as in Stitch.
+- **Agent's name** in the UI is "Draco" (Stitch used "Kestrel").
+- **Performance targets in §9 are unchanged.** Icons load off the main thread with an in-memory cache. If blur makes the targets fail on the phone, blur is reduced before the targets are relaxed.
 
 ## 7. Agent tools (Stage 1)
 
