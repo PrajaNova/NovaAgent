@@ -22,28 +22,51 @@ class CommandRouter(
     suspend fun route(input: String, onProgress: (Source) -> Unit = {}): AgentOutcome {
         parser.parse(input, clock())?.let { return AgentOutcome.Actions(it, Source.LOCAL) }
 
-        if (nano != null && nano.status() == NanoStatus.AVAILABLE) {
+        val backend = resolveCloud()
+        if (nano != null && nanoStatus(nano) == NanoStatus.AVAILABLE) {
             for (attempt in 1..2) {
                 onProgress(Source.NANO)
                 val reply = attempt(nano, input, nanoTimeoutMs) ?: break // timeout: no retry
                 when (val r = checked(reply)) {
                     is ModelReply.Calls -> return AgentOutcome.Actions(r.calls, Source.NANO)
                     is ModelReply.Answer ->
-                        return AgentOutcome.Answer(r.text, Source.NANO, canAskCloud = cloud() != null)
+                        return AgentOutcome.Answer(r.text, Source.NANO, canAskCloud = backend != null)
                     is ModelReply.Invalid -> Unit
                 }
             }
         }
-        return viaCloud(input, onProgress) ?: AgentOutcome.Failure("I couldn't do that.")
+        return viaCloud(backend, input, onProgress) ?: AgentOutcome.Failure("I couldn't do that.")
     }
 
     suspend fun askCloud(input: String, onProgress: (Source) -> Unit = {}): AgentOutcome {
-        if (cloud() == null) return AgentOutcome.Failure("No cloud AI is set up.")
-        return viaCloud(input, onProgress) ?: AgentOutcome.Failure("I couldn't do that.")
+        val backend = resolveCloud() ?: return AgentOutcome.Failure("No cloud AI is set up.")
+        return viaCloud(backend, input, onProgress) ?: AgentOutcome.Failure("I couldn't do that.")
     }
 
-    private suspend fun viaCloud(input: String, onProgress: (Source) -> Unit): AgentOutcome? {
-        val backend = cloud() ?: return null
+    private suspend fun resolveCloud(): ModelBackend? =
+        try {
+            cloud()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        } catch (e: LinkageError) {
+            null
+        }
+
+    private suspend fun nanoStatus(nano: NanoModel): NanoStatus =
+        try {
+            nano.status()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            NanoStatus.UNAVAILABLE
+        } catch (e: LinkageError) {
+            NanoStatus.UNAVAILABLE
+        }
+
+    private suspend fun viaCloud(backend: ModelBackend?, input: String, onProgress: (Source) -> Unit): AgentOutcome? {
+        if (backend == null) return null
         onProgress(backend.source)
         val reply = attempt(backend, input, cloudTimeoutMs) ?: return null
         return when (val r = checked(reply)) {
@@ -60,6 +83,8 @@ class CommandRouter(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            ModelReply.Invalid(e.message ?: e.javaClass.simpleName)
+        } catch (e: LinkageError) {
             ModelReply.Invalid(e.message ?: e.javaClass.simpleName)
         }
 

@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 private val NOW = LocalDateTime.parse("2026-12-14T09:00")
@@ -17,12 +18,13 @@ private val NOW = LocalDateTime.parse("2026-12-14T09:00")
 /** A reply is a ModelReply, a Throwable to throw, or a Long to delay (ms). */
 private class FakeNano(
     private val status: NanoStatus = NanoStatus.AVAILABLE,
+    private val statusError: Throwable? = null,
     replies: List<Any> = emptyList(),
 ) : NanoModel {
     private val queue = ArrayDeque(replies)
     var calls = 0
     override val source = Source.NANO
-    override suspend fun status() = status
+    override suspend fun status(): NanoStatus { statusError?.let { throw it }; return status }
     override fun download(): Flow<NanoStatus> = emptyFlow()
     override suspend fun complete(input: String, now: LocalDateTime): ModelReply {
         calls++
@@ -42,6 +44,7 @@ private class FakeCloud(override val source: Source, private val reply: Any) : M
         return when (reply) {
             is ModelReply -> reply
             is Throwable -> throw reply
+            is Long -> { delay(reply); ModelReply.Answer("late") }
             else -> error("bad fake")
         }
     }
@@ -55,10 +58,14 @@ class CommandRouterTest {
     private fun router(nano: NanoModel?, cloud: ModelBackend?) =
         CommandRouter(parser, registry, nano, { cloud }, { NOW })
 
+    private fun throwingCloudRouter(nano: NanoModel?) =
+        CommandRouter(parser, registry, nano, { throw IllegalStateException("keystore") }, { NOW })
+
     @Test fun localWinsWithoutCallingModels() = runTest {
         val nano = FakeNano()
         val out = router(nano, null).route("timer 5 min")
-        assert(out is Actions && out.source == Source.LOCAL)
+        assertTrue(out is Actions)
+        assertEquals(Source.LOCAL, (out as Actions).source)
         assertEquals(0, nano.calls)
     }
 
@@ -168,5 +175,31 @@ class CommandRouterTest {
         assertEquals(Actions(listOf(call), Source.CLOUD_CLAUDE), router(null, ok).askCloud("x"))
         val bad = FakeCloud(Source.CLOUD_CLAUDE, IOException("x"))
         assertEquals(Failure("I couldn't do that."), router(null, bad).askCloud("x"))
+    }
+
+    @Test fun cloudTimeoutGivesFailure() = runTest {
+        val cloud = FakeCloud(Source.CLOUD_CLAUDE, 16_000L)
+        assertEquals(Failure("I couldn't do that."), router(null, cloud).askCloud("x"))
+        assertEquals(1, cloud.calls)
+    }
+
+    @Test fun throwingNanoStatusFallsToCloud() = runTest {
+        val nano = FakeNano(statusError = IllegalStateException("aicore"))
+        val cloud = FakeCloud(Source.CLOUD_CLAUDE, ModelReply.Answer("c"))
+        assertEquals(Answer("c", Source.CLOUD_CLAUDE, false), router(nano, cloud).route("x"))
+        assertEquals(0, nano.calls)
+        assertEquals(Failure("I couldn't do that."), router(nano, null).route("x"))
+    }
+
+    @Test fun throwingCloudProviderIsTreatedAsNoCloud() = runTest {
+        val nano = FakeNano(replies = listOf(ModelReply.Answer("hi")))
+        assertEquals(Answer("hi", Source.NANO, false), throwingCloudRouter(nano).route("x"))
+        assertEquals(Failure("I couldn't do that."), throwingCloudRouter(null).route("x"))
+        assertEquals(Failure("No cloud AI is set up."), throwingCloudRouter(null).askCloud("x"))
+    }
+
+    @Test fun linkageErrorFromBackendIsInvalid() = runTest {
+        val nano = FakeNano(replies = listOf(NoClassDefFoundError("mlkit"), ModelReply.Answer("ok")))
+        assertEquals(Answer("ok", Source.NANO, false), router(nano, null).route("x"))
     }
 }
