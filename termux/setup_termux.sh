@@ -27,6 +27,9 @@ mkdir -p "$HOME/.gemini/skills/phone-agent" "$HOME/.local/bin" "$HOME/.termux"
 cp "$SCRIPT_DIR/phone-agent-SKILL.md" "$HOME/.gemini/skills/phone-agent/SKILL.md"
 cp "$SCRIPT_DIR/draco_relay.py" "$HOME/.local/bin/draco-relay"
 chmod +x "$HOME/.local/bin/draco-relay"
+# Android has no /usr/bin/env; RUN_COMMAND (used by Draco) runs without termux-exec, so pin the shebang.
+termux-fix-shebang "$HOME/.local/bin/draco-relay"
+grep -q '.local/bin' "$HOME/.bashrc" 2>/dev/null || echo 'export PATH="$HOME/.local/bin:$PATH"' >> "$HOME/.bashrc"
 rm -f "$HOME/.local/bin/draco-agy-bridge"
 
 TERMUX_PROPS="$HOME/.termux/termux.properties"
