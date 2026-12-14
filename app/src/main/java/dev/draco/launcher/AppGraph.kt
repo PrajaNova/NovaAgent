@@ -12,9 +12,12 @@ import dev.draco.launcher.agent.cloud.ClaudeBackend
 import dev.draco.launcher.agent.cloud.GeminiBackend
 import dev.draco.launcher.agent.cloud.TermuxAcpBackend
 import dev.draco.launcher.agent.nano.NanoBackend
+import dev.draco.launcher.agent.relay.RelayManager
+import dev.draco.launcher.agent.relay.TermuxRelayStarter
 import dev.draco.launcher.security.ApiKeyStore
 import dev.draco.launcher.security.KeystoreApiKeyStore
 import dev.draco.launcher.settings.CloudProvider
+import javax.net.SocketFactory
 import java.time.Duration
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.flow.first
@@ -96,6 +99,9 @@ object AppGraph {
     lateinit var apiKeyStore: ApiKeyStore
         private set
 
+    lateinit var relayManager: RelayManager
+        private set
+
     /** Only built when Gemini is first used. */
     private val geminiHttp: OkHttpClient by lazy {
         OkHttpClient.Builder().callTimeout(CLOUD_TIMEOUT_S, TimeUnit.SECONDS).build()
@@ -162,6 +168,13 @@ object AppGraph {
         launchStats = LaunchStats(app.launchStatsDataStore)
         appIconLoader = AppIconLoader(app).also { it.startObserving() }
         apiKeyStore = KeystoreApiKeyStore(app)
+        relayManager = RelayManager(
+            tokens = { apiKeyStore.relayToken() },
+            starter = TermuxRelayStarter(app),
+            sockets = SocketFactory.getDefault(),
+            port = RelayManager.DEFAULT_PORT,
+            io = Dispatchers.IO,
+        )
         systemActions = SystemActions(app)
         contactResolver = ContactResolver(app)
         notesRepository = NotesRepository(
