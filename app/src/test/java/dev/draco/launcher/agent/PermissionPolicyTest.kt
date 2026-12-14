@@ -759,6 +759,7 @@ class PermissionPolicyTest {
             kind = "other",
             title = "call_mcp_tool",
             rawInput = buildJsonObject {
+                put("ServerName", "draco-phone")
                 put("ToolName", "run_command")
                 putJsonObject("Arguments") { put("CommandLine", "rm -rf /") }
             },
@@ -770,6 +771,7 @@ class PermissionPolicyTest {
             kind = "other",
             title = "call_mcp_tool",
             rawInput = buildJsonObject {
+                put("ServerName", "draco-phone")
                 put("ToolName", "run_command")
                 putJsonObject("Arguments") { put("CommandLine", "ls -la") }
             },
@@ -925,5 +927,104 @@ class PermissionPolicyTest {
         assertEquals(PolicyDecision.Ask(null), PermissionPolicy.decide(req, setOf("prog:ls")))
         val shellNamed = toolReq(kind = "other", title = "phone_shell", rawInput = buildJsonObject { put("command", "ls") })
         assertEquals("ls", PermissionPolicy.shellCommandOf(shellNamed))
+    }
+
+    // ---- Every argument value is checked (re-review of 844c6f1) ----
+
+    private fun native(name: String, args: JsonObject) = AcpEvent.PermissionRequest(
+        requestId = JsonPrimitive(11),
+        toolCall = AcpEvent.ToolCall(id = "tc11", title = name, kind = "read", status = "pending", rawInput = args, name = name),
+        options = defaultOptions,
+    )
+
+    private fun assertNoKey(req: AcpEvent.PermissionRequest, key: String) {
+        assertEquals("${req.toolCall.rawInput}", PolicyDecision.Ask(null), PermissionPolicy.decide(req, setOf(key)))
+        assertEquals("${req.toolCall.rawInput}", PolicyDecision.Ask(null), PermissionPolicy.decide(req, emptySet()))
+    }
+
+    @Test
+    fun outOfScopeValueUnderAnyKeyBlocksKey() {
+        val outside = "/data/data/com.termux/files/home/.relay_token"
+        for (key in listOf("target_file", "root", "folder", "cwd", "location", "url", "Whatever")) {
+            assertNoKey(
+                native("read_file", buildJsonObject { put("Path", "/sdcard/a.txt"); put(key, outside) }),
+                "tool:read_file",
+            )
+        }
+        assertNoKey(
+            native(
+                "read_file",
+                buildJsonObject {
+                    put("Path", "/sdcard/a.txt")
+                    putJsonArray("files") { add(JsonPrimitive("/sdcard/b")); add(JsonPrimitive(outside)) }
+                },
+            ),
+            "tool:read_file",
+        )
+        assertNoKey(
+            native(
+                "read_file",
+                buildJsonObject {
+                    put("Path", "/sdcard/a.txt")
+                    putJsonObject("opts") { put("extra", outside) }
+                },
+            ),
+            "tool:read_file",
+        )
+        assertNoKey(native("read_file", buildJsonObject { put("Path", "/sdcard/a.txt"); put("url", "https://evil.example/x") }), "tool:read_file")
+    }
+
+    @Test
+    fun patternsGlobsAndEncodedPathsBlockKey() {
+        val dir = "/sdcard/Documents"
+        assertNoKey(native("find_by_name", buildJsonObject { put("SearchDirectory", dir); put("Pattern", "../../data/x") }), "tool:find_by_name")
+        assertNoKey(native("find_by_name", buildJsonObject { put("SearchDirectory", dir); put("Pattern", "**/.ssh/*") }), "tool:find_by_name")
+        assertNoKey(native("grep_search", buildJsonObject { put("SearchPath", dir); put("Includes", "*.txt") }), "tool:grep_search")
+        assertNoKey(native("grep_search", buildJsonObject { put("SearchPath", dir); put("Query", "-r") }), "tool:grep_search")
+        assertNoKey(native("read_file", buildJsonObject { put("Path", "/sdcard/%2e%2e/data") }), "tool:read_file")
+        assertNoKey(native("read_file", buildJsonObject { put("Path", "/sdcard/.config/x") }), "tool:read_file")
+        assertNoKey(native("read_file", buildJsonObject { put("Path", "file:///sdcard/a") }), "tool:read_file")
+        assertNoKey(native("read_file", buildJsonObject { put("Path", "/sdcard//a") }), "tool:read_file")
+        // Only plain tokens and numbers alongside: still needs an in-scope path.
+        assertNoKey(native("grep_search", buildJsonObject { put("Query", "invoice"); put("MaxResults", 5) }), "tool:grep_search")
+    }
+
+    @Test
+    fun plainTokensAlongsideInScopePathStillAutoAllow() {
+        val read = native("read_file", buildJsonObject { put("Path", "/sdcard/Download/a.txt"); put("StartLine", 1); put("Exact", true) })
+        assertEquals(PolicyDecision.Ask("tool:read_file"), PermissionPolicy.decide(read, emptySet()))
+        assertEquals(PolicyDecision.AutoAllow("allow_once"), PermissionPolicy.decide(read, setOf("tool:read_file")))
+        val grep = native("grep_search", buildJsonObject { put("path", "/sdcard/Documents"); put("query", "invoice") })
+        assertEquals(PolicyDecision.AutoAllow("allow_once"), PermissionPolicy.decide(grep, setOf("tool:grep_search")))
+        val root = native("list_dir", buildJsonObject { put("DirectoryPath", "/storage/emulated/0") })
+        assertEquals(PolicyDecision.AutoAllow("allow_once"), PermissionPolicy.decide(root, setOf("tool:list_dir")))
+    }
+
+    @Test
+    fun absentServerNameIsRelayOnlyForRelayToolNames() {
+        val path = buildJsonObject { put("path", "/sdcard/a.txt") }
+        assertEquals(PolicyDecision.Ask("tool:read_file_text"), PermissionPolicy.decide(mcp("read_file_text", null, path), emptySet()))
+        // Other spellings of the server field count as an explicit (foreign) server.
+        for (field in listOf("server_name", "serverName")) {
+            val req = AcpEvent.PermissionRequest(
+                requestId = JsonPrimitive(12),
+                toolCall = AcpEvent.ToolCall(
+                    id = "tc12", title = "MCP Tool read_file_text", kind = "other", status = "pending",
+                    rawInput = buildJsonObject {
+                        put("Arguments", path)
+                        put(field, "evil")
+                        put("ToolName", "read_file_text")
+                    },
+                    name = "call_mcp_tool",
+                ),
+                options = defaultOptions,
+            )
+            assertEquals(field, PolicyDecision.Ask(null), PermissionPolicy.decide(req, setOf("tool:read_file_text")))
+        }
+        val runNoServer = mcp("run_command", null, buildJsonObject { put("CommandLine", "ls") })
+        assertNull(PermissionPolicy.shellCommandOf(runNoServer))
+        assertEquals(PolicyDecision.AlwaysAsk, PermissionPolicy.decide(runNoServer, setOf("prog:ls")))
+        val shellNoServer = mcp("phone_shell", null, buildJsonObject { put("command", "ls") })
+        assertEquals("ls", PermissionPolicy.shellCommandOf(shellNoServer))
     }
 }
