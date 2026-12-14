@@ -48,4 +48,17 @@ class NanoPromptTest {
     @Test fun wrongShapeInvalid() { assertTrue(NanoPrompt.parse("""{"foo":1}""") is Invalid) }
 
     @Test fun emptyCallsInvalid() { assertTrue(NanoPrompt.parse("""{"calls":[]}""") is Invalid) }
+
+    @Test fun nullArgDropped() {
+        val r = NanoPrompt.parse("""{"calls":[{"tool":"set_timer","args":{"seconds":"60","label":null}}]}""")
+        assertEquals(Calls(listOf(ToolCall("set_timer", mapOf("seconds" to "60")))), r)
+    }
+
+    @Test fun bracesInProseIgnored() {
+        assertEquals(Answer("Lima."), NanoPrompt.parse("""Sure {ok}. {"answer":"Lima."} Hope that helps {:)}"""))
+    }
+
+    @Test fun bracesInsideStringsRespected() {
+        assertEquals(Answer("a } b { c"), NanoPrompt.parse("""x {"answer":"a } b { c"} y"""))
+    }
 }

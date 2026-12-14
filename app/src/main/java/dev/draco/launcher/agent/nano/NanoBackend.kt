@@ -63,9 +63,13 @@ class NanoBackend(private val registry: ToolRegistry) : NanoModel {
 
     override suspend fun complete(input: String, now: LocalDateTime): ModelReply {
         val c = client ?: return ModelReply.Invalid("Nano unavailable")
-        val text = c.generateContent(NanoPrompt.build(registry, input, now))
-            .candidates.firstOrNull()?.text
-            ?: return ModelReply.Invalid("empty response")
+        val text = try {
+            c.generateContent(NanoPrompt.build(registry, input, now)).candidates.firstOrNull()?.text
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return ModelReply.Invalid(e.message ?: "Nano error")
+        } ?: return ModelReply.Invalid("empty response")
         return NanoPrompt.parse(text)
     }
 }

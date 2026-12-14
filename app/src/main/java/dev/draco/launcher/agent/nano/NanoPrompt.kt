@@ -48,14 +48,7 @@ object NanoPrompt {
     }
 
     fun parse(raw: String): ModelReply {
-        val start = raw.indexOf('{')
-        val end = raw.lastIndexOf('}')
-        if (start < 0 || end <= start) return ModelReply.Invalid("no JSON object")
-        val obj = try {
-            json.parseToJsonElement(raw.substring(start, end + 1)) as? JsonObject
-        } catch (e: Exception) {
-            null
-        } ?: return ModelReply.Invalid("unparseable JSON")
+        val obj = firstJsonObject(raw) ?: return ModelReply.Invalid("no JSON object")
 
         (obj["answer"] as? JsonPrimitive)?.takeIf { it.isString }?.let { return ModelReply.Answer(it.content) }
 
@@ -70,9 +63,50 @@ object NanoPrompt {
                 is JsonObject -> a
                 else -> return ModelReply.Invalid("bad args")
             }
-            ToolCall(tool, args.mapValues { (_, v) -> scalar(v) ?: return ModelReply.Invalid("nested arg") })
+            ToolCall(
+                tool,
+                args.filterValues { it !is JsonNull }
+                    .mapValues { (_, v) -> scalar(v) ?: return ModelReply.Invalid("nested arg") },
+            )
         }
         return ModelReply.Calls(calls)
+    }
+
+    /** First balanced top-level `{...}` (string/escape aware) that parses as a JSON object. */
+    private fun firstJsonObject(raw: String): JsonObject? {
+        val text = raw.trim().removePrefix("```json").removePrefix("```").removeSuffix("```")
+        var from = text.indexOf('{')
+        while (from >= 0) {
+            val end = balancedEnd(text, from)
+            if (end > 0) {
+                val parsed = try {
+                    json.parseToJsonElement(text.substring(from, end + 1)) as? JsonObject
+                } catch (e: Exception) {
+                    null
+                }
+                if (parsed != null) return parsed
+            }
+            from = text.indexOf('{', from + 1)
+        }
+        return null
+    }
+
+    private fun balancedEnd(t: String, start: Int): Int {
+        var depth = 0
+        var inStr = false
+        var i = start
+        while (i < t.length) {
+            val c = t[i]
+            if (inStr) {
+                if (c == '\\') i++ else if (c == '"') inStr = false
+            } else when (c) {
+                '"' -> inStr = true
+                '{' -> depth++
+                '}' -> if (--depth == 0) return i
+            }
+            i++
+        }
+        return -1
     }
 
     private fun scalar(v: JsonElement): String? = (v as? JsonPrimitive)?.takeIf { it !is JsonNull }?.content
