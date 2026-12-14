@@ -118,10 +118,13 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onNewIntent(intent: Intent) {
+        // Home while Draco was already in front (focused, not brought forward from another app),
+        // as Launcher3 does. Coming back from another app must not clear the thread (final-review I1).
+        val alreadyHome = hasWindowFocus() && (intent.flags and Intent.FLAG_ACTIVITY_BROUGHT_TO_FRONT) == 0
         super.onNewIntent(intent)
         if (intent.action == Intent.ACTION_MAIN && intent.hasCategory(Intent.CATEGORY_HOME)) {
             showSettings = false
-            vm.onHomePressed()
+            vm.onHomePressed(alreadyHome)
         }
     }
 

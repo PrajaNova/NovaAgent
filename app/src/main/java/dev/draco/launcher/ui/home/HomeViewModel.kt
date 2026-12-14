@@ -93,12 +93,25 @@ sealed interface AgentCard {
         val progress: List<ProgressRow> = emptyList(),
         /** Placeholder chips in Phase 1; rendered inline in Phase 2. */
         val media: List<MediaChip> = emptyList(),
-        val permission: PermissionPrompt? = null,
+        /** Every permission request of this turn, oldest first; answered ones keep their answer. */
+        val permissions: List<PermissionPrompt> = emptyList(),
         val status: String? = null,
         val failed: Failure? = null,
         val running: Boolean = true,
     ) : AgentCard {
         data class Failure(val message: String, val retryable: Boolean)
+
+        /** The prompt on screen: the oldest unanswered one, else the last answered one. */
+        val permission: PermissionPrompt?
+            get() = permissions.firstOrNull { it.answer == null } ?: permissions.lastOrNull()
+
+        /** Unanswered prompts waiting behind [permission]. */
+        val queuedPermissions: Int
+            get() = (permissions.count { it.answer == null } - 1).coerceAtLeast(0)
+
+        /** A running turn waits on the owner. */
+        val awaitingAnswer: Boolean
+            get() = running && permissions.any { it.answer == null }
     }
 }
 
@@ -130,7 +143,15 @@ data class PermissionPrompt(
     val denyId: String?,
     /** Null while waiting for a tap; then what was chosen. */
     val answer: String? = null,
+    /** [permissionClockMs] when this prompt became the one on screen; taps count from [PERMISSION_ARM_MS] later. */
+    val shownAtMs: Long = 0L,
 )
+
+/** Taps on a permission card are ignored this long after the prompt appears or changes. */
+const val PERMISSION_ARM_MS = 600L
+
+/** Monotonic clock for [PermissionPrompt.shownAtMs], shared by the VM and the card. */
+fun permissionClockMs(): Long = System.nanoTime() / 1_000_000
 
 enum class PermissionChoice { ONCE, ALWAYS, DENY }
 
@@ -240,6 +261,8 @@ data class HomeUiState(
     val menuFor: AppEntry? = null,
     /** Drives the dot on the brain chip. */
     val relayHealth: RelayHealth = RelayHealth.DOWN,
+    /** Some running turn shows an unanswered permission prompt: the thread stops following the bottom. */
+    val permissionPending: Boolean = false,
 )
 
 class HomeViewModel(
@@ -255,6 +278,7 @@ class HomeViewModel(
     private val clock: () -> LocalDateTime = { LocalDateTime.now() },
     /** Search and derivation run here, never on the main thread. */
     compute: CoroutineDispatcher = Dispatchers.Default,
+    private val uptimeMs: () -> Long = ::permissionClockMs,
 ) : ViewModel() {
 
     private data class Local(
@@ -324,6 +348,7 @@ class HomeViewModel(
             composerOpen = l.composerOpen,
             thread = l.thread,
             card = (l.thread.lastOrNull() as? ThreadItem.AgentItem)?.card,
+            permissionPending = l.thread.any { ((it as? ThreadItem.AgentItem)?.card as? AgentCard.Stream)?.awaitingAnswer == true },
             actionableTurnId = l.actionableTurnId,
             settings = settings,
             recent = recent,
@@ -460,6 +485,9 @@ class HomeViewModel(
         val stream = streamCard(turnId) ?: return
         val prompt = stream.permission ?: return
         if (!stream.running || prompt.answer != null) return
+        // A tap right as the prompt appears (or the next one slides in) was aimed at something else.
+        val now = uptimeMs()
+        if (now - prompt.shownAtMs < PERMISSION_ARM_MS) return
         val (optionId, rememberKey, answer) = when (choice) {
             PermissionChoice.ONCE -> Triple(prompt.allowOnceId ?: return, null, "Allowed once")
             PermissionChoice.ALWAYS -> {
@@ -469,7 +497,18 @@ class HomeViewModel(
             }
             PermissionChoice.DENY -> Triple(prompt.denyId, null, "Denied")
         }
-        updateStream(turnId) { it.copy(permission = prompt.copy(answer = answer)) }
+        updateStream(turnId) { s ->
+            var nextArmed = false
+            s.copy(
+                permissions = s.permissions.map { p ->
+                    when {
+                        p === prompt -> p.copy(answer = answer)
+                        p.answer == null && !nextArmed -> { nextArmed = true; p.copy(shownAtMs = now) }
+                        else -> p
+                    }
+                },
+            )
+        }
         viewModelScope.launch { engine.answerPermission(turnId, prompt.req, optionId, rememberKey) }
     }
 
@@ -553,7 +592,12 @@ class HomeViewModel(
             }
             is TurnEvent.Media -> updateStream(turnId, input) { it.copy(media = it.media + mediaChipOf(ev.block)) }
             is TurnEvent.Permission -> {
-                updateStream(turnId, input) { it.copy(permission = permissionPromptOf(ev)) }
+                // Queue it: the agent waits on every request, so none may be dropped.
+                updateStream(turnId, input) { s ->
+                    val front = s.permissions.none { it.answer == null }
+                    val prompt = permissionPromptOf(ev).copy(shownAtMs = if (front) uptimeMs() else 0L)
+                    s.copy(permissions = s.permissions + prompt)
+                }
                 setActionable(turnId)
             }
             is TurnEvent.Done -> {
@@ -603,8 +647,8 @@ class HomeViewModel(
         when (val c = agentCard(turnId)) {
             is AgentCard.Working -> setAgentCard(turnId, AgentCard.Status(STOPPED_TEXT))
             is AgentCard.Stream -> if (c.running) {
-                val prompt = c.permission?.let { p -> if (p.answer == null) p.copy(answer = CANCELLED_TEXT) else p }
-                setAgentCard(turnId, c.copy(running = false, status = STOPPED_TEXT, permission = prompt))
+                val prompts = c.permissions.map { p -> if (p.answer == null) p.copy(answer = CANCELLED_TEXT) else p }
+                setAgentCard(turnId, c.copy(running = false, status = STOPPED_TEXT, permissions = prompts))
             }
             else -> return
         }
@@ -756,10 +800,10 @@ class HomeViewModel(
      * hangs), running engine turns are cancelled, and other work is dropped.
      */
     private fun clearJobs() {
-        val pending = local.value.thread.mapNotNull { item ->
-            val stream = (item as? ThreadItem.AgentItem)?.card as? AgentCard.Stream ?: return@mapNotNull null
-            val prompt = stream.permission?.takeIf { stream.running && it.answer == null } ?: return@mapNotNull null
-            item.turnId to prompt.req
+        val pending = local.value.thread.flatMap { item ->
+            val stream = (item as? ThreadItem.AgentItem)?.card as? AgentCard.Stream ?: return@flatMap emptyList()
+            if (!stream.running) return@flatMap emptyList()
+            stream.permissions.filter { it.answer == null }.map { item.turnId to it.req }
         }
         val running = engineTurns.toList()
         if (pending.isNotEmpty() || running.isNotEmpty()) cancelEngineTurns(running, pending)
@@ -776,7 +820,6 @@ class HomeViewModel(
     private fun cloudWorkingLabel(cloudName: String?): String = when (cloudName) {
         "Claude" -> "Asking Claude…"
         "Gemini" -> "Asking Gemini (cloud)…"
-        "Antigravity" -> "Asking Antigravity…"
         else -> WORKING_TEXT
     }
 
@@ -824,18 +867,32 @@ class HomeViewModel(
 
     fun closeDrawer() { reset(clearThread = false) }
 
-    /** Home pressed while already home: clear query, thread, drawer, chip and menu. */
-    fun onHomePressed() {
-        clearJobs()
-        reset(clearThread = true)
+    /**
+     * Home: clears query, drawer, chip and menu. Only Home pressed while already on the home screen
+     * with no turn running also clears the thread; returning from another app (or a running turn)
+     * keeps it, and a running turn is never cancelled here (final-review I1).
+     */
+    fun onHomePressed(alreadyHome: Boolean = true) {
+        val clear = alreadyHome && !hasActiveTurn()
+        if (clear) clearJobs()
+        reset(clearThread = clear)
     }
 
+    /** Launching an app never cancels a running turn; the thread is kept while one runs. */
     fun openApp(app: AppEntry) {
         appActions.launch(app)
         viewModelScope.launch { launchStats.record(app.id) }
-        clearJobs()
-        reset(clearThread = true)
+        val clear = !hasActiveTurn()
+        if (clear) clearJobs()
+        reset(clearThread = clear)
     }
+
+    /** A card is still working (spinner or streaming); a stopped turn winding down doesn't count. */
+    private fun hasActiveTurn(): Boolean =
+        local.value.thread.any { item ->
+            val card = (item as? ThreadItem.AgentItem)?.card
+            card is AgentCard.Working || (card is AgentCard.Stream && card.running)
+        }
 
     fun openInfo(app: AppEntry) = appActions.openInfo(app)
 

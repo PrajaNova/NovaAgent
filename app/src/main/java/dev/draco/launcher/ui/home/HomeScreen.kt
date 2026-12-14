@@ -367,6 +367,16 @@ private fun HomeContent(
         // A large offset is clamped by the list, which puts the end of the last item in view.
         if (followBottom && state.thread.isNotEmpty()) listState.scrollToItem(state.thread.lastIndex, Int.MAX_VALUE)
     }
+    // A permission prompt is scrolled into view once, then the thread holds still until it's answered,
+    // so streamed text can't slide the buttons under a finger.
+    LaunchedEffect(state.permissionPending) {
+        if (state.permissionPending) {
+            if (state.thread.isNotEmpty()) listState.scrollToItem(state.thread.lastIndex, Int.MAX_VALUE)
+            followBottom = false
+        } else {
+            followBottom = true
+        }
+    }
 
     Column(
         Modifier
