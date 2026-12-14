@@ -6,7 +6,9 @@ import dev.draco.launcher.agent.ToolCall
 import dev.draco.launcher.agent.ToolRegistry
 import java.io.IOException
 import java.time.LocalDateTime
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
@@ -15,9 +17,11 @@ import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -105,6 +109,20 @@ class GeminiBackendTest {
     @Test fun http500Throws() {
         server.enqueue(MockResponse().setResponseCode(500).setBody("{}"))
         assertThrows(IOException::class.java) { runBlocking { b.complete("x", now) } }
+    }
+
+    @Test fun cancellationCancelsTheHttpCall() {
+        val http = OkHttpClient()
+        val gb = GeminiBackend(http, "k", ToolRegistry(), baseUrl = server.url("/").toString().removeSuffix("/"))
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE)) // never answers
+        val started = System.nanoTime()
+        val r = runBlocking { withTimeoutOrNull(200) { gb.complete("x", now) } }
+        assertNull(r)
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+        while (http.dispatcher.runningCallsCount() > 0 && System.nanoTime() < deadline) Thread.sleep(10)
+        assertEquals(0, http.dispatcher.runningCallsCount())
+        assertTrue(System.nanoTime() - started < TimeUnit.SECONDS.toNanos(3))
+        assertEquals(1, server.requestCount)
     }
 
     @Test fun missingCandidateThrows() {

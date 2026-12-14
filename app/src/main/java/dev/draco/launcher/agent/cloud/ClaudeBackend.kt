@@ -1,6 +1,7 @@
 package dev.draco.launcher.agent.cloud
 
 import com.anthropic.client.AnthropicClient
+import com.anthropic.client.okhttp.AnthropicOkHttpClient
 import com.anthropic.core.JsonValue
 import com.anthropic.models.messages.MessageCreateParams
 import com.anthropic.models.messages.OutputConfig
@@ -11,6 +12,7 @@ import dev.draco.launcher.agent.ModelReply
 import dev.draco.launcher.agent.Source
 import dev.draco.launcher.agent.ToolCall
 import dev.draco.launcher.agent.ToolRegistry
+import java.time.Duration
 import java.time.LocalDateTime
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
@@ -81,5 +83,19 @@ class ClaudeBackend(
         val required = spec.params.filter { it.required }.map { it.name }
         if (required.isNotEmpty()) schema.required(required)
         return Tool.builder().name(spec.name).description(spec.description).inputSchema(schema.build()).build()
+    }
+
+    companion object {
+        /**
+         * The production SDK client: no SDK retries (the router owns the 15 s budget and the fallback) and a
+         * per-request timeout of [timeout]. [baseUrl] is only for tests.
+         */
+        fun client(apiKey: String, timeout: Duration = Duration.ofSeconds(15), baseUrl: String? = null): AnthropicClient =
+            AnthropicOkHttpClient.builder()
+                .apiKey(apiKey)
+                .maxRetries(0)
+                .timeout(timeout)
+                .apply { if (baseUrl != null) baseUrl(baseUrl) }
+                .build()
     }
 }

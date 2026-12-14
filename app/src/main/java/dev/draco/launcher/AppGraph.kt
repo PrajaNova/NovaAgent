@@ -11,7 +11,6 @@ import dev.draco.launcher.agent.ToolRegistry
 import dev.draco.launcher.agent.cloud.ClaudeBackend
 import dev.draco.launcher.agent.cloud.GeminiBackend
 import dev.draco.launcher.agent.nano.NanoBackend
-import com.anthropic.client.okhttp.AnthropicOkHttpClient
 import dev.draco.launcher.security.ApiKeyStore
 import dev.draco.launcher.security.KeystoreApiKeyStore
 import dev.draco.launcher.settings.CloudProvider
@@ -107,15 +106,7 @@ object AppGraph {
 
     private fun createCloud(provider: CloudProvider, key: String): ModelBackend = when (provider) {
         CloudProvider.GEMINI -> GeminiBackend(geminiHttp, key, toolRegistry)
-        CloudProvider.CLAUDE -> ClaudeBackend(
-            {
-                AnthropicOkHttpClient.builder()
-                    .apiKey(key)
-                    .timeout(Duration.ofSeconds(CLOUD_TIMEOUT_S))
-                    .build()
-            },
-            toolRegistry,
-        )
+        CloudProvider.CLAUDE -> ClaudeBackend({ ClaudeBackend.client(key, Duration.ofSeconds(CLOUD_TIMEOUT_S)) }, toolRegistry)
         CloudProvider.NONE -> error("no cloud provider")
     }
 
@@ -129,6 +120,7 @@ object AppGraph {
 
     fun init(app: Application) {
         if (::appRepository.isInitialized) appRepository.stop()
+        cachedCloud = null
         appRepository = AppRepository(LauncherAppsSource(app), scope, Dispatchers.IO)
         appLauncher = AppLauncher(app)
         settingsRepository = SettingsRepository(app.settingsDataStore)

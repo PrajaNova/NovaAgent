@@ -7,8 +7,8 @@ import dev.draco.launcher.agent.ToolCall
 import dev.draco.launcher.agent.ToolRegistry
 import java.io.IOException
 import java.time.LocalDateTime
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.runInterruptible
+import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -21,9 +21,12 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import okhttp3.RequestBody.Companion.toRequestBody
 
 /** Gemini REST `generateContent` with function calling. */
@@ -58,13 +61,29 @@ class GeminiBackend(
             .header("x-goog-api-key", apiKey)
             .post(body.toString().toRequestBody(JSON_MEDIA))
             .build()
-        val raw = runInterruptible(Dispatchers.IO) {
-            http.newCall(request).execute().use { resp ->
-                if (!resp.isSuccessful) throw IOException("Gemini HTTP ${resp.code}")
-                resp.body?.string() ?: throw IOException("Gemini empty body")
-            }
-        }
-        return parse(raw)
+        return parse(await(http.newCall(request)))
+    }
+
+    /** Runs [call] on OkHttp's dispatcher; cancelling the coroutine cancels the call (closing its socket). */
+    private suspend fun await(call: Call): String = suspendCancellableCoroutine { cont ->
+        cont.invokeOnCancellation { call.cancel() }
+        call.enqueue(
+            object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    cont.resumeWithException(e)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    val result = runCatching {
+                        response.use { resp ->
+                            if (!resp.isSuccessful) throw IOException("Gemini HTTP ${resp.code}")
+                            resp.body?.string() ?: throw IOException("Gemini empty body")
+                        }
+                    }
+                    cont.resumeWith(result)
+                }
+            },
+        )
     }
 
     private fun parse(raw: String): ModelReply {

@@ -16,6 +16,7 @@ import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -28,12 +29,7 @@ class ClaudeBackendTest {
     @Before fun setUp() {
         server = MockWebServer()
         server.start()
-        val client = AnthropicOkHttpClient.builder()
-            .apiKey("k")
-            .baseUrl(server.url("/").toString())
-            .maxRetries(0)
-            .build()
-        b = ClaudeBackend(client, ToolRegistry())
+        b = ClaudeBackend(ClaudeBackend.client("k", baseUrl = server.url("/").toString()), ToolRegistry())
     }
 
     @After fun tearDown() = server.shutdown()
@@ -116,6 +112,12 @@ class ClaudeBackendTest {
     @Test fun refusalIsInvalid() {
         reply("""[{"type":"text","text":"No."}]""", "refusal")
         assertEquals(ModelReply.Invalid("refused"), runBlocking { b.complete("x", now) })
+    }
+
+    @Test fun serverErrorIsNotRetried() {
+        repeat(3) { server.enqueue(MockResponse().setResponseCode(500).setBody("""{"type":"error"}""")) }
+        assertThrows(Exception::class.java) { runBlocking { b.complete("x", now) } }
+        assertEquals(1, server.requestCount)
     }
 
     @Test fun clientIsBuiltLazily() {
