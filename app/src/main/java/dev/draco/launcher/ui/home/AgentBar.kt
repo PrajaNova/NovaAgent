@@ -53,6 +53,8 @@ fun AgentBar(
     onMic: () -> Unit,
     onLongPress: () -> Unit,
     modifier: Modifier = Modifier,
+    listening: Boolean = false,
+    speaking: Boolean = false,
 ) {
     val g = LocalGlass.current
     val style = TextStyle(color = g.fg, fontSize = 15.sp)
@@ -83,7 +85,15 @@ fun AgentBar(
                 decorator = { inner ->
                     Box {
                         if (input.text.isEmpty()) {
-                            Text("Ask Draco…", style = style.copy(color = g.fgMuted), maxLines = 1)
+                            Text(
+                                when {
+                                    listening -> "Listening…"
+                                    speaking -> "Speaking…"
+                                    else -> "Ask Draco…"
+                                },
+                                style = style.copy(color = if (listening) g.accent else g.fgMuted),
+                                maxLines = 1,
+                            )
                         }
                         inner()
                     }
@@ -107,11 +117,16 @@ fun AgentBar(
             Modifier
                 .size(32.dp)
                 .clip(CircleShape)
-                .background(g.circle)
+                .background(if (listening || speaking) g.accent else g.circle)
                 .clickable(role = Role.Button, onClickLabel = "Voice input", onClick = onMic),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(GlassIcons.Mic, contentDescription = "Voice input", tint = g.fg, modifier = Modifier.size(18.dp))
+            Icon(
+                GlassIcons.Mic,
+                contentDescription = if (listening) "Stop listening" else "Voice input",
+                tint = if (listening || speaking) g.onAccent else g.fg,
+                modifier = Modifier.size(18.dp),
+            )
         }
     }
 }

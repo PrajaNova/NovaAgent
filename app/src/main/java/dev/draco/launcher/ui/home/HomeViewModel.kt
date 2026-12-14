@@ -197,8 +197,15 @@ class HomeViewModel(
             openApp(top)
             return
         }
-        val text = local.value.query.trim()
-        if (text.isEmpty()) return
+        submitHome(local.value.query)
+    }
+
+    /** Submits a transcribed voice prompt directly on home and returns its turn ID (or null if blank). */
+    fun submitVoice(text: String): Long? = submitHome(text)
+
+    private fun submitHome(raw: String): Long? {
+        val text = raw.trim()
+        if (text.isEmpty()) return null
 
         val history = historyFrom(local.value.thread).takeLast(HISTORY_LIMIT)
         val turnId = nextTurnId++
@@ -206,6 +213,7 @@ class HomeViewModel(
         local.update {
             it.copy(
                 query = "",
+                composerOpen = false,
                 thread = it.thread +
                     ThreadItem.UserMsg(turnId, text) +
                     ThreadItem.AgentItem(turnId, AgentCard.Working(THINKING_TEXT)),
@@ -214,6 +222,7 @@ class HomeViewModel(
         }
         _inputResets.update { it + 1 }
         runRoute(turnId, text, history)
+        return turnId
     }
 
     fun onAskCloud(turnId: Long) {
@@ -317,6 +326,7 @@ class HomeViewModel(
                 when (settingsRepository.settings.first().cloudProvider) {
                     CloudProvider.CLAUDE -> "Claude"
                     CloudProvider.GEMINI -> "Gemini"
+                    CloudProvider.TERMUX_AGY -> "Antigravity"
                     CloudProvider.NONE -> null
                 }
             } else {
@@ -440,6 +450,7 @@ class HomeViewModel(
     private fun cloudWorkingLabel(cloudName: String?): String = when (cloudName) {
         "Claude" -> "Asking Claude…"
         "Gemini" -> "Asking Gemini (cloud)…"
+        "Antigravity" -> "Asking Antigravity…"
         else -> WORKING_TEXT
     }
 
@@ -458,6 +469,7 @@ class HomeViewModel(
         Source.NANO -> "Thinking…"
         Source.CLOUD_CLAUDE -> "Asking Claude…"
         Source.CLOUD_GEMINI -> "Asking Gemini (cloud)…"
+        Source.TERMUX_AGY -> "Asking Antigravity…"
         Source.LOCAL -> null
     }
 

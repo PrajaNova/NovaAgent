@@ -22,7 +22,7 @@ data class ToolSpec(
 
 data class ToolCall(val tool: String, val args: Map<String, String>)
 
-enum class Source { LOCAL, NANO, CLOUD_GEMINI, CLOUD_CLAUDE }
+enum class Source { LOCAL, NANO, CLOUD_GEMINI, CLOUD_CLAUDE, TERMUX_AGY }
 
 sealed interface ModelReply {
     data class Calls(val calls: List<ToolCall>) : ModelReply

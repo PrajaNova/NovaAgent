@@ -11,11 +11,6 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -23,19 +18,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
 import dev.draco.launcher.settings.Theme
 import dev.draco.launcher.ui.home.AgentCard
 import dev.draco.launcher.ui.home.HomeScreen
 import dev.draco.launcher.ui.home.HomeViewModel
+import dev.draco.launcher.ui.home.SettingsScreen
 import dev.draco.launcher.ui.home.ThreadItem
 import dev.draco.launcher.ui.theme.DracoTheme
 
 class MainActivity : ComponentActivity() {
     private val vm: HomeViewModel by viewModels { HomeViewModel.Factory }
 
-    /** Placeholder route until the settings screen lands (Task 15). */
     private var showSettings by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -77,12 +70,12 @@ class MainActivity : ComponentActivity() {
             DracoTheme(theme = theme, fontScale = state.settings.fontScale) {
                 if (showSettings) {
                     BackHandler { showSettings = false }
-                    Box(
-                        Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text("Settings — coming soon", color = MaterialTheme.colorScheme.onBackground)
-                    }
+                    SettingsScreen(
+                        settings = state.settings,
+                        repo = AppGraph.settingsRepository,
+                        keyStore = AppGraph.apiKeyStore,
+                        onClose = { showSettings = false },
+                    )
                 } else {
                     HomeScreen(
                         vm = vm,

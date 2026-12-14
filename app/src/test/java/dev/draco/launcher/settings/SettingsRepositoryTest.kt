@@ -105,10 +105,23 @@ class SettingsRepositoryTest {
     @Test fun simpleSettingsRoundTrip() = runTest {
         repo.setTheme(Theme.LIGHT)
         repo.setFontScale(FontScale.LARGE)
-        repo.setCloudProvider(CloudProvider.CLAUDE)
+        repo.setCloudProvider(CloudProvider.TERMUX_AGY)
         repo.setUseCloud(false)
+        repo.setTermuxAgyUrl("  http://127.0.0.1:9999  ")
+        repo.setPreferTermuxAgy(false)
+        repo.setVoiceReply(false)
+        repo.setVoiceHandsFree(true)
         assertEquals(
-            LauncherSettings(theme = Theme.LIGHT, fontScale = FontScale.LARGE, cloudProvider = CloudProvider.CLAUDE, useCloud = false),
+            LauncherSettings(
+                theme = Theme.LIGHT,
+                fontScale = FontScale.LARGE,
+                cloudProvider = CloudProvider.TERMUX_AGY,
+                useCloud = false,
+                termuxAgyUrl = "http://127.0.0.1:9999",
+                preferTermuxAgy = false,
+                voiceReply = false,
+                voiceHandsFree = true,
+            ),
             repo.settings.first(),
         )
     }

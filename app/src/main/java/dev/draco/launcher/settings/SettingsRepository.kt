@@ -21,6 +21,10 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
         val cloudProvider = stringPreferencesKey("cloud_provider")
         val useCloud = booleanPreferencesKey("use_cloud")
         val backgroundUri = stringPreferencesKey("background_uri")
+        val termuxAgyUrl = stringPreferencesKey("termux_agy_url")
+        val preferTermuxAgy = booleanPreferencesKey("prefer_termux_agy")
+        val voiceReply = booleanPreferencesKey("voice_reply")
+        val voiceHandsFree = booleanPreferencesKey("voice_hands_free")
     }
 
     val settings: Flow<LauncherSettings> = dataStore.data.map { p ->
@@ -32,6 +36,10 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
             cloudProvider = p[Keys.cloudProvider].toEnum(CloudProvider.NONE),
             useCloud = p[Keys.useCloud] ?: true,
             backgroundUri = p[Keys.backgroundUri],
+            termuxAgyUrl = p[Keys.termuxAgyUrl]?.takeIf { it.isNotBlank() } ?: DEFAULT_TERMUX_AGY_URL,
+            preferTermuxAgy = p[Keys.preferTermuxAgy] ?: true,
+            voiceReply = p[Keys.voiceReply] ?: true,
+            voiceHandsFree = p[Keys.voiceHandsFree] ?: false,
         )
     }
 
@@ -73,6 +81,13 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
     suspend fun setFontScale(scale: FontScale) { dataStore.edit { it[Keys.fontScale] = scale.name } }
     suspend fun setCloudProvider(provider: CloudProvider) { dataStore.edit { it[Keys.cloudProvider] = provider.name } }
     suspend fun setUseCloud(use: Boolean) { dataStore.edit { it[Keys.useCloud] = use } }
+    suspend fun setTermuxAgyUrl(url: String) {
+        val clean = url.trim().ifBlank { DEFAULT_TERMUX_AGY_URL }
+        dataStore.edit { it[Keys.termuxAgyUrl] = clean }
+    }
+    suspend fun setPreferTermuxAgy(prefer: Boolean) { dataStore.edit { it[Keys.preferTermuxAgy] = prefer } }
+    suspend fun setVoiceReply(enabled: Boolean) { dataStore.edit { it[Keys.voiceReply] = enabled } }
+    suspend fun setVoiceHandsFree(enabled: Boolean) { dataStore.edit { it[Keys.voiceHandsFree] = enabled } }
 
     /** null returns to the built-in backdrop. */
     suspend fun setBackgroundUri(uri: String?) {

@@ -1,12 +1,17 @@
 package dev.draco.launcher.ui.home
 
+import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.provider.AlarmClock
 import android.provider.CalendarContract
 import android.text.format.DateFormat
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -36,10 +41,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -100,6 +107,72 @@ fun HomeScreen(
     val keyboard = LocalSoftwareKeyboardController.current
     val haze = rememberHazeState()
     var barMenuOpen by remember { mutableStateOf(false) }
+    val ctx = LocalContext.current
+    val voice = remember(ctx) { VoiceController(ctx) }
+    val voiceState by voice.state.collectAsState()
+    var pendingVoiceTurnId by remember { mutableStateOf<Long?>(null) }
+    var spokenTurnId by remember { mutableStateOf<Long?>(null) }
+
+    DisposableEffect(voice) {
+        onDispose { voice.shutdown() }
+    }
+
+    fun beginListening() {
+        keyboard?.hide()
+        focusManager.clearFocus()
+        voice.startListening(
+            onPartial = { partial -> input.setTextAndPlaceCursorAtEnd(partial) },
+            onResult = { transcript ->
+                input.clearText()
+                pendingVoiceTurnId = vm.submitVoice(transcript)
+            },
+            onError = { /* keep bar ready for retry */ },
+        )
+    }
+
+    val micPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) beginListening()
+    }
+
+    fun onMicTap() {
+        if (voiceState.listening) {
+            voice.stopListening()
+            return
+        }
+        if (voiceState.speaking) {
+            voice.stopSpeaking()
+        }
+        if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            beginListening()
+        } else {
+            micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    LaunchedEffect(state.thread, state.settings.voiceReply, state.settings.voiceHandsFree) {
+        val targetId = pendingVoiceTurnId ?: return@LaunchedEffect
+        if (spokenTurnId == targetId) return@LaunchedEffect
+        val item = state.thread.lastOrNull { it is ThreadItem.AgentItem && it.turnId == targetId } as? ThreadItem.AgentItem
+            ?: return@LaunchedEffect
+        val spoken = when (val c = item.card) {
+            is AgentCard.Answer -> c.text
+            is AgentCard.Done -> c.text
+            is AgentCard.Confirm -> "Confirm: ${c.lines.joinToString(", ")}"
+            is AgentCard.Fallback -> c.message
+            else -> null
+        } ?: return@LaunchedEffect
+        spokenTurnId = targetId
+        pendingVoiceTurnId = null
+        if (state.settings.voiceReply && spoken.isNotBlank()) {
+            voice.speak(spoken) {
+                if (state.settings.voiceHandsFree && item.card is AgentCard.Answer) {
+                    beginListening()
+                }
+            }
+        }
+    }
 
     // The text field is owned here so typing never waits on a VM round-trip.
     LaunchedEffect(input) { snapshotFlow { input.text.toString() }.collect { vm.onQueryChange(it) } }
@@ -164,13 +237,20 @@ fun HomeScreen(
                         state = state,
                         input = input,
                         focusRequester = focusRequester,
+                        listening = voiceState.listening,
+                        speaking = voiceState.speaking,
                         onOpen = vm::openApp,
                         onLongPressApp = vm::showMenu,
                         onOpenComposer = vm::openComposer,
                         onCloseComposer = vm::closeComposer,
                         onSubmit = vm::onSubmit,
+                        onMic = ::onMicTap,
                         onLongPressBar = { barMenuOpen = true },
-                        onCloseThread = vm::closeThread,
+                        onCloseThread = {
+                            voice.stopListening()
+                            voice.stopSpeaking()
+                            vm.closeThread()
+                        },
                         onAskCloud = vm::onAskCloud,
                         onConfirm = vm::onConfirm,
                         onCancelCard = vm::onCancelCard,
@@ -218,11 +298,14 @@ private fun HomeContent(
     state: HomeUiState,
     input: TextFieldState,
     focusRequester: FocusRequester,
+    listening: Boolean,
+    speaking: Boolean,
     onOpen: (AppEntry) -> Unit,
     onLongPressApp: (AppEntry) -> Unit,
     onOpenComposer: () -> Unit,
     onCloseComposer: () -> Unit,
     onSubmit: () -> Unit,
+    onMic: () -> Unit,
     onLongPressBar: () -> Unit,
     onCloseThread: () -> Unit,
     onAskCloud: (Long) -> Unit,
@@ -357,8 +440,10 @@ private fun HomeContent(
             composerOpen = state.composerOpen,
             onFocused = onOpenComposer,
             onSubmit = onSubmit,
-            onMic = { focusRequester.requestFocus() }, // voice input arrives with the agent wiring
+            onMic = onMic,
             onLongPress = onLongPressBar,
+            listening = listening,
+            speaking = speaking,
             modifier = Modifier.padding(bottom = 12.dp),
         )
     }

@@ -264,4 +264,5 @@ private fun sourceLabel(source: Source): String = when (source) {
     Source.NANO -> "Gemini Nano"
     Source.CLOUD_CLAUDE -> "Claude"
     Source.CLOUD_GEMINI -> "Gemini"
+    Source.TERMUX_AGY -> "Antigravity (Termux)"
 }

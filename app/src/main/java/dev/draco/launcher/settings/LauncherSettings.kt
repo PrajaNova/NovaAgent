@@ -9,7 +9,9 @@ enum class FontScale(val factor: Float) {
     LARGE(1.15f),
 }
 
-enum class CloudProvider { NONE, GEMINI, CLAUDE }
+enum class CloudProvider { NONE, GEMINI, CLAUDE, TERMUX_AGY }
+
+const val DEFAULT_TERMUX_AGY_URL = "http://127.0.0.1:8765"
 
 data class LauncherSettings(
     val theme: Theme = Theme.GLASS,
@@ -20,4 +22,8 @@ data class LauncherSettings(
     val useCloud: Boolean = true,
     /** A `file://` URI of the background photo copied into app storage, or null for the built-in backdrop. */
     val backgroundUri: String? = null,
+    val termuxAgyUrl: String = DEFAULT_TERMUX_AGY_URL,
+    val preferTermuxAgy: Boolean = true,
+    val voiceReply: Boolean = true,
+    val voiceHandsFree: Boolean = false,
 )
