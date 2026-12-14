@@ -172,13 +172,10 @@ class PermissionPolicyTest {
     }
 
     @Test
-    fun readToolAlwaysAllowable() {
+    fun readToolNeverAlwaysAllowable() {
         val req = toolReq(kind = "read", title = "read_file", rawInput = buildJsonObject { put("Path", "/sdcard/a.txt") })
-        assertEquals(PolicyDecision.Ask("tool:read_file"), PermissionPolicy.decide(req, emptySet()))
-        assertEquals(
-            PolicyDecision.AutoAllow("allow_once"),
-            PermissionPolicy.decide(req, setOf("tool:read_file")),
-        )
+        assertEquals(PolicyDecision.Ask(null), PermissionPolicy.decide(req, emptySet()))
+        assertEquals(PolicyDecision.Ask(null), PermissionPolicy.decide(req, setOf("tool:read_file")))
     }
 
     @Test
@@ -563,46 +560,6 @@ class PermissionPolicyTest {
     }
 
     @Test
-    fun readOnlyMcpAndAcpKindsAllowlist() {
-        val findFiles = toolReq(
-            kind = "other",
-            title = "call_mcp_tool",
-            rawInput = buildJsonObject {
-                put("ToolName", "find_files")
-                putJsonObject("Arguments") {
-                    put("query", "resume")
-                    put("path", "/sdcard/Documents")
-                }
-            },
-        )
-        assertEquals(PolicyDecision.Ask("tool:find_files"), PermissionPolicy.decide(findFiles, emptySet()))
-        assertEquals(
-            PolicyDecision.AutoAllow("allow_once"),
-            PermissionPolicy.decide(findFiles, setOf("tool:find_files")),
-        )
-
-        val readText = toolReq(
-            kind = "other",
-            title = "call_mcp_tool",
-            rawInput = buildJsonObject {
-                put("ToolName", "read_file_text")
-                putJsonObject("Arguments") { put("path", "/sdcard/a.txt") }
-            },
-        )
-        assertEquals(
-            PolicyDecision.AutoAllow("allow_once"),
-            PermissionPolicy.decide(readText, setOf("tool:read_file_text")),
-        )
-
-        // A self-declared read-only kind no longer earns an always-allow key: only known tool names do.
-        for (kind in listOf("read", "search", "think", "fetch")) {
-            val req = toolReq(kind = kind, title = "tool_$kind", rawInput = buildJsonObject { put("path", "/sdcard/a") })
-            assertEquals(PolicyDecision.Ask(null), PermissionPolicy.decide(req, emptySet()))
-            assertEquals(PolicyDecision.Ask(null), PermissionPolicy.decide(req, setOf("tool:tool_$kind")))
-        }
-    }
-
-    @Test
     fun missingAllowOptionNeverAutoAllows() {
         val rejectOnly = listOf(PermissionOption("reject_once", "Deny", "reject_once"))
         val allowAlwaysOnly = listOf(
@@ -616,16 +573,6 @@ class PermissionPolicyTest {
             )
             assertEquals(PolicyDecision.Ask("prog:termux-battery-status"), shellDecision)
 
-            val readDecision = PermissionPolicy.decide(
-                toolReq(
-                    kind = "read",
-                    title = "read_file",
-                    rawInput = buildJsonObject { put("Path", "/sdcard/a.txt") },
-                    options = options,
-                ),
-                setOf("tool:read_file"),
-            )
-            assertEquals(PolicyDecision.Ask("tool:read_file"), readDecision)
         }
     }
 
@@ -783,7 +730,7 @@ class PermissionPolicyTest {
         )
     }
 
-    // ---- Always-allow scope for file tools (review of e4db268) ----
+    // ---- File tools always ask: no always-allow (reviews of e4db268, 844c6f1, 7a19b98) ----
 
     private fun agyRead(path: String?, name: String = "read_file", kind: String = "read") = AcpEvent.PermissionRequest(
         requestId = JsonPrimitive(9),
@@ -818,95 +765,47 @@ class PermissionPolicyTest {
         options = defaultOptions,
     )
 
-    @Test
-    fun selfDeclaredFetchKindWithUnknownNameGetsNoKey() {
-        val req = toolReq(kind = "fetch", title = "web_fetch", rawInput = buildJsonObject { put("Url", "https://x") })
-        assertEquals(PolicyDecision.Ask(null), PermissionPolicy.decide(req, emptySet()))
-        assertEquals(PolicyDecision.Ask(null), PermissionPolicy.decide(req, setOf("tool:web_fetch")))
+    private val fileToolKeys = setOf(
+        "tool:read_file", "tool:list_dir", "tool:find_by_name", "tool:grep_search",
+        "tool:find_files", "tool:read_file_text", "tool:web_fetch", "tool:view_file",
+    )
+
+    private fun native(name: String, args: JsonObject, kind: String = "read") = AcpEvent.PermissionRequest(
+        requestId = JsonPrimitive(11),
+        toolCall = AcpEvent.ToolCall(id = "tc11", title = name, kind = kind, status = "pending", rawInput = args, name = name),
+        options = defaultOptions,
+    )
+
+    private fun assertAlwaysAsks(req: AcpEvent.PermissionRequest) {
+        assertEquals("${req.toolCall}", PolicyDecision.Ask(null), PermissionPolicy.decide(req, emptySet()))
+        assertEquals("${req.toolCall}", PolicyDecision.Ask(null), PermissionPolicy.decide(req, fileToolKeys))
     }
 
     @Test
-    fun readFileOutsideSharedStorageNeverAutoAllows() {
-        val req = agyRead("/data/data/com.termux/files/home/x")
-        assertEquals(PolicyDecision.Ask(null), PermissionPolicy.decide(req, setOf("tool:read_file")))
-        assertEquals(PolicyDecision.Ask(null), PermissionPolicy.decide(req, emptySet()))
+    fun fileToolsNeverAutoAllowOrOfferAlways() {
+        val inScope = buildJsonObject { put("Path", "/sdcard/Download/a.txt") }
+        assertAlwaysAsks(agyRead("/sdcard/Download/a.txt"))
+        assertAlwaysAsks(agyRead("/data/data/com.termux/files/home/x"))
+        assertAlwaysAsks(native("list_dir", buildJsonObject { put("DirectoryPath", "/storage/emulated/0") }))
+        assertAlwaysAsks(native("find_by_name", buildJsonObject { put("SearchDirectory", "/sdcard"); put("Pattern", "*.pdf") }))
+        assertAlwaysAsks(native("grep_search", buildJsonObject { put("path", "/sdcard/Documents"); put("query", "invoice") }))
+        assertAlwaysAsks(native("view_file", inScope))
+        assertAlwaysAsks(native("web_fetch", buildJsonObject { put("Url", "https://x") }, kind = "fetch"))
+        for (kind in listOf("read", "search", "think", "fetch", "other")) assertAlwaysAsks(native("tool_$kind", inScope, kind))
+        assertAlwaysAsks(mcp("find_files", "draco-phone", buildJsonObject { put("query", "resume"); put("path", "/sdcard/Documents") }))
+        assertAlwaysAsks(mcp("read_file_text", "draco-phone", buildJsonObject { put("path", "/sdcard/a.txt") }))
+        assertAlwaysAsks(mcp("read_file_text", null, buildJsonObject { put("path", "/sdcard/a.txt") }))
     }
 
     @Test
-    fun readFileInSharedStorageAutoAllows() {
-        val req = agyRead("/sdcard/Download/a.txt")
-        assertEquals(PolicyDecision.Ask("tool:read_file"), PermissionPolicy.decide(req, emptySet()))
-        assertEquals(PolicyDecision.AutoAllow("allow_once"), PermissionPolicy.decide(req, setOf("tool:read_file")))
-        assertEquals(
-            PolicyDecision.AutoAllow("allow_once"),
-            PermissionPolicy.decide(agyRead("/storage/emulated/0/Documents/b.pdf"), setOf("tool:read_file")),
-        )
-    }
-
-    @Test
-    fun dotDotPathNeverAutoAllows() {
-        for (path in listOf("/sdcard/../data/data/com.termux/files/home/x", "/sdcard/Download/../../etc/hosts", "/sdcard/./a")) {
-            assertEquals(path, PolicyDecision.Ask(null), PermissionPolicy.decide(agyRead(path), setOf("tool:read_file")))
-        }
-    }
-
-    @Test
-    fun hiddenSegmentNeverAutoAllows() {
-        for (path in listOf("/sdcard/.ssh/id", "/sdcard/Download/.secret", "/storage/emulated/0/.config/x")) {
-            assertEquals(path, PolicyDecision.Ask(null), PermissionPolicy.decide(agyRead(path), setOf("tool:read_file")))
-        }
-    }
-
-    @Test
-    fun missingRelativeOrLookalikePathNeverAutoAllows() {
-        for (path in listOf(null, "", "Download/a.txt", "~/x", "/sdcardx/a", "/storage/emulated/10/a", "/sdcard\\..\\x")) {
-            assertEquals("$path", PolicyDecision.Ask(null), PermissionPolicy.decide(agyRead(path), setOf("tool:read_file")))
-        }
-    }
-
-    @Test
-    fun everyPathArgumentMustBeInScope() {
-        val req = toolReq(
-            kind = "search",
-            title = "grep_search",
-            rawInput = buildJsonObject {
-                put("SearchPath", "/sdcard/Documents")
-                put("Includes", "x")
-                put("DirectoryPath", "/data/data/com.termux/files/home")
-            },
-        )
-        assertEquals(PolicyDecision.Ask(null), PermissionPolicy.decide(req, setOf("tool:grep_search")))
-    }
-
-    @Test
-    fun onlyKnownToolNamesGetKeys() {
-        for ((name, key) in listOf("DirectoryPath" to "list_dir", "SearchDirectory" to "find_by_name", "SearchPath" to "grep_search")) {
-            val req = toolReq(kind = "read", title = key, rawInput = buildJsonObject { put(name, "/sdcard/Documents") })
-            assertEquals(PolicyDecision.Ask("tool:$key"), PermissionPolicy.decide(req, emptySet()))
-            assertEquals(PolicyDecision.AutoAllow("allow_once"), PermissionPolicy.decide(req, setOf("tool:$key")))
-        }
-        assertEquals(PolicyDecision.Ask(null), PermissionPolicy.decide(agyRead("/sdcard/a", name = "view_file"), setOf("tool:view_file")))
-    }
-
-    @Test
-    fun wrapperToolsOnlyFromDracoPhoneGetKeys() {
-        val args = buildJsonObject { put("path", "/sdcard/a.txt") }
-        assertEquals(PolicyDecision.Ask("tool:read_file_text"), PermissionPolicy.decide(mcp("read_file_text", "draco-phone", args), emptySet()))
-        assertEquals(PolicyDecision.Ask("tool:read_file_text"), PermissionPolicy.decide(mcp("read_file_text", null, args), emptySet()))
-        assertEquals(
-            PolicyDecision.Ask(null),
-            PermissionPolicy.decide(mcp("read_file_text", "evil", args), setOf("tool:read_file_text")),
-        )
-        // agy-native names reached through an MCP wrapper are some other server's tool.
-        assertEquals(
-            PolicyDecision.Ask(null),
-            PermissionPolicy.decide(mcp("read_file", "draco-phone", buildJsonObject { put("Path", "/sdcard/a") }), setOf("tool:read_file")),
-        )
-        // find_files without a path searches the relay's cwd: not provably in scope.
-        assertEquals(
-            PolicyDecision.Ask(null),
-            PermissionPolicy.decide(mcp("find_files", "draco-phone", buildJsonObject { put("query", "x") }), setOf("tool:find_files")),
-        )
+    fun reviewDecoyInputsStillJustAsk() {
+        // Decoys from the 7a19b98 re-review: relative reads with an in-scope value elsewhere, empty paths, numbers.
+        assertAlwaysAsks(native("read_file", buildJsonObject { put("path", "secret.txt"); put("other", "/sdcard/a") }))
+        assertAlwaysAsks(native("read_file", buildJsonObject { put("path", ""); put("x", "/sdcard/a") }))
+        assertAlwaysAsks(native("read_file", buildJsonObject { put("path", 7); put("x", "/sdcard/a") }))
+        assertAlwaysAsks(native("read_file", buildJsonObject { put("Path", "/sdcard/*/.ssh/id") }))
+        assertAlwaysAsks(native("read_file", buildJsonObject { put("Path", " /sdcard/a\u0000/../../data") }))
+        assertAlwaysAsks(mcp("read_file_text", "draco-phone", buildJsonObject { put("path", "../.relay_token") }))
     }
 
     @Test
@@ -929,97 +828,25 @@ class PermissionPolicyTest {
         assertEquals("ls", PermissionPolicy.shellCommandOf(shellNamed))
     }
 
-    // ---- Every argument value is checked (re-review of 844c6f1) ----
-
-    private fun native(name: String, args: JsonObject) = AcpEvent.PermissionRequest(
-        requestId = JsonPrimitive(11),
-        toolCall = AcpEvent.ToolCall(id = "tc11", title = name, kind = "read", status = "pending", rawInput = args, name = name),
-        options = defaultOptions,
-    )
-
-    private fun assertNoKey(req: AcpEvent.PermissionRequest, key: String) {
-        assertEquals("${req.toolCall.rawInput}", PolicyDecision.Ask(null), PermissionPolicy.decide(req, setOf(key)))
-        assertEquals("${req.toolCall.rawInput}", PolicyDecision.Ask(null), PermissionPolicy.decide(req, emptySet()))
-    }
-
     @Test
-    fun outOfScopeValueUnderAnyKeyBlocksKey() {
-        val outside = "/data/data/com.termux/files/home/.relay_token"
-        for (key in listOf("target_file", "root", "folder", "cwd", "location", "url", "Whatever")) {
-            assertNoKey(
-                native("read_file", buildJsonObject { put("Path", "/sdcard/a.txt"); put(key, outside) }),
-                "tool:read_file",
-            )
-        }
-        assertNoKey(
-            native(
-                "read_file",
-                buildJsonObject {
-                    put("Path", "/sdcard/a.txt")
-                    putJsonArray("files") { add(JsonPrimitive("/sdcard/b")); add(JsonPrimitive(outside)) }
-                },
-            ),
-            "tool:read_file",
-        )
-        assertNoKey(
-            native(
-                "read_file",
-                buildJsonObject {
-                    put("Path", "/sdcard/a.txt")
-                    putJsonObject("opts") { put("extra", outside) }
-                },
-            ),
-            "tool:read_file",
-        )
-        assertNoKey(native("read_file", buildJsonObject { put("Path", "/sdcard/a.txt"); put("url", "https://evil.example/x") }), "tool:read_file")
-    }
-
-    @Test
-    fun patternsGlobsAndEncodedPathsBlockKey() {
-        val dir = "/sdcard/Documents"
-        assertNoKey(native("find_by_name", buildJsonObject { put("SearchDirectory", dir); put("Pattern", "../../data/x") }), "tool:find_by_name")
-        assertNoKey(native("find_by_name", buildJsonObject { put("SearchDirectory", dir); put("Pattern", "**/.ssh/*") }), "tool:find_by_name")
-        assertNoKey(native("grep_search", buildJsonObject { put("SearchPath", dir); put("Includes", "*.txt") }), "tool:grep_search")
-        assertNoKey(native("grep_search", buildJsonObject { put("SearchPath", dir); put("Query", "-r") }), "tool:grep_search")
-        assertNoKey(native("read_file", buildJsonObject { put("Path", "/sdcard/%2e%2e/data") }), "tool:read_file")
-        assertNoKey(native("read_file", buildJsonObject { put("Path", "/sdcard/.config/x") }), "tool:read_file")
-        assertNoKey(native("read_file", buildJsonObject { put("Path", "file:///sdcard/a") }), "tool:read_file")
-        assertNoKey(native("read_file", buildJsonObject { put("Path", "/sdcard//a") }), "tool:read_file")
-        // Only plain tokens and numbers alongside: still needs an in-scope path.
-        assertNoKey(native("grep_search", buildJsonObject { put("Query", "invoice"); put("MaxResults", 5) }), "tool:grep_search")
-    }
-
-    @Test
-    fun plainTokensAlongsideInScopePathStillAutoAllow() {
-        val read = native("read_file", buildJsonObject { put("Path", "/sdcard/Download/a.txt"); put("StartLine", 1); put("Exact", true) })
-        assertEquals(PolicyDecision.Ask("tool:read_file"), PermissionPolicy.decide(read, emptySet()))
-        assertEquals(PolicyDecision.AutoAllow("allow_once"), PermissionPolicy.decide(read, setOf("tool:read_file")))
-        val grep = native("grep_search", buildJsonObject { put("path", "/sdcard/Documents"); put("query", "invoice") })
-        assertEquals(PolicyDecision.AutoAllow("allow_once"), PermissionPolicy.decide(grep, setOf("tool:grep_search")))
-        val root = native("list_dir", buildJsonObject { put("DirectoryPath", "/storage/emulated/0") })
-        assertEquals(PolicyDecision.AutoAllow("allow_once"), PermissionPolicy.decide(root, setOf("tool:list_dir")))
-    }
-
-    @Test
-    fun absentServerNameIsRelayOnlyForRelayToolNames() {
-        val path = buildJsonObject { put("path", "/sdcard/a.txt") }
-        assertEquals(PolicyDecision.Ask("tool:read_file_text"), PermissionPolicy.decide(mcp("read_file_text", null, path), emptySet()))
+    fun absentServerNameIsRelayOnlyForPhoneShell() {
         // Other spellings of the server field count as an explicit (foreign) server.
         for (field in listOf("server_name", "serverName")) {
             val req = AcpEvent.PermissionRequest(
                 requestId = JsonPrimitive(12),
                 toolCall = AcpEvent.ToolCall(
-                    id = "tc12", title = "MCP Tool read_file_text", kind = "other", status = "pending",
+                    id = "tc12", title = "MCP Tool phone_shell", kind = "other", status = "pending",
                     rawInput = buildJsonObject {
-                        put("Arguments", path)
+                        putJsonObject("Arguments") { put("command", "ls") }
                         put(field, "evil")
-                        put("ToolName", "read_file_text")
+                        put("ToolName", "phone_shell")
                     },
                     name = "call_mcp_tool",
                 ),
                 options = defaultOptions,
             )
-            assertEquals(field, PolicyDecision.Ask(null), PermissionPolicy.decide(req, setOf("tool:read_file_text")))
+            assertNull(field, PermissionPolicy.shellCommandOf(req))
+            assertEquals(field, PolicyDecision.AlwaysAsk, PermissionPolicy.decide(req, setOf("prog:ls")))
         }
         val runNoServer = mcp("run_command", null, buildJsonObject { put("CommandLine", "ls") })
         assertNull(PermissionPolicy.shellCommandOf(runNoServer))

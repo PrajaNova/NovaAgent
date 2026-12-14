@@ -672,7 +672,7 @@ class AgentEngineTest {
             handleHandshake(transport)
             val p = transport.nextSentJson()
             transport.sendJson(
-                """{"jsonrpc":"2.0","id":55,"method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"name":"call_mcp_tool","args":{"ToolName":"find_files","Arguments":{"query":"resume","path":"/sdcard/Documents"}}},"options":[{"optionId":"allow_once","name":"Allow once","kind":"allow_once"},{"optionId":"reject_once","name":"Deny","kind":"reject_once"}]}}""",
+                """{"jsonrpc":"2.0","id":55,"method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"name":"call_mcp_tool","args":{"ToolName":"phone_shell","Arguments":{"command":"termux-battery-status"}}},"options":[{"optionId":"allow_once","name":"Allow once","kind":"allow_once"},{"optionId":"reject_once","name":"Deny","kind":"reject_once"}]}}""",
             )
             val reply = transport.nextSentJson()
             assertEquals("55", reply["id"]!!.jsonPrimitive.content)
@@ -684,12 +684,12 @@ class AgentEngineTest {
         }
 
         val perm = permDeferred.await()
-        assertEquals(PolicyDecision.Ask("tool:find_files"), perm.decision)
-        engine.answerPermission(1L, perm.req, optionId = "allow_once", rememberKey = "tool:find_files")
+        assertEquals(PolicyDecision.Ask("prog:termux-battery-status"), perm.decision)
+        engine.answerPermission(1L, perm.req, optionId = "allow_once", rememberKey = "prog:termux-battery-status")
         collectJob.join()
         agentJob.join()
 
-        assertEquals(setOf("tool:find_files"), remembered)
+        assertEquals(setOf("prog:termux-battery-status"), remembered)
     }
 
     @Test fun warmSessionAutoSkipsProbe() = runTest {

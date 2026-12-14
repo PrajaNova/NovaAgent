@@ -5,6 +5,7 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -133,16 +134,32 @@ class SettingsRepositoryTest {
 
     @Test fun alwaysAllowRoundTrip() = runTest {
         assertEquals(emptySet<String>(), repo.settings.first().alwaysAllow)
-        repo.addAlwaysAllow("tool:find_files")
+        repo.addAlwaysAllow("prog:ls")
         repo.addAlwaysAllow("prog:termux-battery-status")
         repo.addAlwaysAllow("   ")
         assertEquals(
-            setOf("tool:find_files", "prog:termux-battery-status"),
+            setOf("prog:ls", "prog:termux-battery-status"),
             repo.settings.first().alwaysAllow,
         )
-        repo.removeAlwaysAllow("tool:find_files")
+        repo.removeAlwaysAllow("prog:ls")
         assertEquals(setOf("prog:termux-battery-status"), repo.settings.first().alwaysAllow)
         repo.clearAlwaysAllow()
         assertEquals(emptySet<String>(), repo.settings.first().alwaysAllow)
+    }
+
+    @Test fun staleToolKeysAreDroppedAndNeverAdded() = runTest {
+        store.edit {
+            it[stringSetPreferencesKey("always_allow")] = setOf(
+                "tool:File ../../../data/data/com.termux/files/home/.gemini/skills/phone-agent/SKILL.md",
+                "tool:find_files",
+                "prog:termux-battery-status",
+            )
+        }
+        assertEquals(setOf("prog:termux-battery-status"), repo.settings.first().alwaysAllow)
+        repo.addAlwaysAllow("tool:read_file")
+        assertEquals(setOf("prog:termux-battery-status"), repo.settings.first().alwaysAllow)
+        // The next allow-list write also purges the stale keys from storage.
+        repo.addAlwaysAllow("prog:ls")
+        assertEquals(setOf("prog:termux-battery-status", "prog:ls"), store.data.first()[stringSetPreferencesKey("always_allow")])
     }
 }

@@ -4,8 +4,6 @@ import dev.draco.launcher.agent.acp.AcpEvent
 import dev.draco.launcher.agent.acp.AcpProtocol
 import dev.draco.launcher.agent.acp.PermissionOption
 import dev.draco.launcher.agent.acp.str
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -28,10 +26,8 @@ sealed interface PolicyDecision {
  * [PolicyDecision.AlwaysAsk]; other simple non-risky programs fall back to [PolicyDecision.Ask]
  * with a null key.
  *
- * File tools: only agy's read tools and the relay's (`draco-phone`) find_files / read_file_text may be
- * remembered (`tool:<name>`), and only while every string argument is either a shared-storage path
- * (no `%`, `~`, backslash, empty or `.`-prefixed segment) or a plain token, with at least one such path;
- * anything else asks without "Always allow".
+ * Non-shell tools (file reads, searches, fetches, anything else) always ask without "Always allow";
+ * `tool:` allow-list keys are ignored. `phone_shell` is only unwrapped for the relay (`draco-phone`).
  */
 object PermissionPolicy {
     private val RISKY_WORDS = setOf(
@@ -60,22 +56,13 @@ object PermissionPolicy {
         "killall",
     )
 
-    /** agy's built-in read tools: the only native names that can earn a `tool:` key. */
-    private val NATIVE_READ_TOOLS = setOf("read_file", "list_dir", "find_by_name", "grep_search")
-
-    /** The relay's read tools: the only MCP tools that can earn a `tool:` key, and only from [RELAY_SERVER]. */
-    private val RELAY_READ_TOOLS = setOf("find_files", "read_file_text")
     private const val RELAY_SERVER = "draco-phone"
 
-    /** Tools the relay serves; a wrapper without a server field is the relay only for these. */
+    /** A wrapper without a server field is the relay only for these (agy's older shape). */
     private val RELAY_TOOLS = setOf("find_files", "read_file_text", "phone_shell")
     private val SERVER_FIELDS = listOf("ServerName", "serverName", "server_name")
-    private val PLAIN_TOKEN_BANNED = listOf("/", "\\", "%", "~", "..", "*", "?", "[", "{")
-    private val MUTATING_KINDS = setOf("edit", "delete", "move", "execute")
     private val SHELL_NAMES = setOf("phone_shell", "run_command", "execute")
-
     /** A `tool:` key only ever auto-allows reads under shared storage. */
-    private val SHARED_ROOTS = listOf("/sdcard", "/storage/emulated/0")
     private val SHELL_WRAPPER_TOOLS = setOf("phone_shell", "run_command", "call_mcp_tool", "execute")
 
     private val SAFE_AUTO_PROGRAMS = setOf(
@@ -133,31 +120,9 @@ object PermissionPolicy {
         if (isShellTool) {
             return PolicyDecision.AlwaysAsk
         }
-        // Only known read tools with every path argument under shared storage can be remembered.
-        if (toolName == null || !isKeyableReadTool(req, toolName)) return PolicyDecision.Ask(null)
-        val args = toolArgsOf(req) ?: return PolicyDecision.Ask(null)
-        if (!argsInSharedStorage(args)) return PolicyDecision.Ask(null)
-        val key = "tool:$toolName"
-        if (key in allowList) {
-            val optionId = allowOnceOptionId(req.options)
-            if (optionId != null) return PolicyDecision.AutoAllow(optionId)
-        }
-        return PolicyDecision.Ask(key)
-    }
-
-    private fun isKeyableReadTool(req: AcpEvent.PermissionRequest, toolName: String): Boolean {
-        if (req.toolCall.kind in MUTATING_KINDS) return false
-        if (isMcpWrapper(req)) {
-            val raw = req.toolCall.rawInput as? JsonObject ?: return false
-            return toolName in RELAY_READ_TOOLS && isRelayServer(raw)
-        }
-        return toolName in NATIVE_READ_TOOLS
-    }
-
-    /** The tool's own arguments: `Arguments` inside an MCP wrapper, else `rawInput`. */
-    private fun toolArgsOf(req: AcpEvent.PermissionRequest): JsonObject? {
-        val raw = req.toolCall.rawInput as? JsonObject ?: return null
-        return if (isMcpWrapper(req)) wrapperArgsOf(raw) else raw
+        // Every non-shell tool (file reads included) asks each time: no always-allow, and stored
+        // `tool:` keys are ignored. Argument-based scoping proved too easy to decoy.
+        return PolicyDecision.Ask(null)
     }
 
     private fun wrapperArgsOf(raw: JsonObject): JsonObject? =
@@ -181,40 +146,6 @@ object PermissionPolicy {
         }
         return fields.all { raw.str(it)?.trim() == RELAY_SERVER }
     }
-
-    /**
-     * Checks every string value in [args], however deeply nested: each must be a shared-storage path
-     * or a plain token, and at least one must be a shared-storage path. Numbers and booleans are fine.
-     */
-    private fun argsInSharedStorage(args: JsonObject): Boolean {
-        var paths = 0
-        fun walk(elem: JsonElement): Boolean = when (elem) {
-            is JsonObject -> elem.values.all(::walk)
-            is JsonArray -> elem.all(::walk)
-            is JsonPrimitive -> when {
-                !elem.isString -> true
-                isSharedStoragePath(elem.content) -> {
-                    paths++
-                    true
-                }
-                else -> isPlainToken(elem.content)
-            }
-        }
-        return walk(args) && paths > 0
-    }
-
-    /** Absolute, under [SHARED_ROOTS], no encoding or `~`, no empty or `.`-prefixed segment. */
-    private fun isSharedStoragePath(path: String): Boolean {
-        if (path.any { it == '%' || it == '\\' || it == '~' || it == '\u0000' }) return false
-        val root = SHARED_ROOTS.firstOrNull { path == it || path.startsWith("$it/") } ?: return false
-        val body = path.removePrefix(root).removePrefix("/").removeSuffix("/")
-        if (body.isEmpty()) return true
-        return body.split('/').none { it.isEmpty() || it.startsWith(".") }
-    }
-
-    /** A value that can't name a path, glob or flag: a search word, a mode, a summary. */
-    private fun isPlainToken(value: String): Boolean =
-        PLAIN_TOKEN_BANNED.none { it in value } && !value.startsWith(".") && !value.startsWith("-")
 
     private fun decideShell(
         shellCmd: String,

@@ -74,14 +74,12 @@ class AgyRealShapeTest {
         assertEquals(PolicyDecision.AlwaysAsk, PermissionPolicy.decide(req, setOf("tool:phone_shell")))
     }
 
-    @Test fun readFileUsesToolNameNotPathTitleForAlwaysKey() {
+    @Test fun readFileAlwaysAsksWithoutAlwaysKey() {
         val req = parse(readFileParams)
         assertEquals("read_file", PermissionPolicy.toolNameOf(req))
-        // The captured read is in Termux home: never always-allowable, even with tool:read_file remembered.
         assertEquals(PolicyDecision.Ask(null), PermissionPolicy.decide(req, setOf("tool:read_file")))
         val shared = parse(readFileParams.replace("/data/data/com.termux/files/home/.gemini/skills/phone-agent/SKILL.md", "/sdcard/Download/a.txt"))
-        assertEquals(PolicyDecision.Ask("tool:read_file"), PermissionPolicy.decide(shared, emptySet()))
-        assertEquals(PolicyDecision.AutoAllow("allow"), PermissionPolicy.decide(shared, setOf("tool:read_file")))
+        assertEquals(PolicyDecision.Ask(null), PermissionPolicy.decide(shared, setOf("tool:read_file")))
     }
 
     @Test fun cardShowsCommandForRealShape() {
