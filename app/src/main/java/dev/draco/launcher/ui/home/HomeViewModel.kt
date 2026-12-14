@@ -54,6 +54,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -283,6 +284,8 @@ class HomeViewModel(
     private val clock: () -> LocalDateTime = { LocalDateTime.now() },
     /** Search and derivation run here, never on the main thread. */
     compute: CoroutineDispatcher = Dispatchers.Default,
+    /** Filesystem path canonicalization runs here, never on the main thread. */
+    private val io: CoroutineDispatcher = Dispatchers.IO,
     private val uptimeMs: () -> Long = ::permissionClockMs,
 ) : ViewModel() {
 
@@ -664,7 +667,7 @@ class HomeViewModel(
                 val at = s.progress.indexOfFirst { it.id == ev.id }
                 s.copy(progress = if (at < 0) s.progress + row else s.progress.toMutableList().apply { this[at] = row })
             }
-            is TurnEvent.Media -> chatMediaOf(ev.block)?.let { item ->
+            is TurnEvent.Media -> withContext(io) { chatMediaOf(ev.block) }?.let { item ->
                 updateStream(turnId, input) { s ->
                     if (item is ChatMedia.File && s.media.any {
                             it is ChatMedia.File && normalizedPathKey(it.model.path) == normalizedPathKey(item.model.path)
@@ -697,11 +700,13 @@ class HomeViewModel(
                 if (card is AgentCard.Working) {
                     finishTurn(turnId, AgentCard.Status(NO_REPLY_TEXT))
                 } else {
+                    val streamText = (card as? AgentCard.Stream)?.text.orEmpty()
+                    val textFiles = withContext(io) { extractFileCardsFromText(streamText) }
                     updateStream(turnId) { s ->
                         val existingPaths = s.media.mapNotNull {
                             (it as? ChatMedia.File)?.model?.path?.let(::normalizedPathKey)
                         }.toSet()
-                        val textFiles = extractFileCardsFromText(s.text)
+                        val appended = textFiles
                             .filter { normalizedPathKey(it.path) !in existingPaths }
                             .map { ChatMedia.File(it) }
                         s.copy(
@@ -709,7 +714,7 @@ class HomeViewModel(
                             status = null,
                             toolCard = null,
                             queuedTools = 0,
-                            media = s.media + textFiles,
+                            media = s.media + appended,
                         )
                     }
                     clearActionable(turnId)

@@ -222,6 +222,7 @@ class HomeViewModelAgentTest {
             engine = engine,
             clock = { LocalDateTime.of(2026, 12, 14, 9, 0) },
             compute = mainDispatcher,
+            io = mainDispatcher,
             uptimeMs = { testScheduler.currentTime },
         )
         runCurrent()

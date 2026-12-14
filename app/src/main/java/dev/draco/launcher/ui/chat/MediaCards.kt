@@ -145,10 +145,10 @@ fun fileCardOf(block: ContentBlock): FileCardModel? {
         else -> return null
     }
     val path = extractLocalPath(uri) ?: return null
-    if (!isSafeLocalPath(path, allowDotNames = true)) return null
+    if (resolveSafeSharedPath(path) == null) return null
     val name = rawName.trim().ifBlank { path.substringAfterLast('/') }.ifBlank { "file" }
     val mime = rawMime?.trim()?.takeIf { it.isNotEmpty() } ?: guessMimeType(name)
-    val sizeLabel = fileSizeLabel(path, explicitSize)
+    val sizeLabel = explicitSize?.takeIf { it >= 0L }?.let(::formatFileSize).orEmpty()
     return FileCardModel(name = name, sizeLabel = sizeLabel, mime = mime, path = path)
 }
 
@@ -166,14 +166,14 @@ fun extractFileCardsFromText(text: String): List<FileCardModel> {
     val result = ArrayList<FileCardModel>()
     for (match in TEXT_PATH_REGEX.findAll(text)) {
         val candidate = match.groupValues[1].trimEnd('.', ',', ';', ':', '!', '?', '~')
-        if (!isSafeLocalPath(candidate, allowDotNames = false)) continue
+        if (resolveSafeSharedPath(candidate) == null) continue
         val key = normalizedPathKey(candidate)
         if (!seen.add(key)) continue
         val name = candidate.substringAfterLast('/')
         val mime = guessMimeType(name)
         result += FileCardModel(
             name = name,
-            sizeLabel = fileSizeLabel(candidate, null),
+            sizeLabel = "",
             mime = mime,
             path = candidate,
         )
@@ -209,13 +209,13 @@ fun fileKindOf(mime: String): FileKind {
 
 fun checkFileAvailability(
     path: String,
+    // minSdk is 31 (Android 12); Environment.isExternalStorageManager() (API 30+) needs no version guard.
     hasAllFilesAccess: Boolean = Environment.isExternalStorageManager(),
 ): FileAvailability {
-    if (!isSafeLocalPath(path, allowDotNames = true)) return FileAvailability.UNAVAILABLE
-    val file = File(path)
+    val canonical = resolveSafeSharedPath(path) ?: return FileAvailability.UNAVAILABLE
+    val file = File(canonical)
     if (file.exists() && file.isFile && file.canRead()) return FileAvailability.AVAILABLE
-    if (!hasAllFilesAccess && isSharedStoragePath(path)) return FileAvailability.NEEDS_PERMISSION
-    return FileAvailability.UNAVAILABLE
+    return if (!hasAllFilesAccess) FileAvailability.NEEDS_PERMISSION else FileAvailability.UNAVAILABLE
 }
 
 /**
@@ -240,26 +240,22 @@ fun decodeImage(base64: String, maxPx: Int = 1600): ImageResult {
 
     val bytes = try {
         val slice = if (payloadStart == 0) base64 else base64.substring(payloadStart)
-        val clean = if (slice.any { it == '\n' || it == '\r' || it == ' ' || it == '\t' }) {
-            slice.filterNot { it == '\n' || it == '\r' || it == ' ' || it == '\t' }
-        } else {
-            slice
-        }
-        if (clean.isEmpty()) return ImageResult.Invalid
-        Base64.getDecoder().decode(clean)
+        Base64.getMimeDecoder().decode(slice)
     } catch (_: IllegalArgumentException) {
         return ImageResult.Invalid
     } catch (_: OutOfMemoryError) {
         return ImageResult.TooLarge
     }
+    if (bytes.isEmpty()) return ImageResult.Invalid
 
     return decodeImageBytes(bytes, maxPx)
 }
 
 /** Decodes a local image file with bounds-first downsampling. */
 fun decodeImageFile(path: String, maxPx: Int = 1600): ImageResult {
-    if (maxPx <= 0 || !isSafeLocalPath(path, allowDotNames = true)) return ImageResult.Invalid
-    val file = File(path)
+    if (maxPx <= 0) return ImageResult.Invalid
+    val canonical = resolveSafeSharedPath(path) ?: return ImageResult.Invalid
+    val file = File(canonical)
     if (!file.exists() || !file.isFile || !file.canRead()) return ImageResult.Invalid
     return try {
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -301,47 +297,84 @@ internal fun calculateInSampleSize(width: Int, height: Int, maxPx: Int): Int {
 
 private fun extractLocalPath(rawUri: String): String? {
     val trimmed = rawUri.trim()
-    if (trimmed.isEmpty()) return null
+    if (trimmed.isEmpty() || '%' in trimmed || hasControlChar(trimmed)) return null
     if (trimmed.startsWith("/")) return trimmed
     if (!trimmed.startsWith("file://", ignoreCase = true)) return null
     val parsed = try {
         val uri = URI(trimmed)
-        if (!uri.host.isNullOrEmpty() && !uri.host.equals("localhost", ignoreCase = true)) return null
-        uri.path
+        if (!uri.scheme.equals("file", ignoreCase = true)) return null
+        if (!uri.authority.isNullOrEmpty() || !uri.host.isNullOrEmpty()) return null
+        if (uri.rawQuery != null || uri.rawFragment != null) return null
+        uri.rawPath
     } catch (_: Exception) {
-        trimmed.substring("file://".length).substringBefore('?').substringBefore('#')
+        val afterScheme = trimmed.substring("file://".length)
+        if (!afterScheme.startsWith("/") || '?' in afterScheme || '#' in afterScheme) return null
+        afterScheme
     }
     return parsed?.takeIf { it.startsWith("/") }
 }
 
-private fun isSafeLocalPath(path: String, allowDotNames: Boolean): Boolean {
-    if (!path.startsWith("/") || path.endsWith("/")) return false
-    val segments = path.split('/').drop(1)
-    if (segments.isEmpty()) return false
-    for (seg in segments) {
-        if (seg.isEmpty() || seg == "." || seg == "..") return false
-        if (!allowDotNames && seg.startsWith('.')) return false
-    }
-    if (!allowDotNames) {
-        val rel = when {
-            path.startsWith(SDCARD_PREFIX) -> path.removePrefix(SDCARD_PREFIX)
-            path.startsWith(EMULATED_ROOT_PREFIX) -> path.removePrefix(EMULATED_ROOT_PREFIX)
-            else -> return false
+private fun defaultCanonicalPath(file: File): String? =
+    runCatching { file.canonicalPath }.getOrNull()
+
+private fun defaultExternalRoot(): File? = try {
+    Environment.getExternalStorageDirectory()
+} catch (_: RuntimeException) {
+    null
+}
+
+/**
+ * Single strict path gate used across card creation, text extraction, availability/size probing,
+ * image decoding, and FileProvider intent construction.
+ *
+ * Accepts only absolute paths with no dot-prefixed segments, `..`, `%`-encoding, or control
+ * characters whose canonical path stays strictly inside the canonical external storage root.
+ */
+internal fun resolveSafeSharedPath(
+    path: String,
+    externalRoot: File? = defaultExternalRoot(),
+    canonicalize: (File) -> String? = ::defaultCanonicalPath,
+): String? {
+    if (!isCleanAbsolutePath(path)) return null
+    val canonical = canonicalize(File(path)) ?: return null
+    if ('%' in canonical || hasControlChar(canonical)) return null
+
+    val canonicalRoot = externalRoot?.let(canonicalize)?.trimEnd('/')
+    if (!canonicalRoot.isNullOrEmpty() && canonicalRoot.startsWith("/") && canonicalRoot.length > 1) {
+        if (canonical.startsWith("$canonicalRoot/")) {
+            val rel = canonical.removePrefix("$canonicalRoot/")
+            if (isCleanRelativeSegments(rel)) return canonical
         }
-        if (rel.isEmpty()) return false
+    }
+
+    // Host JVM / Robolectric tests run off-device where /storage/emulated/0 and /sdcard do not exist.
+    if (!ANDROID_EMULATED_ROOT_FILE.exists() && !ANDROID_SDCARD_FILE.exists()) {
+        val rel = when {
+            canonical.startsWith(EMULATED_ROOT_PREFIX) -> canonical.removePrefix(EMULATED_ROOT_PREFIX)
+            canonical.startsWith(SDCARD_PREFIX) -> canonical.removePrefix(SDCARD_PREFIX)
+            else -> null
+        }
+        if (rel != null && isCleanRelativeSegments(rel)) return canonical
+    }
+    return null
+}
+
+private fun isCleanAbsolutePath(path: String): Boolean {
+    if (path.isEmpty() || !path.startsWith("/") || path.endsWith("/")) return false
+    if ('%' in path || hasControlChar(path)) return false
+    return isCleanRelativeSegments(path.removePrefix("/"))
+}
+
+private fun isCleanRelativeSegments(rel: String): Boolean {
+    if (rel.isEmpty() || rel.endsWith("/")) return false
+    for (seg in rel.split('/')) {
+        if (seg.isEmpty() || seg == "." || seg == ".." || seg.startsWith('.')) return false
     }
     return true
 }
 
-private fun isSharedStoragePath(path: String): Boolean =
-    path.startsWith(SDCARD_PREFIX) || path.startsWith(EMULATED_ROOT_PREFIX)
-
-private fun fileSizeLabel(path: String, explicitSize: Long?): String {
-    val bytes = explicitSize?.takeIf { it >= 0L }
-        ?: File(path).let { if (it.exists() && it.isFile) it.length() else null }
-        ?: return ""
-    return formatFileSize(bytes)
-}
+private fun hasControlChar(value: String): Boolean =
+    value.any { it.code < 0x20 || it.code == 0x7F }
 
 internal fun formatFileSize(bytes: Long): String {
     if (bytes < 1024L) return "$bytes B"
@@ -362,25 +395,15 @@ private fun guessMimeType(name: String): String {
     return MIME_BY_EXT[ext] ?: "application/octet-stream"
 }
 
-internal fun resolveFileProviderUri(context: Context, file: File): Uri? {
-    val candidates = buildList {
-        add(file)
-        if (file.path.startsWith(SDCARD_PREFIX)) {
-            add(File(Environment.getExternalStorageDirectory(), file.path.removePrefix(SDCARD_PREFIX)))
-        }
-        runCatching { file.canonicalFile }.getOrNull()?.let { add(it) }
-    }
-    for (candidate in candidates) {
-        val uri = runCatching {
-            FileProvider.getUriForFile(context, FILE_PROVIDER_AUTHORITY, candidate)
-        }.getOrNull()
-        if (uri != null) return uri
-    }
-    return null
+internal fun resolveFileProviderUri(context: Context, path: String): Uri? {
+    val canonical = resolveSafeSharedPath(path) ?: return null
+    return runCatching {
+        FileProvider.getUriForFile(context, FILE_PROVIDER_AUTHORITY, File(canonical))
+    }.getOrNull()
 }
 
 internal fun openFileIntent(context: Context, path: String, mime: String): Intent? {
-    val uri = resolveFileProviderUri(context, File(path)) ?: return null
+    val uri = resolveFileProviderUri(context, path) ?: return null
     return Intent(Intent.ACTION_VIEW).apply {
         setDataAndType(uri, mime.ifBlank { "*/*" })
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -388,7 +411,7 @@ internal fun openFileIntent(context: Context, path: String, mime: String): Inten
 }
 
 internal fun shareFileIntent(context: Context, path: String, mime: String, title: String): Intent? {
-    val uri = resolveFileProviderUri(context, File(path)) ?: return null
+    val uri = resolveFileProviderUri(context, path) ?: return null
     return shareUriChooser(context, uri, mime, title)
 }
 
@@ -429,7 +452,7 @@ private suspend fun shareBitmap(context: Context, bitmap: Bitmap, mimeType: Stri
         runCatching {
             target.outputStream().use { out -> bitmap.compress(format, 95, out) }
             dir.listFiles()?.forEach { if (it != target) it.delete() }
-            resolveFileProviderUri(context, target)
+            FileProvider.getUriForFile(context, FILE_PROVIDER_AUTHORITY, target)
         }.getOrNull()
     } ?: return
     context.tryStart(shareUriChooser(context, uri, mime, title))
@@ -537,6 +560,25 @@ private fun ImageMediaCard(
     }
 }
 
+private data class FileProbe(
+    val availability: FileAvailability,
+    val sizeLabel: String,
+)
+
+private fun probeFile(path: String, needSize: Boolean): FileProbe {
+    val availability = checkFileAvailability(path)
+    val sizeLabel = if (needSize && availability == FileAvailability.AVAILABLE) {
+        resolveSafeSharedPath(path)
+            ?.let(::File)
+            ?.takeIf { it.exists() && it.isFile }
+            ?.let { formatFileSize(it.length()) }
+            .orEmpty()
+    } else {
+        ""
+    }
+    return FileProbe(availability = availability, sizeLabel = sizeLabel)
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun FileMediaCard(
@@ -545,6 +587,7 @@ private fun FileMediaCard(
 ) {
     val g = LocalGlass.current
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
     var resumeTick by remember { mutableIntStateOf(0) }
 
@@ -556,9 +599,11 @@ private fun FileMediaCard(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val availability by produceState<FileAvailability?>(initialValue = null, model.path, resumeTick) {
-        value = withContext(Dispatchers.IO) { checkFileAvailability(model.path) }
+    val probe by produceState<FileProbe?>(initialValue = null, model.path, model.sizeLabel, resumeTick) {
+        value = withContext(Dispatchers.IO) { probeFile(model.path, needSize = model.sizeLabel.isBlank()) }
     }
+    val availability = probe?.availability
+    val effectiveSize = model.sizeLabel.ifBlank { probe?.sizeLabel.orEmpty() }
     val kind = remember(model.mime) { fileKindOf(model.mime) }
     val preview by produceState<ImageResult?>(initialValue = null, model.path, availability) {
         value = if (kind == FileKind.IMAGE && availability == FileAvailability.AVAILABLE) {
@@ -624,7 +669,7 @@ private fun FileMediaCard(
                     overflow = TextOverflow.Ellipsis,
                 )
                 val subtitle = listOfNotNull(
-                    model.sizeLabel.takeIf { it.isNotBlank() },
+                    effectiveSize.takeIf { it.isNotBlank() },
                     shortTypeLabel(kind, model.mime),
                 ).joinToString(" · ")
                 if (subtitle.isNotEmpty()) {
@@ -649,12 +694,22 @@ private fun FileMediaCard(
             ) {
                 PillButton(
                     text = "Open",
-                    onClick = { openFileIntent(context, model.path, model.mime)?.let(context::tryStart) },
+                    onClick = {
+                        scope.launch {
+                            withContext(Dispatchers.IO) { openFileIntent(context, model.path, model.mime) }
+                                ?.let(context::tryStart)
+                        }
+                    },
                     primary = true,
                 )
                 PillButton(
                     text = "Share",
-                    onClick = { shareFileIntent(context, model.path, model.mime, model.name)?.let(context::tryStart) },
+                    onClick = {
+                        scope.launch {
+                            withContext(Dispatchers.IO) { shareFileIntent(context, model.path, model.mime, model.name) }
+                                ?.let(context::tryStart)
+                        }
+                    },
                     primary = false,
                 )
             }
@@ -831,9 +886,11 @@ private object MediaIcons {
 
 private const val SDCARD_PREFIX = "/sdcard/"
 private const val EMULATED_ROOT_PREFIX = "/storage/emulated/0/"
+private val ANDROID_SDCARD_FILE = File("/sdcard")
+private val ANDROID_EMULATED_ROOT_FILE = File("/storage/emulated/0")
 
 private val TEXT_PATH_REGEX = Regex(
-    """(?:^|(?<=[\s"'`(\[{<,;:=])|(?<=file://))((?:/sdcard|/storage/emulated/0)/[^\s"'`<>()\[\]{}*]+)""",
+    """(?:^|(?<=[\s"'`(\[{<,;:])|(?<=file://))((?:/sdcard|/storage/emulated/0)/[^\s"'`<>()\[\]{}*]+)""",
 )
 
 private val MIME_BY_EXT = mapOf(
