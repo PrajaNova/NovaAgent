@@ -1,0 +1,79 @@
+package dev.draco.launcher.settings
+
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+const val MAX_FAVORITES = 7
+
+class SettingsRepository(private val dataStore: DataStore<Preferences>) {
+    private object Keys {
+        val theme = stringPreferencesKey("theme")
+        val fontScale = stringPreferencesKey("font_scale")
+        val favorites = stringPreferencesKey("favorites") // "\n"-joined to keep order
+        val hidden = stringSetPreferencesKey("hidden")
+        val cloudProvider = stringPreferencesKey("cloud_provider")
+        val useCloud = booleanPreferencesKey("use_cloud")
+    }
+
+    val settings: Flow<LauncherSettings> = dataStore.data.map { p ->
+        LauncherSettings(
+            theme = p[Keys.theme].toEnum(Theme.BLACK),
+            fontScale = p[Keys.fontScale].toEnum(FontScale.MEDIUM),
+            favorites = p.favorites(),
+            hidden = p[Keys.hidden] ?: emptySet(),
+            cloudProvider = p[Keys.cloudProvider].toEnum(CloudProvider.NONE),
+            useCloud = p[Keys.useCloud] ?: true,
+        )
+    }
+
+    /** Returns false if already [MAX_FAVORITES] or [id] is already a favourite. */
+    suspend fun addFavorite(id: String): Boolean {
+        var added = false
+        dataStore.edit { p ->
+            val cur = p.favorites()
+            if (cur.size < MAX_FAVORITES && id !in cur) {
+                p[Keys.favorites] = (cur + id).joinToString("\n")
+                added = true
+            }
+        }
+        return added
+    }
+
+    suspend fun removeFavorite(id: String) {
+        dataStore.edit { p -> p[Keys.favorites] = p.favorites().filter { it != id }.joinToString("\n") }
+    }
+
+    suspend fun moveFavorite(from: Int, to: Int) {
+        dataStore.edit { p ->
+            val cur = p.favorites().toMutableList()
+            if (from in cur.indices && to in cur.indices) {
+                cur.add(to, cur.removeAt(from))
+                p[Keys.favorites] = cur.joinToString("\n")
+            }
+        }
+    }
+
+    suspend fun setHidden(id: String, hidden: Boolean) {
+        dataStore.edit { p ->
+            val cur = p[Keys.hidden] ?: emptySet()
+            p[Keys.hidden] = if (hidden) cur + id else cur - id
+        }
+    }
+
+    suspend fun setTheme(theme: Theme) { dataStore.edit { it[Keys.theme] = theme.name } }
+    suspend fun setFontScale(scale: FontScale) { dataStore.edit { it[Keys.fontScale] = scale.name } }
+    suspend fun setCloudProvider(provider: CloudProvider) { dataStore.edit { it[Keys.cloudProvider] = provider.name } }
+    suspend fun setUseCloud(use: Boolean) { dataStore.edit { it[Keys.useCloud] = use } }
+
+    private fun Preferences.favorites(): List<String> =
+        this[Keys.favorites]?.split("\n")?.filter { it.isNotEmpty() } ?: emptyList()
+
+    private inline fun <reified E : Enum<E>> String?.toEnum(default: E): E =
+        enumValues<E>().firstOrNull { it.name == this } ?: default
+}
