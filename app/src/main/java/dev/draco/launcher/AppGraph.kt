@@ -3,7 +3,12 @@ package dev.draco.launcher
 import android.app.Application
 import androidx.datastore.preferences.preferencesDataStore
 import dev.draco.launcher.agent.exec.ContactResolver
+import dev.draco.launcher.agent.CommandRouter
+import dev.draco.launcher.agent.LocalParser
+import dev.draco.launcher.agent.NanoModel
 import dev.draco.launcher.agent.ToolRegistry
+import dev.draco.launcher.agent.nano.NanoBackend
+import java.time.LocalDateTime
 import dev.draco.launcher.agent.exec.SystemActions
 import dev.draco.launcher.agent.exec.ToolExecutor
 import dev.draco.launcher.apps.AppLauncher
@@ -46,6 +51,19 @@ object AppGraph {
 
     lateinit var toolExecutor: ToolExecutor
         private set
+
+    /** Cheap to hold: the ML Kit client is only created on first status()/complete(). */
+    val nanoModel: NanoModel by lazy { NanoBackend(toolRegistry) }
+
+    val commandRouter: CommandRouter by lazy {
+        CommandRouter(
+            parser = LocalParser({ appRepository.apps.value }, toolRegistry),
+            registry = toolRegistry,
+            nano = nanoModel,
+            cloud = { null }, // Task 13 replaces
+            clock = { LocalDateTime.now() },
+        )
+    }
 
     private var schedulerFactory: Lazy<ReminderScheduler>? = null
 
