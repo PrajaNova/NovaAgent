@@ -71,6 +71,11 @@ class AgentEngineTest {
     ) : AgentRelay {
         val connects = AtomicInteger(0)
         val probes = AtomicInteger(0)
+        val lost = AtomicInteger(0)
+
+        override fun onConnectionLost() {
+            lost.incrementAndGet()
+        }
 
         override suspend fun probe(agent: String, timeoutMs: Long): RelayHealth {
             probes.incrementAndGet()
@@ -793,5 +798,102 @@ class AgentEngineTest {
         engine.run(2L, "hello again", Brain.AGY, emptyList()).toList()
         agent2.join()
         assertEquals(2, relay.connects.get())
+    }
+
+    // ---- Final review fixes ----
+
+    @Test fun busyWhileTurnRunsAndWhileSessionIsWarm() = runTest {
+        val transport = FakeTransport()
+        val engine = newEngine(FakeRelay(RelayHealth.READY) { _, _ -> Result.success(transport) })
+        assertFalse(engine.isBusy)
+        val prompted = CompletableDeferred<JsonObject>()
+        val agentJob = launch {
+            handleHandshake(transport)
+            prompted.complete(transport.nextSentJson())
+        }
+        val turn = launch { engine.run(1L, "find my resume", Brain.AGY, emptyList()).toList() }
+        val promptReq = prompted.await()
+        assertTrue(engine.isBusy)
+        transport.finish(promptReq)
+        turn.join()
+        agentJob.join()
+        // Turn over, but the warm session is still live.
+        assertTrue(engine.activeTurns.value.isEmpty())
+        assertTrue(engine.isBusy)
+        engine.resetSessions()
+        assertFalse(engine.isBusy)
+    }
+
+    @Test fun lostConnectionTellsRelay() = runTest {
+        val transport = FakeTransport()
+        val relay = FakeRelay(RelayHealth.READY) { _, _ -> Result.success(transport) }
+        val engine = newEngine(relay)
+        val agentJob = launch {
+            handleHandshake(transport)
+            transport.nextSentJson() // session/prompt
+            transport.close()
+        }
+        val events = engine.run(1L, "find my resume", Brain.AGY, emptyList()).toList()
+        agentJob.join()
+        assertEquals(TurnEvent.Failed("agy stopped unexpectedly", retryable = true), events.last())
+        assertEquals(1, relay.lost.get())
+    }
+
+    @Test fun silentAgentTimesOutAfterTenMinutes() = runTest {
+        val transport = FakeTransport()
+        val engine = newEngine(FakeRelay(RelayHealth.READY) { _, _ -> Result.success(transport) })
+        val events = mutableListOf<TurnEvent>()
+        val turn = launch { engine.run(1L, "find my resume", Brain.AGY, emptyList()).toList(events) }
+        handleHandshake(transport)
+        transport.nextSentJson() // session/prompt
+        runCurrent()
+        val start = currentTime
+
+        advanceTimeBy(9 * 60_000L)
+        transport.sendChunk("still here")
+        runCurrent()
+        // An event resets the idle clock: 9 more minutes is not enough.
+        advanceTimeBy(9 * 60_000L)
+        runCurrent()
+        assertFalse(events.any { it is TurnEvent.Failed })
+
+        advanceTimeBy(60_001L)
+        runCurrent()
+        turn.join()
+        assertEquals(TurnEvent.Failed("agy didn't respond", retryable = true), events.last())
+        assertTrue(currentTime - start <= 19 * 60_000L + 1_000L)
+        assertEquals("session/cancel", transport.nextSentJson().method())
+        assertTrue(engine.activeTurns.value.isEmpty())
+    }
+
+    @Test fun pendingPermissionDoesNotTimeOutAndRaisesAwaitingApproval() = runTest {
+        val transport = FakeTransport()
+        val engine = newEngine(FakeRelay(RelayHealth.READY) { _, _ -> Result.success(transport) })
+        val events = mutableListOf<TurnEvent>()
+        val perm = CompletableDeferred<TurnEvent.Permission>()
+        val turn = launch {
+            engine.run(1L, "delete temp", Brain.AGY, emptyList()).collect {
+                events += it
+                if (it is TurnEvent.Permission) perm.complete(it)
+            }
+        }
+        handleHandshake(transport)
+        val promptReq = transport.nextSentJson()
+        assertFalse(engine.awaitingApproval.value)
+        transport.sendJson(
+            """{"jsonrpc":"2.0","id":88,"method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"name":"call_mcp_tool","args":{"ToolName":"phone_shell","Arguments":{"command":"rm -rf /sdcard/tmp"}}},"options":[{"optionId":"allow_once","name":"Allow once","kind":"allow_once"},{"optionId":"reject_once","name":"Deny","kind":"reject_once"}]}}""",
+        )
+        val ev = perm.await()
+        assertTrue(engine.awaitingApproval.value)
+        advanceTimeBy(30 * 60_000L)
+        runCurrent()
+        assertFalse(events.any { it is TurnEvent.Failed })
+
+        engine.answerPermission(1L, ev.req, optionId = "reject_once", rememberKey = null)
+        assertFalse(engine.awaitingApproval.value)
+        transport.nextSentJson() // permission reply
+        transport.finish(promptReq)
+        turn.join()
+        assertEquals(TurnEvent.Done, events.last())
     }
 }

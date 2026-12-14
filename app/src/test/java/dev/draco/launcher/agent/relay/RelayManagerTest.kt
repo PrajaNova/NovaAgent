@@ -253,13 +253,17 @@ class RelayManagerTest {
     // ---- Task 6 fix round 1: reset agent connection ----
 
     /** A relay on the port that answers with [token] and exits on a shutdown hello. */
+    /** Behaves like draco_relay.py: a plain hello attaches and evicts the previous client; a ping never does. */
     private class FakeRelayProcess(var token: String, var obeysShutdown: Boolean = true) {
         @Volatile var running = true
         val events = mutableListOf<String>()
+        @Volatile var attached: FakeSocket? = null
+        var signedIn: String = "true"
 
         fun socket(): FakeSocket {
             if (!running) throw ConnectException("Connection refused")
             return FakeSocket { sock, line ->
+                if (sock.sentLines.size > 1) return@FakeSocket // ACP traffic after the hello
                 val hello = Json.parseToJsonElement(line).jsonObject
                 val good = hello["token"]!!.jsonPrimitive.content == token
                 val control = hello["control"]?.jsonPrimitive?.content
@@ -270,10 +274,103 @@ class RelayManagerTest {
                         sock.pushServerLine("""{"ok":true,"shutdown":true}""")
                         if (obeysShutdown) running = false
                     }
-                    else -> sock.pushServerLine("""{"ok":true,"agent":"agy","warm":true}""")
+                    control == "ping" -> {
+                        synchronized(events) { events += "ping" }
+                        sock.pushServerLine("""{"ok":true,"warm":true,"signedIn":$signedIn}""")
+                    }
+                    else -> {
+                        synchronized(events) { events += "attach" }
+                        attached?.pushEof()
+                        attached = sock
+                        sock.pushServerLine("""{"ok":true,"agent":"agy","warm":true}""")
+                    }
                 }
             }
         }
+    }
+
+    @Test fun probeAndWarmUpUsePingAndNeverEvictTheLiveClient() = runBlocking {
+        val relay = FakeRelayProcess("tok")
+        val starter = FakeStarter()
+        val manager = RelayManager({ "tok" }, starter, FakeSocketFactory { _, _ -> relay.socket() }, port = 8766, io = Dispatchers.IO)
+
+        val transport = manager.connect("agy", timeoutMs = 2_000).getOrThrow()
+        val live = relay.attached!!
+
+        assertEquals(RelayHealth.READY, manager.probe("agy", timeoutMs = 1_000))
+        manager.warmUp("agy")
+        var waited = 0
+        while (synchronized(relay.events) { relay.events.count { it == "ping" } } < 2 && waited < 2_000) {
+            delay(10)
+            waited += 10
+        }
+
+        assertEquals(listOf("attach", "ping", "ping"), synchronized(relay.events) { relay.events.toList() })
+        assertTrue(relay.attached === live)
+        assertFalse(live.isSocketClosed)
+        assertEquals(0, starter.calls)
+        // The streaming turn's transport still works.
+        transport.send("""{"jsonrpc":"2.0","id":1,"method":"stats"}""")
+        assertEquals("""{"jsonrpc":"2.0","id":1,"method":"stats"}""", live.sentLines.last())
+        transport.close()
+    }
+
+    @Test fun pingReportsSignedIn() = runTest {
+        val io = StandardTestDispatcher(testScheduler)
+        val relay = FakeRelayProcess("tok")
+        val manager = RelayManager({ "tok" }, FakeStarter(), FakeSocketFactory { _, _ -> relay.socket() }, port = 8766, io = io)
+        assertEquals(null, manager.signedIn.value)
+        manager.probe("agy", timeoutMs = 1_000)
+        assertEquals(true, manager.signedIn.value)
+        relay.signedIn = "false"
+        manager.probe("agy", timeoutMs = 1_000)
+        assertEquals(false, manager.signedIn.value)
+        relay.signedIn = "null"
+        manager.probe("agy", timeoutMs = 1_000)
+        assertEquals(null, manager.signedIn.value)
+    }
+
+    @Test fun checkHealthPingsButLeavesAnInFlightWarmUpAlone() = runBlocking {
+        val inStart = CountDownLatch(1)
+        val releaseStart = CountDownLatch(1)
+        var relayUp = false
+        val starter = FakeStarter { _, _ ->
+            inStart.countDown()
+            releaseStart.await(2, TimeUnit.SECONDS)
+            relayUp = true
+        }
+        val relay = FakeRelayProcess("tok")
+        val sockets = FakeSocketFactory { _, _ ->
+            if (!relayUp) throw ConnectException("Connection refused")
+            relay.socket()
+        }
+        val manager = RelayManager({ "tok" }, starter, sockets, port = 8766, io = Dispatchers.IO)
+
+        // Settings resumed while nothing runs: a ping refreshes health.
+        assertEquals(RelayHealth.DOWN, manager.checkHealth("agy"))
+        manager.warmUp("agy")
+        assertTrue(inStart.await(2, TimeUnit.SECONDS))
+        // Resumed during Start relay: report the current state, don't cancel the start.
+        assertEquals(RelayHealth.STARTING, manager.checkHealth("agy"))
+        releaseStart.countDown()
+        var waited = 0
+        while (manager.health.value != RelayHealth.READY && waited < 2_000) {
+            delay(10)
+            waited += 10
+        }
+        assertEquals(RelayHealth.READY, manager.health.value)
+        assertEquals(RelayHealth.READY, manager.checkHealth("agy"))
+        assertEquals(listOf("ping", "ping"), synchronized(relay.events) { relay.events.toList() })
+    }
+
+    @Test fun connectionLostMarksHealthDown() = runTest {
+        val io = StandardTestDispatcher(testScheduler)
+        val relay = FakeRelayProcess("tok")
+        val manager = RelayManager({ "tok" }, FakeStarter(), FakeSocketFactory { _, _ -> relay.socket() }, port = 8766, io = io)
+        manager.connect("agy", timeoutMs = 1_000).getOrThrow().close()
+        assertEquals(RelayHealth.READY, manager.health.value)
+        manager.onConnectionLost()
+        assertEquals(RelayHealth.DOWN, manager.health.value)
     }
 
     @Test fun resetShutsDownOldRelayThenRotatesThenStarts() = runTest {
@@ -293,7 +390,7 @@ class RelayManagerTest {
             "new"
         }
 
-        assertEquals(listOf("shutdown:old", "rotate", "start:new"), relay.events)
+        assertEquals(listOf("shutdown:old", "rotate", "start:new", "attach"), relay.events)
         assertTrue(result.rotated)
         assertEquals(RelayHealth.READY, result.health)
         assertEquals(RelayHealth.READY, manager.health.value)

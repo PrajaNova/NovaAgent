@@ -1,6 +1,8 @@
 package dev.draco.launcher.agent
 
 import android.app.Notification
+import android.app.NotificationManager
+import android.content.Context
 import android.content.Intent
 import android.os.Looper
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -13,15 +15,18 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 
 @RunWith(RobolectricTestRunner::class)
 class AgentServiceTest {
     private val turns = MutableStateFlow<Set<Long>>(emptySet())
+    private val awaiting = MutableStateFlow(false)
     private var stopCalls = 0
 
     @Before fun setUp() {
         AgentService.activeTurns = { turns }
+        AgentService.awaitingApproval = { awaiting }
         AgentService.stopAll = { stopCalls++ }
     }
 
@@ -59,5 +64,21 @@ class AgentServiceTest {
             .startCommand(0, 1)
         idle()
         assertEquals(1, stopCalls)
+    }
+
+    @Test fun notificationAsksForApprovalWhilePermissionPending() {
+        turns.value = setOf(1L)
+        Robolectric.buildService(AgentService::class.java, Intent()).create().startCommand(0, 1)
+        idle()
+        val nm = RuntimeEnvironment.getApplication().getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        fun title() = shadowOf(nm).getNotification(AgentService.NOTIFICATION_ID).extras.getString(Notification.EXTRA_TITLE)
+
+        awaiting.value = true
+        idle()
+        assertEquals("Draco needs your approval", title())
+
+        awaiting.value = false
+        idle()
+        assertEquals("Draco is working", title())
     }
 }

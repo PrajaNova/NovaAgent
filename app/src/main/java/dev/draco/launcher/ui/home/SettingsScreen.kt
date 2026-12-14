@@ -93,11 +93,14 @@ fun SettingsScreen(
     var apiKeyDraft by remember(settings.cloudProvider) { mutableStateOf("") }
     val health by relay.health.collectAsState()
     val signedIn by relay.signedIn.collectAsState()
-    // Re-read Termux install state and the RUN_COMMAND grant each time Settings resumes.
+    // Re-read Termux install state and the RUN_COMMAND grant, and ping the relay, each time Settings resumes.
     var refresh by remember { mutableIntStateOf(0) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(lifecycle) {
-        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { refresh++ }
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            refresh++
+            relay.checkHealth(AgentEngine.AGENT)
+        }
     }
     val runCommandLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         refresh++
