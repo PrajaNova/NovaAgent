@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -54,7 +55,9 @@ fun AppMenu(
         Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.35f))
-            .clickable(remember { MutableInteractionSource() }, indication = null, onClick = onDismiss),
+            .clickable(remember { MutableInteractionSource() }, indication = null, onClick = onDismiss)
+            // Should the keyboard still be up (it is hidden when the menu opens), stay above it.
+            .imePadding(),
         contentAlignment = Alignment.BottomCenter,
     ) {
         GlassCard(

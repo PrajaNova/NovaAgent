@@ -129,12 +129,13 @@ object AppGraph {
 
     fun init(app: Application) {
         if (::appRepository.isInitialized) appRepository.stop()
+        if (::appIconLoader.isInitialized) appIconLoader.stopObserving()
         cachedCloud = null
         appRepository = AppRepository(LauncherAppsSource(app), scope, Dispatchers.IO)
         appLauncher = AppLauncher(app)
         settingsRepository = SettingsRepository(app.settingsDataStore)
         launchStats = LaunchStats(app.launchStatsDataStore)
-        appIconLoader = AppIconLoader(app)
+        appIconLoader = AppIconLoader(app).also { it.startObserving() }
         apiKeyStore = KeystoreApiKeyStore(app)
         systemActions = SystemActions(app)
         contactResolver = ContactResolver(app)

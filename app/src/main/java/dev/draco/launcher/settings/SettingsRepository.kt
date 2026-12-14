@@ -79,8 +79,9 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
         dataStore.edit { if (uri == null) it.remove(Keys.backgroundUri) else it[Keys.backgroundUri] = uri }
     }
 
+    /** Capped: installs from when the limit was 7 may still store more; the extras are dropped on next write. */
     private fun Preferences.favorites(): List<String> =
-        this[Keys.favorites]?.split("\n")?.filter { it.isNotEmpty() } ?: emptyList()
+        this[Keys.favorites]?.split("\n")?.filter { it.isNotEmpty() }?.take(MAX_FAVORITES) ?: emptyList()
 
     private inline fun <reified E : Enum<E>> String?.toEnum(default: E): E =
         enumValues<E>().firstOrNull { it.name == this } ?: default

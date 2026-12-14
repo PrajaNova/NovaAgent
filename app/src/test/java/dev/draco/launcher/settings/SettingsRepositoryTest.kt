@@ -44,6 +44,14 @@ class SettingsRepositoryTest {
         assertEquals(5, repo.settings.first().favorites.size)
     }
 
+    @Test fun oldInstallsWithSevenFavoritesReadAsFive() = runTest {
+        store.edit { it[stringPreferencesKey("favorites")] = "a\nb\nc\nd\ne\nf\ng" }
+        assertEquals(listOf("a", "b", "c", "d", "e"), repo.settings.first().favorites)
+        assertFalse(repo.addFavorite("x"))
+        repo.removeFavorite("a")
+        assertEquals(listOf("b", "c", "d", "e"), repo.settings.first().favorites)
+    }
+
     @Test fun defaultThemeIsGlass() = runTest { assertEquals(Theme.GLASS, repo.settings.first().theme) }
 
     @Test fun darkFallsBackToGlass() = runTest {

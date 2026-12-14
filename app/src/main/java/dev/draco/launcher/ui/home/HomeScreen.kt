@@ -108,19 +108,31 @@ fun HomeScreen(
             input.clearText()
         }
     }
-    LaunchedEffect(state.drawerOpen, state.composerOpen) {
-        if (state.drawerOpen || state.composerOpen) {
-            keyboard?.show()
-        } else {
-            keyboard?.hide()
-            focusManager.clearFocus()
+    val menuOpen = state.menuFor != null
+    LaunchedEffect(state.drawerOpen, state.composerOpen, menuOpen) {
+        when {
+            // The menu sits at the bottom; drop the keyboard so it isn't hidden behind it.
+            menuOpen -> {
+                keyboard?.hide()
+                focusManager.clearFocus()
+            }
+            // Drawer or composer (again, after the menu closed): field focused, keyboard up.
+            state.drawerOpen || state.composerOpen -> {
+                try { focusRequester.requestFocus() } catch (_: IllegalStateException) {}
+                keyboard?.show()
+            }
+            else -> {
+                keyboard?.hide()
+                focusManager.clearFocus()
+            }
         }
     }
     // Back while the keyboard is up is taken by the IME; treat the keyboard closing as leaving the composer.
     val imeVisible = WindowInsets.isImeVisible
     var imeWasVisible by remember { mutableStateOf(false) }
     LaunchedEffect(imeVisible) {
-        if (imeWasVisible && !imeVisible && state.composerOpen) vm.closeComposer()
+        // Not while the menu is open: the menu hid the keyboard itself, the composer stays underneath.
+        if (imeWasVisible && !imeVisible && state.composerOpen && state.menuFor == null) vm.closeComposer()
         imeWasVisible = imeVisible
     }
     BackHandler(enabled = state.drawerOpen) { vm.closeDrawer() }
@@ -152,7 +164,10 @@ fun HomeScreen(
                         onCloseComposer = vm::closeComposer,
                         onSubmit = vm::onSubmit,
                         onOpenDrawer = vm::openDrawer,
-                        onSwipeDown = { systemActions.expandNotifications() },
+                        onSwipeDown = {
+                            vm.closeComposer()
+                            systemActions.expandNotifications()
+                        },
                         onLongPress = onOpenSettings,
                     )
                 }
@@ -221,7 +236,7 @@ private fun HomeContent(
             .padding(horizontal = 16.dp),
     ) {
         Spacer(Modifier.height(40.dp))
-        Clock(Modifier.padding(horizontal = 12.dp))
+        Clock(onTap = onCloseComposer, modifier = Modifier.padding(horizontal = 12.dp))
         // Reserved for agent cards (Task 14).
         Spacer(Modifier.weight(1f))
         if (state.composerOpen && state.query.isNotBlank()) {
@@ -304,7 +319,7 @@ private const val MAX_SUGGESTIONS = 4
 
 /** Large clock (tap → alarms) and date (tap → calendar). Refreshes on the minute while started. */
 @Composable
-private fun Clock(modifier: Modifier = Modifier) {
+private fun Clock(onTap: () -> Unit, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var now by remember { mutableStateOf(LocalDateTime.now()) }
@@ -330,6 +345,7 @@ private fun Clock(modifier: Modifier = Modifier) {
             fontWeight = FontWeight.SemiBold,
             color = g.fg,
             modifier = Modifier.clickable(noRipple, indication = null) {
+                onTap()
                 context.tryStart(Intent(AlarmClock.ACTION_SHOW_ALARMS))
             },
         )
@@ -339,6 +355,7 @@ private fun Clock(modifier: Modifier = Modifier) {
             fontWeight = FontWeight.Medium,
             color = g.fg.copy(alpha = 0.85f),
             modifier = Modifier.clickable(noRipple, indication = null) {
+                onTap()
                 val uri = CalendarContract.CONTENT_URI.buildUpon()
                     .appendPath("time").appendPath(System.currentTimeMillis().toString()).build()
                 context.tryStart(Intent(Intent.ACTION_VIEW, uri))

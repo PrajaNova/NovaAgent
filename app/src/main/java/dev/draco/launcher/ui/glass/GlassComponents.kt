@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -229,7 +230,8 @@ fun Tag(text: String, modifier: Modifier = Modifier) {
 fun AppIcon(app: AppEntry, size: Dp = 30.dp) {
     val g = LocalGlass.current
     val loader = LocalAppIconLoader.current
-    val icon by produceState(loader?.peek(app), app.id, loader) {
+    val generation by (loader?.generation ?: NoGeneration).collectAsState()
+    val icon by produceState(loader?.peek(app), app.id, loader, generation) {
         if (loader != null) value = loader.icon(app)
     }
     val bmp = icon
@@ -244,6 +246,8 @@ fun AppIcon(app: AppEntry, size: Dp = 30.dp) {
         )
     }
 }
+
+private val NoGeneration = kotlinx.coroutines.flow.MutableStateFlow(0)
 
 /** IconCircle for an app, with the work tag. */
 @Composable

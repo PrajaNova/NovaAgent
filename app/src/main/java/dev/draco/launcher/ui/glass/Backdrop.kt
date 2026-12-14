@@ -120,6 +120,9 @@ private fun decodePhoto(context: Context, uri: String): ImageBitmap? {
     return try {
         val source = ImageDecoder.createSource(context.contentResolver, Uri.parse(uri))
         ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+            // Off the Java heap (hardware) and 16-bit where the image is opaque: keeps idle memory low.
+            decoder.allocator = ImageDecoder.ALLOCATOR_HARDWARE
+            decoder.memorySizePolicy = ImageDecoder.MEMORY_POLICY_LOW_RAM
             val w = info.size.width
             val h = info.size.height
             // Scale so the image still covers the screen (crop), never upscale.

@@ -3,6 +3,7 @@ package dev.draco.launcher.ui.home
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.stringPreferencesKey
 import dev.draco.launcher.apps.AppActions
 import dev.draco.launcher.apps.AppCategory
 import dev.draco.launcher.apps.AppEntry
@@ -59,6 +60,7 @@ class HomeViewModelTest {
     private val maps = app("Maps")
     private lateinit var src: FakeAppSource
     private lateinit var settings: SettingsRepository
+    private lateinit var prefs: InMemoryPrefs
     private lateinit var actions: FakeActions
     private lateinit var stats: LaunchStats
 
@@ -67,7 +69,8 @@ class HomeViewModelTest {
     @Before fun setUp() {
         Dispatchers.setMain(dispatcher)
         src = FakeAppSource(listOf(insta, spotify, maps))
-        settings = SettingsRepository(InMemoryPrefs())
+        prefs = InMemoryPrefs()
+        settings = SettingsRepository(prefs)
         actions = FakeActions()
         stats = LaunchStats(InMemoryPrefs())
     }
@@ -305,5 +308,43 @@ class HomeViewModelTest {
         vm.onSubmit(); runCurrent()
         assertEquals(listOf(spotify), actions.launched)
         assertFalse(vm.state.value.composerOpen)
+    }
+
+    @Test fun dockCappedAtFiveForOldInstalls() = runTest(dispatcher) {
+        val apps = (1..7).map { app("App$it") }
+        src.list = apps
+        prefs.updateData { p ->
+            p.toMutablePreferences().apply { this[stringPreferencesKey("favorites")] = apps.joinToString("\n") { it.id } }
+        }
+        val vm = vm()
+        assertEquals(apps.take(5), vm.state.value.favorites)
+    }
+
+    @Test fun swipeUpDrawerClearsComposerText() = runTest(dispatcher) {
+        val vm = vm()
+        vm.openComposer(); vm.onQueryChange("spo"); runCurrent()
+        val resets = vm.inputResets.value
+        vm.openDrawer(); runCurrent()
+        assertTrue(vm.state.value.drawerOpen)
+        assertFalse(vm.state.value.composerOpen)
+        assertEquals("", vm.state.value.query)
+        assertTrue(vm.state.value.matches.isEmpty())
+        assertTrue(vm.inputResets.value > resets)
+    }
+
+    @Test fun openDrawerFromEmptyHomeDoesNotBumpResets() = runTest(dispatcher) {
+        val vm = vm()
+        val resets = vm.inputResets.value
+        vm.openDrawer(); runCurrent()
+        assertEquals(resets, vm.inputResets.value)
+    }
+
+    @Test fun menuKeepsComposerUnderneath() = runTest(dispatcher) {
+        val vm = vm()
+        vm.openComposer(); vm.onQueryChange("spo"); runCurrent()
+        vm.showMenu(spotify); runCurrent()
+        vm.dismissMenu(); runCurrent()
+        assertTrue(vm.state.value.composerOpen)
+        assertEquals("spo", vm.state.value.query)
     }
 }

@@ -12,6 +12,7 @@ import dev.draco.launcher.apps.AppRepository
 import dev.draco.launcher.apps.AppSearch
 import dev.draco.launcher.apps.LaunchStats
 import dev.draco.launcher.settings.LauncherSettings
+import dev.draco.launcher.settings.MAX_FAVORITES
 import dev.draco.launcher.settings.SettingsRepository
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -110,7 +111,7 @@ class HomeViewModel(
             if (id !in hidden) recent += app
         }
         return HomeUiState(
-            favorites = settings.favorites.mapNotNull { byId[it] },
+            favorites = settings.favorites.take(MAX_FAVORITES).mapNotNull { byId[it] },
             listApps = visible,
             query = l.query,
             matches = AppSearch.filter(l.query, apps),
@@ -136,8 +137,15 @@ class HomeViewModel(
         if (matches.size == 1) openApp(matches[0].app)
     }
 
-    /** Only from the swipe-up gesture; the agent bar opens the composer instead. */
-    fun openDrawer() { local.update { it.copy(drawerOpen = true, composerOpen = false) } }
+    /**
+     * Only from the swipe-up gesture; the agent bar opens the composer instead. Any composer text is
+     * cleared so the drawer opens on its panels, not a filtered grid.
+     */
+    fun openDrawer() {
+        val hadText = local.value.query.isNotEmpty()
+        local.update { it.copy(drawerOpen = true, composerOpen = false, query = "") }
+        if (hadText) _inputResets.update { it + 1 }
+    }
 
     /** The home agent bar got focus: type in place on home, the drawer stays closed. */
     fun openComposer() { local.update { it.copy(composerOpen = true, drawerOpen = false) } }
