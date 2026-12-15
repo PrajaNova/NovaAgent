@@ -19,25 +19,24 @@ class TtsEngineTest {
 
     @Test
     fun kokoroResolvesFilesAndPrefersInt8() {
-        val d = dir("model.int8.onnx", "model.onnx", "voices.bin", "tokens.txt", "lexicon-us-en.txt", "lexicon-zh.txt", "espeak-ng-data/phontab")
+        val d = dir("model.int8.onnx", "model.onnx", "voices.bin", "tokens.txt", "lexicon-us-en.txt", "lexicon-zh.txt")
         val f = KokoroTts.resolveFiles(d)
         assertEquals("model.int8.onnx", f.model.name)
         assertEquals("lexicon-us-en.txt", f.lexicon.name)
-        assertEquals("espeak-ng-data", f.espeakDir?.name)
+    }
+
+    @Test
+    fun kokoroConfigUsesLexiconOnly() {
+        val d = dir("model.int8.onnx", "voices.bin", "tokens.txt", "lexicon-us-en.txt")
+        val k = KokoroTts.buildConfig(d, 2).model.kokoro
+        assertEquals(File(d, "lexicon-us-en.txt").absolutePath, k.lexicon)
+        assertEquals("", k.dataDir)
+        assertEquals("", k.lang)
     }
 
     @Test
     fun kokoroMissingFileFails() {
         assertThrows(TtsModelException::class.java) { KokoroTts.resolveFiles(dir("model.int8.onnx", "tokens.txt")) }
-    }
-
-    @Test
-    fun piperResolvesOnnxTokensAndEspeak() {
-        val d = dir("hi_IN-pratham-medium.onnx", "tokens.txt", "espeak-ng-data/phontab")
-        val f = PiperTts.resolveFiles(d)
-        assertEquals("hi_IN-pratham-medium.onnx", f.model.name)
-        assertEquals("espeak-ng-data", f.espeakDir?.name)
-        assertThrows(TtsModelException::class.java) { PiperTts.resolveFiles(dir("tokens.txt")) }
     }
 
     private class FakeGen : TtsGenerator {

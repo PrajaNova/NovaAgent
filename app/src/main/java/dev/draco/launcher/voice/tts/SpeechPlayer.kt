@@ -2,6 +2,7 @@ package dev.draco.launcher.voice.tts
 
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -15,13 +16,20 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.CancellationException
+
+/**
+ * Outcome of [SpeechPlayer.speakStreaming]. [moreOnScreen] is true when text was left unspoken (caps, a
+ * stop, or a failure); [error] is set if an engine failed (e.g. [TtsLanguageUnavailableException]: show
+ * the text only).
+ */
+data class SpeechResult(val moreOnScreen: Boolean, val error: Throwable? = null)
 
 /**
  * Speaks a streamed reply sentence by sentence. Synthesis runs on [synthDispatcher]; PCM is written to
  * [sink] from one dedicated audio thread, so synthesis of sentence N+1 overlaps playback of N. Speech stops
- * after [maxSentences] sentences or [maxSeconds] of audio; the caller then shows "more on screen".
- * [engines] is called once per sentence and should return cached instances.
+ * after [maxSentences] sentences or [maxSeconds] of audio (counted per chunk at each engine's own rate and
+ * enforced inside a chunk). Sentences that are mostly Devanagari go to the [SpeechLang.HI] engine, the rest
+ * to [SpeechLang.EN]. [engines] is called once per sentence and should return cached instances.
  */
 class SpeechPlayer(
     private val engines: (SpeechLang) -> TtsEngine,
@@ -43,11 +51,13 @@ class SpeechPlayer(
         @Volatile var job: Job? = null
         val more = AtomicBoolean(false)
         val timeCapped = AtomicBoolean(false)
+        @Volatile var error: Throwable? = null
 
-        suspend fun run(textFlow: Flow<String>): Boolean {
+        suspend fun run(textFlow: Flow<String>): SpeechResult {
             try {
                 coroutineScope {
                     job = coroutineContext[Job]
+                    if (stopped) throw CancellationException("stopped before start")
                     val sentences = Channel<String>(Channel.UNLIMITED)
                     val audio = Channel<Chunk>(Channel.UNLIMITED)
                     val collector = launch { collect(textFlow, sentences) }
@@ -62,7 +72,7 @@ class SpeechPlayer(
                 sink.stop()
                 throw e
             }
-            return more.get()
+            return SpeechResult(more.get(), error)
         }
 
         private suspend fun collect(textFlow: Flow<String>, out: Channel<String>) {
@@ -85,6 +95,7 @@ class SpeechPlayer(
             }
             try {
                 textFlow.collect { delta ->
+                    if (stopped) throw Done()
                     buffer.append(delta)
                     process(false)
                 }
@@ -96,8 +107,7 @@ class SpeechPlayer(
         }
 
         private suspend fun synthesize(sentences: Channel<String>, audio: Channel<Chunk>) {
-            var samples = 0L
-            val limit = maxSeconds
+            var seconds = 0.0
             try {
                 for (sentence in sentences) {
                     if (stopped) break
@@ -105,21 +115,37 @@ class SpeechPlayer(
                         more.set(true)
                         break
                     }
-                    val lang = if (SpeechText.isDevanagari(sentence)) SpeechLang.HI else SpeechLang.EN
-                    val engine = engines(lang)
-                    engine.synth(sentence) { chunk ->
-                        val rate = engine.sampleRate
-                        if (stopped) return@synth false
-                        if (samples.toFloat() / rate >= limit) {
-                            timeCapped.set(true)
-                            more.set(true)
-                            return@synth false
+                    val lang = if (SpeechText.isHindi(sentence)) SpeechLang.HI else SpeechLang.EN
+                    try {
+                        val engine = engines(lang)
+                        engine.synth(sentence) { chunk ->
+                            if (stopped) return@synth false
+                            val rate = engine.sampleRate
+                            val room = ((maxSeconds - seconds) * rate).toLong()
+                            if (room <= 0) {
+                                timeCapped.set(true)
+                                more.set(true)
+                                return@synth false
+                            }
+                            val out = if (chunk.size > room) chunk.copyOf(room.toInt()) else chunk
+                            seconds += out.size.toDouble() / rate
+                            audio.trySend(Chunk(out, rate))
+                            if (out.size < chunk.size) {
+                                timeCapped.set(true)
+                                more.set(true)
+                                false
+                            } else {
+                                true
+                            }
                         }
-                        samples += chunk.size
-                        audio.trySend(Chunk(chunk, rate))
-                        true
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        error = e
+                        more.set(true)
+                        break
                     }
-                    if (samples.toFloat() / engine.sampleRate >= limit) timeCapped.set(true)
+                    if (seconds >= maxSeconds - 1e-9) timeCapped.set(true)
                 }
             } finally {
                 audio.close()
@@ -139,14 +165,12 @@ class SpeechPlayer(
 
     @Volatile private var current: Session? = null
 
-    /**
-     * Speaks [textFlow] (text deltas, markdown allowed). Returns true if text was left unspoken ("more on
-     * screen"), including when [stop] cut it short.
-     */
-    suspend fun speakStreaming(textFlow: Flow<String>): Boolean {
+    /** Speaks [textFlow] (text deltas, markdown allowed); engine failures are reported in the result, not thrown. */
+    suspend fun speakStreaming(textFlow: Flow<String>): SpeechResult {
         stop()
         val s = Session()
         current = s
+        sink.begin()
         try {
             return s.run(textFlow)
         } finally {

@@ -6,8 +6,6 @@ enum class VoiceModelId {
     ASR_WHISPER_BASE,
     ASR_WHISPER_SMALL,
     TTS_KOKORO_EN,
-    TTS_PIPER_EN_LIGHT,
-    TTS_PIPER_HI,
 }
 
 /** Static metadata and integrity pin for a downloadable voice model. */
@@ -27,7 +25,6 @@ object VoiceModels {
         VoiceModelId.VAD,
         VoiceModelId.ASR_WHISPER_BASE,
         VoiceModelId.TTS_KOKORO_EN,
-        VoiceModelId.TTS_PIPER_HI,
     )
 
     val all: List<VoiceModelSpec> = listOf(
@@ -74,36 +71,9 @@ object VoiceModels {
                 Regex("""(?:^|/)voices\.bin$"""),
                 Regex("""(?:^|/)tokens\.txt$"""),
                 Regex("""(?:^|/)lexicon.*\.txt$"""),
-                Regex("""(?:^|/)espeak-ng-data/.+"""),
             ),
             approxBytes = 132_353_410L,
             license = "Apache-2.0",
-        ),
-        VoiceModelSpec(
-            id = VoiceModelId.TTS_PIPER_EN_LIGHT,
-            url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-en_US-ljspeech-medium-int8.tar.bz2",
-            sha256 = "24dc3bd77dd48c291e52c297878d3437c9492f245d823d7f6a06c4bbb67f4b6b",
-            archive = true,
-            keep = listOf(
-                Regex("""(?:^|/)[^/]+\.onnx$"""),
-                Regex("""(?:^|/)tokens\.txt$"""),
-                Regex("""(?:^|/)espeak-ng-data/.+"""),
-            ),
-            approxBytes = 21_090_429L,
-            license = "Public Domain (Piper MIT)",
-        ),
-        VoiceModelSpec(
-            id = VoiceModelId.TTS_PIPER_HI,
-            url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-hi_IN-pratham-medium-int8.tar.bz2",
-            sha256 = "20f568c56207c13b9a0d9478aec8b7d1449122e618aeebc7211f6abc942b58b7",
-            archive = true,
-            keep = listOf(
-                Regex("""(?:^|/)[^/]+\.onnx$"""),
-                Regex("""(?:^|/)tokens\.txt$"""),
-                Regex("""(?:^|/)espeak-ng-data/.+"""),
-            ),
-            approxBytes = 20_987_965L,
-            license = "CC BY-NC-SA 4.0",
         ),
     )
 

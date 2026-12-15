@@ -223,7 +223,7 @@ class ModelManagerTest {
         assertTrue(File(dir, "voices.bin").exists())
         assertTrue(File(dir, "tokens.txt").exists())
         assertTrue(File(dir, "lexicon-us-en.txt").exists())
-        assertTrue(File(dir, "espeak-ng-data/phontab").exists())
+        assertFalse(File(dir, "espeak-ng-data/phontab").exists())
         assertFalse(File(dir, "model.onnx").exists())
         assertFalse(File(dir, "test_wavs/0.wav").exists())
         assertFalse(File(dir, "README.md").exists())
@@ -281,7 +281,7 @@ class ModelManagerTest {
     }
 
     @Test
-    fun downloadDefaultsDownloadsAllFourDefaults() = runBlocking {
+    fun downloadDefaultsDownloadsAllThreeDefaults() = runBlocking {
         val files = mapOf(
             VoiceModelId.VAD to Pair("vad".toByteArray(), false),
             VoiceModelId.ASR_WHISPER_BASE to Pair(
@@ -290,10 +290,6 @@ class ModelManagerTest {
             ),
             VoiceModelId.TTS_KOKORO_EN to Pair(
                 buildTarBz2(mapOf("kokoro/model.int8.onnx" to "k".toByteArray())),
-                true,
-            ),
-            VoiceModelId.TTS_PIPER_HI to Pair(
-                buildTarBz2(mapOf("piper/hi_IN-pratham-medium.onnx" to "h".toByteArray())),
                 true,
             ),
         )
@@ -316,12 +312,11 @@ class ModelManagerTest {
         val mgr = ModelManager(context, http, Dispatchers.IO, catalog = catalog)
         mgr.downloadDefaults()
 
-        assertEquals(4, server.requestCount)
+        assertEquals(3, server.requestCount)
         for (id in VoiceModels.defaults) {
             assertNotNull("Expected $id to be Ready", mgr.ready(id))
         }
         assertNull(mgr.ready(VoiceModelId.ASR_WHISPER_SMALL))
-        assertNull(mgr.ready(VoiceModelId.TTS_PIPER_EN_LIGHT))
     }
 
     @Test

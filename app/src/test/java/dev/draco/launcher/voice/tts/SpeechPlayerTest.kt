@@ -22,6 +22,8 @@ private class FakeSink : AudioSink {
     val firstWrite = CompletableDeferred<Unit>()
     @Volatile var stopAt = 0L
     @Volatile var released = false
+    @Volatile var begins = 0
+    override fun begin() { begins++ }
     override fun write(samples: FloatArray, sampleRate: Int) {
         writes.add(samples[0] to samples.size)
         firstWrite.complete(Unit)
@@ -79,7 +81,7 @@ class SpeechPlayerTest {
     @Test
     fun stopsAfterTwoSentencesAndReportsMore() {
         val en = FakeEngine()
-        val more = run { make(en).speakStreaming(text("One. Two. Three. Four.")) }
+        val more = run { make(en).speakStreaming(text("One. Two. Three. Four.")).moreOnScreen }
         assertEquals(listOf("One.", "Two."), en.spoken)
         assertTrue(more)
     }
@@ -87,7 +89,7 @@ class SpeechPlayerTest {
     @Test
     fun exactlyTwoSentencesLeavesNothingMore() {
         val en = FakeEngine()
-        assertFalse(run { make(en).speakStreaming(text("One. Two.")) })
+        assertFalse(run { make(en).speakStreaming(text("One. Two.")).moreOnScreen })
         assertEquals(2, en.spoken.size)
     }
 
@@ -95,7 +97,7 @@ class SpeechPlayerTest {
     fun streamedDeltasSpeakCompleteSentencesAsTheyArrive() {
         val en = FakeEngine()
         val deltas = kotlinx.coroutines.flow.flow { listOf("Hel", "lo the", "re. How ", "are you?").forEach { emit(it) } }
-        assertFalse(run { make(en).speakStreaming(deltas) })
+        assertFalse(run { make(en).speakStreaming(deltas).moreOnScreen })
         assertEquals(listOf("Hello there.", "How are you?"), en.spoken)
     }
 
@@ -103,11 +105,76 @@ class SpeechPlayerTest {
     fun twentySecondCapCutsAudioAndReportsMore() {
         // 1000 Hz, 5 chunks of 5000 samples = 5 s each: 25 s per sentence, cap 20 s.
         val en = FakeEngine(sampleRate = 1000, chunks = 5, chunkSize = 5000)
-        val more = run { make(en, maxSentences = 5).speakStreaming(text("One. Two. Three.")) }
+        val more = run { make(en, maxSentences = 5).speakStreaming(text("One. Two. Three.")).moreOnScreen }
         val samples = sink.writes.sumOf { it.second }
         assertEquals(20_000, samples)
         assertEquals(listOf("One."), en.spoken)
         assertTrue(more)
+    }
+
+    @Test
+    fun capIsEnforcedInsideOneLongChunk() {
+        // One 25 s chunk at 1000 Hz must be truncated to exactly 20 s.
+        val en = FakeEngine(sampleRate = 1000, chunks = 1, chunkSize = 25_000)
+        val r = run { make(en, maxSentences = 5).speakStreaming(text("One. Two.")) }
+        assertEquals(listOf(20_000), sink.writes.map { it.second })
+        assertEquals(listOf("One."), en.spoken)
+        assertTrue(r.moreOnScreen)
+    }
+
+    @Test
+    fun elapsedTimeIsTrackedPerEngineRate() {
+        // 10 s at 1000 Hz (English) then Hindi at 4000 Hz: 10 s more fits, an extra chunk does not.
+        val en = FakeEngine(sampleRate = 1000, chunks = 1, chunkSize = 10_000)
+        val hi = FakeEngine(sampleRate = 4000, chunks = 2, chunkSize = 40_000)
+        val r = run { make(en, hi, maxSentences = 5).speakStreaming(text("Hello there. नमस्ते दुनिया।")) }
+        assertEquals(listOf(10_000, 40_000), sink.writes.map { it.second })
+        assertTrue(r.moreOnScreen)
+    }
+
+    @Test
+    fun exactFitIsNotMore() {
+        val en = FakeEngine(sampleRate = 1000, chunks = 2, chunkSize = 10_000)
+        assertFalse(run { make(en).speakStreaming(text("One.")) }.moreOnScreen)
+        assertEquals(20_000, sink.writes.sumOf { it.second })
+    }
+
+    @Test
+    fun engineFailureIsReportedNotThrown() {
+        val hi = object : FakeEngine() {
+            override suspend fun synth(text: String, onChunk: (FloatArray) -> Boolean) {
+                throw TtsLanguageUnavailableException("hi-IN")
+            }
+        }
+        val r = run { make(hi = hi).speakStreaming(text("Hello. नमस्ते दुनिया।")) }
+        assertTrue(r.error is TtsLanguageUnavailableException)
+        assertTrue(r.moreOnScreen)
+        assertEquals(2, sink.writes.size) // English sentence still spoken
+    }
+
+    @Test
+    fun beginsSinkEachSession() {
+        val p = make()
+        run { p.speakStreaming(text("One.")); p.speakStreaming(text("Two.")) }
+        assertEquals(2, sink.begins)
+    }
+
+    @Test
+    fun stopBeforeJobStartsStillCancelsTheFlow() {
+        val p = make()
+        val flow = kotlinx.coroutines.flow.flow {
+            emit("One.\n")
+            delay(5000)
+            emit("Two. ")
+        }
+        run {
+            val job = async { p.speakStreaming(flow) }
+            sink.firstWrite.await()
+            p.stop()
+            val t0 = System.nanoTime()
+            job.await()
+            assertTrue((System.nanoTime() - t0) / 1_000_000 < 500)
+        }
     }
 
     @Test
