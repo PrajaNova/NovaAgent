@@ -94,7 +94,13 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
         }
     }
     suspend fun setUseCloud(use: Boolean) { dataStore.edit { it[Keys.useCloud] = use } }
-    suspend fun setBrain(brain: Brain) { dataStore.edit { it[Keys.brain] = brain.name } }
+    suspend fun setBrain(brain: Brain) {
+        dataStore.edit { p ->
+            // Keep derived cloudAgent enabled when an existing AGY user switches to Phone.
+            if (p[Keys.cloudAgent] == null && p.cloudAgent()) p[Keys.cloudAgent] = true
+            p[Keys.brain] = brain.name
+        }
+    }
 
     /** Turning the cloud agent off while AGY is selected switches the brain to PHONE. */
     suspend fun setCloudAgent(enabled: Boolean) {

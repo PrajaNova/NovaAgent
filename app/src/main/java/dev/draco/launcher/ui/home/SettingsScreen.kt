@@ -27,6 +27,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
@@ -88,6 +90,7 @@ fun SettingsScreen(
     /** Stops the old relay, rotates the token, restarts the relay and drops the agent session. */
     onResetAgent: suspend () -> RelayResetResult,
     phoneBrain: PhoneBrainSettings,
+    scrollToPhoneBrain: Int = 0,
     onClose: () -> Unit,
 ) {
     val g = LocalGlass.current
@@ -120,6 +123,10 @@ fun SettingsScreen(
     }
     var resetNote by remember { mutableStateOf<String?>(null) }
     var resetting by remember { mutableStateOf(false) }
+    val phoneBrainRequester = remember { BringIntoViewRequester() }
+    LaunchedEffect(scrollToPhoneBrain) {
+        if (scrollToPhoneBrain > 0) phoneBrainRequester.bringIntoView()
+    }
 
     Box(Modifier.fillMaxSize()) {
         Backdrop(settings.theme, settings.backgroundUri, Modifier.fillMaxSize())
@@ -140,8 +147,7 @@ fun SettingsScreen(
                 PillButton("Done", onClick = onClose, primary = false)
             }
 
-            // First, so "Open Settings" on the download card and the agent bar chip land on it.
-            PhoneBrainSection(phoneBrain)
+            PhoneBrainSection(phoneBrain, Modifier.bringIntoViewRequester(phoneBrainRequester))
 
             SectionCard("Brain") {
                 FlowRow(
@@ -343,12 +349,12 @@ fun SettingsScreen(
 
 /** Settings → Phone brain: the Qwen model row (download / cancel / delete / retry) and the slot status. */
 @Composable
-private fun PhoneBrainSection(phoneBrain: PhoneBrainSettings) {
+private fun PhoneBrainSection(phoneBrain: PhoneBrainSettings, modifier: Modifier = Modifier) {
     val g = LocalGlass.current
     val row by phoneBrain.row.collectAsState()
     val status by phoneBrain.status.collectAsState()
     val prompt by phoneBrain.prompt.collectAsState()
-    SectionCard("Phone brain") {
+    SectionCard("Phone brain", modifier) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f).padding(end = 12.dp)) {
                 Text(PHONE_BRAIN_MODEL_LABEL, color = g.fg, fontSize = 14.sp)
@@ -485,9 +491,9 @@ private fun Context.tryStartActivity(intent: Intent) {
 }
 
 @Composable
-private fun SectionCard(title: String, content: @Composable () -> Unit) {
+private fun SectionCard(title: String, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     val g = LocalGlass.current
-    GlassCard(Modifier.fillMaxWidth()) {
+    GlassCard(modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp)) {
             Text(title, color = g.fg, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(10.dp))

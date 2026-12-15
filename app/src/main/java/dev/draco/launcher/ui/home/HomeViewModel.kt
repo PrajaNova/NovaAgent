@@ -61,6 +61,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -361,7 +362,7 @@ class HomeViewModel(
             settingsRepository.settings,
             local,
             launchStats.ranked,
-            combine(relayHealth, phoneBrainMissing, ::Pair),
+            combine(relayHealth, phoneBrainMissing.onStart { emit(false) }, ::Pair),
         ) { apps, settings, l, ranked, (health, missing) ->
             derive(apps, settings, l, ranked).copy(
                 relayHealth = health,

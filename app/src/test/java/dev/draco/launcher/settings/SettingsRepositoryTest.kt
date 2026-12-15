@@ -168,6 +168,24 @@ class SettingsRepositoryTest {
         assertEquals(Brain.AGY, s.brain)
     }
 
+    @Test fun existingAgyUserSwitchingToPhoneKeepsCloudAgentOn() = runTest {
+        store.edit { it[stringPreferencesKey("brain")] = "AGY" }
+        repo.setBrain(Brain.PHONE)
+        val s = repo.settings.first()
+        assertTrue(s.cloudAgent)
+        assertEquals(Brain.PHONE, s.brain)
+        assertEquals(listOf(Brain.PHONE, Brain.AGY), s.brainChoices)
+    }
+
+    @Test fun legacyTermuxUserSwitchingToPhoneKeepsCloudAgentOn() = runTest {
+        store.edit { it[stringPreferencesKey("cloud_provider")] = "TERMUX_AGY" }
+        repo.setBrain(Brain.PHONE)
+        val s = repo.settings.first()
+        assertTrue(s.cloudAgent)
+        assertEquals(Brain.PHONE, s.brain)
+        assertEquals(listOf(Brain.PHONE, Brain.AGY), s.brainChoices)
+    }
+
     @Test fun enablingTheCloudAgentShowsAgyInThePicker() = runTest {
         repo.setCloudAgent(true)
         val s = repo.settings.first()

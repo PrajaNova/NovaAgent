@@ -505,4 +505,22 @@ class ModelSlotTest {
         val slot = slot(FakeLlm())
         assertEquals("Hi", slot.generate(ask).first())
     }
+
+    @Test
+    fun evictFromFailedStateResetsToUnloaded() = runTest {
+        val llm = FakeLlm(loadError = RuntimeException("boom"))
+        val slot = slot(llm)
+        try {
+            slot.warmUp()
+            fail("expected LoadFailed")
+        } catch (_: LlmError.LoadFailed) {
+        }
+        assertTrue(slot.state.value is SlotState.Failed)
+
+        var ran = false
+        slot.evict { ran = true }
+
+        assertTrue(ran)
+        assertEquals(SlotState.Unloaded, slot.state.value)
+    }
 }

@@ -150,7 +150,12 @@ class ModelSlot(
             }
             return block()
         } finally {
-            synchronized(lock) { evicting-- }
+            synchronized(lock) {
+                evicting--
+                if (evicting == 0 && !llm.loaded && transition == null) {
+                    _state.value = SlotState.Unloaded
+                }
+            }
         }
     }
 
@@ -304,7 +309,7 @@ class ModelSlot(
     }
 
     /** Why a generation stopped: [evict] removed the model. */
-    private class Evicted : CancellationException("The phone brain was removed")
+    internal class Evicted : CancellationException("The phone brain was removed")
 
     companion object {
         /** Unload after this long idle in the background. */

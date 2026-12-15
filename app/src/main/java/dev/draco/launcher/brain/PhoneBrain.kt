@@ -196,7 +196,12 @@ class PhoneBrain(
                 }
                 return@flow emit(TurnEvent.Failed(GENERATION_FAILED, retryable = !ranTool))
             }
-            when (error) {
+            val effective = if (error is LlmError.GenerationFailed && error.cause is ModelSlot.Evicted) {
+                LlmError.NotDownloaded()
+            } else {
+                error
+            }
+            when (effective) {
                 is LlmError.ContextOverflow -> {
                     if (trimmed || turns.isEmpty()) {
                         return@flow emit(TurnEvent.Failed(if (turns.isEmpty()) TOO_LONG else TOO_LONG_CHAT, retryable = false))
@@ -215,7 +220,7 @@ class PhoneBrain(
                     if (exchange.isNotEmpty()) {
                         return@flow emit(TurnEvent.Failed(GENERATION_FAILED, retryable = !ranTool))
                     } else {
-                        return@flow emitAll(unavailable(input, history, error))
+                        return@flow emitAll(unavailable(input, history, effective))
                     }
             }
         }

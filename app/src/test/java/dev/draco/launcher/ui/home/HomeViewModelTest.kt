@@ -26,6 +26,7 @@ import dev.draco.launcher.apps.appEntryOf
 import dev.draco.launcher.settings.Brain
 import dev.draco.launcher.settings.SettingsRepository
 import java.time.LocalDateTime
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -438,5 +439,28 @@ class HomeViewModelTest {
         settings.setCloudAgent(true)
         settings.setBrain(Brain.AGY); runCurrent()
         assertFalse(vm.state.value.phoneBrainNudge)
+    }
+
+    @Test fun stateEmitsBeforePhoneBrainMissingWithoutFlashingNudge() = runTest(dispatcher) {
+        val gate = CompletableDeferred<Unit>()
+        val repo = AppRepository(src, backgroundScope, dispatcher)
+        repo.start()
+        val vm = HomeViewModel(
+            repo, settings, actions, stats,
+            router, StubExecutor(), StubHandoff(),
+            engine = StubEngine(router),
+            compute = dispatcher,
+            phoneBrainMissing = flow {
+                gate.await()
+                emit(true)
+            },
+        )
+        runCurrent()
+
+        assertEquals(3, vm.state.value.listApps.size)
+        assertFalse(vm.state.value.phoneBrainNudge)
+
+        gate.complete(Unit); runCurrent()
+        assertTrue(vm.state.value.phoneBrainNudge)
     }
 }

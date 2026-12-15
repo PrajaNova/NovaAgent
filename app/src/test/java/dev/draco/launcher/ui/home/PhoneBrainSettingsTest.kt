@@ -150,4 +150,51 @@ class PhoneBrainSettingsTest {
         slot.value = SlotState.Failed(LlmError.OutOfMemory(null)); runCurrent()
         assertEquals("Error: Not enough memory to load the phone brain", s.status.value)
     }
+
+    @Test
+    fun exceptionInActionDoesNotCrashAndSurfacesError() = runTest {
+        val s = PhoneBrainSettings(
+            modelState = model,
+            slotState = slot,
+            freeSpaceOk = { throw IllegalStateException("storage check failed") },
+            download = {},
+            cancelDownload = {},
+            deleteModel = {},
+            evict = { it() },
+            metered = { false },
+            scope = backgroundScope,
+        ).also { runCurrent() }
+
+        s.onDownload(); runCurrent()
+
+        assertEquals(ModelRow.Error("storage check failed"), s.row.value)
+
+        // Subsequent modelState updates clear the transient action error.
+        model.value = ModelState.Downloading(10, 100); runCurrent()
+        assertEquals(ModelRow.Downloading(10), s.row.value)
+    }
+
+    @Test
+    fun exceptionsInOtherActionsDoNotCrashAndSurfaceError() = runTest {
+        val s = PhoneBrainSettings(
+            modelState = model,
+            slotState = slot,
+            freeSpaceOk = { true },
+            download = { throw RuntimeException("download failed") },
+            cancelDownload = { throw RuntimeException("cancel failed") },
+            deleteModel = { throw RuntimeException("delete failed") },
+            evict = { it() },
+            metered = { false },
+            scope = backgroundScope,
+        ).also { runCurrent() }
+
+        s.onDownload(); runCurrent()
+        assertEquals(ModelRow.Error("download failed"), s.row.value)
+
+        s.onCancel(); runCurrent()
+        assertEquals(ModelRow.Error("cancel failed"), s.row.value)
+
+        s.onDelete(); runCurrent()
+        assertEquals(ModelRow.Error("delete failed"), s.row.value)
+    }
 }

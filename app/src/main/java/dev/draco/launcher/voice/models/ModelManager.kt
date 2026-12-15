@@ -221,6 +221,7 @@ class ModelManager(
             currentCoroutineContext().ensureActive()
 
             val actualHash = sha256Hex(part)
+            currentCoroutineContext().ensureActive()
             if (!actualHash.equals(spec.sha256, ignoreCase = true)) {
                 part.delete()
                 tmp.deleteRecursively()
@@ -464,11 +465,12 @@ class ModelManager(
         }
     }
 
-    private fun sha256Hex(file: File): String {
+    private suspend fun sha256Hex(file: File): String {
         val digest = MessageDigest.getInstance("SHA-256")
         val buf = ByteArray(BUFFER_SIZE)
         FileInputStream(file).use { input ->
             while (true) {
+                currentCoroutineContext().ensureActive()
                 val n = input.read(buf)
                 if (n == -1) break
                 digest.update(buf, 0, n)

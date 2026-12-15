@@ -23,6 +23,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -76,8 +77,14 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
-            // "Open Settings" on the download card and the agent bar chip: Phone brain is Settings' first section.
-            LaunchedEffect(Unit) { vm.openPhoneBrainSettings.collect { showSettings = true } }
+            var phoneBrainScrollRequest by rememberSaveable { mutableIntStateOf(0) }
+            // "Open Settings" on the download card and the agent bar chip.
+            LaunchedEffect(Unit) {
+                vm.openPhoneBrainSettings.collect {
+                    showSettings = true
+                    phoneBrainScrollRequest++
+                }
+            }
             // Back on home is a no-op; screens register their own handlers after this one, which win.
             BackHandler {}
             DracoTheme(theme = theme, fontScale = state.settings.fontScale) {
@@ -89,6 +96,7 @@ class MainActivity : ComponentActivity() {
                         keyStore = AppGraph.apiKeyStore,
                         relay = AppGraph.relayManager,
                         phoneBrain = AppGraph.phoneBrainSettings,
+                        scrollToPhoneBrain = phoneBrainScrollRequest,
                         onResetAgent = {
                             val result = AppGraph.relayManager.resetConnection(AgentEngine.AGENT) {
                                 AppGraph.apiKeyStore.rotateRelayToken()

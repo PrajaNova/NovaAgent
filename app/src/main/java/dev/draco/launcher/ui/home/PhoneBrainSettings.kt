@@ -2,13 +2,16 @@ package dev.draco.launcher.ui.home
 
 import dev.draco.launcher.brain.llm.SlotState
 import dev.draco.launcher.voice.models.ModelState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -50,14 +53,23 @@ class PhoneBrainSettings(
     private val metered: () -> Boolean,
     private val scope: CoroutineScope,
 ) {
-    val row: StateFlow<ModelRow> = modelState.map { s ->
-        when (s) {
-            ModelState.Missing -> ModelRow.NotDownloaded
-            is ModelState.Downloading ->
-                ModelRow.Downloading(if (s.total > 0) (s.bytes * 100 / s.total).toInt().coerceIn(0, 100) else 0)
-            ModelState.Extracting -> ModelRow.Downloading(100)
-            is ModelState.Ready -> ModelRow.Ready
-            is ModelState.Failed -> ModelRow.Error(s.reason)
+    private val actionError = MutableStateFlow<String?>(null)
+
+    val row: StateFlow<ModelRow> = combine(
+        modelState.onEach { actionError.value = null },
+        actionError,
+    ) { s, err ->
+        if (err != null) {
+            ModelRow.Error(err)
+        } else {
+            when (s) {
+                ModelState.Missing -> ModelRow.NotDownloaded
+                is ModelState.Downloading ->
+                    ModelRow.Downloading(if (s.total > 0) (s.bytes * 100 / s.total).toInt().coerceIn(0, 100) else 0)
+                ModelState.Extracting -> ModelRow.Downloading(100)
+                is ModelState.Ready -> ModelRow.Ready
+                is ModelState.Failed -> ModelRow.Error(s.reason)
+            }
         }
     }.stateIn(scope, SharingStarted.Eagerly, ModelRow.NotDownloaded)
 
@@ -74,30 +86,41 @@ class PhoneBrainSettings(
     val prompt: StateFlow<PhoneBrainPrompt?> = _prompt.asStateFlow()
 
     /** Download and Retry: space first, then a mobile-data warning. */
-    fun onDownload() {
-        scope.launch {
-            _prompt.value = when {
-                !freeSpaceOk() -> PhoneBrainPrompt.LowSpace
-                metered() -> PhoneBrainPrompt.MeteredWarning
-                else -> return@launch download()
-            }
+    fun onDownload() = launchAction {
+        _prompt.value = when {
+            !freeSpaceOk() -> PhoneBrainPrompt.LowSpace
+            metered() -> PhoneBrainPrompt.MeteredWarning
+            else -> return@launchAction download()
         }
     }
 
     fun onConfirmMetered() {
         _prompt.value = null
-        scope.launch { download() }
+        launchAction { download() }
     }
 
     fun onDismissPrompt() {
         _prompt.value = null
     }
 
-    fun onCancel() {
-        scope.launch { cancelDownload() }
+    fun onCancel() = launchAction {
+        cancelDownload()
     }
 
-    fun onDelete() {
-        scope.launch { evict { deleteModel() } }
+    fun onDelete() = launchAction {
+        evict { deleteModel() }
+    }
+
+    private fun launchAction(block: suspend () -> Unit) {
+        scope.launch {
+            actionError.value = null
+            try {
+                block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                actionError.value = t.message?.takeIf { it.isNotBlank() } ?: "Something went wrong"
+            }
+        }
     }
 }

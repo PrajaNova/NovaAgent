@@ -13,6 +13,7 @@ import dev.draco.launcher.brain.llm.LlmError
 import dev.draco.launcher.brain.llm.LlmRole
 import dev.draco.launcher.brain.llm.LlmTurn
 import dev.draco.launcher.brain.llm.ModelSlot
+import dev.draco.launcher.brain.llm.SlotState
 import dev.draco.launcher.brain.llm.TokenScript
 import dev.draco.launcher.brain.llm.estimatedPromptTokens
 import java.io.File
@@ -454,5 +455,46 @@ class PhoneBrainTest {
 
         assertEquals(2, llm.requests.size)
         assertEquals(listOf("ok"), events.filterIsInstance<TurnEvent.TextDelta>().map { it.text })
+    }
+
+    @Test
+    fun evictBeforeVisibleTextDoesNotRetryOrLeaveSlotInError() = runTest {
+        var file: File? = modelFile
+        val llm = FakeLlm(script = { TokenScript(listOf("<think>thinking"), gapMs = 100, endless = true) })
+        val slot = ModelSlot(
+            modelFile = { file },
+            llm = llm,
+            scope = backgroundScope,
+            foreground = true,
+            io = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler),
+        )
+        val phoneBrain = PhoneBrain(
+            parser = parser,
+            slot = slot,
+            clock = { now },
+            registry = ToolRegistry(emptyList()),
+        )
+        val events = mutableListOf<TurnEvent>()
+        val job = launch { phoneBrain.run(1L, "hello", emptyList()).collect { events += it } }
+        advanceTimeBy(1_000 + 150) // loaded + hidden <think> chunk emitted, no visible text yet
+        runCurrent()
+
+        slot.evict { file = null }
+        job.join()
+
+        assertEquals(1, llm.loads)
+        assertEquals(1, llm.requests.size)
+        assertEquals(SlotState.Unloaded, slot.state.value)
+        assertEquals(
+            listOf(
+                TurnEvent.Status(PhoneBrain.LOADING),
+                TurnEvent.Failed(
+                    PhoneBrain.DOWNLOAD_MESSAGE,
+                    retryable = false,
+                    action = TurnAction.OPEN_PHONE_BRAIN_SETTINGS,
+                ),
+            ),
+            events,
+        )
     }
 }

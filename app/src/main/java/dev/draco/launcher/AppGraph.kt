@@ -55,6 +55,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 import dev.draco.launcher.brain.PhoneBrain
 import dev.draco.launcher.brain.llm.LiteRtEngineFactory
 import dev.draco.launcher.brain.llm.LiteRtLlm
@@ -62,6 +63,7 @@ import dev.draco.launcher.brain.llm.ModelSlot
 import java.io.File
 import java.util.concurrent.Executors
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -147,8 +149,12 @@ object AppGraph {
     /** What the chat runs turns on: [agentEngine], or the scripted fake in `-PfakeAgent` debug builds. */
     val turnEngine: TurnEngine by lazy { DebugAgent.engine() ?: agentEngine }
 
+    private val agentExceptionHandler = CoroutineExceptionHandler { _, t ->
+        Log.e("AppGraph", "Uncaught agent coroutine error", t)
+    }
+
     /** ACP reader/writer loops and cancel grace timers; off the main thread. */
-    private val agentScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val agentScope = CoroutineScope(SupervisorJob() + Dispatchers.Default + agentExceptionHandler)
 
     lateinit var apiKeyStore: ApiKeyStore
         private set
@@ -204,7 +210,7 @@ object AppGraph {
 
     private var modelManagerFactory: Lazy<ModelManager>? = null
 
-    /** Created on first use so voice model directories are not touched during app startup. */
+    /** Created on first use off the main thread ([phoneBrainMissing] triggers this during home startup). */
     val modelManager: ModelManager
         get() = modelManagerFactory!!.value
 
@@ -236,7 +242,9 @@ object AppGraph {
 
     /** Neither downloaded nor downloading: the agent bar shows "Download the phone brain". */
     val phoneBrainMissing: Flow<Boolean>
-        get() = phoneBrainModelState().map { it is ModelState.Missing || it is ModelState.Failed }
+        get() = phoneBrainModelState()
+            .map { it is ModelState.Missing || it is ModelState.Failed }
+            .onStart { emit(false) }
 
     /** Settings → Phone brain. */
     val phoneBrainSettings: PhoneBrainSettings by lazy {
