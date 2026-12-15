@@ -60,7 +60,7 @@ class ModelSlot(
     // Guarded by [lock].
     private var foreground = foreground
     private var evicting = 0
-    // Of [evicting], those switching to another model: a new turn waits for them instead of failing.
+    // Of [evicting], those switching to another model; PhoneBrain waits for them via [awaitSwitch].
     private var switching = 0
     private val switches = MutableStateFlow(0)
     private val generations = mutableSetOf<Generation>()
@@ -150,7 +150,8 @@ class ModelSlot(
     /**
      * Unloads the model now and keeps it out while [block] runs (e.g. deleting or switching the model): any
      * generation is cancelled (its caller gets [LlmError.GenerationFailed]), a load in progress is
-     * awaited and undone, and uses during [block] fail with [LlmError.NotDownloaded] instead of loading.
+     * awaited and undone, and uses during [block] fail instead of loading: [LlmError.NotDownloaded] for a
+     * DELETE, a retryable [LlmError.GenerationFailed] ([Evicted] SWITCH) for a switch.
      */
     suspend fun <T> evict(reason: EvictReason, block: suspend () -> T): T {
         val running = synchronized(lock) {
@@ -362,7 +363,7 @@ class ModelSlot(
     enum class EvictReason { SWITCH, DELETE }
 
     /** Why a generation stopped: [evict] switched or removed the model. */
-    internal class Evicted(val reason: EvictReason = EvictReason.DELETE) :
+    internal class Evicted(val reason: EvictReason) :
         CancellationException(
             if (reason == EvictReason.SWITCH) "The phone brain was switched" else "The phone brain was removed",
         )
