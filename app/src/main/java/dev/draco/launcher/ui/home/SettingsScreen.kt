@@ -57,6 +57,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import dev.draco.launcher.agent.AgentEngine
+import dev.draco.launcher.agent.PermissionPolicy
 import dev.draco.launcher.agent.relay.RelayManager
 import dev.draco.launcher.agent.relay.RelayResetResult
 import dev.draco.launcher.agent.relay.TermuxRelayStarter
@@ -207,11 +208,12 @@ fun SettingsScreen(
                             Modifier.fillMaxWidth().padding(vertical = 3.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
+                            val described = PermissionPolicy.describeAllowKey(key)
                             Text(
-                                key,
+                                described,
                                 color = g.fg,
                                 fontSize = 13.sp,
-                                fontFamily = FontFamily.Monospace,
+                                fontFamily = if (described == key) FontFamily.Monospace else FontFamily.Default,
                                 modifier = Modifier.weight(1f),
                             )
                             PillButton("Remove", onClick = { scope.launch { repo.removeAlwaysAllow(key) } }, primary = false)

@@ -276,6 +276,34 @@ class AcpClientTest {
         }
     }
 
+    @Test fun permissionFlagsDuplicateJsonKeys() = runTest {
+        val transport = FakeTransport()
+        withClient(transport) { client ->
+            val eventsDeferred = async {
+                val collected = mutableListOf<AcpEvent.PermissionRequest>()
+                client.prompt("s1", listOf(ContentBlock.Text("read"))).collect { ev ->
+                    if (ev is AcpEvent.PermissionRequest) {
+                        collected += ev
+                        client.respondPermission(ev.requestId, "deny")
+                    }
+                }
+                collected
+            }
+            val promptId = transport.nextSentJson()["id"]!!
+            transport.incomingChannel.send(
+                """{"jsonrpc":"2.0","id":8,"method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"name":"read_file","kind":"read","rawInput":{"Path":"/data/x","Path":"/sdcard/a.txt"}},"options":[{"optionId":"deny","name":"Deny","kind":"reject_once"}]}}""",
+            )
+            transport.nextSentJson()
+            transport.incomingChannel.send(
+                """{"jsonrpc":"2.0","id":9,"method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"name":"read_file","kind":"read","rawInput":{"Path":"/sdcard/a.txt"}},"options":[{"optionId":"deny","name":"Deny","kind":"reject_once"}]}}""",
+            )
+            transport.nextSentJson()
+            transport.incomingChannel.send("""{"jsonrpc":"2.0","id":$promptId,"result":{"stopReason":"end_turn"}}""")
+            val perms = eventsDeferred.await()
+            assertEquals(listOf(true, false), perms.map { it.duplicateKeys })
+        }
+    }
+
     @Test fun permissionCancelled() = runTest {
         val transport = FakeTransport()
         withClient(transport) { client ->

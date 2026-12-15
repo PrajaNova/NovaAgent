@@ -78,8 +78,10 @@ class AgyRealShapeTest {
         val req = parse(readFileParams)
         assertEquals("read_file", PermissionPolicy.toolNameOf(req))
         assertEquals(PolicyDecision.Ask(null), PermissionPolicy.decide(req, setOf("tool:read_file")))
+        // Shared storage offers only the scoped key; a legacy bare key never auto-allows.
         val shared = parse(readFileParams.replace("/data/data/com.termux/files/home/.gemini/skills/phone-agent/SKILL.md", "/sdcard/Download/a.txt"))
-        assertEquals(PolicyDecision.Ask(null), PermissionPolicy.decide(shared, setOf("tool:read_file")))
+        assertEquals(PolicyDecision.Ask("tool:read_file@shared"), PermissionPolicy.decide(shared, setOf("tool:read_file")))
+        assertEquals(PolicyDecision.AutoAllow("allow"), PermissionPolicy.decide(shared, setOf("tool:read_file@shared")))
     }
 
     @Test fun cardShowsCommandForRealShape() {

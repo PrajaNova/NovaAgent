@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
+import dev.draco.launcher.agent.PermissionPolicy
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -14,8 +15,14 @@ const val MAX_FAVORITES = 5
 
 private const val LEGACY_TERMUX_PROVIDER = "TERMUX_AGY"
 
-/** Allow-list prefix for agent file-tool approvals, retired: those tools always ask. */
-private const val RETIRED_TOOL_PREFIX = "tool:"
+/** Allow-list prefix for agent file-tool approvals: only scoped `tool:<name>@shared` keys are kept. */
+private const val TOOL_PREFIX = "tool:"
+
+/** Bare `tool:<name>` keys (retired) and anything the policy can't honour are dropped. */
+private fun isStorableAllowKey(key: String): Boolean =
+    key.isNotEmpty() &&
+        key.none { it.isWhitespace() } &&
+        (!key.startsWith(TOOL_PREFIX) || PermissionPolicy.isScopedToolKey(key))
 
 class SettingsRepository(private val dataStore: DataStore<Preferences>) {
     private object Keys {
@@ -96,10 +103,10 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
     suspend fun setVoiceReply(enabled: Boolean) { dataStore.edit { it[Keys.voiceReply] = enabled } }
     suspend fun setVoiceHandsFree(enabled: Boolean) { dataStore.edit { it[Keys.voiceHandsFree] = enabled } }
 
-    /** `tool:` keys are refused: agent file tools always ask (see PermissionPolicy). */
+    /** Only single keys the policy honours: `prog:<p>` or a scoped `tool:<name>@shared` (see PermissionPolicy). */
     suspend fun addAlwaysAllow(key: String) {
         val clean = key.trim()
-        if (clean.isEmpty() || clean.startsWith(RETIRED_TOOL_PREFIX)) return
+        if (!isStorableAllowKey(clean)) return
         dataStore.edit { p -> p[Keys.alwaysAllow] = p.alwaysAllow() + clean }
     }
 
@@ -122,9 +129,9 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
     private fun Preferences.favorites(): List<String> =
         this[Keys.favorites]?.split("\n")?.filter { it.isNotEmpty() }?.take(MAX_FAVORITES) ?: emptyList()
 
-    /** Stored allow-list minus retired `tool:` keys, so stale file-tool approvals vanish. */
+    /** Stored allow-list minus retired bare `tool:` keys, so stale file-tool approvals vanish. */
     private fun Preferences.alwaysAllow(): Set<String> =
-        (this[Keys.alwaysAllow] ?: emptySet()).filterTo(LinkedHashSet()) { !it.startsWith(RETIRED_TOOL_PREFIX) }
+        (this[Keys.alwaysAllow] ?: emptySet()).filterTo(LinkedHashSet(), ::isStorableAllowKey)
 
     /** Installs from before Stage 2 stored provider "TERMUX_AGY"; that now means brain AGY. */
     private fun Preferences.brain(): Brain {

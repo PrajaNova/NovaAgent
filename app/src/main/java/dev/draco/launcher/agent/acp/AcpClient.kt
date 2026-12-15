@@ -286,7 +286,8 @@ class AcpClient(
         val idElem = msg["id"]?.takeUnless { it is JsonNull }
 
         if (method != null && idElem != null) {
-            handleServerRequest(idElem, method, msg["params"] as? JsonObject)
+            val duplicateKeys = method == "session/request_permission" && JsonDuplicateKeys.hasDuplicateKeys(line)
+            handleServerRequest(idElem, method, msg["params"] as? JsonObject, duplicateKeys)
             return
         }
 
@@ -310,6 +311,7 @@ class AcpClient(
         idElem: JsonElement,
         method: String,
         params: JsonObject?,
+        duplicateKeys: Boolean,
     ) {
         if (method != "session/request_permission") {
             enqueueSend(AcpProtocol.jsonRpcError(idElem, -32601, "Method not found: $method"))
@@ -318,7 +320,7 @@ class AcpClient(
 
         debugLog?.invoke(redactAcpLog("session/request_permission params=$params"))
         val req = try {
-            AcpProtocol.parsePermissionRequest(idElem, params ?: JsonObject(emptyMap()))
+            AcpProtocol.parsePermissionRequest(idElem, params ?: JsonObject(emptyMap()), duplicateKeys)
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {

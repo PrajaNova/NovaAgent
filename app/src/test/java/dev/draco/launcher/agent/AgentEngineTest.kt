@@ -731,6 +731,36 @@ class AgentEngineTest {
         assertEquals(setOf("prog:termux-battery-status"), remembered)
     }
 
+    @Test fun pipelineAlwaysRemembersEveryProgram() = runTest {
+        val transport = FakeTransport()
+        val remembered = mutableSetOf<String>()
+        val engine = newEngine(FakeRelay(RelayHealth.READY) { _, _ -> Result.success(transport) }, remembered = remembered)
+
+        val permDeferred = CompletableDeferred<TurnEvent.Permission>()
+        val collectJob = launch {
+            engine.run(1L, "find pdfs", Brain.AGY, emptyList()).collect {
+                if (it is TurnEvent.Permission) permDeferred.complete(it)
+            }
+        }
+        val agentJob = launch {
+            handleHandshake(transport)
+            val p = transport.nextSentJson()
+            transport.sendJson(
+                """{"jsonrpc":"2.0","id":56,"method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"name":"run_command","kind":"execute","args":{"CommandLine":"ls /sdcard/Download | grep pdf | head"}},"options":[{"optionId":"allow_once","name":"Allow once","kind":"allow_once"},{"optionId":"reject_once","name":"Deny","kind":"reject_once"}]}}""",
+            )
+            transport.nextSentJson()
+            transport.finish(p)
+        }
+
+        val perm = permDeferred.await()
+        assertEquals(PolicyDecision.Ask("prog:ls prog:grep prog:head"), perm.decision)
+        engine.answerPermission(1L, perm.req, optionId = "allow_once", rememberKey = "prog:ls prog:grep prog:head")
+        collectJob.join()
+        agentJob.join()
+
+        assertEquals(setOf("prog:ls", "prog:grep", "prog:head"), remembered)
+    }
+
     @Test fun warmSessionAutoSkipsProbe() = runTest {
         val transport = FakeTransport()
         val relay = FakeRelay(RelayHealth.READY) { _, _ -> Result.success(transport) }

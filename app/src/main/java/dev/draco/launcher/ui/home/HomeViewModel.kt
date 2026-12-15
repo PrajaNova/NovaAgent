@@ -156,7 +156,7 @@ data class PermissionPrompt(
     val detailFull: String?,
     /** Null hides "Always allow". */
     val alwaysKey: String?,
-    /** The program or tool name in "Always allow <label>". */
+    /** What "Always allow <label>" names: the program(s), or "<tool> in phone storage". */
     val alwaysLabel: String?,
     /** Policy says this always asks (shown with a red "risky" tag). */
     val risky: Boolean,
@@ -192,7 +192,7 @@ internal fun permissionPromptOf(ev: TurnEvent.Permission): PermissionPrompt {
         detailIsCommand = command != null,
         detailFull = if (cut) full else null,
         alwaysKey = key,
-        alwaysLabel = key?.substringAfter(':'),
+        alwaysLabel = key?.let(PermissionPolicy::alwaysLabelOf),
         risky = ev.decision is PolicyDecision.AlwaysAsk,
         // Only a real allow_once option: never turn "allow always" into a one-time allow.
         allowOnceId = options.firstOrNull { it.kind == "allow_once" }?.optionId,

@@ -88,6 +88,8 @@ sealed interface AcpEvent {
         val rawInput: JsonElement? = null,
         /** agy's non-spec tool id (e.g. `call_mcp_tool`, `read_file`); its [title] is display text. */
         val name: String? = null,
+        /** agy's non-spec `args` copy of the input, kept so the policy can check it matches [rawInput]. */
+        val args: JsonElement? = null,
     ) : AcpEvent
 
     data class ToolCallUpdate(
@@ -101,6 +103,8 @@ sealed interface AcpEvent {
         val requestId: JsonElement,
         val toolCall: ToolCall,
         val options: List<PermissionOption>,
+        /** The raw request JSON repeated a key somewhere, so the parsed values may not be what runs. */
+        val duplicateKeys: Boolean = false,
     ) : AcpEvent
 
     data class Finished(val stopReason: String) : AcpEvent
@@ -267,6 +271,7 @@ internal object AcpProtocol {
         rawInput = obj["rawInput"]?.takeUnless { it is JsonNull }
             ?: obj["args"]?.takeUnless { it is JsonNull },
         name = obj.str("name")?.trim()?.takeIf { it.isNotEmpty() },
+        args = obj["args"]?.takeUnless { it is JsonNull },
     )
 
     fun parseSessionUpdate(update: JsonObject): AcpEvent? = when (update.str("sessionUpdate")) {
@@ -313,6 +318,7 @@ internal object AcpProtocol {
     fun parsePermissionRequest(
         requestId: JsonElement,
         params: JsonObject,
+        duplicateKeys: Boolean = false,
     ): AcpEvent.PermissionRequest {
         val toolObj = (params["toolCall"] as? JsonObject) ?: JsonObject(emptyMap())
         val options = (params["options"] as? JsonArray)?.mapNotNull { elem ->
@@ -328,6 +334,7 @@ internal object AcpProtocol {
             requestId = requestId,
             toolCall = parseToolCall(toolObj),
             options = options,
+            duplicateKeys = duplicateKeys,
         )
     }
 }

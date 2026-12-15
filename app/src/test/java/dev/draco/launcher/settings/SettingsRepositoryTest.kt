@@ -162,4 +162,27 @@ class SettingsRepositoryTest {
         repo.addAlwaysAllow("prog:ls")
         assertEquals(setOf("prog:termux-battery-status", "prog:ls"), store.data.first()[stringSetPreferencesKey("always_allow")])
     }
+
+    @Test fun scopedFileToolKeysAreKeptAndLegacyOnesPurged() = runTest {
+        store.edit {
+            it[stringSetPreferencesKey("always_allow")] = setOf(
+                "tool:read_file",
+                "tool:read_file@shared",
+                "tool:find_files@shared",
+                "tool:evil@shared",
+                "tool:read_file@everywhere",
+                "prog:ls",
+            )
+        }
+        assertEquals(setOf("tool:read_file@shared", "tool:find_files@shared", "prog:ls"), repo.settings.first().alwaysAllow)
+        repo.addAlwaysAllow("tool:read_file_text@shared")
+        repo.addAlwaysAllow("tool:list_dir@shared") // no real agy shape: the policy never offers it
+        repo.addAlwaysAllow("tool:find_files")
+        repo.addAlwaysAllow("prog:ls prog:grep") // composite prompt keys are split by the engine, never stored
+        repo.addAlwaysAllow("prog:a\nb")
+        assertEquals(
+            setOf("tool:read_file@shared", "tool:find_files@shared", "prog:ls", "tool:read_file_text@shared"),
+            store.data.first()[stringSetPreferencesKey("always_allow")],
+        )
+    }
 }

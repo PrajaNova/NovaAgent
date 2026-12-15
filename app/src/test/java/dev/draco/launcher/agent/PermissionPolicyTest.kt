@@ -782,10 +782,16 @@ class PermissionPolicyTest {
         assertEquals("${req.toolCall}", PolicyDecision.Ask(null), PermissionPolicy.decide(req, fileToolKeys))
     }
 
+    /** In-scope reads offer only the scoped `tool:<name>@shared` key; legacy bare `tool:` keys never auto-allow. */
+    private fun assertOffersScopedKey(req: AcpEvent.PermissionRequest, key: String) {
+        assertEquals("${req.toolCall}", PolicyDecision.Ask(key), PermissionPolicy.decide(req, emptySet()))
+        assertEquals("${req.toolCall}", PolicyDecision.Ask(key), PermissionPolicy.decide(req, fileToolKeys))
+    }
+
     @Test
-    fun fileToolsNeverAutoAllowOrOfferAlways() {
+    fun fileToolsNeverAutoAllowOnLegacyKeys() {
         val inScope = buildJsonObject { put("Path", "/sdcard/Download/a.txt") }
-        assertAlwaysAsks(agyRead("/sdcard/Download/a.txt"))
+        assertOffersScopedKey(agyRead("/sdcard/Download/a.txt"), "tool:read_file@shared")
         assertAlwaysAsks(agyRead("/data/data/com.termux/files/home/x"))
         assertAlwaysAsks(native("list_dir", buildJsonObject { put("DirectoryPath", "/storage/emulated/0") }))
         assertAlwaysAsks(native("find_by_name", buildJsonObject { put("SearchDirectory", "/sdcard"); put("Pattern", "*.pdf") }))
@@ -793,8 +799,12 @@ class PermissionPolicyTest {
         assertAlwaysAsks(native("view_file", inScope))
         assertAlwaysAsks(native("web_fetch", buildJsonObject { put("Url", "https://x") }, kind = "fetch"))
         for (kind in listOf("read", "search", "think", "fetch", "other")) assertAlwaysAsks(native("tool_$kind", inScope, kind))
-        assertAlwaysAsks(mcp("find_files", "draco-phone", buildJsonObject { put("query", "resume"); put("path", "/sdcard/Documents") }))
-        assertAlwaysAsks(mcp("read_file_text", "draco-phone", buildJsonObject { put("path", "/sdcard/a.txt") }))
+        assertOffersScopedKey(
+            mcp("find_files", "draco-phone", buildJsonObject { put("query", "resume"); put("path", "/sdcard/Documents") }),
+            "tool:find_files@shared",
+        )
+        assertOffersScopedKey(mcp("read_file_text", "draco-phone", buildJsonObject { put("path", "/sdcard/a.txt") }), "tool:read_file_text@shared")
+        // Without ServerName the wrapper is not agy's real relay shape.
         assertAlwaysAsks(mcp("read_file_text", null, buildJsonObject { put("path", "/sdcard/a.txt") }))
     }
 

@@ -246,7 +246,8 @@ class AgentEngine(
         val ctx = turns[turnId] ?: return
         if (ctx.pending.remove(req.requestId) == null) return
         refreshAwaitingApproval()
-        if (rememberKey != null && optionId != null) rememberAllow(rememberKey)
+        // A pipeline's prompt key names every program; each is remembered on its own.
+        if (rememberKey != null && optionId != null) PermissionPolicy.keysOf(rememberKey).forEach { rememberAllow(it) }
         val session = ctx.session ?: return
         respondQuietly(session, req.requestId, optionId)
     }
