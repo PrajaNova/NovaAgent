@@ -62,7 +62,6 @@ class ModelSlot(
     private var evicting = 0
     // Of [evicting], those switching to another model: a new turn waits for them instead of failing.
     private var switching = 0
-    private val evictions = MutableStateFlow(0)
     private val switches = MutableStateFlow(0)
     private val generations = mutableSetOf<Generation>()
     private val activeCount = MutableStateFlow(0)
@@ -132,7 +131,6 @@ class ModelSlot(
                 synchronized(lock) { generations += gen }
                 try {
                     val model = lease()
-                    gen.leased = true
                     try {
                         block(model)
                     } finally {
@@ -158,15 +156,13 @@ class ModelSlot(
         val running = synchronized(lock) {
             evicting++
             if (reason == EvictReason.SWITCH) switching++
-            evictions.value = evicting
             switches.value = switching
             cancelUnloadTimer()
             generations.toList()
         }
         try {
             for (gen in running) {
-                // A turn still waiting for a lease isn't using the old model: a switch lets it wait on.
-                if (reason == EvictReason.SWITCH && !gen.leased) continue
+                // Every registered turn stops, including one still loading: it built its prompt for the old model.
                 gen.evicted = reason
                 gen.job?.cancel()
             }
@@ -183,7 +179,6 @@ class ModelSlot(
             synchronized(lock) {
                 evicting--
                 if (reason == EvictReason.SWITCH) switching--
-                evictions.value = evicting
                 switches.value = switching
                 if (evicting == 0 && !llm.loaded && transition == null) {
                     _state.value = SlotState.Unloaded
@@ -239,7 +234,9 @@ class ModelSlot(
             val pending = synchronized(lock) {
                 if (evicting > 0) {
                     if (switching < evicting) throw LlmError.NotDownloaded() // the model is being removed
-                    null // a switch: wait for it below, then load the new model
+                    // A switch: the caller's request was built for the old model, so it must not run on the new one.
+                    // PhoneBrain turns wait in awaitSwitch() before building it; this catches the narrow race.
+                    throw LlmError.GenerationFailed(Evicted(EvictReason.SWITCH))
                 } else {
                     cancelUnloadTimer()
                     val t = transition
@@ -260,10 +257,6 @@ class ModelSlot(
                         }
                     }
                 }
-            }
-            if (pending == null) {
-                evictions.first { it == 0 }
-                continue
             }
             pending.start()
             pending.await()
@@ -364,7 +357,6 @@ class ModelSlot(
     private class Generation {
         var job: Job? = null
         @Volatile var evicted: EvictReason? = null
-        @Volatile var leased = false
     }
 
     enum class EvictReason { SWITCH, DELETE }

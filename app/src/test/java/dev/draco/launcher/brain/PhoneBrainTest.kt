@@ -507,6 +507,36 @@ class PhoneBrainTest {
     }
 
     @Test
+    fun aSwitchWhileATurnIsLoadingStopsItRetryably() = runTest {
+        var gemma = false
+        val llm = FakeLlm(loadMs = 5_000, script = { TokenScript(listOf("ok")) })
+        val slot = ModelSlot(
+            modelFile = { if (gemma) File("/models/gemma.litertlm") else modelFile },
+            llm = llm,
+            scope = backgroundScope,
+            foreground = true,
+            io = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler),
+        )
+        val styles = mutableListOf<String>()
+        val phoneBrain = PhoneBrain(
+            parser = parser,
+            slot = slot,
+            clock = { now },
+            dialect = { (if (gemma) "gemma" else "qwen").also { styles += it }.let { if (gemma) GemmaDialect else QwenDialect } },
+            registry = ToolRegistry(emptyList()),
+        )
+        val events = mutableListOf<TurnEvent>()
+        val turn = launch { phoneBrain.run(1L, "hello", emptyList()).collect { events += it } }
+        advanceTimeBy(500); runCurrent() // Qwen is loading for this turn
+        val switching = launch { slot.evict(ModelSlot.EvictReason.SWITCH) { gemma = true } }
+        switching.join(); turn.join()
+
+        assertEquals(listOf("qwen"), styles)
+        assertTrue("no request may reach a model in another model's style", llm.requests.isEmpty())
+        assertEquals(TurnEvent.Failed(PhoneBrain.GENERATION_FAILED, retryable = true), events.last())
+    }
+
+    @Test
     fun aTurnSentDuringASwitchUsesTheNewModelsStyle() = runTest {
         var gemma = false
         val llm = FakeLlm(script = { TokenScript(listOf("ok")) })

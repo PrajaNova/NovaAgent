@@ -596,9 +596,8 @@ class ModelSlotTest {
     }
 
     @Test
-    fun aTurnStartedDuringASwitchWaitsForItInsteadOfFailing() = runTest {
+    fun aLeaseTakenDuringASwitchFailsRetryablyInsteadOfLoadingTheNewModel() = runTest {
         val llm = FakeLlm(script = { TokenScript(listOf("ok")) })
-        val newFile = File("/models/gemma.litertlm")
         var active = modelFile
         val slot = ModelSlot(
             modelFile = { active },
@@ -609,24 +608,15 @@ class ModelSlotTest {
             gate = { null },
         )
         val switchGate = CompletableDeferred<Unit>()
-        val switching = launch { slot.evict(ModelSlot.EvictReason.SWITCH) { switchGate.await(); active = newFile } }
+        val switching = launch { slot.evict(ModelSlot.EvictReason.SWITCH) { switchGate.await(); active = File("/models/gemma.litertlm") } }
         runCurrent()
-        var reply: String? = null
-        var error: Throwable? = null
-        val turn = launch {
-            try {
-                reply = slot.generate(ask).toList().joinToString("")
-            } catch (e: LlmError) {
-                error = e
-            }
-        }
-        advanceTimeBy(5_000); runCurrent()
-        assertEquals(null, error)
+        // The caller built its request for the old model, so it must not run on the new one.
+        val error = runCatching { slot.generate(ask).toList() }.exceptionOrNull()
+        assertTrue(error is LlmError.GenerationFailed)
+        assertEquals(ModelSlot.EvictReason.SWITCH, ((error as LlmError.GenerationFailed).cause as ModelSlot.Evicted).reason)
+        assertEquals(0, llm.loads)
         switchGate.complete(Unit)
-        switching.join(); turn.join()
-        assertEquals(null, error)
-        assertEquals("ok", reply)
-        assertEquals(newFile, llm.loadedFile)
+        switching.join()
     }
 
     @Test
