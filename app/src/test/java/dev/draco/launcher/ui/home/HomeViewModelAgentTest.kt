@@ -60,6 +60,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.After
+import dev.draco.launcher.voice.VisibleVoiceCard
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -372,6 +373,30 @@ class HomeViewModelAgentTest {
         advanceTimeBy(PERMISSION_ARM_MS)
         vm.onConfirm(turn); runCurrent()
         assertEquals(listOf("Texting Mom"), executor.ran)
+    }
+
+    @Test fun pickedContactMessageCardStaysTapOnly() = runTest(dispatcher) {
+        val momWork = ContactOption("Mom", "111", "Work")
+        router.nextRoute = { _, _, _ ->
+            AgentOutcome.Actions(listOf(ToolCall("message", mapOf("who" to "mom", "text" to "hi"))), Source.LOCAL)
+        }
+        executor.nextPrepare = { calls -> listOf(PreparedStep.ChooseContact(calls.first(), listOf(momWork))) }
+        executor.nextChosen = { _, opt ->
+            PreparedStep.Ready("Text ${opt.name}: hi", needsConfirm = true) { "Texting ${opt.name}" }
+        }
+        val vm = vm()
+        vm.onQueryChange("text mom hi"); runCurrent()
+        vm.onSubmit(); runCurrent()
+        val turn = vm.state.value.actionableTurnId!!
+        advanceTimeBy(PERMISSION_ARM_MS)
+        vm.onPickContact(turn, momWork); runCurrent()
+        val confirm = vm.state.value.card as AgentCard.Confirm
+        assertTrue(confirm.cancelPrimary)
+        assertFalse(confirm.voiceConfirmable)
+        advanceTimeBy(PERMISSION_ARM_MS * 2)
+        val cardId = (vm.visibleVoiceCard() as VisibleVoiceCard.Confirm).cardId
+        assertFalse(vm.confirmFromVoice(turn, cardId))
+        assertTrue(executor.ran.isEmpty())
     }
 
     @Test fun standaloneChooseContactIgnoresEarlyTap() = runTest(dispatcher) {

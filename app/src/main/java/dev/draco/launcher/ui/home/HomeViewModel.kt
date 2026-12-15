@@ -112,6 +112,8 @@ sealed interface AgentCard {
         val input: String = "",
         /** [permissionClockMs] when shown standalone; taps count from [PERMISSION_ARM_MS] later. */
         val shownAtMs: Long = 0L,
+        /** Carried to the Confirm card after the pick: an always-tap action stays tap-only. */
+        val cancelPrimary: Boolean = false,
     ) : AgentCard
     data class NeedsPermission(
         val permission: String,
@@ -685,7 +687,7 @@ class HomeViewModel(
         setAgentCard(turnId, AgentCard.Working(WORKING_TEXT), actionable = turnId)
         launchTurnJob(turnId) {
             val chosenStep = toolExecutor.prepareChosen(choose.call, option)
-            val cardOut = resolveSteps(choose.input, choose.ready + chosenStep + choose.remaining)
+            val cardOut = resolveSteps(choose.input, choose.ready + chosenStep + choose.remaining, choose.cancelPrimary)
             finishTurn(turnId, cardOut)
         }
     }
@@ -1437,7 +1439,14 @@ class HomeViewModel(
             val choose = steps[chooseIdx] as PreparedStep.ChooseContact
             val ready = steps.take(chooseIdx).filterIsInstance<PreparedStep.Ready>()
             val remaining = steps.drop(chooseIdx + 1)
-            return AgentCard.ChooseContact(choose.call, choose.options, ready, remaining, input)
+            return AgentCard.ChooseContact(
+                choose.call,
+                choose.options,
+                ready,
+                remaining,
+                input,
+                cancelPrimary = cancelPrimary || choose.call.tool in AGENT_CONFIRM_TOOLS,
+            )
         }
         val ready = steps.filterIsInstance<PreparedStep.Ready>()
         if (ready.any { it.needsConfirm }) {
@@ -1461,7 +1470,9 @@ class HomeViewModel(
         val spoken = when (card) {
             is AgentCard.Answer -> card.text
             is AgentCard.Done -> card.text
-            is AgentCard.Confirm -> "Confirm: ${card.lines.joinToString(", ")}"
+            // A tap-only card says so, rather than inviting a spoken "yes" it would refuse.
+            is AgentCard.Confirm -> (if (card.voiceConfirmable) "Confirm: " else "Tap to confirm: ") +
+                card.lines.joinToString(", ")
             is AgentCard.Fallback -> card.message
             else -> null
         }
