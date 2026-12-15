@@ -228,7 +228,7 @@ class SystemVoiceFallback internal constructor(
                             object : UtteranceProgressListener() {
                                 override fun onStart(utteranceId: String?) {
                                     main.post {
-                                        if (utteranceId == null || utteranceId == activeUtteranceId) {
+                                        if (activeUtteranceId != null && (utteranceId == null || utteranceId == activeUtteranceId)) {
                                             _state.update { it.copy(speaking = true) }
                                         }
                                     }
@@ -293,7 +293,6 @@ class SystemVoiceFallback internal constructor(
         onSpeakDone = onDone
         val id = "draco_${++utteranceSeq}"
         activeUtteranceId = id
-        _state.update { it.copy(speaking = true) }
         val rc = tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, id) ?: TextToSpeech.ERROR
         if (rc != TextToSpeech.SUCCESS) {
             finishUtterance(id, error = "Speech synthesis failed")

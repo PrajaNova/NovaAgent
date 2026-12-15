@@ -38,8 +38,11 @@ class SystemVoiceFallbackTest {
             this.listener = listener
         }
 
-        override fun speak(text: String, queueMode: Int, params: Bundle?, utteranceId: String): Int =
-            speakReturnCode
+        override fun speak(text: String, queueMode: Int, params: Bundle?, utteranceId: String): Int {
+            speakCalls++
+            return speakReturnCode
+        }
+        var speakCalls = 0
 
         override fun stop() {
             stopped = true
@@ -168,5 +171,29 @@ class SystemVoiceFallbackTest {
         recognizers[1].listener?.onResults(bundle)
         assertEquals(listOf("open settings"), secondResults)
         assertTrue(secondErrors.isEmpty())
+    }
+
+    @Test
+    fun speakingRemainsFalseUntilUtteranceOnStart() {
+        val platformTts = FakePlatformSpeech(speakReturnCode = TextToSpeech.SUCCESS)
+        val fallback = SystemVoiceFallback(
+            context = app,
+            ttsFactory = { _, init ->
+                platformTts.initListener = init
+                platformTts
+            },
+            recognizerFactory = { null },
+        )
+
+        fallback.speak("hello")
+        platformTts.initListener?.onInit(TextToSpeech.SUCCESS)
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+        assertEquals(1, platformTts.speakCalls)
+        assertFalse(fallback.state.value.speaking)
+
+        platformTts.listener?.onStart("draco_1")
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(fallback.state.value.speaking)
     }
 }

@@ -129,16 +129,22 @@ class VoiceControllerTest {
         override var aecActive: Boolean = false
         private val channels = ArrayDeque<Channel<FloatArray>>()
         @Volatile var latestChannel: Channel<FloatArray>? = null
-        var openCount = 0
+        @Volatile var openCount = 0
+        @Volatile var activeOpenCount = 0
 
         fun queueChannel(): Channel<FloatArray> = Channel<FloatArray>(Channel.UNLIMITED).also { channels.addLast(it) }
 
         override fun frames(): Flow<FloatArray> = flow {
             openCount++
-            nextError?.let { throw it }
-            val ch = if (channels.isNotEmpty()) channels.removeFirst() else Channel(Channel.UNLIMITED)
-            latestChannel = ch
-            for (frame in ch) emit(frame)
+            activeOpenCount++
+            try {
+                nextError?.let { throw it }
+                val ch = if (channels.isNotEmpty()) channels.removeFirst() else Channel(Channel.UNLIMITED)
+                latestChannel = ch
+                for (frame in ch) emit(frame)
+            } finally {
+                activeOpenCount--
+            }
         }
 
         fun emitSpeechAndSilence(
@@ -463,12 +469,59 @@ class VoiceControllerTest {
         val mic = FakeMic()
         val gate = CompletableDeferred<Unit>()
         val tts = FakeTtsEngine(gate = gate, emitBeforeGate = true)
-        val sink = FakeSink()
-        val vc = controller(host = host, mic = mic, tts = tts, sink = sink)
+        val drainStarted = java.util.concurrent.CountDownLatch(1)
+        val drainRelease = java.util.concurrent.CountDownLatch(1)
+        val sink = object : AudioSink {
+            @Volatile var stopped = false
+            @Volatile var begins = 0
+            override fun begin(): Int {
+                stopped = false
+                return ++begins
+            }
+            override fun write(epoch: Int, samples: FloatArray, sampleRate: Int) {}
+            override fun drain(epoch: Int) {
+                drainStarted.countDown()
+                drainRelease.await(2, java.util.concurrent.TimeUnit.SECONDS)
+            }
+            override fun stop() {
+                if (drainStarted.count == 0L) {
+                    stopped = true
+                    drainRelease.countDown()
+                }
+            }
+            override fun stop(epoch: Int) { stop() }
+            override fun release() {}
+        }
+        val vc = VoiceController(
+            models = readyAllModels(),
+            scope = backgroundScope,
+            initialHost = host,
+            vadFactory = { FakeVad() },
+            sttFactory = {
+                object : SpeechToText {
+                    override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript("hello", "en")
+                }
+            },
+            kokoroFactory = { tts },
+            systemTtsFactory = { tts },
+            audioSinkFactory = { sink },
+            micFactory = { mic },
+            fallback = FakeFallback(),
+            hasMicPermission = { true },
+            requestMicPermission = {},
+            uptimeMs = { testScheduler.currentTime },
+            synthDispatcher = dispatcher,
+            audioDispatcher = null,
+            vadDispatcher = dispatcher,
+            clockMs = { testScheduler.currentTime },
+        )
 
         vc.tapMic(); runCurrent()
         mic.emitSpeechAndSilence(); runCurrent()
         host.sendReply(1L, "Long reply.")
+        kotlinx.coroutines.withContext(Dispatchers.Default) {
+            assertTrue(drainStarted.await(2, java.util.concurrent.TimeUnit.SECONDS))
+        }
         runCurrent()
         assertEquals(VoicePhase.Speaking, vc.phase.value)
 
@@ -1219,5 +1272,212 @@ class VoiceControllerTest {
         assertEquals(0, sttCreations)
         ttsGate.complete(Unit)
         runCurrent()
+    }
+
+    @Test
+    fun bargeInMonitorClosesMicWhileWaitingOnOpenFlowAndRestartsOnMoreText() = runTest(dispatcher) {
+        val host = FakeChatHost()
+        val mic = FakeMic()
+        val firstDrainStarted = java.util.concurrent.CountDownLatch(1)
+        val releaseFirstDrain = java.util.concurrent.CountDownLatch(1)
+        val secondDrainStarted = java.util.concurrent.CountDownLatch(1)
+        val releaseSecondDrain = java.util.concurrent.CountDownLatch(1)
+        val drainCalls = java.util.concurrent.atomic.AtomicInteger(0)
+        val gatingSink = object : AudioSink {
+            @Volatile var begins = 0
+            override fun begin(): Int = ++begins
+            override fun write(epoch: Int, samples: FloatArray, sampleRate: Int) {}
+            override fun drain(epoch: Int) {
+                when (drainCalls.incrementAndGet()) {
+                    1 -> {
+                        firstDrainStarted.countDown()
+                        releaseFirstDrain.await(2, java.util.concurrent.TimeUnit.SECONDS)
+                    }
+                    2 -> {
+                        secondDrainStarted.countDown()
+                        releaseSecondDrain.await(2, java.util.concurrent.TimeUnit.SECONDS)
+                    }
+                }
+            }
+            override fun stop() {
+                if (firstDrainStarted.count == 0L) releaseFirstDrain.countDown()
+                if (secondDrainStarted.count == 0L) releaseSecondDrain.countDown()
+            }
+            override fun stop(epoch: Int) = stop()
+            override fun release() {}
+        }
+        val vc = VoiceController(
+            models = readyAllModels(),
+            scope = backgroundScope,
+            initialHost = host,
+            vadFactory = { FakeVad() },
+            sttFactory = {
+                object : SpeechToText {
+                    override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript("hello", "en")
+                }
+            },
+            kokoroFactory = { FakeTtsEngine() },
+            systemTtsFactory = { FakeTtsEngine() },
+            audioSinkFactory = { gatingSink },
+            micFactory = { mic },
+            fallback = FakeFallback(),
+            hasMicPermission = { true },
+            requestMicPermission = {},
+            uptimeMs = { testScheduler.currentTime },
+            synthDispatcher = dispatcher,
+            audioDispatcher = null,
+            vadDispatcher = dispatcher,
+            clockMs = { testScheduler.currentTime },
+        )
+
+        val ch = mic.queueChannel()
+        vc.tapMic(); runCurrent()
+        mic.emitSpeechAndSilence(ch); runCurrent()
+        assertEquals(1, mic.openCount)
+        assertEquals(0, mic.activeOpenCount)
+
+        // Emit sentence 1 while keeping the turn's flow open (e.g., waiting on a card).
+        val turnCh = host.channels.getValue(1L)
+        turnCh.trySend("First sentence.\n")
+        kotlinx.coroutines.withContext(Dispatchers.Default) {
+            assertTrue(firstDrainStarted.await(2, java.util.concurrent.TimeUnit.SECONDS))
+        }
+        runCurrent()
+        assertEquals(VoicePhase.Speaking, vc.phase.value)
+        assertEquals(2, mic.openCount)
+        assertEquals(1, mic.activeOpenCount)
+
+        // Sink finishes draining -> monitor must be cancelled and active mic count returns to 0.
+        releaseFirstDrain.countDown()
+        kotlinx.coroutines.withContext(Dispatchers.Default) {
+            val deadline = System.nanoTime() + 2_000_000_000L
+            while (System.nanoTime() < deadline && mic.activeOpenCount > 0) {
+                kotlinx.coroutines.delay(5)
+                runCurrent()
+            }
+        }
+        runCurrent()
+        assertEquals(0, mic.activeOpenCount)
+        assertEquals(VoicePhase.Speaking, vc.phase.value)
+
+        // More text arrives -> monitor restarts.
+        turnCh.trySend("Second sentence.\n")
+        kotlinx.coroutines.withContext(Dispatchers.Default) {
+            assertTrue(secondDrainStarted.await(2, java.util.concurrent.TimeUnit.SECONDS))
+        }
+        runCurrent()
+        assertEquals(3, mic.openCount)
+        assertEquals(1, mic.activeOpenCount)
+
+        releaseSecondDrain.countDown()
+        turnCh.close()
+        kotlinx.coroutines.withContext(Dispatchers.Default) {
+            val deadline = System.nanoTime() + 2_000_000_000L
+            while (System.nanoTime() < deadline && vc.phase.value != VoicePhase.Idle) {
+                kotlinx.coroutines.delay(5)
+                runCurrent()
+            }
+        }
+        runCurrent()
+        assertEquals(0, mic.activeOpenCount)
+        assertEquals(VoicePhase.Idle, vc.phase.value)
+    }
+
+    @Test
+    fun stalePermissionGrantAfter10SecondsDoesNotStartListening() = runTest(dispatcher) {
+        val host = FakeChatHost()
+        val mic = FakeMic()
+        var granted = false
+        val vc = controller(
+            host = host,
+            mic = mic,
+            hasPerm = { granted },
+            onRequestPerm = {},
+        )
+
+        // Case 1: grant arrives >= 10 s after tapMic -> ignored
+        vc.tapMic(); runCurrent()
+        advanceTimeBy(10_000)
+        granted = true
+        vc.onMicPermissionResult(true); runCurrent()
+        assertEquals(VoicePhase.Idle, vc.phase.value)
+        assertEquals(0, mic.openCount)
+
+        // Case 2: grant arrives while paused, then foreground resumes >= 10 s after request -> ignored
+        granted = false
+        vc.tapMic(); runCurrent()
+        vc.onAppBackground(); runCurrent()
+        advanceTimeBy(2_000)
+        granted = true
+        vc.onMicPermissionResult(true); runCurrent()
+        advanceTimeBy(8_000)
+        vc.onAppForeground(); runCurrent()
+        assertEquals(VoicePhase.Idle, vc.phase.value)
+        assertEquals(0, mic.openCount)
+    }
+
+    @Test
+    fun holdToTalkDoesNotDropUtteranceWhenSpeechStartFrameIsStillBuffered() = runTest(dispatcher) {
+        val host = FakeChatHost()
+        val mic = FakeMic()
+        val framesProcessed = java.util.concurrent.CountDownLatch(5)
+        val vc = VoiceController(
+            models = readyAllModels(),
+            scope = backgroundScope,
+            initialHost = host,
+            vadFactory = {
+                object : VadEngine {
+                    override fun accept(samples: FloatArray): Boolean {
+                        framesProcessed.countDown()
+                        return samples.isNotEmpty() && samples[0] > 0.1f
+                    }
+                    override fun reset() {}
+                }
+            },
+            sttFactory = {
+                object : SpeechToText {
+                    override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript("open camera", "en")
+                }
+            },
+            kokoroFactory = { FakeTtsEngine() },
+            systemTtsFactory = { FakeTtsEngine() },
+            audioSinkFactory = { FakeSink() },
+            micFactory = { mic },
+            fallback = FakeFallback(),
+            hasMicPermission = { true },
+            requestMicPermission = {},
+            uptimeMs = { testScheduler.currentTime },
+            synthDispatcher = dispatcher,
+            audioDispatcher = dispatcher,
+            vadDispatcher = Dispatchers.Default,
+            clockMs = { testScheduler.currentTime },
+        )
+
+        val ch = mic.queueChannel()
+        vc.holdStart(); runCurrent()
+        val openDeadline = System.nanoTime() + 2_000_000_000L
+        while (System.nanoTime() < openDeadline && mic.activeOpenCount == 0) {
+            kotlinx.coroutines.withContext(Dispatchers.Default) { kotlinx.coroutines.delay(5) }
+            runCurrent()
+        }
+        assertEquals(VoicePhase.Listening, vc.phase.value)
+        assertEquals(1, mic.activeOpenCount)
+
+        // Queue holdEnd() on Main BEFORE the producer emits SpeechStart into the flowOn buffer.
+        vc.holdEnd()
+        repeat(4) { ch.trySend(FloatArray(512) { 0.5f }) }
+        // 5th frame entering accept() guarantees SpeechStart was emitted and is buffered in flowOn.
+        ch.trySend(FloatArray(512) { 0f })
+        assertTrue(framesProcessed.await(2, java.util.concurrent.TimeUnit.SECONDS))
+
+        // runCurrent() executes holdWatchJob first, cancelling captureJob while SpeechStart is still buffered.
+        runCurrent()
+        val deadline = System.nanoTime() + 2_000_000_000L
+        while (System.nanoTime() < deadline && host.submitted.isEmpty()) {
+            kotlinx.coroutines.withContext(Dispatchers.Default) { kotlinx.coroutines.delay(5) }
+            runCurrent()
+        }
+
+        assertEquals(listOf("open camera"), host.submitted)
     }
 }

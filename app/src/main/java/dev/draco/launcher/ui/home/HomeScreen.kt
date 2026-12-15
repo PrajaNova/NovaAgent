@@ -106,7 +106,8 @@ import kotlinx.coroutines.launch
 @Composable
 fun HomeScreen(
     vm: HomeViewModel,
-    voice: VoiceController,
+    voiceProvider: () -> VoiceController,
+    voiceIfCreated: () -> VoiceController? = { null },
     systemActions: SystemActions,
     iconLoader: AppIconLoader?,
     onOpenSettings: () -> Unit,
@@ -120,43 +121,63 @@ fun HomeScreen(
     val keyboard = LocalSoftwareKeyboardController.current
     val haze = rememberHazeState()
     var barMenuOpen by remember { mutableStateOf(false) }
-    val voicePhase by voice.phase.collectAsState()
-    val voicePartial by voice.partial.collectAsState()
-    val voiceLevel by voice.level.collectAsState()
-    val voiceMessage by voice.message.collectAsState()
+    var voice by remember { mutableStateOf(voiceIfCreated()) }
+    val voicePhase = voice?.let { it.phase.collectAsState().value } ?: VoicePhase.Idle
+    val voicePartial = voice?.let { it.partial.collectAsState().value } ?: ""
+    val voiceLevel = voice?.let { it.level.collectAsState().value } ?: 0f
+    val voiceMessage = voice?.let { it.message.collectAsState().value }
 
     val micPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
-        voice.onMicPermissionResult(granted)
+        voice?.onMicPermissionResult(granted)
     }
 
-    DisposableEffect(voice, vm) {
-        voice.attach(vm) {
+    val requestMicPermission = remember(keyboard, focusManager, micPermLauncher) {
+        {
             keyboard?.hide()
             focusManager.clearFocus()
             micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
-        onDispose { voice.detach(vm) }
+    }
+
+    fun ensureVoice(): VoiceController =
+        voice ?: voiceProvider().also {
+            it.attach(vm, requestMicPermission)
+            voice = it
+        }
+
+    DisposableEffect(voice, vm) {
+        val current = voice
+        if (current != null) {
+            current.attach(vm, requestMicPermission)
+            onDispose { current.detach(vm) }
+        } else {
+            onDispose {}
+        }
+    }
+
+    LaunchedEffect(state.settings.voiceAlwaysSpeak) {
+        if (state.settings.voiceAlwaysSpeak) ensureVoice()
     }
 
     LaunchedEffect(voiceMessage) {
         if (voiceMessage != null) {
             delay(3_500)
-            voice.clearMessage()
+            voice?.clearMessage()
         }
     }
 
     fun onMicTap() {
         keyboard?.hide()
         focusManager.clearFocus()
-        voice.tapMic()
+        ensureVoice().tapMic()
     }
 
     fun onHoldStart() {
         keyboard?.hide()
         focusManager.clearFocus()
-        voice.holdStart()
+        ensureVoice().holdStart()
     }
 
     // The text field is owned here so typing never waits on a VM round-trip.
@@ -233,11 +254,11 @@ fun HomeScreen(
                         onSubmit = vm::onSubmit,
                         onMic = ::onMicTap,
                         onHoldStart = ::onHoldStart,
-                        onHoldEnd = voice::holdEnd,
-                        onBargeIn = voice::bargeIn,
+                        onHoldEnd = { voice?.holdEnd() },
+                        onBargeIn = { voice?.bargeIn() },
                         onLongPressBar = { barMenuOpen = true },
                         onCloseThread = {
-                            voice.stop()
+                            voice?.stop()
                             vm.closeThread()
                         },
                         onSelectBrain = vm::selectBrain,

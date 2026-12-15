@@ -193,6 +193,65 @@ class SpeechPlayerTest {
     }
 
     @Test
+    fun playingDropsToFalseAfterDrainWhileWaitingForTextAndRestartsOnMoreText() {
+        val firstDrainStarted = CompletableDeferred<Unit>()
+        val releaseFirstDrain = CompletableDeferred<Unit>()
+        val secondDrainStarted = CompletableDeferred<Unit>()
+        val releaseSecondDrain = CompletableDeferred<Unit>()
+        var drainCount = 0
+        val gatingSink = object : AudioSink {
+            var begins = 0
+            override fun begin(): Int = ++begins
+            override fun write(epoch: Int, samples: FloatArray, sampleRate: Int) {}
+            override fun drain(epoch: Int) {
+                when (++drainCount) {
+                    1 -> {
+                        firstDrainStarted.complete(Unit)
+                        runBlocking { releaseFirstDrain.await() }
+                    }
+                    2 -> {
+                        secondDrainStarted.complete(Unit)
+                        runBlocking { releaseSecondDrain.await() }
+                    }
+                }
+            }
+            override fun stop() {
+                releaseFirstDrain.complete(Unit)
+                releaseSecondDrain.complete(Unit)
+            }
+            override fun stop(epoch: Int) = stop()
+            override fun release() {}
+        }
+        val p = SpeechPlayer({ FakeEngine() }, gatingSink).also { player = it }
+        val textCh = kotlinx.coroutines.channels.Channel<String>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+        run {
+            val job = async { p.speakStreaming(kotlinx.coroutines.flow.flow { for (s in textCh) emit(s) }) }
+            textCh.trySend("First sentence.\n")
+            firstDrainStarted.await()
+            assertTrue(p.playing.value)
+            assertTrue(p.speaking.value)
+
+            // Finish draining while text flow stays open (waiting for more text / card)
+            releaseFirstDrain.complete(Unit)
+            withTimeout(1000) {
+                while (p.playing.value) delay(5)
+            }
+            assertFalse(p.playing.value)
+            assertTrue(p.speaking.value)
+
+            // More text arrives -> playing becomes true again, then false after drain
+            textCh.trySend("Second sentence.\n")
+            secondDrainStarted.await()
+            assertTrue(p.playing.value)
+            releaseSecondDrain.complete(Unit)
+            textCh.close()
+            job.await()
+            assertFalse(p.playing.value)
+            assertFalse(p.speaking.value)
+        }
+    }
+
+    @Test
     fun firstAudioPlaysBeforeSecondSentenceIsSynthesised() {
         val playedFirst = AtomicBoolean(false)
         val engine = object : FakeEngine() {

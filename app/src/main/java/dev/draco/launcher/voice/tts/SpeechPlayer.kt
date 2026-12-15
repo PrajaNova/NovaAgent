@@ -25,7 +25,7 @@ import kotlinx.coroutines.sync.withLock
  * stop, or a failure); [error] is set if an engine failed (e.g. [TtsLanguageUnavailableException]: show
  * the text only).
  */
-data class SpeechResult(val moreOnScreen: Boolean, val error: Throwable? = null)
+data class SpeechResult(val moreOnScreen: Boolean, val error: Throwable? = null, val spoke: Boolean = false)
 
 /**
  * Speaks a streamed reply sentence by sentence. Synthesis runs on [synthDispatcher]; PCM is written to
@@ -50,6 +50,8 @@ class SpeechPlayer(
     private val audioDispatcher = customAudioDispatcher ?: audioExecutor!!.asCoroutineDispatcher()
     private val _speaking = MutableStateFlow(false)
     val speaking: StateFlow<Boolean> = _speaking
+    private val _playing = MutableStateFlow(false)
+    val playing: StateFlow<Boolean> = _playing
 
     private class Chunk(val samples: FloatArray, val rate: Int)
     private class Done : RuntimeException(null, null, false, false)
@@ -60,6 +62,7 @@ class SpeechPlayer(
         @Volatile var job: Job? = null
         val more = AtomicBoolean(false)
         val timeCapped = AtomicBoolean(false)
+        val spoke = AtomicBoolean(false)
         @Volatile var error: Throwable? = null
 
         suspend fun run(textFlow: Flow<String>): SpeechResult {
@@ -78,7 +81,7 @@ class SpeechPlayer(
                 if (!stopped || !currentCoroutineContext().isActive) throw e
                 more.set(true)
             }
-            return SpeechResult(more.get(), error)
+            return SpeechResult(more.get(), error, spoke.get())
         }
 
         private suspend fun collect(textFlow: Flow<String>, out: Channel<String>) {
@@ -160,12 +163,38 @@ class SpeechPlayer(
 
         private suspend fun play(audio: Channel<Chunk>) {
             // Runs on the audio thread; sink writes block there, never on the synthesis threads.
-            for (c in audio) {
-                if (stopped) return
-                _speaking.value = true
-                sink.write(epoch, c.samples, c.rate)
+            var drained = false
+            try {
+                while (!stopped) {
+                    var c = audio.receiveCatching().getOrNull() ?: break
+                    _speaking.value = true
+                    _playing.value = true
+                    while (!stopped) {
+                        drained = false
+                        spoke.set(true)
+                        sink.write(epoch, c.samples, c.rate)
+                        val next = audio.tryReceive().getOrNull()
+                        if (next != null) {
+                            c = next
+                            continue
+                        }
+                        if (!stopped) {
+                            sink.drain(epoch)
+                            drained = true
+                        }
+                        val arrivedDuringDrain = audio.tryReceive().getOrNull()
+                        if (arrivedDuringDrain != null) {
+                            c = arrivedDuringDrain
+                            continue
+                        }
+                        _playing.value = false
+                        break
+                    }
+                }
+                if (!stopped && !drained) sink.drain(epoch)
+            } finally {
+                _playing.value = false
             }
-            if (!stopped) sink.drain(epoch)
         }
     }
 
@@ -202,6 +231,7 @@ class SpeechPlayer(
                 if (current === s) {
                     current = null
                     _speaking.value = false
+                    _playing.value = false
                 }
             }
         }
@@ -220,7 +250,10 @@ class SpeechPlayer(
             s.job?.cancel()
         }
         sink.stop()
-        if (s != null && current === s) _speaking.value = false
+        if (s != null && current === s) {
+            _speaking.value = false
+            _playing.value = false
+        }
     }
 
     /** Stops and frees the audio thread and sink. The player cannot be reused. */

@@ -101,6 +101,7 @@ class AudioTrackSink internal constructor(
     override fun write(epoch: Int, samples: FloatArray, sampleRate: Int) {
         val e = epoch
         synchronized(lock) { if (stopped || this.epoch != e) return }
+        ensureFocus(e)
         val stale = synchronized(lock) { cur?.takeIf { it.stale } }
         if (stale != null) {
             stale.track.release()
@@ -185,6 +186,16 @@ class AudioTrackSink internal constructor(
             epoch
         }
         releaseFocus(e)
+    }
+
+    /** Re-acquires audio focus if a mid-stream [drain] released it while the same session [e] is still active. */
+    private fun ensureFocus(e: Int) {
+        synchronized(focusLock) {
+            if (!focused && focusEpoch == e) {
+                focus.request()
+                focused = true
+            }
+        }
     }
 
     /** Abandons focus only if the session [e] still owns it (a newer session may have taken over). */

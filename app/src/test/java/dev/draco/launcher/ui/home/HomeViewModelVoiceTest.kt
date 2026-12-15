@@ -499,7 +499,7 @@ class HomeViewModelVoiceTest {
             assertTrue("$tool must have cancelPrimary=true", confirmCard.cancelPrimary)
             assertFalse("$tool must have voiceConfirmable=false", confirmCard.voiceConfirmable)
 
-            advanceTimeBy(PERMISSION_ARM_MS + 200)
+            advanceTimeBy(VoiceController.TTS_CONFIRM_COOLDOWN_MS + 200)
             vc.tapMic(); runCurrent()
             mic.speak(); runCurrent()
 

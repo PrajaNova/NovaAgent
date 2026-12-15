@@ -96,7 +96,8 @@ class MainActivity : ComponentActivity() {
                 } else {
                     HomeScreen(
                         vm = vm,
-                        voice = AppGraph.voiceController,
+                        voiceProvider = { AppGraph.voiceController },
+                        voiceIfCreated = AppGraph::voiceControllerIfCreated,
                         systemActions = AppGraph.systemActions,
                         iconLoader = AppGraph.appIconLoader,
                         onOpenSettings = { showSettings = true },

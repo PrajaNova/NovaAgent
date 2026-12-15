@@ -191,4 +191,18 @@ class AudioTrackSinkTest {
         s.drain(e)
         assertEquals(listOf("focus+", "focus-"), focusEvents())
     }
+
+    @Test
+    fun midSessionWriteAfterDrainReacquiresFocus() {
+        val s = sink()
+        val e = s.begin()
+        s.write(e, FloatArray(100), 1000)
+        s.drain(e)
+        assertEquals(listOf("focus+", "focus-"), focusEvents())
+
+        s.write(e, FloatArray(100), 1000)
+        assertEquals(listOf("focus+", "focus-", "focus+"), focusEvents())
+        s.drain(e)
+        assertEquals(listOf("focus+", "focus-", "focus+", "focus-"), focusEvents())
+    }
 }

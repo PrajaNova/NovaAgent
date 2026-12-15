@@ -32,6 +32,7 @@ import dev.draco.launcher.voice.vad.VadEngine
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -225,6 +226,7 @@ class VoiceController internal constructor(
     @Volatile private var inForeground = true
     private var pendingPermMode: ListenMode? = null
     private var pendingResumeMode: ListenMode? = null
+    private var pendingPermRequestedAtMs: Long = Long.MIN_VALUE
     private var activeListenMode: ListenMode? = null
     private var holdEndSignal: CompletableDeferred<Unit>? = null
     private var usingFallback = false
@@ -320,16 +322,20 @@ class VoiceController internal constructor(
         pendingPermMode = null
         if (!granted) {
             pendingResumeMode = null
+            pendingPermRequestedAtMs = Long.MIN_VALUE
             _message.value = "Microphone permission denied"
             _phase.value = VoicePhase.Idle
             return
         }
-        if (mode != null) {
+        if (mode != null && isPendingPermFresh()) {
             if (inForeground) {
+                pendingPermRequestedAtMs = Long.MIN_VALUE
                 launchListen(mode, timeoutMs = noSpeechTimeoutFor(mode))
             } else {
                 pendingResumeMode = mode
             }
+        } else {
+            pendingPermRequestedAtMs = Long.MIN_VALUE
         }
     }
 
@@ -341,8 +347,10 @@ class VoiceController internal constructor(
     fun onAppForeground() {
         inForeground = true
         val mode = pendingResumeMode
+        val fresh = isPendingPermFresh()
         pendingResumeMode = null
-        if (mode != null) {
+        pendingPermRequestedAtMs = Long.MIN_VALUE
+        if (mode != null && fresh) {
             launchListen(mode, timeoutMs = noSpeechTimeoutFor(mode))
         }
     }
@@ -369,13 +377,18 @@ class VoiceController internal constructor(
         }
     }
 
+    private fun isPendingPermFresh(): Boolean =
+        pendingPermRequestedAtMs != Long.MIN_VALUE && (uptimeMs() - pendingPermRequestedAtMs) < PENDING_PERM_TIMEOUT_MS
+
     private fun startWithPermissionCheck(mode: ListenMode) {
         pendingResumeMode = null
         if (!hasMicPermission()) {
             pendingPermMode = mode
+            pendingPermRequestedAtMs = uptimeMs()
             (permissionRequester ?: requestMicPermission).invoke()
             return
         }
+        pendingPermRequestedAtMs = Long.MIN_VALUE
         launchListen(mode, timeoutMs = noSpeechTimeoutFor(mode))
     }
 
@@ -518,6 +531,10 @@ class VoiceController internal constructor(
         var timeoutJob: Job? = null
         val holdAudioRef = AtomicReference<FloatArray?>(null)
         val endedByVadFlag = AtomicBoolean(false)
+        val speechStartedFlag = AtomicBoolean(false)
+        val audioStartMsRef = AtomicLong(0L)
+        val sessionAecRef = AtomicBoolean(false)
+        val fallbackStartCard = host?.visibleVoiceCard()
 
         val detectorFlow = flow {
             vadMutex.withLock {
@@ -543,6 +560,9 @@ class VoiceController internal constructor(
                                     localInHangover = false
                                     eventTimeMs = uptimeMs()
                                     startLeadMs = detector.speechStartLeadMs
+                                    speechStartedFlag.set(true)
+                                    audioStartMsRef.set(eventTimeMs - startLeadMs)
+                                    sessionAecRef.set(mic.aecActive)
                                     if (transcriber.canSchedulePartial()) {
                                         audioSnapshot = detector.currentAudio()
                                     }
@@ -657,7 +677,7 @@ class VoiceController internal constructor(
                         withTimeoutOrNull(timeoutMs) {
                             captureJob.join()
                         } ?: run {
-                            if (!speechStarted && sessionId == mySession) {
+                            if (!speechStartedFlag.get() && sessionId == mySession) {
                                 captureJob.cancel(StopCapture())
                             }
                         }
@@ -710,7 +730,7 @@ class VoiceController internal constructor(
                     raw
                 }
             }
-            holdEnded && speechStarted -> holdAudioRef.get()
+            holdEnded && speechStartedFlag.get() -> holdAudioRef.get()
             else -> null
         }
 
@@ -739,9 +759,9 @@ class VoiceController internal constructor(
         handleTranscript(
             mySession = mySession,
             rawText = transcript.text,
-            startCard = startCard,
-            audioStartMs = audioStartMs,
-            aecActive = sessionAecActive,
+            startCard = if (speechStarted) startCard else fallbackStartCard,
+            audioStartMs = if (speechStarted) audioStartMs else audioStartMsRef.get(),
+            aecActive = if (speechStarted) sessionAecActive else sessionAecRef.get(),
             usedFallback = false,
         )
     }
@@ -891,7 +911,7 @@ class VoiceController internal constructor(
                 if (kokoroReadyDir != null) {
                     val speechPlayer = ensurePlayer(kokoroReadyDir)
                     playWatcherJob = launch {
-                        speechPlayer.speaking.collect { playing ->
+                        speechPlayer.playing.collect { playing ->
                             if (playing && sessionId == mySession && inForeground) {
                                 ttsPlaying = true
                                 startBargeInMonitor(mySession)
@@ -907,7 +927,7 @@ class VoiceController internal constructor(
                     }
                     val result = speechPlayer.speakStreaming(trackedFlow)
                     playWatcherJob.cancel()
-                    if (ttsPlaying) {
+                    if (ttsPlaying || result.spoke) {
                         ttsPlaying = false
                         lastTtsStoppedAtMs = uptimeMs()
                     }
@@ -996,8 +1016,9 @@ class VoiceController internal constructor(
 
     private fun startBargeInMonitor(mySession: Long) {
         if (!inForeground || !hasMicPermission()) return
-        bargeInMonitorJob?.cancel()
+        val prevBarge = bargeInMonitorJob
         bargeInMonitorJob = scope.launch {
+            prevBarge?.cancelAndJoin()
             val vadDir = models.ready(VoiceModelId.VAD) ?: return@launch
             val vad = try {
                 ensureVad(vadDir)
@@ -1192,6 +1213,7 @@ class VoiceController internal constructor(
         if (clearPendingPerm) {
             pendingPermMode = null
             pendingResumeMode = null
+            pendingPermRequestedAtMs = Long.MIN_VALUE
         }
         if (ttsPlaying) {
             ttsPlaying = false
@@ -1245,6 +1267,7 @@ class VoiceController internal constructor(
     companion object {
         const val HANDS_FREE_TIMEOUT_MS = 6_000L
         const val NO_SPEECH_TIMEOUT_MS = 7_000L
+        const val PENDING_PERM_TIMEOUT_MS = 10_000L
         const val TTS_CONFIRM_COOLDOWN_MS = 1_000L
         const val TAP_REQUIRED_SPEECH = "This one needs a tap."
         const val TAP_CARD_MESSAGE = "Tap the card"
