@@ -9,6 +9,7 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Environment
 import android.provider.Settings
+import android.webkit.MimeTypeMap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -115,6 +116,7 @@ data class FileCardModel(
     val sizeLabel: String,
     val mime: String,
     val path: String,
+    val agentLabel: String? = null,
 )
 
 enum class FileKind { IMAGE, PDF, TEXT, AUDIO, VIDEO, ARCHIVE, OTHER }
@@ -139,25 +141,19 @@ fun chatMediaOf(block: ContentBlock): ChatMedia? = when (block) {
 
 /** Builds a [FileCardModel] for a local [ContentBlock.ResourceLink] or [ContentBlock.Resource]. */
 fun fileCardOf(block: ContentBlock): FileCardModel? {
-    val (uri, rawName, rawMime, explicitSize) = when (block) {
-        is ContentBlock.ResourceLink -> Quad(block.uri, block.name, block.mimeType, block.size)
-        is ContentBlock.Resource -> Quad(block.uri, "", block.mimeType, null)
+    val (uri, rawName, explicitSize) = when (block) {
+        is ContentBlock.ResourceLink -> Triple(block.uri, block.name, block.size)
+        is ContentBlock.Resource -> Triple(block.uri, "", null)
         else -> return null
     }
     val path = extractLocalPath(uri) ?: return null
-    if (resolveSafeSharedPath(path) == null) return null
-    val name = rawName.trim().ifBlank { path.substringAfterLast('/') }.ifBlank { "file" }
-    val mime = rawMime?.trim()?.takeIf { it.isNotEmpty() } ?: guessMimeType(name)
+    val canonical = resolveSafeSharedPath(path) ?: return null
+    val name = File(canonical).name.ifBlank { canonical.substringAfterLast('/') }.ifBlank { "file" }
+    val agentLabel = rawName.trim().takeIf { it.isNotEmpty() && it != name }
+    val mime = guessMimeType(name)
     val sizeLabel = explicitSize?.takeIf { it >= 0L }?.let(::formatFileSize).orEmpty()
-    return FileCardModel(name = name, sizeLabel = sizeLabel, mime = mime, path = path)
+    return FileCardModel(name = name, sizeLabel = sizeLabel, mime = mime, path = path, agentLabel = agentLabel)
 }
-
-private data class Quad(
-    val uri: String,
-    val name: String,
-    val mimeType: String?,
-    val size: Long?,
-)
 
 /** Extracts unique local `/sdcard/…` and `/storage/emulated/0/…` file cards mentioned in [text]. */
 fun extractFileCardsFromText(text: String): List<FileCardModel> {
@@ -166,10 +162,10 @@ fun extractFileCardsFromText(text: String): List<FileCardModel> {
     val result = ArrayList<FileCardModel>()
     for (match in TEXT_PATH_REGEX.findAll(text)) {
         val candidate = match.groupValues[1].trimEnd('.', ',', ';', ':', '!', '?', '~')
-        if (resolveSafeSharedPath(candidate) == null) continue
+        val canonical = resolveSafeSharedPath(candidate) ?: continue
         val key = normalizedPathKey(candidate)
         if (!seen.add(key)) continue
-        val name = candidate.substringAfterLast('/')
+        val name = File(canonical).name.ifBlank { canonical.substringAfterLast('/') }.ifBlank { "file" }
         val mime = guessMimeType(name)
         result += FileCardModel(
             name = name,
@@ -391,8 +387,19 @@ private fun formatUnit(value: Double, unit: String): String {
 }
 
 private fun guessMimeType(name: String): String {
-    val ext = name.substringAfterLast('.', "").lowercase(Locale.US)
-    return MIME_BY_EXT[ext] ?: "application/octet-stream"
+    val dot = name.lastIndexOf('.')
+    if (dot < 0 || dot == name.length - 1) return "application/octet-stream"
+    val ext = name.substring(dot + 1).lowercase(Locale.US)
+    val fromMap = runCatching { MimeTypeMap.getSingleton()?.getMimeTypeFromExtension(ext) }
+        .getOrNull()
+        ?.takeIf { it.isNotBlank() }
+    return fromMap ?: MIME_BY_EXT[ext] ?: "application/octet-stream"
+}
+
+internal fun canOpenFile(path: String, mime: String): Boolean {
+    val lowerPath = path.trim().lowercase(Locale.US)
+    val lowerMime = mime.trim().lowercase(Locale.US)
+    return !lowerPath.endsWith(".apk") && lowerMime != APK_MIME
 }
 
 internal fun resolveFileProviderUri(context: Context, path: String): Uri? {
@@ -403,7 +410,11 @@ internal fun resolveFileProviderUri(context: Context, path: String): Uri? {
 }
 
 internal fun openFileIntent(context: Context, path: String, mime: String): Intent? {
-    val uri = resolveFileProviderUri(context, path) ?: return null
+    val canonical = resolveSafeSharedPath(path) ?: return null
+    if (!canOpenFile(canonical, mime)) return null
+    val uri = runCatching {
+        FileProvider.getUriForFile(context, FILE_PROVIDER_AUTHORITY, File(canonical))
+    }.getOrNull() ?: return null
     return Intent(Intent.ACTION_VIEW).apply {
         setDataAndType(uri, mime.ifBlank { "*/*" })
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -440,7 +451,13 @@ private fun openManageAllFiles(context: Context) {
     )
 }
 
-private suspend fun shareBitmap(context: Context, bitmap: Bitmap, mimeType: String, title: String) {
+internal suspend fun shareBitmap(
+    context: Context,
+    bitmap: Bitmap,
+    mimeType: String,
+    title: String,
+    uriForFile: (File) -> Uri = { FileProvider.getUriForFile(context, FILE_PROVIDER_AUTHORITY, it) },
+) {
     val (format, ext, mime) = when {
         mimeType.equals("image/jpeg", ignoreCase = true) || mimeType.equals("image/jpg", ignoreCase = true) ->
             Triple(Bitmap.CompressFormat.JPEG, "jpg", "image/jpeg")
@@ -448,14 +465,26 @@ private suspend fun shareBitmap(context: Context, bitmap: Bitmap, mimeType: Stri
     }
     val uri = withContext(Dispatchers.IO) {
         val dir = File(context.cacheDir, "shared_images").apply { mkdirs() }
-        val target = File(dir, "share-${System.currentTimeMillis()}.$ext")
+        val target = File.createTempFile("share-", ".$ext", dir)
         runCatching {
             target.outputStream().use { out -> bitmap.compress(format, 95, out) }
-            dir.listFiles()?.forEach { if (it != target) it.delete() }
-            FileProvider.getUriForFile(context, FILE_PROVIDER_AUTHORITY, target)
+            pruneSharedImages(dir, keep = target)
+            uriForFile(target)
         }.getOrNull()
     } ?: return
     context.tryStart(shareUriChooser(context, uri, mime, title))
+}
+
+internal fun pruneSharedImages(
+    dir: File,
+    keep: File? = null,
+    nowMs: Long = System.currentTimeMillis(),
+    maxAgeMs: Long = SHARED_IMAGE_MAX_AGE_MS,
+) {
+    val cutoff = nowMs - maxAgeMs
+    dir.listFiles()?.forEach { file ->
+        if (file != keep && file.isFile && file.lastModified() < cutoff) file.delete()
+    }
 }
 
 private fun Context.tryStart(intent: Intent): Boolean = try {
@@ -668,6 +697,15 @@ private fun FileMediaCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (!model.agentLabel.isNullOrBlank()) {
+                    Text(
+                        text = model.agentLabel,
+                        color = g.fgMuted,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 val subtitle = listOfNotNull(
                     effectiveSize.takeIf { it.isNotBlank() },
                     shortTypeLabel(kind, model.mime),
@@ -688,30 +726,35 @@ private fun FileMediaCard(
         Spacer(Modifier.height(10.dp))
         when (availability) {
             null -> Text("Checking file…", color = g.fgMuted, fontSize = 12.sp)
-            FileAvailability.AVAILABLE -> FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                PillButton(
-                    text = "Open",
-                    onClick = {
-                        scope.launch {
-                            withContext(Dispatchers.IO) { openFileIntent(context, model.path, model.mime) }
-                                ?.let(context::tryStart)
-                        }
-                    },
-                    primary = true,
-                )
-                PillButton(
-                    text = "Share",
-                    onClick = {
-                        scope.launch {
-                            withContext(Dispatchers.IO) { shareFileIntent(context, model.path, model.mime, model.name) }
-                                ?.let(context::tryStart)
-                        }
-                    },
-                    primary = false,
-                )
+            FileAvailability.AVAILABLE -> {
+                val allowOpen = remember(model.path, model.mime) { canOpenFile(model.path, model.mime) }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (allowOpen) {
+                        PillButton(
+                            text = "Open",
+                            onClick = {
+                                scope.launch {
+                                    withContext(Dispatchers.IO) { openFileIntent(context, model.path, model.mime) }
+                                        ?.let(context::tryStart)
+                                }
+                            },
+                            primary = true,
+                        )
+                    }
+                    PillButton(
+                        text = "Share",
+                        onClick = {
+                            scope.launch {
+                                withContext(Dispatchers.IO) { shareFileIntent(context, model.path, model.mime, model.name) }
+                                    ?.let(context::tryStart)
+                            }
+                        },
+                        primary = !allowOpen,
+                    )
+                }
             }
             FileAvailability.NEEDS_PERMISSION -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
@@ -886,6 +929,8 @@ private object MediaIcons {
 
 private const val SDCARD_PREFIX = "/sdcard/"
 private const val EMULATED_ROOT_PREFIX = "/storage/emulated/0/"
+private const val APK_MIME = "application/vnd.android.package-archive"
+private const val SHARED_IMAGE_MAX_AGE_MS = 60 * 60_000L
 private val ANDROID_SDCARD_FILE = File("/sdcard")
 private val ANDROID_EMULATED_ROOT_FILE = File("/storage/emulated/0")
 

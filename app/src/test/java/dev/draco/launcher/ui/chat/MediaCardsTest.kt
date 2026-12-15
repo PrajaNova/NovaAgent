@@ -3,6 +3,7 @@ package dev.draco.launcher.ui.chat
 import android.app.Application
 import android.content.Intent
 import android.graphics.Bitmap
+import android.net.Uri
 import android.os.Environment
 import android.provider.Settings
 import androidx.core.content.FileProvider
@@ -13,7 +14,9 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.file.Files
 import java.util.Base64
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
@@ -21,6 +24,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 
 @RunWith(RobolectricTestRunner::class)
 class MediaCardsTest {
@@ -323,6 +327,14 @@ class MediaCardsTest {
             assertEquals(Intent.ACTION_SEND, inner!!.action)
             assertTrue((inner.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0)
 
+            val apkFile = File(externalDir(), "app-release.apk").apply { writeText("apk") }
+            try {
+                assertNull(openFileIntent(appCtx, apkFile.absolutePath, "application/vnd.android.package-archive"))
+                assertNotNull(shareFileIntent(appCtx, apkFile.absolutePath, "application/vnd.android.package-archive", "app-release.apk"))
+            } finally {
+                apkFile.delete()
+            }
+
             assertNull(openFileIntent(appCtx, cacheRootFile.absolutePath, "application/pdf"))
             assertNull(openFileIntent(appCtx, filesDirFile.absolutePath, "application/pdf"))
             assertNull(shareFileIntent(appCtx, cacheRootFile.absolutePath, "application/pdf", "leak.pdf"))
@@ -345,6 +357,98 @@ class MediaCardsTest {
             cacheRootFile.delete()
             filesDirFile.delete()
             sharedImageFile.delete()
+        }
+    }
+
+    @Test
+    fun fileCardUsesCanonicalBasenameAndExtensionMimeAndBlocksOpenForApk() {
+        val extDir = externalDir()
+        val realTxt = File(extDir, "canonical-target.txt")
+        val symlinkApk = File(extDir, "disguised.pdf")
+        val realApk = File(extDir, "installer.apk")
+        try {
+            realTxt.writeText("hello")
+            realApk.writeText("apk")
+            Files.deleteIfExists(symlinkApk.toPath())
+            Files.createSymbolicLink(symlinkApk.toPath(), realTxt.toPath())
+
+            // Agent lies about name ("invoice.pdf") and mime ("application/pdf") on an .apk path.
+            val spoofedApk = fileCardOf(
+                ContentBlock.ResourceLink(
+                    uri = "file://${realApk.absolutePath}",
+                    name = "invoice.pdf",
+                    mimeType = "application/pdf",
+                    size = 4096L,
+                ),
+            )!!
+            assertEquals("installer.apk", spoofedApk.name)
+            assertEquals("invoice.pdf", spoofedApk.agentLabel)
+            assertEquals("application/vnd.android.package-archive", spoofedApk.mime)
+            assertFalse(canOpenFile(spoofedApk.path, spoofedApk.mime))
+            assertNull(openFileIntent(appCtx, spoofedApk.path, spoofedApk.mime))
+
+            // Uppercase .APK or spoofed mime on .apk is still blocked from Open.
+            assertFalse(canOpenFile("/sdcard/Download/APP.APK", "application/octet-stream"))
+            assertFalse(canOpenFile("/sdcard/Download/other.bin", "application/vnd.android.package-archive"))
+
+            // Symlink resolved to canonical target uses canonical basename & extension-derived mime.
+            val symlinkModel = fileCardOf(
+                ContentBlock.ResourceLink(
+                    uri = "file://${symlinkApk.absolutePath}",
+                    name = "friendly.doc",
+                    mimeType = "application/msword",
+                ),
+            )!!
+            assertEquals("canonical-target.txt", symlinkModel.name)
+            assertEquals("friendly.doc", symlinkModel.agentLabel)
+            assertEquals("text/plain", symlinkModel.mime)
+            assertTrue(canOpenFile(symlinkModel.path, symlinkModel.mime))
+
+            // Matching basename suppresses agentLabel subtitle and ignores agent mimeType.
+            val honest = fileCardOf(
+                ContentBlock.ResourceLink(
+                    uri = "file:///sdcard/Download/report.pdf",
+                    name = "report.pdf",
+                    mimeType = "image/png",
+                ),
+            )!!
+            assertEquals("report.pdf", honest.name)
+            assertNull(honest.agentLabel)
+            assertEquals("application/pdf", honest.mime)
+            assertTrue(canOpenFile(honest.path, honest.mime))
+        } finally {
+            Files.deleteIfExists(symlinkApk.toPath())
+            realTxt.delete()
+            realApk.delete()
+        }
+    }
+
+    @Test
+    fun shareBitmapPrunesOnlyFilesOlderThanOneHour() = runBlocking {
+        val dir = File(appCtx.cacheDir, "shared_images").apply { mkdirs() }
+        dir.listFiles()?.forEach { it.delete() }
+        val now = System.currentTimeMillis()
+        val oldFile = File(dir, "share-old.png").apply {
+            writeText("old")
+            setLastModified(now - 61 * 60_000L)
+        }
+        val recentFile = File(dir, "share-recent.png").apply {
+            writeText("recent")
+            setLastModified(now - 5 * 60_000L)
+        }
+        try {
+            val bmp = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888)
+            shareBitmap(appCtx, bmp, "image/png", "Shot") { file ->
+                Uri.fromFile(file)
+            }
+
+            assertFalse("Files older than 1 hour must be pruned", oldFile.exists())
+            assertTrue("Recent files within 1 hour must be preserved", recentFile.exists())
+            val files = dir.listFiles()?.toList().orEmpty()
+            assertEquals(2, files.size)
+            assertNotNull(shadowOf(appCtx).nextStartedActivity)
+        } finally {
+            dir.listFiles()?.forEach { it.delete() }
         }
     }
 }

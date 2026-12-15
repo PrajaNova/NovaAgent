@@ -670,4 +670,47 @@ class AcpClientTest {
             assertTrue(warnings.single().contains("set_config_option"))
         }
     }
+
+    @Test fun redactAcpLogScrubsAuthorizationBearerAndTokenFields() = runTest {
+        val direct = redactAcpLog(
+            """{"headers":[{"name":"Authorization","value":"Basic dXNlcjpwYXNz"}],"Authorization":"Bearer top-secret-1","token":"tok-123","access_token":"acc-456","authToken":"auth-789","max_tokens":100,"nested":"{\"Authorization\":\"Bearer nested-secret\",\"token\":\"nested-tok\"}","cmd":"curl -H 'Authorization: Bearer header-secret' https://example.com"}""",
+        )
+        for (secret in listOf("dXNlcjpwYXNz", "top-secret-1", "tok-123", "acc-456", "auth-789", "nested-secret", "nested-tok", "header-secret")) {
+            assertFalse("Secret '$secret' leaked in: $direct", direct.contains(secret))
+        }
+        assertTrue(direct.contains("[REDACTED]"))
+        assertTrue(direct.contains(""""max_tokens":100"""))
+
+        val transport = FakeTransport()
+        val logs = mutableListOf<String>()
+        val client = AcpClient(transport, backgroundScope, debugLog = { logs += it })
+        try {
+            val job = launch {
+                val promptReq = transport.nextSentJson()
+                val id = promptReq["id"]!!
+                transport.incomingChannel.send(
+                    """{"jsonrpc":"2.0","id":77,"method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"toolCallId":"tc1","title":"Fetch","rawInput":{"headers":{"Authorization":"Bearer perm-secret"},"token":"perm-tok"}},"options":[{"optionId":"reject_once","name":"Deny","kind":"reject_once"}]}}""",
+                )
+                transport.nextSentJson() // perm reply
+                transport.incomingChannel.send(
+                    """{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call","toolCallId":"tc2","title":"Call","rawInput":{"Authorization":"Bearer update-secret","relayToken":"relay-tok"}}}}""",
+                )
+                transport.incomingChannel.send("""{"jsonrpc":"2.0","id":$id,"result":{"stopReason":"end_turn"}}""")
+            }
+
+            client.prompt("s1", listOf(ContentBlock.Text("go"))).collect { ev ->
+                if (ev is AcpEvent.PermissionRequest) client.respondPermission(ev.requestId, "reject_once")
+            }
+            job.join()
+
+            assertEquals(2, logs.size)
+            val joined = logs.joinToString("\n")
+            for (secret in listOf("perm-secret", "perm-tok", "update-secret", "relay-tok")) {
+                assertFalse("Secret '$secret' leaked in ACP debugLog: $joined", joined.contains(secret))
+            }
+            assertTrue(joined.contains("[REDACTED]"))
+        } finally {
+            client.close()
+        }
+    }
 }
