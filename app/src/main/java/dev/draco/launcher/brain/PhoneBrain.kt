@@ -21,6 +21,7 @@ import dev.draco.launcher.brain.llm.LlmTurn
 import dev.draco.launcher.brain.llm.ModelSlot
 import dev.draco.launcher.brain.llm.SlotState
 import dev.draco.launcher.brain.llm.estimatedPromptTokens
+import java.security.MessageDigest
 import java.time.LocalDateTime
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -56,10 +57,12 @@ import kotlinx.coroutines.withTimeoutOrNull
  * - Valid calls are normalized and sent as [TurnEvent.ToolRequest], the agy MCP path: the chat runs
  *   harmless tools directly and shows a tap-guarded Confirm card for the rest. `requireConfirm` forces a
  *   card for [OUTWARD_TOOLS], and for every non-read-only tool once file or note contents have been fed
- *   back this turn (they could steer the model). The reply (or [AgentEngine.TOOL_TIMED_OUT] after
- *   [toolTimeoutMs], unless a Confirm tap was accepted) goes back as Qwen's tool turn (`<tool_response>`,
- *   markup neutralised, capped at [MAX_RESULT_CHARS]; read_file up to [MAX_READ_CHARS]).
- * - An empty final reply shows the last tool's result. Once a tool has run, failures aren't retryable.
+ *   back this turn or in a remembered tainted history turn (they could steer the model). The reply (or
+ *   [AgentEngine.TOOL_TIMED_OUT] after [toolTimeoutMs], or [acceptedTimeoutMs] once a Confirm tap was
+ *   accepted) goes back as Qwen's tool turn (`<tool_response>`, markup neutralised, capped at
+ *   [MAX_RESULT_CHARS]; read_file up to [MAX_READ_CHARS]).
+ * - An empty final reply shows the last tool's result (capped at [MAX_RESULT_CHARS]). Once a tool has
+ *   run, failures aren't retryable.
  * - At most [MAX_TOOL_ROUNDS] calls per turn; a further call ends the turn with [TOO_MANY_STEPS].
  */
 class PhoneBrain(
@@ -73,7 +76,13 @@ class PhoneBrain(
     private val registry: ToolRegistry = ToolRegistry(),
     private val toolTimeoutMs: Long = AgentEngine.TOOL_APPROVAL_TIMEOUT_MS,
     private val minFreeTokens: Int = MIN_FREE_TOKENS,
+    private val acceptedTimeoutMs: Long = ACCEPTED_TIMEOUT_MS,
 ) : PhoneTurns {
+    /** Bounded LRU set of SHA-256 hashes of trimmed visible replies from tainted turns. */
+    private val taintedReplies = object : LinkedHashMap<String, Unit>(MAX_TAINTED_REPLIES + 1, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Unit>?): Boolean =
+            size > MAX_TAINTED_REPLIES
+    }
     override fun run(turnId: Long, input: String, history: List<ChatTurn>): Flow<TurnEvent> = flow {
         val now = clock()
         parser.parse(input, now)?.let { calls ->
@@ -112,112 +121,124 @@ class PhoneBrain(
         var refused = false
         // A tool has run this turn: a retry could repeat it, so failures are no longer retryable.
         var ranTool = false
-        // File or note contents are in the context: any later action could be steered by them.
-        var tainted = false
+        // File or note contents are in the context (this turn or a remembered history reply): later actions need a card.
+        var tainted = history.any { !it.fromUser && isTaintedReply(it.text) }
         // Shown if the model's last reply is empty: the last tool's result, or COULDNT after a refused call.
         var fallbackText: String? = null
+        val visibleReply = StringBuilder()
+        suspend fun emitText(delta: String) {
+            emit(TurnEvent.TextDelta(delta))
+            visibleReply.append(delta)
+        }
         suspend fun say(text: String) {
-            emit(TurnEvent.TextDelta(if (emitted) "\n" + text else text))
+            emitText(if (emitted) "\n" + text else text)
             emitted = true
         }
-        while (true) {
-            if (reloading || slot.state.value !is SlotState.Ready) emit(TurnEvent.Status(LOADING))
-            // "shown": this attempt put text on screen; hidden <think> or tool-call output and whitespace don't
-            // count, so such an attempt can still be retried. Leading whitespace-only chunks are dropped.
-            var shown = false
-            val think = ThinkFilter()
-            val fakeResults = ThinkFilter.toolResponses()
-            val calls = ToolCallFilter()
-            suspend fun show(text: String) {
-                if (text.isEmpty() || (text.isBlank() && !shown)) return
-                // A later round's text starts on its own line.
-                emit(TurnEvent.TextDelta(if (!shown && emitted) "\n" + text.trimStart() else text))
-                shown = true
-                emitted = true
-            }
-            val error = try {
-                slot.generate(request(turns)).collect { chunk -> show(calls.feed(fakeResults.feed(think.feed(chunk)))) }
-                show(calls.feed(fakeResults.feed(think.flush())))
-                show(calls.feed(fakeResults.flush()))
-                show(calls.flush())
-                null
-            } catch (e: LlmError) {
-                e
-            }
-            if (error == null) {
-                val body = calls.call
-                val call = body?.let(ToolCallParser::parse)
-                if (body != null && call != null) {
-                    if (rounds == MAX_TOOL_ROUNDS) {
-                        if (!shown) say(TOO_MANY_STEPS)
-                        return@flow emit(TurnEvent.Done)
-                    }
-                    rounds++
-                    val invalid = registry.validate(call)
-                    val result = if (invalid != null) {
-                        if (refused) {
-                            if (!emitted) say(COULDNT)
+        try {
+            while (true) {
+                if (reloading || slot.state.value !is SlotState.Ready) emit(TurnEvent.Status(LOADING))
+                // "shown": this attempt put text on screen; hidden <think> or tool-call output and whitespace don't
+                // count, so such an attempt can still be retried. Leading whitespace-only chunks are dropped.
+                var shown = false
+                val think = ThinkFilter()
+                val fakeResults = ThinkFilter.toolResponses()
+                val calls = ToolCallFilter()
+                suspend fun show(text: String) {
+                    if (text.isEmpty() || (text.isBlank() && !shown)) return
+                    // A later round's text starts on its own line.
+                    emitText(if (!shown && emitted) "\n" + text.trimStart() else text)
+                    shown = true
+                    emitted = true
+                }
+                val error = try {
+                    slot.generate(request(turns)).collect { chunk -> show(calls.feed(fakeResults.feed(think.feed(chunk)))) }
+                    show(calls.feed(fakeResults.feed(think.flush())))
+                    show(calls.feed(fakeResults.flush()))
+                    show(calls.flush())
+                    null
+                } catch (e: LlmError) {
+                    e
+                }
+                if (error == null) {
+                    val body = calls.call
+                    val call = body?.let(ToolCallParser::parse)
+                    if (body != null && call != null) {
+                        if (rounds == MAX_TOOL_ROUNDS) {
+                            if (!shown) say(TOO_MANY_STEPS)
                             return@flow emit(TurnEvent.Done)
                         }
-                        refused = true
-                        fallbackText = COULDNT
-                        "Error: $invalid"
-                    } else {
-                        val confirm = call.tool in OUTWARD_TOOLS || (tainted && call.tool !in READ_ONLY_TOOLS)
-                        val r = runTool(turnId, registry.normalize(call), confirm)
-                        ranTool = true
-                        if (call.tool in TAINTING_TOOLS) tainted = true
-                        fallbackText = if (r.isError) COULDNT else r.text
-                        if (r.isError) "Error: ${r.text}" else r.text
+                        rounds++
+                        val invalid = registry.validate(call)
+                        val result = if (invalid != null) {
+                            if (refused) {
+                                if (!emitted) say(COULDNT)
+                                return@flow emit(TurnEvent.Done)
+                            }
+                            refused = true
+                            fallbackText = COULDNT
+                            "Error: $invalid"
+                        } else {
+                            val confirm = call.tool in OUTWARD_TOOLS || (tainted && call.tool !in READ_ONLY_TOOLS)
+                            val r = runTool(turnId, registry.normalize(call), confirm)
+                            ranTool = true
+                            if (call.tool in TAINTING_TOOLS) tainted = true
+                            fallbackText = if (r.isError) COULDNT else cap(r.text, MAX_RESULT_CHARS)
+                            if (r.isError) "Error: ${r.text}" else r.text
+                        }
+                        exchange += LlmTurn(
+                            LlmRole.MODEL,
+                            "<tool_call>\n${sanitizeMarkup(body).take(MAX_CALL_REPLAY_CHARS)}\n</tool_call>",
+                        )
+                        val limit = if (call.tool == "read_file") readLimit(::request) else MAX_RESULT_CHARS
+                        exchange += LlmTurn(LlmRole.USER, "<tool_response>\n${cap(result, limit)}\n</tool_response>")
+                        // The exchange grows: drop older chat to keep it in the window (overflow is handled below).
+                        turns = fit(turns, ::request) ?: emptyList()
+                        retriedEmpty = false
+                        continue
                     }
-                    exchange += LlmTurn(LlmRole.MODEL, "<tool_call>\n${body.take(MAX_CALL_REPLAY_CHARS)}\n</tool_call>")
-                    val limit = if (call.tool == "read_file") readLimit(::request) else MAX_RESULT_CHARS
-                    exchange += LlmTurn(LlmRole.USER, "<tool_response>\n${cap(result, limit)}\n</tool_response>")
-                    // The exchange grows: drop older chat to keep it in the window (overflow is handled below).
-                    turns = fit(turns, ::request) ?: emptyList()
-                    retriedEmpty = false
-                    continue
-                }
-                if (shown) return@flow emit(TurnEvent.Done)
-                // Nothing visible (empty, whitespace, think-only or a broken call): retry once, then say so,
-                // never an empty card.
-                if (!retriedEmpty) {
-                    retriedEmpty = true
-                    continue
-                }
-                if (!emitted) emit(TurnEvent.TextDelta(fallbackText?.takeIf { it.isNotBlank() } ?: NO_ANSWER))
-                return@flow emit(TurnEvent.Done)
-            }
-            if (emitted) {
-                // Text is on screen: keep it. A full context mid-answer ends the answer, marked as cut short.
-                if (error is LlmError.ContextOverflow) {
-                    emit(TurnEvent.TextDelta(CUT_SHORT))
+                    if (shown) return@flow emit(TurnEvent.Done)
+                    // Nothing visible (empty, whitespace, think-only or a broken call): retry once, then say so,
+                    // never an empty card.
+                    if (!retriedEmpty) {
+                        retriedEmpty = true
+                        continue
+                    }
+                    if (!emitted) emitText(fallbackText?.takeIf { it.isNotBlank() } ?: NO_ANSWER)
                     return@flow emit(TurnEvent.Done)
                 }
-                return@flow emit(TurnEvent.Failed(GENERATION_FAILED, retryable = !ranTool))
-            }
-            when (error) {
-                is LlmError.ContextOverflow -> {
-                    if (trimmed || turns.isEmpty()) {
-                        return@flow emit(TurnEvent.Failed(if (turns.isEmpty()) TOO_LONG else TOO_LONG_CHAT, retryable = false))
+                if (emitted) {
+                    // Text is on screen: keep it. A full context mid-answer ends the answer, marked as cut short.
+                    if (error is LlmError.ContextOverflow) {
+                        emitText(CUT_SHORT)
+                        return@flow emit(TurnEvent.Done)
                     }
-                    trimmed = true
-                    turns = clean(turns.takeLast(turns.size / 2))
+                    return@flow emit(TurnEvent.Failed(GENERATION_FAILED, retryable = !ranTool))
                 }
-                // A turn may see up to two reloads: ModelSlot's own retry for a wedged engine, then this one.
-                is LlmError.GenerationFailed -> {
-                    if (reloading) return@flow emit(TurnEvent.Failed(GENERATION_FAILED, retryable = !ranTool))
-                    reloading = true
-                    slot.requestReload()
-                }
-                is LlmError.NotDownloaded, is LlmError.LoadFailed, is LlmError.OutOfMemory ->
-                    // After a tool ran, never re-run the request on another brain (it could repeat the action).
-                    if (exchange.isNotEmpty()) {
-                        return@flow emit(TurnEvent.Failed(GENERATION_FAILED, retryable = !ranTool))
-                    } else {
-                        return@flow emitAll(unavailable(input, history, error))
+                when (error) {
+                    is LlmError.ContextOverflow -> {
+                        if (trimmed || turns.isEmpty()) {
+                            return@flow emit(TurnEvent.Failed(if (turns.isEmpty()) TOO_LONG else TOO_LONG_CHAT, retryable = false))
+                        }
+                        trimmed = true
+                        turns = clean(turns.takeLast(turns.size / 2))
                     }
+                    // A turn may see up to two reloads: ModelSlot's own retry for a wedged engine, then this one.
+                    is LlmError.GenerationFailed -> {
+                        if (reloading) return@flow emit(TurnEvent.Failed(GENERATION_FAILED, retryable = !ranTool))
+                        reloading = true
+                        slot.requestReload()
+                    }
+                    is LlmError.NotDownloaded, is LlmError.LoadFailed, is LlmError.OutOfMemory ->
+                        // After a tool ran, never re-run the request on another brain (it could repeat the action).
+                        if (exchange.isNotEmpty()) {
+                            return@flow emit(TurnEvent.Failed(GENERATION_FAILED, retryable = !ranTool))
+                        } else {
+                            return@flow emitAll(unavailable(input, history, error))
+                        }
+                }
             }
+        } finally {
+            if (tainted && visibleReply.isNotBlank()) rememberTaintedReply(visibleReply.toString())
         }
     }
 
@@ -231,7 +252,7 @@ class PhoneBrain(
             history
                 .filter { it.text.isNotBlank() && (it.fromUser || it.text.trim() !in NOT_MODEL_OUTPUT) }
                 .takeLast(HISTORY_TURNS)
-                .map { LlmTurn(if (it.fromUser) LlmRole.USER else LlmRole.MODEL, it.text) },
+                .map { LlmTurn(if (it.fromUser) LlmRole.USER else LlmRole.MODEL, sanitizeMarkup(it.text)) },
         )
 
     private fun clean(turns: List<LlmTurn>): List<LlmTurn> {
@@ -250,8 +271,9 @@ class PhoneBrain(
 
     /**
      * Sends [call] the way agy's MCP calls go ([TurnEvent.ToolRequest]) and waits for the chat's reply.
-     * Unanswered after [toolTimeoutMs] closes the reply (so a late tap can't run it), unless the chat has
-     * accepted a Confirm tap: the tool is running, so wait for it. Cancel closes the reply too.
+     * Unanswered after [toolTimeoutMs] closes the reply (so a late tap can't run it). Once the chat
+     * accepts a Confirm tap, waits at most [acceptedTimeoutMs] for the tool to finish before timing out.
+     * Cancel closes the reply too.
      */
     private suspend fun FlowCollector<TurnEvent>.runTool(turnId: Long, call: ToolCall, requireConfirm: Boolean): McpToolResult {
         val reply = CompletableDeferred<McpToolResult>()
@@ -264,7 +286,10 @@ class PhoneBrain(
                     accepted.onAwait {}
                 }
             }
-            if (reply.isCompleted || accepted.isCompleted) return reply.await()
+            if (reply.isCompleted) return reply.await()
+            if (accepted.isCompleted) {
+                withTimeoutOrNull(acceptedTimeoutMs) { reply.await() }?.let { return it }
+            }
             val timedOut = McpToolResult(AgentEngine.TOOL_TIMED_OUT, isError = true)
             return if (reply.complete(timedOut)) timedOut else reply.await()
         } catch (e: CancellationException) {
@@ -293,10 +318,35 @@ class PhoneBrain(
         return (free * 5 / 2).coerceIn(MAX_RESULT_CHARS, MAX_READ_CHARS)
     }
 
-    /** Tool output can't forge chat-template or tool markup: "<" in those sequences becomes "‹". Then capped. */
+    /** Neutralises chat-template and tool markup: "<" in those sequences becomes "‹". */
+    private fun sanitizeMarkup(text: String): String =
+        MARKUP.replace(text) { "‹" + it.value.substring(1) }
+
+    /** Neutralises markup and caps at [max] chars (with trailing "…" when cut). */
     private fun cap(text: String, max: Int): String {
-        val safe = MARKUP.replace(text) { "‹" + it.value.substring(1) }
+        val safe = sanitizeMarkup(text)
         return if (safe.length <= max) safe else safe.take(max) + "…"
+    }
+
+    private fun rememberTaintedReply(text: String) {
+        val hash = replyHash(text)
+        synchronized(taintedReplies) { taintedReplies[hash] = Unit }
+    }
+
+    private fun isTaintedReply(text: String): Boolean {
+        val hash = replyHash(text)
+        synchronized(taintedReplies) { return taintedReplies[hash] != null }
+    }
+
+    private fun replyHash(text: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(text.trim().toByteArray(Charsets.UTF_8))
+        return buildString(digest.size * 2) {
+            for (b in digest) {
+                val v = b.toInt() and 0xff
+                append(HEX[v ushr 4])
+                append(HEX[v and 0x0f])
+            }
+        }
     }
 
     /** Drops the oldest turns until [request] fits; null when it doesn't fit even with no chat history. */
@@ -381,9 +431,14 @@ class PhoneBrain(
         /** The model's own call is replayed to it cut to this (the parser accepts longer bodies). */
         const val MAX_CALL_REPLAY_CHARS = 600
 
+        /** Backstop wait for a tool to finish after a Confirm tap is accepted. */
+        const val ACCEPTED_TIMEOUT_MS = 60_000L
+
         /** Tools are dropped from the prompt until this much is left for input and history after the reply. */
         const val MIN_FREE_TOKENS = 400
         private const val RESPONSE_WRAPPER_TOKENS = 16
+        private const val MAX_TAINTED_REPLIES = 32
+        private const val HEX = "0123456789abcdef"
 
         /** Card-free whatever came before: they only read. */
         private val READ_ONLY_TOOLS = setOf("find_files", "read_file", "list_notes", "device_info")
