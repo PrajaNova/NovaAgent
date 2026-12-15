@@ -128,6 +128,9 @@ object PermissionPolicy {
         /** Simple and not risky, but not a remembered-able read-only program/argument list. */
         data object NotRemembered : Verdict
 
+        /** Safe program, but it touches a path outside shared storage: Allow once only, never auto-allowed. */
+        data object Unscoped : Verdict
+
         data class Safe(val program: String) : Verdict
     }
 
@@ -163,11 +166,16 @@ object PermissionPolicy {
     /** Text after "Always allow" on a prompt: "ls, grep, head" or "read_file in phone storage". */
     fun alwaysLabelOf(alwaysKey: String): String {
         scopedToolOf(alwaysKey)?.let { return "$it in phone storage" }
-        return keysOf(alwaysKey).joinToString(", ") { it.substringAfter(':') }
+        val programs = keysOf(alwaysKey).map { it.substringAfter(':') }
+        val scope = if (programs.any { it in FILE_READING_PROGRAMS }) SCOPE_LABEL else ""
+        return programs.joinToString(", ") + scope
     }
 
     /** A remembered key as shown in Settings. */
     fun describeAllowKey(key: String): String {
+        if (key.startsWith(PROG_KEY_PREFIX) && key.removePrefix(PROG_KEY_PREFIX) in FILE_READING_PROGRAMS) {
+            return key.removePrefix(PROG_KEY_PREFIX) + SCOPE_LABEL
+        }
         val tool = scopedToolOf(key) ?: return key
         val verb = if (tool == "find_files") "search" else "read"
         return "agy may $verb files in phone storage ($tool)"
@@ -214,16 +222,18 @@ object PermissionPolicy {
         if (segments.size == 1) {
             return when (val v = verdictOf(shellCmd)) {
                 Verdict.Unsafe -> PolicyDecision.AlwaysAsk
-                Verdict.NotRemembered -> PolicyDecision.Ask(null)
+                Verdict.NotRemembered, Verdict.Unscoped -> PolicyDecision.Ask(null)
                 is Verdict.Safe -> rememberedOrAsk(listOf(v.program), options, allowList)
             }
         }
         // A pipeline counts only when every segment is itself a safe, read-only command; anything else
         // in a pipeline stays as before (complex: always asks).
-        val programs = segments.map { seg ->
-            (verdictOf(seg) as? Verdict.Safe)?.program ?: return PolicyDecision.AlwaysAsk
+        val verdicts = segments.map { seg ->
+            verdictOf(seg).takeIf { it is Verdict.Safe || it == Verdict.Unscoped } ?: return PolicyDecision.AlwaysAsk
         }
-        if (segments.size > MAX_PIPE_SEGMENTS) return PolicyDecision.Ask(null)
+        if (segments.size > MAX_PIPE_SEGMENTS) return PolicyDecision.AlwaysAsk
+        if (Verdict.Unscoped in verdicts) return PolicyDecision.Ask(null)
+        val programs = verdicts.map { (it as Verdict.Safe).program }
         return rememberedOrAsk(programs.distinct(), options, allowList)
     }
 
@@ -263,7 +273,47 @@ object PermissionPolicy {
         ) {
             return Verdict.NotRemembered
         }
+        if (!argsAreScoped(simple)) return Verdict.Unscoped
         return Verdict.Safe(simple.program)
+    }
+
+    /** Programs that read files or directories; their "Always allow" covers phone storage only. */
+    private val FILE_READING_PROGRAMS = setOf(
+        "ls", "cat", "head", "tail", "wc", "stat", "du", "grep", "realpath", "sort", "uniq", "nl",
+    )
+    private val SCOPE_LABEL = " (phone storage only)"
+    private val FLAG_DOT_PATH_RE = Regex("^-[A-Za-z]*\\.")
+    private val GREP_RECURSIVE_RE = Regex("^-[A-Za-z0-9]*[rRd]")
+
+    /**
+     * Owner policy: secrets are never auto-shared. Every path-like argument (contains `/`, or starts with
+     * `.` or `~`) must be relative without dot segments, or a plain shared-storage path; recursive grep
+     * must name its directory (bare `grep -r` searches the relay's cwd, Termux home).
+     */
+    private fun argsAreScoped(cmd: SimpleCommand): Boolean {
+        for (arg in cmd.args) {
+            if (arg.startsWith("-")) {
+                if ('/' in arg || FLAG_DOT_PATH_RE.containsMatchIn(arg)) return false
+                continue
+            }
+            if (!isScopedPathArg(arg)) return false
+        }
+        if (cmd.program == "grep" && cmd.args.any { GREP_RECURSIVE_RE.containsMatchIn(it) }) {
+            if (cmd.args.none { !it.startsWith("-") && it.startsWith("/") }) return false
+        }
+        return true
+    }
+
+    private fun isScopedPathArg(arg: String): Boolean {
+        if (arg.startsWith("~")) return false
+        if ('/' !in arg && !arg.startsWith(".")) return true
+        if (arg.startsWith("/")) {
+            // Shared storage holds no device nodes, so `/sdcard/dev/x` is a plain folder.
+            val p = if (arg.length > 1 && arg.endsWith("/")) arg.dropLast(1) else arg
+            return isSharedStoragePath(p)
+        }
+        if ("/dev/" in arg || arg.endsWith("/dev")) return false
+        return arg.split('/').none { it.startsWith(".") || it.startsWith("~") }
     }
 
     private val SORT_FLAGS_RE = Regex("^-[bdfghiMnRrsuVcz]+$")
@@ -325,6 +375,7 @@ object PermissionPolicy {
     // ---- File reads in shared storage ----
 
     private const val TOOL_KEY_PREFIX = "tool:"
+    private const val PROG_KEY_PREFIX = "prog:"
     private const val SHARED_KEY_SUFFIX = "@shared"
     private val SHARED_ROOTS = listOf("/sdcard", "/storage/emulated/0")
 

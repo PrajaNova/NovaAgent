@@ -635,8 +635,9 @@ class PermissionPolicyTest {
             PolicyDecision.AutoAllow("allow_once"),
             PermissionPolicy.decide(phoneShellReq("cat /sdcard/dev/notes.txt"), allow),
         )
+        // Outside shared storage: Allow once only (shell reads are scoped to phone storage).
         assertEquals(
-            PolicyDecision.AutoAllow("allow_once"),
+            PolicyDecision.Ask(null),
             PermissionPolicy.decide(phoneShellReq("cat /devfoo"), allow),
         )
     }
