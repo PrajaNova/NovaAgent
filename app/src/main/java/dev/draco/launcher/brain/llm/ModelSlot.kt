@@ -63,6 +63,7 @@ class ModelSlot(
     // Of [evicting], those switching to another model: a new turn waits for them instead of failing.
     private var switching = 0
     private val evictions = MutableStateFlow(0)
+    private val switches = MutableStateFlow(0)
     private val generations = mutableSetOf<Generation>()
     private val activeCount = MutableStateFlow(0)
     private var active: Int
@@ -131,6 +132,7 @@ class ModelSlot(
                 synchronized(lock) { generations += gen }
                 try {
                     val model = lease()
+                    gen.leased = true
                     try {
                         block(model)
                     } finally {
@@ -157,11 +159,14 @@ class ModelSlot(
             evicting++
             if (reason == EvictReason.SWITCH) switching++
             evictions.value = evicting
+            switches.value = switching
             cancelUnloadTimer()
             generations.toList()
         }
         try {
             for (gen in running) {
+                // A turn still waiting for a lease isn't using the old model: a switch lets it wait on.
+                if (reason == EvictReason.SWITCH && !gen.leased) continue
                 gen.evicted = reason
                 gen.job?.cancel()
             }
@@ -179,11 +184,20 @@ class ModelSlot(
                 evicting--
                 if (reason == EvictReason.SWITCH) switching--
                 evictions.value = evicting
+                switches.value = switching
                 if (evicting == 0 && !llm.loaded && transition == null) {
                     _state.value = SlotState.Unloaded
                 }
             }
         }
+    }
+
+    /**
+     * Returns once no switch to another model is in progress, so a turn reads the new active model (its file
+     * and its prompt style) rather than the one being replaced.
+     */
+    suspend fun awaitSwitch() {
+        switches.first { it == 0 }
     }
 
     /**
@@ -350,6 +364,7 @@ class ModelSlot(
     private class Generation {
         var job: Job? = null
         @Volatile var evicted: EvictReason? = null
+        @Volatile var leased = false
     }
 
     enum class EvictReason { SWITCH, DELETE }

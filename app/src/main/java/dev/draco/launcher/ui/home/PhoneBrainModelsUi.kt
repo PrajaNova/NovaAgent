@@ -188,7 +188,10 @@ private fun AddModelDialog(phoneBrain: PhoneBrainSettings, onDone: () -> Unit) {
     val style = picked ?: PromptStyle.guess("$link $name")
     // While saving, the dialog stays: closing it would cancel the save between the model and its token.
     GlassDialog("Add a model", "A download link to a .litertlm file.", onDismiss = { if (!busy) onDone() }, body = {
-        LabeledField("Link", link, { link = it; error = null }, placeholder = "https://…/model.litertlm")
+        LabeledField(
+            "Link", link, { link = it; error = null },
+            placeholder = "https://…/model.litertlm", keyboardType = KeyboardType.Uri,
+        )
         LabeledField("Name (optional)", name, { name = it })
         LabeledField("Hugging Face token (optional)", token, { token = it }, secret = true)
         StylePicker(style) { picked = it }
@@ -267,6 +270,7 @@ private fun LabeledField(
     onChange: (String) -> Unit,
     placeholder: String = "",
     secret: Boolean = false,
+    keyboardType: KeyboardType = KeyboardType.Text,
 ) {
     val g = LocalGlass.current
     val shape = RoundedCornerShape(10.dp)
@@ -289,7 +293,7 @@ private fun LabeledField(
                 keyboardOptions = if (secret) {
                     KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false)
                 } else {
-                    KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false)
+                    KeyboardOptions(keyboardType = keyboardType)
                 },
                 modifier = Modifier.fillMaxWidth(),
             )

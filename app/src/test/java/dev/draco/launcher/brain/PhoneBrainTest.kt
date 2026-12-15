@@ -7,6 +7,7 @@ import dev.draco.launcher.agent.Source
 import dev.draco.launcher.agent.ToolRegistry
 import dev.draco.launcher.agent.TurnAction
 import dev.draco.launcher.agent.TurnEvent
+import dev.draco.launcher.brain.dialect.GemmaDialect
 import dev.draco.launcher.brain.dialect.QwenDialect
 import dev.draco.launcher.brain.models.BuiltInModels
 import dev.draco.launcher.brain.llm.FakeLlm
@@ -503,6 +504,39 @@ class PhoneBrainTest {
             ),
             events,
         )
+    }
+
+    @Test
+    fun aTurnSentDuringASwitchUsesTheNewModelsStyle() = runTest {
+        var gemma = false
+        val llm = FakeLlm(script = { TokenScript(listOf("ok")) })
+        val slot = ModelSlot(
+            modelFile = { if (gemma) File("/models/gemma.litertlm") else modelFile },
+            llm = llm,
+            scope = backgroundScope,
+            foreground = true,
+            io = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler),
+        )
+        val styles = mutableListOf<String>()
+        val phoneBrain = PhoneBrain(
+            parser = parser,
+            slot = slot,
+            clock = { now },
+            dialect = { (if (gemma) "gemma" else "qwen").also { styles += it }.let { if (gemma) GemmaDialect else QwenDialect } },
+            registry = ToolRegistry(emptyList()),
+        )
+        val switchGate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val switching = launch { slot.evict(ModelSlot.EvictReason.SWITCH) { switchGate.await(); gemma = true } }
+        runCurrent()
+        val events = mutableListOf<TurnEvent>()
+        val turn = launch { phoneBrain.run(1L, "hello", emptyList()).collect { events += it } }
+        advanceTimeBy(2_000); runCurrent()
+        switchGate.complete(Unit)
+        switching.join(); turn.join()
+
+        assertEquals(listOf("gemma"), styles)
+        assertEquals(File("/models/gemma.litertlm"), llm.loadedFile)
+        assertTrue(events.any { it is TurnEvent.TextDelta })
     }
 
     @Test

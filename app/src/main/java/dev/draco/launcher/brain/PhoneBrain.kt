@@ -93,6 +93,8 @@ class PhoneBrain(
             emit(TurnEvent.Done)
             return@flow
         }
+        // A switch in progress decides which model (and prompt style) this turn uses: wait for it first.
+        slot.awaitSwitch()
         if (!slot.available()) {
             emit(unavailable(LlmError.NotDownloaded()))
             return@flow
