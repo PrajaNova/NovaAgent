@@ -138,18 +138,18 @@ class ModelSlot(
                 }
             }
         } catch (e: CancellationException) {
-            if (!gen.evicted) throw e
+            val reason = gen.evicted ?: throw e
             currentCoroutineContext().ensureActive()
-            throw LlmError.GenerationFailed(Evicted())
+            throw LlmError.GenerationFailed(Evicted(reason))
         }
     }
 
     /**
-     * Unloads the model now and keeps it out while [block] runs (e.g. deleting the model file): any
+     * Unloads the model now and keeps it out while [block] runs (e.g. deleting or switching the model): any
      * generation is cancelled (its caller gets [LlmError.GenerationFailed]), a load in progress is
      * awaited and undone, and uses during [block] fail with [LlmError.NotDownloaded] instead of loading.
      */
-    suspend fun <T> evict(block: suspend () -> T): T {
+    suspend fun <T> evict(reason: EvictReason = EvictReason.DELETE, block: suspend () -> T): T {
         val running = synchronized(lock) {
             evicting++
             cancelUnloadTimer()
@@ -157,7 +157,7 @@ class ModelSlot(
         }
         try {
             for (gen in running) {
-                gen.evicted = true
+                gen.evicted = reason
                 gen.job?.cancel()
             }
             activeCount.first { it == 0 } // no new leases start while evicting
@@ -334,11 +334,16 @@ class ModelSlot(
 
     private class Generation {
         var job: Job? = null
-        @Volatile var evicted = false
+        @Volatile var evicted: EvictReason? = null
     }
 
-    /** Why a generation stopped: [evict] removed the model. */
-    internal class Evicted : CancellationException("The phone brain was removed")
+    enum class EvictReason { SWITCH, DELETE }
+
+    /** Why a generation stopped: [evict] switched or removed the model. */
+    internal class Evicted(val reason: EvictReason = EvictReason.DELETE) :
+        CancellationException(
+            if (reason == EvictReason.SWITCH) "The phone brain was switched" else "The phone brain was removed",
+        )
 
     companion object {
         /** Unload after this long idle in the background. */

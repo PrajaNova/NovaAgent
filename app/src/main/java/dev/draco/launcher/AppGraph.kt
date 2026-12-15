@@ -220,7 +220,7 @@ object AppGraph {
             download = { llmModels.download(id) },
             cancelDownload = { llmModels.cancel(id) },
             deleteModel = { llmModels.delete(id) },
-            evict = { block -> modelSlot.evict(block) },
+            evict = { block -> modelSlot.evict(ModelSlot.EvictReason.DELETE) { block() } },
             // No network info → assume metered, so the user is asked rather than charged.
             metered = { appContext.getSystemService(ConnectivityManager::class.java)?.isActiveNetworkMetered ?: true },
             scope = agentScope,
@@ -241,7 +241,7 @@ object AppGraph {
 
     /** Switches the active phone-brain model, unloading any currently loaded or generating model first. */
     suspend fun useModel(id: String) {
-        modelSlot.evict { modelRegistry.setActive(id) }
+        modelSlot.evict(ModelSlot.EvictReason.SWITCH) { modelRegistry.setActive(id) }
     }
 
     private suspend fun recordPssPeak(file: File) {

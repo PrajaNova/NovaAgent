@@ -230,6 +230,7 @@ class HomeViewModel(
 
     /** One job per turn, so stopping one card never strands another turn's work (Stage 1 finding). */
     private val turnJobs = mutableMapOf<Long, Job>()
+    private var switchJob: Job? = null
 
     /** Turns whose engine flow is still being collected (until its Done/Failed). */
     private val engineTurns = mutableSetOf<Long>()
@@ -640,8 +641,35 @@ class HomeViewModel(
         when (action) {
             TurnAction.OPEN_PHONE_BRAIN_SETTINGS -> onOpenPhoneBrainSettings()
             TurnAction.USE_DEFAULT_MODEL -> {
-                viewModelScope.launch { useDefaultModel() }
+                if (switchJob?.isActive == true) return
+                val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+                    try {
+                        useDefaultModel()
+                        clearFailureAction(TurnAction.USE_DEFAULT_MODEL)
+                    } finally {
+                        if (switchJob === coroutineContext[Job]) switchJob = null
+                    }
+                }
+                switchJob = job
+                job.start()
             }
+        }
+    }
+
+    private fun clearFailureAction(action: TurnAction) {
+        local.update { l ->
+            var changed = false
+            val nextThread = l.thread.map { item ->
+                val stream = (item as? ThreadItem.AgentItem)?.card as? AgentCard.Stream
+                val failed = stream?.failed
+                if (failed?.action == action) {
+                    changed = true
+                    item.copy(card = stream.copy(failed = failed.copy(action = null)))
+                } else {
+                    item
+                }
+            }
+            if (changed) l.copy(thread = nextThread) else l
         }
     }
 
@@ -651,6 +679,7 @@ class HomeViewModel(
         engineTurns += turnId
         launchTurnJob(turnId) {
             try {
+                switchJob?.join()
                 engine.run(turnId, input, history).collect { ev -> onTurnEvent(turnId, input, ev) }
             } finally {
                 // Not if a retry already replaced this turn's job.

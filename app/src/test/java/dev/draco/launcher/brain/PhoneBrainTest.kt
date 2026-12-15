@@ -8,6 +8,7 @@ import dev.draco.launcher.agent.ToolRegistry
 import dev.draco.launcher.agent.TurnAction
 import dev.draco.launcher.agent.TurnEvent
 import dev.draco.launcher.brain.dialect.QwenDialect
+import dev.draco.launcher.brain.models.BuiltInModels
 import dev.draco.launcher.brain.llm.FakeLlm
 import dev.draco.launcher.brain.llm.LlmError
 import dev.draco.launcher.brain.llm.LlmRole
@@ -43,6 +44,7 @@ class PhoneBrainTest {
         contextTokens: Int = 2048,
         maxTokens: Int = 512,
         gate: suspend (File) -> LlmError? = { null },
+        modelId: suspend () -> String = { BuiltInModels.QWEN.id },
     ): PhoneBrain {
         val slot = ModelSlot(
             modelFile = { file },
@@ -61,6 +63,7 @@ class PhoneBrainTest {
             maxTokens = maxTokens,
             // Chat-only: tool schema budgets are covered in PhoneBrainToolsTest.
             registry = ToolRegistry(emptyList()),
+            modelId = modelId,
         )
     }
 
@@ -465,16 +468,71 @@ class PhoneBrainTest {
     }
 
     @Test
+    fun switchBeforeVisibleTextShowsStoppedNotDownload() = runTest {
+        var file: File? = modelFile
+        val llm = FakeLlm(script = { TokenScript(listOf("<think>thinking"), gapMs = 100, endless = true) })
+        val slot = ModelSlot(
+            modelFile = { file },
+            llm = llm,
+            scope = backgroundScope,
+            foreground = true,
+            io = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler),
+        )
+        val phoneBrain = PhoneBrain(
+            parser = parser,
+            slot = slot,
+            clock = { now },
+            dialect = { QwenDialect },
+            registry = ToolRegistry(emptyList()),
+        )
+        val events = mutableListOf<TurnEvent>()
+        val job = launch { phoneBrain.run(1L, "hello", emptyList()).collect { events += it } }
+        advanceTimeBy(1_000 + 150) // loaded + hidden <think> chunk emitted, no visible text yet
+        runCurrent()
+
+        slot.evict(ModelSlot.EvictReason.SWITCH) { file = File("/models/gemma.litertlm") }
+        job.join()
+
+        assertEquals(1, llm.loads)
+        assertEquals(1, llm.requests.size)
+        assertEquals(SlotState.Unloaded, slot.state.value)
+        assertEquals(
+            listOf(
+                TurnEvent.Status(PhoneBrain.LOADING),
+                TurnEvent.Failed(PhoneBrain.GENERATION_FAILED, retryable = true),
+            ),
+            events,
+        )
+    }
+
+    @Test
     fun notEnoughMemoryOffersQwen() = runTest {
         val llm = FakeLlm()
         val refusal = LlmError.NotEnoughMemory("Gemma 4 E4B", 7_520_000_000L, 3_880_000_000L)
-        val events = brain(llm, gate = { refusal }).run(1L, "hello", emptyList()).toList()
+        val events = brain(llm, gate = { refusal }, modelId = { "gemma" }).run(1L, "hello", emptyList()).toList()
 
         assertEquals(
             TurnEvent.Failed(
                 "Not enough free memory for Gemma 4 E4B (needs about 7.5 GB, 3.9 GB free)",
                 retryable = true,
                 action = TurnAction.USE_DEFAULT_MODEL,
+            ),
+            events.last(),
+        )
+        assertEquals(0, llm.loads)
+    }
+
+    @Test
+    fun qwenShortOfMemoryHasNoUseQwenButton() = runTest {
+        val llm = FakeLlm()
+        val refusal = LlmError.NotEnoughMemory("Qwen3 1.7B", 3_800_000_000L, 2_100_000_000L)
+        val events = brain(llm, gate = { refusal }, modelId = { BuiltInModels.QWEN.id }).run(1L, "hello", emptyList()).toList()
+
+        assertEquals(
+            TurnEvent.Failed(
+                "Not enough free memory for Qwen3 1.7B (needs about 3.8 GB, 2.1 GB free)",
+                retryable = true,
+                action = null,
             ),
             events.last(),
         )

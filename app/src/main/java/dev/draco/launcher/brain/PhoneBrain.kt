@@ -223,12 +223,12 @@ class PhoneBrain(
                     }
                     return@flow emit(TurnEvent.Failed(GENERATION_FAILED, retryable = !ranTool))
                 }
-                // Deleted from Settings mid-turn: treat as not downloaded (no reload, no retry).
-                val effective = if (error is LlmError.GenerationFailed && error.cause is ModelSlot.Evicted) {
-                    LlmError.NotDownloaded()
-                } else {
-                    error
+                val evicted = (error as? LlmError.GenerationFailed)?.cause as? ModelSlot.Evicted
+                if (evicted?.reason == ModelSlot.EvictReason.SWITCH) {
+                    return@flow emit(TurnEvent.Failed(GENERATION_FAILED, retryable = !ranTool))
                 }
+                // Deleted from Settings mid-turn: treat as not downloaded (no reload, no retry).
+                val effective = if (evicted != null) LlmError.NotDownloaded() else error
                 when (effective) {
                     is LlmError.ContextOverflow -> {
                         if (trimmed || turns.isEmpty()) {
@@ -402,12 +402,15 @@ class PhoneBrain(
     }
 
     /** The card for a model that can't run ([error] is NotDownloaded / LoadFailed / OutOfMemory / NotEnoughMemory). */
-    private fun unavailable(error: LlmError): TurnEvent.Failed =
+    private suspend fun unavailable(error: LlmError): TurnEvent.Failed =
         when (error) {
             is LlmError.NotDownloaded ->
                 TurnEvent.Failed(DOWNLOAD_MESSAGE, retryable = false, action = TurnAction.OPEN_PHONE_BRAIN_SETTINGS)
-            is LlmError.NotEnoughMemory ->
-                TurnEvent.Failed(error.message ?: OUT_OF_MEMORY, retryable = true, action = TurnAction.USE_DEFAULT_MODEL)
+            is LlmError.NotEnoughMemory -> TurnEvent.Failed(
+                error.message ?: OUT_OF_MEMORY,
+                retryable = true,
+                action = TurnAction.USE_DEFAULT_MODEL.takeIf { modelId() != BuiltInModels.QWEN.id },
+            )
             is LlmError.OutOfMemory -> TurnEvent.Failed(OUT_OF_MEMORY, retryable = true)
             is LlmError.LoadFailed -> TurnEvent.Failed(LOAD_FAILED, retryable = true)
             // Not routed here by run(); listed so a new error type must be placed deliberately.

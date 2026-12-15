@@ -421,6 +421,99 @@ class HomeViewModelTest {
         assertEquals(1, defaultModelUses)
     }
 
+    @Test fun retryWaitsForModelSwitch() = runTest(dispatcher) {
+        var runs = 0
+        val engine = object : TurnEngine {
+            override fun run(turnId: Long, input: String, history: List<ChatTurn>): Flow<TurnEvent> = flow {
+                runs++
+                if (runs == 1) {
+                    emit(
+                        TurnEvent.Failed(
+                            "Not enough free memory for Gemma (needs about 7.5 GB, 3.9 GB free)",
+                            retryable = true,
+                            action = dev.draco.launcher.agent.TurnAction.USE_DEFAULT_MODEL,
+                        ),
+                    )
+                } else {
+                    emit(TurnEvent.TextDelta("Paris"))
+                    emit(TurnEvent.Done)
+                }
+            }
+            override suspend fun cancel(turnId: Long) = Unit
+        }
+        val switchGate = CompletableDeferred<Unit>()
+        val repo = AppRepository(src, backgroundScope, dispatcher)
+        repo.start()
+        val vm = HomeViewModel(
+            repo, settings, actions, stats,
+            StubExecutor(),
+            engine = engine,
+            compute = dispatcher,
+            io = dispatcher,
+            useDefaultModel = { switchGate.await() },
+        )
+        runCurrent()
+
+        vm.openComposer(); vm.onQueryChange("capital of france"); runCurrent()
+        vm.onSubmit(); runCurrent()
+        val failedItem = vm.state.value.thread.last() as ThreadItem.AgentItem
+        val failedCard = failedItem.card as AgentCard.Stream
+        assertEquals(dev.draco.launcher.agent.TurnAction.USE_DEFAULT_MODEL, failedCard.failed?.action)
+        assertEquals(1, runs)
+
+        // Start switch, then tap Retry while switch is still in progress.
+        vm.onFailureAction(dev.draco.launcher.agent.TurnAction.USE_DEFAULT_MODEL); runCurrent()
+        vm.onRetry(failedItem.turnId); runCurrent()
+        assertEquals(1, runs)
+        assertTrue((vm.state.value.thread.last() as ThreadItem.AgentItem).card is AgentCard.Working)
+
+        // Once switch completes, the retried turn runs.
+        switchGate.complete(Unit); runCurrent()
+        assertEquals(2, runs)
+        val doneCard = (vm.state.value.thread.last() as ThreadItem.AgentItem).card as AgentCard.Stream
+        assertEquals("Paris", doneCard.text)
+        assertNull(doneCard.failed)
+    }
+
+    @Test fun switchingModelClearsFailureCardAction() = runTest(dispatcher) {
+        val engine = object : TurnEngine {
+            override fun run(turnId: Long, input: String, history: List<ChatTurn>): Flow<TurnEvent> = flow {
+                emit(
+                    TurnEvent.Failed(
+                        "Not enough free memory for Gemma (needs about 7.5 GB, 3.9 GB free)",
+                        retryable = true,
+                        action = dev.draco.launcher.agent.TurnAction.USE_DEFAULT_MODEL,
+                    ),
+                )
+            }
+            override suspend fun cancel(turnId: Long) = Unit
+        }
+        val switchGate = CompletableDeferred<Unit>()
+        val repo = AppRepository(src, backgroundScope, dispatcher)
+        repo.start()
+        val vm = HomeViewModel(
+            repo, settings, actions, stats,
+            StubExecutor(),
+            engine = engine,
+            compute = dispatcher,
+            io = dispatcher,
+            useDefaultModel = { switchGate.await() },
+        )
+        runCurrent()
+
+        vm.openComposer(); vm.onQueryChange("capital of france"); runCurrent()
+        vm.onSubmit(); runCurrent()
+        val before = (vm.state.value.thread.last() as ThreadItem.AgentItem).card as AgentCard.Stream
+        assertEquals(dev.draco.launcher.agent.TurnAction.USE_DEFAULT_MODEL, before.failed?.action)
+
+        vm.onFailureAction(dev.draco.launcher.agent.TurnAction.USE_DEFAULT_MODEL); runCurrent()
+        switchGate.complete(Unit); runCurrent()
+
+        val after = (vm.state.value.thread.last() as ThreadItem.AgentItem).card as AgentCard.Stream
+        assertNull(after.failed?.action)
+        assertTrue(after.failed!!.retryable)
+    }
+
     @Test fun nudgeShowsWhenTheModelIsMissing() = runTest(dispatcher) {
         phoneBrainMissing.value = true
         val vm = vm()
