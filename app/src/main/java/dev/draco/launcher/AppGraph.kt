@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import okhttp3.ConnectionSpec
 import okhttp3.OkHttpClient
 import java.time.LocalDateTime
 import dev.draco.launcher.agent.exec.SystemActions
@@ -42,6 +43,8 @@ import dev.draco.launcher.notes.NotesDb
 import dev.draco.launcher.notes.NotesRepository
 import dev.draco.launcher.notes.ReminderScheduler
 import dev.draco.launcher.settings.SettingsRepository
+import dev.draco.launcher.voice.VoiceController
+import dev.draco.launcher.voice.models.ModelManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -160,6 +163,33 @@ object AppGraph {
     val reminderScheduler: ReminderScheduler
         get() = schedulerFactory!!.value
 
+    private val modelHttp: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(MODEL_CONNECT_TIMEOUT_S, TimeUnit.SECONDS)
+            .readTimeout(MODEL_READ_TIMEOUT_S, TimeUnit.SECONDS)
+            .followSslRedirects(false)
+            .connectionSpecs(listOf(ConnectionSpec.MODERN_TLS))
+            .build()
+    }
+
+    private var modelManagerFactory: Lazy<ModelManager>? = null
+
+    /** Created on first use so voice model directories are not touched during app startup. */
+    val modelManager: ModelManager
+        get() = modelManagerFactory!!.value
+
+    private var voiceControllerFactory: Lazy<VoiceController>? = null
+
+    /** Created on first use so voice runtime loads lazily on first mic tap. */
+    val voiceController: VoiceController
+        get() = voiceControllerFactory!!.value
+
+    fun voiceControllerIfCreated(): VoiceController? =
+        voiceControllerFactory?.takeIf { it.isInitialized() }?.value
+
+    private const val MODEL_CONNECT_TIMEOUT_S = 30L
+    private const val MODEL_READ_TIMEOUT_S = 60L
+
     private lateinit var appContext: Application
 
     fun init(app: Application) {
@@ -187,6 +217,9 @@ object AppGraph {
             System::currentTimeMillis,
         )
         schedulerFactory = lazy { ReminderScheduler(WorkManager.getInstance(app)) }
+        modelManagerFactory = lazy { ModelManager(app, modelHttp, Dispatchers.IO, requireHttps = true) }
+        voiceControllerFactory?.takeIf { it.isInitialized() }?.value?.shutdown()
+        voiceControllerFactory = lazy { VoiceController(app, modelManager, scope) }
         toolExecutor = ToolExecutor(
             context = app,
             registry = toolRegistry,

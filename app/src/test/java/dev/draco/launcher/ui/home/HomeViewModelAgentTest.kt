@@ -328,9 +328,85 @@ class HomeViewModelAgentTest {
         val confirm = vm.state.value.card as AgentCard.Confirm
         assertEquals(listOf("Text Mom (+123): hi"), confirm.lines)
         assertTrue(executor.ran.isEmpty())
-        vm.onConfirm(vm.state.value.actionableTurnId!!); runCurrent()
+        confirmTool(vm, vm.state.value.actionableTurnId!!); runCurrent()
         assertEquals(listOf("Texting Mom"), executor.ran)
         assertEquals(AgentCard.Done("Texting Mom"), vm.state.value.card)
+    }
+
+    @Test fun standaloneConfirmIgnoresEarlyTap() = runTest(dispatcher) {
+        router.nextRoute = { _, _, _ ->
+            AgentOutcome.Actions(listOf(ToolCall("message", mapOf("who" to "mom", "text" to "hi"))), Source.LOCAL)
+        }
+        executor.nextPrepare = { listOf(PreparedStep.Ready("Text Mom: hi", needsConfirm = true) { "Texting Mom" }) }
+        val vm = vm()
+        vm.onQueryChange("text mom hi"); runCurrent()
+        vm.onSubmit(); runCurrent()
+        val turn = vm.state.value.actionableTurnId!!
+        assertEquals(testScheduler.currentTime, (vm.state.value.card as AgentCard.Confirm).shownAtMs)
+        vm.onConfirm(turn); runCurrent()
+        advanceTimeBy(PERMISSION_ARM_MS - 1)
+        vm.onConfirm(turn); runCurrent()
+        assertTrue(executor.ran.isEmpty())
+        assertTrue(vm.state.value.card is AgentCard.Confirm)
+        advanceTimeBy(1)
+        vm.onConfirm(turn); runCurrent()
+        assertEquals(listOf("Texting Mom"), executor.ran)
+    }
+
+    @Test fun standaloneConfirmRestampedOnResume() = runTest(dispatcher) {
+        router.nextRoute = { _, _, _ ->
+            AgentOutcome.Actions(listOf(ToolCall("message", mapOf("who" to "mom", "text" to "hi"))), Source.LOCAL)
+        }
+        executor.nextPrepare = { listOf(PreparedStep.Ready("Text Mom: hi", needsConfirm = true) { "Texting Mom" }) }
+        val vm = vm()
+        vm.onQueryChange("text mom hi"); runCurrent()
+        vm.onSubmit(); runCurrent()
+        val turn = vm.state.value.actionableTurnId!!
+        advanceTimeBy(PERMISSION_ARM_MS * 5)
+        vm.onResumed(); runCurrent()
+        assertEquals(testScheduler.currentTime, (vm.state.value.card as AgentCard.Confirm).shownAtMs)
+        vm.onConfirm(turn); runCurrent()
+        assertTrue(executor.ran.isEmpty())
+        advanceTimeBy(PERMISSION_ARM_MS)
+        vm.onConfirm(turn); runCurrent()
+        assertEquals(listOf("Texting Mom"), executor.ran)
+    }
+
+    @Test fun standaloneChooseContactIgnoresEarlyTap() = runTest(dispatcher) {
+        val momWork = ContactOption("Mom", "111", "Work")
+        router.nextRoute = { _, _, _ ->
+            AgentOutcome.Actions(listOf(ToolCall("message", mapOf("who" to "mom", "text" to "hi"))), Source.LOCAL)
+        }
+        executor.nextPrepare = { calls -> listOf(PreparedStep.ChooseContact(calls.first(), listOf(momWork))) }
+        executor.nextChosen = { _, opt ->
+            PreparedStep.Ready("Text ${opt.name}: hi", needsConfirm = true) { "Texting ${opt.name}" }
+        }
+        val vm = vm()
+        vm.onQueryChange("text mom hi"); runCurrent()
+        vm.onSubmit(); runCurrent()
+        val turn = vm.state.value.actionableTurnId!!
+        vm.onPickContact(turn, momWork); runCurrent()
+        assertTrue(vm.state.value.card is AgentCard.ChooseContact)
+        advanceTimeBy(PERMISSION_ARM_MS)
+        vm.onPickContact(turn, momWork); runCurrent()
+        val confirm = vm.state.value.card as AgentCard.Confirm
+        assertEquals(testScheduler.currentTime, confirm.shownAtMs)
+    }
+
+    @Test fun standaloneNeedsPermissionStampedAndRestampedOnResume() = runTest(dispatcher) {
+        router.nextRoute = { _, _, _ ->
+            AgentOutcome.Actions(listOf(ToolCall("message", mapOf("who" to "mom", "text" to "hi"))), Source.LOCAL)
+        }
+        executor.nextPrepare = {
+            listOf(PreparedStep.Unavailable("Allow contacts", "android.permission.READ_CONTACTS"))
+        }
+        val vm = vm()
+        vm.onQueryChange("text mom hi"); runCurrent()
+        vm.onSubmit(); runCurrent()
+        assertEquals(testScheduler.currentTime, (vm.state.value.card as AgentCard.NeedsPermission).shownAtMs)
+        advanceTimeBy(PERMISSION_ARM_MS * 3)
+        vm.onResumed(); runCurrent()
+        assertEquals(testScheduler.currentTime, (vm.state.value.card as AgentCard.NeedsPermission).shownAtMs)
     }
 
     @Test fun cancelDoesNothing() = runTest(dispatcher) {
@@ -520,7 +596,7 @@ class HomeViewModelAgentTest {
         assertEquals(listOf(momWork, momMobile), choose.options)
         assertEquals(1, choose.remaining.size)
 
-        vm.onPickContact(vm.state.value.actionableTurnId!!, momMobile); runCurrent()
+        pickToolContact(vm, vm.state.value.actionableTurnId!!, momMobile); runCurrent()
         val confirm = vm.state.value.card as AgentCard.Confirm
         assertEquals(listOf("Text Mom (222): hi", "Set timer for 1 min"), confirm.lines)
     }
@@ -644,7 +720,7 @@ class HomeViewModelAgentTest {
         vm.onSubmit(); runCurrent()
         val turnId = vm.state.value.actionableTurnId!!
 
-        vm.onConfirm(turnId)
+        confirmTool(vm, turnId)
         vm.onConfirm(turnId)
         runCurrent()
         assertTrue(vm.state.value.card is AgentCard.Working)
@@ -692,12 +768,12 @@ class HomeViewModelAgentTest {
         assertEquals(listOf(momWork, momMobile), choose1.options)
         assertEquals(1, prepareCalls)
 
-        vm.onPickContact(turnId, momMobile); runCurrent()
+        pickToolContact(vm, turnId, momMobile); runCurrent()
         val choose2 = vm.state.value.card as AgentCard.ChooseContact
         assertEquals(listOf(dadHome, dadCell), choose2.options)
         assertEquals(1, prepareCalls)
 
-        vm.onPickContact(turnId, dadCell); runCurrent()
+        pickToolContact(vm, turnId, dadCell); runCurrent()
         assertEquals(1, prepareCalls)
         val confirm = vm.state.value.card as AgentCard.Confirm
         assertEquals(
@@ -705,7 +781,7 @@ class HomeViewModelAgentTest {
             confirm.lines,
         )
 
-        vm.onConfirm(turnId); runCurrent()
+        confirmTool(vm, turnId); runCurrent()
         assertEquals(listOf("Timer set for 1 min", "Texting Mom", "Texting Dad"), executor.ran)
     }
 

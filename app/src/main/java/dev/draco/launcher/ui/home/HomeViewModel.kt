@@ -39,6 +39,9 @@ import dev.draco.launcher.ui.chat.MdBlockList
 import dev.draco.launcher.ui.chat.chatMediaOf
 import dev.draco.launcher.ui.chat.extractFileCardsFromText
 import dev.draco.launcher.ui.chat.normalizedPathKey
+import dev.draco.launcher.voice.SpeechTurnEvent
+import dev.draco.launcher.voice.VisibleVoiceCard
+import dev.draco.launcher.voice.VoiceChatHost
 import java.time.LocalDateTime
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -48,12 +51,17 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.DisposableHandle
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.consumeAsFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -76,6 +84,7 @@ sealed interface AgentCard {
         val canAskCloud: Boolean,
         val cloudName: String?,
         val input: String,
+        val moreOnScreen: Boolean = false,
     ) : AgentCard
     data class Done(val text: String, val collapsed: Boolean = false) : AgentCard
     data class Status(val text: String) : AgentCard
@@ -83,6 +92,10 @@ sealed interface AgentCard {
         val lines: List<String>,
         val steps: List<PreparedStep.Ready>,
         val cancelPrimary: Boolean = false,
+        val voiceConfirmable: Boolean = !cancelPrimary,
+        val id: Long = 0L,
+        /** [permissionClockMs] when shown standalone; taps count from [PERMISSION_ARM_MS] later. */
+        val shownAtMs: Long = 0L,
     ) : AgentCard
     data class ChooseContact(
         val call: ToolCall,
@@ -90,12 +103,16 @@ sealed interface AgentCard {
         val ready: List<PreparedStep.Ready> = emptyList(),
         val remaining: List<PreparedStep> = emptyList(),
         val input: String = "",
+        /** [permissionClockMs] when shown standalone; taps count from [PERMISSION_ARM_MS] later. */
+        val shownAtMs: Long = 0L,
     ) : AgentCard
     data class NeedsPermission(
         val permission: String,
         val message: String,
         val input: String,
         val requestSeq: Long = 0L,
+        /** [permissionClockMs] when shown standalone; taps count from [PERMISSION_ARM_MS] later. */
+        val shownAtMs: Long = 0L,
     ) : AgentCard
     data class Fallback(val message: String, val input: String) : AgentCard
 
@@ -122,6 +139,7 @@ sealed interface AgentCard {
         val status: String? = null,
         val failed: Failure? = null,
         val running: Boolean = true,
+        val moreOnScreen: Boolean = false,
     ) : AgentCard {
         data class Failure(val message: String, val retryable: Boolean)
 
@@ -275,6 +293,8 @@ data class HomeUiState(
     val relayHealth: RelayHealth = RelayHealth.DOWN,
     /** Some running turn shows an unanswered permission prompt: the thread stops following the bottom. */
     val permissionPending: Boolean = false,
+    /** True once [SettingsRepository.settings] has emitted the persisted settings. */
+    val settingsLoaded: Boolean = false,
 )
 
 class HomeViewModel(
@@ -294,7 +314,7 @@ class HomeViewModel(
     private val io: CoroutineDispatcher = Dispatchers.IO,
     private val uptimeMs: () -> Long = ::permissionClockMs,
     private val parseMarkdown: (String) -> List<MdBlock> = Markdown::parse,
-) : ViewModel() {
+) : ViewModel(), VoiceChatHost {
 
     private data class Local(
         val query: String = "",
@@ -302,13 +322,19 @@ class HomeViewModel(
         val composerOpen: Boolean = false,
         val thread: List<ThreadItem> = emptyList(),
         val actionableTurnId: Long? = null,
+        val actionableShownAtMs: Long = 0L,
         val chip: DrawerChip = DrawerChip.All,
         val menuFor: AppEntry? = null,
     )
 
     private val local = MutableStateFlow(Local())
     private var nextTurnId = 1L
+    private var cardSeq = 0L
     private var permissionRequestSeq = 0L
+
+    private val _speechTurns = MutableSharedFlow<SpeechTurnEvent>(extraBufferCapacity = 16)
+    override val speechTurns: kotlinx.coroutines.flow.Flow<SpeechTurnEvent> = _speechTurns.asSharedFlow()
+    private val speechChannels = mutableMapOf<Long, Channel<String>>()
 
     /** One job per turn, so stopping one card never strands another turn's work (Stage 1 finding). */
     private val turnJobs = mutableMapOf<Long, Job>()
@@ -386,7 +412,13 @@ class HomeViewModel(
             selectedChip = chip,
             gridApps = grid,
             menuFor = l.menuFor?.let { byId[it.id] },
+            settingsLoaded = true,
         )
+    }
+
+    fun dismissTalkHint() {
+        if (state.value.settings.talkHintShown) return
+        viewModelScope.launch { settingsRepository.setTalkHintShown(true) }
     }
 
     fun onQueryChange(q: String) {
@@ -400,19 +432,27 @@ class HomeViewModel(
             openApp(top)
             return
         }
-        submitHome(local.value.query)
+        submitHome(local.value.query, fromVoice = false)
     }
 
     /** Submits a transcribed voice prompt directly on home and returns its turn ID (or null if blank). */
-    fun submitVoice(text: String): Long? = submitHome(text)
+    override fun submitFromVoice(text: String): Long? = submitHome(text, fromVoice = true)
 
-    private fun submitHome(raw: String): Long? {
+    /** Submits a transcribed voice prompt directly on home and returns its turn ID (or null if blank). */
+    fun submitVoice(text: String): Long? = submitFromVoice(text)
+
+    private fun submitHome(raw: String, fromVoice: Boolean): Long? {
         val text = raw.trim()
         if (text.isEmpty()) return null
 
         val history = historyFrom(local.value.thread).takeLast(HISTORY_LIMIT)
         val turnId = nextTurnId++
         supersedeInFlight()
+        speechChannels[turnId] = Channel(Channel.UNLIMITED)
+        while (speechChannels.size > SPEECH_CHANNEL_LIMIT) {
+            val oldest = speechChannels.keys.firstOrNull { it != turnId } ?: break
+            speechChannels.remove(oldest)?.close()
+        }
         local.update {
             it.copy(
                 query = "",
@@ -421,11 +461,127 @@ class HomeViewModel(
                     ThreadItem.UserMsg(turnId, text) +
                     ThreadItem.AgentItem(turnId, AgentCard.Working(THINKING_TEXT)),
                 actionableTurnId = turnId,
+                actionableShownAtMs = uptimeMs(),
             )
         }
         _inputResets.update { it + 1 }
+        _speechTurns.tryEmit(SpeechTurnEvent(turnId, fromVoice = fromVoice))
         runTurn(turnId, text, history)
         return turnId
+    }
+
+    override fun currentSettings(): LauncherSettings = state.value.settings
+
+    override fun speechFlowFor(turnId: Long): kotlinx.coroutines.flow.Flow<String>? {
+        val ch = speechChannels[turnId] ?: return null
+        return flow {
+            try {
+                for (delta in ch) emit(delta)
+            } finally {
+                speechChannels.remove(turnId, ch)
+            }
+        }
+    }
+
+    override fun visibleVoiceCard(): VisibleVoiceCard? {
+        val l = local.value
+        val turnId = l.actionableTurnId ?: return null
+        val card = (l.thread.getOrNull(findAgentIndex(l.thread, turnId)) as? ThreadItem.AgentItem)?.card ?: return null
+        return when (card) {
+            is AgentCard.Confirm -> VisibleVoiceCard.Confirm(
+                turnId = turnId,
+                cardId = "confirm:$turnId:${card.id}",
+                shownAtMs = card.shownAtMs,
+                voiceConfirmable = card.voiceConfirmable,
+            )
+            is AgentCard.ChooseContact -> VisibleVoiceCard.Other(
+                turnId = turnId,
+                cardId = "contact:$turnId:${System.identityHashCode(card)}",
+                shownAtMs = card.shownAtMs,
+            )
+            is AgentCard.NeedsPermission -> VisibleVoiceCard.Other(
+                turnId = turnId,
+                cardId = "perm-req:$turnId:${card.requestSeq}",
+                shownAtMs = card.shownAtMs,
+            )
+            is AgentCard.Stream -> {
+                if (!card.running) return null
+                when (val tool = card.toolCard) {
+                    is AgentCard.Confirm -> VisibleVoiceCard.Confirm(
+                        turnId = turnId,
+                        cardId = "stream-confirm:$turnId:${tool.id}",
+                        shownAtMs = card.toolCardShownAtMs,
+                        voiceConfirmable = tool.voiceConfirmable,
+                    )
+                    is AgentCard.ChooseContact -> VisibleVoiceCard.Other(
+                        turnId = turnId,
+                        cardId = "stream-contact:$turnId:${System.identityHashCode(tool)}",
+                        shownAtMs = card.toolCardShownAtMs,
+                    )
+                    is AgentCard.NeedsPermission -> VisibleVoiceCard.Other(
+                        turnId = turnId,
+                        cardId = "stream-perm-req:$turnId:${tool.requestSeq}",
+                        shownAtMs = card.toolCardShownAtMs,
+                    )
+                    else -> {
+                        val prompt = card.permission?.takeIf { it.answer == null } ?: return null
+                        VisibleVoiceCard.Permission(
+                            turnId = turnId,
+                            cardId = "perm:$turnId:${prompt.req.requestId}",
+                            shownAtMs = prompt.shownAtMs,
+                            risky = prompt.risky,
+                        )
+                    }
+                }
+            }
+            else -> null
+        }
+    }
+
+    override fun confirmFromVoice(turnId: Long, expectedCardId: String): Boolean {
+        val visible = visibleVoiceCard() ?: return false
+        if (visible.turnId != turnId || visible.cardId != expectedCardId) return false
+        if (visible !is VisibleVoiceCard.Confirm || !visible.voiceConfirmable) return false
+        if (uptimeMs() - visible.shownAtMs < PERMISSION_ARM_MS) return false
+        if (agentCard(turnId) is AgentCard.Confirm) {
+            speechChannels[turnId]?.close()
+            speechChannels[turnId] = Channel(Channel.UNLIMITED)
+            _speechTurns.tryEmit(SpeechTurnEvent(turnId, fromVoice = true))
+        }
+        onConfirm(turnId)
+        return true
+    }
+
+    override fun cancelFromVoice(turnId: Long, expectedCardId: String): Boolean {
+        val visible = visibleVoiceCard() ?: return false
+        if (visible.turnId != turnId || visible.cardId != expectedCardId) return false
+        if (uptimeMs() - visible.shownAtMs < PERMISSION_ARM_MS) return false
+        onCancelCard(turnId)
+        return true
+    }
+
+    override fun denyPermissionFromVoice(turnId: Long, expectedCardId: String): Boolean {
+        val visible = visibleVoiceCard() ?: return false
+        if (visible.turnId != turnId || visible.cardId != expectedCardId) return false
+        if (visible !is VisibleVoiceCard.Permission) return false
+        if (uptimeMs() - visible.shownAtMs < PERMISSION_ARM_MS) return false
+        onPermissionChoice(turnId, PermissionChoice.DENY)
+        return true
+    }
+
+    override fun markMoreOnScreen(turnId: Long) {
+        local.update { l ->
+            val idx = findAgentIndex(l.thread, turnId)
+            if (idx < 0) return@update l
+            val item = l.thread[idx] as? ThreadItem.AgentItem ?: return@update l
+            val updated = when (val c = item.card) {
+                is AgentCard.Answer -> c.copy(moreOnScreen = true)
+                is AgentCard.Stream -> c.copy(moreOnScreen = true)
+                else -> return@update l
+            }
+            val nextThread = l.thread.toMutableList().apply { this[idx] = item.copy(card = updated) }
+            l.copy(thread = nextThread)
+        }
     }
 
     fun onAskCloud(turnId: Long) {
@@ -471,6 +627,7 @@ class HomeViewModel(
             return
         }
         val confirm = card as? AgentCard.Confirm ?: return
+        if (uptimeMs() - confirm.shownAtMs < PERMISSION_ARM_MS) return
         supersedeInFlight()
         setAgentCard(turnId, AgentCard.Working(WORKING_TEXT), actionable = turnId)
         launchTurnJob(turnId) {
@@ -506,6 +663,7 @@ class HomeViewModel(
             return
         }
         val choose = card as? AgentCard.ChooseContact ?: return
+        if (uptimeMs() - choose.shownAtMs < PERMISSION_ARM_MS) return
         supersedeInFlight()
         setAgentCard(turnId, AgentCard.Working(WORKING_TEXT), actionable = turnId)
         launchTurnJob(turnId) {
@@ -691,6 +849,7 @@ class HomeViewModel(
             }
             is TurnEvent.TextDelta -> {
                 if (ev.text.isNotEmpty()) {
+                    speechChannels[turnId]?.trySend(ev.text)
                     textBuffers.getOrPut(turnId) { StringBuilder() }.append(ev.text)
                     scheduleMarkdownParse(turnId, input)
                 } else if (card is AgentCard.Working) {
@@ -776,6 +935,7 @@ class HomeViewModel(
                         )
                     }
                     clearActionable(turnId)
+                    speechChannels[turnId]?.close()
                 }
             }
             is TurnEvent.Failed -> {
@@ -787,6 +947,8 @@ class HomeViewModel(
                 val finalText = bufferedText ?: stream?.text.orEmpty()
                 val finalBlocks = resolveFinalBlocks(finalText, alreadyParsed, stream?.blocks)
                 textBuffers.remove(turnId)
+                if (finalText.isEmpty()) speechChannels[turnId]?.trySend(ev.message)
+                speechChannels[turnId]?.close()
                 updateStream(turnId, input) {
                     if (!it.running) return@updateStream it
                     it.copy(
@@ -922,6 +1084,7 @@ class HomeViewModel(
     /** Marks a running card stopped: Working shows "Stopped"; a stream keeps its text with status "Stopped". */
     private fun markStopped(turnId: Long) {
         cancelTurnTools(turnId)
+        speechChannels[turnId]?.close()
         val alreadyParsed = parsedTextByTurn[turnId]
         val buffered = textBuffers.remove(turnId)?.toString()
         cancelMarkdownParse(turnId)
@@ -1048,7 +1211,7 @@ class HomeViewModel(
                     showToolCard(
                         turnId,
                         input,
-                        AgentCard.Confirm(listOf(step.description), listOf(step), cancelPrimary = cancelPrimary),
+                        AgentCard.Confirm(listOf(step.description), listOf(step), cancelPrimary = cancelPrimary, id = ++cardSeq),
                     )
                 } else if (pending.reply.isCompleted) {
                     finishActiveTool(turnId, input)
@@ -1213,7 +1376,7 @@ class HomeViewModel(
         }
         val ready = steps.filterIsInstance<PreparedStep.Ready>()
         if (ready.any { it.needsConfirm }) {
-            return AgentCard.Confirm(ready.map { it.description }, ready)
+            return AgentCard.Confirm(ready.map { it.description }, ready, id = ++cardSeq)
         }
         val texts = toolExecutor.runAll(ready)
         return AgentCard.Done(texts.filter { it.isNotBlank() }.joinToString("\n"))
@@ -1230,6 +1393,15 @@ class HomeViewModel(
 
     private fun finishTurn(turnId: Long, card: AgentCard) {
         clearMarkdownState(turnId)
+        val spoken = when (card) {
+            is AgentCard.Answer -> card.text
+            is AgentCard.Done -> card.text
+            is AgentCard.Confirm -> "Confirm: ${card.lines.joinToString(", ")}"
+            is AgentCard.Fallback -> card.message
+            else -> null
+        }
+        if (!spoken.isNullOrBlank()) speechChannels[turnId]?.trySend(spoken)
+        speechChannels[turnId]?.close()
         setAgentCard(
             turnId = turnId,
             card = card,
@@ -1245,21 +1417,23 @@ class HomeViewModel(
         actionable: Long? = null,
         clearActionableIfTerminal: Boolean = false,
     ) {
+        val shown = stampShown(card, uptimeMs())
         local.update { l ->
             val idx = findAgentIndex(l.thread, turnId)
             if (idx < 0) return@update l
             val nextThread = l.thread.toMutableList().apply {
-                this[idx] = ThreadItem.AgentItem(turnId, card)
+                this[idx] = ThreadItem.AgentItem(turnId, shown)
             }
             val nextActionable = when {
                 actionable != null -> actionable
                 clearActionableIfTerminal && l.actionableTurnId == turnId -> null
                 else -> l.actionableTurnId
             }
-            l.copy(thread = nextThread, actionableTurnId = nextActionable)
+            val nextShownAt = if (actionable != null && shown !is AgentCard.Stream) uptimeMs() else l.actionableShownAtMs
+            l.copy(thread = nextThread, actionableTurnId = nextActionable, actionableShownAtMs = nextShownAt)
         }
         if (turnId in engineTurns) {
-            engine.setToolAwaitingApproval(turnId, card is AgentCard.Stream && card.running && card.toolCard != null)
+            engine.setToolAwaitingApproval(turnId, shown is AgentCard.Stream && shown.running && shown.toolCard != null)
         }
     }
 
@@ -1310,6 +1484,8 @@ class HomeViewModel(
         lastParseAtMs.clear()
         parsedTextByTurn.clear()
         textBuffers.clear()
+        speechChannels.values.forEach { it.close() }
+        speechChannels.clear()
     }
 
     override fun onCleared() {
@@ -1322,6 +1498,8 @@ class HomeViewModel(
         lastParseAtMs.clear()
         parsedTextByTurn.clear()
         textBuffers.clear()
+        speechChannels.values.forEach { it.close() }
+        speechChannels.clear()
     }
 
     private fun AgentCard.isPending(): Boolean =
@@ -1429,7 +1607,12 @@ class HomeViewModel(
         local.update { l ->
             var changed = false
             val nextThread = l.thread.map { item ->
-                val stream = (item as? ThreadItem.AgentItem)?.card as? AgentCard.Stream
+                val card = (item as? ThreadItem.AgentItem)?.card
+                if (card is AgentCard.Confirm || card is AgentCard.ChooseContact || card is AgentCard.NeedsPermission) {
+                    changed = true
+                    return@map item.copy(card = stampShown(card, now))
+                }
+                val stream = card as? AgentCard.Stream
                 if (stream == null || !stream.running) return@map item
                 val restamped = restampGuards(stream, now)
                 if (restamped === stream) item
@@ -1438,8 +1621,21 @@ class HomeViewModel(
                     item.copy(card = restamped)
                 }
             }
-            if (changed) l.copy(thread = nextThread) else l
+            val restampActionable = l.actionableTurnId != null && l.actionableShownAtMs != now
+            if (changed || restampActionable) {
+                l.copy(thread = nextThread, actionableShownAtMs = if (l.actionableTurnId != null) now else l.actionableShownAtMs)
+            } else {
+                l
+            }
         }
+    }
+
+    /** Standalone Confirm / ChooseContact / NeedsPermission cards start their tap guard when shown. */
+    private fun stampShown(card: AgentCard, now: Long): AgentCard = when (card) {
+        is AgentCard.Confirm -> card.copy(shownAtMs = now)
+        is AgentCard.ChooseContact -> card.copy(shownAtMs = now)
+        is AgentCard.NeedsPermission -> card.copy(shownAtMs = now)
+        else -> card
     }
 
     private fun restampGuards(stream: AgentCard.Stream, now: Long): AgentCard.Stream {
@@ -1469,6 +1665,7 @@ class HomeViewModel(
 
     companion object {
         private const val HISTORY_LIMIT = 6
+        private const val SPEECH_CHANNEL_LIMIT = 8
         private const val DONE_DISMISS_MS = 3_000L
         private const val THINKING_TEXT = "Thinking…"
         private const val WORKING_TEXT = "Working…"

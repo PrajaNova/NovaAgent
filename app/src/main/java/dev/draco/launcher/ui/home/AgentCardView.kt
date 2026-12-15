@@ -176,17 +176,26 @@ fun AgentCardView(
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(card.text, color = g.fg, fontSize = 15.sp, lineHeight = 21.sp)
+                    if (card.moreOnScreen) {
+                        Spacer(Modifier.height(6.dp))
+                        Text("More on screen", color = g.fgMuted, fontSize = 12.sp)
+                    }
                     if (card.canAskCloud && card.cloudName != null) {
                         Spacer(Modifier.height(14.dp))
                         PillButton("Ask ${card.cloudName}", onClick = onAskCloud, primary = true)
                     }
                 }
 
-                is AgentCard.Confirm -> ConfirmBody(card, actionable, onConfirm, onCancel)
+                is AgentCard.Confirm ->
+                    ConfirmBody(card, actionable, onConfirm, onCancel, armed = rememberTapArmed(card, card.shownAtMs))
 
-                is AgentCard.ChooseContact -> ChooseContactBody(card, actionable, onPickContact, onCancel)
+                is AgentCard.ChooseContact -> ChooseContactBody(
+                    card, actionable, onPickContact, onCancel, armed = rememberTapArmed(card, card.shownAtMs),
+                )
 
-                is AgentCard.NeedsPermission -> NeedsPermissionBody(card, actionable, onRequestPermission, onCancel)
+                is AgentCard.NeedsPermission -> NeedsPermissionBody(
+                    card, actionable, onRequestPermission, onCancel, armed = rememberTapArmed(card, card.shownAtMs),
+                )
 
                 is AgentCard.Stream -> StreamCardBody(
                     card = card,
@@ -459,6 +468,11 @@ private fun StreamCardBody(
         MarkdownView(card.blocks)
     } else if (!card.running && card.text.isNotBlank()) {
         Text(card.text, color = g.fg, fontSize = 15.sp, lineHeight = 21.sp)
+    }
+
+    if (card.moreOnScreen) {
+        Spacer(Modifier.height(6.dp))
+        Text("More on screen", color = g.fgMuted, fontSize = 12.sp)
     }
 
     if (card.media.isNotEmpty()) {
