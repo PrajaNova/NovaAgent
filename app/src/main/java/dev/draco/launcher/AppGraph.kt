@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import okhttp3.ConnectionSpec
 import okhttp3.OkHttpClient
 import java.time.LocalDateTime
 import dev.draco.launcher.agent.exec.SystemActions
@@ -165,6 +166,8 @@ object AppGraph {
         OkHttpClient.Builder()
             .connectTimeout(MODEL_CONNECT_TIMEOUT_S, TimeUnit.SECONDS)
             .readTimeout(MODEL_READ_TIMEOUT_S, TimeUnit.SECONDS)
+            .followSslRedirects(false)
+            .connectionSpecs(listOf(ConnectionSpec.MODERN_TLS))
             .build()
     }
 
@@ -204,7 +207,7 @@ object AppGraph {
             System::currentTimeMillis,
         )
         schedulerFactory = lazy { ReminderScheduler(WorkManager.getInstance(app)) }
-        modelManagerFactory = lazy { ModelManager(app, modelHttp, Dispatchers.IO) }
+        modelManagerFactory = lazy { ModelManager(app, modelHttp, Dispatchers.IO, requireHttps = true) }
         toolExecutor = ToolExecutor(
             context = app,
             registry = toolRegistry,
