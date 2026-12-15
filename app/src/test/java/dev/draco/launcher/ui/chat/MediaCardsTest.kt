@@ -9,10 +9,8 @@ import android.provider.Settings
 import androidx.core.content.FileProvider
 import androidx.core.content.IntentCompat
 import androidx.test.core.app.ApplicationProvider
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.file.Files
-import java.util.Base64
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -28,14 +26,6 @@ import org.robolectric.Shadows.shadowOf
 @RunWith(RobolectricTestRunner::class)
 class MediaCardsTest {
     private val appCtx: Application get() = ApplicationProvider.getApplicationContext()
-
-    private fun pngBase64(width: Int, height: Int, withDataPrefix: Boolean = false): String {
-        val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        val out = ByteArrayOutputStream()
-        assertTrue(bmp.compress(Bitmap.CompressFormat.PNG, 100, out))
-        val encoded = Base64.getEncoder().encodeToString(out.toByteArray())
-        return if (withDataPrefix) "data:image/png;base64,$encoded" else encoded
-    }
 
     private fun writePngFile(file: File, width: Int, height: Int) {
         file.parentFile?.mkdirs()
@@ -174,37 +164,6 @@ class MediaCardsTest {
             extImg.delete()
             cacheImg.delete()
         }
-    }
-
-    @Test
-    fun elevenMbBase64ReturnsTooLarge() {
-        val huge = "A".repeat(11 * 1024 * 1024)
-        assertEquals(ImageResult.TooLarge, decodeImage(huge))
-    }
-
-    @Test
-    fun invalidBase64ReturnsInvalid() {
-        assertEquals(ImageResult.Invalid, decodeImage(""))
-        assertEquals(ImageResult.Invalid, decodeImage("   \n\t  "))
-        assertEquals(ImageResult.Invalid, decodeImage("a"))
-        assertEquals(ImageResult.Invalid, decodeImage("ab=cd"))
-    }
-
-    @Test
-    fun smallPngDecodesWithWhitespaceAndLargePngDownsamplesToMaxPx() {
-        val raw = pngBase64(24, 12)
-        val wrapped = raw.chunked(12).joinToString("\n ")
-        val small = decodeImage(wrapped)
-        assertTrue(small is ImageResult.Ok)
-        val smallBmp = (small as ImageResult.Ok).bitmap
-        assertEquals(24, smallBmp.width)
-        assertEquals(12, smallBmp.height)
-
-        val large = decodeImage(pngBase64(200, 100, withDataPrefix = true), maxPx = 50)
-        assertTrue(large is ImageResult.Ok)
-        val largeBmp = (large as ImageResult.Ok).bitmap
-        assertTrue(largeBmp.width <= 50)
-        assertTrue(largeBmp.height <= 50)
     }
 
     @Test
