@@ -8,7 +8,14 @@ import org.junit.Test
 class ToolRegistryTest {
     private val reg = ToolRegistry()
 
-    @Test fun has19Tools() { assertEquals(19, ToolRegistry().specs.size) }
+    @Test fun has20Tools() { assertEquals(20, ToolRegistry().specs.size) }
+
+    @Test fun findFilesNeedsNoQueryAndKnowsScreenshots() {
+        val reg = ToolRegistry()
+        assertNull(reg.validate(ToolCall("find_files", mapOf("kind" to "screenshot"))))
+        assertNull(reg.validate(ToolCall("find_files", emptyMap())))
+        assertNull(reg.validate(ToolCall("open_file", mapOf("path" to "/storage/emulated/0/DCIM/a.jpg"))))
+    }
     @Test fun validTimer() { assertNull(reg.validate(ToolCall("set_timer", mapOf("seconds" to "600")))) }
     @Test fun rejectsUnknownTool() { assertNotNull(reg.validate(ToolCall("hack", emptyMap()))) }
     @Test fun rejectsMissingRequired() { assertNotNull(reg.validate(ToolCall("message", mapOf("who" to "mom")))) }
@@ -44,14 +51,14 @@ class ToolRegistryTest {
         assertNull(reg.validate(ToolCall("list_notes", emptyMap())))
     }
     @Test fun deleteNoteIsConfirm() { assertEquals(Risk.CONFIRM, reg.spec("delete_note")!!.risk) }
-    @Test fun uniqueToolNames() { assertEquals(19, reg.specs.map { it.name }.toSet().size) }
+    @Test fun uniqueToolNames() { assertEquals(20, reg.specs.map { it.name }.toSet().size) }
 
     @Test fun phoneToolSchemas() {
         assertNull(reg.validate(ToolCall("find_files", mapOf("query" to "invoice"))))
         assertNull(reg.validate(ToolCall("find_files", mapOf("query" to "x", "folder" to "Download", "kind" to "PDF"))))
         assertNotNull(reg.validate(ToolCall("find_files", mapOf("query" to "x", "folder" to "Android"))))
         assertNotNull(reg.validate(ToolCall("find_files", mapOf("query" to "x", "kind" to "exe"))))
-        assertNotNull(reg.validate(ToolCall("find_files", emptyMap())))
+        assertNull(reg.validate(ToolCall("find_files", emptyMap()))) // no query: list the newest files
         assertNull(reg.validate(ToolCall("read_file", mapOf("path" to "/sdcard/Download/a.txt"))))
         assertNotNull(reg.validate(ToolCall("read_file", mapOf("path" to " "))))
         assertNull(reg.validate(ToolCall("device_info", emptyMap())))

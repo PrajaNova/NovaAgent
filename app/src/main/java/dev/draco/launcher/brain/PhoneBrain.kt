@@ -77,6 +77,8 @@ class PhoneBrain(
     private val toolTimeoutMs: Long = AgentEngine.TOOL_APPROVAL_TIMEOUT_MS,
     private val minFreeTokens: Int = MIN_FREE_TOKENS,
     private val acceptedTimeoutMs: Long = ACCEPTED_TIMEOUT_MS,
+    /** Debug builds: the offered tools, the model's raw output and the parsed call, per round. */
+    private val trace: (String) -> Unit = {},
 ) : PhoneTurns {
     /** Bounded LRU set of SHA-256 hashes of trimmed visible replies from tainted turns. */
     private val taintedReplies = object : LinkedHashMap<String, Unit>(MAX_TAINTED_REPLIES + 1, 0.75f, true) {
@@ -94,7 +96,9 @@ class PhoneBrain(
             emitAll(unavailable(input, history, LlmError.NotDownloaded()))
             return@flow
         }
-        val system = Prompts.system(now, offeredTools(now, input, history))
+        val offered = offeredTools(now, input, history)
+        trace("turn=$turnId tools=${offered.joinToString(",") { it.name }}")
+        val system = Prompts.system(now, offered)
         // This turn's tool exchange after the user's message: the model's call, then the result.
         val exchange = ArrayList<LlmTurn>()
         fun request(h: List<LlmTurn>): LlmRequest =
@@ -151,7 +155,12 @@ class PhoneBrain(
                     emitted = true
                 }
                 val error = try {
-                    slot.generate(request(turns)).collect { chunk -> show(calls.feed(fakeResults.feed(think.feed(chunk)))) }
+                    val raw = StringBuilder()
+                    slot.generate(request(turns)).collect { chunk ->
+                        raw.append(chunk)
+                        show(calls.feed(fakeResults.feed(think.feed(chunk))))
+                    }
+                    trace("turn=$turnId raw=${raw.toString().replace("\n", "\\n")}")
                     show(calls.feed(fakeResults.feed(think.flush())))
                     show(calls.feed(fakeResults.flush()))
                     show(calls.flush())
@@ -162,6 +171,7 @@ class PhoneBrain(
                 if (error == null) {
                     val body = calls.call
                     val call = body?.let(ToolCallParser::parse)
+                    if (body != null) trace("turn=$turnId call=${call?.tool} args=${call?.args} body=${body.take(200)}")
                     if (body != null && call != null) {
                         if (rounds == MAX_TOOL_ROUNDS) {
                             if (!shown) say(TOO_MANY_STEPS)
@@ -446,8 +456,8 @@ class PhoneBrain(
         private const val MAX_TAINTED_REPLIES = 32
         private const val HEX = "0123456789abcdef"
 
-        /** Card-free whatever came before: they only read. */
-        private val READ_ONLY_TOOLS = setOf("find_files", "read_file", "list_notes", "device_info")
+        /** Card-free whatever came before: they only read, or show a photo, video, audio file or PDF. */
+        private val READ_ONLY_TOOLS = setOf("find_files", "read_file", "open_file", "list_notes", "device_info")
 
         /** Their output is user data the model could be steered by; later actions in the turn need a card. */
         private val TAINTING_TOOLS = setOf("find_files", "read_file", "list_notes")

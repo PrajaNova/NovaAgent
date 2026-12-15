@@ -58,7 +58,7 @@ class ClaudeBackendTest {
         assertEquals("default", body["fallbacks"]!!.jsonPrimitive.content)
         assertEquals(4096, body["max_tokens"]!!.jsonPrimitive.content.toInt())
         val tools = body["tools"]!!.jsonArray
-        assertEquals(19, tools.size)
+        assertEquals(20, tools.size)
         val timer = tools.first { it.jsonObject["name"]!!.jsonPrimitive.content == "set_timer" }.jsonObject
         val schema = timer["input_schema"]!!.jsonObject
         assertEquals("integer", schema["properties"]!!.jsonObject["seconds"]!!.jsonObject["type"]!!.jsonPrimitive.content)

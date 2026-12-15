@@ -29,7 +29,8 @@ object Prompts {
         if (tools.isEmpty()) return chat
         // The shape of Qwen3's chat-template tools block (parsed on the phone in the speed test), minus the
         // {"type":"function"} wrapper, "type":"object", string types and spaces to save context.
-        return chat + "\n\n# Tools\n\nFunction signatures are within <tools></tools> XML tags:\n<tools>\n" +
+        val hints = if (tools.any { it.name == "find_files" }) "\n" + FILE_HINTS else ""
+        return chat + hints + "\n\n# Tools\n\nFunction signatures are within <tools></tools> XML tags:\n<tools>\n" +
             tools.joinToString("\n") { schema(it) } +
             "\n</tools>\n\nTo call a function, return a json object with the function name and arguments " +
             "within <tool_call></tool_call> XML tags:\n<tool_call>\n" +
@@ -76,7 +77,7 @@ object Prompts {
     private val CORE_TOOLS = setOf("open_app", "set_alarm", "set_timer", "web_search")
 
     /** Names whose meaning or format isn't obvious to the model, so their description is kept. */
-    private val UNCLEAR_PARAMS = setOf("who", "path")
+    private val UNCLEAR_PARAMS = setOf("who", "path", "query", "folder")
 
     private fun words(vararg w: String) = Regex("\\b(${w.joinToString("|")})", RegexOption.IGNORE_CASE)
 
@@ -84,7 +85,7 @@ object Prompts {
     // a tiny classifier if Task 7 shows missed tools.
     private val INTENTS: List<Pair<Regex, List<String>>> = listOf(
         words("file", "pdf", "doc", "photo", "picture", "image", "download", "read", "csv", "txt", "screenshot") to
-            listOf("find_files", "read_file"),
+            listOf("find_files", "open_file", "read_file"),
         words("battery", "storage", "space", "charg", "temperature", "android version", "phone") to listOf("device_info"),
         words("wifi", "wi-fi", "bluetooth", "dark", "mobile data", "data", "airplane", "hotspot", "rotat", "turn on", "turn off", "switch") to
             listOf("toggle", "open_settings"),
@@ -105,7 +106,28 @@ object Prompts {
 
     private const val NO_TOOLS =
         "You can't change settings or use apps yet; if asked, say so in one line and suggest how the user can do it."
+    // Small models drift into "Let me know how I can help" instead of acting; these rules are blunt on purpose.
     private const val WITH_TOOLS =
-        "Use a tool below when the user asks for something it can do; otherwise just answer. " +
-            "One tool at a time. Never say an action is done until its tool result says so."
+        "When a tool below can do what the user asks, call it right away. Don't ask what they mean, don't " +
+            "describe what you would do, and never say \"let me\" without calling the tool. If no tool fits, " +
+            "just answer. One tool at a time. Never say an action is done until its tool result says so."
+
+    /** Only when find_files is offered. Found files show as cards the user can tap. */
+    private val FILE_HINTS = """
+        Files: for photos, images, screenshots, PDFs, documents, videos or music, call find_files with "kind" set. Leave out "query" unless the user gave words from the file name; file names look like IMG_1234.jpg or Screenshot_20261215.jpg, so words like "photo" or "image" are not names. Leave out "folder" unless the user named one.
+        The files found are shown to the user as cards, so never copy file names or paths into your reply: say in one short sentence how many you found.
+        To open or show a file, call find_files, then call open_file with the first path in its result (the newest).
+        Example, user: show my screenshots
+        <tool_call>
+        {"name": "find_files", "arguments": {"kind": "screenshot"}}
+        </tool_call>
+        Example, user: open my latest photo
+        <tool_call>
+        {"name": "find_files", "arguments": {"kind": "image"}}
+        </tool_call>
+        and after the result:
+        <tool_call>
+        {"name": "open_file", "arguments": {"path": "/storage/emulated/0/DCIM/Camera/IMG_1234.jpg"}}
+        </tool_call>
+    """.trimIndent()
 }

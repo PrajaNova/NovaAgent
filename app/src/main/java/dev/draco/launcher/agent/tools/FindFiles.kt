@@ -36,9 +36,12 @@ class FindFiles(
         val base = root() ?: return FindResult.Found(emptyList())
         val folders = if (folder == null) FOLDERS else FOLDERS.filter { it.equals(folder, ignoreCase = true) }
         if (folders.isEmpty()) return FindResult.Found(emptyList())
+        // The kind's MIME filter runs in the query too, so an older match isn't cut off by [MAX_SCANNED].
+        val mime = kind?.let { mimeFilter(it) }
         val selection = "${MediaColumns.DISPLAY_NAME} LIKE ? ESCAPE '\\' AND ${MediaColumns.MIME_TYPE} IS NOT NULL AND (" +
-            folders.joinToString(" OR ") { "${MediaColumns.RELATIVE_PATH} LIKE ? ESCAPE '\\'" } + ")"
-        val args = arrayOf("%${escapeLike(name)}%") + folders.map { "${escapeLike(it)}/%" }
+            folders.joinToString(" OR ") { "${MediaColumns.RELATIVE_PATH} LIKE ? ESCAPE '\\'" } + ")" +
+            (mime?.let { " AND ${it.first}" } ?: "")
+        val args = arrayOf("%${escapeLike(name)}%") + folders.map { "${escapeLike(it)}/%" } + (mime?.second ?: emptyList())
         val out = ArrayList<FoundFile>()
         // The gate checks below still run: the query narrows rows, it doesn't vouch for them.
         query(selection, args)?.use { c ->
@@ -46,12 +49,12 @@ class FindFiles(
             while (out.size < MAX_RESULTS && scanned++ < MAX_SCANNED && c.moveToNext()) {
                 val display = c.getString(0) ?: continue
                 val rel = c.getString(1)?.trimEnd('/') ?: continue
-                val mime = c.getString(4).orEmpty()
+                val mimeType = c.getString(4).orEmpty()
                 if (!display.contains(name, ignoreCase = true)) continue
                 if (folders.none { rel.substringBefore('/').equals(it, ignoreCase = true) }) continue
-                if (kind != null && !kindMatches(kind, mime)) continue
+                if (kind != null && !kindMatches(kind, mimeType, rel, display)) continue
                 val file = gateSharedFile("${base.path}/$rel/$display", base) ?: continue
-                out += FoundFile(display, file.path, c.getLong(2), c.getLong(3) * 1000, mime)
+                out += FoundFile(display, file.path, c.getLong(2), c.getLong(3) * 1000, mimeType)
             }
         }
         return FindResult.Found(out)
@@ -59,7 +62,7 @@ class FindFiles(
 
     companion object {
         val FOLDERS = listOf("Download", "Documents", "Pictures", "DCIM", "Music", "Movies")
-        val KINDS = listOf("pdf", "image", "video", "audio", "doc")
+        val KINDS = listOf("pdf", "image", "screenshot", "video", "audio", "doc")
         val PROJECTION = arrayOf(
             MediaColumns.DISPLAY_NAME, MediaColumns.RELATIVE_PATH, MediaColumns.SIZE,
             MediaColumns.DATE_MODIFIED, MediaColumns.MIME_TYPE,
@@ -89,11 +92,22 @@ class FindFiles(
             )
         }
 
-        private fun kindMatches(kind: String, mime: String): Boolean {
+        /** SQL clause and args narrowing rows to [kind]; null for kinds checked only in [kindMatches]. */
+        private fun mimeFilter(kind: String): Pair<String, List<String>>? = when (kind.lowercase(Locale.US)) {
+            "pdf" -> "${MediaColumns.MIME_TYPE} = ?" to listOf("application/pdf")
+            "image", "screenshot" -> "${MediaColumns.MIME_TYPE} LIKE ?" to listOf("image/%")
+            "video" -> "${MediaColumns.MIME_TYPE} LIKE ?" to listOf("video/%")
+            "audio" -> "${MediaColumns.MIME_TYPE} LIKE ?" to listOf("audio/%")
+            else -> null
+        }
+
+        private fun kindMatches(kind: String, mime: String, rel: String, name: String): Boolean {
             val m = mime.lowercase(Locale.US)
             return when (kind.lowercase(Locale.US)) {
                 "pdf" -> m == "application/pdf"
                 "image" -> m.startsWith("image/")
+                "screenshot" -> m.startsWith("image/") &&
+                    (rel.split('/').any { it.equals("Screenshots", ignoreCase = true) } || name.startsWith("Screenshot", ignoreCase = true))
                 "video" -> m.startsWith("video/")
                 "audio" -> m.startsWith("audio/")
                 "doc" -> m == "application/pdf" || m.startsWith("text/") || m == "application/msword" ||

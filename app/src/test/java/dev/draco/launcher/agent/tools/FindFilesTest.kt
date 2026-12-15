@@ -66,6 +66,42 @@ class FindFilesTest {
         assertEquals(listOf("trip.pdf", "trip.docx"), found(finder(rows = rows).find("trip", null, "doc")).map { it.name })
     }
 
+    @Test fun blankQueryListsNewestOfThatKind() {
+        val f = finder {
+            cursor(
+                row("IMG_2.jpg", "DCIM/Camera/", 9, "image/jpeg"),
+                row("song.mp3", "Music/", 8, "audio/mpeg"),
+                row("IMG_1.png", "Pictures/", 7, "image/png"),
+            )
+        }
+        assertEquals(listOf("IMG_2.jpg", "IMG_1.png"), found(f.find("", null, "image")).map { it.name })
+        assertEquals("%%", lastArgs.first())
+    }
+
+    @Test fun screenshotKindMatchesScreenshotFoldersAndNames() {
+        val f = finder {
+            cursor(
+                row("Screenshot_20261215.jpg", "DCIM/Screenshots/", 9, "image/jpeg"),
+                row("IMG_1.jpg", "DCIM/Camera/", 8, "image/jpeg"),
+                row("Screenshot_x.png", "Pictures/", 7, "image/png"),
+                row("shot.png", "Pictures/Screenshots/", 6, "image/png"),
+            )
+        }
+        assertEquals(
+            listOf("Screenshot_20261215.jpg", "Screenshot_x.png", "shot.png"),
+            found(f.find("", null, "screenshot")).map { it.name },
+        )
+    }
+
+    @Test fun kindIsPushedIntoTheQuerySoOlderMatchesAreReached() {
+        finder { cursor() }.find("", null, "pdf")
+        assertTrue(lastSelection!!, "${MediaColumns.MIME_TYPE} = ?" in lastSelection!!)
+        assertTrue(lastArgs.toString(), "application/pdf" in lastArgs)
+        finder { cursor() }.find("", null, "image")
+        assertTrue(lastSelection!!, "${MediaColumns.MIME_TYPE} LIKE ?" in lastSelection!!)
+        assertTrue(lastArgs.toString(), "image/%" in lastArgs)
+    }
+
     @Test fun folderFilterIsCaseInsensitive() {
         val f = finder {
             cursor(row("a.txt", "Download/", 2, "text/plain"), row("a.txt", "Documents/", 1, "text/plain"))

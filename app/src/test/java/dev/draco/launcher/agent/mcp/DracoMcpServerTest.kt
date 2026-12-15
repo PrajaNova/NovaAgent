@@ -175,7 +175,7 @@ class DracoMcpServerTest {
     }
 
     @Test
-    fun toolsListHas19ToolsWithExpectedSchemas() = withServer { _, endpoint ->
+    fun toolsListHas20ToolsWithExpectedSchemas() = withServer { _, endpoint ->
         val (code, body) = post(
             endpoint.url,
             endpoint.token,
@@ -183,7 +183,7 @@ class DracoMcpServerTest {
         )
         assertEquals(200, code)
         val tools = json.parseToJsonElement(body).jsonObject["result"]!!.jsonObject["tools"]!!.jsonArray
-        assertEquals(19, tools.size)
+        assertEquals(20, tools.size)
 
         val setTimer = tools.first { it.jsonObject["name"]!!.jsonPrimitive.content == "set_timer" }.jsonObject
         val schema = setTimer["inputSchema"]!!.jsonObject

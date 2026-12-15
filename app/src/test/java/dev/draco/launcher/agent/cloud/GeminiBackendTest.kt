@@ -55,7 +55,7 @@ class GeminiBackendTest {
         assertTrue(req.path!!.endsWith(":generateContent"))
         val body = Json.parseToJsonElement(req.body.readUtf8()).jsonObject
         val decls = body["tools"]!!.jsonArray[0].jsonObject["functionDeclarations"]!!.jsonArray
-        assertEquals(19, decls.size)
+        assertEquals(20, decls.size)
         val timer = decls.first { it.jsonObject["name"]!!.jsonPrimitive.content == "set_timer" }.jsonObject
         val params = timer["parameters"]!!.jsonObject
         assertEquals("object", params["type"]!!.jsonPrimitive.content)

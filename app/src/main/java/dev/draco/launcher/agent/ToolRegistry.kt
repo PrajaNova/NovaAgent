@@ -70,12 +70,16 @@ val DEFAULT_TOOLS: List<ToolSpec> = listOf(
         listOf(str("text", "Reminder text"), ParamSpec("at", ParamType.DATETIME, "When, as yyyy-MM-ddTHH:mm local time")),
     ),
     ToolSpec(
-        "find_files", "Find files in shared storage by name, newest first (top 10).",
+        "find_files", "List the user's files, photos, screenshots and documents, newest first (top 10).",
         listOf(
-            str("query", "Part of the file name"),
-            enumP("folder", "Only this folder", FindFiles.FOLDERS, false),
-            enumP("kind", "Only this kind of file", FindFiles.KINDS, false),
+            str("query", "Words from the file name, only if the user gave one (e.g. invoice); leave out otherwise", false),
+            enumP("folder", "Only this folder; leave out unless the user names it", FindFiles.FOLDERS, false),
+            enumP("kind", "Kind of file", FindFiles.KINDS, false),
         ),
+    ),
+    ToolSpec(
+        "open_file", "Open a photo, screenshot, video, audio file or PDF on screen. Use a path from find_files.",
+        listOf(str("path", "Full path from find_files")),
     ),
     ToolSpec(
         "read_file", "Read a text, markdown, csv, json or PDF file from shared storage (first 8000 characters).",

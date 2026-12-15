@@ -90,8 +90,13 @@ class PhoneToolsExecutorTest {
             readFile = ReadFile(root = { root }, hasAccess = { access }, pdfText = { _, _ -> null }),
             device = { DeviceSnapshot(50, false, null, null, null, "16", "Pixel") },
             shizuku = shizuku,
+            sharedRoot = { root },
+            openFile = { f, _ -> opened += f.path; openOk },
         )
     }
+
+    private val opened = mutableListOf<String>()
+    private var openOk = true
 
     @After fun tearDown() = db.close()
 
@@ -111,6 +116,28 @@ class PhoneToolsExecutorTest {
         val s = one("find_files", "query" to "invoice") as Ready
         assertFalse(s.needsConfirm)
         assertTrue(exec.runAll(listOf(s)).single().contains("No files"))
+    }
+
+    @Test fun findFilesWithoutQueryListsByKind() = runTest {
+        val s = one("find_files", "kind" to "image") as Ready
+        assertFalse(s.needsConfirm)
+        assertTrue(exec.runAll(listOf(s)).single().contains("No"))
+    }
+
+    @Test fun openFileOpensASharedFileWithoutConfirm() = runTest {
+        File(root, "DCIM/Screenshots").mkdirs()
+        val f = File(root, "DCIM/Screenshots/Screenshot_1.jpg").apply { writeText("x") }
+        val s = one("open_file", "path" to f.path) as Ready
+        assertFalse(s.needsConfirm)
+        assertTrue(exec.runAll(listOf(s)).single().startsWith("Opened"))
+        assertEquals(listOf(f.canonicalPath), opened)
+    }
+
+    @Test fun openFileRefusesPathsOutsideSharedStorage() = runTest {
+        val outside = tmp.newFolder("outside").let { File(it, "a.jpg").apply { writeText("x") } }
+        assertTrue(one("open_file", "path" to outside.path) is Unavailable)
+        assertTrue(one("open_file", "path" to "${root.path}/Download/missing.jpg") is Unavailable)
+        assertTrue(opened.isEmpty())
     }
 
     @Test fun findFilesWithoutAccessAsksForAllFiles() = runTest {

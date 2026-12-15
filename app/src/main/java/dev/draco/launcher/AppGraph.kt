@@ -127,6 +127,7 @@ object AppGraph {
             fallback = commandRouter,
             fallbackAvailable = { nanoModel.status() == NanoStatus.AVAILABLE },
             registry = toolRegistry,
+            trace = { if (BuildConfig.DEBUG) Log.d("DracoBrain", it) },
         )
     }
 

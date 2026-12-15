@@ -27,6 +27,9 @@ import dev.draco.launcher.agent.tools.ShizukuAccess
 import dev.draco.launcher.agent.tools.ShizukuState
 import dev.draco.launcher.agent.tools.describe
 import dev.draco.launcher.agent.tools.describeFound
+import dev.draco.launcher.agent.tools.gateSharedFile
+import dev.draco.launcher.agent.tools.sharedRoot
+import dev.draco.launcher.ui.chat.openFileIntent
 import dev.draco.launcher.agent.tools.toggleCommand
 import dev.draco.launcher.agent.tools.toggleLabel
 import dev.draco.launcher.agent.tools.toggleSettingsIntent
@@ -35,6 +38,7 @@ import dev.draco.launcher.apps.AppRepository
 import dev.draco.launcher.apps.AppSearch
 import dev.draco.launcher.notes.NotesRepository
 import dev.draco.launcher.notes.ReminderScheduler
+import java.io.File
 import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneId
@@ -73,7 +77,10 @@ object ToolTexts {
     const val PDF_TOO_LARGE = "That PDF is over 40 MB, too big to read on the phone"
     const val DEVICE_INFO = "Check battery and storage"
 
-    fun findDesc(q: String) = "Find files: $q"
+    fun findDesc(q: String) = if (q.isBlank()) "Find files" else "Find files: $q"
+    fun openDesc(path: String) = "Open ${path.substringAfterLast('/')}"
+    fun opened(path: String) = "Opened ${path.substringAfterLast('/')}"
+    const val CANT_OPEN_KIND = "I can only open photos, videos, audio and PDFs"
     fun readDesc(path: String) = "Read ${path.substringAfterLast('/')}"
     fun unsupportedFile(reason: String) = "Can't read that file: $reason"
     fun toggleDesc(label: String, on: Boolean) = "Turn $label ${if (on) "on" else "off"}"
@@ -162,6 +169,12 @@ class ToolExecutor(
     private val readFile: ReadFile = ReadFile.create(context),
     private val device: DeviceProbe = AndroidDeviceProbe(context),
     private val shizuku: ShizukuAccess = RealShizuku(),
+    private val sharedRoot: () -> File? = ::sharedRoot,
+    /** Shows [file] (of MIME type) in its viewer; false if nothing can. */
+    private val openFile: (file: File, mime: String) -> Boolean = { file, mime ->
+        val intent = openFileIntent(context.applicationContext, file.path, mime)
+        intent != null && runCatching { context.applicationContext.startActivity(intent) }.isSuccess
+    },
 ) : StepExecutor {
     private val ctx = context.applicationContext
 
@@ -261,7 +274,8 @@ class ToolExecutor(
                 }
             }
             "remind" -> remind(a.getValue("text"), LocalDateTime.parse(a.getValue("at")), now)
-            "find_files" -> findStep(a.getValue("query"), a["folder"], a["kind"])
+            "find_files" -> findStep(a["query"].orEmpty().trim(), a["folder"], a["kind"])
+            "open_file" -> openStep(a.getValue("path"))
             "read_file" -> readStep(a.getValue("path"))
             "device_info" -> PreparedStep.Ready(ToolTexts.DEVICE_INFO, needsConfirm = false) {
                 withContext(io) { device.snapshot().describe() }
@@ -369,6 +383,16 @@ class ToolExecutor(
             }
         }
 
+    /** open_file: a photo, video, audio file or PDF in shared storage, shown in its viewer. */
+    private fun openStep(path: String): PreparedStep {
+        val file = gateSharedFile(path, sharedRoot()) ?: return PreparedStep.Unavailable(ToolTexts.NOT_SHARED)
+        if (!file.isFile) return PreparedStep.Unavailable(ToolTexts.FILE_NOT_FOUND)
+        val mime = viewableMime(file.name) ?: return PreparedStep.Unavailable(ToolTexts.CANT_OPEN_KIND)
+        return PreparedStep.Ready(ToolTexts.openDesc(file.path), needsConfirm = false) {
+            if (openFile(file, mime)) ToolTexts.opened(file.path) else ToolTexts.NO_APP_FOR_INTENT
+        }
+    }
+
     private suspend fun readStep(path: String): PreparedStep =
         when (val r = withContext(io) { readFile.read(path) }) {
             is ReadResult.Text -> PreparedStep.Ready(ToolTexts.readDesc(path), needsConfirm = false) {
@@ -426,4 +450,24 @@ class ToolExecutor(
         const val MAX_TIMER_SECONDS = 86_400
         const val MAX_LISTED_NOTES = 10
     }
+}
+
+/** MIME type of a file open_file may show; null for anything else (apps, scripts, web pages…). */
+internal fun viewableMime(name: String): String? = when (name.substringAfterLast('.', "").lowercase(java.util.Locale.US)) {
+    "jpg", "jpeg" -> "image/jpeg"
+    "png" -> "image/png"
+    "webp" -> "image/webp"
+    "gif" -> "image/gif"
+    "heic", "heif" -> "image/heic"
+    "mp4", "m4v" -> "video/mp4"
+    "mkv" -> "video/x-matroska"
+    "webm" -> "video/webm"
+    "3gp" -> "video/3gpp"
+    "mp3" -> "audio/mpeg"
+    "m4a", "aac" -> "audio/mp4"
+    "ogg", "opus" -> "audio/ogg"
+    "wav" -> "audio/wav"
+    "flac" -> "audio/flac"
+    "pdf" -> "application/pdf"
+    else -> null
 }
