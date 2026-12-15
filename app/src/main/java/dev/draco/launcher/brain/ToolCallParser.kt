@@ -13,7 +13,7 @@ import kotlinx.serialization.json.JsonPrimitive
  * - strict JSON (no lenient parsing, no trailing commas or comments), at most [MAX_CALL_CHARS];
  * - duplicate keys at any depth (a model or prompt injection could hide a second value);
  * - extra top-level keys, non-string name, non-object arguments, nested or array argument values.
- * Null argument values are dropped (optional args), like the MCP path. Validity against the tool's
+ * Null argument values are dropped (optional args). Validity against the tool's
  * spec is checked later by `ToolRegistry.validate`.
  */
 object ToolCallParser {

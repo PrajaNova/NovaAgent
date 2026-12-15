@@ -6,18 +6,15 @@ import androidx.datastore.preferences.core.emptyPreferences
 import dev.draco.launcher.agent.AgentOutcome
 import dev.draco.launcher.agent.AgentRouter
 import dev.draco.launcher.agent.ChatTurn
-import dev.draco.launcher.agent.PolicyDecision
 import dev.draco.launcher.agent.Source
 import dev.draco.launcher.agent.ToolCall
 import dev.draco.launcher.agent.TurnEngine
 import dev.draco.launcher.agent.TurnEvent
-import dev.draco.launcher.agent.acp.AcpEvent
-import dev.draco.launcher.agent.acp.PermissionOption
 import dev.draco.launcher.agent.exec.AssistantHandoff
 import dev.draco.launcher.agent.exec.ContactOption
 import dev.draco.launcher.agent.exec.PreparedStep
 import dev.draco.launcher.agent.exec.StepExecutor
-import dev.draco.launcher.agent.mcp.McpToolResult
+import dev.draco.launcher.agent.ToolResult
 import dev.draco.launcher.apps.AppActions
 import dev.draco.launcher.apps.AppEntry
 import dev.draco.launcher.apps.AppRepository
@@ -60,9 +57,6 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -101,7 +95,6 @@ class HomeViewModelVoiceTest {
 
     private class FakeEngine(private val router: FakeRouter) : TurnEngine {
         val scripts = mutableMapOf<String, Channel<TurnEvent>>()
-        val answers = mutableListOf<String?>()
         fun script(input: String) = Channel<TurnEvent>(Channel.UNLIMITED).also { scripts[input] = it }
         override fun run(turnId: Long, input: String, history: List<ChatTurn>): Flow<TurnEvent> = channelFlow {
             val s = scripts[input]
@@ -114,9 +107,6 @@ class HomeViewModelVoiceTest {
                 send(TurnEvent.LocalOutcome(router.route(input, history) {}))
                 send(TurnEvent.Done)
             }
-        }
-        override suspend fun answerPermission(turnId: Long, req: AcpEvent.PermissionRequest, optionId: String?, rememberKey: String?) {
-            answers += optionId
         }
         override suspend fun cancel(turnId: Long) {}
     }
@@ -280,31 +270,6 @@ class HomeViewModelVoiceTest {
     }
 
     @Test
-    fun spokenYesOnRiskyPermissionDoesNotApproveAndSpeaksTapNotice() = runTest(dispatcher) {
-        val vm = vm()
-        val script = engine.script("risky op")
-        val mic = FakeMic()
-        val spoken = mutableListOf<String>()
-        val vc = wireVoice(vm, { "yes" }, spoken, mic)
-
-        vm.submitFromVoice("risky op"); runCurrent()
-        val req = AcpEvent.PermissionRequest(
-            requestId = JsonPrimitive(1),
-            toolCall = AcpEvent.ToolCall("tc1", "phone_shell", "execute", "pending", buildJsonObject { put("command", "rm -rf /tmp/x") }),
-            options = listOf(PermissionOption("allow", "Allow", "allow_once"), PermissionOption("deny", "Deny", "reject_once")),
-        )
-        script.send(TurnEvent.Permission(req, PolicyDecision.AlwaysAsk))
-        runCurrent()
-
-        advanceTimeBy(PERMISSION_ARM_MS)
-        vc.tapMic(); runCurrent()
-        mic.speak(); runCurrent()
-
-        assertTrue(engine.answers.isEmpty())
-        assertTrue(spoken.any { it.contains("This one needs a tap") })
-    }
-
-    @Test
     fun streamedTurnSpeaksSentencesAndMarksMoreOnScreen() = runTest(dispatcher) {
         val vm = vm()
         val script = engine.script("tell me a story")
@@ -340,8 +305,8 @@ class HomeViewModelVoiceTest {
             val desc = if (calls.single().args["id"] == "1") "Delete note #1" else "Delete note #2"
             listOf(PreparedStep.Ready(desc, needsConfirm = true) { "Deleted $desc" })
         }
-        val r1 = CompletableDeferred<McpToolResult>()
-        val r2 = CompletableDeferred<McpToolResult>()
+        val r1 = CompletableDeferred<ToolResult>()
+        val r2 = CompletableDeferred<ToolResult>()
         script.send(TurnEvent.ToolRequest(1L, ToolCall("delete_note", mapOf("id" to "1")), r1))
         runCurrent()
         advanceTimeBy(PERMISSION_ARM_MS)
@@ -352,7 +317,7 @@ class HomeViewModelVoiceTest {
         runCurrent()
 
         // First card times out and second card appears mid-utterance
-        r1.complete(McpToolResult("Timed out", isError = true))
+        r1.complete(ToolResult("Timed out", isError = true))
         script.send(TurnEvent.ToolRequest(1L, ToolCall("delete_note", mapOf("id" to "2")), r2))
         runCurrent()
         advanceTimeBy(PERMISSION_ARM_MS)
@@ -406,7 +371,7 @@ class HomeViewModelVoiceTest {
     }
 
     @Test
-    fun spokenNoCancelsConfirmAndDeniesPermissionAndChooseContactIsNeverApproved() = runTest(dispatcher) {
+    fun spokenNoCancelsConfirmAndChooseContactIsNeverApproved() = runTest(dispatcher) {
         val vm = vm()
         // 1. ChooseContact never approved by voice "yes"
         router.nextRoute = { _, _, _ ->
@@ -450,20 +415,6 @@ class HomeViewModelVoiceTest {
         assertTrue(executor.ran.isEmpty())
         assertTrue(vm.state.value.card is AgentCard.Status)
 
-        // 3. Spoken "no" denies risky PermissionPrompt
-        val script = engine.script("risky deny")
-        vm.submitFromVoice("risky deny"); runCurrent()
-        val req = AcpEvent.PermissionRequest(
-            requestId = JsonPrimitive(2),
-            toolCall = AcpEvent.ToolCall("tc2", "phone_shell", "execute", "pending", buildJsonObject { put("command", "rm x") }),
-            options = listOf(PermissionOption("allow", "Allow", "allow_once"), PermissionOption("deny", "Deny", "reject_once")),
-        )
-        script.send(TurnEvent.Permission(req, PolicyDecision.AlwaysAsk)); runCurrent()
-        advanceTimeBy(PERMISSION_ARM_MS + 100)
-        utterance = "no"
-        vc.tapMic(); runCurrent()
-        mic.speak(); runCurrent()
-        assertEquals(listOf("deny"), engine.answers)
     }
 
     @Test
@@ -482,7 +433,7 @@ class HomeViewModelVoiceTest {
         executor.nextPrepare = {
             listOf(PreparedStep.Ready("Run custom safe tool", needsConfirm = true) { "Ran custom #2" })
         }
-        val reply = CompletableDeferred<McpToolResult>()
+        val reply = CompletableDeferred<ToolResult>()
         script.send(TurnEvent.ToolRequest(1L, ToolCall("custom_confirm", mapOf("id" to "2")), reply))
         runCurrent()
         advanceTimeBy(PERMISSION_ARM_MS + 100)
@@ -490,7 +441,7 @@ class HomeViewModelVoiceTest {
         vc.tapMic(); runCurrent()
         mic.speak(); runCurrent()
         assertEquals(listOf("Ran custom #2"), executor.ran)
-        assertEquals(McpToolResult("Ran custom #2", isError = false), reply.await())
+        assertEquals(ToolResult("Ran custom #2", isError = false), reply.await())
 
         script.send(TurnEvent.Done); runCurrent()
         assertTrue(spoken.isEmpty())
@@ -510,7 +461,7 @@ class HomeViewModelVoiceTest {
             executor.nextPrepare = {
                 listOf(PreparedStep.Ready("Confirm $tool", needsConfirm = true) { "Ran $tool" })
             }
-            val reply = CompletableDeferred<McpToolResult>()
+            val reply = CompletableDeferred<ToolResult>()
             script.send(TurnEvent.ToolRequest(1L, ToolCall(tool, emptyMap()), reply))
             runCurrent()
 

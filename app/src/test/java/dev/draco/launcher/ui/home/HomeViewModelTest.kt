@@ -11,7 +11,6 @@ import dev.draco.launcher.agent.Source
 import dev.draco.launcher.agent.ToolCall
 import dev.draco.launcher.agent.TurnEngine
 import dev.draco.launcher.agent.TurnEvent
-import dev.draco.launcher.agent.acp.AcpEvent
 import dev.draco.launcher.agent.exec.AssistantHandoff
 import dev.draco.launcher.agent.exec.ContactOption
 import dev.draco.launcher.agent.exec.PreparedStep
@@ -88,12 +87,6 @@ class HomeViewModelTest {
             emit(TurnEvent.LocalOutcome(router.route(input, history) {}))
             emit(TurnEvent.Done)
         }
-        override suspend fun answerPermission(
-            turnId: Long,
-            req: AcpEvent.PermissionRequest,
-            optionId: String?,
-            rememberKey: String?,
-        ) = Unit
         override suspend fun cancel(turnId: Long) = Unit
     }
 

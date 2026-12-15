@@ -26,7 +26,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -35,7 +34,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -84,7 +82,6 @@ fun AgentCardView(
     onAskGemini: () -> Unit,
     onSendToClaude: (String) -> Unit,
     modifier: Modifier = Modifier,
-    onPermissionChoice: (PermissionChoice) -> Unit = {},
     onRetry: () -> Unit = {},
     onFailureAction: (TurnAction) -> Unit = {},
 ) {
@@ -206,7 +203,6 @@ fun AgentCardView(
                     onCancel = onCancel,
                     onPickContact = onPickContact,
                     onRequestPermission = onRequestPermission,
-                    onPermissionChoice = onPermissionChoice,
                     onRetry = onRetry,
                     onFailureAction = onFailureAction,
                 )
@@ -257,7 +253,6 @@ private fun sourceLabel(source: Source): String = when (source) {
     Source.NANO -> "Gemini Nano"
     Source.CLOUD_CLAUDE -> "Claude"
     Source.CLOUD_GEMINI -> "Gemini"
-    Source.AGY -> "agy"
 }
 
 private val RiskyRed = Color(0xFFE5484D)
@@ -358,7 +353,7 @@ private fun NeedsPermissionBody(
     }
 }
 
-/** Body of a streamed agent turn: status, thinking, progress rows, text, media chips, permission, tool card, failure. */
+/** Body of a streamed turn: status, tool card, text, file cards, failure. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun StreamCardBody(
@@ -368,15 +363,12 @@ private fun StreamCardBody(
     onCancel: () -> Unit,
     onPickContact: (ContactOption) -> Unit,
     onRequestPermission: (String) -> Unit,
-    onPermissionChoice: (PermissionChoice) -> Unit,
     onRetry: () -> Unit,
     onFailureAction: (TurnAction) -> Unit,
 ) {
     val g = LocalGlass.current
-    var showThinking by rememberSaveable { mutableStateOf(false) }
-    var progressExpanded by rememberSaveable { mutableStateOf(true) }
 
-    val statusLine = card.status ?: if (card.running && card.blocks.items.isEmpty() && card.permission == null && card.toolCard == null) "Working…" else null
+    val statusLine = card.status ?: if (card.running && card.blocks.items.isEmpty() && card.toolCard == null) "Working…" else null
     if (statusLine != null) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (card.running) {
@@ -386,55 +378,6 @@ private fun StreamCardBody(
             Text(statusLine, color = g.fgMuted, fontSize = 13.sp)
         }
         Spacer(Modifier.height(8.dp))
-    }
-
-    if (card.thoughts.isNotBlank()) {
-        Text(
-            if (showThinking) "Hide thinking" else "Show thinking",
-            color = g.fgMuted,
-            fontSize = 12.sp,
-            fontFamily = FontFamily.Monospace,
-            modifier = Modifier
-                .clip(RoundedCornerShape(8.dp))
-                .clickable(role = Role.Button) { showThinking = !showThinking }
-                .padding(vertical = 4.dp),
-        )
-        if (showThinking) {
-            Text(
-                card.thoughts,
-                color = g.fgMuted,
-                fontSize = 13.sp,
-                fontStyle = FontStyle.Italic,
-                lineHeight = 18.sp,
-                modifier = Modifier.padding(bottom = 6.dp),
-            )
-        }
-        Spacer(Modifier.height(4.dp))
-    }
-
-    if (card.progress.isNotEmpty()) {
-        val rows = if (progressExpanded) card.progress else listOf(card.progress.last())
-        if (card.progress.size > 1) {
-            Text(
-                "${card.progress.size} steps " + if (progressExpanded) "▴" else "▾",
-                color = g.fgMuted,
-                fontSize = 12.sp,
-                fontFamily = FontFamily.Monospace,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable(role = Role.Button) { progressExpanded = !progressExpanded }
-                    .padding(vertical = 4.dp),
-            )
-        }
-        for (row in rows) ProgressRowView(row, card.running)
-        Spacer(Modifier.height(8.dp))
-    }
-
-    card.permission?.let { prompt ->
-        if (card.toolCard == null || prompt.answer != null) {
-            PermissionBlock(prompt, enabled = card.running, queued = card.queuedPermissions, onChoice = onPermissionChoice)
-            Spacer(Modifier.height(10.dp))
-        }
     }
 
     card.toolCard?.let { tool ->
@@ -480,14 +423,14 @@ private fun StreamCardBody(
     }
 
     if (card.media.isNotEmpty()) {
-        if (hasVisibleText || card.progress.isNotEmpty() || card.thoughts.isNotBlank() || statusLine != null) {
+        if (hasVisibleText || statusLine != null) {
             Spacer(Modifier.height(10.dp))
         }
         MediaCardsList(card.media)
     }
 
     card.failed?.let { failure ->
-        if (hasVisibleText || card.progress.isNotEmpty()) Spacer(Modifier.height(10.dp))
+        if (hasVisibleText) Spacer(Modifier.height(10.dp))
         Text(failure.message, color = g.fg, fontSize = 14.sp, fontWeight = FontWeight.Medium)
         failure.action?.let { action ->
             Spacer(Modifier.height(10.dp))
@@ -499,8 +442,8 @@ private fun StreamCardBody(
         }
     }
 
-    // Stop while running; hidden while a permission or tool card waits (Deny / Cancel is the answer there).
-    if (card.running && card.permission?.let { it.answer != null } != false && card.toolCard == null) {
+    // Stop while running; hidden while a tool card waits (Cancel is the answer there).
+    if (card.running && card.toolCard == null) {
         Spacer(Modifier.height(10.dp))
         Text(
             "Stop",
@@ -513,137 +456,6 @@ private fun StreamCardBody(
                 .clickable(role = Role.Button, onClick = onCancel)
                 .padding(horizontal = 12.dp, vertical = 5.dp),
         )
-    }
-}
-
-@Composable
-private fun ProgressRowView(row: ProgressRow, turnRunning: Boolean) {
-    val g = LocalGlass.current
-    Row(Modifier.padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(16.dp), contentAlignment = Alignment.Center) {
-            when {
-                row.status == "completed" -> Icon(GlassIcons.Check, null, tint = g.accent, modifier = Modifier.size(14.dp))
-                row.status == "failed" -> Icon(GlassIcons.Close, null, tint = RiskyRed, modifier = Modifier.size(14.dp))
-                turnRunning -> CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp, color = g.fgMuted)
-                else -> Box(Modifier.size(6.dp).clip(CircleShape).background(g.fgMuted))
-            }
-        }
-        Spacer(Modifier.width(8.dp))
-        Text(
-            row.title,
-            color = if (row.status == "completed") g.fgMuted else g.fg,
-            fontSize = 13.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
-
-/** "agy wants to use <tool>": command (or tool + input JSON) in monospace, Allow once / Always allow <x> / Deny. */
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun PermissionBlock(
-    prompt: PermissionPrompt,
-    enabled: Boolean,
-    queued: Int,
-    onChoice: (PermissionChoice) -> Unit,
-) {
-    val g = LocalGlass.current
-    val shape = RoundedCornerShape(16.dp)
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(g.circle)
-            .border(1.dp, if (prompt.risky) RiskyRed.copy(alpha = 0.6f) else g.circleBorder, shape)
-            .padding(12.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                prompt.title,
-                color = g.fg,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.weight(1f, fill = false),
-            )
-            if (prompt.risky) {
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    "risky",
-                    color = Color.White,
-                    fontSize = 10.sp,
-                    fontFamily = FontFamily.Monospace,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(RiskyRed)
-                        .padding(horizontal = 7.dp, vertical = 1.dp),
-                )
-            }
-        }
-        // Always show what will run: the command, or the tool name and its input JSON.
-        var expanded by remember(prompt.req.requestId) { mutableStateOf(false) }
-        val full = prompt.detailFull
-        Spacer(Modifier.height(8.dp))
-        Text(
-            if (expanded && full != null) full else prompt.detail,
-            color = g.fg,
-            fontSize = if (prompt.detailIsCommand) 13.sp else 12.sp,
-            fontFamily = FontFamily.Monospace,
-            lineHeight = if (prompt.detailIsCommand) 18.sp else 16.sp,
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
-                .background(Color.Black.copy(alpha = 0.25f))
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-        )
-        if (full != null) {
-            Text(
-                if (expanded) "Show less" else "Show all",
-                color = g.fgMuted,
-                fontSize = 12.sp,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(50))
-                    .clickable { expanded = !expanded }
-                    .padding(horizontal = 4.dp, vertical = 6.dp),
-            )
-        }
-        Spacer(Modifier.height(10.dp))
-        val answer = prompt.answer
-        if (answer != null || !enabled) {
-            Text(answer ?: "Not answered", color = g.fgMuted, fontSize = 13.sp)
-        } else {
-            // Buttons stay inert for PERMISSION_ARM_MS after the prompt appears or changes (the VM
-            // enforces it too), so a tap meant for something else can't approve it.
-            val armed = rememberTapArmed(prompt.req.requestId, prompt.shownAtMs)
-            val buttons = Modifier.alpha(if (armed) 1f else 0.4f)
-            fun tap(choice: PermissionChoice) { if (armed) onChoice(choice) }
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                // Risky prompts make Deny the primary (filled) button.
-                if (prompt.allowOnceId != null) {
-                    PillButton("Allow once", onClick = { tap(PermissionChoice.ONCE) }, modifier = buttons, primary = !prompt.risky)
-                }
-                if (prompt.alwaysKey != null && prompt.allowOnceId != null) {
-                    PillButton(
-                        "Always allow ${prompt.alwaysLabel ?: prompt.alwaysKey}",
-                        onClick = { tap(PermissionChoice.ALWAYS) },
-                        modifier = buttons,
-                        primary = false,
-                    )
-                }
-                PillButton("Deny", onClick = { tap(PermissionChoice.DENY) }, modifier = buttons, primary = prompt.risky)
-            }
-        }
-        if (queued > 0 && answer == null && enabled) {
-            Spacer(Modifier.height(8.dp))
-            Text(
-                if (queued == 1) "1 more request waiting" else "$queued more requests waiting",
-                color = g.fgMuted,
-                fontSize = 12.sp,
-            )
-        }
     }
 }
 

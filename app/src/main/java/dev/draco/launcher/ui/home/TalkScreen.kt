@@ -118,7 +118,6 @@ fun TalkScreen(
     onRequestPermission: (Long, String) -> Unit,
     onAskGemini: () -> Unit,
     onSendToClaude: (String) -> Unit,
-    onPermissionChoice: (Long, PermissionChoice) -> Unit,
     onRetry: (Long) -> Unit,
 ) {
     val g = LocalGlass.current
@@ -246,7 +245,6 @@ fun TalkScreen(
                             onRequestPermission = { perm -> onRequestPermission(latestItem.turnId, perm) },
                             onAskGemini = onAskGemini,
                             onSendToClaude = onSendToClaude,
-                            onPermissionChoice = { onPermissionChoice(latestItem.turnId, it) },
                             onRetry = { onRetry(latestItem.turnId) },
                         )
                     }

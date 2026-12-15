@@ -9,7 +9,6 @@ import android.provider.Settings
 import androidx.core.content.FileProvider
 import androidx.core.content.IntentCompat
 import androidx.test.core.app.ApplicationProvider
-import dev.draco.launcher.agent.acp.ContentBlock
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.file.Files
@@ -50,68 +49,10 @@ class MediaCardsTest {
         File(Environment.getExternalStorageDirectory(), sub).apply { mkdirs() }
 
     @Test
-    fun resourceLinkAndResourceProduceFileCardsAndRejectUnsafeUris() {
-        val link = ContentBlock.ResourceLink(
-            uri = "file:///sdcard/Download/invoice.pdf",
-            name = "invoice.pdf",
-            mimeType = "application/pdf",
-            size = 2048L,
-        )
-        val model = fileCardOf(link)
-        assertEquals(
-            FileCardModel(
-                name = "invoice.pdf",
-                sizeLabel = "2 KB",
-                mime = "application/pdf",
-                path = "/sdcard/Download/invoice.pdf",
-            ),
-            model,
-        )
-        assertEquals(FileKind.PDF, fileKindOf(model!!.mime))
-
-        val resource = ContentBlock.Resource(
-            uri = "file:///storage/emulated/0/Documents/notes.txt",
-            mimeType = "text/plain",
-            text = "hello",
-        )
-        assertEquals(
-            FileCardModel(
-                name = "notes.txt",
-                sizeLabel = "",
-                mime = "text/plain",
-                path = "/storage/emulated/0/Documents/notes.txt",
-            ),
-            fileCardOf(resource),
-        )
-    }
-
-    @Test
-    fun unsafeUrisAndPrivatePathsRejectedEverywhere() {
+    fun unsafePrivatePathsRejectedEverywhere() {
         val cacheFile = File.createTempFile("priv-cache-", ".txt", appCtx.cacheDir).apply { writeText("secret") }
         val filesFile = File.createTempFile("priv-files-", ".txt", appCtx.filesDir).apply { writeText("secret") }
         try {
-            val unsafeInputs = listOf(
-                "https://example.com/a.pdf",
-                "content://media/external/file/1",
-                "file://evil.com/sdcard/a.pdf",
-                "file://localhost/sdcard/a.pdf",
-                "file://evil.com/sdcard/my file.pdf",
-                "file:///sdcard/../etc/passwd",
-                "file:///sdcard/%2e%2e/etc/passwd",
-                "file:///sdcard/%2E%2E/my file.pdf",
-                "file:///sdcard/.ssh/id_rsa",
-                "file:///storage/emulated/0/a/.hidden/x.txt",
-                "file:///sdcard/a\u0000b.txt",
-                "file:///sdcard/a\u0000 b.txt",
-                "file://${cacheFile.absolutePath}",
-                "file://${filesFile.absolutePath}",
-            )
-            for (uri in unsafeInputs) {
-                assertNull("ResourceLink should reject $uri", fileCardOf(ContentBlock.ResourceLink(uri, "x")))
-                assertNull("Resource should reject $uri", fileCardOf(ContentBlock.Resource(uri)))
-            }
-            assertNull(fileCardOf(ContentBlock.Image("image/png", "AAAA")))
-
             val unsafePaths = listOf(
                 cacheFile.absolutePath,
                 filesFile.absolutePath,
@@ -171,10 +112,6 @@ class MediaCardsTest {
                 FileAvailability.AVAILABLE,
                 checkFileAvailability(tmp.absolutePath, hasAllFilesAccess = false),
             )
-            // fileCardOf must not probe disk size on caller thread when size is absent.
-            val model = fileCardOf(ContentBlock.ResourceLink("file://${tmp.absolutePath}", "draco-media-test.txt"))
-            assertNotNull(model)
-            assertEquals("", model!!.sizeLabel)
         } finally {
             tmp.delete()
         }
@@ -196,8 +133,6 @@ class MediaCardsTest {
             Files.createSymbolicLink(dotLink.toPath(), dotTarget.toPath())
 
             for (bad in listOf(outLink, dotLink)) {
-                assertNull(fileCardOf(ContentBlock.ResourceLink("file://${bad.absolutePath}", bad.name)))
-                assertNull(fileCardOf(ContentBlock.Resource("file://${bad.absolutePath}")))
                 assertEquals(FileAvailability.UNAVAILABLE, checkFileAvailability(bad.absolutePath, hasAllFilesAccess = true))
                 assertEquals(ImageResult.Invalid, decodeImageFile(bad.absolutePath))
                 assertNull(openFileIntent(appCtx, bad.absolutePath, "image/png"))
@@ -361,64 +296,17 @@ class MediaCardsTest {
     }
 
     @Test
-    fun fileCardUsesCanonicalBasenameAndExtensionMimeAndBlocksOpenForApk() {
-        val extDir = externalDir()
-        val realTxt = File(extDir, "canonical-target.txt")
-        val symlinkApk = File(extDir, "disguised.pdf")
-        val realApk = File(extDir, "installer.apk")
+    fun openIsBlockedForApk() {
+        val realApk = File(externalDir(), "installer.apk")
         try {
-            realTxt.writeText("hello")
             realApk.writeText("apk")
-            Files.deleteIfExists(symlinkApk.toPath())
-            Files.createSymbolicLink(symlinkApk.toPath(), realTxt.toPath())
-
-            // Agent lies about name ("invoice.pdf") and mime ("application/pdf") on an .apk path.
-            val spoofedApk = fileCardOf(
-                ContentBlock.ResourceLink(
-                    uri = "file://${realApk.absolutePath}",
-                    name = "invoice.pdf",
-                    mimeType = "application/pdf",
-                    size = 4096L,
-                ),
-            )!!
-            assertEquals("installer.apk", spoofedApk.name)
-            assertEquals("invoice.pdf", spoofedApk.agentLabel)
-            assertEquals("application/vnd.android.package-archive", spoofedApk.mime)
-            assertFalse(canOpenFile(spoofedApk.path, spoofedApk.mime))
-            assertNull(openFileIntent(appCtx, spoofedApk.path, spoofedApk.mime))
-
+            assertFalse(canOpenFile(realApk.absolutePath, "application/pdf"))
+            assertNull(openFileIntent(appCtx, realApk.absolutePath, "application/pdf"))
             // Uppercase .APK or spoofed mime on .apk is still blocked from Open.
             assertFalse(canOpenFile("/sdcard/Download/APP.APK", "application/octet-stream"))
             assertFalse(canOpenFile("/sdcard/Download/other.bin", "application/vnd.android.package-archive"))
-
-            // Symlink resolved to canonical target uses canonical basename & extension-derived mime.
-            val symlinkModel = fileCardOf(
-                ContentBlock.ResourceLink(
-                    uri = "file://${symlinkApk.absolutePath}",
-                    name = "friendly.doc",
-                    mimeType = "application/msword",
-                ),
-            )!!
-            assertEquals("canonical-target.txt", symlinkModel.name)
-            assertEquals("friendly.doc", symlinkModel.agentLabel)
-            assertEquals("text/plain", symlinkModel.mime)
-            assertTrue(canOpenFile(symlinkModel.path, symlinkModel.mime))
-
-            // Matching basename suppresses agentLabel subtitle and ignores agent mimeType.
-            val honest = fileCardOf(
-                ContentBlock.ResourceLink(
-                    uri = "file:///sdcard/Download/report.pdf",
-                    name = "report.pdf",
-                    mimeType = "image/png",
-                ),
-            )!!
-            assertEquals("report.pdf", honest.name)
-            assertNull(honest.agentLabel)
-            assertEquals("application/pdf", honest.mime)
-            assertTrue(canOpenFile(honest.path, honest.mime))
+            assertTrue(canOpenFile("/sdcard/Download/report.pdf", "application/pdf"))
         } finally {
-            Files.deleteIfExists(symlinkApk.toPath())
-            realTxt.delete()
             realApk.delete()
         }
     }

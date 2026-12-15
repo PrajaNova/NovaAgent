@@ -12,7 +12,7 @@ import dev.draco.launcher.agent.ToolRegistry
 import dev.draco.launcher.agent.ToolSpec
 import dev.draco.launcher.agent.TurnAction
 import dev.draco.launcher.agent.TurnEvent
-import dev.draco.launcher.agent.mcp.McpToolResult
+import dev.draco.launcher.agent.ToolResult
 import dev.draco.launcher.brain.llm.LiteRtLlm
 import dev.draco.launcher.brain.llm.LlmError
 import dev.draco.launcher.brain.llm.LlmRequest
@@ -54,7 +54,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  * - Malformed calls are not run; the reply counts as text (empty → the usual retry once).
  * - Unknown tools or bad args (`ToolRegistry.validate`) are not run; the error is fed back once so the
  *   model can fix the call. [COULDNT] is shown only if it doesn't recover; a second invalid call ends the turn.
- * - Valid calls are normalized and sent as [TurnEvent.ToolRequest], the agy MCP path: the chat runs
+ * - Valid calls are normalized and sent as [TurnEvent.ToolRequest]: the chat runs
  *   harmless tools directly and shows a tap-guarded Confirm card for the rest. `requireConfirm` forces a
  *   card for [OUTWARD_TOOLS], and for every non-read-only tool once file or note contents have been fed
  *   back this turn or in a remembered tainted history turn (they could steer the model). The reply (or
@@ -286,13 +286,13 @@ class PhoneBrain(
     }
 
     /**
-     * Sends [call] the way agy's MCP calls go ([TurnEvent.ToolRequest]) and waits for the chat's reply.
+     * Sends [call] as a [TurnEvent.ToolRequest] and waits for the chat's reply.
      * Unanswered after [toolTimeoutMs] closes the reply (so a late tap can't run it). Once the chat
      * accepts a Confirm tap, waits at most [acceptedTimeoutMs] for the tool to finish before timing out.
      * Cancel closes the reply too.
      */
-    private suspend fun FlowCollector<TurnEvent>.runTool(turnId: Long, call: ToolCall, requireConfirm: Boolean): McpToolResult {
-        val reply = CompletableDeferred<McpToolResult>()
+    private suspend fun FlowCollector<TurnEvent>.runTool(turnId: Long, call: ToolCall, requireConfirm: Boolean): ToolResult {
+        val reply = CompletableDeferred<ToolResult>()
         val accepted = CompletableDeferred<Unit>()
         try {
             emit(TurnEvent.ToolRequest(turnId, call, reply, requireConfirm, accepted))
@@ -306,10 +306,10 @@ class PhoneBrain(
             if (accepted.isCompleted) {
                 withTimeoutOrNull(acceptedTimeoutMs) { reply.await() }?.let { return it }
             }
-            val timedOut = McpToolResult(AgentEngine.TOOL_TIMED_OUT, isError = true)
+            val timedOut = ToolResult(AgentEngine.TOOL_TIMED_OUT, isError = true)
             return if (reply.complete(timedOut)) timedOut else reply.await()
         } catch (e: CancellationException) {
-            reply.complete(McpToolResult(AgentEngine.USER_CANCELLED, isError = true))
+            reply.complete(ToolResult(AgentEngine.USER_CANCELLED, isError = true))
             throw e
         }
     }
@@ -415,7 +415,7 @@ class PhoneBrain(
         Source.NANO -> "Thinking…"
         Source.CLOUD_GEMINI -> "Asking Gemini…"
         Source.CLOUD_CLAUDE -> "Asking Claude…"
-        Source.LOCAL, Source.AGY -> null
+        Source.LOCAL -> null
     }
 
     companion object {

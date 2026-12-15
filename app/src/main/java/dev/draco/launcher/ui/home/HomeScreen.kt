@@ -278,7 +278,6 @@ fun HomeScreen(
                             voice?.stop()
                             vm.closeThread()
                         },
-                        onPermissionChoice = vm::onPermissionChoice,
                         onRetry = vm::onRetry,
                         onAskCloud = vm::onAskCloud,
                         onConfirm = vm::onConfirm,
@@ -339,7 +338,6 @@ fun HomeScreen(
                     onRequestPermission = onRequestPermission,
                     onAskGemini = vm::onAskGemini,
                     onSendToClaude = vm::onSendToClaude,
-                    onPermissionChoice = vm::onPermissionChoice,
                     onRetry = vm::onRetry,
                 )
             }
@@ -367,7 +365,6 @@ private fun HomeContent(
     onBargeIn: () -> Unit,
     onLongPressBar: () -> Unit,
     onCloseThread: () -> Unit,
-    onPermissionChoice: (Long, PermissionChoice) -> Unit,
     onRetry: (Long) -> Unit,
     onAskCloud: (Long) -> Unit,
     onConfirm: (Long) -> Unit,
@@ -413,10 +410,10 @@ private fun HomeContent(
         // A large offset is clamped by the list, which puts the end of the last item in view.
         if (followBottom && state.thread.isNotEmpty()) listState.scrollToItem(state.thread.lastIndex, Int.MAX_VALUE)
     }
-    // A permission prompt is scrolled into view once, then the thread holds still until it's answered,
+    // A tool card is scrolled into view once, then the thread holds still until it's answered,
     // so streamed text can't slide the buttons under a finger.
-    LaunchedEffect(state.permissionPending) {
-        if (state.permissionPending) {
+    LaunchedEffect(state.toolCardPending) {
+        if (state.toolCardPending) {
             if (state.thread.isNotEmpty()) listState.scrollToItem(state.thread.lastIndex, Int.MAX_VALUE)
             followBottom = false
         } else {
@@ -499,7 +496,6 @@ private fun HomeContent(
                             onRequestPermission = { perm -> onRequestPermission(item.turnId, perm) },
                             onAskGemini = onAskGemini,
                             onSendToClaude = onSendToClaude,
-                            onPermissionChoice = { onPermissionChoice(item.turnId, it) },
                             onRetry = { onRetry(item.turnId) },
                             onFailureAction = onFailureAction,
                         )

@@ -80,13 +80,6 @@ sealed interface VisibleVoiceCard {
         val voiceConfirmable: Boolean,
     ) : VisibleVoiceCard
 
-    data class Permission(
-        override val turnId: Long,
-        override val cardId: String,
-        override val shownAtMs: Long,
-        val risky: Boolean,
-    ) : VisibleVoiceCard
-
     data class Other(
         override val turnId: Long,
         override val cardId: String,
@@ -105,7 +98,6 @@ interface VoiceChatHost {
     fun submitFromVoice(text: String): Long?
     fun confirmFromVoice(turnId: Long, expectedCardId: String): Boolean
     fun cancelFromVoice(turnId: Long, expectedCardId: String): Boolean
-    fun denyPermissionFromVoice(turnId: Long, expectedCardId: String): Boolean
     fun markMoreOnScreen(turnId: Long)
 }
 
@@ -984,9 +976,7 @@ class VoiceController internal constructor(
                                 enterThinking()
                             }
                         }
-                        is VisibleVoiceCard.Permission,
-                        is VisibleVoiceCard.Other,
-                        -> speakNotice(mySession, TAP_REQUIRED_SPEECH, usedFallback)
+                        is VisibleVoiceCard.Other -> speakNotice(mySession, TAP_REQUIRED_SPEECH, usedFallback)
                     }
                 }
                 SpokenDecision.NO -> {
@@ -995,13 +985,7 @@ class VoiceController internal constructor(
                         finishNonSpeakingTurn(isTalk)
                         return
                     }
-                    val acted = when (endCard) {
-                        is VisibleVoiceCard.Permission -> chatHost.denyPermissionFromVoice(endCard.turnId, endCard.cardId)
-                        is VisibleVoiceCard.Confirm,
-                        is VisibleVoiceCard.Other,
-                        -> chatHost.cancelFromVoice(endCard.turnId, endCard.cardId)
-                    }
-                    if (!acted) _message.value = TAP_CARD_MESSAGE
+                    if (!chatHost.cancelFromVoice(endCard.turnId, endCard.cardId)) _message.value = TAP_CARD_MESSAGE
                     finishNonSpeakingTurn(isTalk)
                 }
             }

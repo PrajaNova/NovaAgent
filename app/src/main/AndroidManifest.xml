@@ -12,7 +12,6 @@
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
     <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
-    <uses-permission android:name="com.termux.permission.RUN_COMMAND" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission
@@ -20,7 +19,6 @@
         tools:ignore="ScopedStorage" />
 
     <queries>
-        <package android:name="com.termux" />
         <intent>
             <action android:name="android.intent.action.TTS_SERVICE" />
         </intent>
@@ -59,17 +57,13 @@
             android:multiprocess="false"
             android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
 
-        <receiver
-            android:name=".agent.relay.TermuxResultReceiver"
-            android:exported="false" />
-
         <service
-            android:name=".agent.AgentService"
+            android:name=".agent.TurnService"
             android:exported="false"
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Keeps a user-started assistant turn running while the agent works in other apps" />
+                android:value="Keeps a user-started assistant reply running while Draco is in the background" />
         </service>
 
         <provider
