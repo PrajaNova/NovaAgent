@@ -1,0 +1,174 @@
+package dev.draco.launcher.brain.llm
+
+import java.io.File
+import kotlinx.coroutines.CopyableThrowable
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.transformWhile
+
+/** Who said a turn in [LlmRequest.history]. */
+enum class LlmRole { USER, MODEL }
+
+data class LlmTurn(val role: LlmRole, val text: String)
+
+/**
+ * One generation, shaped like LiteRT-LM's Conversation API: the runtime renders the model's own chat
+ * template (Qwen3 ChatML), so callers pass structured turns, never a pre-templated prompt string.
+ * - [system] → `ConversationConfig.systemInstruction` (with the tool schema when tools are offered).
+ * - [history] → `ConversationConfig.initialMessages` (prior user/model turns, oldest first).
+ * - [user] → the message sent; the reply streams back.
+ * - [maxTokens] → `maxOutputToken`; [stop] is applied by the wrapper (LiteRT-LM has no stop strings).
+ * - [temperature] 0 means greedy; otherwise Qwen3's non-thinking sampling (top-k 20, top-p 0.8).
+ */
+data class LlmRequest(
+    val system: String? = null,
+    val history: List<LlmTurn> = emptyList(),
+    val user: String,
+    val maxTokens: Int = DEFAULT_MAX_TOKENS,
+    val stop: List<String> = emptyList(),
+    val temperature: Double = DEFAULT_TEMPERATURE,
+) {
+    companion object {
+        const val DEFAULT_MAX_TOKENS = 512
+        const val DEFAULT_TEMPERATURE = 0.7
+    }
+}
+
+/** An on-device language model runtime. One instance holds at most one loaded model. */
+interface LocalLlm {
+    val loaded: Boolean
+
+    /** The backend in use ("GPU", "CPU"), or "none" when not loaded. */
+    val backend: String
+
+    /** Loads [file] (no-op when already loaded). Throws [LlmError]. Native work runs off the caller's thread. */
+    suspend fun load(file: File)
+
+    /**
+     * Streams the reply as text chunks. Cold: nothing runs until collected. Cancelling the collector
+     * (or the stream ending at a stop string) stops native generation. Throws if not loaded.
+     */
+    fun generate(request: LlmRequest): Flow<String>
+
+    /**
+     * True when the loaded model must be unloaded and reloaded before the next use (e.g. a cancelled
+     * generation that native never stopped).
+     */
+    val needsReload: Boolean get() = false
+
+    /** Frees the model. Callers must not unload while a generation is being collected. */
+    fun unload()
+}
+
+/**
+ * Typed failures surfaced to the brain/UI ("Download the phone brain in Settings", etc.). Opts out of
+ * coroutine stack-trace recovery so callers always get the original instance with its real cause.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+sealed class LlmError(message: String, cause: Throwable? = null) :
+    Exception(message, cause), CopyableThrowable<LlmError> {
+    override fun createCopy(): LlmError? = null
+
+    class NotDownloaded : LlmError("The phone brain model is not downloaded")
+
+    class LoadFailed(val backend: String, cause: Throwable) :
+        LlmError("Phone brain failed to load on $backend: ${cause.message}", cause)
+
+    class OutOfMemory(cause: Throwable?) : LlmError("Not enough memory to load the phone brain", cause)
+
+    /** The prompt plus the reply budget doesn't fit the model's context window (estimated or native). */
+    class ContextOverflow(val neededTokens: Int?, val limit: Int?, cause: Throwable? = null) :
+        LlmError("Conversation too long for the phone brain (needs ~$neededTokens of $limit tokens)", cause)
+
+    /** The runtime failed while generating (native error mid-stream or conversation setup). */
+    class GenerationFailed(cause: Throwable) : LlmError("Phone brain failed while answering: ${cause.message}", cause)
+}
+
+/**
+ * Rough prompt size in tokens, per script: Latin text (≤ U+024F: English, Hinglish, digits, ASCII
+ * punctuation) averages ~3.5 characters per token in Qwen3's tokenizer, while Devanagari and other
+ * non-Latin scripts get close to one token per code point. Plus a few template tokens per message.
+ * A line containing JSON (`{"`: tool schema lines, tool calls) counts its Latin text at ~2.5 characters
+ * per token, since quotes, braces and short keys tokenize densely.
+ * ponytail: 2.5 is a planning figure, not measured (no Qwen3 tokenizer off-device; LiteRT-LM 0.20.1 only
+ * exposes `Conversation.getTokenCount()` on the phone). Re-measure on the S22 in Task 7.
+ */
+fun LlmRequest.estimatedPromptTokens(): Int {
+    var latin = 0
+    var json = 0
+    var other = 0
+    fun count(text: String) {
+        for ((n, line) in text.lineSequence().withIndex()) {
+            var l = if (n == 0) 0 else 1 // the newline before it
+            var i = 0
+            while (i < line.length) {
+                val cp = line.codePointAt(i)
+                if (cp <= LATIN_MAX_CODE_POINT) l++ else other++
+                i += Character.charCount(cp)
+            }
+            if (line.contains("{\"")) json += l else latin += l
+        }
+    }
+    system?.let(::count)
+    history.forEach { count(it.text) }
+    count(user)
+    val messages = history.size + 1 + if (system != null) 1 else 0
+    // ceil(latin / 3.5) and ceil(json / 2.5) in integers.
+    return (latin * 2 + 6) / 7 + (json * 2 + 4) / 5 + other + messages * TEMPLATE_TOKENS_PER_MESSAGE
+}
+
+/** End of Latin Extended-B; anything above (Devanagari U+0900…, CJK, emoji) counts ~1 token per code point. */
+private const val LATIN_MAX_CODE_POINT = 0x024F
+private const val TEMPLATE_TOKENS_PER_MESSAGE = 4
+
+/** Maps a runtime throwable to a typed [LlmError]; LiteRT-LM reports a full context window by message. */
+internal fun Throwable.toGenerationError(): LlmError {
+    if (this is LlmError) return this
+    val msg = message.orEmpty()
+    return if (CONTEXT_FULL_MARKERS.any { msg.contains(it, ignoreCase = true) }) {
+        LlmError.ContextOverflow(neededTokens = null, limit = null, cause = this)
+    } else {
+        LlmError.GenerationFailed(this)
+    }
+}
+
+/** Substrings of LiteRT-LM 0.20.1's native context errors (from liblitertlm_jni.so). */
+private val CONTEXT_FULL_MARKERS = listOf("context window", "exceeds cache capacity")
+
+/**
+ * Ends the stream at the earliest of [stop] (the stop string itself is dropped). Text that could be the
+ * start of a stop string is held back until disambiguated, so no partial stop string leaks out. Stopping
+ * cancels the upstream, which stops native generation.
+ */
+fun Flow<String>.stopAt(stop: List<String>): Flow<String> {
+    val stops = stop.filter { it.isNotEmpty() }
+    if (stops.isEmpty()) return this
+    val hold = stops.maxOf { it.length } - 1
+    val upstream = this
+    return flow {
+        val buf = StringBuilder()
+        var stopped = false
+        emitAll(
+            upstream.transformWhile { chunk ->
+                buf.append(chunk)
+                val at = stops.mapNotNull { s -> buf.indexOf(s).takeIf { it >= 0 } }.minOrNull()
+                if (at != null) {
+                    if (at > 0) emit(buf.substring(0, at))
+                    buf.setLength(0)
+                    stopped = true
+                    false
+                } else {
+                    val safe = buf.length - hold
+                    if (safe > 0) {
+                        emit(buf.substring(0, safe))
+                        buf.delete(0, safe)
+                    }
+                    true
+                }
+            },
+        )
+        if (!stopped && buf.isNotEmpty()) emit(buf.toString())
+    }
+}

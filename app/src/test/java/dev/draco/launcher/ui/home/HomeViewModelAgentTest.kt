@@ -20,6 +20,7 @@ import dev.draco.launcher.agent.exec.AssistantHandoff
 import dev.draco.launcher.agent.exec.ContactOption
 import dev.draco.launcher.agent.exec.PreparedStep
 import dev.draco.launcher.agent.exec.StepExecutor
+import dev.draco.launcher.agent.tools.SHIZUKU_PERMISSION
 import dev.draco.launcher.apps.AppActions
 import dev.draco.launcher.apps.AppEntry
 import dev.draco.launcher.apps.AppRepository
@@ -29,6 +30,7 @@ import dev.draco.launcher.apps.appEntryOf
 import dev.draco.launcher.settings.Brain
 import dev.draco.launcher.settings.CloudProvider
 import dev.draco.launcher.settings.SettingsRepository
+import dev.draco.launcher.ui.chat.ChatMedia
 import dev.draco.launcher.ui.chat.Markdown
 import dev.draco.launcher.ui.chat.MdBlock
 import dev.draco.launcher.ui.chat.MdBlockList
@@ -420,6 +422,7 @@ class HomeViewModelAgentTest {
         vm.onQueryChange("text mom hi"); runCurrent()
         vm.onSubmit(); runCurrent()
         assertTrue(vm.state.value.card is AgentCard.Confirm)
+        advanceTimeBy(PERMISSION_ARM_MS) // tap guard on standalone cards
         vm.onCancelCard(vm.state.value.actionableTurnId!!); runCurrent()
         assertTrue(executor.ran.isEmpty())
         assertEquals(
@@ -724,6 +727,7 @@ class HomeViewModelAgentTest {
         vm.onConfirm(turnId)
         runCurrent()
         assertTrue(vm.state.value.card is AgentCard.Working)
+        advanceTimeBy(PERMISSION_ARM_MS) // tap guard on standalone cards
         vm.onConfirm(turnId)
         runCurrent()
 
@@ -803,6 +807,7 @@ class HomeViewModelAgentTest {
         val vm = vm()
         vm.onQueryChange("text mom hi"); runCurrent()
         vm.onSubmit(); runCurrent()
+        advanceTimeBy(PERMISSION_ARM_MS) // tap guard on standalone cards
         vm.onCancelCard(vm.state.value.actionableTurnId!!); runCurrent()
 
         vm.onQueryChange("timer 1 min"); runCurrent()
@@ -930,6 +935,7 @@ class HomeViewModelAgentTest {
 
         vm.onAskCloud(t1); runCurrent()
         assertTrue(vm.cardOf(t1) is AgentCard.Working)
+        advanceTimeBy(PERMISSION_ARM_MS) // tap guard on standalone cards
         vm.onCancelCard(t2); runCurrent()
         assertEquals(AgentCard.Status("Cancelled"), vm.cardOf(t2))
 
@@ -1049,6 +1055,18 @@ class HomeViewModelAgentTest {
         val card = vm.cardOf(turn) as AgentCard.Stream
         assertEquals("Couldn't reach agy: relay not ready", card.failed?.message)
         assertEquals("hello", card.input)
+    }
+
+    @Test fun phoneBrainDownloadFailureCarriesTheSettingsAction() = runTest(dispatcher) {
+        val script = engine.script("hello")
+        val vm = vm()
+        val turn = send(vm, "hello")
+        script.send(
+            TurnEvent.Failed("Download the phone brain", retryable = false, action = dev.draco.launcher.agent.TurnAction.OPEN_PHONE_BRAIN_SETTINGS),
+        ); runCurrent()
+        val card = vm.cardOf(turn) as AgentCard.Stream
+        assertEquals(dev.draco.launcher.agent.TurnAction.OPEN_PHONE_BRAIN_SETTINGS, card.failed?.action)
+        assertFalse(card.failed!!.retryable)
     }
 
     @Test fun statusLineShowsOnStreamCard() = runTest(dispatcher) {
@@ -2176,5 +2194,172 @@ class HomeViewModelAgentTest {
         vm.onConfirm(turn); runCurrent()
         assertEquals(listOf("Texting Mom"), executor.ran)
         assertEquals(McpToolResult("Texting Mom", isError = false), reply.await())
+    }
+
+    // ---- Phone brain Task 4: confirm cards from the phone brain and standalone cards are tap-guarded ----
+
+    @Test fun phoneBrainToggleRequestIsCancelPrimaryConfirmEvenIfExecutorSaysNoConfirm() = runTest(dispatcher) {
+        val script = engine.script("turn off wifi")
+        executor.nextPrepare = { listOf(PreparedStep.Ready("Turn Wi-Fi off", needsConfirm = false) { "Wi-Fi off" }) }
+        val vm = vm()
+        val turn = send(vm, "turn off wifi")
+        val reply = CompletableDeferred<McpToolResult>()
+        script.send(TurnEvent.ToolRequest(turn, ToolCall("toggle", mapOf("setting" to "wifi", "state" to "off")), reply))
+        runCurrent()
+        val confirm = (vm.cardOf(turn) as AgentCard.Stream).toolCard as AgentCard.Confirm
+        assertTrue(confirm.cancelPrimary)
+        vm.onConfirm(turn); runCurrent()
+        assertTrue(executor.ran.isEmpty())
+        assertFalse(reply.isCompleted)
+        advanceTimeBy(PERMISSION_ARM_MS)
+        vm.onConfirm(turn); runCurrent()
+        assertEquals(listOf("Wi-Fi off"), executor.ran)
+        assertEquals(McpToolResult("Wi-Fi off", isError = false), reply.await())
+    }
+
+    @Test fun phoneBrainRequireConfirmShowsACardEvenForAHarmlessTool() = runTest(dispatcher) {
+        val script = engine.script("read my file")
+        executor.nextPrepare = { listOf(PreparedStep.Ready("Search the web for secret", needsConfirm = false) { "Searching" }) }
+        val vm = vm()
+        val turn = send(vm, "read my file")
+        val reply = CompletableDeferred<McpToolResult>()
+        val accepted = CompletableDeferred<Unit>()
+        script.send(
+            TurnEvent.ToolRequest(turn, ToolCall("web_search", mapOf("query" to "secret")), reply, requireConfirm = true, accepted = accepted),
+        )
+        runCurrent()
+        val confirm = (vm.cardOf(turn) as AgentCard.Stream).toolCard as AgentCard.Confirm
+        assertTrue(confirm.cancelPrimary)
+        assertTrue(executor.ran.isEmpty())
+        vm.onConfirm(turn); runCurrent() // inside the 600 ms guard
+        assertTrue(executor.ran.isEmpty())
+        assertFalse(accepted.isCompleted)
+        confirmTool(vm, turn); runCurrent()
+        assertTrue("the brain stops its timeout once the tap is accepted", accepted.isCompleted)
+        assertEquals(listOf("Searching"), executor.ran)
+        assertEquals(McpToolResult("Searching", isError = false), reply.await())
+    }
+
+    @Test fun phoneBrainHarmlessToolWithoutRequireConfirmRunsSilently() = runTest(dispatcher) {
+        val script = engine.script("alarm at 7")
+        executor.nextPrepare = { listOf(PreparedStep.Ready("Set alarm 07:00", needsConfirm = false) { "Alarm set" }) }
+        val vm = vm()
+        val turn = send(vm, "alarm at 7")
+        val reply = CompletableDeferred<McpToolResult>()
+        script.send(TurnEvent.ToolRequest(turn, ToolCall("set_alarm", mapOf("time" to "07:00")), reply))
+        runCurrent()
+        assertEquals(listOf("Alarm set"), executor.ran)
+        assertEquals(McpToolResult("Alarm set", isError = false), reply.await())
+    }
+
+    @Test fun standaloneNeedsPermissionCancelIgnoredUntilArmed() = runTest(dispatcher) {
+        router.nextRoute = { _, _, _ ->
+            AgentOutcome.Actions(listOf(ToolCall("message", mapOf("who" to "mom", "text" to "hi"))), Source.LOCAL)
+        }
+        executor.nextPrepare = { listOf(PreparedStep.Unavailable("Allow contacts", "android.permission.READ_CONTACTS")) }
+        val vm = vm()
+        val turn = send(vm, "text mom hi")
+        assertTrue(vm.cardOf(turn) is AgentCard.NeedsPermission)
+        vm.onCancelCard(turn); runCurrent()
+        assertTrue(vm.cardOf(turn) is AgentCard.NeedsPermission)
+        advanceTimeBy(PERMISSION_ARM_MS)
+        vm.onCancelCard(turn); runCurrent()
+        assertFalse(vm.cardOf(turn) is AgentCard.NeedsPermission)
+    }
+
+    @Test fun standaloneConfirmTapsIgnoredUntilArmed() = runTest(dispatcher) {
+        router.nextRoute = { _, _, _ ->
+            AgentOutcome.Actions(listOf(ToolCall("message", mapOf("who" to "mom", "text" to "hi"))), Source.LOCAL)
+        }
+        executor.nextPrepare = { listOf(PreparedStep.Ready("Text Mom: hi", needsConfirm = true) { "Texting Mom" }) }
+        val vm = vm()
+        val turn = send(vm, "text mom hi")
+        assertTrue(vm.cardOf(turn) is AgentCard.Confirm)
+        vm.onConfirm(turn); runCurrent()
+        advanceTimeBy(PERMISSION_ARM_MS - 1)
+        vm.onConfirm(turn); runCurrent()
+        vm.onCancelCard(turn); runCurrent()
+        assertTrue(executor.ran.isEmpty())
+        assertTrue(vm.cardOf(turn) is AgentCard.Confirm)
+        advanceTimeBy(1)
+        vm.onConfirm(turn); runCurrent()
+        assertEquals(listOf("Texting Mom"), executor.ran)
+    }
+
+    // --- Draco-native phone tools ---
+
+    @Test fun toggleFromAgentIsCancelPrimaryConfirm() = runTest(dispatcher) {
+        val script = engine.script("wifi off")
+        val vm = vm()
+        val turn = send(vm, "wifi off")
+        executor.nextPrepare = { listOf(PreparedStep.Ready("Turn Wi-Fi off", needsConfirm = true) { "Wi-Fi off" }) }
+        val reply = CompletableDeferred<McpToolResult>()
+        script.send(TurnEvent.ToolRequest(turn, ToolCall("toggle", mapOf("setting" to "wifi", "on" to "false")), reply))
+        runCurrent()
+        val confirm = (vm.cardOf(turn) as AgentCard.Stream).toolCard as AgentCard.Confirm
+        assertTrue(confirm.cancelPrimary)
+        vm.onConfirm(turn); runCurrent() // inside the 600 ms guard: ignored
+        assertTrue(executor.ran.isEmpty())
+        confirmTool(vm, turn); runCurrent()
+        assertEquals(McpToolResult("Wi-Fi off", isError = false), reply.await())
+    }
+
+    @Test fun localToggleConfirmIsCancelPrimary() = runTest(dispatcher) {
+        router.nextRoute = { _, _, _ ->
+            AgentOutcome.Actions(listOf(ToolCall("toggle", mapOf("setting" to "wifi", "on" to "false"))), Source.LOCAL)
+        }
+        executor.nextPrepare = { listOf(PreparedStep.Ready("Turn Wi-Fi off", needsConfirm = true) { "Wi-Fi off" }) }
+        val vm = vm()
+        vm.onQueryChange("wifi off"); runCurrent()
+        vm.onSubmit(); runCurrent()
+        assertTrue((vm.state.value.card as AgentCard.Confirm).cancelPrimary)
+        assertTrue(executor.ran.isEmpty())
+    }
+
+    @Test fun findFilesResultBecomesFileCards() = runTest(dispatcher) {
+        val script = engine.script("find pdf")
+        val vm = vm()
+        val turn = send(vm, "find pdf")
+        val found = "Found 1 file:\n• a.pdf — /storage/emulated/0/Download/a.pdf (2 KB)"
+        executor.nextPrepare = { listOf(PreparedStep.Ready("Find files", needsConfirm = false) { found }) }
+        val reply = CompletableDeferred<McpToolResult>()
+        script.send(TurnEvent.ToolRequest(turn, ToolCall("find_files", mapOf("query" to "a")), reply))
+        runCurrent()
+        assertEquals(McpToolResult(found, isError = false), reply.await())
+        val media = (vm.cardOf(turn) as AgentCard.Stream).media
+        assertEquals(listOf("/storage/emulated/0/Download/a.pdf"), media.map { (it as ChatMedia.File).model.path })
+    }
+
+    @Test fun fileCardsSkipAndroidPathsAndNonFindTools() = runTest(dispatcher) {
+        val script = engine.script("find")
+        val vm = vm()
+        val turn = send(vm, "find")
+        val found = "Found 2 files:\n• a.pdf — /storage/emulated/0/Android/data/x/a.pdf\n• b.pdf — /storage/emulated/0/Download/b.pdf"
+        executor.nextPrepare = { listOf(PreparedStep.Ready("Find files", needsConfirm = false) { found }) }
+        val r1 = CompletableDeferred<McpToolResult>()
+        script.send(TurnEvent.ToolRequest(turn, ToolCall("find_files", mapOf("query" to "pdf")), r1))
+        runCurrent()
+        r1.await()
+        assertEquals(
+            listOf("/storage/emulated/0/Download/b.pdf"),
+            (vm.cardOf(turn) as AgentCard.Stream).media.map { (it as ChatMedia.File).model.path },
+        )
+
+        val text = "see /storage/emulated/0/Documents/c.pdf"
+        executor.nextPrepare = { listOf(PreparedStep.Ready("Read file", needsConfirm = false) { text }) }
+        val r2 = CompletableDeferred<McpToolResult>()
+        script.send(TurnEvent.ToolRequest(turn, ToolCall("read_file", mapOf("path" to "/storage/emulated/0/Download/b.txt")), r2))
+        runCurrent()
+        r2.await()
+        assertEquals(1, (vm.cardOf(turn) as AgentCard.Stream).media.size)
+    }
+
+    @Test fun specialPermissionsAreNeverAutoPrompted() = runTest(dispatcher) {
+        for (perm in listOf(SHIZUKU_PERMISSION, Manifest.permission.MANAGE_EXTERNAL_STORAGE)) {
+            val item = ThreadItem.AgentItem(1L, AgentCard.NeedsPermission(perm, "msg", "in", requestSeq = 1L))
+            assertNull(autoPromptKey(item))
+        }
+        val contacts = ThreadItem.AgentItem(1L, AgentCard.NeedsPermission(Manifest.permission.READ_CONTACTS, "m", "in", 1L))
+        assertNotNull(autoPromptKey(contacts))
     }
 }

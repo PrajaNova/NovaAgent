@@ -1,6 +1,9 @@
 package dev.draco.launcher
 
+import android.Manifest
 import android.content.Intent
+import dev.draco.launcher.agent.tools.SHIZUKU_PERMISSION
+import dev.draco.launcher.ui.chat.openManageAllFiles
 import android.graphics.Color.TRANSPARENT
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -20,6 +23,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -73,6 +77,14 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+            var phoneBrainScrollRequest by rememberSaveable { mutableIntStateOf(0) }
+            // "Open Settings" on the download card and the agent bar chip.
+            LaunchedEffect(Unit) {
+                vm.openPhoneBrainSettings.collect {
+                    showSettings = true
+                    phoneBrainScrollRequest++
+                }
+            }
             // Back on home is a no-op; screens register their own handlers after this one, which win.
             BackHandler {}
             DracoTheme(theme = theme, fontScale = state.settings.fontScale) {
@@ -83,6 +95,8 @@ class MainActivity : ComponentActivity() {
                         repo = AppGraph.settingsRepository,
                         keyStore = AppGraph.apiKeyStore,
                         relay = AppGraph.relayManager,
+                        phoneBrain = AppGraph.phoneBrainSettings,
+                        scrollToPhoneBrain = phoneBrainScrollRequest,
                         onResetAgent = {
                             val result = AppGraph.relayManager.resetConnection(AgentEngine.AGENT) {
                                 AppGraph.apiKeyStore.rotateRelayToken()
@@ -103,8 +117,20 @@ class MainActivity : ComponentActivity() {
                         iconLoader = AppGraph.appIconLoader,
                         onOpenSettings = { showSettings = true },
                         onRequestPermission = { turnId, permission ->
-                            pendingPermissionTurnId = turnId
-                            permissionLauncher.launch(permission)
+                            when (permission) {
+                                SHIZUKU_PERMISSION -> AppGraph.shizuku.requestPermission { granted ->
+                                    vm.onPermissionResult(turnId, granted)
+                                }
+                                // A Settings page, not a runtime dialog: the card ends with its message; ask again after.
+                                Manifest.permission.MANAGE_EXTERNAL_STORAGE -> {
+                                    openManageAllFiles(this@MainActivity)
+                                    vm.onPermissionResult(turnId, false)
+                                }
+                                else -> {
+                                    pendingPermissionTurnId = turnId
+                                    permissionLauncher.launch(permission)
+                                }
+                            }
                         },
                     )
                 }
@@ -123,12 +149,18 @@ class MainActivity : ComponentActivity() {
         super.onPause()
     }
 
+    override fun onStop() {
+        AppGraph.onAppBackground()
+        super.onStop()
+    }
+
     override fun onStart() {
         super.onStart()
+        AppGraph.onAppForeground()
         lifecycleScope.launch {
             val s = AppGraph.settingsRepository.settings.first()
             // Not while a turn runs or the session is warm: nothing to warm, and no extra relay traffic.
-            if ((s.brain == Brain.AGY || s.brain == Brain.AUTO) && !AppGraph.agentEngine.isBusy) {
+            if (s.brain == Brain.AGY && !AppGraph.agentEngine.isBusy) {
                 AppGraph.relayManager.warmUp(AgentEngine.AGENT)
             }
         }
@@ -159,5 +191,7 @@ internal fun autoPromptKey(item: ThreadItem.AgentItem?): Triple<Long, String, Lo
     val perm = (item.card as? AgentCard.NeedsPermission)
         ?: ((item.card as? AgentCard.Stream)?.toolCard as? AgentCard.NeedsPermission)
         ?: return null
+    // Shizuku and all-files access are never asked for automatically: only from the card's Allow tap.
+    if (perm.permission == SHIZUKU_PERMISSION || perm.permission == Manifest.permission.MANAGE_EXTERNAL_STORAGE) return null
     return Triple(item.turnId, perm.permission, perm.requestSeq)
 }

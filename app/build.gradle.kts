@@ -93,6 +93,11 @@ dependencies {
     implementation(libs.okhttp)
     implementation(libs.anthropic.java)
     implementation(libs.commons.compress)
+    implementation(libs.litertlm.android)
+    implementation(libs.shizuku.api)
+    implementation(libs.shizuku.provider)
+    // BouncyCastle is only for encrypted PDFs (~8 MB); without it those fail and read_file says it can't read them.
+    implementation(libs.pdfbox.android) { exclude(group = "org.bouncycastle") }
 
     implementation(libs.androidx.room.runtime)
     implementation(libs.androidx.room.ktx)

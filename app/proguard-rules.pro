@@ -21,3 +21,13 @@
 
 # kotlinx.serialization: Gemini uses only the JsonElement tree API (no @Serializable classes); the
 # library's bundled rules cover the rest.
+
+# LiteRT-LM (phone brain): the JNI library calls back into these classes by name and the AAR ships no
+# consumer rules. Release/R8 behaviour is not yet verified on device.
+-keep class com.google.ai.edge.litertlm.** { *; }
+-keep class com.google.ai.edge.litert.** { *; }
+
+# Phone tools. Toggle runs `svc`/`cmd` through Shizuku's private newProcess (reflection, see Toggle.kt).
+-keepclassmembers class rikka.shizuku.Shizuku { *** newProcess(...); }
+# PdfBox-Android: JPEG2000 decoder is optional; BouncyCastle is excluded (encrypted PDFs aren't read).
+-dontwarn com.gemalto.jp2.**

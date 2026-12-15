@@ -26,12 +26,14 @@ import dev.draco.launcher.apps.appEntryOf
 import dev.draco.launcher.settings.Brain
 import dev.draco.launcher.settings.SettingsRepository
 import java.time.LocalDateTime
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -131,6 +133,8 @@ class HomeViewModelTest {
 
     @After fun tearDown() { Dispatchers.resetMain() }
 
+    private val phoneBrainMissing = MutableStateFlow(false)
+
     private fun TestScope.vm(): HomeViewModel {
         val repo = AppRepository(src, backgroundScope, dispatcher)
         repo.start()
@@ -139,6 +143,7 @@ class HomeViewModelTest {
             router, StubExecutor(), StubHandoff(),
             engine = StubEngine(router),
             compute = dispatcher,
+            phoneBrainMissing = phoneBrainMissing,
         )
         runCurrent()
         return vm
@@ -407,5 +412,55 @@ class HomeViewModelTest {
         vm.dismissMenu(); runCurrent()
         assertTrue(vm.state.value.composerOpen)
         assertEquals("spo", vm.state.value.query)
+    }
+
+    @Test fun downloadCardActionOpensThePhoneBrainSettings() = runTest(dispatcher) {
+        val vm = vm()
+        var opened = 0
+        backgroundScope.launch { vm.openPhoneBrainSettings.collect { opened++ } }
+        runCurrent()
+
+        vm.onFailureAction(dev.draco.launcher.agent.TurnAction.OPEN_PHONE_BRAIN_SETTINGS); runCurrent()
+        assertEquals(1, opened)
+
+        vm.onOpenPhoneBrainSettings(); runCurrent()
+        assertEquals(2, opened)
+    }
+
+    @Test fun nudgeShowsWhenPhoneIsSelectedAndTheModelIsMissing() = runTest(dispatcher) {
+        phoneBrainMissing.value = true
+        val vm = vm()
+        assertTrue(vm.state.value.phoneBrainNudge)
+
+        phoneBrainMissing.value = false; runCurrent()
+        assertFalse(vm.state.value.phoneBrainNudge)
+
+        phoneBrainMissing.value = true
+        settings.setCloudAgent(true)
+        settings.setBrain(Brain.AGY); runCurrent()
+        assertFalse(vm.state.value.phoneBrainNudge)
+    }
+
+    @Test fun stateEmitsBeforePhoneBrainMissingWithoutFlashingNudge() = runTest(dispatcher) {
+        val gate = CompletableDeferred<Unit>()
+        val repo = AppRepository(src, backgroundScope, dispatcher)
+        repo.start()
+        val vm = HomeViewModel(
+            repo, settings, actions, stats,
+            router, StubExecutor(), StubHandoff(),
+            engine = StubEngine(router),
+            compute = dispatcher,
+            phoneBrainMissing = flow {
+                gate.await()
+                emit(true)
+            },
+        )
+        runCurrent()
+
+        assertEquals(3, vm.state.value.listApps.size)
+        assertFalse(vm.state.value.phoneBrainNudge)
+
+        gate.complete(Unit); runCurrent()
+        assertTrue(vm.state.value.phoneBrainNudge)
     }
 }

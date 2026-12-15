@@ -8,7 +8,7 @@ import org.junit.Test
 class ToolRegistryTest {
     private val reg = ToolRegistry()
 
-    @Test fun has15Tools() { assertEquals(15, ToolRegistry().specs.size) }
+    @Test fun has19Tools() { assertEquals(19, ToolRegistry().specs.size) }
     @Test fun validTimer() { assertNull(reg.validate(ToolCall("set_timer", mapOf("seconds" to "600")))) }
     @Test fun rejectsUnknownTool() { assertNotNull(reg.validate(ToolCall("hack", emptyMap()))) }
     @Test fun rejectsMissingRequired() { assertNotNull(reg.validate(ToolCall("message", mapOf("who" to "mom")))) }
@@ -44,5 +44,26 @@ class ToolRegistryTest {
         assertNull(reg.validate(ToolCall("list_notes", emptyMap())))
     }
     @Test fun deleteNoteIsConfirm() { assertEquals(Risk.CONFIRM, reg.spec("delete_note")!!.risk) }
-    @Test fun uniqueToolNames() { assertEquals(15, reg.specs.map { it.name }.toSet().size) }
+    @Test fun uniqueToolNames() { assertEquals(19, reg.specs.map { it.name }.toSet().size) }
+
+    @Test fun phoneToolSchemas() {
+        assertNull(reg.validate(ToolCall("find_files", mapOf("query" to "invoice"))))
+        assertNull(reg.validate(ToolCall("find_files", mapOf("query" to "x", "folder" to "Download", "kind" to "PDF"))))
+        assertNotNull(reg.validate(ToolCall("find_files", mapOf("query" to "x", "folder" to "Android"))))
+        assertNotNull(reg.validate(ToolCall("find_files", mapOf("query" to "x", "kind" to "exe"))))
+        assertNotNull(reg.validate(ToolCall("find_files", emptyMap())))
+        assertNull(reg.validate(ToolCall("read_file", mapOf("path" to "/sdcard/Download/a.txt"))))
+        assertNotNull(reg.validate(ToolCall("read_file", mapOf("path" to " "))))
+        assertNull(reg.validate(ToolCall("device_info", emptyMap())))
+        assertNotNull(reg.validate(ToolCall("device_info", mapOf("x" to "y"))))
+        assertNull(reg.validate(ToolCall("toggle", mapOf("setting" to "wifi", "on" to "true"))))
+        assertNull(reg.validate(ToolCall("toggle", mapOf("setting" to "MOBILE_DATA", "on" to "False"))))
+        assertNotNull(reg.validate(ToolCall("toggle", mapOf("setting" to "airplane", "on" to "true"))))
+        assertNotNull(reg.validate(ToolCall("toggle", mapOf("setting" to "wifi", "on" to "yes please"))))
+        assertNotNull(reg.validate(ToolCall("toggle", mapOf("setting" to "wifi"))))
+    }
+    @Test fun onlyToggleIsConfirmAmongPhoneTools() {
+        assertEquals(Risk.CONFIRM, reg.spec("toggle")!!.risk)
+        for (t in listOf("find_files", "read_file", "device_info")) assertEquals(Risk.SAFE, reg.spec(t)!!.risk)
+    }
 }

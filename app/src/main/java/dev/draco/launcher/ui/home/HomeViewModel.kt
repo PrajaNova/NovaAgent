@@ -11,6 +11,7 @@ import dev.draco.launcher.agent.PermissionPolicy
 import dev.draco.launcher.agent.PolicyDecision
 import dev.draco.launcher.agent.Source
 import dev.draco.launcher.agent.ToolCall
+import dev.draco.launcher.agent.TurnAction
 import dev.draco.launcher.agent.TurnEngine
 import dev.draco.launcher.agent.TurnEvent
 import dev.draco.launcher.agent.acp.AcpEvent
@@ -20,6 +21,8 @@ import dev.draco.launcher.agent.exec.AssistantHandoff
 import dev.draco.launcher.agent.exec.ContactOption
 import dev.draco.launcher.agent.exec.PreparedStep
 import dev.draco.launcher.agent.exec.StepExecutor
+import dev.draco.launcher.agent.tools.gateSharedFile
+import dev.draco.launcher.agent.tools.sharedRoot
 import dev.draco.launcher.apps.AppActions
 import dev.draco.launcher.apps.AppCategory
 import dev.draco.launcher.apps.AppEntry
@@ -54,6 +57,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -62,7 +66,10 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.consumeAsFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -141,7 +148,7 @@ sealed interface AgentCard {
         val running: Boolean = true,
         val moreOnScreen: Boolean = false,
     ) : AgentCard {
-        data class Failure(val message: String, val retryable: Boolean)
+        data class Failure(val message: String, val retryable: Boolean, val action: TurnAction? = null)
 
         /** The prompt on screen: the oldest unanswered one, else the last answered one. */
         val permission: PermissionPrompt?
@@ -295,6 +302,8 @@ data class HomeUiState(
     val permissionPending: Boolean = false,
     /** True once [SettingsRepository.settings] has emitted the persisted settings. */
     val settingsLoaded: Boolean = false,
+    /** Phone is the brain and its model isn't downloaded: the "Download the phone brain" chip. */
+    val phoneBrainNudge: Boolean = false,
 )
 
 class HomeViewModel(
@@ -314,6 +323,8 @@ class HomeViewModel(
     private val io: CoroutineDispatcher = Dispatchers.IO,
     private val uptimeMs: () -> Long = ::permissionClockMs,
     private val parseMarkdown: (String) -> List<MdBlock> = Markdown::parse,
+    /** True while the phone brain's model is neither downloaded nor downloading. */
+    phoneBrainMissing: Flow<Boolean> = flowOf(false),
 ) : ViewModel(), VoiceChatHost {
 
     private data class Local(
@@ -351,6 +362,8 @@ class HomeViewModel(
         val call: ToolCall,
         val reply: CompletableDeferred<McpToolResult>,
         var onReplyDispose: DisposableHandle? = null,
+        val requireConfirm: Boolean = false,
+        val accepted: CompletableDeferred<Unit>? = null,
     )
 
     private val toolQueues = mutableMapOf<Long, ArrayDeque<PendingTool>>()
@@ -368,9 +381,12 @@ class HomeViewModel(
             settingsRepository.settings,
             local,
             launchStats.ranked,
-            relayHealth,
-        ) { apps, settings, l, ranked, health ->
-            derive(apps, settings, l, ranked).copy(relayHealth = health)
+            combine(relayHealth, phoneBrainMissing.onStart { emit(false) }, ::Pair),
+        ) { apps, settings, l, ranked, (health, missing) ->
+            derive(apps, settings, l, ranked).copy(
+                relayHealth = health,
+                phoneBrainNudge = missing && settings.brain == Brain.PHONE,
+            )
         }.flowOn(compute).stateIn(viewModelScope, SharingStarted.Eagerly, HomeUiState())
 
     private fun derive(apps: List<AppEntry>, settings: LauncherSettings, l: Local, ranked: List<String>): HomeUiState {
@@ -616,6 +632,7 @@ class HomeViewModel(
                 return
             }
             updateStream(turnId) { it.copy(toolCard = null) }
+            pending.accepted?.complete(Unit)
             launchMcpToolJob(turnId, card.input, pending) {
                 if (pending.reply.isCompleted || !isStreamOrWorking(turnId)) {
                     finishActiveTool(turnId, card.input)
@@ -737,6 +754,13 @@ class HomeViewModel(
         }
         if (l.actionableTurnId != turnId) return
         if (!card.isPending() && card !is AgentCard.Working) return
+        val shownAt = when (card) {
+            is AgentCard.Confirm -> card.shownAtMs
+            is AgentCard.ChooseContact -> card.shownAtMs
+            is AgentCard.NeedsPermission -> card.shownAtMs
+            else -> null
+        }
+        if (shownAt != null && uptimeMs() - shownAt < PERMISSION_ARM_MS) return
         stopWork(turnId)
         finishTurn(turnId, AgentCard.Status(CANCELLED_TEXT))
     }
@@ -785,6 +809,21 @@ class HomeViewModel(
         supersedeInFlight()
         setAgentCard(turnId, AgentCard.Working(THINKING_TEXT), actionable = turnId)
         runTurn(turnId, stream.input, history)
+    }
+
+    private val _openPhoneBrainSettings = Channel<Unit>(Channel.CONFLATED)
+
+    /** Opens Settings scrolled to Phone brain (the download card's button and the agent bar chip). */
+    val openPhoneBrainSettings: Flow<Unit> = _openPhoneBrainSettings.receiveAsFlow()
+
+    fun onOpenPhoneBrainSettings() {
+        _openPhoneBrainSettings.trySend(Unit)
+    }
+
+    fun onFailureAction(action: TurnAction) {
+        when (action) {
+            TurnAction.OPEN_PHONE_BRAIN_SETTINGS -> onOpenPhoneBrainSettings()
+        }
     }
 
     /** The brain chip; saved to settings and used from the next turn on. */
@@ -882,7 +921,7 @@ class HomeViewModel(
                 if (streamCard(turnId)?.toolCard == null) setActionable(turnId)
             }
             is TurnEvent.ToolRequest -> {
-                val pending = PendingTool(ev.call, ev.reply)
+                val pending = PendingTool(ev.call, ev.reply, requireConfirm = ev.requireConfirm, accepted = ev.accepted)
                 pending.onReplyDispose = ev.reply.invokeOnCompletion {
                     viewModelScope.launch {
                         if (activeTools[turnId] === pending) {
@@ -958,7 +997,7 @@ class HomeViewModel(
                         status = null,
                         toolCard = null,
                         queuedTools = 0,
-                        failed = AgentCard.Stream.Failure(ev.message, ev.retryable),
+                        failed = AgentCard.Stream.Failure(ev.message, ev.retryable, ev.action),
                     )
                 }
                 clearActionable(turnId)
@@ -1205,21 +1244,42 @@ class HomeViewModel(
                 showToolCard(turnId, input, AgentCard.ChooseContact(step.call, step.options, input = input))
             }
             is PreparedStep.Ready -> {
-                val cancelPrimary = pending.call.tool in AGENT_CONFIRM_TOOLS
+                val cancelPrimary = pending.call.tool in AGENT_CONFIRM_TOOLS || pending.requireConfirm
                 val needsConfirm = step.needsConfirm || cancelPrimary
                 if (needsConfirm) {
                     showToolCard(
                         turnId,
                         input,
-                        AgentCard.Confirm(listOf(step.description), listOf(step), cancelPrimary = cancelPrimary, id = ++cardSeq),
+                        AgentCard.Confirm(
+                            listOf(step.description),
+                            listOf(step),
+                            cancelPrimary = cancelPrimary,
+                            // Always-confirm and phone-brain-forced (requireConfirm) cards need a tap, never a spoken yes.
+                            voiceConfirmable = !cancelPrimary,
+                            id = ++cardSeq,
+                        ),
                     )
                 } else if (pending.reply.isCompleted) {
                     finishActiveTool(turnId, input)
                 } else {
                     val text = runMcpSteps(listOf(step), fallback = step.description)
+                    if (pending.call.tool == "find_files") attachFileCards(turnId, input, text)
                     completeActiveTool(turnId, input, pending, McpToolResult(text, isError = false))
                 }
             }
+        }
+    }
+
+    /** Shared-storage paths in a find_files result show as file cards on the turn (Android/ excluded). */
+    private suspend fun attachFileCards(turnId: Long, input: String, text: String) {
+        val files = withContext(io) {
+            val root = sharedRoot()
+            extractFileCardsFromText(text).filter { gateSharedFile(it.path, root) != null }
+        }
+        if (files.isEmpty()) return
+        updateStream(turnId, input) { s ->
+            val have = s.media.mapNotNull { (it as? ChatMedia.File)?.model?.path?.let(::normalizedPathKey) }.toSet()
+            s.copy(media = s.media + files.filter { normalizedPathKey(it.path) !in have }.map { ChatMedia.File(it) })
         }
     }
 
@@ -1347,12 +1407,17 @@ class HomeViewModel(
             AgentCard.Answer(outcome.text, outcome.source, outcome.canAskCloud, cloudName, input)
         }
         is AgentOutcome.Failure -> AgentCard.Fallback(outcome.message, input)
-        is AgentOutcome.Actions -> resolveSteps(input, toolExecutor.prepare(outcome.calls, clock()))
+        is AgentOutcome.Actions -> resolveSteps(
+            input,
+            toolExecutor.prepare(outcome.calls, clock()),
+            cancelPrimary = outcome.calls.any { it.tool in AGENT_CONFIRM_TOOLS },
+        )
     }
 
     private suspend fun resolveSteps(
         input: String,
         steps: List<PreparedStep>,
+        cancelPrimary: Boolean = false,
     ): AgentCard {
         val unavailPerm = steps.filterIsInstance<PreparedStep.Unavailable>().firstOrNull { it.permission != null }
         if (unavailPerm != null) {
@@ -1376,7 +1441,7 @@ class HomeViewModel(
         }
         val ready = steps.filterIsInstance<PreparedStep.Ready>()
         if (ready.any { it.needsConfirm }) {
-            return AgentCard.Confirm(ready.map { it.description }, ready, id = ++cardSeq)
+            return AgentCard.Confirm(ready.map { it.description }, ready, cancelPrimary = cancelPrimary, id = ++cardSeq)
         }
         val texts = toolExecutor.runAll(ready)
         return AgentCard.Done(texts.filter { it.isNotBlank() }.joinToString("\n"))
@@ -1674,7 +1739,7 @@ class HomeViewModel(
         private const val USER_CANCELLED = "User cancelled"
         private const val TOOL_FAILED_TEXT = "Something went wrong"
         private const val NO_REPLY_TEXT = "No reply"
-        private val AGENT_CONFIRM_TOOLS = setOf("call", "message", "delete_note")
+        private val AGENT_CONFIRM_TOOLS = setOf("call", "message", "delete_note", "toggle")
 
         /** After cancel(), give the engine this long to end the flow before dropping the collector. */
         private const val STOP_BACKSTOP_MS = 5_000L
@@ -1695,6 +1760,7 @@ class HomeViewModel(
                     systemActions = AppGraph.systemActions,
                     engine = AppGraph.turnEngine,
                     relayHealth = AppGraph.relayManager.health,
+                    phoneBrainMissing = AppGraph.phoneBrainMissing,
                 ) as T
         }
     }

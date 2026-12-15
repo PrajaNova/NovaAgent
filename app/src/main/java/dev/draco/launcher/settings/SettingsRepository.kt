@@ -45,6 +45,7 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
         val voiceSpeed = floatPreferencesKey("voice_speed")
         val talkHintShown = booleanPreferencesKey("talk_hint_shown")
         val alwaysAllow = stringSetPreferencesKey("always_allow")
+        val cloudAgent = booleanPreferencesKey("cloud_agent")
     }
 
     val settings: Flow<LauncherSettings> = dataStore.data.map { p ->
@@ -56,7 +57,8 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
             cloudProvider = p[Keys.cloudProvider].toEnum(CloudProvider.NONE),
             useCloud = p[Keys.useCloud] ?: true,
             backgroundUri = p[Keys.backgroundUri],
-            brain = p.brain(),
+            brain = if (p.cloudAgent()) p.brain() else Brain.PHONE,
+            cloudAgent = p.cloudAgent(),
             voiceReply = p[Keys.voiceReply] ?: true,
             voiceHandsFree = p[Keys.voiceHandsFree] ?: false,
             voiceAlwaysSpeak = p[Keys.voiceAlwaysSpeak] ?: false,
@@ -111,7 +113,21 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
         }
     }
     suspend fun setUseCloud(use: Boolean) { dataStore.edit { it[Keys.useCloud] = use } }
-    suspend fun setBrain(brain: Brain) { dataStore.edit { it[Keys.brain] = brain.name } }
+    suspend fun setBrain(brain: Brain) {
+        dataStore.edit { p ->
+            // Keep derived cloudAgent enabled when an existing AGY user switches to Phone.
+            if (p[Keys.cloudAgent] == null && p.cloudAgent()) p[Keys.cloudAgent] = true
+            p[Keys.brain] = brain.name
+        }
+    }
+
+    /** Turning the cloud agent off while AGY is selected switches the brain to PHONE. */
+    suspend fun setCloudAgent(enabled: Boolean) {
+        dataStore.edit { p ->
+            if (!enabled && p.brain() == Brain.AGY) p[Keys.brain] = Brain.PHONE.name
+            p[Keys.cloudAgent] = enabled
+        }
+    }
     suspend fun setVoiceReply(enabled: Boolean) { dataStore.edit { it[Keys.voiceReply] = enabled } }
     suspend fun setVoiceHandsFree(enabled: Boolean) { dataStore.edit { it[Keys.voiceHandsFree] = enabled } }
     suspend fun setVoiceAlwaysSpeak(enabled: Boolean) { dataStore.edit { it[Keys.voiceAlwaysSpeak] = enabled } }
@@ -151,11 +167,14 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
     private fun Preferences.alwaysAllow(): Set<String> =
         (this[Keys.alwaysAllow] ?: emptySet()).filterTo(LinkedHashSet(), ::isStorableAllowKey)
 
+    /** Never stored until toggled: an install that already uses AGY keeps the cloud agent on. */
+    private fun Preferences.cloudAgent(): Boolean = this[Keys.cloudAgent] ?: (brain() == Brain.AGY)
+
     /** Installs from before Stage 2 stored provider "TERMUX_AGY"; that now means brain AGY. */
     private fun Preferences.brain(): Brain {
         val stored = this[Keys.brain]
         if (stored == null && this[Keys.cloudProvider] == LEGACY_TERMUX_PROVIDER) return Brain.AGY
-        return stored.toEnum(Brain.AUTO)
+        return stored.toEnum(Brain.PHONE) // AUTO / ON_DEVICE / unknown → PHONE
     }
 
     private inline fun <reified E : Enum<E>> String?.toEnum(default: E): E =

@@ -80,6 +80,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
+import dev.draco.launcher.agent.TurnAction
 import dev.draco.launcher.agent.exec.ContactOption
 import dev.draco.launcher.agent.exec.SystemActions
 import dev.draco.launcher.apps.AppEntry
@@ -295,6 +296,8 @@ fun HomeScreen(
                             systemActions.expandNotifications()
                         },
                         onLongPress = onOpenSettings,
+                        onFailureAction = vm::onFailureAction,
+                        onOpenPhoneBrainSettings = vm::onOpenPhoneBrainSettings,
                     )
                 }
             }
@@ -380,6 +383,8 @@ private fun HomeContent(
     onOpenDrawer: () -> Unit,
     onSwipeDown: () -> Unit,
     onLongPress: () -> Unit,
+    onFailureAction: (TurnAction) -> Unit = {},
+    onOpenPhoneBrainSettings: () -> Unit = {},
 ) {
     val up by rememberUpdatedState(onOpenDrawer)
     val down by rememberUpdatedState(onSwipeDown)
@@ -471,6 +476,7 @@ private fun HomeContent(
             Spacer(Modifier.height(10.dp))
             BrainChip(
                 brain = state.settings.brain,
+                choices = state.settings.brainChoices,
                 health = state.relayHealth,
                 onSelect = onSelectBrain,
                 modifier = Modifier.padding(horizontal = 4.dp),
@@ -507,6 +513,7 @@ private fun HomeContent(
                             onSendToClaude = onSendToClaude,
                             onPermissionChoice = { onPermissionChoice(item.turnId, it) },
                             onRetry = { onRetry(item.turnId) },
+                            onFailureAction = onFailureAction,
                         )
                     }
                 }
@@ -540,6 +547,14 @@ private fun HomeContent(
                 Text(voiceMessage, color = g.fgMuted, fontSize = 13.sp)
             }
         }
+        if (state.phoneBrainNudge) {
+            GlassChip(
+                text = PHONE_BRAIN_NUDGE,
+                selected = false,
+                onClick = onOpenPhoneBrainSettings,
+                modifier = Modifier.padding(start = 4.dp, bottom = 8.dp),
+            )
+        }
         AgentBar(
             input = input,
             focusRequester = focusRequester,
@@ -569,11 +584,17 @@ private fun HomeContent(
 }
 
 /**
- * "Auto ▾" at the top of an open thread: tap to pick Auto / agy / On-device. The dot shows relay
+ * "Phone ▾" at the top of an open thread: tap to pick Phone, or Cloud agent (agy) when enabled. The dot shows relay
  * health: green READY, amber STARTING, grey otherwise.
  */
 @Composable
-private fun BrainChip(brain: Brain, health: RelayHealth, onSelect: (Brain) -> Unit, modifier: Modifier = Modifier) {
+private fun BrainChip(
+    brain: Brain,
+    choices: List<Brain>,
+    health: RelayHealth,
+    onSelect: (Brain) -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val g = LocalGlass.current
     var open by remember { mutableStateOf(false) }
     val dot = when (health) {
@@ -594,7 +615,7 @@ private fun BrainChip(brain: Brain, health: RelayHealth, onSelect: (Brain) -> Un
             Text(if (open) "▴" else "▾", color = g.fgMuted, fontSize = 11.sp)
         }
         if (open) {
-            for (b in Brain.entries) {
+            for (b in choices) {
                 GlassChip(
                     text = brainLabel(b),
                     selected = b == brain,
@@ -609,9 +630,8 @@ private fun BrainChip(brain: Brain, health: RelayHealth, onSelect: (Brain) -> Un
 }
 
 internal fun brainLabel(brain: Brain): String = when (brain) {
-    Brain.AUTO -> "Auto"
-    Brain.AGY -> "agy"
-    Brain.ON_DEVICE -> "On-device"
+    Brain.PHONE -> "Phone"
+    Brain.AGY -> "Cloud agent (agy)"
 }
 
 /** Large clock (tap → alarms) and date (tap → calendar). Refreshes on the minute while started. */

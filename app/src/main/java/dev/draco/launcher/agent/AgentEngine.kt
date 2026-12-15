@@ -11,7 +11,6 @@ import dev.draco.launcher.agent.mcp.DracoMcpServer
 import dev.draco.launcher.agent.mcp.McpToolResult
 import dev.draco.launcher.agent.mcp.ToolCallHandler
 import dev.draco.launcher.agent.relay.AgentRelay
-import dev.draco.launcher.agent.relay.RelayHealth
 import dev.draco.launcher.agent.relay.RelayManager
 import dev.draco.launcher.settings.Brain
 import java.time.LocalDateTime
@@ -57,18 +56,37 @@ sealed interface TurnEvent {
     /** Needs an answer through [AgentEngine.answerPermission]. Auto-allowed requests are never emitted. */
     data class Permission(val req: AcpEvent.PermissionRequest, val decision: PolicyDecision) : TurnEvent
 
-    /** Phone action from Draco's MCP server; the UI must complete [reply] (or cancel). */
+    /**
+     * Phone action from Draco's MCP server or the phone brain; the UI must complete [reply] (or cancel).
+     * [requireConfirm]: always show a Cancel-primary Confirm card, even for a tool that normally runs
+     * silently. [accepted], when set, is completed once the user's Confirm tap is accepted (the tool then runs).
+     */
     data class ToolRequest(
         val turnId: Long,
         val call: ToolCall,
         val reply: CompletableDeferred<McpToolResult>,
+        val requireConfirm: Boolean = false,
+        val accepted: CompletableDeferred<Unit>? = null,
     ) : TurnEvent
 
     /** Local-parser and on-device (Nano/cloud) results, shown with the existing cards. */
     data class LocalOutcome(val outcome: AgentOutcome) : TurnEvent
 
     data object Done : TurnEvent
-    data class Failed(val message: String, val retryable: Boolean) : TurnEvent
+
+    /** [action], when set, is a button on the failure card (e.g. open Settings → Phone brain). */
+    data class Failed(val message: String, val retryable: Boolean, val action: TurnAction? = null) : TurnEvent
+}
+
+/** Something the user can do from a failed turn's card. */
+enum class TurnAction { OPEN_PHONE_BRAIN_SETTINGS }
+
+/**
+ * Runs one turn on the phone brain ([dev.draco.launcher.brain.PhoneBrain]). Cold; cancelling the
+ * collector stops generation. Should end with [TurnEvent.Done] or [TurnEvent.Failed].
+ */
+fun interface PhoneTurns {
+    fun run(turnId: Long, input: String, history: List<ChatTurn>): Flow<TurnEvent>
 }
 
 /** What the chat needs from [AgentEngine]; a seam for UI tests and the debug fake engine. */
@@ -87,13 +105,13 @@ interface TurnEngine {
 }
 
 /**
- * Runs chat turns: the local parser first, then agy over ACP (streaming) or the on-device router.
+ * Runs chat turns: the local parser first, then the phone brain ([Brain.PHONE]) or agy over ACP ([Brain.AGY]).
  *
  * Keeps one warm ACP session per brain. [activeTurns] drives the foreground service.
  */
 class AgentEngine(
     private val localParser: LocalParser,
-    private val commandRouter: AgentRouter,
+    private val phoneBrain: PhoneTurns,
     private val relay: AgentRelay,
     private val relayToken: suspend () -> String,
     private val allowList: suspend () -> Set<String>,
@@ -304,41 +322,34 @@ class AgentEngine(
         brain: Brain,
         history: List<ChatTurn>,
     ) {
-        val effective = when (brain) {
-            Brain.AUTO -> if (warmSession() != null || probeReady()) {
-                Brain.AGY
-            } else {
-                out.send(TurnEvent.Status(AGY_STARTING_FALLBACK))
-                Brain.ON_DEVICE
-            }
-            else -> brain
-        }
-        val switched = lastBrain.let { it != null && it != effective }
-        lastBrain = effective
-        if (effective == Brain.AGY) {
-            runAgy(out, ctx, input, explicit = brain == Brain.AGY, switched = switched, history = history)
-        } else {
-            runOnDevice(out, ctx, input, history)
+        val switched = lastBrain.let { it != null && it != brain }
+        lastBrain = brain
+        when (brain) {
+            Brain.AGY -> runAgy(out, ctx, input, switched = switched, history = history)
+            Brain.PHONE -> runPhone(out, ctx, input, history)
         }
     }
 
-    private suspend fun runOnDevice(
+    /** Forwards the phone brain's events; its terminal event goes through [sendTerminal] (only the first counts). */
+    private suspend fun runPhone(
         out: ProducerScope<TurnEvent>,
         ctx: TurnCtx,
         input: String,
         history: List<ChatTurn>,
     ) {
-        val outcome = try {
-            commandRouter.route(input, history) { src ->
-                progressLabel(src)?.let { out.trySend(TurnEvent.Status(it)) }
+        try {
+            phoneBrain.run(ctx.turnId, input, history).collect { ev ->
+                when (ev) {
+                    is TurnEvent.Done, is TurnEvent.Failed -> sendTerminal(out, ctx, ev)
+                    else -> if (!ctx.terminalSent.get()) out.send(ev)
+                }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            sendTerminal(out, ctx, TurnEvent.Failed(e.message ?: "On-device AI failed.", retryable = true))
+            sendTerminal(out, ctx, TurnEvent.Failed(PHONE_FAILED, retryable = true))
             return
         }
-        out.send(TurnEvent.LocalOutcome(outcome))
         sendTerminal(out, ctx, TurnEvent.Done)
     }
 
@@ -346,27 +357,20 @@ class AgentEngine(
         out: ProducerScope<TurnEvent>,
         ctx: TurnCtx,
         input: String,
-        explicit: Boolean,
         switched: Boolean,
         history: List<ChatTurn>,
     ) {
         var session = warmSession()
         val fresh = session == null
         if (session == null) {
-            if (explicit) out.send(TurnEvent.Status(STARTING_AGY))
+            out.send(TurnEvent.Status(STARTING_AGY))
             session = try {
-                openSession(if (explicit) EXPLICIT_BUDGET_MS else AUTO_BUDGET_MS)
+                openSession(EXPLICIT_BUDGET_MS)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (explicit) {
-                    val reason = e.message ?: "relay not ready"
-                    sendTerminal(out, ctx, TurnEvent.Failed("Couldn't reach agy: $reason", retryable = true))
-                } else {
-                    out.send(TurnEvent.Status(AGY_STARTING_FALLBACK))
-                    lastBrain = Brain.ON_DEVICE
-                    runOnDevice(out, ctx, input, history)
-                }
+                val reason = e.message ?: "relay not ready"
+                sendTerminal(out, ctx, TurnEvent.Failed("Couldn't reach agy: $reason", retryable = true))
                 return
             }
         }
@@ -602,15 +606,6 @@ class AgentEngine(
 
     private fun warmSession(): AgentSession? = sessions[Brain.AGY]?.takeIf { it.alive }
 
-    private suspend fun probeReady(): Boolean =
-        try {
-            relay.probe(AGENT, RelayManager.DEFAULT_PROBE_TIMEOUT_MS) == RelayHealth.READY
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            false
-        }
-
     /** Connect + initialize + session/new, all within [budgetMs]. */
     private suspend fun openSession(budgetMs: Long): AgentSession =
         withTimeoutOrNull(budgetMs) { openSessionLocked(budgetMs) }
@@ -723,13 +718,6 @@ class AgentEngine(
             postfix = "\n\n",
         ) { turn -> (if (turn.fromUser) "User: " else "Draco: ") + turn.text }
 
-    private fun progressLabel(source: Source): String? = when (source) {
-        Source.NANO -> "Thinking…"
-        Source.CLOUD_GEMINI -> "Asking Gemini…"
-        Source.CLOUD_CLAUDE -> "Asking Claude…"
-        Source.LOCAL, Source.AGY -> null
-    }
-
     companion object {
         const val AGENT = "agy"
         const val DEFAULT_CWD = "/sdcard"
@@ -740,15 +728,12 @@ class AgentEngine(
         const val TOOL_TIMED_OUT = "Timed out waiting for the user"
         /** Cap server-side MCP tool approval wait below typical MCP client timeouts. */
         const val TOOL_APPROVAL_TIMEOUT_MS = 25_000L
-        /** Explicit agy: connect + initialize + session/new, in total (Global Constraint). */
+        /** agy: connect + initialize + session/new, in total (Global Constraint). */
         const val EXPLICIT_BUDGET_MS = 20_000L
-
-        /** AUTO after a READY probe: beyond this, fall back to on-device. */
-        const val AUTO_BUDGET_MS = 3_000L
         const val CANCEL_GRACE_MS = 2_000L
         const val CONTEXT_TURNS = 6
         const val STARTING_AGY = "Starting agy…"
-        const val AGY_STARTING_FALLBACK = "agy is starting… using on-device"
+        const val PHONE_FAILED = "The phone brain failed."
         const val AGY_LOST = "agy stopped unexpectedly"
         const val AGY_NO_REPLY = "agy didn't respond"
 

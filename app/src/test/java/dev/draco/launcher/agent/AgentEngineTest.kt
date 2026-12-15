@@ -25,6 +25,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.buffer
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
@@ -110,25 +111,19 @@ class AgentEngineTest {
         }
     }
 
+    /** Stands in for the phone brain: records turns, answers with [outcome] (or [events] when set). */
     private class FakeRouter(
         var outcome: AgentOutcome = AgentOutcome.Answer("on-device reply", Source.NANO, false),
-    ) : AgentRouter {
+        var events: List<TurnEvent>? = null,
+        var failWith: Exception? = null,
+    ) : PhoneTurns {
         val routeCalls = mutableListOf<Pair<String, List<ChatTurn>>>()
 
-        override suspend fun route(
-            input: String,
-            history: List<ChatTurn>,
-            onProgress: (Source) -> Unit,
-        ): AgentOutcome {
+        override fun run(turnId: Long, input: String, history: List<ChatTurn>): Flow<TurnEvent> = flow {
             routeCalls += input to history
-            return outcome
+            failWith?.let { throw it }
+            (events ?: listOf(TurnEvent.LocalOutcome(outcome), TurnEvent.Done)).forEach { emit(it) }
         }
-
-        override suspend fun askCloud(
-            input: String,
-            history: List<ChatTurn>,
-            onProgress: (Source) -> Unit,
-        ): AgentOutcome = outcome
     }
 
     private suspend fun handleHandshake(transport: FakeTransport, sessionId: String = "s1"): JsonObject {
@@ -147,7 +142,7 @@ class AgentEngineTest {
         val router = FakeRouter()
         val engine = AgentEngine(
             localParser = localParser,
-            commandRouter = router,
+            phoneBrain = router,
             relay = relay,
             relayToken = { "tok" },
             allowList = { emptySet() },
@@ -156,7 +151,7 @@ class AgentEngineTest {
             scope = backgroundScope,
         )
 
-        val events = engine.run(1L, "timer 5 min", Brain.AUTO, emptyList()).toList()
+        val events = engine.run(1L, "timer 5 min", Brain.PHONE, emptyList()).toList()
 
         assertEquals(0, relay.connects.get())
         assertEquals(0, relay.probes.get())
@@ -168,13 +163,13 @@ class AgentEngineTest {
         assertEquals(TurnEvent.Done, events[1])
     }
 
-    @Test fun autoUsesAgyWhenReady() = runTest {
+    @Test fun agyStreamsOverAcpWithBothMcpServers() = runTest {
         val transport = FakeTransport()
         val relay = FakeRelay(RelayHealth.READY) { _, _ -> Result.success(transport) }
         val router = FakeRouter()
         val engine = AgentEngine(
             localParser = localParser,
-            commandRouter = router,
+            phoneBrain = router,
             relay = relay,
             relayToken = { "secret-tok" },
             allowList = { emptySet() },
@@ -217,11 +212,12 @@ class AgentEngineTest {
             transport.sendJson("""{"jsonrpc":"2.0","id":${promptReq["id"]},"result":{"stopReason":"end_turn"}}""")
         }
 
-        val events = engine.run(1L, "find my resume", Brain.AUTO, emptyList()).toList()
+        val events = engine.run(1L, "find my resume", Brain.AGY, emptyList()).toList()
         agentJob.join()
 
         assertEquals(
             listOf(
+                TurnEvent.Status("Starting agy…"),
                 TurnEvent.TextDelta("Hello "),
                 TurnEvent.TextDelta("world"),
                 TurnEvent.Done,
@@ -231,13 +227,13 @@ class AgentEngineTest {
         assertTrue(router.routeCalls.isEmpty())
     }
 
-    @Test fun autoFallsBackFastWhenNotReady() = runTest {
-        val relay = FakeRelay(RelayHealth.DOWN) { _, _ -> Result.failure(AssertionError("should not connect")) }
+    @Test fun phoneBrainAnswersAndNeverTouchesAgy() = runTest {
+        val relay = FakeRelay(RelayHealth.READY) { _, _ -> Result.failure(AssertionError("should not connect")) }
         val expected = AgentOutcome.Answer("On-device answer", Source.NANO, false)
         val router = FakeRouter(expected)
         val engine = AgentEngine(
             localParser = localParser,
-            commandRouter = router,
+            phoneBrain = router,
             relay = relay,
             relayToken = { "tok" },
             allowList = { emptySet() },
@@ -245,18 +241,81 @@ class AgentEngineTest {
             clock = { now },
             scope = backgroundScope,
         )
+        val history = listOf(ChatTurn(true, "hi"), ChatTurn(false, "hello"))
 
-        val events = engine.run(1L, "what is the capital of france", Brain.AUTO, emptyList()).toList()
+        val events = engine.run(1L, "what is the capital of france", Brain.PHONE, history).toList()
 
         assertEquals(0, relay.connects.get())
+        assertEquals(0, relay.probes.get())
+        assertEquals(listOf("what is the capital of france" to history), router.routeCalls)
+        assertEquals(listOf(TurnEvent.LocalOutcome(expected), TurnEvent.Done), events)
+    }
+
+    @Test fun phoneStreamedTextAndDownloadCardPassThrough() = runTest {
+        val router = FakeRouter(
+            events = listOf(
+                TurnEvent.Status("Loading the phone brain…"),
+                TurnEvent.Failed("Download the phone brain", retryable = false, action = TurnAction.OPEN_PHONE_BRAIN_SETTINGS),
+                TurnEvent.Done, // a second terminal is dropped
+            ),
+        )
+        val engine = newEngine(FakeRelay(RelayHealth.DOWN) { _, _ -> Result.failure(AssertionError("no")) }, router)
+
+        val events = engine.run(1L, "hello", Brain.PHONE, emptyList()).toList()
+
         assertEquals(
             listOf(
-                TurnEvent.Status("agy is starting… using on-device"),
-                TurnEvent.LocalOutcome(expected),
-                TurnEvent.Done,
+                TurnEvent.Status("Loading the phone brain…"),
+                TurnEvent.Failed("Download the phone brain", retryable = false, action = TurnAction.OPEN_PHONE_BRAIN_SETTINGS),
             ),
             events,
         )
+        assertTrue(engine.activeTurns.value.isEmpty())
+    }
+
+    @Test fun phoneBrainWithoutTerminalEndsDoneAndAThrowIsAFailedTurn() = runTest {
+        val relay = FakeRelay(RelayHealth.DOWN) { _, _ -> Result.failure(AssertionError("no")) }
+        val quiet = newEngine(relay, FakeRouter(events = listOf(TurnEvent.TextDelta("hi"))))
+        assertEquals(listOf(TurnEvent.TextDelta("hi"), TurnEvent.Done), quiet.run(1L, "hello", Brain.PHONE, emptyList()).toList())
+
+        val broken = newEngine(relay, FakeRouter(failWith = IllegalStateException("boom")))
+        val last = broken.run(2L, "hello", Brain.PHONE, emptyList()).toList().single() as TurnEvent.Failed
+        assertTrue(last.retryable)
+    }
+
+    @Test fun stopCancelsOnDeviceQwenGeneration() = runTest {
+        val llm = dev.draco.launcher.brain.llm.FakeLlm(loadMs = 100)
+        llm.script = { dev.draco.launcher.brain.llm.TokenScript(listOf("tok "), gapMs = 50, endless = true) }
+        val slot = dev.draco.launcher.brain.llm.ModelSlot(
+            modelFile = { java.io.File("/m.litertlm") },
+            llm = llm,
+            scope = backgroundScope,
+            foreground = true,
+            io = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler),
+        )
+        val phone = dev.draco.launcher.brain.PhoneBrain(parser = localParser, slot = slot, clock = { now })
+        val engine = AgentEngine(
+            localParser = localParser,
+            phoneBrain = phone,
+            relay = FakeRelay(RelayHealth.DOWN) { _, _ -> Result.failure(AssertionError("no")) },
+            relayToken = { "tok" },
+            allowList = { emptySet() },
+            rememberAllow = {},
+            clock = { now },
+            scope = backgroundScope,
+        )
+        val events = mutableListOf<TurnEvent>()
+        val job = launch { engine.run(1L, "tell me a long story", Brain.PHONE, emptyList()).collect { events += it } }
+        advanceTimeBy(400)
+        runCurrent()
+        assertTrue(events.any { it is TurnEvent.TextDelta })
+
+        engine.cancel(1L)
+        job.join()
+
+        assertTrue(llm.lastScript!!.cancelled)
+        assertEquals(listOf(TurnEvent.Status("Stopped"), TurnEvent.Done), events.takeLast(2))
+        assertTrue(engine.activeTurns.value.isEmpty())
     }
 
     @Test fun explicitAgyWaitsAndStreams() = runTest {
@@ -268,7 +327,7 @@ class AgentEngineTest {
         }
         val engine = AgentEngine(
             localParser = localParser,
-            commandRouter = FakeRouter(),
+            phoneBrain = FakeRouter(),
             relay = relay,
             relayToken = { "tok" },
             allowList = { emptySet() },
@@ -313,7 +372,7 @@ class AgentEngineTest {
         val relay = FakeRelay(RelayHealth.READY) { _, _ -> Result.success(transport) }
         val engine = AgentEngine(
             localParser = localParser,
-            commandRouter = FakeRouter(),
+            phoneBrain = FakeRouter(),
             relay = relay,
             relayToken = { "tok" },
             allowList = { setOf("prog:termux-battery-status") },
@@ -350,7 +409,7 @@ class AgentEngineTest {
         val remembered = mutableSetOf<String>()
         val engine = AgentEngine(
             localParser = localParser,
-            commandRouter = FakeRouter(),
+            phoneBrain = FakeRouter(),
             relay = relay,
             relayToken = { "tok" },
             allowList = { remembered },
@@ -396,7 +455,7 @@ class AgentEngineTest {
         val relay = FakeRelay(RelayHealth.READY) { _, _ -> Result.success(transport) }
         val engine = AgentEngine(
             localParser = localParser,
-            commandRouter = FakeRouter(),
+            phoneBrain = FakeRouter(),
             relay = relay,
             relayToken = { "tok" },
             allowList = { emptySet() },
@@ -448,7 +507,7 @@ class AgentEngineTest {
         val relay = FakeRelay(RelayHealth.READY) { _, _ -> Result.success(transport) }
         val engine = AgentEngine(
             localParser = localParser,
-            commandRouter = FakeRouter(),
+            phoneBrain = FakeRouter(),
             relay = relay,
             relayToken = { "tok" },
             allowList = { emptySet() },
@@ -485,7 +544,7 @@ class AgentEngineTest {
         val router = FakeRouter()
         val engine = AgentEngine(
             localParser = localParser,
-            commandRouter = router,
+            phoneBrain = router,
             relay = relay,
             relayToken = { "tok" },
             allowList = { emptySet() },
@@ -494,8 +553,8 @@ class AgentEngineTest {
             scope = backgroundScope,
         )
 
-        // Turn 1 on ON_DEVICE sets previous brain to ON_DEVICE.
-        engine.run(1L, "what is 2+2", Brain.ON_DEVICE, emptyList()).toList()
+        // Turn 1 on PHONE sets previous brain to PHONE.
+        engine.run(1L, "what is 2+2", Brain.PHONE, emptyList()).toList()
 
         val history = (1..8).map { i -> ChatTurn(fromUser = i % 2 == 1, text = "turn-$i") }
 
@@ -536,7 +595,7 @@ class AgentEngineTest {
         remembered: MutableSet<String> = mutableSetOf(),
     ) = AgentEngine(
         localParser = localParser,
-        commandRouter = router,
+        phoneBrain = router,
         relay = relay,
         relayToken = { "tok" },
         allowList = { remembered.toSet() },
@@ -601,7 +660,7 @@ class AgentEngineTest {
         }
 
         val events = mutableListOf<TurnEvent>()
-        engine.run(1L, "find my resume", Brain.AUTO, emptyList()).buffer(0).collect {
+        engine.run(1L, "find my resume", Brain.AGY, emptyList()).buffer(0).collect {
             events += it
             if (it == TurnEvent.Done) engine.cancel(1L)
         }
@@ -628,32 +687,6 @@ class AgentEngineTest {
         assertTrue(transport.closed)
     }
 
-    @Test fun autoReadyButSlowSetupFallsBackWithinShortBudget() = runTest {
-        val transport = FakeTransport() // never answers initialize
-        var connectTimeout = -1L
-        val expected = AgentOutcome.Answer("On-device answer", Source.NANO, false)
-        val engine = newEngine(
-            FakeRelay(RelayHealth.READY) { _, timeoutMs ->
-                connectTimeout = timeoutMs
-                Result.success(transport)
-            },
-            FakeRouter(expected),
-        )
-
-        val events = engine.run(1L, "find my resume", Brain.AUTO, emptyList()).toList()
-
-        assertTrue("took ${currentTime} ms", currentTime <= 3_000L)
-        assertTrue(connectTimeout in 1L..3_000L)
-        assertEquals(
-            listOf(
-                TurnEvent.Status("agy is starting… using on-device"),
-                TurnEvent.LocalOutcome(expected),
-                TurnEvent.Done,
-            ),
-            events,
-        )
-    }
-
     @Test fun cancelWhileConnectingStopsQuickly() = runTest {
         val engine = newEngine(
             FakeRelay(RelayHealth.DOWN) { _, _ ->
@@ -673,27 +706,6 @@ class AgentEngineTest {
             events,
         )
         assertTrue(engine.activeTurns.value.isEmpty())
-    }
-
-    @Test fun autoReadyProbeButConnectFailsUsesOnDevice() = runTest {
-        val expected = AgentOutcome.Answer("On-device answer", Source.NANO, false)
-        val router = FakeRouter(expected)
-        val engine = newEngine(
-            FakeRelay(RelayHealth.READY) { _, _ -> Result.failure(IOException("refused")) },
-            router,
-        )
-
-        val events = engine.run(1L, "find my resume", Brain.AUTO, emptyList()).toList()
-
-        assertEquals(
-            listOf(
-                TurnEvent.Status("agy is starting… using on-device"),
-                TurnEvent.LocalOutcome(expected),
-                TurnEvent.Done,
-            ),
-            events,
-        )
-        assertEquals(1, router.routeCalls.size)
     }
 
     @Test fun allowWithRememberKeyAddsToAllowList() = runTest {
@@ -761,7 +773,7 @@ class AgentEngineTest {
         assertEquals(setOf("prog:ls", "prog:grep", "prog:head"), remembered)
     }
 
-    @Test fun warmSessionAutoSkipsProbe() = runTest {
+    @Test fun agyReusesItsWarmSessionAndNeverProbes() = runTest {
         val transport = FakeTransport()
         val relay = FakeRelay(RelayHealth.READY) { _, _ -> Result.success(transport) }
         val engine = newEngine(relay)
@@ -771,11 +783,11 @@ class AgentEngineTest {
             transport.finish(transport.nextSentJson())
         }
 
-        engine.run(1L, "find my resume", Brain.AUTO, emptyList()).toList()
-        engine.run(2L, "and my cv", Brain.AUTO, emptyList()).toList()
+        engine.run(1L, "find my resume", Brain.AGY, emptyList()).toList()
+        engine.run(2L, "and my cv", Brain.AGY, emptyList()).toList()
         agentJob.join()
 
-        assertEquals(1, relay.probes.get())
+        assertEquals(0, relay.probes.get())
         assertEquals(1, relay.connects.get())
     }
 
@@ -820,7 +832,7 @@ class AgentEngineTest {
         }
 
         engine.run(1L, "first", Brain.AGY, emptyList()).toList()
-        engine.run(2L, "what is 2+2", Brain.ON_DEVICE, emptyList()).toList()
+        engine.run(2L, "what is 2+2", Brain.PHONE, emptyList()).toList()
         val history = (1..8).map { i -> ChatTurn(fromUser = i % 2 == 1, text = "turn-$i") }
         engine.run(3L, "back to agy", Brain.AGY, history).toList()
         yield()
@@ -989,7 +1001,7 @@ class AgentEngineTest {
             val transport = FakeTransport()
             val engine = AgentEngine(
                 localParser = localParser,
-                commandRouter = FakeRouter(),
+                phoneBrain = FakeRouter(),
                 relay = FakeRelay(RelayHealth.READY) { _, _ -> Result.success(transport) },
                 relayToken = { "tok" },
                 allowList = { emptySet() },
@@ -1045,7 +1057,7 @@ class AgentEngineTest {
             val transport = FakeTransport()
             val engine = AgentEngine(
                 localParser = localParser,
-                commandRouter = FakeRouter(),
+                phoneBrain = FakeRouter(),
                 relay = FakeRelay(RelayHealth.READY) { _, _ -> Result.success(transport) },
                 relayToken = { "tok" },
                 allowList = { emptySet() },
@@ -1099,7 +1111,7 @@ class AgentEngineTest {
             val transport = FakeTransport()
             val engine = AgentEngine(
                 localParser = localParser,
-                commandRouter = FakeRouter(),
+                phoneBrain = FakeRouter(),
                 relay = FakeRelay(RelayHealth.READY) { _, _ -> Result.success(transport) },
                 relayToken = { "tok" },
                 allowList = { emptySet() },
@@ -1155,7 +1167,7 @@ class AgentEngineTest {
             val transport = FakeTransport()
             val engine = AgentEngine(
                 localParser = localParser,
-                commandRouter = FakeRouter(),
+                phoneBrain = FakeRouter(),
                 relay = FakeRelay(RelayHealth.READY) { _, _ -> Result.success(transport) },
                 relayToken = { "tok" },
                 allowList = { emptySet() },
@@ -1215,7 +1227,7 @@ class AgentEngineTest {
             }
             val engine = AgentEngine(
                 localParser = localParser,
-                commandRouter = FakeRouter(),
+                phoneBrain = FakeRouter(),
                 relay = FakeRelay(RelayHealth.READY) { _, _ -> Result.success(transport) },
                 relayToken = { "tok" },
                 allowList = { emptySet() },
@@ -1253,7 +1265,7 @@ class AgentEngineTest {
             val transport = FakeTransport()
             val engine = AgentEngine(
                 localParser = localParser,
-                commandRouter = FakeRouter(),
+                phoneBrain = FakeRouter(),
                 relay = FakeRelay(RelayHealth.READY) { _, _ -> Result.success(transport) },
                 relayToken = { "tok" },
                 allowList = { emptySet() },
@@ -1316,7 +1328,7 @@ class AgentEngineTest {
             val transport = FakeTransport()
             val engine = AgentEngine(
                 localParser = localParser,
-                commandRouter = FakeRouter(),
+                phoneBrain = FakeRouter(),
                 relay = FakeRelay(RelayHealth.READY) { _, _ -> Result.success(transport) },
                 relayToken = { "tok" },
                 allowList = { emptySet() },
@@ -1368,7 +1380,7 @@ class AgentEngineTest {
             val transport = FakeTransport()
             val engine = AgentEngine(
                 localParser = localParser,
-                commandRouter = FakeRouter(),
+                phoneBrain = FakeRouter(),
                 relay = FakeRelay(RelayHealth.READY) { _, _ -> Result.success(transport) },
                 relayToken = { "tok" },
                 allowList = { emptySet() },
@@ -1421,7 +1433,7 @@ class AgentEngineTest {
     @Test fun singleChunkAcpDebugLogIsRedacted() = runTest {
         val engine = AgentEngine(
             localParser = localParser,
-            commandRouter = FakeRouter(),
+            phoneBrain = FakeRouter(),
             relay = FakeRelay(RelayHealth.READY) { _, _ -> Result.failure(AssertionError("should not connect")) },
             relayToken = { "tok" },
             allowList = { emptySet() },

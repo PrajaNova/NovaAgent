@@ -1,5 +1,7 @@
 package dev.draco.launcher.agent
 
+import dev.draco.launcher.agent.tools.FindFiles
+import dev.draco.launcher.agent.tools.TOGGLE_SETTINGS
 import java.time.LocalDateTime
 import java.time.format.DateTimeParseException
 
@@ -66,6 +68,27 @@ val DEFAULT_TOOLS: List<ToolSpec> = listOf(
     ToolSpec(
         "remind", "Set a reminder at a date and time.",
         listOf(str("text", "Reminder text"), ParamSpec("at", ParamType.DATETIME, "When, as yyyy-MM-ddTHH:mm local time")),
+    ),
+    ToolSpec(
+        "find_files", "Find files in shared storage by name, newest first (top 10).",
+        listOf(
+            str("query", "Part of the file name"),
+            enumP("folder", "Only this folder", FindFiles.FOLDERS, false),
+            enumP("kind", "Only this kind of file", FindFiles.KINDS, false),
+        ),
+    ),
+    ToolSpec(
+        "read_file", "Read a text, markdown, csv, json or PDF file from shared storage (first 8000 characters).",
+        listOf(str("path", "Absolute path, e.g. /storage/emulated/0/Download/notes.txt")),
+    ),
+    ToolSpec("device_info", "Battery, charging, temperature, free storage and Android version.", emptyList()),
+    ToolSpec(
+        "toggle", "Turn a phone setting on or off.",
+        listOf(
+            enumP("setting", "Setting", TOGGLE_SETTINGS),
+            enumP("on", "true to turn on, false to turn off", listOf("true", "false")),
+        ),
+        Risk.CONFIRM,
     ),
 )
 

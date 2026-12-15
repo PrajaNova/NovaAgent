@@ -255,11 +255,12 @@ class HomeViewModelVoiceTest {
     @Test
     fun spokenYesApprovesConfirmCardAfterGuard() = runTest(dispatcher) {
         val vm = vm()
+        // Not an always-tap tool (call / message / delete_note / toggle), so a spoken yes may approve it.
         router.nextRoute = { _, _, _ ->
-            AgentOutcome.Actions(listOf(ToolCall("delete_note", mapOf("id" to "1"))), Source.LOCAL)
+            AgentOutcome.Actions(listOf(ToolCall("add_event", mapOf("title" to "dentist"))), Source.LOCAL)
         }
         executor.nextPrepare = {
-            listOf(PreparedStep.Ready("Delete note #1: milk", needsConfirm = true) { "Note deleted" })
+            listOf(PreparedStep.Ready("Add event: dentist", needsConfirm = true) { "Note deleted" })
         }
         val mic = FakeMic()
         val spoken = mutableListOf<String>()
@@ -365,13 +366,32 @@ class HomeViewModelVoiceTest {
     }
 
     @Test
-    fun onResumedRestampsStandaloneConfirmGuardAgainstVoice() = runTest(dispatcher) {
+    fun alwaysTapLocalConfirmCardIsNeverApprovedByVoice() = runTest(dispatcher) {
         val vm = vm()
         router.nextRoute = { _, _, _ ->
             AgentOutcome.Actions(listOf(ToolCall("delete_note", mapOf("id" to "1"))), Source.LOCAL)
         }
         executor.nextPrepare = {
             listOf(PreparedStep.Ready("Delete note #1", needsConfirm = true) { "Deleted" })
+        }
+        vm.onQueryChange("delete note 1"); runCurrent()
+        vm.onSubmit(); runCurrent()
+        val card = vm.visibleVoiceCard() as VisibleVoiceCard.Confirm
+        assertFalse(card.voiceConfirmable)
+
+        advanceTimeBy(PERMISSION_ARM_MS * 2)
+        assertFalse(vm.confirmFromVoice(1L, card.cardId))
+        assertTrue(executor.ran.isEmpty())
+    }
+
+    @Test
+    fun onResumedRestampsStandaloneConfirmGuardAgainstVoice() = runTest(dispatcher) {
+        val vm = vm()
+        router.nextRoute = { _, _, _ ->
+            AgentOutcome.Actions(listOf(ToolCall("add_event", mapOf("title" to "dentist"))), Source.LOCAL)
+        }
+        executor.nextPrepare = {
+            listOf(PreparedStep.Ready("Add event: dentist", needsConfirm = true) { "Deleted" })
         }
         vm.onQueryChange("delete note 1"); runCurrent()
         vm.onSubmit(); runCurrent()
