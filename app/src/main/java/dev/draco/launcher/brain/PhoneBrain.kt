@@ -197,7 +197,7 @@ class PhoneBrain(
                         }
                         exchange += LlmTurn(LlmRole.MODEL, replayCall(activeDialect, call))
                         val limit = if (call.tool == "read_file") readLimit(::request, activeDialect) else MAX_RESULT_CHARS
-                        exchange += LlmTurn(LlmRole.USER, activeDialect.wrapResult(call.tool, cap(result, limit)))
+                        exchange += LlmTurn(LlmRole.USER, activeDialect.wrapResult(sanitizeMarkup(call.tool), cap(result, limit)))
                         // The exchange grows: drop older chat to keep it in the window (overflow is handled below).
                         turns = fit(turns, ::request) ?: emptyList()
                         retriedEmpty = false

@@ -38,3 +38,8 @@ fun PromptStyle.dialect(): PromptDialect = when (this) {
     PromptStyle.QWEN -> QwenDialect
     PromptStyle.GEMMA -> GemmaDialect
 }
+
+private val BARE_NUMBER_RE = Regex("-?(0|[1-9]\\d*)(\\.\\d+)?")
+
+internal fun isBareScalar(v: String): Boolean =
+    v == "true" || v == "false" || BARE_NUMBER_RE.matches(v)

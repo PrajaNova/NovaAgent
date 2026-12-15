@@ -54,7 +54,7 @@ data object QwenDialect : PromptDialect {
 
     override fun formatCall(call: ToolCall): String {
         val args = call.args.entries.joinToString(", ") { (k, v) ->
-            "${JsonPrimitive(k)}: ${JsonPrimitive(v)}"
+            "${JsonPrimitive(k)}: ${if (isBareScalar(v)) v else JsonPrimitive(v)}"
         }
         return "<tool_call>\n{\"name\": ${JsonPrimitive(call.tool)}, \"arguments\": {$args}}\n</tool_call>"
     }

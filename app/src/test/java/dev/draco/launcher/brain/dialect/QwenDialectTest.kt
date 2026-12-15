@@ -1,5 +1,6 @@
 package dev.draco.launcher.brain.dialect
 
+import dev.draco.launcher.agent.ToolCall
 import dev.draco.launcher.agent.ToolRegistry
 import dev.draco.launcher.brain.Prompts
 import dev.draco.launcher.brain.models.PromptStyle
@@ -18,6 +19,27 @@ class QwenDialectTest {
         assertEquals(GOLDEN_NO_TOOLS, Prompts.system(now, emptyList(), QwenDialect))
         assertEquals(GOLDEN_ALARM, Prompts.system(now, Prompts.toolsFor(specs, "set an alarm"), QwenDialect))
         assertEquals(GOLDEN_FILES, Prompts.system(now, Prompts.toolsFor(specs, "show my screenshots"), QwenDialect))
+    }
+
+    @Test
+    fun formatCallKeepsNumbersAndBooleansBare() {
+        assertEquals(
+            "<tool_call>\n{\"name\": \"set_timer\", \"arguments\": {\"seconds\": 120, \"ratio\": 1.5, \"offset\": -5, \"loud\": true, \"repeat\": false, \"label\": \"tea\", \"code\": \"007\"}}\n</tool_call>",
+            QwenDialect.formatCall(
+                ToolCall(
+                    "set_timer",
+                    mapOf(
+                        "seconds" to "120",
+                        "ratio" to "1.5",
+                        "offset" to "-5",
+                        "loud" to "true",
+                        "repeat" to "false",
+                        "label" to "tea",
+                        "code" to "007",
+                    ),
+                ),
+            ),
+        )
     }
 
     private companion object {

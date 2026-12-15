@@ -14,7 +14,6 @@ import kotlinx.serialization.json.JsonPrimitive
 data object GemmaDialect : PromptDialect {
     private const val QUOTE = "<|\"|>"
     private val NAME_RE = Regex("[A-Za-z0-9_.-]+")
-    private val FORMAT_NUMBER_RE = Regex("-?(0|[1-9]\\d*)(\\.\\d+)?")
     private val PARSE_NUMBER_RE = Regex("-?\\d+(\\.\\d+)?")
 
     override fun toolBlock(tools: List<ToolSpec>): String =
@@ -51,7 +50,7 @@ data object GemmaDialect : PromptDialect {
         ToolCallFilter(open = "<|tool_call>", close = "<tool_call|>", bareJson = false)
 
     override fun thinkFilter(): ThinkFilter =
-        ThinkFilter(openTag = "<|channel>", closeTag = "<channel|>", releaseUnclosed = true)
+        ThinkFilter(openTag = "<|channel>", closeTag = "<channel|>", releaseUnclosed = false)
 
     override fun fakeResultFilter(): ThinkFilter =
         ThinkFilter(openTag = "<|tool_response>", closeTag = "<tool_response|>", releaseUnclosed = false)
@@ -59,7 +58,7 @@ data object GemmaDialect : PromptDialect {
     override fun parseCall(body: String): ToolCall? {
         val raw = body.trim()
         if (raw.isEmpty() || raw.length > ToolCallParser.MAX_CALL_CHARS) return null
-        if (raw.startsWith("{")) return ToolCallParser.parse(raw)
+        if (raw.startsWith("{")) return ToolCallParser.parse(raw)?.takeIf { NAME_RE.matches(it.tool) }
 
         val s = if (raw.startsWith("call:")) raw.substring(5).trimStart() else raw
         val brace = s.indexOf('{')
@@ -134,7 +133,7 @@ data object GemmaDialect : PromptDialect {
     private fun q(text: String): String = "$QUOTE$text$QUOTE"
 
     private fun formatScalar(v: String): String =
-        if (v == "true" || v == "false" || FORMAT_NUMBER_RE.matches(v)) v else q(v)
+        if (isBareScalar(v)) v else q(v)
 
     private fun skipWs(s: String, start: Int): Int {
         var i = start

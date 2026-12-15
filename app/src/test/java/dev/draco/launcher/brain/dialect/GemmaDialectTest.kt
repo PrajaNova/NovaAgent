@@ -86,6 +86,17 @@ class GemmaDialectTest {
     }
 
     @Test
+    fun unclosedThinkingIsDropped() {
+        val f = GemmaDialect.thinkFilter()
+        val out = f.feed("<|channel>thought\ncut off by token limit") + f.flush()
+        assertEquals("", out)
+
+        val f2 = GemmaDialect.thinkFilter()
+        val out2 = f2.feed("Answer. <|channel>thought\ntrailing") + f2.flush()
+        assertEquals("Answer. ", out2)
+    }
+
+    @Test
     fun toolBlockDeclaresEveryParam() {
         val block = GemmaDialect.toolBlock(listOf(ToolRegistry().spec("find_files")!!))
         assertTrue(block, "declaration:find_files{" in block)
