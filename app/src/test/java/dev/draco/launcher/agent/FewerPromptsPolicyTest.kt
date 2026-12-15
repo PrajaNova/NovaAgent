@@ -231,6 +231,118 @@ class FewerPromptsPolicyTest {
         }
     }
 
+    // ---- round 2: known envelope keys, no Android/ or root recursion ----
+
+    private fun nativeRun(rawInput: String, args: String? = rawInput) = AcpEvent.PermissionRequest(
+        requestId = JsonPrimitive(1),
+        toolCall = AcpEvent.ToolCall(
+            id = "c1", title = "x", kind = "execute", status = "pending",
+            rawInput = AcpProtocol.json.parseToJsonElement(rawInput),
+            args = args?.let { AcpProtocol.json.parseToJsonElement(it) },
+            name = "run_command",
+        ),
+        options = options,
+    )
+
+    private fun relayShell(arguments: String, extraOuter: String = "") =
+        parse(mcpJson("phone_shell", arguments, "\"ServerName\":\"draco-phone\",$extraOuter"))
+
+    @Test fun unknownEnvelopeKeysNeverAutoAllow() {
+        val keys = setOf("prog:cat", "prog:ls")
+        val real = """"CommandLine":"cat oauth_creds.json","WaitMsBeforeAsync":5000,"toolSummary":"x""""
+        assertEquals(PolicyDecision.AutoAllow("allow"), PermissionPolicy.decide(nativeRun("{$real}"), keys))
+        for (raw in listOf(
+            """{$real,"Cwd":"/data/data/com.termux/files/home/.gemini"}""",
+            """{$real,"cwd":"/data/data/com.termux/files/home/.gemini"}""",
+            """{$real,"workdir":"/data/data/com.termux/files/home/.gemini"}""",
+            """{$real,"Cwd":"/sdcard/../data"}""",
+            """{$real,"Cwd":"/sdcard/Android/data"}""",
+            """{$real,"Cwd":5}""",
+            """{$real,"Cwd":null}""",
+            """{$real,"directory":"/data"}""",
+            """{$real,"Env":{"HOME":"/data"}}""",
+            """{$real,"SafeToAutoRun":true}""",
+            """{"command":"cat oauth_creds.json"}""",
+            """{"CommandLine":"cat oauth_creds.json","command":"cat oauth_creds.json"}""",
+        )) {
+            assertEquals(raw, PolicyDecision.Ask(null), PermissionPolicy.decide(nativeRun(raw), keys))
+        }
+        // args and rawInput must agree.
+        assertEquals(
+            PolicyDecision.Ask(null),
+            PermissionPolicy.decide(nativeRun("{$real}", """{$real,"Cwd":"/data"}"""), keys),
+        )
+        // A shared-storage cwd is fine.
+        for (cwdKey in listOf("Cwd", "cwd", "workdir")) {
+            assertEquals(
+                PolicyDecision.AutoAllow("allow"),
+                PermissionPolicy.decide(nativeRun("""{$real,"$cwdKey":"/sdcard/Download"}"""), keys),
+            )
+        }
+        // Risky stays AlwaysAsk regardless.
+        assertEquals(
+            PolicyDecision.AlwaysAsk,
+            PermissionPolicy.decide(nativeRun("""{"CommandLine":"rm x","Cwd":"/data"}"""), keys),
+        )
+        // Relay phone_shell: Arguments keys must be {command}; the envelope exactly the wrapper keys.
+        assertEquals(PolicyDecision.AutoAllow("allow"), PermissionPolicy.decide(relayShell("""{"command":"ls /sdcard"}"""), keys))
+        for (req in listOf(
+            relayShell("""{"command":"ls /sdcard","cwd":"/data"}"""),
+            relayShell("""{"command":"ls /sdcard","cwd":"/sdcard"}"""),
+            relayShell("""{"command":"ls /sdcard","timeout":5}"""),
+            relayShell("""{"command":"ls /sdcard"}""", "\"Cwd\":\"/data\","),
+            parse(mcpJson("run_command", """{"CommandLine":"ls /sdcard","Cwd":"/data"}""")),
+        )) {
+            assertEquals(PolicyDecision.Ask(null), PermissionPolicy.decide(req, keys))
+        }
+        // Native execute shape obeys the same key allow-list.
+        val execReq = nativeRun("""{$real,"Cwd":"/data"}""").let {
+            it.copy(toolCall = it.toolCall.copy(name = "execute"))
+        }
+        assertEquals(PolicyDecision.Ask(null), PermissionPolicy.decide(execReq, keys))
+    }
+
+    @Test fun androidFolderAndRootRecursionAreUnscoped() {
+        for (cmd in listOf(
+            "ls Android",
+            "ls android/data",
+            "cat ANDROID/data/x/token",
+            "cat 'Ａndroid/data/x'",
+            "ls -R /sdcard",
+            "ls -R /sdcard/",
+            "ls -laR /storage/emulated/0",
+            "ls -aR /sdcard",
+            "ls -AR /sdcard",
+            "ls -R",
+            "du -a /sdcard",
+            "du -ah /storage/emulated/0/",
+            "du -a",
+            "grep -r x /sdcard",
+            "grep -rn x /storage/emulated/0",
+            "grep -r /sdcard",
+            "grep -r /sdcard/Download",
+            "grep -d recurse /sdcard",
+            "grep -r -e x /sdcard",
+            "grep -r pdf",
+        )) {
+            assertEquals(cmd, PolicyDecision.Ask(null), PermissionPolicy.decide(shell(cmd), readKeys))
+        }
+        for (cmd in listOf(
+            "ls -R /sdcard/Download",
+            "du -a /sdcard/Download",
+            "du -sh /sdcard",
+            "ls -la /sdcard",
+            "grep -r x /sdcard/Download",
+            "grep -r -e x /sdcard/Download",
+            "grep -rf /sdcard/p.txt /sdcard/Download",
+            "grep -rn -A 2 x /sdcard/Documents",
+            "ls Download",
+            "grep pdf /sdcard/notes.txt",
+        )) {
+            assertEquals(cmd, PolicyDecision.AutoAllow("allow"), PermissionPolicy.decide(shell(cmd), readKeys))
+        }
+    }
+
     @Test fun sortUniqNlAreReadOnlyOnly() {
         assertEquals(
             PolicyDecision.AutoAllow("allow"),

@@ -900,5 +900,44 @@ class DracoRelayTest(unittest.TestCase):
                 self.assertEqual(second, expected, f"second run for initial={initial!r}")
 
 
+class DefaultCwdTest(unittest.TestCase):
+    """default_cwd never falls back to Termux home (secrets live there)."""
+
+    def _cwd_with(self, existing: set[str]) -> str:
+        from unittest import mock
+
+        if TERMUX_DIR not in sys.path:
+            sys.path.insert(0, TERMUX_DIR)
+        import draco_relay
+
+        home = "/data/data/com.termux/files/home"
+        with mock.patch.object(draco_relay.os.path, "expanduser", lambda p: p.replace("~", home, 1)), \
+                mock.patch.object(draco_relay.os.path, "isdir", lambda p: p in existing):
+            return draco_relay.default_cwd()
+
+    def test_prefers_storage_link_then_sdcard_then_emulated(self) -> None:
+        home = "/data/data/com.termux/files/home"
+        shared = home + "/storage/shared"
+        self.assertEqual(self._cwd_with({shared, "/sdcard", "/storage/emulated/0", home}), shared)
+        self.assertEqual(self._cwd_with({"/sdcard", "/storage/emulated/0", home}), "/sdcard")
+        self.assertEqual(self._cwd_with({"/storage/emulated/0", home}), "/storage/emulated/0")
+
+    def test_without_shared_storage_exits_instead_of_using_home(self) -> None:
+        with self.assertRaises(SystemExit) as cm:
+            self._cwd_with({"/data/data/com.termux/files/home"})
+        self.assertIn("termux-setup-storage", str(cm.exception.code))
+
+    def test_explicit_cwd_skips_default(self) -> None:
+        if TERMUX_DIR not in sys.path:
+            sys.path.insert(0, TERMUX_DIR)
+        import draco_relay
+        from unittest import mock
+
+        with mock.patch.object(draco_relay, "default_cwd", side_effect=AssertionError("default_cwd called")):
+            self.assertEqual(draco_relay.resolve_cwd("/tmp/x"), "/tmp/x")
+        with mock.patch.object(draco_relay, "default_cwd", return_value="/sdcard"):
+            self.assertEqual(draco_relay.resolve_cwd(None), "/sdcard")
+
+
 if __name__ == "__main__":
     unittest.main()

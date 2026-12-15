@@ -148,7 +148,10 @@ object PermissionPolicy {
         }
 
         if (shellCmd != null) {
-            return decideShell(shellCmd, req.options, allowList)
+            val decision = decideShell(shellCmd, req.options, allowList)
+            // Fields beyond the command (a cwd, env, timeouts) may change what runs: Allow once only.
+            if (decision != PolicyDecision.AlwaysAsk && !shellEnvelopeIsKnown(req)) return PolicyDecision.Ask(null)
+            return decision
         }
 
         decideFileTool(req, allowList)?.let { return it }
@@ -237,6 +240,46 @@ object PermissionPolicy {
         return rememberedOrAsk(programs.distinct(), options, allowList)
     }
 
+    /** agy's native run_command keys (captured on-device); a cwd key must be a plain shared-storage path. */
+    private val NATIVE_SHELL_KEYS = setOf("CommandLine", "WaitMsBeforeAsync", "toolSummary")
+    private val CWD_KEYS = setOf("Cwd", "cwd", "workdir")
+    private val RELAY_SHELL_ARG_KEYS = setOf("command")
+
+    /**
+     * Whether a shell request has only the envelope keys seen from agy: native run_command/execute keys
+     * (plus a shared-storage cwd), or the relay's phone_shell wrapper whose Arguments hold just `command`.
+     */
+    private fun shellEnvelopeIsKnown(req: AcpEvent.PermissionRequest): Boolean {
+        val call = req.toolCall
+        val raw = call.rawInput as? JsonObject ?: return false
+        if (call.args != null && call.args != raw) return false
+        if (isMcpWrapper(req)) {
+            if (!WRAPPER_KEYS.containsAll(raw.keys)) return false
+            val server = raw["ServerName"]
+            if (server != null && (server !is JsonPrimitive || !server.isString || server.content != RELAY_SERVER)) {
+                return false
+            }
+            val tool = (raw["ToolName"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return false
+            val args = raw["Arguments"] as? JsonObject ?: return false
+            return when (tool) {
+                "phone_shell" -> args.keys == RELAY_SHELL_ARG_KEYS
+                "run_command", "execute" -> server != null && nativeShellArgsOk(args)
+                else -> false
+            }
+        }
+        return nativeShellArgsOk(raw)
+    }
+
+    private fun nativeShellArgsOk(obj: JsonObject): Boolean {
+        if ("CommandLine" !in obj) return false
+        return obj.all { (k, v) ->
+            k in NATIVE_SHELL_KEYS ||
+                (k in CWD_KEYS && v is JsonPrimitive && v.isString && isSharedStoragePath(dropTrailingSlash(v.content)))
+        }
+    }
+
+    private fun dropTrailingSlash(p: String): String = if (p.length > 1 && p.endsWith("/")) p.dropLast(1) else p
+
     private fun rememberedOrAsk(
         programs: List<String>,
         options: List<PermissionOption>,
@@ -283,12 +326,15 @@ object PermissionPolicy {
     )
     private val SCOPE_LABEL = " (phone storage only)"
     private val FLAG_DOT_PATH_RE = Regex("^-[A-Za-z]*\\.")
-    private val GREP_RECURSIVE_RE = Regex("^-[A-Za-z0-9]*[rRd]")
+    /** grep flags that take a value (attached or as the next argument). */
+    private const val GREP_VALUE_FLAGS = "efmABCdD"
 
     /**
      * Owner policy: secrets are never auto-shared. Every path-like argument (contains `/`, or starts with
-     * `.` or `~`) must be relative without dot segments, or a plain shared-storage path; recursive grep
-     * must name its directory (bare `grep -r` searches the relay's cwd, Termux home).
+     * `.` or `~`) must be relative without dot segments, or a plain shared-storage path; no argument may
+     * start with an `Android` segment (app data). Recursive listing/search may not cover a shared-storage
+     * root (it holds `Android/`), and recursive grep must name a shared-storage directory besides the
+     * pattern (bare `grep -r` searches the relay's cwd).
      */
     private fun argsAreScoped(cmd: SimpleCommand): Boolean {
         for (arg in cmd.args) {
@@ -298,20 +344,63 @@ object PermissionPolicy {
             }
             if (!isScopedPathArg(arg)) return false
         }
-        if (cmd.program == "grep" && cmd.args.any { GREP_RECURSIVE_RE.containsMatchIn(it) }) {
-            if (cmd.args.none { !it.startsWith("-") && it.startsWith("/") }) return false
+        val flags = cmd.args.filter { it.startsWith("-") && it.length > 1 }
+        val operands = cmd.args.filter { !it.startsWith("-") || it.length == 1 }
+        return when (cmd.program) {
+            "ls" -> flags.none { 'R' in it } || recursiveOperandsOk(operands)
+            "du" -> flags.none { 'a' in it } || recursiveOperandsOk(operands)
+            "grep" -> grepIsScoped(cmd.args)
+            else -> true
         }
-        return true
+    }
+
+    /** A recursive walk needs explicit operands, none of them a shared-storage root. */
+    private fun recursiveOperandsOk(operands: List<String>): Boolean =
+        operands.isNotEmpty() && operands.none { isSharedRoot(it) }
+
+    private fun isSharedRoot(arg: String): Boolean = arg.trimEnd('/') in SHARED_ROOTS
+
+    private fun grepIsScoped(args: List<String>): Boolean {
+        var recursive = false
+        var patternGiven = false
+        val operands = mutableListOf<String>()
+        var i = 0
+        while (i < args.size) {
+            val a = args[i]
+            if (a.startsWith("-") && a.length > 1) {
+                var j = 1
+                while (j < a.length) {
+                    val c = a[j]
+                    if (c == 'r' || c == 'R') recursive = true
+                    if (c in GREP_VALUE_FLAGS) {
+                        // Every -d/-D action is treated as recursive (`-d recurse`).
+                        if (c == 'd' || c == 'D') recursive = true
+                        if (c == 'e' || c == 'f') patternGiven = true
+                        if (j == a.length - 1) i++ // value is the next argument
+                        break
+                    }
+                    j++
+                }
+            } else {
+                operands += a
+            }
+            i++
+        }
+        if (!recursive) return true
+        val files = if (patternGiven) operands else operands.drop(1)
+        return files.any { it.startsWith("/") } && files.all { it.startsWith("/") && !isSharedRoot(it) }
     }
 
     private fun isScopedPathArg(arg: String): Boolean {
         if (arg.startsWith("~")) return false
-        if ('/' !in arg && !arg.startsWith(".")) return true
         if (arg.startsWith("/")) {
             // Shared storage holds no device nodes, so `/sdcard/dev/x` is a plain folder.
-            val p = if (arg.length > 1 && arg.endsWith("/")) arg.dropLast(1) else arg
-            return isSharedStoragePath(p)
+            return isSharedStoragePath(dropTrailingSlash(arg))
         }
+        // Relative: the cwd may be a shared-storage root, whose `Android/` holds app data.
+        if (!Normalizer.isNormalized(arg, Normalizer.Form.NFKC)) return false
+        if (arg.substringBefore('/').trim().equals("Android", ignoreCase = true)) return false
+        if ('/' !in arg && !arg.startsWith(".")) return true
         if ("/dev/" in arg || arg.endsWith("/dev")) return false
         return arg.split('/').none { it.startsWith(".") || it.startsWith("~") }
     }

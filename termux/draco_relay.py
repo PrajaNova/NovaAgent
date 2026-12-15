@@ -121,14 +121,22 @@ def _run_mcp_tool(name: str, args: dict[str, Any], cwd: str) -> str:
 
 
 def default_cwd() -> str:
+    """Shared storage only: Termux home holds agent credentials and must never be the agents' cwd."""
     for candidate in (
         os.path.expanduser("~/storage/shared"),
         "/sdcard",
-        os.path.expanduser("~"),
+        "/storage/emulated/0",
     ):
         if os.path.isdir(candidate):
             return candidate
-    return os.getcwd()
+    raise SystemExit(
+        "draco_relay: shared storage not found (~/storage/shared, /sdcard, /storage/emulated/0). "
+        "Run termux-setup-storage, or pass --cwd."
+    )
+
+
+def resolve_cwd(cwd: str | None) -> str:
+    return cwd if cwd else default_cwd()
 
 
 def default_agy_cmd(agy_bin: str, cwd: str, add_dirs: list[str]) -> list[str]:
@@ -976,7 +984,7 @@ def main() -> None:
         default=[],
         help="Agent command override as NAME=CMD (repeatable, e.g. agy='agy acp ...')",
     )
-    parser.add_argument("--cwd", default=default_cwd(), help="Working directory for agents and phone MCP")
+    parser.add_argument("--cwd", default=None, help="Working directory for agents and phone MCP (default: shared storage)")
     parser.add_argument("--add-dir", action="append", default=["/sdcard"], help="Extra dirs passed to default agy")
     parser.add_argument("--agy", default=os.path.expanduser("~/.local/bin/agy"), help="Path to agy binary")
     parser.add_argument(
@@ -992,6 +1000,7 @@ def main() -> None:
         help="Release termux-wake-lock this long after the last reply finishes",
     )
     args = parser.parse_args()
+    args.cwd = resolve_cwd(args.cwd)
 
     if args.log_file != "-":
         # Termux keeps RUN_COMMAND output in memory for its result callback: log to a capped file instead.
