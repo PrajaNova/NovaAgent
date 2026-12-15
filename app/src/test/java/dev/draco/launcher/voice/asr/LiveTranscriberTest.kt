@@ -169,4 +169,43 @@ class LiveTranscriberTest {
         lt.onAudio(FloatArray(3)); runCurrent()
         assertEquals("t3", lt.partial.value)
     }
+
+    @Test
+    fun finishDecodesFullAudioWhenPartialOnlyCoveredWindow() = runTest {
+        val stt = FakeStt { "r$it" }
+        val lt = make(stt)
+        lt.onAudio(ramp(13 * 16000)); runCurrent()
+        lt.onSpeechEnding()
+        val r = lt.finish(ramp(13 * 16000))
+        assertEquals(listOf(12 * 16000, 13 * 16000), stt.calls)
+        assertEquals("r${13 * 16000}", r.text)
+    }
+
+    @Test
+    fun lateNativeDecodeAfterResetDoesNotLeakIntoNextUtterance() = runTest {
+        var n = 0
+        val stt = FakeStt(delayMs = 2000, nonCancellable = true) { if (n++ == 0) "old" else "new" }
+        val lt = make(stt)
+        lt.onAudio(FloatArray(1000)); runCurrent()
+        advanceTimeBy(500)
+        lt.reset()
+        advanceTimeBy(2000); runCurrent() // old decode finishes after reset
+        assertEquals("", lt.partial.value)
+        val r = async { lt.finish(FloatArray(1000)) }
+        advanceUntilIdle()
+        assertEquals("new", r.await().text)
+        assertEquals(listOf(1000, 1000), stt.calls)
+    }
+
+    @Test
+    fun lateDecodeAfterResetDoesNotDelayNextUtterancePartials() = runTest {
+        val stt = FakeStt(delayMs = 2000, nonCancellable = true) { "x" }
+        val lt = make(stt)
+        lt.onAudio(FloatArray(10)); runCurrent()
+        advanceTimeBy(500)
+        lt.reset()
+        advanceTimeBy(1500); runCurrent() // old finished at t=2000, would set nextAllowed ~5000
+        lt.onAudio(FloatArray(20)); runCurrent()
+        assertEquals(listOf(10, 20), stt.calls)
+    }
 }

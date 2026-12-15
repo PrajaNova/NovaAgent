@@ -31,14 +31,19 @@ class LiveTranscriber(
     private val _partial = MutableStateFlow("")
     val partial: StateFlow<String> = _partial.asStateFlow()
 
-    private var job: Job? = null
-    private var inFlightSize = -1
-    private var nextAllowedMs = Long.MIN_VALUE
-    private var finished = false
-    private var ending = false
-    private var lastDecodedSize = -1
-    private var lastDecodedText = ""
-    private var lastDecodedLanguage = ""
+    // The caller drives onAudio/onSpeechEnding/finish/reset from one coroutine, while partial jobs
+    // run on [scope] (possibly another thread). Fields shared with jobs are @Volatile and every job
+    // write happens under [stateLock] after checking [generation].
+    private val stateLock = Any()
+    @Volatile private var generation = 0
+    @Volatile private var job: Job? = null
+    @Volatile private var inFlightSize = -1
+    @Volatile private var nextAllowedMs = Long.MIN_VALUE
+    @Volatile private var finished = false
+    @Volatile private var ending = false
+    @Volatile private var lastDecodedSize = -1
+    @Volatile private var lastDecodedText = ""
+    @Volatile private var lastDecodedLanguage = ""
 
     /** [all] is the whole utterance so far; it is copied before decoding. */
     fun onAudio(all: FloatArray) {
@@ -47,6 +52,7 @@ class LiveTranscriber(
         val now = clockMs()
         if (nextAllowedMs != Long.MIN_VALUE && now < nextAllowedMs) return
         val size = all.size
+        val gen = generation
         val snapshot = all.copyOfRange((size - PARTIAL_WINDOW_SAMPLES).coerceAtLeast(0), size)
         inFlightSize = size
         job = scope.launch {
@@ -54,16 +60,24 @@ class LiveTranscriber(
             try {
                 val t = stt.transcribe(snapshot)
                 val done = clockMs()
-                nextAllowedMs = done + maxOf(minIntervalMs, ((done - started) * 3) / 2)
-                lastDecodedSize = size
-                lastDecodedText = t.text
-                lastDecodedLanguage = t.language
-                if (isActive) _partial.value = t.text
+                synchronized(stateLock) {
+                    if (gen != generation) return@launch // stale: utterance was reset or finished
+                    nextAllowedMs = done + maxOf(minIntervalMs, ((done - started) * 3) / 2)
+                    // Only a decode of the FULL buffer may be reused as the final transcript.
+                    if (size <= PARTIAL_WINDOW_SAMPLES) {
+                        lastDecodedSize = size
+                        lastDecodedText = t.text
+                        lastDecodedLanguage = t.language
+                    }
+                    if (isActive) _partial.value = t.text
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
                 // Partials are best-effort; the final decode reports real failures.
-                nextAllowedMs = clockMs() + minIntervalMs
+                synchronized(stateLock) {
+                    if (gen == generation) nextAllowedMs = clockMs() + minIntervalMs
+                }
             }
         }
     }
@@ -81,6 +95,7 @@ class LiveTranscriber(
             if (inFlightSize == all.size) running.join() else running.cancelAndJoin()
         }
         job = null
+        synchronized(stateLock) { generation++ } // any still-running native decode is now stale
         val result = if (lastDecodedSize == all.size && all.isNotEmpty()) {
             Transcript(lastDecodedText, lastDecodedLanguage)
         } else {
@@ -96,13 +111,16 @@ class LiveTranscriber(
     fun reset() {
         job?.cancel()
         job = null
-        finished = false
-        ending = false
-        nextAllowedMs = Long.MIN_VALUE
-        lastDecodedSize = -1
-        lastDecodedText = ""
-        lastDecodedLanguage = ""
-        _partial.value = ""
+        synchronized(stateLock) {
+            generation++
+            finished = false
+            ending = false
+            nextAllowedMs = Long.MIN_VALUE
+            lastDecodedSize = -1
+            lastDecodedText = ""
+            lastDecodedLanguage = ""
+            _partial.value = ""
+        }
     }
 
     companion object {

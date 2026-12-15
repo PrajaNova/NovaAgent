@@ -30,7 +30,7 @@ class WhisperSttTest {
     @Test
     fun missingFileFails() {
         val d = dir("base-encoder.int8.onnx", "base-tokens.txt")
-        assertThrows(IllegalStateException::class.java) { WhisperStt.resolveFiles(d) }
+        assertThrows(SttModelException::class.java) { WhisperStt.resolveFiles(d) }
     }
 
     @Test
@@ -72,15 +72,28 @@ class WhisperSttTest {
     }
 
     @Test
-    fun creationFailureIsCachedAndTyped() = runBlocking {
+    fun missingModelFailureIsCachedAndExposed() = runBlocking {
         var attempts = 0
-        val s = stt { _, _ -> attempts++; throw IllegalStateException("boom") }
+        val s = stt { _, _ -> attempts++; throw SttModelException("no files", null) }
         val e1 = runCatching { s.transcribe(FloatArray(10)) }.exceptionOrNull()
         val e2 = runCatching { s.transcribe(FloatArray(10)) }.exceptionOrNull()
-        assertTrue(e1 is SttException)
-        assertTrue(e2 is SttUnavailableException)
-        assertEquals(e1!!.message, e2!!.message)
+        assertTrue(e1 is SttModelException)
+        assertTrue(e2 is SttModelException)
         assertEquals(1, attempts)
+        assertTrue(!s.isUsable)
+        assertTrue(s.failure is SttModelException)
+    }
+
+    @Test
+    fun transientFailureIsNotCached() = runBlocking {
+        var attempts = 0
+        val dec = FakeDecoder()
+        val s = stt { _, _ -> if (attempts++ == 0) throw OutOfMemoryError("oom") else dec }
+        val e1 = runCatching { s.transcribe(FloatArray(10)) }.exceptionOrNull()
+        assertTrue(e1 is SttUnavailableException && e1 !is SttModelException)
+        assertTrue(s.isUsable)
+        assertEquals("hi", s.transcribe(FloatArray(10)).text)
+        assertEquals(2, attempts)
     }
 
     @Test
