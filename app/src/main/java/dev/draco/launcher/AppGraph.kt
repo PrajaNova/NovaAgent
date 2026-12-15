@@ -32,8 +32,11 @@ import dev.draco.launcher.notes.ReminderScheduler
 import dev.draco.launcher.settings.SettingsRepository
 import dev.draco.launcher.voice.VoiceController
 import dev.draco.launcher.voice.models.ModelManager
-import dev.draco.launcher.voice.models.VoiceModelId
 import dev.draco.launcher.voice.models.ModelState
+import dev.draco.launcher.voice.models.ResumableFetch
+import dev.draco.launcher.brain.models.BuiltInModels
+import dev.draco.launcher.brain.models.LlmModels
+import dev.draco.launcher.brain.models.ModelRegistry
 import dev.draco.launcher.ui.home.PhoneBrainSettings
 import android.net.ConnectivityManager
 import kotlinx.coroutines.flow.Flow
@@ -56,6 +59,7 @@ import kotlinx.coroutines.launch
 
 private val Application.settingsDataStore by preferencesDataStore(name = "launcher_settings")
 private val Application.launchStatsDataStore by preferencesDataStore(name = "launch_stats")
+private val Application.phoneBrainModelsDataStore by preferencesDataStore(name = "phone_brain_models")
 
 /** Manual wiring of every singleton. Call [init] once from [LauncherApp.onCreate]. */
 object AppGraph {
@@ -144,9 +148,19 @@ object AppGraph {
 
     private var modelManagerFactory: Lazy<ModelManager>? = null
 
-    /** Created on first use off the main thread ([phoneBrainMissing] triggers this during home startup). */
+    /** Voice models. Created on first use (first mic tap or Settings → Voice). */
     val modelManager: ModelManager
         get() = modelManagerFactory!!.value
+
+    /** Phone-brain models: built-in Qwen plus the ones added by link. */
+    lateinit var modelRegistry: ModelRegistry
+        private set
+
+    private var llmModelsFactory: Lazy<LlmModels>? = null
+
+    /** Downloads and files of [modelRegistry]'s models. Created on first use. */
+    val llmModels: LlmModels
+        get() = llmModelsFactory!!.value
 
     private var voiceControllerFactory: Lazy<VoiceController>? = null
 
@@ -178,8 +192,8 @@ object AppGraph {
 
     /** Qwen's download state, after the on-disk check (so the UI doesn't flash "Not downloaded"). */
     private fun phoneBrainModelState(): Flow<ModelState> = flow {
-        modelManager.ready(VoiceModelId.LLM_QWEN3_1_7B)
-        emitAll(modelManager.state(VoiceModelId.LLM_QWEN3_1_7B))
+        llmModels.readyFile(BuiltInModels.QWEN.id)
+        emitAll(llmModels.state(BuiltInModels.QWEN.id))
     }
 
     /** Neither downloaded nor downloading: the agent bar shows "Download the phone brain". */
@@ -190,14 +204,14 @@ object AppGraph {
 
     /** Settings → Phone brain. */
     val phoneBrainSettings: PhoneBrainSettings by lazy {
-        val id = VoiceModelId.LLM_QWEN3_1_7B
+        val id = BuiltInModels.QWEN.id
         PhoneBrainSettings(
             modelState = phoneBrainModelState(),
             slotState = modelSlot.state,
-            freeSpaceOk = { modelManager.freeSpaceOk(id) },
-            download = { modelManager.download(id) },
-            cancelDownload = { modelManager.cancel(id) },
-            deleteModel = { modelManager.delete(id) },
+            freeSpaceOk = { llmModels.freeSpaceOk(id) },
+            download = { llmModels.download(id) },
+            cancelDownload = { llmModels.cancel(id) },
+            deleteModel = { llmModels.delete(id) },
             evict = { block -> modelSlot.evict(block) },
             // No network info → assume metered, so the user is asked rather than charged.
             metered = { appContext.getSystemService(ConnectivityManager::class.java)?.isActiveNetworkMetered ?: true },
@@ -240,13 +254,17 @@ object AppGraph {
         )
         schedulerFactory = lazy { ReminderScheduler(WorkManager.getInstance(app)) }
         modelManagerFactory = lazy { ModelManager(app, modelHttp, Dispatchers.IO, requireHttps = true) }
+        modelRegistry = ModelRegistry(app.phoneBrainModelsDataStore, secretStore)
+        llmModelsFactory = lazy {
+            LlmModels(File(app.filesDir, "voice"), ResumableFetch(modelHttp, Dispatchers.IO), modelRegistry, Dispatchers.IO)
+        }
         voiceControllerFactory?.takeIf { it.isInitialized() }?.value?.shutdown()
         voiceControllerFactory = lazy { VoiceController(app, modelManager, scope) }
         synchronized(slotLock) {
             slot = null
             slotFactory = {
                 ModelSlot(
-                    modelFile = { modelManager.readyFile(VoiceModelId.LLM_QWEN3_1_7B) },
+                    modelFile = { llmModels.readyFile(BuiltInModels.QWEN.id) },
                     llm = LiteRtLlm(LiteRtEngineFactory(File(app.cacheDir, "litertlm"), llmNative), llmNative),
                     scope = agentScope,
                     foreground = appForeground, // read under slotLock (the getter holds it)

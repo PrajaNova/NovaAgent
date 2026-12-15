@@ -9,7 +9,6 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
-import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.ceil
@@ -22,9 +21,7 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -36,7 +33,6 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
-import okhttp3.Request
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import org.apache.commons.compress.compressors.bzip2.BZip2CompressorInputStream
 
@@ -77,6 +73,7 @@ class ModelManager(
     private val filesDir: File = context.applicationContext.filesDir
     private val rootDir: File = File(filesDir, "voice")
     private val scope = CoroutineScope(SupervisorJob() + io)
+    private val fetch = ResumableFetch(http, io)
 
     private val states: Map<VoiceModelId, MutableStateFlow<ModelState>> =
         VoiceModelId.entries.associateWith { MutableStateFlow<ModelState>(ModelState.Missing) }
@@ -117,14 +114,6 @@ class ModelManager(
         }
     }
 
-    /** The installed model file of a single-file (non-archive) model, or null when it isn't ready. */
-    suspend fun readyFile(id: VoiceModelId): File? {
-        val spec = catalog[id] ?: return null
-        require(!spec.archive) { "Model $id is an archive; use ready()" }
-        val dir = ready(id) ?: return null
-        return File(dir, spec.fileName).takeIf { it.isFile }
-    }
-
     suspend fun freeSpaceOk(id: VoiceModelId): Boolean = withContext(io) {
         val spec = catalog.getValue(id)
         val probe = if (rootDir.exists()) rootDir else filesDir.apply { mkdirs() }
@@ -160,11 +149,6 @@ class ModelManager(
         for (id in VoiceModels.defaults) {
             download(id)
         }
-    }
-
-    /** Stops an in-flight download; the partial file stays, so the next [download] resumes it. */
-    suspend fun cancel(id: VoiceModelId) {
-        locks.getValue(id).withLock { inFlight[id]?.cancelAndJoin() }
     }
 
     override suspend fun delete(id: VoiceModelId) {
@@ -230,10 +214,13 @@ class ModelManager(
         val tmp = tmpDir(id)
 
         try {
-            fetchWithResume(spec, part, state)
+            rootDir.mkdirs()
+            fetch.fetch(spec.url, part, emptyMap()) { bytes, total ->
+                state.value = ModelState.Downloading(bytes, total ?: spec.approxBytes)
+            }
             currentCoroutineContext().ensureActive()
 
-            val actualHash = sha256Hex(part)
+            val actualHash = fetch.sha256(part)
             currentCoroutineContext().ensureActive()
             if (!actualHash.equals(spec.sha256, ignoreCase = true)) {
                 part.delete()
@@ -261,97 +248,6 @@ class ModelManager(
                 state.value = ModelState.Missing
             }
         }
-    }
-
-    private suspend fun fetchWithResume(
-        spec: VoiceModelSpec,
-        part: File,
-        state: MutableStateFlow<ModelState>,
-    ) {
-        rootDir.mkdirs()
-        var resumeFrom = if (part.isFile) part.length() else 0L
-        for (attempt in 0..1) {
-            currentCoroutineContext().ensureActive()
-            val req = Request.Builder().url(spec.url).apply {
-                if (resumeFrom > 0L) header("Range", "bytes=$resumeFrom-")
-            }.build()
-            val call = http.newCall(req)
-            var responseCompleted = false
-            val done = try {
-                coroutineScope {
-                    val cancelGuard = launch(start = CoroutineStart.UNDISPATCHED) {
-                        try {
-                            awaitCancellation()
-                        } finally {
-                            if (!responseCompleted) call.cancel()
-                        }
-                    }
-                    try {
-                        call.execute().use { resp ->
-                            if (resp.code == 416 && resumeFrom > 0L && attempt == 0) {
-                                part.delete()
-                                resumeFrom = 0L
-                                responseCompleted = true
-                                return@coroutineScope false
-                            }
-                            if (!resp.isSuccessful) {
-                                throw DownloadException(
-                                    "HTTP ${resp.code}",
-                                    retryable = resp.code >= 500 || resp.code == 429,
-                                )
-                            }
-                            val isPartial = resp.code == 206
-                            val range = if (isPartial) parseContentRange(resp.header("Content-Range")) else null
-                            if (isPartial && (range == null || range.start != resumeFrom)) {
-                                part.delete()
-                                if (attempt == 0 && resumeFrom > 0L) {
-                                    resumeFrom = 0L
-                                    responseCompleted = true
-                                    return@coroutineScope false
-                                }
-                                throw DownloadException(
-                                    "Invalid Content-Range: ${resp.header("Content-Range")}",
-                                    retryable = true,
-                                )
-                            }
-                            val append = isPartial && resumeFrom > 0L
-                            val body = resp.body ?: throw DownloadException("Empty response body", retryable = true)
-                            val contentLength = body.contentLength()
-                            val total = when {
-                                isPartial && range != null -> range.total
-                                    ?: if (contentLength > 0L) resumeFrom + contentLength else spec.approxBytes
-                                contentLength > 0L -> contentLength
-                                else -> spec.approxBytes
-                            }
-                            var written = if (append) resumeFrom else 0L
-                            state.value = ModelState.Downloading(written, total)
-                            body.byteStream().use { input ->
-                                FileOutputStream(part, append).use { output ->
-                                    val buf = ByteArray(BUFFER_SIZE)
-                                    while (true) {
-                                        currentCoroutineContext().ensureActive()
-                                        val n = input.read(buf)
-                                        if (n == -1) break
-                                        output.write(buf, 0, n)
-                                        written += n
-                                        state.value = ModelState.Downloading(written, total)
-                                    }
-                                }
-                            }
-                            responseCompleted = true
-                            true
-                        }
-                    } finally {
-                        cancelGuard.cancel()
-                    }
-                }
-            } catch (e: IOException) {
-                currentCoroutineContext().ensureActive()
-                throw e
-            }
-            if (done) return
-        }
-        throw DownloadException("HTTP 416", retryable = true)
     }
 
     private suspend fun extractAndInstall(
@@ -478,33 +374,6 @@ class ModelManager(
         }
     }
 
-    private suspend fun sha256Hex(file: File): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-        val buf = ByteArray(BUFFER_SIZE)
-        FileInputStream(file).use { input ->
-            while (true) {
-                currentCoroutineContext().ensureActive()
-                val n = input.read(buf)
-                if (n == -1) break
-                digest.update(buf, 0, n)
-            }
-        }
-        return digest.digest().joinToString("") { "%02x".format(it) }
-    }
-
-    private data class ContentRange(val start: Long, val end: Long, val total: Long?)
-
-    private fun parseContentRange(header: String?): ContentRange? {
-        val match = CONTENT_RANGE_REGEX.matchEntire(header ?: return null) ?: return null
-        val start = match.groupValues[1].toLongOrNull() ?: return null
-        val end = match.groupValues[2].toLongOrNull() ?: return null
-        val totalStr = match.groupValues[3]
-        val total = if (totalStr == "*") null else totalStr.toLongOrNull() ?: return null
-        if (start > end) return null
-        if (total != null && end >= total) return null
-        return ContentRange(start, end, total)
-    }
-
     /** Archives need the download plus the extracted files; a single file is moved (renamed) into place. */
     private fun requiredBytes(spec: VoiceModelSpec): Long =
         ceil(spec.approxBytes * if (spec.archive) SPACE_MULTIPLIER else SINGLE_FILE_SPACE_MULTIPLIER).toLong()
@@ -527,8 +396,6 @@ class ModelManager(
         return recorded.equals(spec.sha256, ignoreCase = true)
     }
 
-    private class DownloadException(message: String, val retryable: Boolean) : IOException(message)
-
     private companion object {
         const val SPACE_MULTIPLIER = 2.2
         const val SINGLE_FILE_SPACE_MULTIPLIER = 1.1
@@ -537,6 +404,5 @@ class ModelManager(
         const val BYTES_PER_MIB = 1024.0 * 1024.0
         const val BUFFER_SIZE = 64 * 1024
         const val VERIFIED_MARKER = ".verified"
-        val CONTENT_RANGE_REGEX = Regex("""^\s*bytes\s+(\d+)-(\d+)/(\d+|\*)\s*$""", RegexOption.IGNORE_CASE)
     }
 }

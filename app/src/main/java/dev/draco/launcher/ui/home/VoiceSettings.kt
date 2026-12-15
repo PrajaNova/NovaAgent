@@ -78,7 +78,6 @@ object VoiceSettings {
             VoiceModelId.ASR_WHISPER_BASE -> "Speech recognition" to "Whisper base · Default"
             VoiceModelId.ASR_WHISPER_SMALL -> "Better Hindi recognition" to "Whisper small · Optional"
             VoiceModelId.TTS_KOKORO_EN -> "English voice" to "Kokoro v1.0 · Default"
-            VoiceModelId.LLM_QWEN3_1_7B -> "Phone brain" to "Qwen3 1.7B · Optional"
         }
         VoiceModelRow(
             id = spec.id,
@@ -133,10 +132,10 @@ object VoiceSettings {
                 VoiceModelId.ASR_WHISPER_BASE -> "OpenAI Whisper (base)" to "Multilingual speech recognition"
                 VoiceModelId.ASR_WHISPER_SMALL -> "OpenAI Whisper (small)" to "Optional larger speech recognition"
                 VoiceModelId.TTS_KOKORO_EN -> "Kokoro-82M (v1.0)" to "English text-to-speech model & lexicon"
-                VoiceModelId.LLM_QWEN3_1_7B -> "Qwen3 1.7B (LiteRT-LM)" to "On-device phone brain language model"
             }
             add(VoiceLicenseItem(name, spec.license, detail))
         }
+        add(VoiceLicenseItem("Qwen3 1.7B (LiteRT-LM)", "Apache-2.0", "On-device phone brain language model"))
         add(VoiceLicenseItem("Apache Commons Compress", "Apache-2.0", "Model archive extraction"))
     }
 

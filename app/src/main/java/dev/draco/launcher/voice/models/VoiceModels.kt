@@ -1,17 +1,11 @@
 package dev.draco.launcher.voice.models
 
-/**
- * Identifiers for on-device models managed by [ModelManager]: the voice models plus the phone brain LLM.
- * (The "Voice" name predates the LLM; the catalog and manager are model-agnostic.)
- */
+/** Identifiers for the on-device voice models managed by [ModelManager]. */
 enum class VoiceModelId {
     VAD,
     ASR_WHISPER_BASE,
     ASR_WHISPER_SMALL,
     TTS_KOKORO_EN,
-
-    /** Phone brain: Qwen3 1.7B for LiteRT-LM (single `.litertlm` file). */
-    LLM_QWEN3_1_7B,
 }
 
 /**
@@ -32,10 +26,7 @@ data class VoiceModelSpec(
         get() = url.substringBefore('?').substringAfterLast('/').ifEmpty { "model.bin" }
 }
 
-/**
- * Pinned catalog: voice models hosted under k2-fsa/sherpa-onnx releases, and the phone brain LLM from
- * litert-community on Hugging Face (URL pinned to a repo commit; SHA-256 verified after download).
- */
+/** Pinned catalog: voice models hosted under k2-fsa/sherpa-onnx releases (SHA-256 verified after download). */
 object VoiceModels {
     val defaults: Set<VoiceModelId> = setOf(
         VoiceModelId.VAD,
@@ -91,20 +82,7 @@ object VoiceModels {
             approxBytes = 132_353_410L,
             license = "Apache-2.0",
         ),
-        VoiceModelSpec(
-            id = VoiceModelId.LLM_QWEN3_1_7B,
-            url = "https://huggingface.co/litert-community/Qwen3-1.7B/resolve/" +
-                "3e71fdc616e563401dead2e0992fbf39c79390f6/Qwen3-1.7B_dynamic_wi4b32_afp32.litertlm",
-            sha256 = "2a72330b504a6596d53a2c00923c57173b10f1b83e6a541213ffec08d1fc5de8",
-            archive = false,
-            keep = listOf(Regex("""\.litertlm$""")),
-            approxBytes = 977_184_032L,
-            license = "Apache-2.0",
-        ),
     )
-
-    /** Settings → Voice rows: everything but the phone brain LLM, which has its own section. */
-    val voice: List<VoiceModelSpec> = all.filter { it.id != VoiceModelId.LLM_QWEN3_1_7B }
 
     val byId: Map<VoiceModelId, VoiceModelSpec> = all.associateBy { it.id }
 

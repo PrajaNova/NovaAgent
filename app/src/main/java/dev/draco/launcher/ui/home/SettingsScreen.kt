@@ -221,11 +221,11 @@ fun SettingsScreen(
                     Spacer(Modifier.height(10.dp))
                     Text("On-device models", color = g.fgMuted, fontSize = 12.sp)
                     Spacer(Modifier.height(8.dp))
-                    val statesById = VoiceModels.voice.associate { spec ->
+                    val statesById = VoiceModels.all.associate { spec ->
                         val st by voiceModels.state(spec.id).collectAsState()
                         spec.id to st
                     }
-                    val rows = VoiceSettings.modelRows(VoiceModels.voice, statesById)
+                    val rows = VoiceSettings.modelRows(VoiceModels.all, statesById)
                     val anyDefaultMissing = VoiceModels.defaults.any { statesById[it] !is ModelState.Ready }
                     if (anyDefaultMissing) {
                         PillButton(
