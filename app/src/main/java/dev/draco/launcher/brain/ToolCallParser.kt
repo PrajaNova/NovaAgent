@@ -89,14 +89,19 @@ object ToolCallParser {
 
 /**
  * Hides tool-call markup from a streamed reply (fed after [ThinkFilter]), with state across chunks:
- * - Text that could be the start of `<tool_call>` is held until the next chunk decides it.
- * - The first complete `<tool_call>` body is kept in [call]; once a call starts, everything after it is
- *   hidden (a model often invents the result). A stray `</tool_call>` is dropped.
- * - A reply whose first visible character is `{` is held whole: at [flush] it is a bare-JSON call if it
- *   parses as one, hidden if it looks like a broken call (has `"name"`), else released as text.
+ * - Text that could be the start of [open] is held until the next chunk decides it.
+ * - The first complete [open]…[close] body is kept in [call]; once a call starts, everything after it
+ *   is hidden (a model often invents the result). A stray [close] is dropped.
+ * - When [bareJson] is true, a reply whose first visible character is `{` is held whole: at [flush] it
+ *   is a bare-JSON call if it parses as one, hidden if it looks like a broken call (has `"name"`),
+ *   else released as text.
  * - [sawCall] is true once any call markup (complete, broken or unclosed) was seen.
  */
-class ToolCallFilter {
+class ToolCallFilter(
+    private val open: String = "<tool_call>",
+    private val close: String = "</tool_call>",
+    private val bareJson: Boolean = true,
+) {
     private val buf = StringBuilder()
     private var started = false
     private var bare = false
@@ -115,39 +120,39 @@ class ToolCallFilter {
                 val first = buf.indexOfFirst { !it.isWhitespace() }
                 if (first < 0) break
                 started = true
-                bare = buf[first] == '{'
+                bare = bareJson && buf[first] == '{'
             }
             if (bare) {
                 // Too long to be a call: it's text after all.
                 if (buf.length > ToolCallParser.MAX_CALL_CHARS) bare = false else break
             }
             if (inCall) {
-                val end = buf.indexOf(CLOSE)
+                val end = buf.indexOf(close)
                 if (end < 0) {
                     // Hold only what could still be the closing tag; an over-long body can't be a call.
-                    if (buf.length > ToolCallParser.MAX_CALL_CHARS) buf.delete(0, buf.length - CLOSE.length)
+                    if (buf.length > ToolCallParser.MAX_CALL_CHARS) buf.delete(0, buf.length - close.length)
                     break
                 }
                 if (call == null && end <= ToolCallParser.MAX_CALL_CHARS) call = buf.substring(0, end).trim()
-                buf.delete(0, end + CLOSE.length)
+                buf.delete(0, end + close.length)
                 inCall = false
                 continue
             }
-            val open = buf.indexOf(OPEN)
-            val stray = buf.indexOf(CLOSE)
+            val openIdx = buf.indexOf(open)
+            val strayIdx = buf.indexOf(close)
             when {
-                stray >= 0 && (open < 0 || stray < open) -> {
-                    visible(out, buf.substring(0, stray))
-                    buf.delete(0, stray + CLOSE.length)
+                strayIdx >= 0 && (openIdx < 0 || strayIdx < openIdx) -> {
+                    visible(out, buf.substring(0, strayIdx))
+                    buf.delete(0, strayIdx + close.length)
                 }
-                open >= 0 -> {
-                    visible(out, buf.substring(0, open))
-                    buf.delete(0, open + OPEN.length)
+                openIdx >= 0 -> {
+                    visible(out, buf.substring(0, openIdx))
+                    buf.delete(0, openIdx + open.length)
                     inCall = true
                     sawCall = true
                 }
                 else -> {
-                    val keep = maxOf(partialSuffix(OPEN), partialSuffix(CLOSE))
+                    val keep = maxOf(partialSuffix(open), partialSuffix(close))
                     visible(out, buf.substring(0, buf.length - keep))
                     buf.delete(0, buf.length - keep)
                     break
@@ -192,10 +197,5 @@ class ToolCallFilter {
             if ((0 until n).all { buf[buf.length - n + it] == tag[it] }) return n
         }
         return 0
-    }
-
-    private companion object {
-        const val OPEN = "<tool_call>"
-        const val CLOSE = "</tool_call>"
     }
 }
