@@ -43,7 +43,22 @@ class LiteRtLlmTest {
             native = StandardTestDispatcher(testScheduler),
             contextTokens = contextTokens,
             log = { logs += it },
+            timingLog = { timings += it },
         )
+
+    private val timings = mutableListOf<String>()
+
+    @Test
+    fun logsOneTimingLinePerGeneration() = runTest {
+        val llm = llm(FakeEngineFactory())
+        llm.load(model)
+
+        llm.generate(LlmRequest(user = "hi")).toList()
+
+        assertEquals(1, timings.size)
+        assertTrue(timings[0], timings[0].startsWith("gen backend=GPU "))
+        assertTrue(timings[0], timings[0].endsWith("outcome=done"))
+    }
 
     @Test
     fun loadsOnGpuWhenItWorks() = runTest {

@@ -80,6 +80,8 @@ class LiteRtLlm(
     private val contextTokens: Int = DEFAULT_CONTEXT_TOKENS,
     private val backends: List<LlmBackend> = listOf(LlmBackend.GPU, LlmBackend.CPU),
     private val log: (String) -> Unit = { Log.w(TAG, it) },
+    private val timingLog: (String) -> Unit = { Log.i(TIMING_TAG, it) },
+    private val clock: () -> Long = System::nanoTime,
 ) : LocalLlm {
     @Volatile private var engine: LlmEngine? = null
     @Volatile private var active: LlmBackend? = null
@@ -120,20 +122,35 @@ class LiteRtLlm(
             if (e.wedged) {
                 throw LlmError.GenerationFailed(IllegalStateException("A previous generation did not stop; reload needed"))
             }
-            // Errors cross flowOn as data, so text produced before an engine error isn't dropped from the
-            // buffer; catch{} only sees engine errors, so collector exceptions pass through unwrapped.
-            emitAll(
-                e.generate(request)
-                    .map<String, Ev> { Ev.Text(it) }
-                    .catch { emit(Ev.Fail(it)) }
-                    .flowOn(native)
-                    .transform {
-                        when (it) {
-                            is Ev.Text -> emit(it.text)
-                            is Ev.Fail -> throw it.error.toGenerationError()
-                        }
-                    },
-            )
+            val timing = GenTiming(clock, active?.name ?: "none", request.estimatedPromptTokens()).also { it.start() }
+            var outcome = "done"
+            try {
+                // Errors cross flowOn as data, so text produced before an engine error isn't dropped from the
+                // buffer; catch{} only sees engine errors, so collector exceptions pass through unwrapped.
+                emitAll(
+                    e.generate(request)
+                        .map<String, Ev> { Ev.Text(it) }
+                        .catch { emit(Ev.Fail(it)) }
+                        .flowOn(native)
+                        .transform {
+                            when (it) {
+                                is Ev.Text -> {
+                                    timing.onChunk(it.text)
+                                    emit(it.text)
+                                }
+                                is Ev.Fail -> throw it.error.toGenerationError()
+                            }
+                        },
+                )
+            } catch (c: CancellationException) {
+                outcome = "ended-early" // stop string reached, or the caller cancelled
+                throw c
+            } catch (t: Throwable) {
+                outcome = "error"
+                throw t
+            } finally {
+                timingLog(timing.summary(outcome))
+            }
         }
     }.stopAt(request.stop)
 
@@ -175,6 +192,7 @@ class LiteRtLlm(
 }
 
 private const val TAG = "PhoneBrain"
+private const val TIMING_TAG = "DracoTiming"
 
 /** The real factory: a LiteRT-LM [Engine] per backend, with GPU program caching in [cacheDir]. */
 class LiteRtEngineFactory(
