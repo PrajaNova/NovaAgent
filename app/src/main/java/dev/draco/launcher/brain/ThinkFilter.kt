@@ -1,20 +1,19 @@
 package dev.draco.launcher.brain
 
 /**
- * Hides Qwen3 `<think>…</think>` blocks from a streamed reply, with state across chunk boundaries.
+ * Hides `<think>…</think>` (or dialect-specific reasoning / fake-result) blocks from a streamed
+ * reply, with state across chunk boundaries.
  * - Text that could be the start of a tag is held back until the next chunk decides it.
- * - Whitespace right after a closing tag is trimmed; a stray `</think>` outside a block is dropped.
- * - An unclosed block is held, not lost: [flush] releases its text (the model never closed the tag, so
- *   that text is the answer).
+ * - Whitespace right after a closing tag is trimmed; a stray closing tag outside a block is dropped.
+ * - An unclosed block is held, not lost: when [releaseUnclosed] is true, [flush] releases its text
+ *   (the model never closed the tag, so that text is the answer); otherwise it is dropped.
  * [feed] returns the visible text for a chunk (often empty); [flush] returns what was held at the end.
- * [toolResponses] hides `<tool_response>` blocks the model makes up the same way, but drops an unclosed one.
  */
-class ThinkFilter private constructor(
-    private val openTag: String,
-    private val closeTag: String,
-    private val releaseUnclosed: Boolean,
+class ThinkFilter(
+    private val openTag: String = "<think>",
+    private val closeTag: String = "</think>",
+    private val releaseUnclosed: Boolean = true,
 ) {
-    constructor() : this("<think>", "</think>", releaseUnclosed = true)
 
     private val buf = StringBuilder()
     private val thinking = StringBuilder()

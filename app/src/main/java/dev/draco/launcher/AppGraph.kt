@@ -42,6 +42,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import dev.draco.launcher.brain.PhoneBrain
+import dev.draco.launcher.brain.dialect.QwenDialect
 import dev.draco.launcher.brain.llm.LiteRtEngineFactory
 import dev.draco.launcher.brain.llm.LiteRtLlm
 import dev.draco.launcher.brain.llm.ModelSlot
@@ -96,6 +97,7 @@ object AppGraph {
             parser = LocalParser({ appRepository.apps.value }, toolRegistry),
             slot = modelSlot,
             clock = { LocalDateTime.now() },
+            dialect = { QwenDialect },
             registry = toolRegistry,
             trace = { if (BuildConfig.DEBUG) Log.d("DracoBrain", it) },
         )

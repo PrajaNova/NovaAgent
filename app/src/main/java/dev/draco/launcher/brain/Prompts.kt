@@ -1,23 +1,26 @@
 package dev.draco.launcher.brain
 
-import dev.draco.launcher.agent.ParamType
+import dev.draco.launcher.agent.ToolCall
 import dev.draco.launcher.agent.ToolSpec
+import dev.draco.launcher.brain.dialect.PromptDialect
+import dev.draco.launcher.brain.dialect.QwenDialect
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 
 /**
- * Prompts for the phone brain (Qwen3 1.7B). Kept short: every character costs context and first-token time.
- * English only (owner 2026-12-15: Qwen 1.7B's Hindi quality is too low).
+ * Prompts for the phone brain. Kept short: every character costs context and first-token time.
+ * English only (owner 2026-12-15: small on-device models' non-English quality is too low).
  */
 object Prompts {
     private val WHEN = DateTimeFormatter.ofPattern("EEEE d MMMM yyyy, HH:mm", Locale.ENGLISH)
 
-    /** Chat system prompt, plus Qwen3's own `# Tools` block for [tools] (omitted when there are none). */
-    fun system(now: LocalDateTime, tools: List<ToolSpec> = emptyList()): String {
+    /** Chat system prompt, plus [dialect]'s tool block for [tools] (omitted when there are none). */
+    fun system(
+        now: LocalDateTime,
+        tools: List<ToolSpec> = emptyList(),
+        dialect: PromptDialect = QwenDialect,
+    ): String {
         val chat = """
             You are Draco, the assistant built into this Android phone's home screen. You run on the phone itself.
             Keep answers short: one to three sentences unless the user asks for more. Use plain text.
@@ -27,14 +30,8 @@ object Prompts {
             Now: ${WHEN.format(now)}.
         """.trimIndent()
         if (tools.isEmpty()) return chat
-        // The shape of Qwen3's chat-template tools block (parsed on the phone in the speed test), minus the
-        // {"type":"function"} wrapper, "type":"object", string types and spaces to save context.
-        val hints = if (tools.any { it.name == "find_files" }) "\n" + FILE_HINTS else ""
-        return chat + hints + "\n\n# Tools\n\nFunction signatures are within <tools></tools> XML tags:\n<tools>\n" +
-            tools.joinToString("\n") { schema(it) } +
-            "\n</tools>\n\nTo call a function, return a json object with the function name and arguments " +
-            "within <tool_call></tool_call> XML tags:\n<tool_call>\n" +
-            "{\"name\": <function-name>, \"arguments\": <args-json-object>}\n</tool_call>"
+        val hints = if (tools.any { it.name == "find_files" }) "\n" + fileHints(dialect) else ""
+        return chat + hints + "\n\n" + dialect.toolBlock(tools)
     }
 
     /**
@@ -46,38 +43,10 @@ object Prompts {
         return specs.filter { it.name in wanted } + specs.filter { it.name in CORE_TOOLS && it.name !in wanted }
     }
 
-    /** One tool as compact JSON schema. Param descriptions only where the name alone isn't enough. */
-    fun schema(spec: ToolSpec): String {
-        val props = spec.params.associate { p ->
-            p.name to JsonObject(
-                buildMap {
-                    // Every value is a string except integers; "type":"string" is left out to save context.
-                    if (p.type == ParamType.INT) put("type", JsonPrimitive("integer"))
-                    if (p.type == ParamType.TIME_HHMM || p.type == ParamType.DATETIME || p.name in UNCLEAR_PARAMS) {
-                        put("description", JsonPrimitive(p.description))
-                    }
-                    if (p.type == ParamType.ENUM) put("enum", JsonArray(p.enumValues.map { JsonPrimitive(it) }))
-                },
-            )
-        }
-        val required = spec.params.filter { it.required }.map { JsonPrimitive(it.name) }
-        val params = buildMap {
-            put("properties", JsonObject(props))
-            if (required.isNotEmpty()) put("required", JsonArray(required))
-        }
-        return JsonObject(
-            mapOf(
-                "name" to JsonPrimitive(spec.name),
-                "description" to JsonPrimitive(spec.description),
-                "parameters" to JsonObject(params),
-            ),
-        ).toString()
-    }
+    /** One Qwen tool as compact JSON schema. */
+    fun schema(spec: ToolSpec): String = QwenDialect.schema(spec)
 
     private val CORE_TOOLS = setOf("open_app", "set_alarm", "set_timer", "web_search")
-
-    /** Names whose meaning or format isn't obvious to the model, so their description is kept. */
-    private val UNCLEAR_PARAMS = setOf("who", "path", "query", "folder")
 
     private fun words(vararg w: String) = Regex("\\b(${w.joinToString("|")})", RegexOption.IGNORE_CASE)
 
@@ -113,21 +82,15 @@ object Prompts {
             "just answer. One tool at a time. Never say an action is done until its tool result says so."
 
     /** Only when find_files is offered. Found files show as cards the user can tap. */
-    private val FILE_HINTS = """
-        Files: for photos, images, screenshots, PDFs, documents, videos or music, call find_files with "kind" set. Leave out "query" unless the user gave words from the file name; file names look like IMG_1234.jpg or Screenshot_20261215.jpg, so words like "photo" or "image" are not names. Leave out "folder" unless the user named one.
-        The files found are shown to the user as cards, so never copy file names or paths into your reply: say in one short sentence how many you found.
-        To open or show a file, call find_files, then call open_file with the first path in its result (the newest).
-        Example, user: show my screenshots
-        <tool_call>
-        {"name": "find_files", "arguments": {"kind": "screenshot"}}
-        </tool_call>
-        Example, user: open my latest photo
-        <tool_call>
-        {"name": "find_files", "arguments": {"kind": "image"}}
-        </tool_call>
-        and after the result:
-        <tool_call>
-        {"name": "open_file", "arguments": {"path": "/storage/emulated/0/DCIM/Camera/IMG_1234.jpg"}}
-        </tool_call>
-    """.trimIndent()
+    private fun fileHints(dialect: PromptDialect): String = listOf(
+        "Files: for photos, images, screenshots, PDFs, documents, videos or music, call find_files with \"kind\" set. Leave out \"query\" unless the user gave words from the file name; file names look like IMG_1234.jpg or Screenshot_20261215.jpg, so words like \"photo\" or \"image\" are not names. Leave out \"folder\" unless the user named one.",
+        "The files found are shown to the user as cards, so never copy file names or paths into your reply: say in one short sentence how many you found.",
+        "To open or show a file, call find_files, then call open_file with the first path in its result (the newest).",
+        "Example, user: show my screenshots",
+        dialect.formatCall(ToolCall("find_files", mapOf("kind" to "screenshot"))),
+        "Example, user: open my latest photo",
+        dialect.formatCall(ToolCall("find_files", mapOf("kind" to "image"))),
+        "and after the result:",
+        dialect.formatCall(ToolCall("open_file", mapOf("path" to "/storage/emulated/0/DCIM/Camera/IMG_1234.jpg"))),
+    ).joinToString("\n")
 }

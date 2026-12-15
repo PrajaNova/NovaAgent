@@ -7,6 +7,7 @@ import dev.draco.launcher.agent.Source
 import dev.draco.launcher.agent.ToolRegistry
 import dev.draco.launcher.agent.TurnAction
 import dev.draco.launcher.agent.TurnEvent
+import dev.draco.launcher.brain.dialect.QwenDialect
 import dev.draco.launcher.brain.llm.FakeLlm
 import dev.draco.launcher.brain.llm.LlmError
 import dev.draco.launcher.brain.llm.LlmRole
@@ -53,6 +54,7 @@ class PhoneBrainTest {
             parser = parser,
             slot = slot,
             clock = { now },
+            dialect = { QwenDialect },
             contextTokens = contextTokens,
             maxTokens = maxTokens,
             // Chat-only: tool schema budgets are covered in PhoneBrainToolsTest.
@@ -433,6 +435,7 @@ class PhoneBrainTest {
             parser = parser,
             slot = slot,
             clock = { now },
+            dialect = { QwenDialect },
             registry = ToolRegistry(emptyList()),
         )
         val events = mutableListOf<TurnEvent>()
