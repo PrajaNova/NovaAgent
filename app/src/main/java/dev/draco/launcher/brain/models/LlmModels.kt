@@ -82,6 +82,15 @@ class LlmModels internal constructor(
         job.await()
     }
 
+    /** The model's size: known already, or asked of the server (HEAD) and recorded; null if it won't say. */
+    suspend fun probeSize(id: String): Long? {
+        val model = model(id) ?: return null
+        model.sizeBytes?.let { return it }
+        val size = fetch.size(model.url, authHeaders(model)) ?: return null
+        registry.recordSize(id, size)
+        return size
+    }
+
     /** Stops a download; the `.part` stays, so the next [download] resumes. */
     suspend fun cancel(id: String) {
         lock.withLock { inFlight[id]?.cancelAndJoin() }
@@ -110,9 +119,7 @@ class LlmModels internal constructor(
         }
         val part = partFile(model)
         try {
-            val token = if (model.url.toHttpUrlOrNull()?.host == HF_HOST) registry.token(model.id) else null
-            val headers = token?.let { mapOf("Authorization" to "Bearer $it") }.orEmpty()
-            val result = fetch.fetch(model.url, part, headers) { bytes, total ->
+            val result = fetch.fetch(model.url, part, authHeaders(model)) { bytes, total ->
                 state.value = ModelState.Downloading(bytes, total ?: model.sizeBytes ?: 0L)
             }
             val marker = if (model.sha256 != null) {
@@ -165,6 +172,12 @@ class LlmModels internal constructor(
         model.sha256?.lowercase() ?: "size:$length"
 
     private fun partFile(model: LlmModel) = File(rootDir, "${model.folder}.part")
+
+    /** `Authorization` only for `huggingface.co` links with a saved token. */
+    private fun authHeaders(model: LlmModel): Map<String, String> {
+        val token = if (model.url.toHttpUrlOrNull()?.host == HF_HOST) registry.token(model.id) else null
+        return token?.let { mapOf("Authorization" to "Bearer $it") }.orEmpty()
+    }
 
     private fun marker(dir: File) = File(dir, VERIFIED_MARKER)
 

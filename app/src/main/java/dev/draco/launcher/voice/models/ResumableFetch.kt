@@ -148,6 +148,19 @@ internal class ResumableFetch(private val http: OkHttpClient, private val io: Co
         throw DownloadException("HTTP 416", retryable = true)
     }
 
+    /** The file's size from a HEAD request (redirects followed), or null if the server doesn't say or fails. */
+    suspend fun size(url: String, headers: Map<String, String>): Long? = withContext(io) {
+        val req = Request.Builder().url(url).head().apply { headers.forEach { (k, v) -> header(k, v) } }.build()
+        try {
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                (resp.header("Content-Length") ?: resp.header("X-Linked-Size"))?.toLongOrNull()?.takeIf { it > 0 }
+            }
+        } catch (e: IOException) {
+            null
+        }
+    }
+
     suspend fun sha256(file: File): String = withContext(io) {
         val digest = MessageDigest.getInstance("SHA-256")
         val buf = ByteArray(BUFFER_SIZE)

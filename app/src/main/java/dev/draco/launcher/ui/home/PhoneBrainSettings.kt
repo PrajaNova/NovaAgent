@@ -1,24 +1,38 @@
 package dev.draco.launcher.ui.home
 
 import dev.draco.launcher.brain.llm.SlotState
+import dev.draco.launcher.brain.models.AddResult
+import dev.draco.launcher.brain.models.BuiltInModels
+import dev.draco.launcher.brain.models.LlmModel
+import dev.draco.launcher.brain.models.ModelRegistry
+import dev.draco.launcher.brain.models.PromptStyle
+import dev.draco.launcher.brain.models.TokenChange
 import dev.draco.launcher.voice.models.ModelState
+import java.util.Locale
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
-const val PHONE_BRAIN_MODEL_LABEL = "Qwen3 1.7B · 977 MB"
-const val PHONE_BRAIN_NUDGE = "Download the phone brain (977 MB)"
+const val PHONE_BRAIN_NUDGE = "Download the phone brain"
 
-/** The model row in Settings → Phone brain. */
+/** The download/install state of a model row in Settings → Phone brain. */
 sealed interface ModelRow {
     data object NotDownloaded : ModelRow
     data class Downloading(val percent: Int) : ModelRow
@@ -26,52 +40,99 @@ sealed interface ModelRow {
     data class Error(val message: String) : ModelRow
 }
 
-/** An in-app dialog shown before a download. */
-enum class PhoneBrainPrompt(val title: String, val message: String) {
-    MeteredWarning(
-        "Download on mobile data?",
-        "The phone brain is 977 MB. You're on mobile data, which may cost you. Wi-Fi is better.",
-    ),
-    LowSpace(
-        "Not enough space",
-        "The phone brain needs about 1.1 GB free. Free up some space, then try again.",
-    ),
+/** One row in Settings → Phone brain's model list. */
+data class ModelRowUi(
+    val model: LlmModel,
+    val row: ModelRow,
+    val active: Boolean,
+    val maybeTooBig: Boolean,
+    val hasToken: Boolean = false,
+    val memoryNeedBytes: Long? = null,
+)
+
+/** An in-app confirmation or warning dialog for a phone-brain model action. */
+sealed interface PhoneBrainPrompt {
+    data object LowSpace : PhoneBrainPrompt
+    data class MaybeTooBig(val id: String) : PhoneBrainPrompt
+    data class MeteredWarning(val id: String) : PhoneBrainPrompt
+    data class ConfirmRemove(val id: String) : PhoneBrainPrompt
 }
 
 /**
- * Settings → Phone brain: the Qwen download (via ModelManager: resumable, pinned SHA-256) and the
- * model slot's status. Delete unloads the model first ([evict]), so a running answer stops cleanly.
+ * Settings → Phone brain: the model registry (built-in Qwen plus models added by link), per-model
+ * downloads and deletions, active-model switching through [useModel], and the active slot status.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class PhoneBrainSettings(
-    modelState: Flow<ModelState>,
+    private val registry: ModelRegistry,
+    private val modelState: (String) -> Flow<ModelState>,
     slotState: Flow<SlotState>,
-    private val freeSpaceOk: suspend () -> Boolean,
-    private val download: suspend () -> Unit,
-    private val cancelDownload: suspend () -> Unit,
-    private val deleteModel: suspend () -> Unit,
+    private val freeSpaceOk: suspend (String) -> Boolean,
+    private val download: suspend (String) -> Unit,
+    private val cancelDownload: suspend (String) -> Unit,
+    private val deleteModel: suspend (String) -> Unit,
     private val evict: suspend (suspend () -> Unit) -> Unit,
+    private val useModel: suspend (String) -> Unit,
+    /** Known size, or asked of the server and recorded; null when unknown. */
+    private val probeSize: suspend (String) -> Long?,
+    private val memoryNeed: (LlmModel, Long) -> Long,
+    private val likelyTooBig: (LlmModel, Long) -> Boolean,
     private val metered: () -> Boolean,
     private val scope: CoroutineScope,
+    private val io: CoroutineDispatcher = Dispatchers.IO,
 ) {
-    private val actionError = MutableStateFlow<String?>(null)
+    private val actionErrors = MutableStateFlow<Map<String, String>>(emptyMap())
+    private val tokenTick = MutableStateFlow(0)
 
-    val row: StateFlow<ModelRow> = combine(
-        modelState.onEach { actionError.value = null },
-        actionError,
-    ) { s, err ->
-        if (err != null) {
-            ModelRow.Error(err)
-        } else {
-            when (s) {
-                ModelState.Missing -> ModelRow.NotDownloaded
-                is ModelState.Downloading ->
-                    ModelRow.Downloading(if (s.total > 0) (s.bytes * 100 / s.total).toInt().coerceIn(0, 100) else 0)
-                ModelState.Extracting -> ModelRow.Downloading(100)
-                is ModelState.Ready -> ModelRow.Ready
-                is ModelState.Failed -> ModelRow.Error(s.reason)
-            }
+    private val tokens: Flow<Map<String, Boolean>> = combine(registry.models, tokenTick) { models, _ -> models }
+        .map { models ->
+            withContext(io) { models.associate { it.id to (registry.token(it.id) != null) } }
         }
-    }.stateIn(scope, SharingStarted.Eagerly, ModelRow.NotDownloaded)
+
+    private val modelStates: Flow<Map<String, ModelState>> = registry.models.flatMapLatest { models ->
+        if (models.isEmpty()) {
+            flowOf(emptyMap())
+        } else {
+            combine(
+                models.map { m ->
+                    var initial = true
+                    modelState(m.id)
+                        .onEach {
+                            if (initial) initial = false else clearActionError(m.id)
+                        }
+                        .map { m.id to it }
+                },
+            ) { pairs -> pairs.toMap() }
+        }
+    }
+
+    val rows: StateFlow<List<ModelRowUi>> = combine(
+        registry.models,
+        registry.active,
+        modelStates,
+        actionErrors,
+        tokens,
+    ) { models, active, states, errors, hasTokens ->
+        models.map { model ->
+            val err = errors[model.id]
+            val row = if (err != null) ModelRow.Error(err) else (states[model.id] ?: ModelState.Missing).toModelRow()
+            val knownSize = model.sizeBytes
+            val need = when {
+                model.measuredPeakBytes != null -> model.measuredPeakBytes
+                model.memoryBytes != null -> model.memoryBytes
+                knownSize != null -> memoryNeed(model, knownSize)
+                else -> null
+            }
+            ModelRowUi(
+                model = model,
+                row = row,
+                active = model.id == active.id,
+                maybeTooBig = knownSize != null && likelyTooBig(model, knownSize),
+                hasToken = hasTokens[model.id] == true,
+                memoryNeedBytes = need,
+            )
+        }
+    }.stateIn(scope, SharingStarted.Eagerly, emptyList())
 
     val status: StateFlow<String> = slotState.map { s ->
         when (s) {
@@ -85,42 +146,113 @@ class PhoneBrainSettings(
     private val _prompt = MutableStateFlow<PhoneBrainPrompt?>(null)
     val prompt: StateFlow<PhoneBrainPrompt?> = _prompt.asStateFlow()
 
-    /** Download and Retry: space first, then a mobile-data warning. */
-    fun onDownload() = launchAction {
+    /** Download and Retry: size asked for if unknown, then space, the big-model warning, the mobile-data warning. */
+    fun onDownload(id: String) = launchAction(id) {
+        val model = registry.models.first().firstOrNull { it.id == id } ?: return@launchAction
+        // An added model's size is only known once the server says, so ask before warning (and space check).
+        val size = model.sizeBytes ?: probeSize(id)
+        val tooBig = size?.let { likelyTooBig(model, it) } == true
         _prompt.value = when {
-            !freeSpaceOk() -> PhoneBrainPrompt.LowSpace
-            metered() -> PhoneBrainPrompt.MeteredWarning
-            else -> return@launchAction download()
+            !freeSpaceOk(id) -> PhoneBrainPrompt.LowSpace
+            tooBig -> PhoneBrainPrompt.MaybeTooBig(id)
+            metered() -> PhoneBrainPrompt.MeteredWarning(id)
+            else -> return@launchAction download(id)
         }
     }
 
-    fun onConfirmMetered() {
-        _prompt.value = null
-        launchAction { download() }
+    fun onConfirmDownload() {
+        when (val p = _prompt.value) {
+            is PhoneBrainPrompt.MaybeTooBig -> {
+                if (metered()) {
+                    _prompt.value = PhoneBrainPrompt.MeteredWarning(p.id)
+                } else {
+                    _prompt.value = null
+                    launchAction(p.id) { download(p.id) }
+                }
+            }
+            is PhoneBrainPrompt.MeteredWarning -> {
+                _prompt.value = null
+                launchAction(p.id) { download(p.id) }
+            }
+            else -> Unit
+        }
     }
 
     fun onDismissPrompt() {
         _prompt.value = null
     }
 
-    fun onCancel() = launchAction {
-        cancelDownload()
+    fun onCancel(id: String) = launchAction(id) {
+        cancelDownload(id)
     }
 
-    fun onDelete() = launchAction {
-        evict { deleteModel() }
+    fun onDelete(id: String) = launchAction(id) {
+        if (registry.active.first().id == id) evict { deleteModel(id) } else deleteModel(id)
     }
 
-    private fun launchAction(block: suspend () -> Unit) {
+    fun onUse(id: String) = launchAction(id) {
+        if (registry.active.first().id != id) useModel(id)
+    }
+
+    suspend fun onAdd(url: String, name: String?, style: PromptStyle?, token: String?): AddResult {
+        val result = registry.add(url, name, style, token)
+        if (result is AddResult.Added) tokenTick.value++
+        return result
+    }
+
+    fun onEdit(id: String, name: String, style: PromptStyle, token: TokenChange) = launchAction(id) {
+        registry.update(id, name, style, token)
+        tokenTick.value++
+    }
+
+    fun onRemove(id: String) {
+        val model = rows.value.firstOrNull { it.model.id == id }?.model ?: return
+        if (model.builtIn) return
+        _prompt.value = PhoneBrainPrompt.ConfirmRemove(id)
+    }
+
+    fun onConfirmRemove() {
+        val id = (_prompt.value as? PhoneBrainPrompt.ConfirmRemove)?.id ?: return
+        _prompt.value = null
+        launchAction(id) {
+            if (registry.active.first().id == id) useModel(BuiltInModels.QWEN.id)
+            deleteModel(id)
+            registry.remove(id)
+        }
+    }
+
+    private fun clearActionError(id: String) {
+        if (id in actionErrors.value) {
+            actionErrors.update { it - id }
+        }
+    }
+
+    private fun launchAction(id: String, block: suspend () -> Unit) {
         scope.launch {
-            actionError.value = null
+            clearActionError(id)
             try {
                 block()
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
-                actionError.value = t.message?.takeIf { it.isNotBlank() } ?: "Something went wrong"
+                actionErrors.update {
+                    it + (id to (t.message?.takeIf { m -> m.isNotBlank() } ?: "Something went wrong"))
+                }
             }
         }
     }
+
+    private fun ModelState.toModelRow(): ModelRow = when (this) {
+        ModelState.Missing -> ModelRow.NotDownloaded
+        is ModelState.Downloading ->
+            ModelRow.Downloading(if (total > 0) (bytes * 100 / total).toInt().coerceIn(0, 100) else 0)
+        ModelState.Extracting -> ModelRow.Downloading(100)
+        is ModelState.Ready -> ModelRow.Ready
+        is ModelState.Failed -> ModelRow.Error(reason)
+    }
 }
+
+internal fun formatGb(bytes: Long): String = String.format(Locale.US, "%.1f", bytes / 1_000_000_000.0)
+
+internal fun formatModelSize(bytes: Long): String =
+    if (bytes >= 1_000_000_000L) "${formatGb(bytes)} GB" else "${bytes / 1_000_000L} MB"

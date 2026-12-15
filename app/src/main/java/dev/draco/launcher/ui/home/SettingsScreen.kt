@@ -282,62 +282,11 @@ fun SettingsScreen(
     }
 }
 
-/** Settings → Phone brain: the Qwen model row (download / cancel / delete / retry) and the slot status. */
+/** Settings → Phone brain: the model registry (see [PhoneBrainModelList]). */
 @Composable
 private fun PhoneBrainSection(phoneBrain: PhoneBrainSettings, modifier: Modifier = Modifier) {
-    val g = LocalGlass.current
-    val row by phoneBrain.row.collectAsState()
-    val status by phoneBrain.status.collectAsState()
-    val prompt by phoneBrain.prompt.collectAsState()
     SectionCard("Phone brain", modifier) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                Text(PHONE_BRAIN_MODEL_LABEL, color = g.fg, fontSize = 14.sp)
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    when (val r = row) {
-                        ModelRow.NotDownloaded -> "Not downloaded"
-                        is ModelRow.Downloading -> "Downloading ${r.percent}%"
-                        ModelRow.Ready -> "Ready"
-                        is ModelRow.Error -> "Error: ${r.message}"
-                    },
-                    color = if (row is ModelRow.Error) Color(0xFFE5484D) else g.fgMuted,
-                    fontSize = 12.sp,
-                )
-            }
-            when (row) {
-                ModelRow.NotDownloaded -> PillButton("Download", onClick = phoneBrain::onDownload)
-                is ModelRow.Downloading -> PillButton("Cancel", onClick = phoneBrain::onCancel, primary = false)
-                ModelRow.Ready -> PillButton("Delete", onClick = phoneBrain::onDelete, primary = false)
-                is ModelRow.Error -> PillButton("Retry", onClick = phoneBrain::onDownload)
-            }
-        }
-        Spacer(Modifier.height(10.dp))
-        Row(Modifier.fillMaxWidth()) {
-            Text("Status", color = g.fgMuted, fontSize = 13.sp, modifier = Modifier.weight(1f))
-            Text(status, color = g.fg, fontSize = 13.sp)
-        }
-    }
-    prompt?.let { p ->
-        Dialog(onDismissRequest = phoneBrain::onDismissPrompt) {
-            GlassCard(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(18.dp)) {
-                    Text(p.title, color = g.fg, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                    Spacer(Modifier.height(8.dp))
-                    Text(p.message, color = g.fgMuted, fontSize = 14.sp)
-                    Spacer(Modifier.height(16.dp))
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
-                        if (p == PhoneBrainPrompt.MeteredWarning) {
-                            // Cancel is the safe default, so it's the primary button.
-                            PillButton("Download anyway", onClick = phoneBrain::onConfirmMetered, primary = false)
-                            PillButton("Cancel", onClick = phoneBrain::onDismissPrompt)
-                        } else {
-                            PillButton("OK", onClick = phoneBrain::onDismissPrompt)
-                        }
-                    }
-                }
-            }
-        }
+        PhoneBrainModelList(phoneBrain)
     }
 }
 

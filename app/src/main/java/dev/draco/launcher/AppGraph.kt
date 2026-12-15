@@ -36,14 +36,16 @@ import dev.draco.launcher.voice.VoiceController
 import dev.draco.launcher.voice.models.ModelManager
 import dev.draco.launcher.voice.models.ModelState
 import dev.draco.launcher.voice.models.ResumableFetch
-import dev.draco.launcher.brain.models.BuiltInModels
 import dev.draco.launcher.brain.models.LlmModels
 import dev.draco.launcher.brain.models.ModelRegistry
 import dev.draco.launcher.brain.models.folder
 import dev.draco.launcher.ui.home.PhoneBrainSettings
 import android.net.ConnectivityManager
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
@@ -198,29 +200,40 @@ object AppGraph {
             slot ?: slotFactory!!().also { slot = it }
         }
 
-    /** Qwen's download state, after the on-disk check (so the UI doesn't flash "Not downloaded"). */
-    private fun phoneBrainModelState(): Flow<ModelState> = flow {
-        llmModels.readyFile(BuiltInModels.QWEN.id)
-        emitAll(llmModels.state(BuiltInModels.QWEN.id))
-    }
+    /** Active model's download state, after the on-disk check (so the UI doesn't flash "Not downloaded"). */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun activeModelState(): Flow<ModelState> =
+        modelRegistry.active
+            .map { it.id }
+            .distinctUntilChanged()
+            .flatMapLatest { id ->
+                flow {
+                    llmModels.readyFile(id)
+                    emitAll(llmModels.state(id))
+                }
+            }
 
-    /** Neither downloaded nor downloading: the agent bar shows "Download the phone brain". */
+    /** Active model is neither downloaded nor downloading: the agent bar shows "Download the phone brain". */
     val phoneBrainMissing: Flow<Boolean>
-        get() = phoneBrainModelState()
+        get() = activeModelState()
             .map { it is ModelState.Missing || it is ModelState.Failed }
             .onStart { emit(false) }
 
     /** Settings → Phone brain. */
     val phoneBrainSettings: PhoneBrainSettings by lazy {
-        val id = BuiltInModels.QWEN.id
         PhoneBrainSettings(
-            modelState = phoneBrainModelState(),
+            registry = modelRegistry,
+            modelState = llmModels::state,
             slotState = modelSlot.state,
-            freeSpaceOk = { llmModels.freeSpaceOk(id) },
-            download = { llmModels.download(id) },
-            cancelDownload = { llmModels.cancel(id) },
-            deleteModel = { llmModels.delete(id) },
+            freeSpaceOk = llmModels::freeSpaceOk,
+            download = llmModels::download,
+            cancelDownload = llmModels::cancel,
+            deleteModel = llmModels::delete,
             evict = { block -> modelSlot.evict(ModelSlot.EvictReason.DELETE) { block() } },
+            useModel = ::useModel,
+            probeSize = llmModels::probeSize,
+            memoryNeed = memoryGate::need,
+            likelyTooBig = memoryGate::likelyTooBig,
             // No network info → assume metered, so the user is asked rather than charged.
             metered = { appContext.getSystemService(ConnectivityManager::class.java)?.isActiveNetworkMetered ?: true },
             scope = agentScope,

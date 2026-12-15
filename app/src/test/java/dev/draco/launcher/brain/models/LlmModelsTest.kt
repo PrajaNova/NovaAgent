@@ -110,6 +110,28 @@ class LlmModelsTest {
         assertEquals(0, server.requestCount)
     }
 
+    @Test fun probeSizeAsksTheServerAndRecordsIt() = runBlocking {
+        val model = add("https://huggingface.co/m/big.litertlm", token = "hf_abc")
+        server.enqueue(MockResponse().setHeader("Content-Length", "3486040064"))
+        val mm = models()
+
+        assertEquals(3_486_040_064L, mm.probeSize(model.id))
+
+        val req = server.takeRequest()
+        assertEquals("HEAD", req.method)
+        assertEquals("Bearer hf_abc", req.getHeader("Authorization"))
+        assertEquals(3_486_040_064L, registry.models.first().single { it.id == model.id }.sizeBytes)
+        // Known now: no second request.
+        assertEquals(3_486_040_064L, mm.probeSize(model.id))
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test fun probeSizeIsNullWhenTheServerWontSay() = runBlocking {
+        val model = add("https://example.com/m/x.litertlm")
+        server.enqueue(MockResponse().setResponseCode(404))
+        assertNull(models().probeSize(model.id))
+    }
+
     @Test fun addedModelReadyWhenSizeMatches() = runBlocking {
         val bytes = ByteArray(10_000).also(Random(1)::nextBytes)
         val model = add("https://example.com/m/small.litertlm?download=true")
