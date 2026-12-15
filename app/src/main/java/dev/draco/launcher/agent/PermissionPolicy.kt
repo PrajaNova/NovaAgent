@@ -328,6 +328,8 @@ object PermissionPolicy {
     private val FLAG_DOT_PATH_RE = Regex("^-[A-Za-z]*\\.")
     /** grep flags that take a value (attached or as the next argument). */
     private const val GREP_VALUE_FLAGS = "efmABCdD"
+    /** grep short flags known to take no value; any other letter (e.g. GNU's hidden `-X MATCHER`) → not scoped. */
+    private const val GREP_PLAIN_FLAGS = "EFGPivwxyclLnhHoqsrRIzZabTUu"
 
     /**
      * Owner policy: secrets are never auto-shared. Every path-like argument (contains `/`, or starts with
@@ -348,7 +350,8 @@ object PermissionPolicy {
         val operands = cmd.args.filter { !it.startsWith("-") || it.length == 1 }
         return when (cmd.program) {
             "ls" -> flags.none { 'R' in it } || recursiveOperandsOk(operands)
-            "du" -> flags.none { 'a' in it } || recursiveOperandsOk(operands)
+            // du walks recursively unless -s; even without -a it lists hidden folders and Android/ subtrees.
+            "du" -> flags.any { 's' in it } && flags.none { 'a' in it } || recursiveOperandsOk(operands)
             "grep" -> grepIsScoped(cmd.args)
             else -> true
         }
@@ -371,6 +374,7 @@ object PermissionPolicy {
                 var j = 1
                 while (j < a.length) {
                     val c = a[j]
+                    if (c !in GREP_PLAIN_FLAGS && c !in GREP_VALUE_FLAGS) return false
                     if (c == 'r' || c == 'R') recursive = true
                     if (c in GREP_VALUE_FLAGS) {
                         // Every -d/-D action is treated as recursive (`-d recurse`).

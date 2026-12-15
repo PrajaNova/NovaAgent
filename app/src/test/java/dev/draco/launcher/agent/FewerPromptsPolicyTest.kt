@@ -324,6 +324,12 @@ class FewerPromptsPolicyTest {
             "grep -d recurse /sdcard",
             "grep -r -e x /sdcard",
             "grep -r pdf",
+            "grep -rX grep /sdcard/Download",
+            "grep -r -X grep /sdcard/Download",
+            "du /sdcard",
+            "du -h /sdcard",
+            "du -d 9 /storage/emulated/0",
+            "du",
         )) {
             assertEquals(cmd, PolicyDecision.Ask(null), PermissionPolicy.decide(shell(cmd), readKeys))
         }
@@ -338,6 +344,8 @@ class FewerPromptsPolicyTest {
             "grep -rn -A 2 x /sdcard/Documents",
             "ls Download",
             "grep pdf /sdcard/notes.txt",
+            "du -h /sdcard/Download",
+            "grep -rin x /sdcard/Download",
         )) {
             assertEquals(cmd, PolicyDecision.AutoAllow("allow"), PermissionPolicy.decide(shell(cmd), readKeys))
         }
