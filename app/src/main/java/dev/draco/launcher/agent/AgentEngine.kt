@@ -45,7 +45,7 @@ sealed interface TurnEvent {
 }
 
 /** Something the user can do from a failed turn's card. */
-enum class TurnAction { OPEN_PHONE_BRAIN_SETTINGS }
+enum class TurnAction { OPEN_PHONE_BRAIN_SETTINGS, USE_DEFAULT_MODEL }
 
 /**
  * Runs one turn on the phone brain ([dev.draco.launcher.brain.PhoneBrain]). Cold; cancelling the

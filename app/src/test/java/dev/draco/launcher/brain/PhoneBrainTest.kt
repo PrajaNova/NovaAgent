@@ -42,6 +42,7 @@ class PhoneBrainTest {
         file: File? = modelFile,
         contextTokens: Int = 2048,
         maxTokens: Int = 512,
+        gate: suspend (File) -> LlmError? = { null },
     ): PhoneBrain {
         val slot = ModelSlot(
             modelFile = { file },
@@ -49,6 +50,7 @@ class PhoneBrainTest {
             scope = backgroundScope,
             foreground = true,
             io = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler),
+            gate = gate,
         )
         return PhoneBrain(
             parser = parser,
@@ -460,5 +462,22 @@ class PhoneBrainTest {
             ),
             events,
         )
+    }
+
+    @Test
+    fun notEnoughMemoryOffersQwen() = runTest {
+        val llm = FakeLlm()
+        val refusal = LlmError.NotEnoughMemory("Gemma 4 E4B", 7_520_000_000L, 3_880_000_000L)
+        val events = brain(llm, gate = { refusal }).run(1L, "hello", emptyList()).toList()
+
+        assertEquals(
+            TurnEvent.Failed(
+                "Not enough free memory for Gemma 4 E4B (needs about 7.5 GB, 3.9 GB free)",
+                retryable = true,
+                action = TurnAction.USE_DEFAULT_MODEL,
+            ),
+            events.last(),
+        )
+        assertEquals(0, llm.loads)
     }
 }

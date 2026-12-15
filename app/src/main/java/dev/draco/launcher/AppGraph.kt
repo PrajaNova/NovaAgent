@@ -2,7 +2,9 @@ package dev.draco.launcher
 
 import dev.draco.launcher.agent.tools.RealShizuku
 import dev.draco.launcher.agent.tools.ShizukuAccess
+import android.app.ActivityManager
 import android.app.Application
+import android.os.Debug
 import android.util.Log
 import androidx.datastore.preferences.preferencesDataStore
 import dev.draco.launcher.agent.AgentEngine
@@ -37,6 +39,7 @@ import dev.draco.launcher.voice.models.ResumableFetch
 import dev.draco.launcher.brain.models.BuiltInModels
 import dev.draco.launcher.brain.models.LlmModels
 import dev.draco.launcher.brain.models.ModelRegistry
+import dev.draco.launcher.brain.models.folder
 import dev.draco.launcher.ui.home.PhoneBrainSettings
 import android.net.ConnectivityManager
 import kotlinx.coroutines.flow.Flow
@@ -45,9 +48,10 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import dev.draco.launcher.brain.PhoneBrain
-import dev.draco.launcher.brain.dialect.QwenDialect
+import dev.draco.launcher.brain.dialect.dialect
 import dev.draco.launcher.brain.llm.LiteRtEngineFactory
 import dev.draco.launcher.brain.llm.LiteRtLlm
+import dev.draco.launcher.brain.llm.MemoryGate
 import dev.draco.launcher.brain.llm.ModelSlot
 import java.io.File
 import java.util.concurrent.Executors
@@ -56,6 +60,7 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 private val Application.settingsDataStore by preferencesDataStore(name = "launcher_settings")
@@ -95,15 +100,16 @@ object AppGraph {
     lateinit var toolExecutor: ToolExecutor
         private set
 
-    /** The only brain: local parser → Qwen on the phone. */
+    /** The only brain: local parser → the active phone-brain model. */
     val phoneBrain: PhoneBrain by lazy {
         PhoneBrain(
             parser = LocalParser({ appRepository.apps.value }, toolRegistry),
             slot = modelSlot,
             clock = { LocalDateTime.now() },
-            dialect = { QwenDialect },
+            dialect = { modelRegistry.active.first().style.dialect() },
             registry = toolRegistry,
             trace = { if (BuildConfig.DEBUG) Log.d("DracoBrain", it) },
+            modelId = { modelRegistry.active.first().id },
         )
     }
 
@@ -221,6 +227,32 @@ object AppGraph {
         )
     }
 
+    /** Refuses a model load when free memory is short and checks whether a download fits the phone's RAM. */
+    val memoryGate: MemoryGate by lazy {
+        MemoryGate(
+            availBytes = { memoryInfo().availMem },
+            totalBytes = { memoryInfo().totalMem },
+        )
+    }
+
+    private fun memoryInfo(): ActivityManager.MemoryInfo = ActivityManager.MemoryInfo().also {
+        appContext.getSystemService(ActivityManager::class.java)?.getMemoryInfo(it)
+    }
+
+    /** Switches the active phone-brain model, unloading any currently loaded or generating model first. */
+    suspend fun useModel(id: String) {
+        modelSlot.evict { modelRegistry.setActive(id) }
+    }
+
+    private suspend fun recordPssPeak(file: File) {
+        val pssBytes = Debug.getPss() * 1024L
+        if (pssBytes <= 0L) return
+        val folder = file.parentFile?.name
+        val model = modelRegistry.models.first().firstOrNull { it.folder == folder } ?: return
+        if (BuildConfig.DEBUG) Log.d("DracoBrain", "model=${model.id} pss=$pssBytes")
+        modelRegistry.recordPeak(model.id, pssBytes)
+    }
+
     /** From [MainActivity.onStart]: keep the phone brain loaded while Draco is visible. */
     fun onAppForeground() = synchronized(slotLock) {
         appForeground = true
@@ -266,10 +298,16 @@ object AppGraph {
             slot = null
             slotFactory = {
                 ModelSlot(
-                    modelFile = { llmModels.readyFile(BuiltInModels.QWEN.id) },
+                    modelFile = { llmModels.readyFile(modelRegistry.active.first().id) },
                     llm = LiteRtLlm(LiteRtEngineFactory(File(app.cacheDir, "litertlm"), llmNative), llmNative),
                     scope = agentScope,
                     foreground = appForeground, // read under slotLock (the getter holds it)
+                    gate = { file ->
+                        val model = modelRegistry.models.first().firstOrNull { it.folder == file.parentFile?.name }
+                            ?: modelRegistry.active.first()
+                        memoryGate.check(model, file)
+                    },
+                    afterFirstReply = { file -> recordPssPeak(file) },
                 )
             }
         }

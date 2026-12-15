@@ -51,6 +51,8 @@ class ModelSlot(
     foreground: Boolean,
     private val backgroundUnloadMs: Long = BACKGROUND_UNLOAD_MS,
     private val io: CoroutineDispatcher = Dispatchers.IO,
+    private val gate: suspend (File) -> LlmError? = { null },
+    private val afterFirstReply: suspend (File) -> Unit = {},
 ) {
     private val jobs = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
     private val lock = Any()
@@ -67,6 +69,8 @@ class ModelSlot(
     private var unloadTimer: Job? = null
     private var timerToken = 0L
     private var reloadRequested = false
+    private var loadedFile: File? = null
+    private var firstReplyPending = false
 
     private val _state = MutableStateFlow<SlotState>(SlotState.Unloaded)
     val state: StateFlow<SlotState> = _state.asStateFlow()
@@ -85,6 +89,22 @@ class ModelSlot(
                     model.generate(request).collect {
                         emitted = true
                         emit(it)
+                    }
+                }
+                val firstFile = synchronized(lock) {
+                    if (firstReplyPending) {
+                        firstReplyPending = false
+                        loadedFile
+                    } else {
+                        null
+                    }
+                }
+                if (firstFile != null) {
+                    try {
+                        withContext(io) { afterFirstReply(firstFile) }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
                     }
                 }
                 return@flow
@@ -230,7 +250,12 @@ class ModelSlot(
         _state.value = SlotState.Loading
         try {
             val file = withContext(io) { modelFile() } ?: throw LlmError.NotDownloaded()
+            withContext(io) { gate(file) }?.let { throw it }
             llm.load(file)
+            synchronized(lock) {
+                loadedFile = file
+                firstReplyPending = true
+            }
             _state.value = SlotState.Ready(llm.backend)
         } catch (e: CancellationException) {
             _state.value = SlotState.Unloaded
@@ -295,6 +320,10 @@ class ModelSlot(
     }
 
     private fun newUnload(): Deferred<Unit> = newTransition {
+        synchronized(lock) {
+            loadedFile = null
+            firstReplyPending = false
+        }
         try {
             llm.unload()
         } catch (_: Exception) {

@@ -523,4 +523,100 @@ class ModelSlotTest {
         assertTrue(ran)
         assertEquals(SlotState.Unloaded, slot.state.value)
     }
+
+    @Test
+    fun gateRefusalFailsWithoutLoading() = runTest {
+        val llm = FakeLlm()
+        val refusal = LlmError.NotEnoughMemory("Gemma 4 E4B", 7_500_000_000L, 3_900_000_000L)
+        var gated: File? = null
+        var allow = false
+        val slot = ModelSlot(
+            modelFile = { modelFile },
+            llm = llm,
+            scope = backgroundScope,
+            foreground = true,
+            io = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler),
+            gate = { gated = it; if (allow) null else refusal },
+        )
+
+        try {
+            slot.warmUp()
+            fail("expected NotEnoughMemory")
+        } catch (e: LlmError.NotEnoughMemory) {
+            assertSame(refusal, e)
+        }
+        assertEquals(modelFile, gated)
+        assertEquals(0, llm.loads)
+        assertEquals(SlotState.Failed(refusal), slot.state.value)
+
+        allow = true // the next use checks again
+        slot.warmUp()
+        assertEquals(1, llm.loads)
+    }
+
+    @Test
+    fun switchWhileGeneratingUnloadsFirst() = runTest {
+        val llm = FakeLlm(script = { TokenScript(listOf("t"), endless = true) })
+        val newFile = File("/models/gemma.litertlm")
+        var active = modelFile
+        val order = mutableListOf<String>()
+        val slot = ModelSlot(
+            modelFile = { active },
+            llm = llm,
+            scope = backgroundScope,
+            foreground = true,
+            io = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler),
+            gate = { order += "load ${it.name}"; null },
+        )
+        var genError: Throwable? = null
+        val gen = launch {
+            try {
+                slot.generate(ask).collect {}
+            } catch (e: LlmError) {
+                genError = e
+            }
+        }
+        advanceTimeBy(1_000 + 35)
+        runCurrent()
+        assertTrue(llm.loaded)
+
+        slot.evict {
+            order += "unloaded=${!llm.loaded}"
+            active = newFile // registry.setActive(id)
+        }
+        gen.join()
+        assertTrue(genError is LlmError.GenerationFailed)
+
+        llm.script = { TokenScript(listOf("ok")) }
+        assertEquals("ok", slot.generate(ask).toList().joinToString(""))
+        assertEquals(listOf("load qwen.litertlm", "unloaded=true", "load gemma.litertlm"), order)
+        assertEquals(newFile, llm.loadedFile)
+        assertEquals(1, llm.unloads)
+    }
+
+    @Test
+    fun firstReplyAfterEachLoadIsReported() = runTest {
+        val llm = FakeLlm()
+        val reported = mutableListOf<File>()
+        val slot = ModelSlot(
+            modelFile = { modelFile },
+            llm = llm,
+            scope = backgroundScope,
+            foreground = true,
+            io = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler),
+            afterFirstReply = { reported += it },
+        )
+        slot.warmUp()
+        runCurrent()
+        assertEquals(emptyList<File>(), reported) // loaded, but no reply yet
+        slot.generate(ask).toList()
+        slot.generate(ask).toList()
+        runCurrent()
+        assertEquals(listOf(modelFile), reported)
+
+        slot.evict {}
+        slot.generate(ask).toList()
+        runCurrent()
+        assertEquals(listOf(modelFile, modelFile), reported)
+    }
 }

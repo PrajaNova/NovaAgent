@@ -443,4 +443,5 @@ private fun StreamCardBody(
 
 private fun actionLabel(action: TurnAction): String = when (action) {
     TurnAction.OPEN_PHONE_BRAIN_SETTINGS -> "Open Settings"
+    TurnAction.USE_DEFAULT_MODEL -> "Use Qwen3 1.7B"
 }

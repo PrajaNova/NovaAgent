@@ -24,6 +24,7 @@ import dev.draco.launcher.apps.AppMatch
 import dev.draco.launcher.apps.AppRepository
 import dev.draco.launcher.apps.AppSearch
 import dev.draco.launcher.apps.LaunchStats
+import dev.draco.launcher.brain.models.BuiltInModels
 import dev.draco.launcher.settings.LauncherSettings
 import dev.draco.launcher.settings.MAX_FAVORITES
 import dev.draco.launcher.settings.SettingsRepository
@@ -203,6 +204,8 @@ class HomeViewModel(
     private val parseMarkdown: (String) -> List<MdBlock> = Markdown::parse,
     /** True while the phone brain's model is neither downloaded nor downloading. */
     phoneBrainMissing: Flow<Boolean> = flowOf(false),
+    /** Switches back to the default built-in model from a memory-refusal failure card. */
+    private val useDefaultModel: suspend () -> Unit = {},
 ) : ViewModel(), VoiceChatHost {
 
     private data class Local(
@@ -636,6 +639,9 @@ class HomeViewModel(
     fun onFailureAction(action: TurnAction) {
         when (action) {
             TurnAction.OPEN_PHONE_BRAIN_SETTINGS -> onOpenPhoneBrainSettings()
+            TurnAction.USE_DEFAULT_MODEL -> {
+                viewModelScope.launch { useDefaultModel() }
+            }
         }
     }
 
@@ -1471,6 +1477,7 @@ class HomeViewModel(
                     toolExecutor = AppGraph.toolExecutor,
                     engine = AppGraph.turnEngine,
                     phoneBrainMissing = AppGraph.phoneBrainMissing,
+                    useDefaultModel = { AppGraph.useModel(BuiltInModels.QWEN.id) },
                 ) as T
         }
     }

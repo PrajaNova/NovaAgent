@@ -14,6 +14,7 @@ import dev.draco.launcher.agent.TurnEvent
 import dev.draco.launcher.agent.ToolResult
 import dev.draco.launcher.brain.dialect.PromptDialect
 import dev.draco.launcher.brain.dialect.QwenDialect
+import dev.draco.launcher.brain.models.BuiltInModels
 import dev.draco.launcher.brain.llm.LiteRtLlm
 import dev.draco.launcher.brain.llm.LlmError
 import dev.draco.launcher.brain.llm.LlmRequest
@@ -78,6 +79,7 @@ class PhoneBrain(
     private val acceptedTimeoutMs: Long = ACCEPTED_TIMEOUT_MS,
     /** Debug builds: the offered tools, the model's raw output and the parsed call, per round. */
     private val trace: (String) -> Unit = {},
+    private val modelId: suspend () -> String = { BuiltInModels.QWEN.id },
 ) : PhoneTurns {
     /** Bounded LRU set of SHA-256 hashes of trimmed visible replies from tainted turns. */
     private val taintedReplies = object : LinkedHashMap<String, Unit>(MAX_TAINTED_REPLIES + 1, 0.75f, true) {
@@ -97,7 +99,7 @@ class PhoneBrain(
         }
         val activeDialect = dialect()
         val offered = offeredTools(now, input, history, activeDialect)
-        trace("turn=$turnId tools=${offered.joinToString(",") { it.name }}")
+        trace("turn=$turnId model=${modelId()} tools=${offered.joinToString(",") { it.name }}")
         val system = Prompts.system(now, offered, activeDialect)
         // This turn's tool exchange after the user's message: the model's call, then the result.
         val exchange = ArrayList<LlmTurn>()
@@ -241,7 +243,7 @@ class PhoneBrain(
                         reloading = true
                         slot.requestReload()
                     }
-                    is LlmError.NotDownloaded, is LlmError.LoadFailed, is LlmError.OutOfMemory ->
+                    is LlmError.NotDownloaded, is LlmError.LoadFailed, is LlmError.OutOfMemory, is LlmError.NotEnoughMemory ->
                         // Mid tool exchange: the generic failure, not retryable once a tool ran (it could repeat the action).
                         if (exchange.isNotEmpty()) {
                             return@flow emit(TurnEvent.Failed(GENERATION_FAILED, retryable = !ranTool))
@@ -399,11 +401,13 @@ class PhoneBrain(
         return h.takeIf { fits(it) }
     }
 
-    /** The card for a model that can't run ([error] is NotDownloaded / LoadFailed / OutOfMemory). */
+    /** The card for a model that can't run ([error] is NotDownloaded / LoadFailed / OutOfMemory / NotEnoughMemory). */
     private fun unavailable(error: LlmError): TurnEvent.Failed =
         when (error) {
             is LlmError.NotDownloaded ->
                 TurnEvent.Failed(DOWNLOAD_MESSAGE, retryable = false, action = TurnAction.OPEN_PHONE_BRAIN_SETTINGS)
+            is LlmError.NotEnoughMemory ->
+                TurnEvent.Failed(error.message ?: OUT_OF_MEMORY, retryable = true, action = TurnAction.USE_DEFAULT_MODEL)
             is LlmError.OutOfMemory -> TurnEvent.Failed(OUT_OF_MEMORY, retryable = true)
             is LlmError.LoadFailed -> TurnEvent.Failed(LOAD_FAILED, retryable = true)
             // Not routed here by run(); listed so a new error type must be placed deliberately.

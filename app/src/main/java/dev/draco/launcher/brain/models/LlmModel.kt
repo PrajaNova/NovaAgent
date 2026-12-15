@@ -14,7 +14,11 @@ enum class PromptStyle {
     }
 }
 
-/** A `.litertlm` phone-brain model. [sha256] is set only for built-ins; [sizeBytes] once the server reports it. */
+/**
+ * A `.litertlm` phone-brain model. [sha256] is set only for built-ins; [sizeBytes] once the server reports it.
+ * Memory need (see `MemoryGate`): [measuredPeakBytes] (app PSS after a first reply on this phone), else the
+ * pinned estimate [memoryBytes], else file size × a default factor.
+ */
 @Serializable
 data class LlmModel(
     val id: String,
@@ -24,6 +28,8 @@ data class LlmModel(
     val sha256: String? = null,
     val sizeBytes: Long? = null,
     val builtIn: Boolean = false,
+    val memoryBytes: Long? = null,
+    val measuredPeakBytes: Long? = null,
 )
 
 /** Folder under `files/voice/`. Qwen keeps the folder existing installs already have. */
@@ -42,6 +48,8 @@ object BuiltInModels {
         sha256 = "2a72330b504a6596d53a2c00923c57173b10f1b83e6a541213ffec08d1fc5de8",
         sizeBytes = 977_184_032L,
         builtIn = true,
+        memoryBytes = 3_300_000_000L, // ~3.0 GB PSS measured on the S22 Ultra, plus margin
+
     )
 
     val all: List<LlmModel> = listOf(QWEN)

@@ -120,6 +120,8 @@ class HomeViewModelTest {
     private val phoneBrainMissing = MutableStateFlow(false)
     private val engine by lazy { StubEngine(router) }
 
+    private var defaultModelUses = 0
+
     private fun TestScope.vm(): HomeViewModel {
         val repo = AppRepository(src, backgroundScope, dispatcher)
         repo.start()
@@ -129,6 +131,7 @@ class HomeViewModelTest {
             engine = engine,
             compute = dispatcher,
             phoneBrainMissing = phoneBrainMissing,
+            useDefaultModel = { defaultModelUses++ },
         )
         runCurrent()
         return vm
@@ -410,6 +413,12 @@ class HomeViewModelTest {
 
         vm.onOpenPhoneBrainSettings(); runCurrent()
         assertEquals(2, opened)
+    }
+
+    @Test fun useDefaultModelButtonSwitchesToQwen() = runTest(dispatcher) {
+        val vm = vm()
+        vm.onFailureAction(dev.draco.launcher.agent.TurnAction.USE_DEFAULT_MODEL); runCurrent()
+        assertEquals(1, defaultModelUses)
     }
 
     @Test fun nudgeShowsWhenTheModelIsMissing() = runTest(dispatcher) {

@@ -1,0 +1,52 @@
+package dev.draco.launcher.brain.llm
+
+import dev.draco.launcher.brain.models.BuiltInModels
+import dev.draco.launcher.brain.models.LlmModel
+import dev.draco.launcher.brain.models.PromptStyle
+import java.io.File
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class MemoryGateTest {
+    @get:Rule val tmp = TemporaryFolder()
+
+    private val gemma = LlmModel(id = "g", name = "Gemma 4 E4B", url = "https://x/g.litertlm", style = PromptStyle.GEMMA)
+    private val gb = 1_000_000_000L
+
+    private fun file(): File = tmp.newFile("m.litertlm").apply { writeBytes(ByteArray(10)) }
+
+    @Test fun needPrefersMeasuredThenPinnedThenFileSize() {
+        val gate = MemoryGate(availBytes = { 0 }, totalBytes = { 0 })
+        assertEquals(1_500L, gate.need(gemma, 1_000))
+        assertEquals(3 * gb, gate.need(gemma.copy(memoryBytes = 3 * gb), 1_000))
+        assertEquals(2 * gb, gate.need(gemma.copy(memoryBytes = 3 * gb, measuredPeakBytes = 2 * gb), 1_000))
+        assertEquals(3_300_000_000L, gate.need(BuiltInModels.QWEN, 977_184_032L))
+    }
+
+    @Test fun refusesWhenShort() {
+        val model = gemma.copy(memoryBytes = 7 * gb)
+        val gate = MemoryGate(availBytes = { 7 * gb }, totalBytes = { 12 * gb })
+        val refusal = gate.check(model, file())!!
+        assertEquals("Gemma 4 E4B", refusal.modelName)
+        assertEquals(7 * gb + MemoryGate.RESERVE_BYTES, refusal.needBytes)
+        assertEquals(7 * gb, refusal.freeBytes)
+    }
+
+    @Test fun allowsWhenEnough() {
+        val model = gemma.copy(memoryBytes = 3 * gb)
+        val gate = MemoryGate(availBytes = { 3 * gb + MemoryGate.RESERVE_BYTES }, totalBytes = { 12 * gb })
+        assertNull(gate.check(model, file()))
+    }
+
+    @Test fun likelyTooBigUsesTotal() {
+        val gate = MemoryGate(availBytes = { 0 }, totalBytes = { 12 * gb })
+        assertFalse(gate.likelyTooBig(gemma.copy(memoryBytes = 6 * gb), 1))
+        assertTrue(gate.likelyTooBig(gemma.copy(memoryBytes = 6 * gb + 1), 1))
+        assertTrue(gate.likelyTooBig(gemma, 5 * gb)) // 7.5 GB estimated from the file
+    }
+}
