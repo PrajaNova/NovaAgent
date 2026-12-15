@@ -1,17 +1,23 @@
 package dev.draco.launcher.brain.models
 
 import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import dev.draco.launcher.security.SecretStore
 import java.net.URI
 import java.util.UUID
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.encodeToJsonElement
 
 sealed interface AddResult {
     data class Added(val model: LlmModel) : AddResult
@@ -27,7 +33,9 @@ sealed interface TokenChange {
 /**
  * The phone-brain models: [BuiltInModels] in code, then models the owner added by link, stored as JSON
  * (key [MODELS]) with the active id (key [ACTIVE]) in the `phone_brain_models` DataStore. Hugging Face
- * tokens live only in [secrets] as `hf_token_<id>`, never in the JSON.
+ * tokens live only in [secrets] as `hf_token_<id>`, never in the JSON. Entries that don't decode (say, from a
+ * newer app version) aren't listed but are written back untouched; if the whole value isn't a JSON array,
+ * nothing writes to it.
  */
 class ModelRegistry(
     private val store: DataStore<Preferences>,
@@ -48,7 +56,8 @@ class ModelRegistry(
             ?: return AddResult.Invalid("Use an https link to a .litertlm file")
         var result: AddResult = AddResult.Invalid("Already added")
         store.edit { prefs ->
-            val current = added(prefs)
+            val saved = saved(prefs) ?: return@edit run { result = AddResult.Invalid("Saved models can't be read") }
+            val current = saved.models
             if ((BuiltInModels.all + current).any { it.url == link }) return@edit
             val displayName = name?.trim()?.takeIf { it.isNotEmpty() } ?: fileName
             val model = LlmModel(
@@ -57,11 +66,20 @@ class ModelRegistry(
                 url = link,
                 style = style ?: PromptStyle.guess("$link $displayName"),
             )
-            prefs[MODELS] = json.encodeToString(current + model)
+            prefs.save(saved, current + model)
             result = AddResult.Added(model)
         }
         val model = (result as? AddResult.Added)?.model
-        if (model != null && !token.isNullOrBlank()) setToken(model.id, token)
+        if (model != null && !token.isNullOrBlank()) {
+            try {
+                setToken(model.id, token)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                remove(model.id)
+                return AddResult.Invalid("Couldn't save the token")
+            }
+        }
         return result
     }
 
@@ -69,10 +87,12 @@ class ModelRegistry(
     suspend fun update(id: String, name: String, style: PromptStyle, token: TokenChange) {
         var found = false
         store.edit { prefs ->
-            val current = added(prefs)
+            val saved = saved(prefs) ?: return@edit
+            val current = saved.models
             if (current.none { it.id == id }) return@edit
             found = true
-            prefs[MODELS] = json.encodeToString(
+            prefs.save(
+                saved,
                 current.map { if (it.id == id) it.copy(name = name.trim().ifEmpty { it.name }, style = style) else it },
             )
         }
@@ -88,10 +108,10 @@ class ModelRegistry(
     suspend fun remove(id: String) {
         var removed = false
         store.edit { prefs ->
-            val current = added(prefs)
-            if (current.none { it.id == id }) return@edit
+            val saved = saved(prefs) ?: return@edit
+            if (saved.models.none { it.id == id }) return@edit
             removed = true
-            prefs[MODELS] = json.encodeToString(current.filterNot { it.id == id })
+            prefs.save(saved, saved.models.filterNot { it.id == id })
             if (prefs[ACTIVE] == id) prefs.remove(ACTIVE)
         }
         if (removed) setToken(id, null)
@@ -107,9 +127,9 @@ class ModelRegistry(
     /** Remembers the server's size for an added model (built-ins have theirs pinned). */
     suspend fun recordSize(id: String, bytes: Long) {
         store.edit { prefs ->
-            val current = added(prefs)
-            if (current.none { it.id == id }) return@edit
-            prefs[MODELS] = json.encodeToString(current.map { if (it.id == id) it.copy(sizeBytes = bytes) else it })
+            val saved = saved(prefs) ?: return@edit
+            if (saved.models.none { it.id == id }) return@edit
+            prefs.save(saved, saved.models.map { if (it.id == id) it.copy(sizeBytes = bytes) else it })
         }
     }
 
@@ -119,8 +139,27 @@ class ModelRegistry(
     private suspend fun setToken(id: String, value: String?) =
         withContext(Dispatchers.IO) { secrets.set(tokenName(id), value) }
 
-    private fun added(prefs: Preferences): List<LlmModel> =
-        prefs[MODELS]?.let { runCatching { json.decodeFromString<List<LlmModel>>(it) }.getOrNull() }.orEmpty()
+    private class Saved(val models: List<LlmModel>, val unreadable: List<JsonElement>)
+
+    private fun added(prefs: Preferences): List<LlmModel> = saved(prefs)?.models.orEmpty()
+
+    /** Null when the stored value isn't a JSON array: writes must leave it alone. */
+    private fun saved(prefs: Preferences): Saved? {
+        val raw = prefs[MODELS] ?: return Saved(emptyList(), emptyList())
+        val entries = runCatching { json.parseToJsonElement(raw) as JsonArray }.getOrNull() ?: return null
+        val models = mutableListOf<LlmModel>()
+        val unreadable = mutableListOf<JsonElement>()
+        entries.forEach { entry ->
+            runCatching { json.decodeFromJsonElement<LlmModel>(entry) }
+                .onSuccess { models += it }
+                .onFailure { unreadable += entry }
+        }
+        return Saved(models, unreadable)
+    }
+
+    private fun MutablePreferences.save(saved: Saved, models: List<LlmModel>) {
+        this[MODELS] = json.encodeToString(JsonArray(models.map { json.encodeToJsonElement(it) } + saved.unreadable))
+    }
 
     companion object {
         private val MODELS = stringPreferencesKey("models")

@@ -69,6 +69,10 @@ class ModelRegistryTest {
             AddResult.Invalid("Already added"),
             registry.add("https://h/m/gemma-4-E2B-it.litertlm?download=true", null, null, null),
         )
+        assertEquals(
+            AddResult.Invalid("Already added"),
+            registry.add("  https://h/m/gemma-4-E2B-it.litertlm?download=true  ", null, null, null),
+        )
         assertEquals(AddResult.Invalid("Already added"), registry.add(BuiltInModels.QWEN.url, null, null, null))
         assertEquals(listOf(BuiltInModels.QWEN, added.model), registry.models.first())
     }
@@ -142,6 +146,45 @@ class ModelRegistryTest {
         registry.recordSize(model.id, 2_481_831_936L)
         assertEquals(2_481_831_936L, registry.models.first().last().sizeBytes)
     }
+
+    @Test fun unreadableEntryIsKeptOnWrite() = runTest {
+        val unreadable = """{"id":"x1","name":"Old","url":"https://h/old.litertlm","style":"FUTURE"}"""
+        val readable = """{"id":"x2","name":"Ok","url":"https://h/ok.litertlm","style":"QWEN"}"""
+        store.edit { it[MODELS] = "[$unreadable,$readable]" }
+        assertEquals(listOf("qwen3_1_7b", "x2"), registry.models.first().map { it.id })
+
+        val model = addGemma()
+        val raw = store.data.first()[MODELS]!!
+        assertTrue(raw, raw.contains("\"FUTURE\"") && raw.contains("\"x1\""))
+        assertTrue(raw, raw.contains("\"x2\"") && raw.contains(model.id))
+        assertEquals(listOf("qwen3_1_7b", "x2", model.id), registry.models.first().map { it.id })
+    }
+
+    @Test fun corruptJsonRefusesWrites() = runTest {
+        store.edit { it[MODELS] = "{not json" }
+        assertEquals(listOf(BuiltInModels.QWEN), registry.models.first())
+
+        assertEquals(AddResult.Invalid("Saved models can't be read"), registry.add(gemmaUrl, null, null, "hf_abc"))
+        registry.update("x", "Name", PromptStyle.QWEN, TokenChange.Set("hf_x"))
+        registry.remove("x")
+        registry.recordSize("x", 1L)
+        assertEquals("{not json", store.data.first()[MODELS])
+        assertTrue(secrets.values.isEmpty())
+    }
+
+    @Test fun tokenFailureLeavesNoModel() = runTest {
+        val failing = ModelRegistry(store, object : SecretStore {
+            override fun get(name: String): String? = null
+            override fun set(name: String, value: String?) {
+                if (!value.isNullOrBlank()) throw IllegalStateException("keystore broken")
+            }
+        }) { "id${nextId++}" }
+
+        assertEquals(AddResult.Invalid("Couldn't save the token"), failing.add(gemmaUrl, null, null, "hf_abc"))
+        assertEquals(listOf(BuiltInModels.QWEN), failing.models.first())
+    }
+
+    private val MODELS = stringPreferencesKey("models")
 
     private class FakeSecrets : SecretStore {
         val values = mutableMapOf<String, String>()
