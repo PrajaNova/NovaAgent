@@ -176,6 +176,10 @@ fun AgentCardView(
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(card.text, color = g.fg, fontSize = 15.sp, lineHeight = 21.sp)
+                    if (card.moreOnScreen) {
+                        Spacer(Modifier.height(6.dp))
+                        Text("More on screen", color = g.fgMuted, fontSize = 12.sp)
+                    }
                     if (card.canAskCloud && card.cloudName != null) {
                         Spacer(Modifier.height(14.dp))
                         PillButton("Ask ${card.cloudName}", onClick = onAskCloud, primary = true)
@@ -459,6 +463,11 @@ private fun StreamCardBody(
         MarkdownView(card.blocks)
     } else if (!card.running && card.text.isNotBlank()) {
         Text(card.text, color = g.fg, fontSize = 15.sp, lineHeight = 21.sp)
+    }
+
+    if (card.moreOnScreen) {
+        Spacer(Modifier.height(6.dp))
+        Text("More on screen", color = g.fgMuted, fontSize = 12.sp)
     }
 
     if (card.media.isNotEmpty()) {

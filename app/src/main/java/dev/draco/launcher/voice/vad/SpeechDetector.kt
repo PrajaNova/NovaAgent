@@ -16,6 +16,12 @@ interface VadEngine {
 sealed interface DetectorEvent {
     data object SpeechStart : DetectorEvent
 
+    /** Emitted once when end-of-speech silence hangover begins after speech. */
+    data object SpeechEnding : DetectorEvent
+
+    /** Emitted when speech resumes during end-of-speech hangover. */
+    data object SpeechResumed : DetectorEvent
+
     data class SpeechEnd(val audio: FloatArray) : DetectorEvent {
         override fun equals(other: Any?): Boolean =
             this === other || (other is SpeechEnd && audio.contentEquals(other.audio))
@@ -59,13 +65,23 @@ class SpeechDetector(
     private var inSpeech = false
     private var activeFrames = 0
     private var silenceFrames = 0
+    private var speechSamples = 0
+
+    /** Samples accumulated in the active utterance up to the most recent speech frame (excluding trailing silence). */
+    val currentSpeechSamples: Int get() = speechSamples
+
+    /** True while inside an utterance and counting end-of-speech silence hangover frames. */
+    val isInHangover: Boolean get() = inSpeech && silenceFrames > 0
+
+    /** Copy of all audio frames accumulated in the active utterance so far, or empty if idle. */
+    fun currentAudio(): FloatArray = if (inSpeech) flatten(utterance) else FloatArray(0)
 
     /**
      * Processes one frame and returns its events: always a [DetectorEvent.Level] first (so a UI meter
-     * moves on every frame), followed by [DetectorEvent.SpeechStart] or [DetectorEvent.SpeechEnd]
-     * when this frame crosses a boundary. The detector keeps a reference to [samples] (no copy), so
-     * the caller must not reuse or mutate the array after feeding it; [MicCapture] allocates a
-     * fresh array per frame.
+     * moves on every frame), followed by [DetectorEvent.SpeechStart], [DetectorEvent.SpeechEnding]
+     * or [DetectorEvent.SpeechEnd] when this frame crosses a boundary. The detector keeps a reference
+     * to [samples] (no copy), so the caller must not reuse or mutate the array after feeding it;
+     * [MicCapture] allocates a fresh array per frame.
      */
     fun feed(samples: FloatArray): List<DetectorEvent> {
         if (samples.isEmpty()) return emptyList()
@@ -81,6 +97,7 @@ class SpeechDetector(
                     utterance.addAll(candidate)
                     activeFrames = candidate.size
                     silenceFrames = 0
+                    speechSamples = utterance.sumOf { it.size }
                     preRoll.clear()
                     candidate.clear()
                     return listOf(level, DetectorEvent.SpeechStart)
@@ -97,8 +114,10 @@ class SpeechDetector(
 
         utterance.add(samples)
         activeFrames++
+        val wasInHangover = silenceFrames > 0
         if (isSpeech) {
             silenceFrames = 0
+            speechSamples = utterance.sumOf { it.size }
         } else {
             silenceFrames++
         }
@@ -109,6 +128,14 @@ class SpeechDetector(
             return listOf(level, DetectorEvent.SpeechEnd(audio))
         }
 
+        if (isSpeech && wasInHangover) {
+            return listOf(level, DetectorEvent.SpeechResumed)
+        }
+
+        if (!isSpeech && silenceFrames == 1) {
+            return listOf(level, DetectorEvent.SpeechEnding)
+        }
+
         return listOf(level)
     }
 
@@ -116,6 +143,7 @@ class SpeechDetector(
         inSpeech = false
         activeFrames = 0
         silenceFrames = 0
+        speechSamples = 0
         preRoll.clear()
         candidate.clear()
         utterance.clear()

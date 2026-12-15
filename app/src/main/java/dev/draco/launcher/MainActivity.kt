@@ -96,6 +96,7 @@ class MainActivity : ComponentActivity() {
                 } else {
                     HomeScreen(
                         vm = vm,
+                        voice = AppGraph.voiceController,
                         systemActions = AppGraph.systemActions,
                         iconLoader = AppGraph.appIconLoader,
                         onOpenSettings = { showSettings = true },
@@ -112,6 +113,12 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         vm.onResumed()
+        AppGraph.voiceControllerIfCreated()?.onAppForeground()
+    }
+
+    override fun onPause() {
+        AppGraph.voiceControllerIfCreated()?.onAppBackground()
+        super.onPause()
     }
 
     override fun onStart() {

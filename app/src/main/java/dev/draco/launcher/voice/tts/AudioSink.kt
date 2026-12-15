@@ -89,7 +89,10 @@ class AudioTrackSink internal constructor(
             epoch
         }
         synchronized(focusLock) {
-            if (!focused) { focused = true; focus.request() }
+            if (!focused) {
+                focus.request()
+                focused = true
+            }
             if (e > focusEpoch) focusEpoch = e
         }
         return e

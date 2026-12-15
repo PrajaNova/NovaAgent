@@ -49,6 +49,12 @@ sealed interface ModelState {
     data class Failed(val reason: String, val retryable: Boolean) : ModelState
 }
 
+/** Read-only view of model availability and download state for [dev.draco.launcher.voice.VoiceController]. */
+interface VoiceModelStore {
+    fun state(id: VoiceModelId): StateFlow<ModelState>
+    suspend fun ready(id: VoiceModelId): File?
+}
+
 /**
  * Downloads, verifies (SHA-256), and extracts on-device voice models into `filesDir/voice/<id>`.
  */
@@ -59,7 +65,7 @@ class ModelManager(
     private val catalog: Map<VoiceModelId, VoiceModelSpec> = VoiceModels.byId,
     private val availableBytes: (File) -> Long = { it.usableSpace },
     private val requireHttps: Boolean = !"robolectric".equals(Build.FINGERPRINT, ignoreCase = true),
-) {
+) : VoiceModelStore {
     private val filesDir: File = context.applicationContext.filesDir
     private val rootDir: File = File(filesDir, "voice")
     private val scope = CoroutineScope(SupervisorJob() + io)
@@ -83,12 +89,12 @@ class ModelManager(
         }
     }
 
-    fun state(id: VoiceModelId): StateFlow<ModelState> {
+    override fun state(id: VoiceModelId): StateFlow<ModelState> {
         ensureInitializedAsync()
         return states.getValue(id).asStateFlow()
     }
 
-    suspend fun ready(id: VoiceModelId): File? {
+    override suspend fun ready(id: VoiceModelId): File? {
         awaitInitialized()
         return withContext(io) {
             val dir = modelDir(id)

@@ -43,6 +43,7 @@ import dev.draco.launcher.notes.NotesDb
 import dev.draco.launcher.notes.NotesRepository
 import dev.draco.launcher.notes.ReminderScheduler
 import dev.draco.launcher.settings.SettingsRepository
+import dev.draco.launcher.voice.VoiceController
 import dev.draco.launcher.voice.models.ModelManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -177,6 +178,15 @@ object AppGraph {
     val modelManager: ModelManager
         get() = modelManagerFactory!!.value
 
+    private var voiceControllerFactory: Lazy<VoiceController>? = null
+
+    /** Created on first use so voice runtime loads lazily on first mic tap. */
+    val voiceController: VoiceController
+        get() = voiceControllerFactory!!.value
+
+    fun voiceControllerIfCreated(): VoiceController? =
+        voiceControllerFactory?.takeIf { it.isInitialized() }?.value
+
     private const val MODEL_CONNECT_TIMEOUT_S = 30L
     private const val MODEL_READ_TIMEOUT_S = 60L
 
@@ -208,6 +218,8 @@ object AppGraph {
         )
         schedulerFactory = lazy { ReminderScheduler(WorkManager.getInstance(app)) }
         modelManagerFactory = lazy { ModelManager(app, modelHttp, Dispatchers.IO, requireHttps = true) }
+        voiceControllerFactory?.takeIf { it.isInitialized() }?.value?.shutdown()
+        voiceControllerFactory = lazy { VoiceController(app, modelManager, scope) }
         toolExecutor = ToolExecutor(
             context = app,
             registry = toolRegistry,

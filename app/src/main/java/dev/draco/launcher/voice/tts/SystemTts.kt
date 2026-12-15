@@ -51,6 +51,8 @@ internal interface SystemTtsBackend {
     fun selectHindiVoice(): Boolean
     /** Starts synthesis into [file]; false if the engine refused the request. */
     fun synthesizeToFile(text: String, file: File, listener: SynthListener): Boolean
+    /** Unregisters [listener] on early stop or timeout so callbacks cannot leak. */
+    fun removeListener(listener: SynthListener) {}
     fun stop()
     fun shutdown()
 }
@@ -110,7 +112,7 @@ private class AndroidBackend(context: Context, speed: Float) : SystemTtsBackend 
             voices.map {
                 VoiceCandidate(
                     it.name, it.locale.language, it.locale.country, it.isNetworkConnectionRequired,
-                    it.features.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED), it.quality,
+                    SystemTts.isNotInstalled(it.features), it.quality,
                 )
             },
         ) ?: return false
@@ -123,6 +125,10 @@ private class AndroidBackend(context: Context, speed: Float) : SystemTtsBackend 
         val ok = tts.synthesizeToFile(text, Bundle(), file, id) == TextToSpeech.SUCCESS
         if (!ok) listeners.remove(id)
         return ok
+    }
+
+    override fun removeListener(listener: SynthListener) {
+        listeners.entries.removeIf { it.value === listener }
     }
 
     override fun stop() {
@@ -212,6 +218,7 @@ class SystemTts internal constructor(
             if (closed) throw TtsClosedException()
             withContext(dispatcher) {
                 val b = ensureBackend()
+                if (closed) throw TtsClosedException()
                 if (!hindiReady) {
                     if (!b.selectHindiVoice()) throw TtsLanguageUnavailableException("hi-IN")
                     hindiReady = true
@@ -228,8 +235,10 @@ class SystemTts internal constructor(
                     override fun onStopped() { events.trySend(Event.Stopped) }
                 }
                 var finished = false
+                var serviceError = false
                 try {
                     if (!b.synthesizeToFile(text, file, listener)) {
+                        serviceError = true
                         throw TtsUnavailableException("System voice refused the request", null)
                     }
                     var channels = 1
@@ -238,7 +247,10 @@ class SystemTts internal constructor(
                     var carry = ByteArray(0)
                     while (true) {
                         val ev = withTimeoutOrNull(eventTimeoutMs) { events.receive() }
-                            ?: throw TtsUnavailableException("System voice timed out", null)
+                            ?: run {
+                                serviceError = true
+                                throw TtsUnavailableException("System voice timed out", null)
+                            }
                         when (ev) {
                             is Event.Begin -> {
                                 if (bytesPerSample(ev.format) == 0) {
@@ -265,12 +277,17 @@ class SystemTts internal constructor(
                                 finished = true
                                 return@withContext
                             }
-                            is Event.Error -> throw TtsUnavailableException("System voice error ${ev.code}", null)
+                            is Event.Error -> {
+                                serviceError = true
+                                throw TtsUnavailableException("System voice error ${ev.code}", null)
+                            }
                             Event.Stopped -> throw if (closed) TtsClosedException() else TtsUnavailableException("System voice was interrupted", null)
                         }
                     }
                 } finally {
+                    b.removeListener(listener)
                     if (!finished) b.stop()
+                    if (serviceError) dropBackend(b)
                     file.delete()
                 }
             }
@@ -347,6 +364,12 @@ class SystemTts internal constructor(
         }
     }
 
+    private fun dropBackend(b: SystemTtsBackend) {
+        if (backend === b) backend = null
+        hindiReady = false
+        b.shutdown()
+    }
+
     /** Shuts the platform engine down after any in-flight synthesis ends. Idempotent. */
     suspend fun release() {
         closed = true
@@ -356,10 +379,14 @@ class SystemTts internal constructor(
             backend = null
             pending?.shutdown()
             pending = null
+            hindiReady = false
         }
     }
 
     internal companion object {
+        fun isNotInstalled(features: Set<String>?): Boolean =
+            features?.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED) == true
+
         /** The best installed, offline hi voice (prefers hi-IN, then higher quality), or null. */
         fun pickHindi(voices: List<VoiceCandidate>): VoiceCandidate? =
             voices.filter { it.language == "hi" && !it.networkRequired && !it.notInstalled }

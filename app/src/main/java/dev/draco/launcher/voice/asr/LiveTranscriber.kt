@@ -82,9 +82,32 @@ class LiveTranscriber(
         }
     }
 
+    /** True when [onAudio] would immediately schedule a new partial decode. */
+    fun canSchedulePartial(): Boolean {
+        if (finished || ending) return false
+        if (job?.isActive == true) return false
+        val next = nextAllowedMs
+        return next == Long.MIN_VALUE || clockMs() >= next
+    }
+
+    /** Sample count covered by the active or completed partial if it can be reused by [finish]. */
+    val reusablePartialSamples: Int
+        get() = synchronized(stateLock) {
+            when {
+                job?.isActive == true && inFlightSize in 1..PARTIAL_WINDOW_SAMPLES -> inFlightSize
+                lastDecodedSize > 0 -> lastDecodedSize
+                else -> 0
+            }
+        }
+
     /** End-of-speech hangover started: schedule no further partials. */
     fun onSpeechEnding() {
         ending = true
+    }
+
+    /** Speech resumed during hangover: allow partial scheduling again. */
+    fun onSpeechResumed() {
+        if (!finished) ending = false
     }
 
     /** Returns the final transcript (blank becomes empty), avoiding redundant decodes when possible. */

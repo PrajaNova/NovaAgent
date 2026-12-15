@@ -1,6 +1,7 @@
 package dev.draco.launcher.voice.vad
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -167,5 +168,25 @@ class SpeechDetectorTest {
         detector.feed(input)
 
         assertSame(input, vad.seen.single())
+    }
+
+    @Test
+    fun hangoverStartEmitsSpeechEndingOnceAndResumingReEmitsOnNextSilence() {
+        // 3 speech (96 ms -> SpeechStart), 2 silence (hangover -> 1 SpeechEnding),
+        // 2 speech (resume), 22 silence (hangover -> 1 SpeechEnding, then SpeechEnd)
+        val detector = SpeechDetector(
+            FakeVadEngine { idx ->
+                idx in 0..2 || idx in 5..6
+            },
+        )
+        val perFrame = (0 until 29).map { detector.feed(frame(if (it in 0..2 || it in 5..6) 0.4f else 0f)) }
+
+        assertEquals(listOf(DetectorEvent.SpeechStart), perFrame[2].boundaries())
+        assertTrue(DetectorEvent.SpeechEnding in perFrame[3])
+        assertFalse(DetectorEvent.SpeechEnding in perFrame[4])
+        // Speech resumed on 5..6, then silence starts again on 7
+        assertTrue(DetectorEvent.SpeechEnding in perFrame[7])
+        assertFalse(DetectorEvent.SpeechEnding in perFrame[8])
+        assertTrue(perFrame[28].any { it is DetectorEvent.SpeechEnd })
     }
 }

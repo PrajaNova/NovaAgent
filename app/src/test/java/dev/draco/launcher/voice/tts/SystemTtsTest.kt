@@ -30,6 +30,7 @@ private class FakeBackend(
     @Volatile var stops = 0
     @Volatile var shutdowns = 0
     @Volatile var selects = 0
+    @Volatile var removedListeners = 0
     @Volatile var lastFile: File? = null
     @Volatile var lastListener: SynthListener? = null
     override suspend fun awaitReady(timeoutMs: Long): BackendInit {
@@ -42,6 +43,9 @@ private class FakeBackend(
         lastListener = listener
         if (!hang) script(file, listener)
         return true
+    }
+    override fun removeListener(listener: SynthListener) {
+        if (lastListener === listener) removedListeners++
     }
     override fun stop() { stops++; lastListener?.onStopped() }
     override fun shutdown() { shutdowns++ }
@@ -236,5 +240,65 @@ class SystemTtsTest {
         tts(FakeBackend())
         assertFalse(orphan.exists())
         assertTrue(other.exists())
+    }
+
+    @Test
+    fun reChecksClosedAfterEnsureBackend() = runBlocking<Unit> {
+        val gate = kotlinx.coroutines.CompletableDeferred<BackendInit>()
+        val b = object : SystemTtsBackend {
+            var selects = 0
+            var synthCalls = 0
+            var shutdowns = 0
+            override suspend fun awaitReady(timeoutMs: Long) = gate.await()
+            override fun selectHindiVoice(): Boolean { selects++; return true }
+            override fun synthesizeToFile(text: String, file: File, listener: SynthListener): Boolean { synthCalls++; return true }
+            override fun stop() {}
+            override fun shutdown() { shutdowns++ }
+        }
+        val t = SystemTts(cache, 1f, Dispatchers.Default, 3000, 1000) { b }
+        val job = async(Dispatchers.Default) { runCatching { t.synth("नमस्ते") { true } }.exceptionOrNull() }
+        delay(20)
+        val releaseJob = async(Dispatchers.Default) { t.release() }
+        delay(20)
+        gate.complete(BackendInit.READY)
+        val err = job.await()
+        releaseJob.await()
+        assertTrue("Expected TtsClosedException, got $err", err is TtsClosedException)
+        assertEquals(0, b.selects)
+        assertEquals(0, b.synthCalls)
+        assertEquals(1, b.shutdowns)
+    }
+
+    @Test
+    fun removesListenerOnEarlyStop() {
+        val b = FakeBackend(script = { _, l -> l.onBegin(16000, 1, PCM16); repeat(5) { l.onAudio(pcm(1, 2)) } })
+        runBlocking { tts(b).synth("x") { false } }
+        assertTrue("Expected listener removed on early stop", b.removedListeners >= 1)
+    }
+
+    @Test
+    fun dropsBackendAndHindiReadyOnServiceError() {
+        val created = mutableListOf<FakeBackend>()
+        val t = tts(FakeBackend(), initTimeout = 100) {
+            val n = created.size
+            FakeBackend(
+                script = { _, l ->
+                    if (n == 0) l.onError(-4)
+                    else { l.onBegin(16000, 1, PCM16); l.onAudio(pcm(16384)); l.onDone() }
+                },
+            ).also { created += it }
+        }
+        assertThrows(TtsUnavailableException::class.java) { collect(t) }
+        assertEquals(1, created[0].shutdowns)
+        collect(t)
+        assertEquals(2, created.size)
+        assertEquals(1, created[1].selects)
+    }
+
+    @Test
+    fun nullVoiceFeaturesAreTreatedAsInstalled() {
+        assertFalse(SystemTts.isNotInstalled(null))
+        assertFalse(SystemTts.isNotInstalled(emptySet()))
+        assertTrue(SystemTts.isNotInstalled(setOf(android.speech.tts.TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED)))
     }
 }

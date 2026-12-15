@@ -1,4 +1,4 @@
-package dev.draco.launcher.ui.home
+package dev.draco.launcher.voice
 
 import android.content.Context
 import android.content.Intent
@@ -21,14 +21,25 @@ data class VoiceUiState(
     val speaking: Boolean = false,
 )
 
+/** Abstraction over platform [SpeechRecognizer] + [TextToSpeech] fallback for unit testing. */
+interface VoiceFallback {
+    val state: StateFlow<VoiceUiState>
+    fun startListening(onPartial: (String) -> Unit, onResult: (String) -> Unit, onError: (String) -> Unit = {})
+    fun stopListening()
+    fun speak(text: String, onDone: () -> Unit = {})
+    fun stopSpeaking()
+    fun shutdown()
+}
+
 /**
- * Wraps Android's on-device/system [SpeechRecognizer] and [TextToSpeech] on the main looper.
+ * Fallback voice controller wrapping Android's [SpeechRecognizer] and [TextToSpeech] on the main
+ * looper when on-device voice models have not been downloaded.
  */
-class VoiceController(context: Context) {
+class SystemVoiceFallback(context: Context) : VoiceFallback {
     private val ctx = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
     private val _state = MutableStateFlow(VoiceUiState())
-    val state: StateFlow<VoiceUiState> = _state.asStateFlow()
+    override val state: StateFlow<VoiceUiState> = _state.asStateFlow()
 
     private var recognizer: SpeechRecognizer? = null
     private var tts: TextToSpeech? = null
@@ -37,10 +48,10 @@ class VoiceController(context: Context) {
     private var onSpeakDone: (() -> Unit)? = null
     private var utteranceSeq = 0
 
-    fun startListening(
+    override fun startListening(
         onPartial: (String) -> Unit,
         onResult: (String) -> Unit,
-        onError: (String) -> Unit = {},
+        onError: (String) -> Unit,
     ) {
         stopSpeaking()
         if (_state.value.listening) {
@@ -68,15 +79,17 @@ class VoiceController(context: Context) {
 
                 override fun onError(error: Int) {
                     _state.update { it.copy(listening = false) }
-                    if (error != SpeechRecognizer.ERROR_NO_MATCH && error != SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+                    if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+                        onResult("")
+                    } else {
                         onError("Voice input error ($error)")
                     }
                 }
 
                 override fun onResults(results: Bundle?) {
                     _state.update { it.copy(listening = false) }
-                    val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim()
-                    if (!text.isNullOrEmpty()) onResult(text)
+                    val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim().orEmpty()
+                    onResult(text)
                 }
 
                 override fun onPartialResults(partialResults: Bundle?) {
@@ -96,12 +109,12 @@ class VoiceController(context: Context) {
         sr.startListening(intent)
     }
 
-    fun stopListening() {
+    override fun stopListening() {
         recognizer?.stopListening()
         _state.update { it.copy(listening = false) }
     }
 
-    fun speak(text: String, onDone: () -> Unit = {}) {
+    override fun speak(text: String, onDone: () -> Unit) {
         val clean = text.trim()
         if (clean.isEmpty()) {
             onDone()
@@ -132,7 +145,9 @@ class VoiceController(context: Context) {
                                 override fun onError(utteranceId: String?) {
                                     main.post {
                                         _state.update { it.copy(speaking = false) }
+                                        val cb = onSpeakDone
                                         onSpeakDone = null
+                                        cb?.invoke()
                                     }
                                 }
                             },
@@ -143,8 +158,10 @@ class VoiceController(context: Context) {
                             speakNow(t, cb)
                         }
                     } else {
+                        val cb = pendingUtterance?.second
                         pendingUtterance = null
                         _state.update { it.copy(speaking = false) }
+                        cb?.invoke()
                     }
                 }
             }
@@ -164,14 +181,14 @@ class VoiceController(context: Context) {
         tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, id)
     }
 
-    fun stopSpeaking() {
+    override fun stopSpeaking() {
         pendingUtterance = null
         onSpeakDone = null
         tts?.stop()
         _state.update { it.copy(speaking = false) }
     }
 
-    fun shutdown() {
+    override fun shutdown() {
         stopListening()
         stopSpeaking()
         recognizer?.destroy()

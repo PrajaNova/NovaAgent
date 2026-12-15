@@ -277,4 +277,51 @@ class SpeechPlayerTest {
         p.release()
         assertTrue(sink.released)
     }
+
+    @Test
+    fun concurrentSpeakStreamingCallsAreSerialized() {
+        val activeSessions = java.util.concurrent.atomic.AtomicInteger(0)
+        val maxConcurrent = java.util.concurrent.atomic.AtomicInteger(0)
+        val firstInSynth = CompletableDeferred<Unit>()
+        val releaseFirst = CompletableDeferred<Unit>()
+        val serializedSink = object : AudioSink {
+            val begins = java.util.concurrent.atomic.AtomicInteger(0)
+            override fun begin(): Int {
+                val cur = activeSessions.incrementAndGet()
+                maxConcurrent.accumulateAndGet(cur, ::maxOf)
+                return begins.incrementAndGet()
+            }
+            override fun write(epoch: Int, samples: FloatArray, sampleRate: Int) {}
+            override fun drain(epoch: Int) { activeSessions.decrementAndGet() }
+            override fun stop() {}
+            override fun stop(epoch: Int) { activeSessions.decrementAndGet() }
+            override fun release() {}
+        }
+        val slowEngine = object : TtsEngine {
+            override val sampleRate = 1000
+            override suspend fun synth(text: String, onChunk: (FloatArray) -> Boolean) {
+                if (text.startsWith("First")) {
+                    firstInSynth.complete(Unit)
+                    try {
+                        releaseFirst.await()
+                    } finally {
+                        // Ensure cleanup takes a moment so unserialized caller would overlap.
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { delay(40) }
+                    }
+                }
+                if (!onChunk(FloatArray(10) { 1f })) return
+            }
+        }
+        val p = SpeechPlayer({ slowEngine }, serializedSink)
+        player = p
+        run {
+            val j1 = async { p.speakStreaming(text("First sentence.")) }
+            firstInSynth.await()
+            val j2 = async { p.speakStreaming(text("Second sentence.")) }
+            j1.await()
+            j2.await()
+            assertEquals(1, maxConcurrent.get())
+            assertEquals(2, serializedSink.begins.get())
+        }
+    }
 }

@@ -29,6 +29,7 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
         val brain = stringPreferencesKey("brain")
         val voiceReply = booleanPreferencesKey("voice_reply")
         val voiceHandsFree = booleanPreferencesKey("voice_hands_free")
+        val voiceAlwaysSpeak = booleanPreferencesKey("voice_always_speak")
         val alwaysAllow = stringSetPreferencesKey("always_allow")
     }
 
@@ -44,6 +45,7 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
             brain = p.brain(),
             voiceReply = p[Keys.voiceReply] ?: true,
             voiceHandsFree = p[Keys.voiceHandsFree] ?: false,
+            voiceAlwaysSpeak = p[Keys.voiceAlwaysSpeak] ?: false,
             alwaysAllow = p.alwaysAllow(),
         )
     }
@@ -95,6 +97,7 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
     suspend fun setBrain(brain: Brain) { dataStore.edit { it[Keys.brain] = brain.name } }
     suspend fun setVoiceReply(enabled: Boolean) { dataStore.edit { it[Keys.voiceReply] = enabled } }
     suspend fun setVoiceHandsFree(enabled: Boolean) { dataStore.edit { it[Keys.voiceHandsFree] = enabled } }
+    suspend fun setVoiceAlwaysSpeak(enabled: Boolean) { dataStore.edit { it[Keys.voiceAlwaysSpeak] = enabled } }
 
     /** `tool:` keys are refused: agent file tools always ask (see PermissionPolicy). */
     suspend fun addAlwaysAllow(key: String) {

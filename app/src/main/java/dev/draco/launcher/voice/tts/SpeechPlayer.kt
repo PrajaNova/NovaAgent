@@ -16,6 +16,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Outcome of [SpeechPlayer.speakStreaming]. [moreOnScreen] is true when text was left unspoken (caps, a
@@ -37,9 +39,14 @@ class SpeechPlayer(
     private val maxSentences: Int = 2,
     private val maxSeconds: Float = 20f,
     private val synthDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val customAudioDispatcher: CoroutineDispatcher? = null,
 ) {
-    private val audioExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "tts-audio").apply { isDaemon = true } }
-    private val audioDispatcher = audioExecutor.asCoroutineDispatcher()
+    private val audioExecutor = if (customAudioDispatcher == null) {
+        Executors.newSingleThreadExecutor { r -> Thread(r, "tts-audio").apply { isDaemon = true } }
+    } else {
+        null
+    }
+    private val audioDispatcher = customAudioDispatcher ?: audioExecutor!!.asCoroutineDispatcher()
     private val _speaking = MutableStateFlow(false)
     val speaking: StateFlow<Boolean> = _speaking
 
@@ -161,6 +168,7 @@ class SpeechPlayer(
         }
     }
 
+    private val speakMutex = Mutex()
     @Volatile private var current: Session? = null
 
     /** Test hook: runs after a session is registered, before the sink is begun. */
@@ -169,21 +177,23 @@ class SpeechPlayer(
     /** Speaks [textFlow] (text deltas, markdown allowed); engine failures are reported in the result, not thrown. */
     suspend fun speakStreaming(textFlow: Flow<String>): SpeechResult {
         stop()
-        val s = Session()
-        current = s
-        afterRegister?.invoke()
-        synchronized(s) { if (!s.stopped) s.epoch = sink.begin() }
-        var normal = false
-        try {
-            val r = s.run(textFlow)
-            normal = !s.stopped
-            return r
-        } finally {
-            // Cancellation, failure or stop: make sure this session's audio and focus are gone.
-            if (!normal) sink.stop(s.epoch)
-            if (current === s) {
-                current = null
-                _speaking.value = false
+        return speakMutex.withLock {
+            val s = Session()
+            current = s
+            afterRegister?.invoke()
+            synchronized(s) { if (!s.stopped) s.epoch = sink.begin() }
+            var normal = false
+            try {
+                val r = s.run(textFlow)
+                normal = !s.stopped
+                r
+            } finally {
+                // Cancellation, failure or stop: make sure this session's audio and focus are gone.
+                if (!normal) sink.stop(s.epoch)
+                if (current === s) {
+                    current = null
+                    _speaking.value = false
+                }
             }
         }
     }
@@ -203,6 +213,6 @@ class SpeechPlayer(
     fun release() {
         stop()
         sink.release()
-        audioExecutor.shutdown()
+        audioExecutor?.shutdown()
     }
 }

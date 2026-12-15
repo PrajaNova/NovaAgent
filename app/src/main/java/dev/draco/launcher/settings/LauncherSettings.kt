@@ -29,5 +29,6 @@ data class LauncherSettings(
     val brain: Brain = Brain.AUTO,
     val voiceReply: Boolean = true,
     val voiceHandsFree: Boolean = false,
+    val voiceAlwaysSpeak: Boolean = false,
     val alwaysAllow: Set<String> = emptySet(),
 )

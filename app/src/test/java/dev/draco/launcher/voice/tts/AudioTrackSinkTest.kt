@@ -41,7 +41,11 @@ private class FakeTrack(val rate: Int, val events: MutableList<String>, val cloc
 }
 
 private class FakeFocus(val events: MutableList<String>) : FocusControl {
-    override fun request() { events.add("focus+") }
+    @Volatile var throwOnRequest = false
+    override fun request() {
+        if (throwOnRequest) throw IllegalStateException("focus rejected")
+        events.add("focus+")
+    }
     override fun abandon() { events.add("focus-") }
 }
 
@@ -164,5 +168,27 @@ class AudioTrackSinkTest {
         assertEquals(listOf("focus+", "focus-", "focus+"), focusEvents())
         s.stop(e1) // stale stop from the old session must not touch the new one either
         assertEquals(listOf("focus+", "focus-", "focus+"), focusEvents())
+    }
+
+    @Test
+    fun beginDoesNotMarkFocusedWhenRequestThrows() {
+        val focus = FakeFocus(events).apply { throwOnRequest = true }
+        val s = AudioTrackSink(
+            factory = { rate -> FakeTrack(rate, events, clock).also { tracks.add(it) } },
+            focus = focus,
+            nowMs = { clock.now },
+            sleeper = { clock.now += it },
+        )
+        try {
+            s.begin()
+        } catch (_: IllegalStateException) {
+        }
+        s.stop()
+        assertTrue(focusEvents().isEmpty())
+
+        focus.throwOnRequest = false
+        val e = s.begin()
+        s.drain(e)
+        assertEquals(listOf("focus+", "focus-"), focusEvents())
     }
 }
