@@ -95,6 +95,7 @@ class FakeLlm(
         private set
     var loadedFile: File? = null
         private set
+    val requests = mutableListOf<LlmRequest>()
 
     @Volatile override var loaded: Boolean = false
         private set
@@ -111,6 +112,7 @@ class FakeLlm(
 
     override fun generate(request: LlmRequest): Flow<String> {
         check(loaded) { "not loaded" }
+        requests += request
         return script().also { lastScript = it }.flow()
     }
 

@@ -132,6 +132,20 @@ class SettingsRepositoryTest {
         assertEquals(CloudProvider.NONE, migrated.cloudProvider)
     }
 
+    @Test fun phoneIsTheDefaultBrain() = runTest {
+        assertEquals(Brain.PHONE, repo.settings.first().brain)
+        assertEquals(listOf(Brain.PHONE, Brain.AGY), Brain.entries)
+    }
+
+    @Test fun storedAutoOnDeviceAndUnknownBrainsMigrateToPhone() = runTest {
+        for (old in listOf("AUTO", "ON_DEVICE", "SOMETHING_ELSE")) {
+            store.edit { it[stringPreferencesKey("brain")] = old }
+            assertEquals(old, Brain.PHONE, repo.settings.first().brain)
+        }
+        store.edit { it[stringPreferencesKey("brain")] = "AGY" }
+        assertEquals(Brain.AGY, repo.settings.first().brain)
+    }
+
     @Test fun alwaysAllowRoundTrip() = runTest {
         assertEquals(emptySet<String>(), repo.settings.first().alwaysAllow)
         repo.addAlwaysAllow("prog:ls")

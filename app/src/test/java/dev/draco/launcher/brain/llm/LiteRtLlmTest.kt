@@ -333,7 +333,7 @@ class LiteRtLlmTest {
     }
 
     @Test
-    fun unloadLeaksRatherThanClosesAnEngineThatNeverStops() = runTest {
+    fun unloadKeepsWaitingPastTheTimeoutAndClosesOnceIdle() = runTest {
         val factory = FakeEngineFactory()
         val llm = llm(factory)
         llm.load(model)
@@ -343,8 +343,16 @@ class LiteRtLlmTest {
         llm.unload()
         advanceTimeBy(LiteRtLlm.UNLOAD_IDLE_TIMEOUT_MS + 1)
         runCurrent()
-
         assertFalse(engine.closed)
+        assertEquals("logged once at the timeout", 1, logs.size)
+
+        advanceTimeBy(10 * 60_000L)
+        runCurrent()
+        assertFalse(engine.closed)
+
+        engine.idle.complete(Unit) // native finally stops: no permanent leak
+        runCurrent()
+        assertTrue(engine.closed)
         assertEquals(1, logs.size)
     }
 

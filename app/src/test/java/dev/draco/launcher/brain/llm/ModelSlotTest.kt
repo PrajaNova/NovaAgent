@@ -326,4 +326,79 @@ class ModelSlotTest {
         assertEquals(2, llm.loads)
         assertFalse(llm.needsReload)
     }
+
+    @Test
+    fun aGenerationThatFindsTheModelWedgedBeforeAnyTextReloadsAndRetriesOnce() = runTest {
+        // Real race: a lease taken while the previous cancelled generation was still in its grace window;
+        // the engine is marked wedged by the time this generate runs, so it fails before emitting.
+        var calls = 0
+        val llm = FakeLlm()
+        llm.script = {
+            calls++
+            if (calls == 1) {
+                llm.needsReload = true
+                TokenScript(emptyList(), failWith = LlmError.GenerationFailed(IllegalStateException("did not stop")))
+            } else {
+                TokenScript(listOf("ok"))
+            }
+        }
+        val slot = slot(llm)
+
+        assertEquals(listOf("ok"), slot.generate(ask).toList())
+        assertEquals(1, llm.unloads)
+        assertEquals(2, llm.loads)
+    }
+
+    @Test
+    fun aWedgedFailureIsRetriedOnlyOnce() = runTest {
+        val llm = FakeLlm()
+        llm.script = {
+            llm.needsReload = true
+            TokenScript(emptyList(), failWith = LlmError.GenerationFailed(IllegalStateException("did not stop")))
+        }
+        val slot = slot(llm)
+
+        try {
+            slot.generate(ask).toList()
+            fail("expected GenerationFailed")
+        } catch (_: LlmError.GenerationFailed) {
+        }
+        assertEquals(2, llm.requests.size)
+    }
+
+    @Test
+    fun aPlainGenerationFailureIsNotRetriedBySlot() = runTest {
+        val llm = FakeLlm()
+        llm.script = { TokenScript(emptyList(), failWith = LlmError.GenerationFailed(RuntimeException("native"))) }
+        val slot = slot(llm)
+
+        try {
+            slot.generate(ask).toList()
+            fail("expected GenerationFailed")
+        } catch (_: LlmError.GenerationFailed) {
+        }
+        assertEquals(1, llm.requests.size)
+        assertEquals(1, llm.loads)
+    }
+
+    @Test
+    fun requestReloadSwapsTheModelBeforeTheNextUse() = runTest {
+        val llm = FakeLlm()
+        val slot = slot(llm)
+        slot.generate(ask).toList()
+
+        slot.requestReload()
+        assertEquals("Hi there", slot.generate(ask).toList().joinToString(""))
+        assertEquals(1, llm.unloads)
+        assertEquals(2, llm.loads)
+
+        slot.generate(ask).toList()
+        assertEquals(2, llm.loads)
+    }
+
+    @Test
+    fun availableReflectsTheModelFile() = runTest {
+        assertTrue(slot(FakeLlm()).available())
+        assertFalse(slot(FakeLlm(), file = null).available())
+    }
 }

@@ -137,17 +137,21 @@ class LiteRtLlm(
         }
     }.stopAt(request.stop)
 
-    /** Drops the engine now; closes it once no native generation runs, or leaks it (logged) after a timeout. */
+    /**
+     * Drops the engine now and closes it once its last conversation is closed. If that takes longer than
+     * [UNLOAD_IDLE_TIMEOUT_MS] it is logged once and the close keeps waiting (never closed under a live
+     * generation, never leaked for good once native stops).
+     */
     override fun unload() {
         val e = engine ?: return
         engine = null
         active = null
         closer.launch {
-            if (e.awaitIdle(UNLOAD_IDLE_TIMEOUT_MS)) {
-                closeQuietly(e)
-            } else {
-                log("Phone brain: engine still generating ${UNLOAD_IDLE_TIMEOUT_MS} ms after unload; leaking it")
+            if (!e.awaitIdle(UNLOAD_IDLE_TIMEOUT_MS)) {
+                log("Phone brain: engine still generating ${UNLOAD_IDLE_TIMEOUT_MS} ms after unload; closing it when it stops")
+                e.awaitIdle(Long.MAX_VALUE)
             }
+            closeQuietly(e)
         }
     }
 
@@ -165,7 +169,7 @@ class LiteRtLlm(
          */
         const val DEFAULT_CONTEXT_TOKENS = 2048
 
-        /** How long an unload waits for a running native generation before leaking the engine. */
+        /** How long an unload waits for a running generation before logging (it keeps waiting after). */
         const val UNLOAD_IDLE_TIMEOUT_MS = 30_000L
     }
 }
@@ -215,17 +219,21 @@ interface NativeConversation : AutoCloseable {
 /** How long to wait for native generation to stop after a cancel before declaring it wedged. */
 internal const val CANCEL_GRACE_MS = 2_000L
 
-/** Tracks an engine's running native generations and whether one refused to stop. */
+/**
+ * Tracks an engine's live generations and whether one refused to stop. A generation is live until its
+ * conversation is closed (not merely until native reports done), so the engine never closes before its
+ * last conversation.
+ */
 class GenerationTracker {
     private val live = mutableSetOf<CompletableDeferred<Unit>>()
 
     @Volatile var wedged: Boolean = false
         private set
 
-    /** Registers a generation; it stops being live when [done] completes. */
-    fun track(done: CompletableDeferred<Unit>) {
-        synchronized(live) { live += done }
-        done.invokeOnCompletion { synchronized(live) { live -= done } }
+    /** Registers a generation; it stops being live when [closed] completes. */
+    fun track(closed: CompletableDeferred<Unit>) {
+        synchronized(live) { live += closed }
+        closed.invokeOnCompletion { synchronized(live) { live -= closed } }
     }
 
     fun markWedged() {
@@ -243,7 +251,8 @@ class GenerationTracker {
  * Streams one reply from the conversation that [open] creates. The conversation is never closed under a
  * live native generation: it closes right away if setup or send throws, or once native reports done/error.
  * If a cancelled generation hasn't stopped after [graceMs], the engine is marked wedged in [tracker]
- * (logged) and the close is left to a job in [detached] that runs when native finally reports done. Errors are typed via [toGenerationError].
+ * (logged) and the close is left to a job in [detached] that runs when native finally reports done.
+ * The generation stays live in [tracker] until the conversation is closed. Errors are typed via [toGenerationError].
  */
 internal fun conversationFlow(
     open: () -> NativeConversation,
@@ -260,7 +269,8 @@ internal fun conversationFlow(
     }
     val finished = AtomicBoolean(false)
     val done = CompletableDeferred<Unit>()
-    tracker.track(done)
+    val closed = CompletableDeferred<Unit>()
+    tracker.track(closed)
     try {
         try {
             conversation.send(
@@ -295,12 +305,14 @@ internal fun conversationFlow(
         withContext(NonCancellable) {
             if (withTimeoutOrNull(graceMs) { done.await() } != null) {
                 closeQuietly(conversation)
+                closed.complete(Unit)
             } else {
                 tracker.markWedged()
                 log("Phone brain: generation did not stop within $graceMs ms of cancel; engine needs a reload")
                 detached.launch {
                     done.await()
                     closeQuietly(conversation)
+                    closed.complete(Unit)
                 }
                 // No throw: this runs on the cancel path, and a non-cancellation exception from a cancelled
                 // collector would crash it. The next generate on this engine fails with GenerationFailed.

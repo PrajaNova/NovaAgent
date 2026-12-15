@@ -11,6 +11,7 @@ import dev.draco.launcher.agent.CommandRouter
 import dev.draco.launcher.agent.LocalParser
 import dev.draco.launcher.agent.ModelBackend
 import dev.draco.launcher.agent.NanoModel
+import dev.draco.launcher.agent.NanoStatus
 import dev.draco.launcher.agent.ToolRegistry
 import dev.draco.launcher.agent.cloud.ClaudeBackend
 import dev.draco.launcher.agent.cloud.GeminiBackend
@@ -45,6 +46,7 @@ import dev.draco.launcher.notes.ReminderScheduler
 import dev.draco.launcher.settings.SettingsRepository
 import dev.draco.launcher.voice.models.ModelManager
 import dev.draco.launcher.voice.models.VoiceModelId
+import dev.draco.launcher.brain.PhoneBrain
 import dev.draco.launcher.brain.llm.LiteRtEngineFactory
 import dev.draco.launcher.brain.llm.LiteRtLlm
 import dev.draco.launcher.brain.llm.ModelSlot
@@ -103,11 +105,22 @@ object AppGraph {
         )
     }
 
-    /** Runs every chat turn (local parser, agy over the relay, or on-device). */
+    /** The default brain: local parser → Qwen on the phone; Nano/cloud only when Qwen isn't downloaded. */
+    val phoneBrain: PhoneBrain by lazy {
+        PhoneBrain(
+            parser = LocalParser({ appRepository.apps.value }, toolRegistry),
+            slot = modelSlot,
+            clock = { LocalDateTime.now() },
+            fallback = commandRouter,
+            fallbackAvailable = { nanoModel.status() == NanoStatus.AVAILABLE },
+        )
+    }
+
+    /** Runs every chat turn (local parser, then the phone brain or agy over the relay). */
     val agentEngine: AgentEngine by lazy {
         AgentEngine(
             localParser = LocalParser({ appRepository.apps.value }, toolRegistry),
-            commandRouter = commandRouter,
+            phoneBrain = phoneBrain,
             relay = relayManager,
             relayToken = { withContext(Dispatchers.IO) { apiKeyStore.relayToken() } },
             allowList = { settingsRepository.settings.first().alwaysAllow },
@@ -197,7 +210,7 @@ object AppGraph {
 
     /**
      * The phone brain's model (Qwen3 1.7B on LiteRT-LM). Created on first use; the model itself loads
-     * lazily on the first generation. Not yet used for agent turns (Phone brain Task 3).
+     * lazily on the first generation. Used by [phoneBrain].
      */
     val modelSlot: ModelSlot
         get() = synchronized(slotLock) {

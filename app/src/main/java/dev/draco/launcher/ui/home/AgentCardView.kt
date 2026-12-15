@@ -41,6 +41,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.draco.launcher.agent.Source
+import dev.draco.launcher.agent.TurnAction
 import dev.draco.launcher.agent.exec.ContactOption
 import dev.draco.launcher.ui.chat.MarkdownView
 import dev.draco.launcher.ui.chat.MediaCardsList
@@ -85,6 +86,7 @@ fun AgentCardView(
     modifier: Modifier = Modifier,
     onPermissionChoice: (PermissionChoice) -> Unit = {},
     onRetry: () -> Unit = {},
+    onFailureAction: (TurnAction) -> Unit = {},
 ) {
     val g = LocalGlass.current
     val compact = (card is AgentCard.Done && card.collapsed) || card is AgentCard.Status
@@ -197,6 +199,7 @@ fun AgentCardView(
                     onRequestPermission = onRequestPermission,
                     onPermissionChoice = onPermissionChoice,
                     onRetry = onRetry,
+                    onFailureAction = onFailureAction,
                 )
 
                 is AgentCard.Fallback -> {
@@ -358,6 +361,7 @@ private fun StreamCardBody(
     onRequestPermission: (String) -> Unit,
     onPermissionChoice: (PermissionChoice) -> Unit,
     onRetry: () -> Unit,
+    onFailureAction: (TurnAction) -> Unit,
 ) {
     val g = LocalGlass.current
     var showThinking by rememberSaveable { mutableStateOf(false) }
@@ -471,9 +475,13 @@ private fun StreamCardBody(
     card.failed?.let { failure ->
         if (hasVisibleText || card.progress.isNotEmpty()) Spacer(Modifier.height(10.dp))
         Text(failure.message, color = g.fg, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+        failure.action?.let { action ->
+            Spacer(Modifier.height(10.dp))
+            PillButton(actionLabel(action), onClick = { onFailureAction(action) }, primary = true)
+        }
         if (failure.retryable) {
             Spacer(Modifier.height(10.dp))
-            PillButton("Retry", onClick = onRetry, primary = true)
+            PillButton("Retry", onClick = onRetry, primary = failure.action == null)
         }
     }
 
@@ -623,4 +631,8 @@ private fun PermissionBlock(
             )
         }
     }
+}
+
+private fun actionLabel(action: TurnAction): String = when (action) {
+    TurnAction.OPEN_PHONE_BRAIN_SETTINGS -> "Open Settings"
 }

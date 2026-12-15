@@ -975,6 +975,18 @@ class HomeViewModelAgentTest {
         assertEquals("hello", card.input)
     }
 
+    @Test fun phoneBrainDownloadFailureCarriesTheSettingsAction() = runTest(dispatcher) {
+        val script = engine.script("hello")
+        val vm = vm()
+        val turn = send(vm, "hello")
+        script.send(
+            TurnEvent.Failed("Download the phone brain", retryable = false, action = dev.draco.launcher.agent.TurnAction.OPEN_PHONE_BRAIN_SETTINGS),
+        ); runCurrent()
+        val card = vm.cardOf(turn) as AgentCard.Stream
+        assertEquals(dev.draco.launcher.agent.TurnAction.OPEN_PHONE_BRAIN_SETTINGS, card.failed?.action)
+        assertFalse(card.failed!!.retryable)
+    }
+
     @Test fun statusLineShowsOnStreamCard() = runTest(dispatcher) {
         val script = engine.script("hello")
         val vm = vm()

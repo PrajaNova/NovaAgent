@@ -143,11 +143,7 @@ fun SettingsScreen(
                 ) {
                     Brain.entries.forEach { b ->
                         GlassChip(
-                            text = when (b) {
-                                Brain.AUTO -> "Auto"
-                                Brain.AGY -> "agy"
-                                Brain.ON_DEVICE -> "On-device"
-                            },
+                            text = brainLabel(b),
                             selected = settings.brain == b,
                             onClick = { scope.launch { repo.setBrain(b) } },
                         )

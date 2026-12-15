@@ -130,7 +130,7 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
     private fun Preferences.brain(): Brain {
         val stored = this[Keys.brain]
         if (stored == null && this[Keys.cloudProvider] == LEGACY_TERMUX_PROVIDER) return Brain.AGY
-        return stored.toEnum(Brain.AUTO)
+        return stored.toEnum(Brain.PHONE) // AUTO / ON_DEVICE / unknown → PHONE
     }
 
     private inline fun <reified E : Enum<E>> String?.toEnum(default: E): E =

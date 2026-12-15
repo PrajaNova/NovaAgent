@@ -54,18 +54,52 @@ class ModelSlot(
     private var transition: Deferred<Unit>? = null
     private var unloadTimer: Job? = null
     private var timerToken = 0L
+    private var reloadRequested = false
 
     private val _state = MutableStateFlow<SlotState>(SlotState.Unloaded)
     val state: StateFlow<SlotState> = _state.asStateFlow()
 
-    /** Streams a reply, loading the model first if needed. Throws [LlmError] when it can't load. */
+    /**
+     * Streams a reply, loading the model first if needed. Throws [LlmError] when it can't load.
+     * If the model turns out wedged (a previous cancelled generation never stopped) and the generation
+     * fails before emitting anything, the lease is released and retaken once, which reloads the model.
+     */
     fun generate(request: LlmRequest): Flow<String> = flow {
-        val model = lease()
-        try {
-            emitAll(model.generate(request))
-        } finally {
-            release()
+        var retried = false
+        while (true) {
+            val model = lease()
+            var emitted = false
+            try {
+                model.generate(request).collect {
+                    emitted = true
+                    emit(it)
+                }
+                return@flow
+            } catch (e: LlmError.GenerationFailed) {
+                if (emitted || retried || !model.needsReload) throw e
+                retried = true
+            } finally {
+                release()
+            }
         }
+    }
+
+    /**
+     * True when the model is loaded or its file is present (a generation can try to load it). A
+     * [modelFile] that throws counts as available, so the generation reports the real typed error.
+     */
+    suspend fun available(): Boolean =
+        llm.loaded || try {
+            modelFile() != null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            true
+        }
+
+    /** Unloads and reloads the model before its next use (as soon as no generation holds it). */
+    fun requestReload() = synchronized(lock) {
+        reloadRequested = true
     }
 
     /** Loads the model now (e.g. while showing "Loading the phone brain…"). Throws [LlmError]. */
@@ -91,13 +125,19 @@ class ModelSlot(
                 val t = transition
                 when {
                     t != null -> t
-                    // A wedged model is swapped for a fresh one before anyone uses it again.
-                    llm.loaded && llm.needsReload && active == 0 -> newUnload().also { transition = it }
+                    // A wedged (or reload-requested) model is swapped for a fresh one before anyone uses it again.
+                    llm.loaded && (llm.needsReload || reloadRequested) && active == 0 -> {
+                        reloadRequested = false
+                        newUnload().also { transition = it }
+                    }
                     llm.loaded -> {
                         active++
                         return llm
                     }
-                    else -> newTransition { load() }.also { transition = it }
+                    else -> {
+                        reloadRequested = false // a fresh load is the reload
+                        newTransition { load() }.also { transition = it }
+                    }
                 }
             }
             pending.start()

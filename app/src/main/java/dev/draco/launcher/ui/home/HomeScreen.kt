@@ -79,6 +79,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
+import dev.draco.launcher.agent.TurnAction
 import dev.draco.launcher.agent.exec.ContactOption
 import dev.draco.launcher.agent.exec.SystemActions
 import dev.draco.launcher.apps.AppEntry
@@ -278,6 +279,7 @@ fun HomeScreen(
                             systemActions.expandNotifications()
                         },
                         onLongPress = onOpenSettings,
+                        onFailureAction = { onOpenSettings() }, // Settings → Phone brain arrives in Task 6
                     )
                 }
             }
@@ -335,6 +337,7 @@ private fun HomeContent(
     onOpenDrawer: () -> Unit,
     onSwipeDown: () -> Unit,
     onLongPress: () -> Unit,
+    onFailureAction: (TurnAction) -> Unit = {},
 ) {
     val up by rememberUpdatedState(onOpenDrawer)
     val down by rememberUpdatedState(onSwipeDown)
@@ -462,6 +465,7 @@ private fun HomeContent(
                             onSendToClaude = onSendToClaude,
                             onPermissionChoice = { onPermissionChoice(item.turnId, it) },
                             onRetry = { onRetry(item.turnId) },
+                            onFailureAction = onFailureAction,
                         )
                     }
                 }
@@ -543,9 +547,8 @@ private fun BrainChip(brain: Brain, health: RelayHealth, onSelect: (Brain) -> Un
 }
 
 internal fun brainLabel(brain: Brain): String = when (brain) {
-    Brain.AUTO -> "Auto"
+    Brain.PHONE -> "Phone"
     Brain.AGY -> "agy"
-    Brain.ON_DEVICE -> "On-device"
 }
 
 /** Large clock (tap → alarms) and date (tap → calendar). Refreshes on the minute while started. */

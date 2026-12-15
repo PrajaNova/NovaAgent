@@ -125,7 +125,7 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             val s = AppGraph.settingsRepository.settings.first()
             // Not while a turn runs or the session is warm: nothing to warm, and no extra relay traffic.
-            if ((s.brain == Brain.AGY || s.brain == Brain.AUTO) && !AppGraph.agentEngine.isBusy) {
+            if (s.brain == Brain.AGY && !AppGraph.agentEngine.isBusy) {
                 AppGraph.relayManager.warmUp(AgentEngine.AGENT)
             }
         }

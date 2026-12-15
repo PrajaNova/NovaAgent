@@ -152,4 +152,23 @@ class ConversationFlowTest {
         conv.listener!!.onDone()
         assertTrue(tracker.awaitIdle(1_000))
     }
+
+    @Test
+    fun aGenerationStaysLiveUntilItsConversationIsClosed() = runTest {
+        // The engine must never close before its last conversation: "live" ends at close, not at onDone.
+        val conv = FakeConversation(onSend = { l -> l.onText("a") }, ignoresCancel = true)
+        val job = launch { flowOf(conv).collect {} }
+        runCurrent()
+        job.cancel()
+        advanceTimeBy(CANCEL_GRACE_MS + 1)
+        runCurrent()
+
+        conv.listener!!.onDone() // native stopped, but the detached close hasn't run yet
+        assertFalse(conv.closed)
+        assertFalse(tracker.awaitIdle(0))
+
+        runCurrent()
+        assertTrue(conv.closed)
+        assertTrue(tracker.awaitIdle(0))
+    }
 }

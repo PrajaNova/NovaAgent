@@ -11,6 +11,7 @@ import dev.draco.launcher.agent.PermissionPolicy
 import dev.draco.launcher.agent.PolicyDecision
 import dev.draco.launcher.agent.Source
 import dev.draco.launcher.agent.ToolCall
+import dev.draco.launcher.agent.TurnAction
 import dev.draco.launcher.agent.TurnEngine
 import dev.draco.launcher.agent.TurnEvent
 import dev.draco.launcher.agent.acp.AcpEvent
@@ -123,7 +124,7 @@ sealed interface AgentCard {
         val failed: Failure? = null,
         val running: Boolean = true,
     ) : AgentCard {
-        data class Failure(val message: String, val retryable: Boolean)
+        data class Failure(val message: String, val retryable: Boolean, val action: TurnAction? = null)
 
         /** The prompt on screen: the oldest unanswered one, else the last answered one. */
         val permission: PermissionPrompt?
@@ -796,7 +797,7 @@ class HomeViewModel(
                         status = null,
                         toolCard = null,
                         queuedTools = 0,
-                        failed = AgentCard.Stream.Failure(ev.message, ev.retryable),
+                        failed = AgentCard.Stream.Failure(ev.message, ev.retryable, ev.action),
                     )
                 }
                 clearActionable(turnId)
