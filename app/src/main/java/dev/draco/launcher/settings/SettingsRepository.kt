@@ -17,14 +17,16 @@ const val MAX_FAVORITES = 5
 const val MIN_VOICE_SPEED = 0.8f
 const val MAX_VOICE_SPEED = 1.3f
 
-/** The agy-era provider value; reads as NONE and is cleared with [RETIRED_KEYS]. */
-private const val LEGACY_TERMUX_PROVIDER = "TERMUX_AGY"
-
-/** Keys of removed settings (agy brain, cloud agent, its allow-list): ignored on read, removed on the next write. */
+/**
+ * Keys of removed settings (agy brain, cloud agent, its allow-list, cloud provider and its on/off):
+ * ignored on read, removed on the next write.
+ */
 private val RETIRED_KEYS = listOf(
     stringPreferencesKey("brain"),
     booleanPreferencesKey("cloud_agent"),
     stringSetPreferencesKey("always_allow"),
+    stringPreferencesKey("cloud_provider"),
+    booleanPreferencesKey("use_cloud"),
 )
 
 class SettingsRepository(private val dataStore: DataStore<Preferences>) {
@@ -33,8 +35,6 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
         val fontScale = stringPreferencesKey("font_scale")
         val favorites = stringPreferencesKey("favorites") // "\n"-joined to keep order
         val hidden = stringSetPreferencesKey("hidden")
-        val cloudProvider = stringPreferencesKey("cloud_provider")
-        val useCloud = booleanPreferencesKey("use_cloud")
         val backgroundUri = stringPreferencesKey("background_uri")
         val voiceReply = booleanPreferencesKey("voice_reply")
         val voiceHandsFree = booleanPreferencesKey("voice_hands_free")
@@ -51,8 +51,6 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
             fontScale = p[Keys.fontScale].toEnum(FontScale.MEDIUM),
             favorites = p.favorites(),
             hidden = p[Keys.hidden] ?: emptySet(),
-            cloudProvider = p[Keys.cloudProvider].toEnum(CloudProvider.NONE),
-            useCloud = p[Keys.useCloud] ?: true,
             backgroundUri = p[Keys.backgroundUri],
             voiceReply = p[Keys.voiceReply] ?: true,
             voiceHandsFree = p[Keys.voiceHandsFree] ?: false,
@@ -100,8 +98,6 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
 
     suspend fun setTheme(theme: Theme) { edit { it[Keys.theme] = theme.name } }
     suspend fun setFontScale(scale: FontScale) { edit { it[Keys.fontScale] = scale.name } }
-    suspend fun setCloudProvider(provider: CloudProvider) { edit { it[Keys.cloudProvider] = provider.name } }
-    suspend fun setUseCloud(use: Boolean) { edit { it[Keys.useCloud] = use } }
     suspend fun setVoiceReply(enabled: Boolean) { edit { it[Keys.voiceReply] = enabled } }
     suspend fun setVoiceHandsFree(enabled: Boolean) { edit { it[Keys.voiceHandsFree] = enabled } }
     suspend fun setVoiceAlwaysSpeak(enabled: Boolean) { edit { it[Keys.voiceAlwaysSpeak] = enabled } }
@@ -121,11 +117,10 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
     private fun Preferences.favorites(): List<String> =
         this[Keys.favorites]?.split("\n")?.filter { it.isNotEmpty() }?.take(MAX_FAVORITES) ?: emptyList()
 
-    /** Every write also drops [RETIRED_KEYS] and the agy-era provider value. */
+    /** Every write also drops [RETIRED_KEYS]. */
     private suspend fun edit(block: (MutablePreferences) -> Unit) {
         dataStore.edit { p ->
             RETIRED_KEYS.forEach { p.remove(it) }
-            if (p[Keys.cloudProvider] == LEGACY_TERMUX_PROVIDER) p.remove(Keys.cloudProvider)
             block(p)
         }
     }

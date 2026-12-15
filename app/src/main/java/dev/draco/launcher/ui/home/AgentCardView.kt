@@ -74,13 +74,10 @@ fun UserBubble(text: String, modifier: Modifier = Modifier) {
 fun AgentCardView(
     card: AgentCard,
     actionable: Boolean,
-    onAskCloud: () -> Unit,
     onConfirm: () -> Unit,
     onCancel: () -> Unit,
     onPickContact: (ContactOption) -> Unit,
     onRequestPermission: (String) -> Unit,
-    onAskGemini: () -> Unit,
-    onSendToClaude: (String) -> Unit,
     modifier: Modifier = Modifier,
     onRetry: () -> Unit = {},
     onFailureAction: (TurnAction) -> Unit = {},
@@ -179,10 +176,6 @@ fun AgentCardView(
                         Spacer(Modifier.height(6.dp))
                         Text("More on screen", color = g.fgMuted, fontSize = 12.sp)
                     }
-                    if (card.canAskCloud && card.cloudName != null) {
-                        Spacer(Modifier.height(14.dp))
-                        PillButton("Ask ${card.cloudName}", onClick = onAskCloud, primary = true)
-                    }
                 }
 
                 is AgentCard.Confirm ->
@@ -209,14 +202,6 @@ fun AgentCardView(
 
                 is AgentCard.Fallback -> {
                     Text(card.message, color = g.fg, fontSize = 15.sp, lineHeight = 21.sp)
-                    Spacer(Modifier.height(14.dp))
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        PillButton("Ask Gemini", onClick = onAskGemini, primary = true)
-                        PillButton("Send to Claude", onClick = { onSendToClaude(card.input) }, primary = false)
-                    }
                 }
             }
         }
@@ -250,9 +235,6 @@ private fun ContactRow(option: ContactOption, enabled: Boolean, onClick: () -> U
 
 private fun sourceLabel(source: Source): String = when (source) {
     Source.LOCAL -> "Draco"
-    Source.NANO -> "Gemini Nano"
-    Source.CLOUD_CLAUDE -> "Claude"
-    Source.CLOUD_GEMINI -> "Gemini"
 }
 
 private val RiskyRed = Color(0xFFE5484D)

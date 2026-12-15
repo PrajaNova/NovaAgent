@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
-import dev.draco.launcher.settings.CloudProvider
 import java.security.GeneralSecurityException
 import java.security.KeyStore
 import java.util.Base64
@@ -13,38 +12,31 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-interface ApiKeyStore {
-    fun get(p: CloudProvider): String?
+interface SecretStore {
+    fun get(name: String): String?
 
-    /** A null or blank [key] removes the stored key. */
-    fun set(p: CloudProvider, key: String?)
+    /** A null or blank [value] removes the stored secret. */
+    fun set(name: String, value: String?)
 }
 
 /**
- * Keys are encrypted with an AES-256-GCM key (alias [ALIAS]) that never leaves the AndroidKeyStore.
- * Each provider's entry in the private SharedPreferences file "keys" is `base64(iv + ciphertext)`.
+ * Secrets are encrypted with an AES-256-GCM key (alias [ALIAS]) that never leaves the AndroidKeyStore.
+ * Each named entry in the private SharedPreferences file "keys" is `base64(iv + ciphertext)`.
  * Blocking (Keystore + disk): call off the main thread.
  */
-class KeystoreApiKeyStore internal constructor(
+class KeystoreSecretStore internal constructor(
     context: Context,
     private val keyOverride: (() -> SecretKey)?,
-) : ApiKeyStore {
+) : SecretStore {
     constructor(context: Context) : this(context, null)
 
-    private val appContext = context.applicationContext
-    private val prefs: SharedPreferences by lazy { appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
+    private val prefs: SharedPreferences =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).also { prefs ->
+            // The agy relay token and the cloud API keys of removed features. apply(): built on the main thread.
+            prefs.edit().apply { RETIRED.forEach(::remove) }.apply()
+        }
 
-    override fun get(p: CloudProvider): String? {
-        if (p == CloudProvider.NONE) return null
-        return getSecret(p.name)
-    }
-
-    override fun set(p: CloudProvider, key: String?) {
-        if (p == CloudProvider.NONE) return
-        setSecret(p.name, key)
-    }
-
-    private fun getSecret(name: String): String? {
+    override fun get(name: String): String? {
         val stored = prefs.getString(name, null) ?: return null
         return try {
             val bytes = Base64.getDecoder().decode(stored)
@@ -52,13 +44,13 @@ class KeystoreApiKeyStore internal constructor(
             cipher.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(TAG_BITS, bytes, 0, IV_BYTES))
             String(cipher.doFinal(bytes, IV_BYTES, bytes.size - IV_BYTES), Charsets.UTF_8)
         } catch (e: GeneralSecurityException) {
-            null // Keystore key lost or entry corrupt: the user has to enter the key again.
+            null // Keystore key lost or entry corrupt: the user has to enter it again.
         } catch (e: IllegalArgumentException) {
             null
         }
     }
 
-    private fun setSecret(name: String, value: String?) {
+    override fun set(name: String, value: String?) {
         if (value.isNullOrBlank()) {
             prefs.edit().remove(name).commit()
             return
@@ -94,5 +86,6 @@ class KeystoreApiKeyStore internal constructor(
         const val TRANSFORMATION = "AES/GCM/NoPadding"
         const val IV_BYTES = 12
         const val TAG_BITS = 128
+        val RETIRED = listOf("relay_token", "GEMINI", "CLAUDE")
     }
 }

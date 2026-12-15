@@ -2,7 +2,6 @@ package dev.draco.launcher.brain
 
 import dev.draco.launcher.agent.AgentEngine
 import dev.draco.launcher.agent.AgentOutcome
-import dev.draco.launcher.agent.AgentRouter
 import dev.draco.launcher.agent.ChatTurn
 import dev.draco.launcher.agent.LocalParser
 import dev.draco.launcher.agent.PhoneTurns
@@ -27,7 +26,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.FlowCollector
-import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.selects.select
@@ -43,8 +41,8 @@ import kotlinx.coroutines.withTimeoutOrNull
  * - A reply with no visible text is retried once, then answered with [NO_ANSWER].
  * - Errors before any text: ContextOverflow → retry once with the older half of history dropped;
  *   GenerationFailed → retry once after a reload. Errors after text keep the text.
- * - Qwen not downloaded (or failed to load): [fallback] (Nano / cloud) when [fallbackAvailable] says so,
- *   otherwise a card pointing at Settings → Phone brain ([TurnAction.OPEN_PHONE_BRAIN_SETTINGS]).
+ * - Qwen not downloaded: a card pointing at Settings → Phone brain ([TurnAction.OPEN_PHONE_BRAIN_SETTINGS]);
+ *   failed to load: a retryable error. Nothing falls back to another brain.
  * - Cancelling the collector (Stop / Home) cancels generation, and any tool card it is waiting on.
  *
  * Tools: a per-turn subset of [registry] is offered in the system prompt (Qwen3's `<tools>` block):
@@ -69,8 +67,6 @@ class PhoneBrain(
     private val parser: LocalParser,
     private val slot: ModelSlot,
     private val clock: () -> LocalDateTime,
-    private val fallback: AgentRouter? = null,
-    private val fallbackAvailable: suspend () -> Boolean = { false },
     private val contextTokens: Int = LiteRtLlm.DEFAULT_CONTEXT_TOKENS,
     private val maxTokens: Int = MAX_REPLY_TOKENS,
     private val registry: ToolRegistry = ToolRegistry(),
@@ -93,7 +89,7 @@ class PhoneBrain(
             return@flow
         }
         if (!slot.available()) {
-            emitAll(unavailable(input, history, LlmError.NotDownloaded()))
+            emit(unavailable(LlmError.NotDownloaded()))
             return@flow
         }
         val offered = offeredTools(now, input, history)
@@ -245,11 +241,11 @@ class PhoneBrain(
                         slot.requestReload()
                     }
                     is LlmError.NotDownloaded, is LlmError.LoadFailed, is LlmError.OutOfMemory ->
-                        // After a tool ran, never re-run the request on another brain (it could repeat the action).
+                        // Mid tool exchange: the generic failure, not retryable once a tool ran (it could repeat the action).
                         if (exchange.isNotEmpty()) {
                             return@flow emit(TurnEvent.Failed(GENERATION_FAILED, retryable = !ranTool))
                         } else {
-                            return@flow emitAll(unavailable(input, history, effective))
+                            return@flow emit(unavailable(effective))
                         }
                 }
             }
@@ -373,50 +369,16 @@ class PhoneBrain(
         return h.takeIf { fits(it) }
     }
 
-    /** Qwen can't run ([error] is NotDownloaded / LoadFailed / OutOfMemory): Nano if available, else a card. */
-    private fun unavailable(input: String, history: List<ChatTurn>, error: LlmError): Flow<TurnEvent> = flow {
-        val router = fallback
-        if (router != null && isFallbackAvailable()) {
-            emitAll(viaFallback(router, input, history))
-            return@flow
+    /** The card for a model that can't run ([error] is NotDownloaded / LoadFailed / OutOfMemory). */
+    private fun unavailable(error: LlmError): TurnEvent.Failed =
+        when (error) {
+            is LlmError.NotDownloaded ->
+                TurnEvent.Failed(DOWNLOAD_MESSAGE, retryable = false, action = TurnAction.OPEN_PHONE_BRAIN_SETTINGS)
+            is LlmError.OutOfMemory -> TurnEvent.Failed(OUT_OF_MEMORY, retryable = true)
+            is LlmError.LoadFailed -> TurnEvent.Failed(LOAD_FAILED, retryable = true)
+            // Not routed here by run(); listed so a new error type must be placed deliberately.
+            is LlmError.ContextOverflow, is LlmError.GenerationFailed -> TurnEvent.Failed(GENERATION_FAILED, retryable = true)
         }
-        emit(
-            when (error) {
-                is LlmError.NotDownloaded ->
-                    TurnEvent.Failed(DOWNLOAD_MESSAGE, retryable = false, action = TurnAction.OPEN_PHONE_BRAIN_SETTINGS)
-                is LlmError.OutOfMemory -> TurnEvent.Failed(OUT_OF_MEMORY, retryable = true)
-                is LlmError.LoadFailed -> TurnEvent.Failed(LOAD_FAILED, retryable = true)
-                // Not routed here by run(); listed so a new error type must be placed deliberately.
-                is LlmError.ContextOverflow, is LlmError.GenerationFailed -> TurnEvent.Failed(GENERATION_FAILED, retryable = true)
-            },
-        )
-    }
-
-    private suspend fun isFallbackAvailable(): Boolean =
-        try {
-            fallbackAvailable()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            false
-        } catch (_: LinkageError) {
-            false // devices without AICore
-        }
-
-    private fun viaFallback(router: AgentRouter, input: String, history: List<ChatTurn>): Flow<TurnEvent> = channelFlow {
-        val outcome = router.route(input, history.takeLast(HISTORY_TURNS)) { src ->
-            progressLabel(src)?.let { trySend(TurnEvent.Status(it)) }
-        }
-        send(TurnEvent.LocalOutcome(outcome))
-        send(TurnEvent.Done)
-    }
-
-    private fun progressLabel(source: Source): String? = when (source) {
-        Source.NANO -> "Thinking…"
-        Source.CLOUD_GEMINI -> "Asking Gemini…"
-        Source.CLOUD_CLAUDE -> "Asking Claude…"
-        Source.LOCAL -> null
-    }
 
     companion object {
         const val HISTORY_TURNS = 6
@@ -426,7 +388,7 @@ class PhoneBrain(
          */
         const val MAX_REPLY_TOKENS = 256
         const val LOADING = "Loading the phone brain…"
-        const val DOWNLOAD_MESSAGE = "Download the phone brain in Settings → Phone brain"
+        const val DOWNLOAD_MESSAGE = "Download the phone brain"
         const val LOAD_FAILED = "The phone brain couldn't start. Try again."
         const val OUT_OF_MEMORY = "Not enough memory for the phone brain. Close some apps and try again."
         const val GENERATION_FAILED = "The phone brain stopped unexpectedly. Try again."
@@ -470,7 +432,7 @@ class PhoneBrain(
         /** Status and error texts that can end up in chat history but were never the model's answer. */
         private val NOT_MODEL_OUTPUT = setOf(
             LOADING, DOWNLOAD_MESSAGE, LOAD_FAILED, OUT_OF_MEMORY, GENERATION_FAILED, TOO_LONG, TOO_LONG_CHAT, COULDNT, TOO_MANY_STEPS,
-            AgentEngine.PHONE_FAILED, AgentEngine.STOPPED, "Thinking…", "Asking Gemini…", "Asking Claude…",
+            AgentEngine.PHONE_FAILED, AgentEngine.STOPPED,
         )
     }
 }

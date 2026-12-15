@@ -8,25 +8,12 @@ import androidx.datastore.preferences.preferencesDataStore
 import dev.draco.launcher.agent.AgentEngine
 import dev.draco.launcher.agent.TurnEngine
 import dev.draco.launcher.agent.exec.ContactResolver
-import dev.draco.launcher.agent.CommandRouter
 import dev.draco.launcher.agent.LocalParser
-import dev.draco.launcher.agent.ModelBackend
-import dev.draco.launcher.agent.NanoModel
-import dev.draco.launcher.agent.NanoStatus
 import dev.draco.launcher.agent.ToolRegistry
 import dev.draco.launcher.agent.TurnService
-import dev.draco.launcher.agent.cloud.ClaudeBackend
-import dev.draco.launcher.agent.cloud.GeminiBackend
-import dev.draco.launcher.agent.nano.NanoBackend
-import dev.draco.launcher.security.ApiKeyStore
-import dev.draco.launcher.security.KeystoreApiKeyStore
-import dev.draco.launcher.settings.CloudProvider
-import java.time.Duration
+import dev.draco.launcher.security.KeystoreSecretStore
+import dev.draco.launcher.security.SecretStore
 import java.util.concurrent.TimeUnit
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
 import okhttp3.ConnectionSpec
 import okhttp3.OkHttpClient
 import java.time.LocalDateTime
@@ -102,27 +89,12 @@ object AppGraph {
     lateinit var toolExecutor: ToolExecutor
         private set
 
-    /** Cheap to hold: the ML Kit client is only created on first status()/complete(). */
-    val nanoModel: NanoModel by lazy { NanoBackend(toolRegistry) }
-
-    val commandRouter: CommandRouter by lazy {
-        CommandRouter(
-            parser = LocalParser({ appRepository.apps.value }, toolRegistry),
-            registry = toolRegistry,
-            nano = nanoModel,
-            cloud = { cloudBackend() },
-            clock = { LocalDateTime.now() },
-        )
-    }
-
-    /** The default brain: local parser → Qwen on the phone; Nano/cloud only when Qwen isn't downloaded. */
+    /** The only brain: local parser → Qwen on the phone. */
     val phoneBrain: PhoneBrain by lazy {
         PhoneBrain(
             parser = LocalParser({ appRepository.apps.value }, toolRegistry),
             slot = modelSlot,
             clock = { LocalDateTime.now() },
-            fallback = commandRouter,
-            fallbackAvailable = { nanoModel.status() == NanoStatus.AVAILABLE },
             registry = toolRegistry,
             trace = { if (BuildConfig.DEBUG) Log.d("DracoBrain", it) },
         )
@@ -150,39 +122,9 @@ object AppGraph {
     /** Engine and phone-brain work; off the main thread. */
     private val agentScope = CoroutineScope(SupervisorJob() + Dispatchers.Default + agentExceptionHandler)
 
-    lateinit var apiKeyStore: ApiKeyStore
+    /** Encrypted secrets (Hugging Face tokens). Built in [init] so retired entries are cleared. */
+    lateinit var secretStore: SecretStore
         private set
-
-    /** Only built when Gemini is first used. */
-    private val geminiHttp: OkHttpClient by lazy {
-        OkHttpClient.Builder().callTimeout(CLOUD_TIMEOUT_S, TimeUnit.SECONDS).build()
-    }
-
-    private val cloudLock = Mutex()
-    private var cachedCloud: Triple<CloudProvider, String, ModelBackend>? = null
-
-    /**
-     * The backend for the configured cloud/remote provider, or null unless enabled.
-     * Gemini/Claude require an API key.
-     */
-    suspend fun cloudBackend(): ModelBackend? {
-        val s = settingsRepository.settings.first()
-        val provider = s.cloudProvider
-        if (provider == CloudProvider.NONE || !s.useCloud) return null
-        val config = withContext(Dispatchers.IO) { apiKeyStore.get(provider) }?.takeIf { it.isNotBlank() } ?: return null
-        return cloudLock.withLock {
-            cachedCloud?.takeIf { it.first == provider && it.second == config }?.third
-                ?: createCloud(provider, config).also { cachedCloud = Triple(provider, config, it) }
-        }
-    }
-
-    private fun createCloud(provider: CloudProvider, config: String): ModelBackend = when (provider) {
-        CloudProvider.GEMINI -> GeminiBackend(geminiHttp, config, toolRegistry)
-        CloudProvider.CLAUDE -> ClaudeBackend({ ClaudeBackend.client(config, Duration.ofSeconds(CLOUD_TIMEOUT_S)) }, toolRegistry)
-        CloudProvider.NONE -> error("no cloud provider")
-    }
-
-    private const val CLOUD_TIMEOUT_S = 15L
 
     private var schedulerFactory: Lazy<ReminderScheduler>? = null
 
@@ -283,13 +225,12 @@ object AppGraph {
         appContext = app
         if (::appRepository.isInitialized) appRepository.stop()
         if (::appIconLoader.isInitialized) appIconLoader.stopObserving()
-        cachedCloud = null
         appRepository = AppRepository(LauncherAppsSource(app), scope, Dispatchers.IO)
         appLauncher = AppLauncher(app)
         settingsRepository = SettingsRepository(app.settingsDataStore)
         launchStats = LaunchStats(app.launchStatsDataStore)
         appIconLoader = AppIconLoader(app).also { it.startObserving() }
-        apiKeyStore = KeystoreApiKeyStore(app)
+        secretStore = KeystoreSecretStore(app)
         systemActions = SystemActions(app)
         contactResolver = ContactResolver(app)
         notesRepository = NotesRepository(

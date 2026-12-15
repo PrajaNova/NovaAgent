@@ -6,14 +6,12 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.emptyPreferences
 import dev.draco.launcher.autoPromptKey
 import dev.draco.launcher.agent.AgentOutcome
-import dev.draco.launcher.agent.AgentRouter
 import dev.draco.launcher.agent.ChatTurn
 import dev.draco.launcher.agent.Source
 import dev.draco.launcher.agent.ToolCall
 import dev.draco.launcher.agent.TurnEngine
 import dev.draco.launcher.agent.TurnEvent
 import dev.draco.launcher.agent.ToolResult
-import dev.draco.launcher.agent.exec.AssistantHandoff
 import dev.draco.launcher.agent.exec.ContactOption
 import dev.draco.launcher.agent.exec.PreparedStep
 import dev.draco.launcher.agent.exec.StepExecutor
@@ -24,7 +22,6 @@ import dev.draco.launcher.apps.AppRepository
 import dev.draco.launcher.apps.FakeAppSource
 import dev.draco.launcher.apps.LaunchStats
 import dev.draco.launcher.apps.appEntryOf
-import dev.draco.launcher.settings.CloudProvider
 import dev.draco.launcher.settings.SettingsRepository
 import dev.draco.launcher.ui.chat.ChatMedia
 import dev.draco.launcher.ui.chat.Markdown
@@ -80,31 +77,15 @@ class HomeViewModelAgentTest {
         override fun uninstall(app: AppEntry) = Unit
     }
 
-    private class FakeRouter : AgentRouter {
+    private class FakeRouter {
         var nextRoute: suspend (String, List<ChatTurn>, (Source) -> Unit) -> AgentOutcome =
-            { _, _, _ -> AgentOutcome.Failure("unconfigured") }
-        var nextCloud: suspend (String, List<ChatTurn>, (Source) -> Unit) -> AgentOutcome =
             { _, _, _ -> AgentOutcome.Failure("unconfigured") }
 
         val routeCalls = mutableListOf<Pair<String, List<ChatTurn>>>()
-        val cloudCalls = mutableListOf<Pair<String, List<ChatTurn>>>()
 
-        override suspend fun route(
-            input: String,
-            history: List<ChatTurn>,
-            onProgress: (Source) -> Unit,
-        ): AgentOutcome {
+        suspend fun route(input: String, history: List<ChatTurn>): AgentOutcome {
             routeCalls += input to history
-            return nextRoute(input, history, onProgress)
-        }
-
-        override suspend fun askCloud(
-            input: String,
-            history: List<ChatTurn>,
-            onProgress: (Source) -> Unit,
-        ): AgentOutcome {
-            cloudCalls += input to history
-            return nextCloud(input, history, onProgress)
+            return nextRoute(input, history) {}
         }
     }
 
@@ -127,7 +108,7 @@ class HomeViewModelAgentTest {
 
     /**
      * Inputs with a [script] stream its events (a turn ends on Done/Failed); any other input runs the
-     * on-device path through [router], like [dev.draco.launcher.agent.AgentEngine] does.
+     * local-outcome path through [router], like [dev.draco.launcher.agent.AgentEngine] does.
      */
     private class FakeEngine(private val router: FakeRouter) : TurnEngine {
         val scripts = mutableMapOf<String, Channel<TurnEvent>>()
@@ -154,15 +135,7 @@ class HomeViewModelAgentTest {
                 }
                 return@channelFlow
             }
-            val outcome = router.route(input, history) { src ->
-                val label = when (src) {
-                    Source.NANO -> "Thinking…"
-                    Source.CLOUD_CLAUDE -> "Asking Claude…"
-                    Source.CLOUD_GEMINI -> "Asking Gemini…"
-                    else -> null
-                }
-                label?.let { trySend(TurnEvent.Status(it)) }
-            }
+            val outcome = router.route(input, history)
             send(TurnEvent.LocalOutcome(outcome))
             send(TurnEvent.Done)
         }
@@ -170,13 +143,6 @@ class HomeViewModelAgentTest {
         override suspend fun cancel(turnId: Long) {
             cancels += turnId
         }
-    }
-
-    private class FakeHandoff : AssistantHandoff {
-        var geminiCalls = 0
-        var sentText: String? = null
-        override fun askGemini(): Boolean { geminiCalls++; return true }
-        override fun sendToClaude(text: String): Boolean { sentText = text; return true }
     }
 
     private val dispatcher = StandardTestDispatcher()
@@ -187,7 +153,6 @@ class HomeViewModelAgentTest {
     private lateinit var actions: FakeActions
     private lateinit var router: FakeRouter
     private lateinit var executor: FakeExecutor
-    private lateinit var handoff: FakeHandoff
     private lateinit var engine: FakeEngine
 
     @Before fun setUp() {
@@ -196,7 +161,6 @@ class HomeViewModelAgentTest {
         actions = FakeActions()
         router = FakeRouter()
         executor = FakeExecutor()
-        handoff = FakeHandoff()
         engine = FakeEngine(router)
     }
 
@@ -214,9 +178,7 @@ class HomeViewModelAgentTest {
             settingsRepository = settings,
             appActions = actions,
             launchStats = LaunchStats(InMemoryPrefs()),
-            commandRouter = router,
             toolExecutor = executor,
-            systemActions = handoff,
             engine = engine,
             clock = { LocalDateTime.of(2026, 12, 14, 9, 0) },
             compute = computeDispatcher,
@@ -241,54 +203,6 @@ class HomeViewModelAgentTest {
     private fun TestScope.cancelTool(vm: HomeViewModel, turnId: Long) {
         advanceTimeBy(PERMISSION_ARM_MS)
         vm.onCancelCard(turnId)
-    }
-
-    @Test fun showsCloudLabelWhileWaiting() = runTest(dispatcher) {
-        val gate = CompletableDeferred<AgentOutcome>()
-        router.nextRoute = { _, _, onProgress ->
-            onProgress(Source.CLOUD_CLAUDE)
-            gate.await()
-        }
-        val vm = vm()
-        vm.openComposer()
-        vm.onQueryChange("what is love"); runCurrent()
-        vm.onSubmit(); runCurrent()
-        assertEquals(AgentCard.Working("Asking Claude…"), vm.state.value.card)
-        gate.complete(AgentOutcome.Answer("Baby don't hurt me", Source.CLOUD_CLAUDE, false))
-        runCurrent()
-        assertTrue(vm.state.value.card is AgentCard.Answer)
-    }
-
-    @Test fun answerCardOffersAskClaude() = runTest(dispatcher) {
-        settings.setCloudProvider(CloudProvider.CLAUDE)
-        router.nextRoute = { _, _, _ -> AgentOutcome.Answer("Lima.", Source.NANO, canAskCloud = true) }
-        val vm = vm()
-        vm.onQueryChange("capital of peru"); runCurrent()
-        vm.onSubmit(); runCurrent()
-        val card = vm.state.value.card as AgentCard.Answer
-        assertTrue(card.canAskCloud)
-        assertEquals("Claude", card.cloudName)
-        assertEquals("Lima.", card.text)
-        assertEquals("capital of peru", card.input)
-    }
-
-    @Test fun askCloudReplacesAnswer() = runTest(dispatcher) {
-        settings.setCloudProvider(CloudProvider.CLAUDE)
-        router.nextRoute = { _, _, _ -> AgentOutcome.Answer("Lima (nano).", Source.NANO, canAskCloud = true) }
-        router.nextCloud = { _, _, onProgress ->
-            onProgress(Source.CLOUD_CLAUDE)
-            AgentOutcome.Answer("Lima (claude).", Source.CLOUD_CLAUDE, canAskCloud = false)
-        }
-        val vm = vm()
-        vm.onQueryChange("capital of peru"); runCurrent()
-        vm.onSubmit(); runCurrent()
-        val turn1Id = vm.state.value.thread.last().turnId
-        vm.onAskCloud(turn1Id); runCurrent()
-        assertEquals(listOf("capital of peru"), router.cloudCalls.map { it.first })
-        val card = vm.state.value.card as AgentCard.Answer
-        assertEquals(Source.CLOUD_CLAUDE, card.source)
-        assertEquals("Lima (claude).", card.text)
-        assertFalse(card.canAskCloud)
     }
 
     @Test fun messageRequiresConfirm() = runTest(dispatcher) {
@@ -476,16 +390,12 @@ class HomeViewModelAgentTest {
         assertEquals("text mom hi", fb.input)
     }
 
-    @Test fun failureShowsFallbackWithHandoff() = runTest(dispatcher) {
+    @Test fun failureShowsFallback() = runTest(dispatcher) {
         router.nextRoute = { _, _, _ -> AgentOutcome.Failure("I couldn't do that.") }
         val vm = vm()
         vm.onQueryChange("who is the walrus"); runCurrent()
         vm.onSubmit(); runCurrent()
         assertEquals(AgentCard.Fallback("I couldn't do that.", "who is the walrus"), vm.state.value.card)
-        vm.onSendToClaude()
-        assertEquals("who is the walrus", handoff.sentText)
-        vm.onAskGemini()
-        assertEquals(1, handoff.geminiCalls)
     }
 
     @Test fun doneAutoDismisses() = runTest(dispatcher) {
@@ -515,14 +425,14 @@ class HomeViewModelAgentTest {
     }
 
     @Test fun threadAppendsUserBubbleThenAgentCard() = runTest(dispatcher) {
-        router.nextRoute = { _, _, _ -> AgentOutcome.Answer("Lima.", Source.NANO, false) }
+        router.nextRoute = { _, _, _ -> AgentOutcome.Answer("Lima.", Source.LOCAL) }
         val vm = vm()
         vm.onQueryChange("capital of peru"); runCurrent()
         vm.onSubmit(); runCurrent()
         assertEquals(
             listOf(
                 ThreadItem.UserMsg(1L, "capital of peru"),
-                ThreadItem.AgentItem(1L, AgentCard.Answer("Lima.", Source.NANO, false, null, "capital of peru")),
+                ThreadItem.AgentItem(1L, AgentCard.Answer("Lima.", Source.LOCAL, "capital of peru")),
             ),
             vm.state.value.thread,
         )
@@ -532,7 +442,7 @@ class HomeViewModelAgentTest {
         var count = 0
         router.nextRoute = { _, _, _ ->
             count++
-            AgentOutcome.Answer("Reply $count", Source.NANO, false)
+            AgentOutcome.Answer("Reply $count", Source.LOCAL)
         }
         val vm = vm()
         repeat(5) { i ->
@@ -556,7 +466,7 @@ class HomeViewModelAgentTest {
     }
 
     @Test fun homePressClearsThread() = runTest(dispatcher) {
-        router.nextRoute = { _, _, _ -> AgentOutcome.Answer("Lima.", Source.NANO, false) }
+        router.nextRoute = { _, _, _ -> AgentOutcome.Answer("Lima.", Source.LOCAL) }
         val vm = vm()
         vm.onQueryChange("capital of peru"); runCurrent()
         vm.onSubmit(); runCurrent()
@@ -603,7 +513,7 @@ class HomeViewModelAgentTest {
     }
 
     @Test fun closeThreadClearsThreadAndClosesComposer() = runTest(dispatcher) {
-        router.nextRoute = { _, _, _ -> AgentOutcome.Answer("Lima.", Source.NANO, false) }
+        router.nextRoute = { _, _, _ -> AgentOutcome.Answer("Lima.", Source.LOCAL) }
         val vm = vm()
         vm.openComposer()
         vm.onQueryChange("capital of peru"); runCurrent()
@@ -646,14 +556,14 @@ class HomeViewModelAgentTest {
             vm.state.value.thread,
         )
 
-        gate2.complete(AgentOutcome.Answer("Second reply", Source.NANO, false))
+        gate2.complete(AgentOutcome.Answer("Second reply", Source.LOCAL))
         runCurrent()
         assertEquals(
             listOf(
                 ThreadItem.UserMsg(1L, "first"),
                 ThreadItem.AgentItem(1L, AgentCard.Status("Stopped")),
                 ThreadItem.UserMsg(2L, "second"),
-                ThreadItem.AgentItem(2L, AgentCard.Answer("Second reply", Source.NANO, false, null, "second")),
+                ThreadItem.AgentItem(2L, AgentCard.Answer("Second reply", Source.LOCAL, "second")),
             ),
             vm.state.value.thread,
         )
@@ -661,15 +571,11 @@ class HomeViewModelAgentTest {
     }
 
     @Test fun callbacksTargetSpecificTurnAndIgnoreSupersededPendingCards() = runTest(dispatcher) {
-        settings.setCloudProvider(CloudProvider.CLAUDE)
         router.nextRoute = { input, _, _ ->
             when (input) {
-                "capital of peru" -> AgentOutcome.Answer("Lima (nano)", Source.NANO, canAskCloud = true)
+                "capital of peru" -> AgentOutcome.Answer("Lima", Source.LOCAL)
                 else -> AgentOutcome.Actions(listOf(ToolCall("message", mapOf("who" to input, "text" to "hi"))), Source.LOCAL)
             }
-        }
-        router.nextCloud = { _, _, _ ->
-            AgentOutcome.Answer("Lima (claude)", Source.CLOUD_CLAUDE, canAskCloud = false)
         }
         executor.nextPrepare = { calls ->
             val who = calls.first().args["who"].orEmpty()
@@ -678,7 +584,6 @@ class HomeViewModelAgentTest {
         val vm = vm()
         vm.onQueryChange("capital of peru"); runCurrent()
         vm.onSubmit(); runCurrent()
-        val turn1Id = vm.state.value.thread.last().turnId
 
         vm.onQueryChange("mom"); runCurrent()
         vm.onSubmit(); runCurrent()
@@ -694,12 +599,6 @@ class HomeViewModelAgentTest {
         vm.onCancelCard(turn2Id); runCurrent()
         assertTrue(executor.ran.isEmpty())
         assertTrue((vm.state.value.thread.last() as ThreadItem.AgentItem).card is AgentCard.Confirm)
-
-        // Ask Claude on older Answer (turn 1) updates turn 1, not turn 3.
-        vm.onAskCloud(turn1Id); runCurrent()
-        val turn1Card = (vm.state.value.thread[1] as ThreadItem.AgentItem).card as AgentCard.Answer
-        assertEquals("Lima (claude)", turn1Card.text)
-        assertEquals(Source.CLOUD_CLAUDE, turn1Card.source)
         val turn3Card = (vm.state.value.thread.last() as ThreadItem.AgentItem).card as AgentCard.Confirm
         assertEquals(listOf("Text dad: hi"), turn3Card.lines)
     }
@@ -870,34 +769,6 @@ class HomeViewModelAgentTest {
         assertTrue(c2.running)
     }
 
-    @Test fun cancelOnOneCardDoesNotStrandOther() = runTest(dispatcher) {
-        settings.setCloudProvider(CloudProvider.CLAUDE)
-        val cloudGate = CompletableDeferred<AgentOutcome>()
-        router.nextRoute = { input, _, _ ->
-            if (input == "capital of peru") {
-                AgentOutcome.Answer("Lima (nano)", Source.NANO, canAskCloud = true)
-            } else {
-                AgentOutcome.Actions(listOf(ToolCall("message", mapOf("who" to "mom", "text" to "hi"))), Source.LOCAL)
-            }
-        }
-        router.nextCloud = { _, _, _ -> cloudGate.await() }
-        executor.nextPrepare = { listOf(PreparedStep.Ready("Text Mom: hi", needsConfirm = true) { "Texting Mom" }) }
-        val vm = vm()
-        val t1 = send(vm, "capital of peru")
-        val t2 = send(vm, "text mom hi")
-        assertTrue(vm.cardOf(t2) is AgentCard.Confirm)
-
-        vm.onAskCloud(t1); runCurrent()
-        assertTrue(vm.cardOf(t1) is AgentCard.Working)
-        advanceTimeBy(PERMISSION_ARM_MS) // tap guard on standalone cards
-        vm.onCancelCard(t2); runCurrent()
-        assertEquals(AgentCard.Status("Cancelled"), vm.cardOf(t2))
-
-        cloudGate.complete(AgentOutcome.Answer("Lima (claude)", Source.CLOUD_CLAUDE, canAskCloud = false))
-        runCurrent()
-        assertEquals("Lima (claude)", (vm.cardOf(t1) as AgentCard.Answer).text)
-    }
-
     @Test fun failedRetryReRunsSameInput() = runTest(dispatcher) {
         val script = engine.script("summarise downloads")
         val vm = vm()
@@ -962,7 +833,7 @@ class HomeViewModelAgentTest {
 
     @Test fun finishedStreamTextIsHistoryForNextTurn() = runTest(dispatcher) {
         val script = engine.script("first")
-        router.nextRoute = { _, _, _ -> AgentOutcome.Answer("ok", Source.NANO, false) }
+        router.nextRoute = { _, _, _ -> AgentOutcome.Answer("ok", Source.LOCAL) }
         val vm = vm()
         send(vm, "first")
         script.send(TurnEvent.TextDelta("streamed reply")); runCurrent()

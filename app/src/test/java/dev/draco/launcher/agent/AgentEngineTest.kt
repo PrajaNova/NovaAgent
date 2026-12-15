@@ -23,7 +23,7 @@ class AgentEngineTest {
 
     /** Stands in for the phone brain: records turns, answers with [outcome] (or [events] when set). */
     private class FakeRouter(
-        var outcome: AgentOutcome = AgentOutcome.Answer("on-device reply", Source.NANO, false),
+        var outcome: AgentOutcome = AgentOutcome.Answer("on-device reply", Source.LOCAL),
         var events: List<TurnEvent>? = null,
         var failWith: Exception? = null,
     ) : PhoneTurns {
@@ -71,7 +71,7 @@ class AgentEngineTest {
     }
 
     @Test fun phoneBrainGetsInputAndHistory() = runTest {
-        val expected = AgentOutcome.Answer("On-device answer", Source.NANO, false)
+        val expected = AgentOutcome.Answer("On-device answer", Source.LOCAL)
         val router = FakeRouter(expected)
         val history = listOf(ChatTurn(true, "hi"), ChatTurn(false, "hello"))
 

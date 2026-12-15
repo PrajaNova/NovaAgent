@@ -122,7 +122,6 @@ fun HomeScreen(
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val haze = rememberHazeState()
-    var barMenuOpen by remember { mutableStateOf(false) }
     var voice by remember { mutableStateOf(voiceIfCreated()) }
     val zeroLevel = remember { MutableStateFlow(0f) }
     val voicePhase = voice?.let { it.phase.collectAsState().value } ?: VoicePhase.Idle
@@ -207,7 +206,7 @@ fun HomeScreen(
             input.clearText()
         }
     }
-    val menuOpen = state.menuFor != null || barMenuOpen
+    val menuOpen = state.menuFor != null
     LaunchedEffect(state.drawerOpen, state.composerOpen, menuOpen) {
         when {
             // The menu sits at the bottom; drop the keyboard so it isn't hidden behind it.
@@ -238,7 +237,6 @@ fun HomeScreen(
     BackHandler(enabled = state.drawerOpen) { vm.closeDrawer() }
     BackHandler(enabled = state.composerOpen) { vm.closeComposer() }
     BackHandler(enabled = state.menuFor != null) { vm.dismissMenu() }
-    BackHandler(enabled = barMenuOpen) { barMenuOpen = false }
     BackHandler(enabled = talkMode) { voice?.endTalkMode() }
 
     CompositionLocalProvider(LocalHazeState provides haze, LocalAppIconLoader provides iconLoader) {
@@ -273,19 +271,16 @@ fun HomeScreen(
                         onMic = ::onMicTap,
                         onTalkMode = ::onTalkMode,
                         onBargeIn = { voice?.bargeIn() },
-                        onLongPressBar = { barMenuOpen = true },
+                        onLongPressBar = onOpenSettings,
                         onCloseThread = {
                             voice?.stop()
                             vm.closeThread()
                         },
                         onRetry = vm::onRetry,
-                        onAskCloud = vm::onAskCloud,
                         onConfirm = vm::onConfirm,
                         onCancelCard = vm::onCancelCard,
                         onPickContact = vm::onPickContact,
                         onRequestPermission = onRequestPermission,
-                        onAskGemini = vm::onAskGemini,
-                        onSendToClaude = vm::onSendToClaude,
                         onOpenDrawer = vm::openDrawer,
                         onSwipeDown = {
                             vm.closeComposer()
@@ -311,14 +306,6 @@ fun HomeScreen(
                     onUninstall = vm::uninstall,
                 )
             }
-            if (barMenuOpen) {
-                BarMenu(
-                    onDismiss = { barMenuOpen = false },
-                    onAskGemini = vm::onAskGemini,
-                    onSendToClaude = { vm.onSendToClaude(state.query) },
-                    onSettings = onOpenSettings,
-                )
-            }
             if (talkMode) {
                 TalkScreen(
                     state = state,
@@ -331,13 +318,10 @@ fun HomeScreen(
                     onClose = { voice?.endTalkMode() },
                     onBargeIn = { voice?.bargeIn() },
                     onTapOrb = { voice?.tapMic() },
-                    onAskCloud = vm::onAskCloud,
                     onConfirm = vm::onConfirm,
                     onCancelCard = vm::onCancelCard,
                     onPickContact = vm::onPickContact,
                     onRequestPermission = onRequestPermission,
-                    onAskGemini = vm::onAskGemini,
-                    onSendToClaude = vm::onSendToClaude,
                     onRetry = vm::onRetry,
                 )
             }
@@ -366,13 +350,10 @@ private fun HomeContent(
     onLongPressBar: () -> Unit,
     onCloseThread: () -> Unit,
     onRetry: (Long) -> Unit,
-    onAskCloud: (Long) -> Unit,
     onConfirm: (Long) -> Unit,
     onCancelCard: (Long) -> Unit,
     onPickContact: (Long, ContactOption) -> Unit,
     onRequestPermission: (Long, String) -> Unit,
-    onAskGemini: () -> Unit,
-    onSendToClaude: (String) -> Unit,
     onOpenDrawer: () -> Unit,
     onSwipeDown: () -> Unit,
     onLongPress: () -> Unit,
@@ -489,13 +470,10 @@ private fun HomeContent(
                         is ThreadItem.AgentItem -> AgentCardView(
                             card = item.card,
                             actionable = item.turnId == state.actionableTurnId,
-                            onAskCloud = { onAskCloud(item.turnId) },
                             onConfirm = { onConfirm(item.turnId) },
                             onCancel = { onCancelCard(item.turnId) },
                             onPickContact = { onPickContact(item.turnId, it) },
                             onRequestPermission = { perm -> onRequestPermission(item.turnId, perm) },
-                            onAskGemini = onAskGemini,
-                            onSendToClaude = onSendToClaude,
                             onRetry = { onRetry(item.turnId) },
                             onFailureAction = onFailureAction,
                         )

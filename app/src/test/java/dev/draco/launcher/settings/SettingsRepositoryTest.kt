@@ -107,8 +107,6 @@ class SettingsRepositoryTest {
     @Test fun simpleSettingsRoundTrip() = runTest {
         repo.setTheme(Theme.LIGHT)
         repo.setFontScale(FontScale.LARGE)
-        repo.setCloudProvider(CloudProvider.CLAUDE)
-        repo.setUseCloud(false)
         repo.setVoiceReply(false)
         repo.setVoiceHandsFree(true)
         repo.setVoiceAlwaysSpeak(true)
@@ -120,8 +118,6 @@ class SettingsRepositoryTest {
             LauncherSettings(
                 theme = Theme.LIGHT,
                 fontScale = FontScale.LARGE,
-                cloudProvider = CloudProvider.CLAUDE,
-                useCloud = false,
                 voiceReply = false,
                 voiceHandsFree = true,
                 voiceAlwaysSpeak = true,
@@ -143,11 +139,12 @@ class SettingsRepositoryTest {
         assertEquals(0, repo.settings.first().voiceSpeakerId)
     }
 
-    @Test fun oldAgyAndCloudAgentValuesAreIgnored() = runTest {
+    @Test fun oldAgyAndCloudValuesAreIgnored() = runTest {
         store.edit {
             it[stringPreferencesKey("brain")] = "AGY"
             it[booleanPreferencesKey("cloud_agent")] = true
-            it[stringPreferencesKey("cloud_provider")] = "TERMUX_AGY"
+            it[stringPreferencesKey("cloud_provider")] = "CLAUDE"
+            it[booleanPreferencesKey("use_cloud")] = false
             it[stringSetPreferencesKey("always_allow")] = setOf("prog:ls")
         }
         assertEquals(LauncherSettings(), repo.settings.first())

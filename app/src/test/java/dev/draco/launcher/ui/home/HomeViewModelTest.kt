@@ -5,13 +5,10 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import dev.draco.launcher.agent.AgentOutcome
-import dev.draco.launcher.agent.AgentRouter
 import dev.draco.launcher.agent.ChatTurn
-import dev.draco.launcher.agent.Source
 import dev.draco.launcher.agent.ToolCall
 import dev.draco.launcher.agent.TurnEngine
 import dev.draco.launcher.agent.TurnEvent
-import dev.draco.launcher.agent.exec.AssistantHandoff
 import dev.draco.launcher.agent.exec.ContactOption
 import dev.draco.launcher.agent.exec.PreparedStep
 import dev.draco.launcher.agent.exec.StepExecutor
@@ -69,22 +66,20 @@ class HomeViewModelTest {
         override fun uninstall(app: AppEntry) { uninstalled += app }
     }
 
-    private class StubRouter : AgentRouter {
+    private class StubRouter {
         val routed = mutableListOf<String>()
-        override suspend fun route(input: String, history: List<ChatTurn>, onProgress: (Source) -> Unit): AgentOutcome {
+        fun route(input: String): AgentOutcome {
             routed += input
             return AgentOutcome.Failure("stub")
         }
-        override suspend fun askCloud(input: String, history: List<ChatTurn>, onProgress: (Source) -> Unit): AgentOutcome =
-            AgentOutcome.Failure("stub")
     }
 
-    /** The on-device path only: routes through [router] like the real engine does. */
-    private class StubEngine(private val router: AgentRouter) : TurnEngine {
+    /** Every input gets the same failure outcome from [router]. */
+    private class StubEngine(private val router: StubRouter) : TurnEngine {
         val runs = mutableListOf<Triple<Long, String, List<ChatTurn>>>()
         override fun run(turnId: Long, input: String, history: List<ChatTurn>): Flow<TurnEvent> = flow {
             runs += Triple(turnId, input, history)
-            emit(TurnEvent.LocalOutcome(router.route(input, history) {}))
+            emit(TurnEvent.LocalOutcome(router.route(input)))
             emit(TurnEvent.Done)
         }
         override suspend fun cancel(turnId: Long) = Unit
@@ -95,11 +90,6 @@ class HomeViewModelTest {
         override fun prepareChosen(call: ToolCall, option: ContactOption): PreparedStep =
             PreparedStep.Unavailable("stub")
         override suspend fun runAll(steps: List<PreparedStep.Ready>): List<String> = emptyList()
-    }
-
-    private class StubHandoff : AssistantHandoff {
-        override fun askGemini() = true
-        override fun sendToClaude(text: String) = true
     }
 
     private val dispatcher = StandardTestDispatcher()
@@ -135,7 +125,7 @@ class HomeViewModelTest {
         repo.start()
         val vm = HomeViewModel(
             repo, settings, actions, stats,
-            router, StubExecutor(), StubHandoff(),
+            StubExecutor(),
             engine = engine,
             compute = dispatcher,
             phoneBrainMissing = phoneBrainMissing,
@@ -437,7 +427,7 @@ class HomeViewModelTest {
         repo.start()
         val vm = HomeViewModel(
             repo, settings, actions, stats,
-            router, StubExecutor(), StubHandoff(),
+            StubExecutor(),
             engine = StubEngine(router),
             compute = dispatcher,
             phoneBrainMissing = flow {

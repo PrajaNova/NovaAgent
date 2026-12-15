@@ -35,7 +35,7 @@ sealed interface TurnEvent {
         val accepted: CompletableDeferred<Unit>? = null,
     ) : TurnEvent
 
-    /** Local-parser and on-device (Nano/cloud) results, shown with the existing cards. */
+    /** Local-parser results (tool calls), shown with the action cards. */
     data class LocalOutcome(val outcome: AgentOutcome) : TurnEvent
 
     data object Done : TurnEvent

@@ -80,21 +80,6 @@ fun AppMenu(
     }
 }
 
-/** Long-press menu for the home agent bar: Ask Gemini, Send to Claude, Settings. */
-@Composable
-fun BarMenu(
-    onDismiss: () -> Unit,
-    onAskGemini: () -> Unit,
-    onSendToClaude: () -> Unit,
-    onSettings: () -> Unit,
-) {
-    GlassMenuSheet(onDismiss = onDismiss) {
-        MenuItem("Ask Gemini") { onDismiss(); onAskGemini() }
-        MenuItem("Send to Claude") { onDismiss(); onSendToClaude() }
-        MenuItem("Settings") { onDismiss(); onSettings() }
-    }
-}
-
 @Composable
 private fun GlassMenuSheet(
     onDismiss: () -> Unit,

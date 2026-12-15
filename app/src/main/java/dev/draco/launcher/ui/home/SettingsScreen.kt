@@ -18,7 +18,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Slider
@@ -37,16 +36,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
-import dev.draco.launcher.security.ApiKeyStore
-import dev.draco.launcher.settings.CloudProvider
 import dev.draco.launcher.settings.FontScale
 import dev.draco.launcher.settings.LauncherSettings
 import dev.draco.launcher.settings.MAX_VOICE_SPEED
@@ -64,16 +59,13 @@ import dev.draco.launcher.voice.models.VoiceModelId
 import dev.draco.launcher.voice.models.VoiceModels
 import java.util.Locale
 import kotlin.math.roundToInt
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     settings: LauncherSettings,
     repo: SettingsRepository,
-    keyStore: ApiKeyStore,
     phoneBrain: PhoneBrainSettings,
     scrollToPhoneBrain: Int = 0,
     onClose: () -> Unit,
@@ -82,7 +74,6 @@ fun SettingsScreen(
     val g = LocalGlass.current
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    var apiKeyDraft by remember(settings.cloudProvider) { mutableStateOf("") }
     val phoneBrainRequester = remember { BringIntoViewRequester() }
     LaunchedEffect(scrollToPhoneBrain) {
         if (scrollToPhoneBrain > 0) phoneBrainRequester.bringIntoView()
@@ -108,56 +99,6 @@ fun SettingsScreen(
             }
 
             PhoneBrainSection(phoneBrain, Modifier.bringIntoViewRequester(phoneBrainRequester))
-
-            SectionCard("On-device fallback cloud AI") {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    CloudProvider.entries.forEach { p ->
-                        GlassChip(
-                            text = when (p) {
-                                CloudProvider.NONE -> "Off"
-                                CloudProvider.GEMINI -> "Gemini"
-                                CloudProvider.CLAUDE -> "Claude"
-                            },
-                            selected = settings.cloudProvider == p,
-                            onClick = { scope.launch { repo.setCloudProvider(p) } },
-                        )
-                    }
-                }
-                if (settings.cloudProvider != CloudProvider.NONE) {
-                    Spacer(Modifier.height(12.dp))
-                    ToggleRow(
-                        label = "Enable external AI backend",
-                        checked = settings.useCloud,
-                        onCheckedChange = { v -> scope.launch { repo.setUseCloud(v) } },
-                    )
-                }
-                if (settings.cloudProvider == CloudProvider.GEMINI || settings.cloudProvider == CloudProvider.CLAUDE) {
-                    Spacer(Modifier.height(10.dp))
-                    Text("API key (stored encrypted)", color = g.fgMuted, fontSize = 12.sp)
-                    Spacer(Modifier.height(6.dp))
-                    InputField(
-                        value = apiKeyDraft,
-                        onValueChange = { apiKeyDraft = it },
-                        placeholder = "Paste new API key…",
-                        monospace = true,
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    PillButton(
-                        text = "Save API Key",
-                        onClick = {
-                            val p = settings.cloudProvider
-                            val k = apiKeyDraft.trim()
-                            scope.launch {
-                                withContext(Dispatchers.IO) { keyStore.set(p, k.ifEmpty { null }) }
-                                apiKeyDraft = ""
-                            }
-                        },
-                    )
-                }
-            }
 
             SectionCard("Appearance") {
                 Text("Theme", color = g.fgMuted, fontSize = 12.sp)
@@ -480,39 +421,5 @@ private fun ToggleRow(label: String, checked: Boolean, onCheckedChange: (Boolean
     ) {
         Text(label, color = g.fg, fontSize = 14.sp, modifier = Modifier.weight(1f).padding(end = 12.dp))
         Switch(checked = checked, onCheckedChange = onCheckedChange)
-    }
-}
-
-@Composable
-private fun InputField(
-    value: String,
-    onValueChange: (String) -> Unit,
-    placeholder: String,
-    monospace: Boolean = false,
-) {
-    val g = LocalGlass.current
-    GlassCard(light = true, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
-        Box(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-            if (value.isEmpty()) {
-                Text(
-                    placeholder,
-                    color = g.onLightCard.copy(alpha = 0.5f),
-                    fontSize = 13.sp,
-                    fontFamily = if (monospace) FontFamily.Monospace else FontFamily.Default,
-                )
-            }
-            BasicTextField(
-                value = value,
-                onValueChange = onValueChange,
-                singleLine = true,
-                cursorBrush = SolidColor(g.onLightCard),
-                textStyle = TextStyle(
-                    color = g.onLightCard,
-                    fontSize = 13.sp,
-                    fontFamily = if (monospace) FontFamily.Monospace else FontFamily.Default,
-                ),
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
     }
 }

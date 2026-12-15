@@ -88,7 +88,6 @@ class MainActivity : ComponentActivity() {
                     SettingsScreen(
                         settings = state.settings,
                         repo = AppGraph.settingsRepository,
-                        keyStore = AppGraph.apiKeyStore,
                         phoneBrain = AppGraph.phoneBrainSettings,
                         scrollToPhoneBrain = phoneBrainScrollRequest,
                         onClose = { showSettings = false },

@@ -9,15 +9,11 @@ enum class FontScale(val factor: Float) {
     LARGE(1.15f),
 }
 
-enum class CloudProvider { NONE, GEMINI, CLAUDE }
-
 data class LauncherSettings(
     val theme: Theme = Theme.GLASS,
     val fontScale: FontScale = FontScale.MEDIUM,
     val favorites: List<String> = emptyList(),
     val hidden: Set<String> = emptySet(),
-    val cloudProvider: CloudProvider = CloudProvider.NONE,
-    val useCloud: Boolean = true,
     /** A `file://` URI of the background photo copied into app storage, or null for the built-in backdrop. */
     val backgroundUri: String? = null,
     val voiceReply: Boolean = true,

@@ -4,13 +4,11 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.emptyPreferences
 import dev.draco.launcher.agent.AgentOutcome
-import dev.draco.launcher.agent.AgentRouter
 import dev.draco.launcher.agent.ChatTurn
 import dev.draco.launcher.agent.Source
 import dev.draco.launcher.agent.ToolCall
 import dev.draco.launcher.agent.TurnEngine
 import dev.draco.launcher.agent.TurnEvent
-import dev.draco.launcher.agent.exec.AssistantHandoff
 import dev.draco.launcher.agent.exec.ContactOption
 import dev.draco.launcher.agent.exec.PreparedStep
 import dev.draco.launcher.agent.exec.StepExecutor
@@ -75,13 +73,10 @@ class HomeViewModelVoiceTest {
             mutex.withLock { transform(state.value).also { state.value = it } }
     }
 
-    private class FakeRouter : AgentRouter {
+    private class FakeRouter {
         var nextRoute: suspend (String, List<ChatTurn>, (Source) -> Unit) -> AgentOutcome =
-            { _, _, _ -> AgentOutcome.Answer("Ok.", Source.LOCAL, canAskCloud = false) }
-        override suspend fun route(input: String, history: List<ChatTurn>, onProgress: (Source) -> Unit) =
-            nextRoute(input, history, onProgress)
-        override suspend fun askCloud(input: String, history: List<ChatTurn>, onProgress: (Source) -> Unit) =
-            AgentOutcome.Failure("stub")
+            { _, _, _ -> AgentOutcome.Answer("Ok.", Source.LOCAL) }
+        suspend fun route(input: String, history: List<ChatTurn>) = nextRoute(input, history) {}
     }
 
     private class FakeExecutor : StepExecutor {
@@ -104,7 +99,7 @@ class HomeViewModelVoiceTest {
                     if (ev is TurnEvent.Done || ev is TurnEvent.Failed) break
                 }
             } else {
-                send(TurnEvent.LocalOutcome(router.route(input, history) {}))
+                send(TurnEvent.LocalOutcome(router.route(input, history)))
                 send(TurnEvent.Done)
             }
         }
@@ -143,12 +138,7 @@ class HomeViewModelVoiceTest {
                 override fun uninstall(app: AppEntry) {}
             },
             launchStats = LaunchStats(InMemoryPrefs()),
-            commandRouter = router,
             toolExecutor = executor,
-            systemActions = object : AssistantHandoff {
-                override fun askGemini() = true
-                override fun sendToClaude(text: String) = true
-            },
             engine = engine,
             compute = dispatcher,
             io = dispatcher,
@@ -541,7 +531,7 @@ class HomeViewModelVoiceTest {
     fun talkUiContentShowsSessionTurnsOrActionablePendingCard() {
         val oldAnswer = ThreadItem.AgentItem(
             1L,
-            AgentCard.Answer("Old reply", dev.draco.launcher.agent.Source.LOCAL, false, null, "old"),
+            AgentCard.Answer("Old reply", dev.draco.launcher.agent.Source.LOCAL, "old"),
         )
         val stateWithOldOnly = HomeUiState(
             thread = listOf(ThreadItem.UserMsg(1L, "old"), oldAnswer),
@@ -561,7 +551,7 @@ class HomeViewModelVoiceTest {
 
         val newAnswer = ThreadItem.AgentItem(
             3L,
-            AgentCard.Answer("New talk reply", dev.draco.launcher.agent.Source.LOCAL, false, null, "new"),
+            AgentCard.Answer("New talk reply", dev.draco.launcher.agent.Source.LOCAL, "new"),
         )
         val stateWithNew = HomeUiState(
             thread = listOf(oldAnswer, ThreadItem.UserMsg(3L, "new"), newAnswer),
@@ -583,7 +573,7 @@ class HomeViewModelVoiceTest {
         val permItem = ThreadItem.AgentItem(4L, AgentCard.NeedsPermission("p", "msg", "in", 1L))
         val answerItem = ThreadItem.AgentItem(
             5L,
-            AgentCard.Answer("Hi", Source.LOCAL, false, null, "hi"),
+            AgentCard.Answer("Hi", Source.LOCAL, "hi"),
         )
 
         assertTrue(TalkUi.isActionableCardVisible(HomeUiState(thread = listOf(confirmItem), actionableTurnId = 2L), 1L))

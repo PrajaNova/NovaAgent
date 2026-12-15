@@ -5,7 +5,6 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import dev.draco.launcher.AppGraph
 import dev.draco.launcher.agent.AgentOutcome
-import dev.draco.launcher.agent.AgentRouter
 import dev.draco.launcher.agent.ChatTurn
 import dev.draco.launcher.agent.Source
 import dev.draco.launcher.agent.ToolCall
@@ -13,7 +12,6 @@ import dev.draco.launcher.agent.TurnAction
 import dev.draco.launcher.agent.TurnEngine
 import dev.draco.launcher.agent.TurnEvent
 import dev.draco.launcher.agent.ToolResult
-import dev.draco.launcher.agent.exec.AssistantHandoff
 import dev.draco.launcher.agent.exec.ContactOption
 import dev.draco.launcher.agent.exec.PreparedStep
 import dev.draco.launcher.agent.exec.StepExecutor
@@ -26,7 +24,6 @@ import dev.draco.launcher.apps.AppMatch
 import dev.draco.launcher.apps.AppRepository
 import dev.draco.launcher.apps.AppSearch
 import dev.draco.launcher.apps.LaunchStats
-import dev.draco.launcher.settings.CloudProvider
 import dev.draco.launcher.settings.LauncherSettings
 import dev.draco.launcher.settings.MAX_FAVORITES
 import dev.draco.launcher.settings.SettingsRepository
@@ -75,8 +72,6 @@ sealed interface AgentCard {
     data class Answer(
         val text: String,
         val source: Source,
-        val canAskCloud: Boolean,
-        val cloudName: String?,
         val input: String,
         val moreOnScreen: Boolean = false,
     ) : AgentCard
@@ -197,9 +192,7 @@ class HomeViewModel(
     private val settingsRepository: SettingsRepository,
     private val appActions: AppActions,
     private val launchStats: LaunchStats,
-    private val commandRouter: AgentRouter,
     private val toolExecutor: StepExecutor,
-    private val systemActions: AssistantHandoff,
     private val engine: TurnEngine,
     private val clock: () -> LocalDateTime = { LocalDateTime.now() },
     /** Search, derivation, and markdown parsing run here, never on the main thread. */
@@ -465,23 +458,6 @@ class HomeViewModel(
         }
     }
 
-    fun onAskCloud(turnId: Long) {
-        val thread = local.value.thread
-        val idx = findAgentIndex(thread, turnId)
-        val answer = (thread.getOrNull(idx) as? ThreadItem.AgentItem)?.card as? AgentCard.Answer ?: return
-        if (!answer.canAskCloud) return
-        val historyEnd = if (idx > 0 && thread[idx - 1] is ThreadItem.UserMsg) idx - 1 else idx
-        val history = historyFrom(thread.subList(0, historyEnd)).takeLast(HISTORY_LIMIT)
-        supersedeInFlight()
-        setAgentCard(turnId, AgentCard.Working(cloudWorkingLabel(answer.cloudName)))
-        launchTurnJob(turnId) {
-            val outcome = commandRouter.askCloud(answer.input, history) { src ->
-                workingLabel(src)?.let { setAgentCard(turnId, AgentCard.Working(it)) }
-            }
-            finishTurn(turnId, resolveOutcome(answer.input, outcome))
-        }
-    }
-
     fun onConfirm(turnId: Long) {
         val l = local.value
         if (l.actionableTurnId != turnId) return
@@ -661,14 +637,6 @@ class HomeViewModel(
         when (action) {
             TurnAction.OPEN_PHONE_BRAIN_SETTINGS -> onOpenPhoneBrainSettings()
         }
-    }
-
-    fun onAskGemini() {
-        systemActions.askGemini()
-    }
-
-    fun onSendToClaude(text: String = ((local.value.thread.lastOrNull() as? ThreadItem.AgentItem)?.card as? AgentCard.Fallback)?.input ?: local.value.query) {
-        systemActions.sendToClaude(text)
     }
 
     /** Runs [input] through the engine and folds its events into this turn's card. */
@@ -1172,18 +1140,7 @@ class HomeViewModel(
     }
 
     private suspend fun resolveOutcome(input: String, outcome: AgentOutcome): AgentCard = when (outcome) {
-        is AgentOutcome.Answer -> {
-            val cloudName = if (outcome.canAskCloud) {
-                when (settingsRepository.settings.first().cloudProvider) {
-                    CloudProvider.CLAUDE -> "Claude"
-                    CloudProvider.GEMINI -> "Gemini"
-                    CloudProvider.NONE -> null
-                }
-            } else {
-                null
-            }
-            AgentCard.Answer(outcome.text, outcome.source, outcome.canAskCloud, cloudName, input)
-        }
+        is AgentOutcome.Answer -> AgentCard.Answer(outcome.text, outcome.source, input)
         is AgentOutcome.Failure -> AgentCard.Fallback(outcome.message, input)
         is AgentOutcome.Actions -> resolveSteps(
             input,
@@ -1232,7 +1189,7 @@ class HomeViewModel(
         return AgentCard.Done(texts.filter { it.isNotBlank() }.joinToString("\n"))
     }
 
-    /** A new message (or retry/ask-cloud) stops every running turn; their cards show "Stopped". */
+    /** A new message (or retry) stops every running turn; their cards show "Stopped". */
     private fun supersedeInFlight() {
         val running = local.value.thread.mapNotNull { item ->
             val card = (item as? ThreadItem.AgentItem)?.card
@@ -1351,12 +1308,6 @@ class HomeViewModel(
     private fun AgentCard.isPending(): Boolean =
         this is AgentCard.Confirm || this is AgentCard.ChooseContact || this is AgentCard.NeedsPermission
 
-    private fun cloudWorkingLabel(cloudName: String?): String = when (cloudName) {
-        "Claude" -> "Asking Claude…"
-        "Gemini" -> "Asking Gemini (cloud)…"
-        else -> WORKING_TEXT
-    }
-
     private fun historyFrom(items: List<ThreadItem>): List<ChatTurn> = items.mapNotNull { item ->
         when (item) {
             is ThreadItem.UserMsg -> ChatTurn(fromUser = true, text = item.text)
@@ -1367,13 +1318,6 @@ class HomeViewModel(
                 else -> null
             }
         }
-    }
-
-    private fun workingLabel(source: Source): String? = when (source) {
-        Source.NANO -> "Thinking…"
-        Source.CLOUD_CLAUDE -> "Asking Claude…"
-        Source.CLOUD_GEMINI -> "Asking Gemini (cloud)…"
-        Source.LOCAL -> null
     }
 
     /**
@@ -1524,9 +1468,7 @@ class HomeViewModel(
                     settingsRepository = AppGraph.settingsRepository,
                     appActions = AppGraph.appLauncher,
                     launchStats = AppGraph.launchStats,
-                    commandRouter = AppGraph.commandRouter,
                     toolExecutor = AppGraph.toolExecutor,
-                    systemActions = AppGraph.systemActions,
                     engine = AppGraph.turnEngine,
                     phoneBrainMissing = AppGraph.phoneBrainMissing,
                 ) as T

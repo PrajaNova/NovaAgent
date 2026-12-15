@@ -2,19 +2,13 @@ package dev.draco.launcher.agent.exec
 
 import android.annotation.SuppressLint
 import android.content.Context
-import android.content.Intent
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.media.AudioManager
 import android.view.KeyEvent
 
-interface AssistantHandoff {
-    fun askGemini(): Boolean
-    fun sendToClaude(text: String): Boolean
-}
-
-/** System-level actions: notification shade, torch, media keys and handoff to other assistants. */
-class SystemActions(context: Context) : AssistantHandoff {
+/** System-level actions: notification shade, torch and media keys. */
+class SystemActions(context: Context) {
     private val ctx = context.applicationContext
 
     /**
@@ -62,35 +56,5 @@ class SystemActions(context: Context) : AssistantHandoff {
         val audio = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
         audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
-    }
-
-    /** Opens the system assistant. False if none resolves. */
-    override fun askGemini(): Boolean = start(Intent(Intent.ACTION_ASSIST))
-
-    /** Shares [text] to the Claude app, or just opens it if [text] is blank or the send can't resolve. */
-    override fun sendToClaude(text: String): Boolean {
-        if (text.isNotBlank()) {
-            val send = Intent(Intent.ACTION_SEND)
-                .setType("text/plain")
-                .putExtra(Intent.EXTRA_TEXT, text)
-                .setPackage(CLAUDE_PACKAGE)
-            if (start(send)) return true
-        }
-        val launch = ctx.packageManager.getLaunchIntentForPackage(CLAUDE_PACKAGE) ?: return false
-        return start(launch)
-    }
-
-    private fun start(intent: Intent): Boolean {
-        if (intent.resolveActivity(ctx.packageManager) == null) return false
-        return try {
-            ctx.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            true
-        } catch (_: Throwable) {
-            false
-        }
-    }
-
-    private companion object {
-        const val CLAUDE_PACKAGE = "com.anthropic.claude"
     }
 }
