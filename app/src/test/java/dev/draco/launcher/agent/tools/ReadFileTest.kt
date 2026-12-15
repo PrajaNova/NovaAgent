@@ -10,6 +10,7 @@ import com.tom_roush.pdfbox.pdmodel.font.PDType1Font
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.file.Files
+import java.util.concurrent.Executors
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -181,5 +182,23 @@ class ReadFileTest {
             assertNull(bad, gateSharedFile(f.path, root))
         }
         assertEquals(File(root, "Download/ok.txt").canonicalPath, gateSharedFile(file("Download/ok.txt").path, root)?.path)
+    }
+
+    @Test fun boundedPdfTextAbandonsAParseThatNeverReturns() {
+        val worker = Executors.newSingleThreadExecutor()
+        val start = System.nanoTime()
+        val got = boundedPdfText(worker, 200) { Thread.sleep(5_000); PdfText("late", false) }
+        val tookMs = (System.nanoTime() - start) / 1_000_000
+        assertNull(got)
+        assertTrue("took $tookMs ms", tookMs < 2_000)
+        // The stuck parse was interrupted, so the single worker is free for the next read.
+        assertEquals(PdfText("ok", false), boundedPdfText(worker, 2_000) { PdfText("ok", false) })
+        worker.shutdownNow()
+    }
+
+    @Test fun boundedPdfTextReturnsAFastParse() {
+        val worker = Executors.newSingleThreadExecutor()
+        assertEquals(PdfText("hi", true), boundedPdfText(worker, 2_000) { PdfText("hi", true) })
+        worker.shutdownNow()
     }
 }

@@ -3,6 +3,8 @@ package dev.draco.launcher.agent.tools
 import android.content.Context
 import android.os.Environment
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import com.tom_roush.pdfbox.contentstream.operator.Operator
+import com.tom_roush.pdfbox.cos.COSBase
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
@@ -12,6 +14,9 @@ import dev.draco.launcher.ui.chat.resolveSafeSharedPath
 import java.io.File
 import java.io.StringWriter
 import java.util.Locale
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /** Most characters read_file returns; longer files come back cut with `truncated`. */
 const val READ_LIMIT = 8_000
@@ -97,9 +102,30 @@ class ReadFile(
             return ReadFile(
                 root = { sharedRoot() },
                 hasAccess = Environment::isExternalStorageManager,
-                pdfText = { file, limit -> extractPdfText(app, file, limit) },
+                pdfText = { file, limit -> boundedPdfText(PDF_WORKER, PDF_WALL_TIMEOUT_MS) { extractPdfText(app, file, limit) } },
             )
         }
+    }
+}
+
+/** One daemon thread for all PDF parsing, so a parse that never returns can tie up at most one thread. */
+private val PDF_WORKER: ExecutorService = Executors.newSingleThreadExecutor { r ->
+    Thread(r, "draco-pdf").apply { isDaemon = true }
+}
+private const val PDF_WALL_TIMEOUT_MS = 12_000L
+
+/**
+ * Runs [parse] on [worker] and waits at most [timeoutMs] wall time (load phase included). On timeout the
+ * parse is abandoned (interrupted, its result dropped) and null is returned; a later call queues behind a
+ * still-running parse and times out too instead of piling up threads.
+ */
+internal fun boundedPdfText(worker: ExecutorService, timeoutMs: Long, parse: () -> PdfText?): PdfText? {
+    val future = try { worker.submit<PdfText?> { parse() } } catch (_: Exception) { return null }
+    return try {
+        future.get(timeoutMs, TimeUnit.MILLISECONDS)
+    } catch (_: Exception) {
+        future.cancel(true)
+        null
     }
 }
 
@@ -151,6 +177,12 @@ private class BoundedStripper(private val limit: Int, private val deadlineNs: Lo
     override fun processTextPosition(text: TextPosition?) {
         check()
         super.processTextPosition(text)
+    }
+
+    /** Also checked per content-stream operator, so glyph-free pages (e.g. Form XObject fan-out) stop too. */
+    override fun processOperator(operator: Operator, operands: MutableList<COSBase>) {
+        check()
+        super.processOperator(operator, operands)
     }
 
     override fun writeString(text: String) {
