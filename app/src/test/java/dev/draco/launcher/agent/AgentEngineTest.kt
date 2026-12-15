@@ -1387,4 +1387,28 @@ class AgentEngineTest {
             scope.cancel()
         }
     }
+
+    @Test fun singleChunkAcpDebugLogIsRedacted() = runTest {
+        val engine = AgentEngine(
+            localParser = localParser,
+            commandRouter = FakeRouter(),
+            relay = FakeRelay(RelayHealth.READY) { _, _ -> Result.failure(AssertionError("should not connect")) },
+            relayToken = { "tok" },
+            allowList = { emptySet() },
+            rememberAllow = {},
+            clock = { now },
+            scope = backgroundScope,
+        )
+        val emitted = mutableListOf<Pair<String, String>>()
+
+        engine.logChunked(
+            log = { tag, msg -> emitted += tag to msg },
+            msg = """{"Authorization":"Bearer abc123"}""",
+        )
+
+        assertEquals(1, emitted.size)
+        assertEquals(AgentEngine.ACP_LOG_TAG, emitted[0].first)
+        assertFalse("Secret leaked in single-chunk ACP log: ${emitted[0].second}", emitted[0].second.contains("abc123"))
+        assertEquals("""{"Authorization":"[REDACTED]"}""", emitted[0].second)
+    }
 }

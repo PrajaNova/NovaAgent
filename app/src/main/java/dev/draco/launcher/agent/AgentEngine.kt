@@ -668,10 +668,10 @@ class AgentEngine(
     }
 
     /** Logcat truncates long lines; split raw JSON into numbered pieces. */
-    private fun logChunked(log: (String, String) -> Unit, msg: String) {
+    internal fun logChunked(log: (String, String) -> Unit, msg: String) {
         val parts = redactAcpLog(msg).chunked(LOG_CHUNK)
         if (parts.size == 1) {
-            log(ACP_LOG_TAG, msg)
+            log(ACP_LOG_TAG, parts[0])
         } else {
             parts.forEachIndexed { i, part -> log(ACP_LOG_TAG, "[${i + 1}/${parts.size}] $part") }
         }
