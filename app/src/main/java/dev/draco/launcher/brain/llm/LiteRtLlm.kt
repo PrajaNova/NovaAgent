@@ -32,6 +32,8 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.transform
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -43,6 +45,12 @@ enum class LlmBackend { GPU, CPU }
 /** A loaded native model on one backend. [generate] is cold and cancellable; [close] frees it. */
 interface LlmEngine : AutoCloseable {
     fun generate(request: LlmRequest): Flow<String>
+
+    /** True once a cancelled generation failed to stop; the engine should be replaced. */
+    val wedged: Boolean get() = false
+
+    /** Suspends until no native generation is running; false if that takes longer than [timeoutMs]. */
+    suspend fun awaitIdle(timeoutMs: Long): Boolean = true
 }
 
 /**
@@ -71,6 +79,7 @@ class LiteRtLlm(
     private val native: CoroutineDispatcher,
     private val contextTokens: Int = DEFAULT_CONTEXT_TOKENS,
     private val backends: List<LlmBackend> = listOf(LlmBackend.GPU, LlmBackend.CPU),
+    private val log: (String) -> Unit = { Log.w(TAG, it) },
 ) : LocalLlm {
     @Volatile private var engine: LlmEngine? = null
     @Volatile private var active: LlmBackend? = null
@@ -79,6 +88,7 @@ class LiteRtLlm(
 
     override val loaded: Boolean get() = engine != null
     override val backend: String get() = active?.name ?: "none"
+    override val needsReload: Boolean get() = engine?.wedged == true
 
     override suspend fun load(file: File) = withContext(native) {
         if (engine != null) return@withContext
@@ -107,16 +117,43 @@ class LiteRtLlm(
         if (needed > contextTokens) throw LlmError.ContextOverflow(needed, contextTokens)
         genLock.withLock {
             val e = engine ?: throw IllegalStateException("LiteRtLlm is not loaded")
-            // catch{} only sees upstream (engine) errors, so collector exceptions pass through unwrapped.
-            emitAll(e.generate(request).flowOn(native).catch { throw it.toGenerationError() })
+            if (e.wedged) {
+                throw LlmError.GenerationFailed(IllegalStateException("A previous generation did not stop; reload needed"))
+            }
+            // Errors cross flowOn as data, so text produced before an engine error isn't dropped from the
+            // buffer; catch{} only sees engine errors, so collector exceptions pass through unwrapped.
+            emitAll(
+                e.generate(request)
+                    .map<String, Ev> { Ev.Text(it) }
+                    .catch { emit(Ev.Fail(it)) }
+                    .flowOn(native)
+                    .transform {
+                        when (it) {
+                            is Ev.Text -> emit(it.text)
+                            is Ev.Fail -> throw it.error.toGenerationError()
+                        }
+                    },
+            )
         }
     }.stopAt(request.stop)
 
+    /** Drops the engine now; closes it once no native generation runs, or leaks it (logged) after a timeout. */
     override fun unload() {
         val e = engine ?: return
         engine = null
         active = null
-        closer.launch { closeQuietly(e) }
+        closer.launch {
+            if (e.awaitIdle(UNLOAD_IDLE_TIMEOUT_MS)) {
+                closeQuietly(e)
+            } else {
+                log("Phone brain: engine still generating ${UNLOAD_IDLE_TIMEOUT_MS} ms after unload; leaking it")
+            }
+        }
+    }
+
+    private sealed interface Ev {
+        class Text(val text: String) : Ev
+        class Fail(val error: Throwable) : Ev
     }
 
     companion object {
@@ -127,12 +164,18 @@ class LiteRtLlm(
          * (fp32) / 0.23 GB (fp16) extra at 4096. Re-measure load time and RAM on the device before raising it.
          */
         const val DEFAULT_CONTEXT_TOKENS = 2048
+
+        /** How long an unload waits for a running native generation before leaking the engine. */
+        const val UNLOAD_IDLE_TIMEOUT_MS = 30_000L
     }
 }
+
+private const val TAG = "PhoneBrain"
 
 /** The real factory: a LiteRT-LM [Engine] per backend, with GPU program caching in [cacheDir]. */
 class LiteRtEngineFactory(
     private val cacheDir: File,
+    private val native: CoroutineDispatcher,
     private val log: (String) -> Unit = { Log.w(TAG, it) },
 ) : LlmEngineFactory {
     override fun create(file: File, backend: LlmBackend, contextTokens: Int): LlmEngine {
@@ -150,11 +193,7 @@ class LiteRtEngineFactory(
             closeQuietly(engine)
             throw t
         }
-        return LiteRtEngine(engine, log)
-    }
-
-    private companion object {
-        const val TAG = "PhoneBrain"
+        return LiteRtEngine(engine, CoroutineScope(SupervisorJob() + native), log)
     }
 }
 
@@ -173,17 +212,44 @@ interface NativeConversation : AutoCloseable {
     }
 }
 
-/** How long to wait for native generation to stop after a cancel before closing anyway. */
+/** How long to wait for native generation to stop after a cancel before declaring it wedged. */
 internal const val CANCEL_GRACE_MS = 2_000L
 
+/** Tracks an engine's running native generations and whether one refused to stop. */
+class GenerationTracker {
+    private val live = mutableSetOf<CompletableDeferred<Unit>>()
+
+    @Volatile var wedged: Boolean = false
+        private set
+
+    /** Registers a generation; it stops being live when [done] completes. */
+    fun track(done: CompletableDeferred<Unit>) {
+        synchronized(live) { live += done }
+        done.invokeOnCompletion { synchronized(live) { live -= done } }
+    }
+
+    fun markWedged() {
+        wedged = true
+    }
+
+    suspend fun awaitIdle(timeoutMs: Long): Boolean {
+        val running = synchronized(live) { live.toList() }.filter { !it.isCompleted }
+        if (running.isEmpty()) return true
+        return withTimeoutOrNull(timeoutMs) { running.forEach { it.await() } } != null
+    }
+}
+
 /**
- * Streams one reply from the conversation that [open] creates. The conversation is always closed: right
- * away if setup or send throws, after native reports done/error otherwise, or after [graceMs] if a
- * cancelled generation never reports back (logged). Errors are typed via [toGenerationError].
+ * Streams one reply from the conversation that [open] creates. The conversation is never closed under a
+ * live native generation: it closes right away if setup or send throws, or once native reports done/error.
+ * If a cancelled generation hasn't stopped after [graceMs], the engine is marked wedged in [tracker]
+ * (logged) and the close is left to a job in [detached] that runs when native finally reports done. Errors are typed via [toGenerationError].
  */
 internal fun conversationFlow(
     open: () -> NativeConversation,
     user: String,
+    tracker: GenerationTracker,
+    detached: CoroutineScope,
     graceMs: Long = CANCEL_GRACE_MS,
     log: (String) -> Unit,
 ): Flow<String> = callbackFlow {
@@ -194,6 +260,7 @@ internal fun conversationFlow(
     }
     val finished = AtomicBoolean(false)
     val done = CompletableDeferred<Unit>()
+    tracker.track(done)
     try {
         try {
             conversation.send(
@@ -224,22 +291,42 @@ internal fun conversationFlow(
         }
         awaitClose { if (!finished.get()) conversation.cancel() }
     } finally {
-        // Close only after native generation has actually stopped (or the grace period ran out).
+        // Close only after native generation has actually stopped.
         withContext(NonCancellable) {
-            if (withTimeoutOrNull(graceMs) { done.await() } == null) {
-                log("Phone brain: generation did not stop within $graceMs ms of cancel; closing anyway")
+            if (withTimeoutOrNull(graceMs) { done.await() } != null) {
+                closeQuietly(conversation)
+            } else {
+                tracker.markWedged()
+                log("Phone brain: generation did not stop within $graceMs ms of cancel; engine needs a reload")
+                detached.launch {
+                    done.await()
+                    closeQuietly(conversation)
+                }
+                // No throw: this runs on the cancel path, and a non-cancellation exception from a cancelled
+                // collector would crash it. The next generate on this engine fails with GenerationFailed.
             }
-            closeQuietly(conversation)
         }
     }
     // Native callbacks must never block or drop text: buffer everything for a slow collector.
 }.buffer(Channel.UNLIMITED)
 
 /** One [Engine]; each generation is a fresh Conversation seeded with the system prompt and history. */
-private class LiteRtEngine(private val engine: Engine, private val log: (String) -> Unit) : LlmEngine {
+private class LiteRtEngine(
+    private val engine: Engine,
+    private val detached: CoroutineScope,
+    private val log: (String) -> Unit,
+) : LlmEngine {
+    private val tracker = GenerationTracker()
+
+    override val wedged: Boolean get() = tracker.wedged
+
+    override suspend fun awaitIdle(timeoutMs: Long): Boolean = tracker.awaitIdle(timeoutMs)
+
     override fun generate(request: LlmRequest): Flow<String> = conversationFlow(
         open = { LiteRtConversation(engine.createConversation(config(request))) },
         user = request.user,
+        tracker = tracker,
+        detached = detached,
         log = log,
     )
 

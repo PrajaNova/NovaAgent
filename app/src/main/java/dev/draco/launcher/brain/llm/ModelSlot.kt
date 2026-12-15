@@ -89,11 +89,16 @@ class ModelSlot(
             val pending = synchronized(lock) {
                 cancelUnloadTimer()
                 val t = transition
-                if (t == null && llm.loaded) {
-                    active++
-                    return llm
+                when {
+                    t != null -> t
+                    // A wedged model is swapped for a fresh one before anyone uses it again.
+                    llm.loaded && llm.needsReload && active == 0 -> newUnload().also { transition = it }
+                    llm.loaded -> {
+                        active++
+                        return llm
+                    }
+                    else -> newTransition { load() }.also { transition = it }
                 }
-                t ?: newTransition { load() }.also { transition = it }
             }
             pending.start()
             pending.await()
@@ -168,16 +173,18 @@ class ModelSlot(
             if (token != timerToken) return
             unloadTimer = null
             if (foreground || active > 0 || transition != null || !llm.loaded) return
-            newTransition {
-                try {
-                    llm.unload()
-                } catch (_: Exception) {
-                    // The model is dropped either way; a failed native free must not wedge the slot.
-                }
-                _state.value = SlotState.Unloaded
-            }.also { transition = it }
+            newUnload().also { transition = it }
         }
         t.start()
+    }
+
+    private fun newUnload(): Deferred<Unit> = newTransition {
+        try {
+            llm.unload()
+        } catch (_: Exception) {
+            // The model is dropped either way; a failed native free must not wedge the slot.
+        }
+        _state.value = SlotState.Unloaded
     }
 
     companion object {

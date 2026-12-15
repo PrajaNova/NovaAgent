@@ -52,6 +52,12 @@ interface LocalLlm {
      */
     fun generate(request: LlmRequest): Flow<String>
 
+    /**
+     * True when the loaded model must be unloaded and reloaded before the next use (e.g. a cancelled
+     * generation that native never stopped).
+     */
+    val needsReload: Boolean get() = false
+
     /** Frees the model. Callers must not unload while a generation is being collected. */
     fun unload()
 }
@@ -82,7 +88,8 @@ sealed class LlmError(message: String, cause: Throwable? = null) :
 
 /**
  * Rough prompt size in tokens: ~3 characters per token (Qwen3's tokenizer averages 3–4 for English; less
- * for Devanagari, so this leans high) plus a few template tokens per message.
+ * for Devanagari, so this leans high) plus a few template tokens per message. It under-counts JSON
+ * (tool schemas and tool calls tokenise at well under 3 chars/token), so re-tune it in Task 4.
  */
 fun LlmRequest.estimatedPromptTokens(): Int {
     val chars = (system?.length ?: 0) + history.sumOf { it.text.length } + user.length

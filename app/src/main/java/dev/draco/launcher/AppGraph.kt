@@ -252,7 +252,7 @@ object AppGraph {
             slotFactory = {
                 ModelSlot(
                     modelFile = { modelManager.readyFile(VoiceModelId.LLM_QWEN3_1_7B) },
-                    llm = LiteRtLlm(LiteRtEngineFactory(File(app.cacheDir, "litertlm")), llmNative),
+                    llm = LiteRtLlm(LiteRtEngineFactory(File(app.cacheDir, "litertlm"), llmNative), llmNative),
                     scope = agentScope,
                     foreground = appForeground, // read under slotLock (the getter holds it)
                 )

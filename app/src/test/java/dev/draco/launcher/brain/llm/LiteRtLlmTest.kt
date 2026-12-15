@@ -35,8 +35,15 @@ class LiteRtLlmTest {
         model.delete()
     }
 
+    private val logs = mutableListOf<String>()
+
     private fun TestScope.llm(factory: LlmEngineFactory, contextTokens: Int = LiteRtLlm.DEFAULT_CONTEXT_TOKENS) =
-        LiteRtLlm(factory, native = StandardTestDispatcher(testScheduler), contextTokens = contextTokens)
+        LiteRtLlm(
+            factory,
+            native = StandardTestDispatcher(testScheduler),
+            contextTokens = contextTokens,
+            log = { logs += it },
+        )
 
     @Test
     fun loadsOnGpuWhenItWorks() = runTest {
@@ -264,12 +271,9 @@ class LiteRtLlmTest {
             llm.generate(LlmRequest(user = "x")).collect { got += it }
             fail("expected GenerationFailed")
         } catch (e: LlmError.GenerationFailed) {
-            // Crossing flowOn, debug-mode stack-trace recovery may hand back a copy of the cause.
-            assertEquals(boom.message, e.cause!!.message)
-            assertTrue(e.cause is RuntimeException)
+            assertSame(boom, e.cause)
         }
-        // Text before the error may or may not arrive (flowOn's buffer); the error itself always does.
-        assertTrue(got.size <= 1)
+        assertEquals("text before the error is delivered", listOf("a"), got)
     }
 
     @Test
@@ -281,7 +285,7 @@ class LiteRtLlmTest {
             llm.generate(LlmRequest(user = "x")).toList()
             fail("expected ContextOverflow")
         } catch (e: LlmError.ContextOverflow) {
-            assertEquals(native.message, e.cause!!.message)
+            assertSame(native, e.cause)
         }
     }
 
@@ -295,5 +299,68 @@ class LiteRtLlmTest {
         } catch (e: IllegalArgumentException) {
             assertEquals("ui bug", e.message)
         }
+    }
+
+    @Test
+    fun aWedgedEngineAsksForReload() = runTest {
+        val factory = FakeEngineFactory()
+        val llm = llm(factory)
+        llm.load(model)
+        assertFalse(llm.needsReload)
+
+        factory.engines.single().wedged = true
+
+        assertTrue(llm.needsReload)
+    }
+
+    @Test
+    fun unloadWaitsForTheLastGenerationToStopBeforeClosing() = runTest {
+        val factory = FakeEngineFactory()
+        val llm = llm(factory)
+        llm.load(model)
+        val engine = factory.engines.single()
+        engine.idle = kotlinx.coroutines.CompletableDeferred()
+
+        llm.unload()
+        advanceTimeBy(5_000)
+        runCurrent()
+        assertFalse(llm.loaded)
+        assertFalse("must not close under a live generation", engine.closed)
+
+        engine.idle.complete(Unit)
+        runCurrent()
+        assertTrue(engine.closed)
+    }
+
+    @Test
+    fun unloadLeaksRatherThanClosesAnEngineThatNeverStops() = runTest {
+        val factory = FakeEngineFactory()
+        val llm = llm(factory)
+        llm.load(model)
+        val engine = factory.engines.single()
+        engine.idle = kotlinx.coroutines.CompletableDeferred()
+
+        llm.unload()
+        advanceTimeBy(LiteRtLlm.UNLOAD_IDLE_TIMEOUT_MS + 1)
+        runCurrent()
+
+        assertFalse(engine.closed)
+        assertEquals(1, logs.size)
+    }
+
+    @Test
+    fun generateOnAWedgedEngineFailsTyped() = runTest {
+        val factory = FakeEngineFactory()
+        val llm = llm(factory)
+        llm.load(model)
+        factory.engines.single().wedged = true
+
+        try {
+            llm.generate(LlmRequest(user = "x")).toList()
+            fail("expected GenerationFailed")
+        } catch (e: LlmError.GenerationFailed) {
+            assertTrue(e.message!!.contains("did not stop"))
+        }
+        assertTrue(factory.engines.single().requests.isEmpty())
     }
 }

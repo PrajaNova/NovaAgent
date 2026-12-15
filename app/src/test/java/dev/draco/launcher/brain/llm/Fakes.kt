@@ -2,6 +2,8 @@ package dev.draco.launcher.brain.llm
 
 import java.io.File
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
@@ -46,10 +48,17 @@ class FakeEngine(val backend: LlmBackend, private val script: () -> TokenScript)
     var lastScript: TokenScript? = null
         private set
 
+    override var wedged = false
+
+    /** Completes when the "native" side has no generation running; complete by default. */
+    var idle: CompletableDeferred<Unit> = CompletableDeferred(Unit)
+
     override fun generate(request: LlmRequest): Flow<String> {
         requests += request
         return script().also { lastScript = it }.flow()
     }
+
+    override suspend fun awaitIdle(timeoutMs: Long): Boolean = withTimeoutOrNull(timeoutMs) { idle.await() } != null
 
     override fun close() {
         closed = true
@@ -89,6 +98,7 @@ class FakeLlm(
 
     @Volatile override var loaded: Boolean = false
         private set
+    override var needsReload: Boolean = false
     override val backend: String get() = if (loaded) "GPU" else "none"
 
     override suspend fun load(file: File) {
@@ -107,6 +117,7 @@ class FakeLlm(
     override fun unload() {
         unloads++
         loaded = false
+        needsReload = false
     }
 }
 

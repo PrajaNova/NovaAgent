@@ -1,11 +1,13 @@
 package dev.draco.launcher.brain.llm
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -17,7 +19,9 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class ConversationFlowTest {
     private val logs = mutableListOf<String>()
-    private fun flowOf(conv: FakeConversation) = conversationFlow({ conv }, "hi", log = { logs += it })
+    private val tracker = GenerationTracker()
+    private fun TestScope.flowOf(conv: FakeConversation) =
+        conversationFlow({ conv }, "hi", tracker, detached = backgroundScope, log = { logs += it })
 
     @Test
     fun streamsTextAndClosesWhenDone() = runTest {
@@ -48,7 +52,7 @@ class ConversationFlowTest {
     fun openThrowingIsTyped() = runTest {
         val boom = RuntimeException("createConversation failed")
         try {
-            conversationFlow({ throw boom }, "hi", log = {}).toList()
+            conversationFlow({ throw boom }, "hi", tracker, detached = backgroundScope, log = {}).toList()
             fail("expected GenerationFailed")
         } catch (e: LlmError.GenerationFailed) {
             assertSame(boom, e.cause)
@@ -98,6 +102,7 @@ class ConversationFlowTest {
 
     @Test
     fun forcesCloseAndLogsWhenNativeIgnoresCancel() = runTest {
+        // Name kept from round 1; it now asserts the opposite: never close under a live generation.
         val conv = FakeConversation(onSend = { l -> l.onText("a") }, ignoresCancel = true)
         val job = launch { flowOf(conv).collect {} }
         runCurrent()
@@ -107,8 +112,44 @@ class ConversationFlowTest {
 
         advanceTimeBy(CANCEL_GRACE_MS + 1)
         runCurrent()
-
-        assertTrue(conv.closed)
+        assertFalse("must not close while native still generates", conv.closed)
+        assertTrue(tracker.wedged)
         assertEquals(1, logs.size)
+
+        advanceTimeBy(60_000)
+        runCurrent()
+        assertFalse(conv.closed)
+
+        conv.listener!!.onDone() // native finally stops
+        runCurrent()
+        assertTrue(conv.closed)
+    }
+
+    @Test
+    fun aGenerationThatWontStopIsLeftOpenAndMarksTheEngineWedged() = runTest {
+        // A cancel must stay a cancel (a throw here would crash a cancelled launch); the engine is marked
+        // wedged instead, and the next generation on it fails typed (see LiteRtLlmTest).
+        val conv = FakeConversation(onSend = { l -> l.onText("a") }, ignoresCancel = true)
+
+        assertEquals(listOf("a"), flowOf(conv).take(1).toList())
+
+        assertTrue(tracker.wedged)
+        assertFalse(conv.closed)
+        assertEquals(1, logs.size)
+    }
+
+    @Test
+    fun trackerIsIdleOnlyWhenNativeStopped() = runTest {
+        val conv = FakeConversation(onSend = { l -> l.onText("a") }, ignoresCancel = true)
+        assertTrue(tracker.awaitIdle(0))
+        val job = launch { flowOf(conv).collect {} }
+        runCurrent()
+        job.cancel()
+        advanceTimeBy(CANCEL_GRACE_MS + 1)
+        runCurrent()
+
+        assertFalse(tracker.awaitIdle(1_000))
+        conv.listener!!.onDone()
+        assertTrue(tracker.awaitIdle(1_000))
     }
 }

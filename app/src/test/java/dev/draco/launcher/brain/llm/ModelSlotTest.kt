@@ -312,4 +312,18 @@ class ModelSlotTest {
         fail = false
         assertEquals("Hi there", slot.generate(ask).toList().joinToString(""))
     }
+
+    @Test
+    fun aWedgedModelIsReloadedBeforeTheNextUse() = runTest {
+        val llm = FakeLlm()
+        val slot = slot(llm)
+        slot.generate(ask).toList()
+
+        llm.needsReload = true // e.g. a cancelled generation that native never stopped
+        assertEquals("Hi there", slot.generate(ask).toList().joinToString(""))
+
+        assertEquals(1, llm.unloads)
+        assertEquals(2, llm.loads)
+        assertFalse(llm.needsReload)
+    }
 }
