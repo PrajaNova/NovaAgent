@@ -66,6 +66,7 @@ dependencies {
     implementation(libs.mlkit.genai.prompt)
     implementation(libs.okhttp)
     implementation(libs.anthropic.java)
+    implementation(libs.commons.compress)
 
     implementation(libs.androidx.room.runtime)
     implementation(libs.androidx.room.ktx)

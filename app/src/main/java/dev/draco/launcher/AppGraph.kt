@@ -42,6 +42,7 @@ import dev.draco.launcher.notes.NotesDb
 import dev.draco.launcher.notes.NotesRepository
 import dev.draco.launcher.notes.ReminderScheduler
 import dev.draco.launcher.settings.SettingsRepository
+import dev.draco.launcher.voice.models.ModelManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -160,6 +161,22 @@ object AppGraph {
     val reminderScheduler: ReminderScheduler
         get() = schedulerFactory!!.value
 
+    private val modelHttp: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(MODEL_CONNECT_TIMEOUT_S, TimeUnit.SECONDS)
+            .readTimeout(MODEL_READ_TIMEOUT_S, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private var modelManagerFactory: Lazy<ModelManager>? = null
+
+    /** Created on first use so voice model directories are not touched during app startup. */
+    val modelManager: ModelManager
+        get() = modelManagerFactory!!.value
+
+    private const val MODEL_CONNECT_TIMEOUT_S = 30L
+    private const val MODEL_READ_TIMEOUT_S = 60L
+
     private lateinit var appContext: Application
 
     fun init(app: Application) {
@@ -187,6 +204,7 @@ object AppGraph {
             System::currentTimeMillis,
         )
         schedulerFactory = lazy { ReminderScheduler(WorkManager.getInstance(app)) }
+        modelManagerFactory = lazy { ModelManager(app, modelHttp, Dispatchers.IO) }
         toolExecutor = ToolExecutor(
             context = app,
             registry = toolRegistry,
