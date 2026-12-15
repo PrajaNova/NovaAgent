@@ -45,6 +45,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.draco.launcher.agent.TurnAction
 import dev.draco.launcher.agent.exec.ContactOption
 import dev.draco.launcher.ui.chat.Markdown
 import dev.draco.launcher.ui.chat.MarkdownView
@@ -52,7 +53,6 @@ import dev.draco.launcher.ui.chat.MdBlockList
 import dev.draco.launcher.ui.glass.GlassCard
 import dev.draco.launcher.ui.glass.GlassIcons
 import dev.draco.launcher.ui.glass.GlassPill
-import dev.draco.launcher.ui.glass.PillButton
 import dev.draco.launcher.ui.theme.LocalGlass
 import dev.draco.launcher.voice.VoicePhase
 import kotlinx.coroutines.flow.StateFlow
@@ -111,15 +111,12 @@ fun TalkScreen(
     onClose: () -> Unit,
     onBargeIn: () -> Unit,
     onTapOrb: () -> Unit,
-    onAskCloud: (Long) -> Unit,
     onConfirm: (Long) -> Unit,
     onCancelCard: (Long) -> Unit,
     onPickContact: (Long, ContactOption) -> Unit,
     onRequestPermission: (Long, String) -> Unit,
-    onAskGemini: () -> Unit,
-    onSendToClaude: (String) -> Unit,
-    onPermissionChoice: (Long, PermissionChoice) -> Unit,
     onRetry: (Long) -> Unit,
+    onFailureAction: (TurnAction) -> Unit,
 ) {
     val g = LocalGlass.current
     val latestItem = TalkUi.latestItem(state, baseTurnId)
@@ -232,22 +229,16 @@ fun TalkScreen(
                 if (latestItem != null) {
                     val actionable = latestItem.turnId == state.actionableTurnId
                     when (val card = latestItem.card) {
-                        is AgentCard.Answer -> TalkAnswerCard(
-                            card = card,
-                            onAskCloud = { onAskCloud(latestItem.turnId) },
-                        )
+                        is AgentCard.Answer -> TalkAnswerCard(card)
                         else -> AgentCardView(
                             card = card,
                             actionable = actionable,
-                            onAskCloud = { onAskCloud(latestItem.turnId) },
                             onConfirm = { onConfirm(latestItem.turnId) },
                             onCancel = { onCancelCard(latestItem.turnId) },
                             onPickContact = { onPickContact(latestItem.turnId, it) },
                             onRequestPermission = { perm -> onRequestPermission(latestItem.turnId, perm) },
-                            onAskGemini = onAskGemini,
-                            onSendToClaude = onSendToClaude,
-                            onPermissionChoice = { onPermissionChoice(latestItem.turnId, it) },
                             onRetry = { onRetry(latestItem.turnId) },
+                            onFailureAction = onFailureAction,
                         )
                     }
                 }
@@ -257,10 +248,7 @@ fun TalkScreen(
 }
 
 @Composable
-private fun TalkAnswerCard(
-    card: AgentCard.Answer,
-    onAskCloud: () -> Unit,
-) {
+private fun TalkAnswerCard(card: AgentCard.Answer) {
     val g = LocalGlass.current
     val blocks = remember(card.text) { MdBlockList(Markdown.parse(card.text)) }
     GlassCard(modifier = Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}) {
@@ -273,10 +261,6 @@ private fun TalkAnswerCard(
             if (card.moreOnScreen) {
                 Spacer(Modifier.height(6.dp))
                 Text("More on screen", color = g.fgMuted, fontSize = 12.sp)
-            }
-            if (card.canAskCloud && card.cloudName != null) {
-                Spacer(Modifier.height(14.dp))
-                PillButton("Ask ${card.cloudName}", onClick = onAskCloud, primary = true)
             }
         }
     }

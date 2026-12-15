@@ -5,19 +5,13 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import dev.draco.launcher.AppGraph
 import dev.draco.launcher.agent.AgentOutcome
-import dev.draco.launcher.agent.AgentRouter
 import dev.draco.launcher.agent.ChatTurn
-import dev.draco.launcher.agent.PermissionPolicy
-import dev.draco.launcher.agent.PolicyDecision
 import dev.draco.launcher.agent.Source
 import dev.draco.launcher.agent.ToolCall
 import dev.draco.launcher.agent.TurnAction
 import dev.draco.launcher.agent.TurnEngine
 import dev.draco.launcher.agent.TurnEvent
-import dev.draco.launcher.agent.acp.AcpEvent
-import dev.draco.launcher.agent.mcp.McpToolResult
-import dev.draco.launcher.agent.relay.RelayHealth
-import dev.draco.launcher.agent.exec.AssistantHandoff
+import dev.draco.launcher.agent.ToolResult
 import dev.draco.launcher.agent.exec.ContactOption
 import dev.draco.launcher.agent.exec.PreparedStep
 import dev.draco.launcher.agent.exec.StepExecutor
@@ -30,8 +24,6 @@ import dev.draco.launcher.apps.AppMatch
 import dev.draco.launcher.apps.AppRepository
 import dev.draco.launcher.apps.AppSearch
 import dev.draco.launcher.apps.LaunchStats
-import dev.draco.launcher.settings.Brain
-import dev.draco.launcher.settings.CloudProvider
 import dev.draco.launcher.settings.LauncherSettings
 import dev.draco.launcher.settings.MAX_FAVORITES
 import dev.draco.launcher.settings.SettingsRepository
@@ -39,7 +31,6 @@ import dev.draco.launcher.ui.chat.ChatMedia
 import dev.draco.launcher.ui.chat.Markdown
 import dev.draco.launcher.ui.chat.MdBlock
 import dev.draco.launcher.ui.chat.MdBlockList
-import dev.draco.launcher.ui.chat.chatMediaOf
 import dev.draco.launcher.ui.chat.extractFileCardsFromText
 import dev.draco.launcher.ui.chat.normalizedPathKey
 import dev.draco.launcher.voice.SpeechTurnEvent
@@ -74,13 +65,6 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.ExperimentalSerializationApi
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonNull
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 
 /** Result card shown in the agent chat thread above the bar. */
 sealed interface AgentCard {
@@ -88,8 +72,6 @@ sealed interface AgentCard {
     data class Answer(
         val text: String,
         val source: Source,
-        val canAskCloud: Boolean,
-        val cloudName: String?,
         val input: String,
         val moreOnScreen: Boolean = false,
     ) : AgentCard
@@ -125,25 +107,19 @@ sealed interface AgentCard {
     ) : AgentCard
     data class Fallback(val message: String, val input: String) : AgentCard
 
-    /** A streamed agent turn (agy over ACP); built up from [dev.draco.launcher.agent.TurnEvent]s. */
+    /** A streamed phone-brain turn; built up from [dev.draco.launcher.agent.TurnEvent]s. */
     data class Stream(
         val input: String,
         val text: String = "",
         /** Parsed markdown blocks for [text]; published with [text] at <= 10 Hz and on Done/Failed/Stop. */
         val blocks: MdBlockList = MdBlockList(),
-        /** Hidden unless "show thinking" is toggled. */
-        val thoughts: String = "",
-        /** Tool-call rows, oldest first, updated in place by id. */
-        val progress: List<ProgressRow> = emptyList(),
-        /** Images and file cards attached by the agent or detected in the final reply. */
+        /** File cards found by tools or detected in the final reply. */
         val media: List<ChatMedia> = emptyList(),
-        /** Every permission request of this turn, oldest first; answered ones keep their answer. */
-        val permissions: List<PermissionPrompt> = emptyList(),
-        /** Active MCP tool card waiting for user action (Confirm / ChooseContact / NeedsPermission). */
+        /** Active tool card waiting for user action (Confirm / ChooseContact / NeedsPermission). */
         val toolCard: AgentCard? = null,
         /** [permissionClockMs] when [toolCard] became visible; taps count from [PERMISSION_ARM_MS] later. */
         val toolCardShownAtMs: Long = 0L,
-        /** Additional MCP tool requests queued behind [toolCard]. */
+        /** Additional tool requests queued behind [toolCard]. */
         val queuedTools: Int = 0,
         val status: String? = null,
         val failed: Failure? = null,
@@ -152,113 +128,18 @@ sealed interface AgentCard {
     ) : AgentCard {
         data class Failure(val message: String, val retryable: Boolean, val action: TurnAction? = null)
 
-        /** The prompt on screen: the oldest unanswered one, else the last answered one. */
-        val permission: PermissionPrompt?
-            get() = permissions.firstOrNull { it.answer == null } ?: permissions.lastOrNull()
-
-        /** Unanswered prompts waiting behind [permission]. */
-        val queuedPermissions: Int
-            get() = (permissions.count { it.answer == null } - 1).coerceAtLeast(0)
-
         /** A running turn waits on the owner. */
         val awaitingAnswer: Boolean
-            get() = running && (permissions.any { it.answer == null } || toolCard != null)
+            get() = running && toolCard != null
     }
 }
 
-data class ProgressRow(val id: String, val title: String, val status: String)
-
-/** An agent permission request shown on a [AgentCard.Stream]. */
-data class PermissionPrompt(
-    val req: AcpEvent.PermissionRequest,
-    /** The tool title. */
-    val title: String,
-    /** The shell command; null for non-shell tools or when it can't be extracted. */
-    val command: String?,
-    /** What will run, shown in monospace: [command], else the tool name plus its input JSON. Never blank. */
-    val detail: String,
-    /** True when [detail] is the shell command. */
-    val detailIsCommand: Boolean,
-    /** The untruncated detail when [detail] was cut to [PERMISSION_DETAIL_MAX]; null when nothing was cut. */
-    val detailFull: String?,
-    /** Null hides "Always allow". */
-    val alwaysKey: String?,
-    /** What "Always allow <label>" names: the program(s), or "<tool> in phone storage". */
-    val alwaysLabel: String?,
-    /** Policy says this always asks (shown with a red "risky" tag). */
-    val risky: Boolean,
-    /** The agent's allow_once option; null hides Allow once and Always allow. */
-    val allowOnceId: String?,
-    val denyId: String?,
-    /** Null while waiting for a tap; then what was chosen. */
-    val answer: String? = null,
-    /** [permissionClockMs] when this prompt became the one on screen; taps count from [PERMISSION_ARM_MS] later. */
-    val shownAtMs: Long = 0L,
-)
-
-/** Taps on a permission card are ignored this long after the prompt appears or changes. */
+/** Taps on a tool card are ignored this long after the card appears or changes. */
 const val PERMISSION_ARM_MS = 600L
 
-/** Monotonic clock for [PermissionPrompt.shownAtMs], shared by the VM and the card. */
+/** Monotonic clock for the cards' tap guards, shared by the VM and the card. */
 fun permissionClockMs(): Long = System.nanoTime() / 1_000_000
 
-enum class PermissionChoice { ONCE, ALWAYS, DENY }
-
-internal fun permissionPromptOf(ev: TurnEvent.Permission): PermissionPrompt {
-    val req = ev.req
-    val key = (ev.decision as? PolicyDecision.Ask)?.allowAlwaysKey
-    val options = req.options
-    val command = PermissionPolicy.shellCommandOf(req)
-    val full = command ?: inputDetailOf(req)
-    val cut = full.length > PERMISSION_DETAIL_MAX
-    return PermissionPrompt(
-        req = req,
-        title = req.toolCall.title.trim().ifEmpty { "Tool" },
-        command = command,
-        detail = if (cut) full.take(PERMISSION_DETAIL_MAX - 1) + "…" else full,
-        detailIsCommand = command != null,
-        detailFull = if (cut) full else null,
-        alwaysKey = key,
-        alwaysLabel = key?.let(PermissionPolicy::alwaysLabelOf),
-        risky = ev.decision is PolicyDecision.AlwaysAsk,
-        // Only a real allow_once option: never turn "allow always" into a one-time allow.
-        allowOnceId = options.firstOrNull { it.kind == "allow_once" }?.optionId,
-        denyId = (options.firstOrNull { it.kind == "reject_once" } ?: options.firstOrNull { it.kind.startsWith("reject") })
-            ?.optionId,
-    )
-}
-
-/** Tool name plus pretty-printed input, for requests whose command can't be extracted. */
-private fun inputDetailOf(req: AcpEvent.PermissionRequest): String {
-    val name = PermissionPolicy.toolNameOf(req) ?: req.toolCall.title.trim().ifEmpty { "Tool" }
-    val input = req.toolCall.rawInput?.takeUnless { it is JsonNull }
-        ?: return "$name\n(no input details sent by the agent)"
-    return name + "\n" + PRETTY_JSON.encodeToString(JsonElement.serializer(), expandJsonStrings(input))
-}
-
-/** Replaces string values that hold a JSON object or array (e.g. `"Arguments": "{...}"`) with the parsed JSON. */
-private fun expandJsonStrings(elem: JsonElement): JsonElement = when (elem) {
-    is JsonObject -> JsonObject(elem.mapValues { (_, v) -> expandJsonStrings(v) })
-    is JsonArray -> JsonArray(elem.map(::expandJsonStrings))
-    is JsonPrimitive -> {
-        val text = elem.takeIf { it.isString }?.content?.trim()
-        val parsed = if (text != null && (text.startsWith("{") || text.startsWith("["))) {
-            runCatching { PRETTY_JSON.parseToJsonElement(text) }.getOrNull()
-        } else {
-            null
-        }
-        parsed?.let(::expandJsonStrings) ?: elem
-    }
-}
-
-@OptIn(ExperimentalSerializationApi::class)
-private val PRETTY_JSON = Json {
-    prettyPrint = true
-    prettyPrintIndent = "  "
-}
-
-/** Longest permission detail shown before "Show all". */
-internal const val PERMISSION_DETAIL_MAX = 600
 
 /** Item in the home agent chat thread. */
 sealed interface ThreadItem {
@@ -298,13 +179,11 @@ data class HomeUiState(
     val gridApps: List<AppEntry> = emptyList(),
     /** The app whose long-press menu is open; one menu for the whole screen. */
     val menuFor: AppEntry? = null,
-    /** Drives the dot on the brain chip. */
-    val relayHealth: RelayHealth = RelayHealth.DOWN,
-    /** Some running turn shows an unanswered permission prompt: the thread stops following the bottom. */
-    val permissionPending: Boolean = false,
+    /** Some running turn shows a tool card waiting for a tap: the thread stops following the bottom. */
+    val toolCardPending: Boolean = false,
     /** True once [SettingsRepository.settings] has emitted the persisted settings. */
     val settingsLoaded: Boolean = false,
-    /** Phone is the brain and its model isn't downloaded: the "Download the phone brain" chip. */
+    /** The phone brain's model isn't downloaded: the "Download the phone brain" chip. */
     val phoneBrainNudge: Boolean = false,
 )
 
@@ -313,11 +192,8 @@ class HomeViewModel(
     private val settingsRepository: SettingsRepository,
     private val appActions: AppActions,
     private val launchStats: LaunchStats,
-    private val commandRouter: AgentRouter,
     private val toolExecutor: StepExecutor,
-    private val systemActions: AssistantHandoff,
     private val engine: TurnEngine,
-    relayHealth: StateFlow<RelayHealth> = MutableStateFlow(RelayHealth.DOWN),
     private val clock: () -> LocalDateTime = { LocalDateTime.now() },
     /** Search, derivation, and markdown parsing run here, never on the main thread. */
     private val compute: CoroutineDispatcher = Dispatchers.Default,
@@ -362,7 +238,7 @@ class HomeViewModel(
 
     private class PendingTool(
         val call: ToolCall,
-        val reply: CompletableDeferred<McpToolResult>,
+        val reply: CompletableDeferred<ToolResult>,
         var onReplyDispose: DisposableHandle? = null,
         val requireConfirm: Boolean = false,
         val accepted: CompletableDeferred<Unit>? = null,
@@ -383,12 +259,9 @@ class HomeViewModel(
             settingsRepository.settings,
             local,
             launchStats.ranked,
-            combine(relayHealth, phoneBrainMissing.onStart { emit(false) }, ::Pair),
-        ) { apps, settings, l, ranked, (health, missing) ->
-            derive(apps, settings, l, ranked).copy(
-                relayHealth = health,
-                phoneBrainNudge = missing && settings.brain == Brain.PHONE,
-            )
+            phoneBrainMissing.onStart { emit(false) },
+        ) { apps, settings, l, ranked, missing ->
+            derive(apps, settings, l, ranked).copy(phoneBrainNudge = missing)
         }.flowOn(compute).stateIn(viewModelScope, SharingStarted.Eagerly, HomeUiState())
 
     private fun derive(apps: List<AppEntry>, settings: LauncherSettings, l: Local, ranked: List<String>): HomeUiState {
@@ -422,7 +295,7 @@ class HomeViewModel(
             composerOpen = l.composerOpen,
             thread = l.thread,
             card = (l.thread.lastOrNull() as? ThreadItem.AgentItem)?.card,
-            permissionPending = l.thread.any { ((it as? ThreadItem.AgentItem)?.card as? AgentCard.Stream)?.awaitingAnswer == true },
+            toolCardPending = l.thread.any { ((it as? ThreadItem.AgentItem)?.card as? AgentCard.Stream)?.awaitingAnswer == true },
             actionableTurnId = l.actionableTurnId,
             settings = settings,
             recent = recent,
@@ -541,15 +414,7 @@ class HomeViewModel(
                         cardId = "stream-perm-req:$turnId:${tool.requestSeq}",
                         shownAtMs = card.toolCardShownAtMs,
                     )
-                    else -> {
-                        val prompt = card.permission?.takeIf { it.answer == null } ?: return null
-                        VisibleVoiceCard.Permission(
-                            turnId = turnId,
-                            cardId = "perm:$turnId:${prompt.req.requestId}",
-                            shownAtMs = prompt.shownAtMs,
-                            risky = prompt.risky,
-                        )
-                    }
+                    else -> null
                 }
             }
             else -> null
@@ -578,15 +443,6 @@ class HomeViewModel(
         return true
     }
 
-    override fun denyPermissionFromVoice(turnId: Long, expectedCardId: String): Boolean {
-        val visible = visibleVoiceCard() ?: return false
-        if (visible.turnId != turnId || visible.cardId != expectedCardId) return false
-        if (visible !is VisibleVoiceCard.Permission) return false
-        if (uptimeMs() - visible.shownAtMs < PERMISSION_ARM_MS) return false
-        onPermissionChoice(turnId, PermissionChoice.DENY)
-        return true
-    }
-
     override fun markMoreOnScreen(turnId: Long) {
         local.update { l ->
             val idx = findAgentIndex(l.thread, turnId)
@@ -599,23 +455,6 @@ class HomeViewModel(
             }
             val nextThread = l.thread.toMutableList().apply { this[idx] = item.copy(card = updated) }
             l.copy(thread = nextThread)
-        }
-    }
-
-    fun onAskCloud(turnId: Long) {
-        val thread = local.value.thread
-        val idx = findAgentIndex(thread, turnId)
-        val answer = (thread.getOrNull(idx) as? ThreadItem.AgentItem)?.card as? AgentCard.Answer ?: return
-        if (!answer.canAskCloud) return
-        val historyEnd = if (idx > 0 && thread[idx - 1] is ThreadItem.UserMsg) idx - 1 else idx
-        val history = historyFrom(thread.subList(0, historyEnd)).takeLast(HISTORY_LIMIT)
-        supersedeInFlight()
-        setAgentCard(turnId, AgentCard.Working(cloudWorkingLabel(answer.cloudName)))
-        launchTurnJob(turnId) {
-            val outcome = commandRouter.askCloud(answer.input, history) { src ->
-                workingLabel(src)?.let { setAgentCard(turnId, AgentCard.Working(it)) }
-            }
-            finishTurn(turnId, resolveOutcome(answer.input, outcome))
         }
     }
 
@@ -635,13 +474,13 @@ class HomeViewModel(
             }
             updateStream(turnId) { it.copy(toolCard = null) }
             pending.accepted?.complete(Unit)
-            launchMcpToolJob(turnId, card.input, pending) {
+            launchToolJob(turnId, card.input, pending) {
                 if (pending.reply.isCompleted || !isStreamOrWorking(turnId)) {
                     finishActiveTool(turnId, card.input)
-                    return@launchMcpToolJob
+                    return@launchToolJob
                 }
-                val text = runMcpSteps(confirm.steps, fallback = confirm.lines.joinToString("\n"))
-                completeActiveTool(turnId, card.input, pending, McpToolResult(text, isError = false))
+                val text = runToolSteps(confirm.steps, fallback = confirm.lines.joinToString("\n"))
+                completeActiveTool(turnId, card.input, pending, ToolResult(text, isError = false))
             }
             return
         }
@@ -671,13 +510,13 @@ class HomeViewModel(
                 return
             }
             updateStream(turnId) { it.copy(toolCard = null) }
-            launchMcpToolJob(turnId, card.input, pending) {
+            launchToolJob(turnId, card.input, pending) {
                 val chosen = toolExecutor.prepareChosen(choose.call, option)
                 if (pending.reply.isCompleted || !isStreamOrWorking(turnId)) {
-                    completeActiveTool(turnId, card.input, pending, McpToolResult(USER_CANCELLED, isError = true))
-                    return@launchMcpToolJob
+                    completeActiveTool(turnId, card.input, pending, ToolResult(USER_CANCELLED, isError = true))
+                    return@launchToolJob
                 }
-                resolveMcpStep(turnId, card.input, pending, chosen)
+                resolveToolStep(turnId, card.input, pending, chosen)
             }
             return
         }
@@ -708,16 +547,16 @@ class HomeViewModel(
             }
             updateStream(turnId) { it.copy(toolCard = null) }
             if (!granted) {
-                completeActiveTool(turnId, card.input, pending, McpToolResult(perm.message, isError = true))
+                completeActiveTool(turnId, card.input, pending, ToolResult(perm.message, isError = true))
                 return
             }
-            launchMcpToolJob(turnId, card.input, pending) {
-                val step = prepareMcpCall(pending.call)
+            launchToolJob(turnId, card.input, pending) {
+                val step = prepareToolCall(pending.call)
                 if (pending.reply.isCompleted || !isStreamOrWorking(turnId)) {
-                    completeActiveTool(turnId, card.input, pending, McpToolResult(USER_CANCELLED, isError = true))
-                    return@launchMcpToolJob
+                    completeActiveTool(turnId, card.input, pending, ToolResult(USER_CANCELLED, isError = true))
+                    return@launchToolJob
                 }
-                resolveMcpStep(turnId, card.input, pending, step)
+                resolveToolStep(turnId, card.input, pending, step)
             }
             return
         }
@@ -745,7 +584,7 @@ class HomeViewModel(
                 toolJobs.remove(turnId)?.cancel()
                 activeTools.remove(turnId)?.let {
                     it.onReplyDispose?.dispose()
-                    it.reply.complete(McpToolResult(USER_CANCELLED, isError = true))
+                    it.reply.complete(ToolResult(USER_CANCELLED, isError = true))
                 }
                 updateStream(turnId) { it.copy(toolCard = null) }
                 advanceAfterTool(turnId, card.input)
@@ -770,34 +609,6 @@ class HomeViewModel(
     fun closeThread() {
         clearJobs()
         local.update { it.copy(thread = emptyList(), actionableTurnId = null, composerOpen = false) }
-    }
-
-    /** A tap on a permission card's Allow once / Always allow / Deny. */
-    fun onPermissionChoice(turnId: Long, choice: PermissionChoice) {
-        val stream = streamCard(turnId) ?: return
-        if (!stream.running || stream.toolCard != null) return
-        val prompt = stream.permission ?: return
-        if (prompt.answer != null) return
-        // A tap right as the prompt appears (or the next one slides in) was aimed at something else.
-        val now = uptimeMs()
-        if (now - prompt.shownAtMs < PERMISSION_ARM_MS) return
-        val (optionId, rememberKey, answer) = when (choice) {
-            PermissionChoice.ONCE -> Triple(prompt.allowOnceId ?: return, null, "Allowed once")
-            PermissionChoice.ALWAYS -> {
-                val key = prompt.alwaysKey ?: return
-                if (prompt.allowOnceId == null) return
-                Triple(prompt.allowOnceId, key, "Always allowed ${prompt.alwaysLabel ?: key}")
-            }
-            PermissionChoice.DENY -> Triple(prompt.denyId, null, "Denied")
-        }
-        updateStream(turnId) { s ->
-            s.copy(permissions = s.permissions.map { p -> if (p === prompt) p.copy(answer = answer) else p })
-        }
-        viewModelScope.launch { engine.answerPermission(turnId, prompt.req, optionId, rememberKey) }
-        val updated = streamCard(turnId)
-        if (updated != null && updated.permissions.none { it.answer == null } && updated.toolCard == null) {
-            processNextTool(turnId, updated.input)
-        }
     }
 
     /** Re-runs a failed streamed turn with the same input, in the same card. */
@@ -828,27 +639,13 @@ class HomeViewModel(
         }
     }
 
-    /** The brain chip; saved to settings and used from the next turn on. */
-    fun selectBrain(brain: Brain) {
-        viewModelScope.launch { settingsRepository.setBrain(brain) }
-    }
-
-    fun onAskGemini() {
-        systemActions.askGemini()
-    }
-
-    fun onSendToClaude(text: String = ((local.value.thread.lastOrNull() as? ThreadItem.AgentItem)?.card as? AgentCard.Fallback)?.input ?: local.value.query) {
-        systemActions.sendToClaude(text)
-    }
-
     /** Runs [input] through the engine and folds its events into this turn's card. */
     private fun runTurn(turnId: Long, input: String, history: List<ChatTurn>) {
         clearMarkdownState(turnId)
         engineTurns += turnId
         launchTurnJob(turnId) {
             try {
-                val brain = settingsRepository.settings.first().brain
-                engine.run(turnId, input, brain, history).collect { ev -> onTurnEvent(turnId, input, ev) }
+                engine.run(turnId, input, history).collect { ev -> onTurnEvent(turnId, input, ev) }
             } finally {
                 // Not if a retry already replaced this turn's job.
                 val current = turnJobs[turnId]
@@ -897,31 +694,6 @@ class HomeViewModel(
                     updateStream(turnId, input) { it }
                 }
             }
-            is TurnEvent.Thought -> updateStream(turnId, input) { it.copy(thoughts = it.thoughts + ev.text) }
-            is TurnEvent.Progress -> updateStream(turnId, input) { s ->
-                val row = ProgressRow(ev.id, ev.title, ev.status)
-                val at = s.progress.indexOfFirst { it.id == ev.id }
-                s.copy(progress = if (at < 0) s.progress + row else s.progress.toMutableList().apply { this[at] = row })
-            }
-            is TurnEvent.Media -> withContext(io) { chatMediaOf(ev.block) }?.let { item ->
-                updateStream(turnId, input) { s ->
-                    if (item is ChatMedia.File && s.media.any {
-                            it is ChatMedia.File && normalizedPathKey(it.model.path) == normalizedPathKey(item.model.path)
-                        }
-                    ) {
-                        s
-                    } else {
-                        s.copy(media = s.media + item)
-                    }
-                }
-            }
-            is TurnEvent.Permission -> {
-                // Queue it: the agent waits on every request, so none may be dropped.
-                updateStream(turnId, input) { s ->
-                    s.copy(permissions = s.permissions + permissionPromptOf(ev))
-                }
-                if (streamCard(turnId)?.toolCard == null) setActionable(turnId)
-            }
             is TurnEvent.ToolRequest -> {
                 val pending = PendingTool(ev.call, ev.reply, requireConfirm = ev.requireConfirm, accepted = ev.accepted)
                 pending.onReplyDispose = ev.reply.invokeOnCompletion {
@@ -936,8 +708,7 @@ class HomeViewModel(
                     }
                 }
                 toolQueues.getOrPut(turnId) { ArrayDeque() }.addLast(pending)
-                val waitingOnPerm = (card as? AgentCard.Stream)?.permissions?.any { it.answer == null } == true
-                if (activeTools.containsKey(turnId) || waitingOnPerm) {
+                if (activeTools.containsKey(turnId)) {
                     updateToolQueueCount(turnId)
                 } else {
                     processNextTool(turnId, input)
@@ -1019,13 +790,12 @@ class HomeViewModel(
             override fun equals(other: Any?): Boolean = other is Tool && card === other.card
             override fun hashCode(): Int = System.identityHashCode(card)
         }
-        data class Permission(val requestId: JsonElement) : VisiblePrompt
     }
 
     private fun visiblePromptOf(stream: AgentCard.Stream): VisiblePrompt? = when {
         !stream.running -> null
         stream.toolCard != null -> VisiblePrompt.Tool(stream.toolCard)
-        else -> stream.permissions.firstOrNull { it.answer == null }?.let { VisiblePrompt.Permission(it.req.requestId) }
+        else -> null
     }
 
     private fun stampVisible(prev: AgentCard.Stream, next: AgentCard.Stream): AgentCard.Stream {
@@ -1035,19 +805,6 @@ class HomeViewModel(
         val now = uptimeMs()
         return when (nextVisible) {
             is VisiblePrompt.Tool -> next.copy(toolCardShownAtMs = now)
-            is VisiblePrompt.Permission -> {
-                var stamped = false
-                next.copy(
-                    permissions = next.permissions.map { p ->
-                        if (!stamped && p.answer == null && p.req.requestId == nextVisible.requestId) {
-                            stamped = true
-                            p.copy(shownAtMs = now)
-                        } else {
-                            p
-                        }
-                    },
-                )
-            }
             null -> next
         }
     }
@@ -1153,7 +910,6 @@ class HomeViewModel(
                 val finalText = buffered ?: c.text
                 // Never leave stale prefix blocks hiding unparsed trailing text when stopped mid-throttle.
                 val finalBlocks = if (alreadyParsed == finalText) c.blocks else MdBlockList()
-                val prompts = c.permissions.map { p -> if (p.answer == null) p.copy(answer = CANCELLED_TEXT) else p }
                 setAgentCard(
                     turnId,
                     c.copy(
@@ -1161,7 +917,6 @@ class HomeViewModel(
                         blocks = finalBlocks,
                         running = false,
                         status = STOPPED_TEXT,
-                        permissions = prompts,
                         toolCard = null,
                         queuedTools = 0,
                     ),
@@ -1194,8 +949,6 @@ class HomeViewModel(
 
     private fun processNextTool(turnId: Long, input: String) {
         if (activeTools.containsKey(turnId)) return
-        val stream = streamCard(turnId)
-        if (stream != null && stream.permissions.any { it.answer == null }) return
         val queue = toolQueues[turnId] ?: return
         while (queue.isNotEmpty()) {
             val next = queue.removeFirst()
@@ -1206,23 +959,23 @@ class HomeViewModel(
             }
             activeTools[turnId] = next
             updateToolQueueCount(turnId)
-            launchMcpToolJob(turnId, input, next) {
-                val step = prepareMcpCall(next.call)
+            launchToolJob(turnId, input, next) {
+                val step = prepareToolCall(next.call)
                 if (next.reply.isCompleted || !isStreamOrWorking(turnId)) {
-                    completeActiveTool(turnId, input, next, McpToolResult(USER_CANCELLED, isError = true))
-                    return@launchMcpToolJob
+                    completeActiveTool(turnId, input, next, ToolResult(USER_CANCELLED, isError = true))
+                    return@launchToolJob
                 }
-                resolveMcpStep(turnId, input, next, step)
+                resolveToolStep(turnId, input, next, step)
             }
             return
         }
         toolQueues.remove(turnId)
     }
 
-    private suspend fun prepareMcpCall(call: ToolCall): PreparedStep =
+    private suspend fun prepareToolCall(call: ToolCall): PreparedStep =
         toolExecutor.prepare(listOf(call), clock()).firstOrNull() ?: PreparedStep.Unavailable("Can't do that")
 
-    private suspend fun resolveMcpStep(
+    private suspend fun resolveToolStep(
         turnId: Long,
         input: String,
         pending: PendingTool,
@@ -1239,7 +992,7 @@ class HomeViewModel(
                     )
                     showToolCard(turnId, input, perm)
                 } else {
-                    completeActiveTool(turnId, input, pending, McpToolResult(step.message, isError = true))
+                    completeActiveTool(turnId, input, pending, ToolResult(step.message, isError = true))
                 }
             }
             is PreparedStep.ChooseContact -> {
@@ -1264,9 +1017,9 @@ class HomeViewModel(
                 } else if (pending.reply.isCompleted) {
                     finishActiveTool(turnId, input)
                 } else {
-                    val text = runMcpSteps(listOf(step), fallback = step.description)
+                    val text = runToolSteps(listOf(step), fallback = step.description)
                     if (pending.call.tool == "find_files") attachFileCards(turnId, input, text)
-                    completeActiveTool(turnId, input, pending, McpToolResult(text, isError = false))
+                    completeActiveTool(turnId, input, pending, ToolResult(text, isError = false))
                 }
             }
         }
@@ -1298,12 +1051,12 @@ class HomeViewModel(
         }
     }
 
-    private suspend fun runMcpSteps(steps: List<PreparedStep.Ready>, fallback: String): String {
+    private suspend fun runToolSteps(steps: List<PreparedStep.Ready>, fallback: String): String {
         val texts = toolExecutor.runAll(steps)
         return texts.filter { it.isNotBlank() }.joinToString("\n").ifBlank { fallback }
     }
 
-    private fun launchMcpToolJob(
+    private fun launchToolJob(
         turnId: Long,
         input: String,
         pending: PendingTool,
@@ -1316,10 +1069,10 @@ class HomeViewModel(
             } catch (e: CancellationException) {
                 pending.onReplyDispose?.dispose()
                 pending.onReplyDispose = null
-                pending.reply.complete(McpToolResult(USER_CANCELLED, isError = true))
+                pending.reply.complete(ToolResult(USER_CANCELLED, isError = true))
                 throw e
             } catch (_: Throwable) {
-                completeActiveTool(turnId, input, pending, McpToolResult(TOOL_FAILED_TEXT, isError = true))
+                completeActiveTool(turnId, input, pending, ToolResult(TOOL_FAILED_TEXT, isError = true))
             }
         }
     }
@@ -1328,7 +1081,7 @@ class HomeViewModel(
         turnId: Long,
         input: String,
         pending: PendingTool,
-        result: McpToolResult,
+        result: ToolResult,
     ) {
         pending.onReplyDispose?.dispose()
         pending.onReplyDispose = null
@@ -1349,11 +1102,6 @@ class HomeViewModel(
 
     private fun advanceAfterTool(turnId: Long, input: String) {
         updateToolQueueCount(turnId)
-        val stream = streamCard(turnId)
-        if (stream != null && stream.running && stream.permissions.any { it.answer == null }) {
-            setActionable(turnId)
-            return
-        }
         if (!toolQueues[turnId].isNullOrEmpty()) {
             processNextTool(turnId, input)
             return
@@ -1366,27 +1114,23 @@ class HomeViewModel(
         activeTools.remove(turnId)?.let {
             it.onReplyDispose?.dispose()
             it.onReplyDispose = null
-            it.reply.complete(McpToolResult(USER_CANCELLED, isError = true))
+            it.reply.complete(ToolResult(USER_CANCELLED, isError = true))
         }
         toolQueues.remove(turnId)?.forEach {
             it.onReplyDispose?.dispose()
             it.onReplyDispose = null
-            it.reply.complete(McpToolResult(USER_CANCELLED, isError = true))
+            it.reply.complete(ToolResult(USER_CANCELLED, isError = true))
         }
     }
 
     /**
-     * Keeps collecting after cancel(): the engine ends the flow once the agent confirms, so late output
-     * can't leak into the next turn (the card already ignores it). Pending permissions are answered
-     * "cancelled" first. If a flow still hasn't ended after [STOP_BACKSTOP_MS], its collector is dropped.
+     * Keeps collecting after cancel(): the engine ends the flow once generation stops, so late output
+     * can't leak into the next turn (the card already ignores it).
+     * If a flow still hasn't ended after [STOP_BACKSTOP_MS], its collector is dropped.
      */
-    private fun cancelEngineTurns(
-        turnIds: List<Long>,
-        pending: List<Pair<Long, AcpEvent.PermissionRequest>> = emptyList(),
-    ) {
+    private fun cancelEngineTurns(turnIds: List<Long>) {
         val jobs = turnIds.associateWith { turnJobs[it] }
         viewModelScope.launch {
-            for ((turnId, req) in pending) engine.answerPermission(turnId, req, null, null)
             for (turnId in turnIds) engine.cancel(turnId)
             delay(STOP_BACKSTOP_MS)
             for ((turnId, job) in jobs) {
@@ -1396,18 +1140,7 @@ class HomeViewModel(
     }
 
     private suspend fun resolveOutcome(input: String, outcome: AgentOutcome): AgentCard = when (outcome) {
-        is AgentOutcome.Answer -> {
-            val cloudName = if (outcome.canAskCloud) {
-                when (settingsRepository.settings.first().cloudProvider) {
-                    CloudProvider.CLAUDE -> "Claude"
-                    CloudProvider.GEMINI -> "Gemini"
-                    CloudProvider.NONE -> null
-                }
-            } else {
-                null
-            }
-            AgentCard.Answer(outcome.text, outcome.source, outcome.canAskCloud, cloudName, input)
-        }
+        is AgentOutcome.Answer -> AgentCard.Answer(outcome.text, outcome.source, input)
         is AgentOutcome.Failure -> AgentCard.Fallback(outcome.message, input)
         is AgentOutcome.Actions -> resolveSteps(
             input,
@@ -1456,7 +1189,7 @@ class HomeViewModel(
         return AgentCard.Done(texts.filter { it.isNotBlank() }.joinToString("\n"))
     }
 
-    /** A new message (or retry/ask-cloud) stops every running turn; their cards show "Stopped". */
+    /** A new message (or retry) stops every running turn; their cards show "Stopped". */
     private fun supersedeInFlight() {
         val running = local.value.thread.mapNotNull { item ->
             val card = (item as? ThreadItem.AgentItem)?.card
@@ -1536,20 +1269,14 @@ class HomeViewModel(
         thread.indexOfFirst { it is ThreadItem.AgentItem && it.turnId == turnId }
 
     /**
-     * The thread is going away: pending agent permissions are answered "cancelled" (so the agent never
-     * hangs), running engine turns are cancelled, and other work is dropped.
+     * The thread is going away: running engine turns are cancelled and other work is dropped.
      */
     private fun clearJobs() {
         for (turnId in (activeTools.keys + toolQueues.keys + toolJobs.keys).toSet()) {
             cancelTurnTools(turnId)
         }
-        val pending = local.value.thread.flatMap { item ->
-            val stream = (item as? ThreadItem.AgentItem)?.card as? AgentCard.Stream ?: return@flatMap emptyList()
-            if (!stream.running) return@flatMap emptyList()
-            stream.permissions.filter { it.answer == null }.map { item.turnId to it.req }
-        }
         val running = engineTurns.toList()
-        if (pending.isNotEmpty() || running.isNotEmpty()) cancelEngineTurns(running, pending)
+        if (running.isNotEmpty()) cancelEngineTurns(running)
         for (turnId in turnJobs.keys.toList()) {
             if (turnId !in engineTurns) turnJobs.remove(turnId)?.cancel()
         }
@@ -1581,12 +1308,6 @@ class HomeViewModel(
     private fun AgentCard.isPending(): Boolean =
         this is AgentCard.Confirm || this is AgentCard.ChooseContact || this is AgentCard.NeedsPermission
 
-    private fun cloudWorkingLabel(cloudName: String?): String = when (cloudName) {
-        "Claude" -> "Asking Claude…"
-        "Gemini" -> "Asking Gemini (cloud)…"
-        else -> WORKING_TEXT
-    }
-
     private fun historyFrom(items: List<ThreadItem>): List<ChatTurn> = items.mapNotNull { item ->
         when (item) {
             is ThreadItem.UserMsg -> ChatTurn(fromUser = true, text = item.text)
@@ -1597,14 +1318,6 @@ class HomeViewModel(
                 else -> null
             }
         }
-    }
-
-    private fun workingLabel(source: Source): String? = when (source) {
-        Source.NANO -> "Thinking…"
-        Source.CLOUD_CLAUDE -> "Asking Claude…"
-        Source.CLOUD_GEMINI -> "Asking Gemini (cloud)…"
-        Source.AGY -> "Asking agy…"
-        Source.LOCAL -> null
     }
 
     /**
@@ -1714,19 +1427,8 @@ class HomeViewModel(
         else -> card
     }
 
-    private fun restampGuards(stream: AgentCard.Stream, now: Long): AgentCard.Stream {
-        var next = stream
-        if (next.toolCard != null) next = next.copy(toolCardShownAtMs = now)
-        val firstUnanswered = next.permissions.indexOfFirst { it.answer == null }
-        if (firstUnanswered >= 0) {
-            next = next.copy(
-                permissions = next.permissions.mapIndexed { idx, p ->
-                    if (idx == firstUnanswered) p.copy(shownAtMs = now) else p
-                },
-            )
-        }
-        return next
-    }
+    private fun restampGuards(stream: AgentCard.Stream, now: Long): AgentCard.Stream =
+        if (stream.toolCard != null) stream.copy(toolCardShownAtMs = now) else stream
 
     /** Clears query, drawer, chip and menu; optionally clears the chat thread. */
     private fun reset(clearThread: Boolean) {
@@ -1766,11 +1468,8 @@ class HomeViewModel(
                     settingsRepository = AppGraph.settingsRepository,
                     appActions = AppGraph.appLauncher,
                     launchStats = AppGraph.launchStats,
-                    commandRouter = AppGraph.commandRouter,
                     toolExecutor = AppGraph.toolExecutor,
-                    systemActions = AppGraph.systemActions,
                     engine = AppGraph.turnEngine,
-                    relayHealth = AppGraph.relayManager.health,
                     phoneBrainMissing = AppGraph.phoneBrainMissing,
                 ) as T
         }

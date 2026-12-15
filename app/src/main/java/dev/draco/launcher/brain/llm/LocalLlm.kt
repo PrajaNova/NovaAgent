@@ -63,7 +63,7 @@ interface LocalLlm {
 }
 
 /**
- * Typed failures surfaced to the brain/UI ("Download the phone brain in Settings", etc.). Opts out of
+ * Typed failures surfaced to the brain/UI ("Download the phone brain", etc.). Opts out of
  * coroutine stack-trace recovery so callers always get the original instance with its real cause.
  */
 @OptIn(ExperimentalCoroutinesApi::class)

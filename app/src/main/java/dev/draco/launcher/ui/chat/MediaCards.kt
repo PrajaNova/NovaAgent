@@ -33,7 +33,6 @@ import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -74,33 +73,21 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import dev.draco.launcher.agent.acp.ContentBlock
 import dev.draco.launcher.ui.glass.GlassIcons
 import dev.draco.launcher.ui.glass.PillButton
 import dev.draco.launcher.ui.theme.LocalGlass
 import java.io.File
-import java.net.URI
-import java.util.Base64
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 const val FILE_PROVIDER_AUTHORITY = "dev.draco.launcher.files"
-const val MAX_IMAGE_BASE64_BYTES = 10 * 1024 * 1024
 
 /** Media attachment rendered inside a streamed agent reply card. */
 @Immutable
 sealed interface ChatMedia {
     val label: String
-
-    @Immutable
-    data class Image(
-        val mimeType: String,
-        val base64: String,
-    ) : ChatMedia {
-        override val label: String get() = "Image · $mimeType"
-    }
 
     @Immutable
     data class File(
@@ -116,7 +103,6 @@ data class FileCardModel(
     val sizeLabel: String,
     val mime: String,
     val path: String,
-    val agentLabel: String? = null,
 )
 
 enum class FileKind { IMAGE, PDF, TEXT, AUDIO, VIDEO, ARCHIVE, OTHER }
@@ -127,32 +113,6 @@ sealed interface ImageResult {
     data class Ok(val bitmap: Bitmap) : ImageResult
     data object TooLarge : ImageResult
     data object Invalid : ImageResult
-}
-
-/** Converts an ACP [ContentBlock] into a [ChatMedia] card item, or null for text/unknown blocks. */
-fun chatMediaOf(block: ContentBlock): ChatMedia? = when (block) {
-    is ContentBlock.Image -> ChatMedia.Image(
-        mimeType = block.mimeType.ifBlank { "image/png" },
-        base64 = block.base64,
-    )
-    is ContentBlock.ResourceLink, is ContentBlock.Resource -> fileCardOf(block)?.let { ChatMedia.File(it) }
-    is ContentBlock.Text, is ContentBlock.Unknown -> null
-}
-
-/** Builds a [FileCardModel] for a local [ContentBlock.ResourceLink] or [ContentBlock.Resource]. */
-fun fileCardOf(block: ContentBlock): FileCardModel? {
-    val (uri, rawName, explicitSize) = when (block) {
-        is ContentBlock.ResourceLink -> Triple(block.uri, block.name, block.size)
-        is ContentBlock.Resource -> Triple(block.uri, "", null)
-        else -> return null
-    }
-    val path = extractLocalPath(uri) ?: return null
-    val canonical = resolveSafeSharedPath(path) ?: return null
-    val name = File(canonical).name.ifBlank { canonical.substringAfterLast('/') }.ifBlank { "file" }
-    val agentLabel = rawName.trim().takeIf { it.isNotEmpty() && it != name }
-    val mime = guessMimeType(name)
-    val sizeLabel = explicitSize?.takeIf { it >= 0L }?.let(::formatFileSize).orEmpty()
-    return FileCardModel(name = name, sizeLabel = sizeLabel, mime = mime, path = path, agentLabel = agentLabel)
 }
 
 /** Extracts unique local `/sdcard/…` and `/storage/emulated/0/…` file cards mentioned in [text]. */
@@ -214,39 +174,6 @@ fun checkFileAvailability(
     return if (!hasAllFilesAccess) FileAvailability.NEEDS_PERMISSION else FileAvailability.UNAVAILABLE
 }
 
-/**
- * Decodes a base64 image (or `data:<mime>;base64,…` URI) with bounds-first downsampling.
- * Inputs larger than [MAX_IMAGE_BASE64_BYTES] return [ImageResult.TooLarge] before allocating pixels.
- */
-fun decodeImage(base64: String, maxPx: Int = 1600): ImageResult {
-    if (maxPx <= 0 || base64.isBlank()) return ImageResult.Invalid
-    val payloadStart = if (base64.startsWith("data:", ignoreCase = true)) {
-        val comma = base64.indexOf(',')
-        if (comma in 0..128 && base64.substring(0, comma).contains(";base64", ignoreCase = true)) {
-            comma + 1
-        } else {
-            return ImageResult.Invalid
-        }
-    } else {
-        0
-    }
-    val payloadLen = base64.length - payloadStart
-    if (payloadLen <= 0) return ImageResult.Invalid
-    if (payloadLen > MAX_IMAGE_BASE64_BYTES) return ImageResult.TooLarge
-
-    val bytes = try {
-        val slice = if (payloadStart == 0) base64 else base64.substring(payloadStart)
-        Base64.getMimeDecoder().decode(slice)
-    } catch (_: IllegalArgumentException) {
-        return ImageResult.Invalid
-    } catch (_: OutOfMemoryError) {
-        return ImageResult.TooLarge
-    }
-    if (bytes.isEmpty()) return ImageResult.Invalid
-
-    return decodeImageBytes(bytes, maxPx)
-}
-
 /** Decodes a local image file with bounds-first downsampling. */
 fun decodeImageFile(path: String, maxPx: Int = 1600): ImageResult {
     if (maxPx <= 0) return ImageResult.Invalid
@@ -268,46 +195,12 @@ fun decodeImageFile(path: String, maxPx: Int = 1600): ImageResult {
     }
 }
 
-private fun decodeImageBytes(bytes: ByteArray, maxPx: Int): ImageResult = try {
-    val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
-    if (opts.outWidth <= 0 || opts.outHeight <= 0) {
-        ImageResult.Invalid
-    } else {
-        opts.inSampleSize = calculateInSampleSize(opts.outWidth, opts.outHeight, maxPx)
-        opts.inJustDecodeBounds = false
-        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
-        if (bmp != null) ImageResult.Ok(bmp) else ImageResult.Invalid
-    }
-} catch (_: OutOfMemoryError) {
-    ImageResult.TooLarge
-}
-
 internal fun calculateInSampleSize(width: Int, height: Int, maxPx: Int): Int {
     var sample = 1
     while (width / sample > maxPx || height / sample > maxPx) {
         sample *= 2
     }
     return sample
-}
-
-private fun extractLocalPath(rawUri: String): String? {
-    val trimmed = rawUri.trim()
-    if (trimmed.isEmpty() || '%' in trimmed || hasControlChar(trimmed)) return null
-    if (trimmed.startsWith("/")) return trimmed
-    if (!trimmed.startsWith("file://", ignoreCase = true)) return null
-    val parsed = try {
-        val uri = URI(trimmed)
-        if (!uri.scheme.equals("file", ignoreCase = true)) return null
-        if (!uri.authority.isNullOrEmpty() || !uri.host.isNullOrEmpty()) return null
-        if (uri.rawQuery != null || uri.rawFragment != null) return null
-        uri.rawPath
-    } catch (_: Exception) {
-        val afterScheme = trimmed.substring("file://".length)
-        if (!afterScheme.startsWith("/") || '?' in afterScheme || '#' in afterScheme) return null
-        afterScheme
-    }
-    return parsed?.takeIf { it.startsWith("/") }
 }
 
 private fun defaultCanonicalPath(file: File): String? =
@@ -514,7 +407,6 @@ fun MediaCardsList(items: List<ChatMedia>, modifier: Modifier = Modifier) {
     ) {
         for (item in items) {
             when (item) {
-                is ChatMedia.Image -> ImageMediaCard(item = item, onOpenViewer = { viewer = it })
                 is ChatMedia.File -> FileMediaCard(model = item.model, onOpenViewer = { viewer = it })
             }
         }
@@ -522,70 +414,6 @@ fun MediaCardsList(items: List<ChatMedia>, modifier: Modifier = Modifier) {
 
     viewer?.let { img ->
         FullScreenImageViewer(image = img, onDismiss = { viewer = null })
-    }
-}
-
-@Composable
-private fun ImageMediaCard(
-    item: ChatMedia.Image,
-    onOpenViewer: (ViewerImage) -> Unit,
-) {
-    val g = LocalGlass.current
-    val shape = RoundedCornerShape(16.dp)
-    val result by produceState<ImageResult?>(initialValue = null, item.base64) {
-        value = withContext(Dispatchers.IO) { decodeImage(item.base64) }
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(g.circle)
-            .border(1.dp, g.circleBorder, shape)
-            .let { mod ->
-                val ok = result as? ImageResult.Ok
-                if (ok != null) {
-                    mod.clickable(role = Role.Image) {
-                        onOpenViewer(ViewerImage(ok.bitmap, item.mimeType, item.label))
-                    }
-                } else {
-                    mod
-                }
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        when (val r = result) {
-            null -> Row(
-                Modifier.padding(14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = g.accent)
-                Spacer(Modifier.width(10.dp))
-                Text("Loading image…", color = g.fgMuted, fontSize = 13.sp)
-            }
-            is ImageResult.TooLarge -> Text(
-                "Image too large",
-                color = g.fgMuted,
-                fontSize = 13.sp,
-                modifier = Modifier.padding(14.dp),
-            )
-            is ImageResult.Invalid -> Text(
-                "Image unavailable",
-                color = g.fgMuted,
-                fontSize = 13.sp,
-                modifier = Modifier.padding(14.dp),
-            )
-            is ImageResult.Ok -> Image(
-                bitmap = r.bitmap.asImageBitmap(),
-                contentDescription = item.label,
-                contentScale = ContentScale.Fit,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 260.dp)
-                    .padding(6.dp)
-                    .clip(RoundedCornerShape(12.dp)),
-            )
-        }
     }
 }
 
@@ -697,15 +525,6 @@ private fun FileMediaCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (!model.agentLabel.isNullOrBlank()) {
-                    Text(
-                        text = model.agentLabel,
-                        color = g.fgMuted,
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
                 val subtitle = listOfNotNull(
                     effectiveSize.takeIf { it.isNotBlank() },
                     shortTypeLabel(kind, model.mime),

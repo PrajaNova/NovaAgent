@@ -5,14 +5,10 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import dev.draco.launcher.agent.AgentOutcome
-import dev.draco.launcher.agent.AgentRouter
 import dev.draco.launcher.agent.ChatTurn
-import dev.draco.launcher.agent.Source
 import dev.draco.launcher.agent.ToolCall
 import dev.draco.launcher.agent.TurnEngine
 import dev.draco.launcher.agent.TurnEvent
-import dev.draco.launcher.agent.acp.AcpEvent
-import dev.draco.launcher.agent.exec.AssistantHandoff
 import dev.draco.launcher.agent.exec.ContactOption
 import dev.draco.launcher.agent.exec.PreparedStep
 import dev.draco.launcher.agent.exec.StepExecutor
@@ -23,7 +19,6 @@ import dev.draco.launcher.apps.AppRepository
 import dev.draco.launcher.apps.FakeAppSource
 import dev.draco.launcher.apps.LaunchStats
 import dev.draco.launcher.apps.appEntryOf
-import dev.draco.launcher.settings.Brain
 import dev.draco.launcher.settings.SettingsRepository
 import java.time.LocalDateTime
 import kotlinx.coroutines.CompletableDeferred
@@ -71,28 +66,22 @@ class HomeViewModelTest {
         override fun uninstall(app: AppEntry) { uninstalled += app }
     }
 
-    private class StubRouter : AgentRouter {
+    private class StubRouter {
         val routed = mutableListOf<String>()
-        override suspend fun route(input: String, history: List<ChatTurn>, onProgress: (Source) -> Unit): AgentOutcome {
+        fun route(input: String): AgentOutcome {
             routed += input
             return AgentOutcome.Failure("stub")
         }
-        override suspend fun askCloud(input: String, history: List<ChatTurn>, onProgress: (Source) -> Unit): AgentOutcome =
-            AgentOutcome.Failure("stub")
     }
 
-    /** The on-device path only: routes through [router] like the real engine does. */
-    private class StubEngine(private val router: AgentRouter) : TurnEngine {
-        override fun run(turnId: Long, input: String, brain: Brain, history: List<ChatTurn>): Flow<TurnEvent> = flow {
-            emit(TurnEvent.LocalOutcome(router.route(input, history) {}))
+    /** Every input gets the same failure outcome from [router]. */
+    private class StubEngine(private val router: StubRouter) : TurnEngine {
+        val runs = mutableListOf<Triple<Long, String, List<ChatTurn>>>()
+        override fun run(turnId: Long, input: String, history: List<ChatTurn>): Flow<TurnEvent> = flow {
+            runs += Triple(turnId, input, history)
+            emit(TurnEvent.LocalOutcome(router.route(input)))
             emit(TurnEvent.Done)
         }
-        override suspend fun answerPermission(
-            turnId: Long,
-            req: AcpEvent.PermissionRequest,
-            optionId: String?,
-            rememberKey: String?,
-        ) = Unit
         override suspend fun cancel(turnId: Long) = Unit
     }
 
@@ -101,11 +90,6 @@ class HomeViewModelTest {
         override fun prepareChosen(call: ToolCall, option: ContactOption): PreparedStep =
             PreparedStep.Unavailable("stub")
         override suspend fun runAll(steps: List<PreparedStep.Ready>): List<String> = emptyList()
-    }
-
-    private class StubHandoff : AssistantHandoff {
-        override fun askGemini() = true
-        override fun sendToClaude(text: String) = true
     }
 
     private val dispatcher = StandardTestDispatcher()
@@ -134,14 +118,15 @@ class HomeViewModelTest {
     @After fun tearDown() { Dispatchers.resetMain() }
 
     private val phoneBrainMissing = MutableStateFlow(false)
+    private val engine by lazy { StubEngine(router) }
 
     private fun TestScope.vm(): HomeViewModel {
         val repo = AppRepository(src, backgroundScope, dispatcher)
         repo.start()
         val vm = HomeViewModel(
             repo, settings, actions, stats,
-            router, StubExecutor(), StubHandoff(),
-            engine = StubEngine(router),
+            StubExecutor(),
+            engine = engine,
             compute = dispatcher,
             phoneBrainMissing = phoneBrainMissing,
         )
@@ -427,17 +412,12 @@ class HomeViewModelTest {
         assertEquals(2, opened)
     }
 
-    @Test fun nudgeShowsWhenPhoneIsSelectedAndTheModelIsMissing() = runTest(dispatcher) {
+    @Test fun nudgeShowsWhenTheModelIsMissing() = runTest(dispatcher) {
         phoneBrainMissing.value = true
         val vm = vm()
         assertTrue(vm.state.value.phoneBrainNudge)
 
         phoneBrainMissing.value = false; runCurrent()
-        assertFalse(vm.state.value.phoneBrainNudge)
-
-        phoneBrainMissing.value = true
-        settings.setCloudAgent(true)
-        settings.setBrain(Brain.AGY); runCurrent()
         assertFalse(vm.state.value.phoneBrainNudge)
     }
 
@@ -447,7 +427,7 @@ class HomeViewModelTest {
         repo.start()
         val vm = HomeViewModel(
             repo, settings, actions, stats,
-            router, StubExecutor(), StubHandoff(),
+            StubExecutor(),
             engine = StubEngine(router),
             compute = dispatcher,
             phoneBrainMissing = flow {
@@ -462,5 +442,13 @@ class HomeViewModelTest {
 
         gate.complete(Unit); runCurrent()
         assertTrue(vm.state.value.phoneBrainNudge)
+    }
+
+    @Test fun everyTurnRunsOnThePhoneBrain() = runTest(dispatcher) {
+        val vm = vm()
+        vm.openComposer(); vm.onQueryChange("what is the capital of France"); runCurrent()
+        vm.onSubmit(); runCurrent()
+        assertEquals(listOf("what is the capital of France"), engine.runs.map { it.second })
+        assertEquals(emptyList<ChatTurn>(), engine.runs.single().third)
     }
 }

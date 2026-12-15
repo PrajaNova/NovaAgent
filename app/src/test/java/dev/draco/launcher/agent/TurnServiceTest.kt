@@ -19,37 +19,37 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 
 @RunWith(RobolectricTestRunner::class)
-class AgentServiceTest {
+class TurnServiceTest {
     private val turns = MutableStateFlow<Set<Long>>(emptySet())
     private val awaiting = MutableStateFlow(false)
     private var stopCalls = 0
 
     @Before fun setUp() {
-        AgentService.activeTurns = { turns }
-        AgentService.awaitingApproval = { awaiting }
-        AgentService.stopAll = { stopCalls++ }
+        TurnService.activeTurns = { turns }
+        TurnService.awaitingApproval = { awaiting }
+        TurnService.stopAll = { stopCalls++ }
     }
 
     @After fun tearDown() {
-        AgentService.resetSources()
+        TurnService.resetSources()
     }
 
     private fun idle() = shadowOf(Looper.getMainLooper()).idle()
 
     @Test fun stopsItselfWhenNoTurnIsActive() {
-        val service = Robolectric.buildService(AgentService::class.java, Intent()).create().startCommand(0, 1).get()
+        val service = Robolectric.buildService(TurnService::class.java, Intent()).create().startCommand(0, 1).get()
         idle()
         assertTrue(shadowOf(service).isStoppedBySelf)
     }
 
     @Test fun showsWorkingNotificationWhileTurnActiveThenStops() {
         turns.value = setOf(1L)
-        val service = Robolectric.buildService(AgentService::class.java, Intent()).create().startCommand(0, 1).get()
+        val service = Robolectric.buildService(TurnService::class.java, Intent()).create().startCommand(0, 1).get()
         idle()
         val shadow = shadowOf(service)
         assertFalse(shadow.isStoppedBySelf)
         val n = shadow.lastForegroundNotification
-        assertEquals("Draco is working", n.extras.getString(Notification.EXTRA_TITLE))
+        assertEquals("Draco is replying", n.extras.getString(Notification.EXTRA_TITLE))
         assertEquals("Stop", n.actions.single().title.toString())
 
         turns.value = emptySet()
@@ -59,19 +59,19 @@ class AgentServiceTest {
 
     @Test fun stopActionCancelsAllTurns() {
         turns.value = setOf(1L)
-        Robolectric.buildService(AgentService::class.java, Intent().setAction(AgentService.ACTION_STOP))
+        Robolectric.buildService(TurnService::class.java, Intent().setAction(TurnService.ACTION_STOP))
             .create()
             .startCommand(0, 1)
         idle()
         assertEquals(1, stopCalls)
     }
 
-    @Test fun notificationAsksForApprovalWhilePermissionPending() {
+    @Test fun notificationAsksForApprovalWhileToolCardWaits() {
         turns.value = setOf(1L)
-        Robolectric.buildService(AgentService::class.java, Intent()).create().startCommand(0, 1)
+        Robolectric.buildService(TurnService::class.java, Intent()).create().startCommand(0, 1)
         idle()
         val nm = RuntimeEnvironment.getApplication().getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        fun title() = shadowOf(nm).getNotification(AgentService.NOTIFICATION_ID).extras.getString(Notification.EXTRA_TITLE)
+        fun title() = shadowOf(nm).getNotification(TurnService.NOTIFICATION_ID).extras.getString(Notification.EXTRA_TITLE)
 
         awaiting.value = true
         idle()
@@ -79,6 +79,6 @@ class AgentServiceTest {
 
         awaiting.value = false
         idle()
-        assertEquals("Draco is working", title())
+        assertEquals("Draco is replying", title())
     }
 }

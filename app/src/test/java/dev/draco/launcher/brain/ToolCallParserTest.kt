@@ -18,7 +18,7 @@ class ToolCallParserTest {
             ToolCall("set_timer", mapOf("seconds" to "60", "loud" to "true")),
             ToolCallParser.parse("""{"name":"set_timer","arguments":{"seconds":60,"loud":true}}"""),
         )
-        // Null optional args are dropped, like the MCP path.
+        // Null optional args are dropped.
         assertEquals(ToolCall("list_notes", emptyMap()), ToolCallParser.parse("""{"name":"list_notes","arguments":{"x":null}}"""))
     }
 

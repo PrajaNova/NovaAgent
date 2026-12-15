@@ -1,7 +1,6 @@
 package dev.draco.launcher.brain
 
 import dev.draco.launcher.agent.AgentOutcome
-import dev.draco.launcher.agent.AgentRouter
 import dev.draco.launcher.agent.ChatTurn
 import dev.draco.launcher.agent.LocalParser
 import dev.draco.launcher.agent.Source
@@ -37,24 +36,9 @@ class PhoneBrainTest {
     private val parser = LocalParser({ emptyList() }, registry)
     private val modelFile = File("/models/qwen.litertlm")
 
-    private class FakeFallback(val outcome: AgentOutcome = AgentOutcome.Answer("nano says hi", Source.NANO, false)) :
-        AgentRouter {
-        val calls = mutableListOf<Pair<String, List<ChatTurn>>>()
-
-        override suspend fun route(input: String, history: List<ChatTurn>, onProgress: (Source) -> Unit): AgentOutcome {
-            calls += input to history
-            onProgress(Source.NANO)
-            return outcome
-        }
-
-        override suspend fun askCloud(input: String, history: List<ChatTurn>, onProgress: (Source) -> Unit) = outcome
-    }
-
     private fun TestScope.brain(
         llm: FakeLlm,
         file: File? = modelFile,
-        fallback: AgentRouter? = null,
-        nanoAvailable: Boolean = false,
         contextTokens: Int = 2048,
         maxTokens: Int = 512,
     ): PhoneBrain {
@@ -69,8 +53,6 @@ class PhoneBrainTest {
             parser = parser,
             slot = slot,
             clock = { now },
-            fallback = fallback,
-            fallbackAvailable = { nanoAvailable },
             contextTokens = contextTokens,
             maxTokens = maxTokens,
             // Chat-only: tool schema budgets are covered in PhoneBrainToolsTest.
@@ -179,13 +161,13 @@ class PhoneBrainTest {
     }
 
     @Test
-    fun notDownloadedShowsTheDownloadCardWithASettingsAction() = runTest {
+    fun noModelSaysDownloadThePhoneBrain() = runTest {
         val llm = FakeLlm()
-        val events = brain(llm, file = null).run(1L, "hello", emptyList()).toList()
+        val events = brain(llm, file = null).run(1L, "hello", turns(2)).toList()
 
         assertEquals(
             listOf(
-                TurnEvent.Failed(PhoneBrain.DOWNLOAD_MESSAGE, retryable = false, action = TurnAction.OPEN_PHONE_BRAIN_SETTINGS),
+                TurnEvent.Failed("Download the phone brain", retryable = false, action = TurnAction.OPEN_PHONE_BRAIN_SETTINGS),
             ),
             events,
         )
@@ -193,35 +175,14 @@ class PhoneBrainTest {
     }
 
     @Test
-    fun notDownloadedFallsBackToNanoWhenNanoIsAvailable() = runTest {
+    fun localParserStillWorksWithoutModel() = runTest {
         val llm = FakeLlm()
-        val fallback = FakeFallback()
-        val history = turns(2)
-        val events = brain(llm, file = null, fallback = fallback, nanoAvailable = true).run(1L, "hello", history).toList()
+        val events = brain(llm, file = null).run(1L, "set a timer for 1 minute", emptyList()).toList()
 
-        assertEquals(listOf("hello" to history), fallback.calls)
-        assertEquals(TurnEvent.LocalOutcome(fallback.outcome), events[events.size - 2])
+        val outcome = (events[0] as TurnEvent.LocalOutcome).outcome as AgentOutcome.Actions
+        assertEquals("set_timer", outcome.calls.single().tool)
         assertEquals(TurnEvent.Done, events.last())
         assertEquals(0, llm.loads)
-    }
-
-    @Test
-    fun nanoIsNotUsedWhenTheModelIsDownloaded() = runTest {
-        val llm = FakeLlm()
-        val fallback = FakeFallback()
-        brain(llm, fallback = fallback, nanoAvailable = true).run(1L, "hello", emptyList()).toList()
-
-        assertTrue(fallback.calls.isEmpty())
-        assertEquals(1, llm.requests.size)
-    }
-
-    @Test
-    fun notDownloadedWithNanoUnavailableShowsTheCardNotNano() = runTest {
-        val fallback = FakeFallback()
-        val events = brain(FakeLlm(), file = null, fallback = fallback, nanoAvailable = false).run(1L, "hi", emptyList()).toList()
-
-        assertTrue(fallback.calls.isEmpty())
-        assertEquals(TurnAction.OPEN_PHONE_BRAIN_SETTINGS, (events.single() as TurnEvent.Failed).action)
     }
 
     @Test

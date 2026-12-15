@@ -27,11 +27,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
 /**
- * Foreground service that keeps agent turns alive while Draco is in the background
- * (for example when the agent opens another app). Runs while [AgentEngine.activeTurns] is non-empty.
+ * Foreground service that keeps a phone-brain reply running while Draco is in the background
+ * (for example after `open_app` or `open_file`). Runs while [AgentEngine.activeTurns] is non-empty.
  * Its notification's "Stop" action cancels every running turn.
  */
-class AgentService : Service() {
+class TurnService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var watcher: Job? = null
     private var approvalWatcher: Job? = null
@@ -117,7 +117,7 @@ class AgentService : Service() {
         val stop = PendingIntent.getService(
             this,
             1,
-            Intent(this, AgentService::class.java).setAction(ACTION_STOP),
+            Intent(this, TurnService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
@@ -132,10 +132,10 @@ class AgentService : Service() {
     }
 
     companion object {
-        private const val TAG = "DracoAgentService"
+        private const val TAG = "DracoTurnService"
         private const val CHANNEL_ID = "agent_work"
         @VisibleForTesting internal const val NOTIFICATION_ID = 4201
-        private const val TITLE_WORKING = "Draco is working"
+        private const val TITLE_WORKING = "Draco is replying"
         private const val TITLE_APPROVAL = "Draco needs your approval"
         const val ACTION_STOP = "dev.draco.launcher.agent.STOP"
 
@@ -151,7 +151,7 @@ class AgentService : Service() {
         @VisibleForTesting
         internal var stopAll: suspend () -> Unit = DEFAULT_STOP_ALL
 
-        /** True while a turn waits on a permission answer; swapped in tests. */
+        /** True while a turn shows a tool card waiting for a tap; swapped in tests. */
         @VisibleForTesting
         internal var awaitingApproval: () -> StateFlow<Boolean> = DEFAULT_AWAITING_APPROVAL
 
@@ -165,11 +165,11 @@ class AgentService : Service() {
         /** Starts the service (once per turn); a no-op when Android refuses (for example from the background). */
         fun start(context: Context) {
             try {
-                ContextCompat.startForegroundService(context, Intent(context, AgentService::class.java))
+                ContextCompat.startForegroundService(context, Intent(context, TurnService::class.java))
             } catch (e: ForegroundServiceStartNotAllowedException) {
-                Log.w(TAG, "Can't start agent service now", e)
+                Log.w(TAG, "Can't start the turn service now", e)
             } catch (e: IllegalStateException) {
-                Log.w(TAG, "Can't start agent service now", e)
+                Log.w(TAG, "Can't start the turn service now", e)
             }
         }
     }

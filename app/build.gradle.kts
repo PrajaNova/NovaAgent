@@ -89,9 +89,7 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
 
     implementation(libs.kotlinx.serialization.json)
-    implementation(libs.mlkit.genai.prompt)
     implementation(libs.okhttp)
-    implementation(libs.anthropic.java)
     implementation(libs.commons.compress)
     implementation(libs.litertlm.android)
     implementation(libs.shizuku.api)

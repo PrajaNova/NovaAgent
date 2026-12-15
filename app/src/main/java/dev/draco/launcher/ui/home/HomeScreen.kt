@@ -84,9 +84,7 @@ import dev.draco.launcher.agent.TurnAction
 import dev.draco.launcher.agent.exec.ContactOption
 import dev.draco.launcher.agent.exec.SystemActions
 import dev.draco.launcher.apps.AppEntry
-import dev.draco.launcher.agent.relay.RelayHealth
 import dev.draco.launcher.apps.AppIconLoader
-import dev.draco.launcher.settings.Brain
 import dev.draco.launcher.settings.MAX_FAVORITES
 import dev.draco.launcher.ui.glass.AppTile
 import dev.draco.launcher.ui.glass.Backdrop
@@ -124,7 +122,6 @@ fun HomeScreen(
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val haze = rememberHazeState()
-    var barMenuOpen by remember { mutableStateOf(false) }
     var voice by remember { mutableStateOf(voiceIfCreated()) }
     val zeroLevel = remember { MutableStateFlow(0f) }
     val voicePhase = voice?.let { it.phase.collectAsState().value } ?: VoicePhase.Idle
@@ -209,7 +206,7 @@ fun HomeScreen(
             input.clearText()
         }
     }
-    val menuOpen = state.menuFor != null || barMenuOpen
+    val menuOpen = state.menuFor != null
     LaunchedEffect(state.drawerOpen, state.composerOpen, menuOpen) {
         when {
             // The menu sits at the bottom; drop the keyboard so it isn't hidden behind it.
@@ -240,7 +237,6 @@ fun HomeScreen(
     BackHandler(enabled = state.drawerOpen) { vm.closeDrawer() }
     BackHandler(enabled = state.composerOpen) { vm.closeComposer() }
     BackHandler(enabled = state.menuFor != null) { vm.dismissMenu() }
-    BackHandler(enabled = barMenuOpen) { barMenuOpen = false }
     BackHandler(enabled = talkMode) { voice?.endTalkMode() }
 
     CompositionLocalProvider(LocalHazeState provides haze, LocalAppIconLoader provides iconLoader) {
@@ -275,21 +271,16 @@ fun HomeScreen(
                         onMic = ::onMicTap,
                         onTalkMode = ::onTalkMode,
                         onBargeIn = { voice?.bargeIn() },
-                        onLongPressBar = { barMenuOpen = true },
+                        onLongPressBar = onOpenSettings,
                         onCloseThread = {
                             voice?.stop()
                             vm.closeThread()
                         },
-                        onSelectBrain = vm::selectBrain,
-                        onPermissionChoice = vm::onPermissionChoice,
                         onRetry = vm::onRetry,
-                        onAskCloud = vm::onAskCloud,
                         onConfirm = vm::onConfirm,
                         onCancelCard = vm::onCancelCard,
                         onPickContact = vm::onPickContact,
                         onRequestPermission = onRequestPermission,
-                        onAskGemini = vm::onAskGemini,
-                        onSendToClaude = vm::onSendToClaude,
                         onOpenDrawer = vm::openDrawer,
                         onSwipeDown = {
                             vm.closeComposer()
@@ -315,14 +306,6 @@ fun HomeScreen(
                     onUninstall = vm::uninstall,
                 )
             }
-            if (barMenuOpen) {
-                BarMenu(
-                    onDismiss = { barMenuOpen = false },
-                    onAskGemini = vm::onAskGemini,
-                    onSendToClaude = { vm.onSendToClaude(state.query) },
-                    onSettings = onOpenSettings,
-                )
-            }
             if (talkMode) {
                 TalkScreen(
                     state = state,
@@ -335,15 +318,12 @@ fun HomeScreen(
                     onClose = { voice?.endTalkMode() },
                     onBargeIn = { voice?.bargeIn() },
                     onTapOrb = { voice?.tapMic() },
-                    onAskCloud = vm::onAskCloud,
                     onConfirm = vm::onConfirm,
                     onCancelCard = vm::onCancelCard,
                     onPickContact = vm::onPickContact,
                     onRequestPermission = onRequestPermission,
-                    onAskGemini = vm::onAskGemini,
-                    onSendToClaude = vm::onSendToClaude,
-                    onPermissionChoice = vm::onPermissionChoice,
                     onRetry = vm::onRetry,
+                    onFailureAction = vm::onFailureAction,
                 )
             }
         }
@@ -370,16 +350,11 @@ private fun HomeContent(
     onBargeIn: () -> Unit,
     onLongPressBar: () -> Unit,
     onCloseThread: () -> Unit,
-    onSelectBrain: (Brain) -> Unit,
-    onPermissionChoice: (Long, PermissionChoice) -> Unit,
     onRetry: (Long) -> Unit,
-    onAskCloud: (Long) -> Unit,
     onConfirm: (Long) -> Unit,
     onCancelCard: (Long) -> Unit,
     onPickContact: (Long, ContactOption) -> Unit,
     onRequestPermission: (Long, String) -> Unit,
-    onAskGemini: () -> Unit,
-    onSendToClaude: (String) -> Unit,
     onOpenDrawer: () -> Unit,
     onSwipeDown: () -> Unit,
     onLongPress: () -> Unit,
@@ -417,10 +392,10 @@ private fun HomeContent(
         // A large offset is clamped by the list, which puts the end of the last item in view.
         if (followBottom && state.thread.isNotEmpty()) listState.scrollToItem(state.thread.lastIndex, Int.MAX_VALUE)
     }
-    // A permission prompt is scrolled into view once, then the thread holds still until it's answered,
+    // A tool card is scrolled into view once, then the thread holds still until it's answered,
     // so streamed text can't slide the buttons under a finger.
-    LaunchedEffect(state.permissionPending) {
-        if (state.permissionPending) {
+    LaunchedEffect(state.toolCardPending) {
+        if (state.toolCardPending) {
             if (state.thread.isNotEmpty()) listState.scrollToItem(state.thread.lastIndex, Int.MAX_VALUE)
             followBottom = false
         } else {
@@ -473,15 +448,7 @@ private fun HomeContent(
             }
         }
         if (state.thread.isNotEmpty()) {
-            Spacer(Modifier.height(10.dp))
-            BrainChip(
-                brain = state.settings.brain,
-                choices = state.settings.brainChoices,
-                health = state.relayHealth,
-                onSelect = onSelectBrain,
-                modifier = Modifier.padding(horizontal = 4.dp),
-            )
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(14.dp))
             LazyColumn(
                 state = listState,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -504,14 +471,10 @@ private fun HomeContent(
                         is ThreadItem.AgentItem -> AgentCardView(
                             card = item.card,
                             actionable = item.turnId == state.actionableTurnId,
-                            onAskCloud = { onAskCloud(item.turnId) },
                             onConfirm = { onConfirm(item.turnId) },
                             onCancel = { onCancelCard(item.turnId) },
                             onPickContact = { onPickContact(item.turnId, it) },
                             onRequestPermission = { perm -> onRequestPermission(item.turnId, perm) },
-                            onAskGemini = onAskGemini,
-                            onSendToClaude = onSendToClaude,
-                            onPermissionChoice = { onPermissionChoice(item.turnId, it) },
                             onRetry = { onRetry(item.turnId) },
                             onFailureAction = onFailureAction,
                         )
@@ -581,57 +544,6 @@ private fun HomeContent(
             )
         }
     }
-}
-
-/**
- * "Phone ▾" at the top of an open thread: tap to pick Phone, or Cloud agent (agy) when enabled. The dot shows relay
- * health: green READY, amber STARTING, grey otherwise.
- */
-@Composable
-private fun BrainChip(
-    brain: Brain,
-    choices: List<Brain>,
-    health: RelayHealth,
-    onSelect: (Brain) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val g = LocalGlass.current
-    var open by remember { mutableStateOf(false) }
-    val dot = when (health) {
-        RelayHealth.READY -> Color(0xFF3DD68C)
-        RelayHealth.STARTING -> Color(0xFFF5A524)
-        else -> g.fgMuted.copy(alpha = 0.6f)
-    }
-    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        GlassPill(
-            onClick = { open = !open },
-            contentPadding = PaddingValues(horizontal = 14.dp),
-            modifier = Modifier.semantics { contentDescription = "Brain: ${brainLabel(brain)}, agy relay ${health.name.lowercase()}" },
-        ) {
-            Box(Modifier.size(8.dp).clip(CircleShape).background(dot))
-            Spacer(Modifier.width(8.dp))
-            Text(brainLabel(brain), color = g.fg, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-            Spacer(Modifier.width(4.dp))
-            Text(if (open) "▴" else "▾", color = g.fgMuted, fontSize = 11.sp)
-        }
-        if (open) {
-            for (b in choices) {
-                GlassChip(
-                    text = brainLabel(b),
-                    selected = b == brain,
-                    onClick = {
-                        onSelect(b)
-                        open = false
-                    },
-                )
-            }
-        }
-    }
-}
-
-internal fun brainLabel(brain: Brain): String = when (brain) {
-    Brain.PHONE -> "Phone"
-    Brain.AGY -> "Cloud agent (agy)"
 }
 
 /** Large clock (tap → alarms) and date (tap → calendar). Refreshes on the minute while started. */

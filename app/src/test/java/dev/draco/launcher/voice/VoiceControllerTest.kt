@@ -72,7 +72,6 @@ class VoiceControllerTest {
         val submitted = mutableListOf<String>()
         val confirmed = mutableListOf<Pair<Long, String>>()
         val cancelled = mutableListOf<Pair<Long, String>>()
-        val denied = mutableListOf<Pair<Long, String>>()
         val moreOnScreenTurns = mutableListOf<Long>()
         var visibleCard: VisibleVoiceCard? = null
         var confirmResult = true
@@ -111,11 +110,6 @@ class VoiceControllerTest {
 
         override fun cancelFromVoice(turnId: Long, expectedCardId: String): Boolean {
             cancelled += turnId to expectedCardId
-            return true
-        }
-
-        override fun denyPermissionFromVoice(turnId: Long, expectedCardId: String): Boolean {
-            denied += turnId to expectedCardId
             return true
         }
 
@@ -615,7 +609,7 @@ class VoiceControllerTest {
     }
 
     @Test
-    fun spokenYesWithRiskyPermissionIsNotApprovedAndSpeaksTapMessage() = runTest(dispatcher) {
+    fun spokenYesWithTapOnlyCardIsNotApprovedAndSpeaksTapMessage() = runTest(dispatcher) {
         val host = FakeChatHost()
         val mic = FakeMic()
         val tts = FakeTtsEngine()
@@ -626,7 +620,7 @@ class VoiceControllerTest {
         })
 
         advanceTimeBy(1000)
-        host.visibleCard = VisibleVoiceCard.Permission(turnId = 9L, cardId = "p1", shownAtMs = 0L, risky = true)
+        host.visibleCard = VisibleVoiceCard.Other(turnId = 9L, cardId = "p1", shownAtMs = 0L)
 
         val ch = mic.queueChannel()
         vc.tapMic(); runCurrent()
@@ -1177,7 +1171,6 @@ class VoiceControllerTest {
                 return host.confirmFromVoice(turnId, expectedCardId)
             }
             override fun cancelFromVoice(turnId: Long, expectedCardId: String) = host.cancelFromVoice(turnId, expectedCardId)
-            override fun denyPermissionFromVoice(turnId: Long, expectedCardId: String) = host.denyPermissionFromVoice(turnId, expectedCardId)
             override fun markMoreOnScreen(turnId: Long) = host.markMoreOnScreen(turnId)
         }
         vc = controller(
@@ -1716,7 +1709,7 @@ class VoiceControllerTest {
         })
 
         advanceTimeBy(1000)
-        host.visibleCard = VisibleVoiceCard.Permission(turnId = 9L, cardId = "p-risky", shownAtMs = 0L, risky = true)
+        host.visibleCard = VisibleVoiceCard.Other(turnId = 9L, cardId = "p-risky", shownAtMs = 0L)
         vc.startTalkMode(); runCurrent()
         mic.emitSpeechAndSilence(); runCurrent()
 
@@ -1996,7 +1989,6 @@ class VoiceControllerTest {
             override fun submitFromVoice(text: String) = backing.submitFromVoice(text)
             override fun confirmFromVoice(turnId: Long, expectedCardId: String) = backing.confirmFromVoice(turnId, expectedCardId)
             override fun cancelFromVoice(turnId: Long, expectedCardId: String) = backing.cancelFromVoice(turnId, expectedCardId)
-            override fun denyPermissionFromVoice(turnId: Long, expectedCardId: String) = backing.denyPermissionFromVoice(turnId, expectedCardId)
             override fun markMoreOnScreen(turnId: Long) = backing.markMoreOnScreen(turnId)
         }
         val mic = FakeMic()

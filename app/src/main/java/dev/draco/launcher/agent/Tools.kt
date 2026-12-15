@@ -22,10 +22,10 @@ data class ToolSpec(
 
 data class ToolCall(val tool: String, val args: Map<String, String>)
 
-enum class Source { LOCAL, NANO, CLOUD_GEMINI, CLOUD_CLAUDE, AGY }
+enum class Source { LOCAL }
 
-sealed interface ModelReply {
-    data class Calls(val calls: List<ToolCall>) : ModelReply
-    data class Answer(val text: String) : ModelReply
-    data class Invalid(val reason: String) : ModelReply
+sealed interface AgentOutcome {
+    data class Actions(val calls: List<ToolCall>, val source: Source) : AgentOutcome
+    data class Answer(val text: String, val source: Source) : AgentOutcome
+    data class Failure(val message: String) : AgentOutcome
 }
