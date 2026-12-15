@@ -231,7 +231,7 @@ class LiteRtLlmTest {
         llm.load(model)
 
         try {
-            // ~3 chars per token: 2400 chars ≈ 800 tokens, + 512 reply tokens > 1000.
+            // ~3.5 Latin chars per token: 2400 chars ≈ 686 tokens, + 512 reply tokens > 1000.
             llm.generate(LlmRequest(user = "x".repeat(2_400), maxTokens = 512)).toList()
             fail("expected ContextOverflow")
         } catch (e: LlmError.ContextOverflow) {
@@ -248,7 +248,7 @@ class LiteRtLlmTest {
         val llm = llm(FakeEngineFactory(), contextTokens = 1_000)
         llm.load(model)
         val req = LlmRequest(
-            system = "s".repeat(1_200),
+            system = "s".repeat(1_400),
             history = listOf(LlmTurn(LlmRole.USER, "u".repeat(600)), LlmTurn(LlmRole.MODEL, "m".repeat(600))),
             user = "hi",
             maxTokens = 256,

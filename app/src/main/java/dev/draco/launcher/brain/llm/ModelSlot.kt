@@ -2,7 +2,9 @@ package dev.draco.launcher.brain.llm
 
 import java.io.File
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
@@ -18,6 +20,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** What the phone brain's model slot is doing (drives "Loading the phone brain…" and error cards). */
 sealed interface SlotState {
@@ -34,6 +37,7 @@ sealed interface SlotState {
  * - Stays loaded while the app is in the foreground (warm load is ~6.6 s, cold ~12 s).
  * - After [onBackground], unloads once it has been idle for [BACKGROUND_UNLOAD_MS]; [onForeground]
  *   cancels that. Never unloads mid-generation: the timer restarts when the last generation ends.
+ * - [modelFile] (disk I/O) always runs on [io].
  * - Failures are typed [LlmError]s: [LlmError.NotDownloaded] when [modelFile] returns null,
  *   [LlmError.OutOfMemory], or [LlmError.LoadFailed] (including a [modelFile] that throws). The next
  *   use retries. Generation errors come from [llm], typed by it (GenerationFailed / ContextOverflow).
@@ -44,6 +48,7 @@ class ModelSlot(
     scope: CoroutineScope,
     foreground: Boolean,
     private val backgroundUnloadMs: Long = BACKGROUND_UNLOAD_MS,
+    private val io: CoroutineDispatcher = Dispatchers.IO,
 ) {
     private val jobs = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
     private val lock = Any()
@@ -90,7 +95,7 @@ class ModelSlot(
      */
     suspend fun available(): Boolean =
         llm.loaded || try {
-            modelFile() != null
+            withContext(io) { modelFile() } != null
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -153,7 +158,7 @@ class ModelSlot(
     private suspend fun load() {
         _state.value = SlotState.Loading
         try {
-            val file = modelFile() ?: throw LlmError.NotDownloaded()
+            val file = withContext(io) { modelFile() } ?: throw LlmError.NotDownloaded()
             llm.load(file)
             _state.value = SlotState.Ready(llm.backend)
         } catch (e: CancellationException) {

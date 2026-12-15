@@ -291,6 +291,7 @@ class AgentEngineTest {
             llm = llm,
             scope = backgroundScope,
             foreground = true,
+            io = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler),
         )
         val phone = dev.draco.launcher.brain.PhoneBrain(parser = localParser, slot = slot, clock = { now })
         val engine = AgentEngine(

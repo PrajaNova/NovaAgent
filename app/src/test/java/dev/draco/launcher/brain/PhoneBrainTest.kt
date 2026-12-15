@@ -57,7 +57,13 @@ class PhoneBrainTest {
         contextTokens: Int = 2048,
         maxTokens: Int = 512,
     ): PhoneBrain {
-        val slot = ModelSlot(modelFile = { file }, llm = llm, scope = backgroundScope, foreground = true)
+        val slot = ModelSlot(
+            modelFile = { file },
+            llm = llm,
+            scope = backgroundScope,
+            foreground = true,
+            io = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler),
+        )
         return PhoneBrain(
             parser = parser,
             slot = slot,
@@ -318,5 +324,91 @@ class PhoneBrainTest {
 
         assertTrue(llm.lastScript!!.cancelled)
         assertFalse(events.any { it is TurnEvent.Done || it is TurnEvent.Failed })
+    }
+
+    @Test
+    fun hindiHistoryIsTrimmedToFitWhileEnglishOfTheSameLengthIsNot() = runTest {
+        val hindi = (1..6).map { i -> ChatTurn(fromUser = i % 2 == 1, text = "म".repeat(100)) }
+        val english = (1..6).map { i -> ChatTurn(fromUser = i % 2 == 1, text = "m".repeat(100)) }
+        val llm = FakeLlm()
+        val brain = brain(llm, contextTokens = 1_200, maxTokens = 400)
+
+        brain.run(1L, "मौसम कैसा है", hindi).toList()
+        brain.run(2L, "how is the weather", english).toList()
+
+        assertTrue(llm.requests[0].history.size < 6)
+        assertTrue(llm.requests[0].estimatedPromptTokens() + 400 <= 1_200)
+        assertEquals(6, llm.requests[1].history.size)
+    }
+
+    @Test
+    fun thinkTagsSplitAcrossChunksAreHidden() = runTest {
+        val llm = FakeLlm()
+        llm.script = { TokenScript(listOf("<thi", "nk>reason", "ing</th", "ink>\n\nHello", " world")) }
+        val events = brain(llm).run(1L, "hello", emptyList()).toList()
+
+        val text = events.filterIsInstance<TurnEvent.TextDelta>()
+        assertEquals("Hello world", text.joinToString("") { it.text })
+        assertTrue(text.none { it.text.isEmpty() })
+        assertEquals(TurnEvent.Done, events.last())
+    }
+
+    @Test
+    fun anEmptyThinkPrefixEmitsOnlyTheAnswer() = runTest {
+        val llm = FakeLlm()
+        llm.script = { TokenScript(listOf("<think>\n\n</think>\n\n", "Hi")) }
+        val events = brain(llm).run(1L, "hello", emptyList()).toList()
+
+        assertEquals(listOf(TurnEvent.Status(PhoneBrain.LOADING), TurnEvent.TextDelta("Hi"), TurnEvent.Done), events)
+    }
+
+    @Test
+    fun thinkOnlyOutputThenAnErrorStillAllowsTheRetry() = runTest {
+        var calls = 0
+        val llm = FakeLlm()
+        llm.script = {
+            calls++
+            if (calls == 1) {
+                TokenScript(listOf("<think>\n\n</think>"), failWith = LlmError.GenerationFailed(RuntimeException("native")))
+            } else {
+                TokenScript(listOf("ok"))
+            }
+        }
+        val events = brain(llm).run(1L, "hello", emptyList()).toList()
+
+        assertEquals(2, llm.requests.size)
+        assertEquals(TurnEvent.TextDelta("ok"), events[events.size - 2])
+        assertEquals(TurnEvent.Done, events.last())
+    }
+
+    @Test
+    fun historyIsCleanedMergedAndStartsWithTheUser() = runTest {
+        val llm = FakeLlm()
+        val history = listOf(
+            ChatTurn(false, "hello from before"),
+            ChatTurn(true, "a"),
+            ChatTurn(true, "b"),
+            ChatTurn(false, "The phone brain failed."),
+            ChatTurn(false, PhoneBrain.LOADING),
+            ChatTurn(false, PhoneBrain.GENERATION_FAILED),
+            ChatTurn(false, "x"),
+            ChatTurn(false, "y"),
+        )
+        brain(llm).run(1L, "why is the sky blue", history).toList()
+
+        assertEquals(
+            listOf(LlmTurn(LlmRole.USER, "a\nb"), LlmTurn(LlmRole.MODEL, "x\ny")),
+            llm.requests.single().history,
+        )
+    }
+
+    @Test
+    fun contextOverflowAfterTextEndsWithAnEllipsis() = runTest {
+        val llm = FakeLlm()
+        llm.script = { TokenScript(listOf("Hal"), failWith = LlmError.ContextOverflow(null, null)) }
+        val events = brain(llm).run(1L, "hello", emptyList()).toList()
+
+        assertEquals(listOf(TurnEvent.TextDelta("Hal"), TurnEvent.TextDelta("…"), TurnEvent.Done), events.takeLast(3))
+        assertEquals(1, llm.requests.size)
     }
 }

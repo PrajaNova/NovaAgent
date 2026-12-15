@@ -31,6 +31,7 @@ class ModelSlotTest {
         llm = llm,
         scope = backgroundScope,
         foreground = foreground,
+        io = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler),
     )
 
     private val ask = LlmRequest(user = "hi")
@@ -400,5 +401,27 @@ class ModelSlotTest {
     fun availableReflectsTheModelFile() = runTest {
         assertTrue(slot(FakeLlm()).available())
         assertFalse(slot(FakeLlm(), file = null).available())
+    }
+
+    @Test
+    fun modelFileIsLookedUpOnTheIoDispatcher() = runTest {
+        val io = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler, name = "io")
+        val seen = mutableListOf<kotlin.coroutines.ContinuationInterceptor?>()
+        val slot = ModelSlot(
+            modelFile = {
+                seen += kotlinx.coroutines.currentCoroutineContext()[kotlin.coroutines.ContinuationInterceptor]
+                modelFile
+            },
+            llm = FakeLlm(),
+            scope = backgroundScope,
+            foreground = true,
+            io = io,
+        )
+
+        assertTrue(slot.available())
+        slot.warmUp()
+
+        assertEquals(2, seen.size)
+        seen.forEach { assertSame(io, it) }
     }
 }

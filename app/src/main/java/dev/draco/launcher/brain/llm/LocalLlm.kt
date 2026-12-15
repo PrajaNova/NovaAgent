@@ -87,17 +87,32 @@ sealed class LlmError(message: String, cause: Throwable? = null) :
 }
 
 /**
- * Rough prompt size in tokens: ~3 characters per token (Qwen3's tokenizer averages 3–4 for English; less
- * for Devanagari, so this leans high) plus a few template tokens per message. It under-counts JSON
- * (tool schemas and tool calls tokenise at well under 3 chars/token), so re-tune it in Task 4.
+ * Rough prompt size in tokens, per script: Latin text (≤ U+024F: English, Hinglish, digits, ASCII
+ * punctuation) averages ~3.5 characters per token in Qwen3's tokenizer, while Devanagari and other
+ * non-Latin scripts get close to one token per code point. Plus a few template tokens per message.
+ * It under-counts JSON (tool schemas and tool calls), so re-tune it in Task 4.
  */
 fun LlmRequest.estimatedPromptTokens(): Int {
-    val chars = (system?.length ?: 0) + history.sumOf { it.text.length } + user.length
+    var latin = 0
+    var other = 0
+    fun count(text: String) {
+        var i = 0
+        while (i < text.length) {
+            val cp = text.codePointAt(i)
+            if (cp <= LATIN_MAX_CODE_POINT) latin++ else other++
+            i += Character.charCount(cp)
+        }
+    }
+    system?.let(::count)
+    history.forEach { count(it.text) }
+    count(user)
     val messages = history.size + 1 + if (system != null) 1 else 0
-    return (chars + CHARS_PER_TOKEN - 1) / CHARS_PER_TOKEN + messages * TEMPLATE_TOKENS_PER_MESSAGE
+    // ceil(latin / 3.5) in integers.
+    return (latin * 2 + 6) / 7 + other + messages * TEMPLATE_TOKENS_PER_MESSAGE
 }
 
-private const val CHARS_PER_TOKEN = 3
+/** End of Latin Extended-B; anything above (Devanagari U+0900…, CJK, emoji) counts ~1 token per code point. */
+private const val LATIN_MAX_CODE_POINT = 0x024F
 private const val TEMPLATE_TOKENS_PER_MESSAGE = 4
 
 /** Maps a runtime throwable to a typed [LlmError]; LiteRT-LM reports a full context window by message. */

@@ -1,5 +1,6 @@
 package dev.draco.launcher.brain
 
+import dev.draco.launcher.agent.AgentEngine
 import dev.draco.launcher.agent.AgentOutcome
 import dev.draco.launcher.agent.AgentRouter
 import dev.draco.launcher.agent.ChatTurn
@@ -65,45 +66,78 @@ class PhoneBrain(
         var reloading = false
         while (true) {
             if (reloading || slot.state.value !is SlotState.Ready) emit(TurnEvent.Status(LOADING))
+            // "emitted" means visible text reached the screen; hidden <think> output doesn't count, so a
+            // think-only attempt that then fails can still be retried.
             var emitted = false
+            val think = ThinkFilter()
+            suspend fun show(text: String) {
+                if (text.isEmpty()) return
+                emitted = true
+                emit(TurnEvent.TextDelta(text))
+            }
             val error = try {
                 slot.generate(LlmRequest(system = system, history = turns, user = input, maxTokens = maxTokens))
-                    .collect { chunk ->
-                        emitted = true
-                        emit(TurnEvent.TextDelta(chunk))
-                    }
+                    .collect { chunk -> show(think.feed(chunk)) }
+                show(think.flush())
                 null
             } catch (e: LlmError) {
                 e
             }
-            when {
-                error == null -> return@flow emit(TurnEvent.Done)
-                // Text is on screen: keep it. A full context mid-answer just ends the answer.
-                emitted -> return@flow emit(
-                    if (error is LlmError.ContextOverflow) TurnEvent.Done else TurnEvent.Failed(GENERATION_FAILED, retryable = true),
-                )
-                error is LlmError.ContextOverflow -> {
+            if (error == null) return@flow emit(TurnEvent.Done)
+            if (emitted) {
+                // Text is on screen: keep it. A full context mid-answer ends the answer, marked as cut short.
+                if (error is LlmError.ContextOverflow) {
+                    emit(TurnEvent.TextDelta(CUT_SHORT))
+                    return@flow emit(TurnEvent.Done)
+                }
+                return@flow emit(TurnEvent.Failed(GENERATION_FAILED, retryable = true))
+            }
+            when (error) {
+                is LlmError.ContextOverflow -> {
                     if (trimmed || turns.isEmpty()) {
                         return@flow emit(TurnEvent.Failed(if (turns.isEmpty()) TOO_LONG else TOO_LONG_CHAT, retryable = false))
                     }
                     trimmed = true
-                    turns = turns.takeLast(turns.size / 2)
+                    turns = clean(turns.takeLast(turns.size / 2))
                 }
-                error is LlmError.GenerationFailed -> {
+                // A turn may see up to two reloads: ModelSlot's own retry for a wedged engine, then this one.
+                is LlmError.GenerationFailed -> {
                     if (reloading) return@flow emit(TurnEvent.Failed(GENERATION_FAILED, retryable = true))
                     reloading = true
                     slot.requestReload()
                 }
-                else -> return@flow emitAll(unavailable(input, history, error))
+                is LlmError.NotDownloaded, is LlmError.LoadFailed, is LlmError.OutOfMemory ->
+                    return@flow emitAll(unavailable(input, history, error))
             }
         }
     }
 
-    /** The newest [HISTORY_TURNS] non-blank turns, as model turns. */
+    /**
+     * The newest [HISTORY_TURNS] real turns as model turns: status and error texts (never the model's own
+     * words) are dropped, adjacent same-role turns merged, and a leading model turn dropped, so the
+     * history alternates and starts with the user.
+     */
     private fun window(history: List<ChatTurn>): List<LlmTurn> =
-        history.takeLast(HISTORY_TURNS)
-            .filter { it.text.isNotBlank() }
-            .map { LlmTurn(if (it.fromUser) LlmRole.USER else LlmRole.MODEL, it.text) }
+        clean(
+            history
+                .filter { it.text.isNotBlank() && (it.fromUser || it.text.trim() !in NOT_MODEL_OUTPUT) }
+                .takeLast(HISTORY_TURNS)
+                .map { LlmTurn(if (it.fromUser) LlmRole.USER else LlmRole.MODEL, it.text) },
+        )
+
+    private fun clean(turns: List<LlmTurn>): List<LlmTurn> {
+        val merged = ArrayList<LlmTurn>()
+        for (t in turns) {
+            val last = merged.lastOrNull()
+            if (last != null && last.role == t.role) {
+                merged[merged.size - 1] = last.copy(text = last.text + "\n" + t.text)
+            } else {
+                merged += t
+            }
+        }
+        while (merged.firstOrNull()?.role == LlmRole.MODEL) merged.removeAt(0)
+        return merged
+    }
 
     /** Drops the oldest turns until the prompt fits; null when even the bare input doesn't. */
     private fun fit(system: String, turns: List<LlmTurn>, input: String): List<LlmTurn>? {
@@ -111,7 +145,7 @@ class PhoneBrain(
             LlmRequest(system = system, history = h, user = input, maxTokens = maxTokens).estimatedPromptTokens() +
                 maxTokens <= contextTokens
         var h = turns
-        while (h.isNotEmpty() && !fits(h)) h = h.drop(1)
+        while (h.isNotEmpty() && !fits(h)) h = clean(h.drop(1))
         return h.takeIf { fits(it) }
     }
 
@@ -124,9 +158,12 @@ class PhoneBrain(
         }
         emit(
             when (error) {
+                is LlmError.NotDownloaded ->
+                    TurnEvent.Failed(DOWNLOAD_MESSAGE, retryable = false, action = TurnAction.OPEN_PHONE_BRAIN_SETTINGS)
                 is LlmError.OutOfMemory -> TurnEvent.Failed(OUT_OF_MEMORY, retryable = true)
                 is LlmError.LoadFailed -> TurnEvent.Failed(LOAD_FAILED, retryable = true)
-                else -> TurnEvent.Failed(DOWNLOAD_MESSAGE, retryable = false, action = TurnAction.OPEN_PHONE_BRAIN_SETTINGS)
+                // Not routed here by run(); listed so a new error type must be placed deliberately.
+                is LlmError.ContextOverflow, is LlmError.GenerationFailed -> TurnEvent.Failed(GENERATION_FAILED, retryable = true)
             },
         )
     }
@@ -167,5 +204,12 @@ class PhoneBrain(
         const val GENERATION_FAILED = "The phone brain stopped unexpectedly. Try again."
         const val TOO_LONG = "That message is too long for the phone brain. Try a shorter one."
         const val TOO_LONG_CHAT = "This chat is too long for the phone brain. Start a new chat."
+        const val CUT_SHORT = "…"
+
+        /** Status and error texts that can end up in chat history but were never the model's answer. */
+        private val NOT_MODEL_OUTPUT = setOf(
+            LOADING, DOWNLOAD_MESSAGE, LOAD_FAILED, OUT_OF_MEMORY, GENERATION_FAILED, TOO_LONG, TOO_LONG_CHAT,
+            AgentEngine.PHONE_FAILED, AgentEngine.STOPPED, "Thinking…", "Asking Gemini…", "Asking Claude…",
+        )
     }
 }
