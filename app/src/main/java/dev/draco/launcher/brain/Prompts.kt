@@ -36,14 +36,25 @@ object Prompts {
             "{\"name\": <function-name>, \"arguments\": <args-json-object>}\n</tool_call>"
     }
 
-    /** One tool as compact JSON schema. */
+    /**
+     * The tools offered for [text] (the user's words): [CORE_TOOLS] plus those its keywords point at, the
+     * keyword-matched first (so a budget cap drops core tools before asked-for ones), in registry order.
+     */
+    fun toolsFor(specs: List<ToolSpec>, text: String): List<ToolSpec> {
+        val wanted = INTENTS.filter { (words, _) -> words.containsMatchIn(text) }.flatMap { it.second }.toSet()
+        return specs.filter { it.name in wanted } + specs.filter { it.name in CORE_TOOLS && it.name !in wanted }
+    }
+
+    /** One tool as compact JSON schema. Param descriptions only where the name alone isn't enough. */
     fun schema(spec: ToolSpec): String {
         val props = spec.params.associate { p ->
             p.name to JsonObject(
                 buildMap {
                     // Every value is a string except integers; "type":"string" is left out to save context.
                     if (p.type == ParamType.INT) put("type", JsonPrimitive("integer"))
-                    put("description", JsonPrimitive(p.description))
+                    if (p.type == ParamType.TIME_HHMM || p.type == ParamType.DATETIME || p.name in UNCLEAR_PARAMS) {
+                        put("description", JsonPrimitive(p.description))
+                    }
                     if (p.type == ParamType.ENUM) put("enum", JsonArray(p.enumValues.map { JsonPrimitive(it) }))
                 },
             )
@@ -61,6 +72,36 @@ object Prompts {
             ),
         ).toString()
     }
+
+    private val CORE_TOOLS = setOf("open_app", "set_alarm", "set_timer", "web_search")
+
+    /** Names whose meaning or format isn't obvious to the model, so their description is kept. */
+    private val UNCLEAR_PARAMS = setOf("who", "path")
+
+    private fun words(vararg w: String) = Regex("\\b(${w.joinToString("|")})", RegexOption.IGNORE_CASE)
+
+    // ponytail: English keyword prefixes only; a miss just means the tool isn't offered this turn. Upgrade to
+    // a tiny classifier if Task 7 shows missed tools.
+    private val INTENTS: List<Pair<Regex, List<String>>> = listOf(
+        words("file", "pdf", "doc", "photo", "picture", "image", "download", "read", "csv", "txt", "screenshot") to
+            listOf("find_files", "read_file"),
+        words("battery", "storage", "space", "charg", "temperature", "android version", "phone") to listOf("device_info"),
+        words("wifi", "wi-fi", "bluetooth", "dark", "mobile data", "data", "airplane", "hotspot", "rotat", "turn on", "turn off", "switch") to
+            listOf("toggle", "open_settings"),
+        words("setting") to listOf("open_settings"),
+        words("alarm", "wake") to listOf("set_alarm"),
+        words("timer", "countdown") to listOf("set_timer"),
+        words("call", "ring", "dial", "phone") to listOf("call"),
+        words("text", "message", "sms", "whatsapp", "send") to listOf("message"),
+        words("note", "jot", "write down") to listOf("note", "list_notes", "delete_note"),
+        words("remind") to listOf("remind"),
+        words("calendar", "event", "meeting", "appointment", "schedule") to listOf("add_event"),
+        words("navigat", "direction", "route", "drive", "walk", "map", "take me", "go to") to listOf("navigate"),
+        words("play", "pause", "music", "song", "track", "skip", "next", "previous", "resume") to listOf("media"),
+        words("flashlight", "torch", "light") to listOf("flashlight"),
+        words("search", "google", "look up", "web") to listOf("web_search"),
+        words("open", "launch", "start", "app") to listOf("open_app"),
+    )
 
     private const val NO_TOOLS =
         "You can't change settings or use apps yet; if asked, say so in one line and suggest how the user can do it."

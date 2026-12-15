@@ -103,6 +103,8 @@ sealed interface AgentCard {
         val message: String,
         val input: String,
         val requestSeq: Long = 0L,
+        /** [permissionClockMs] when shown standalone; taps count from [PERMISSION_ARM_MS] later. */
+        val shownAtMs: Long = 0L,
     ) : AgentCard
     data class Fallback(val message: String, val input: String) : AgentCard
 
@@ -332,6 +334,8 @@ class HomeViewModel(
         val call: ToolCall,
         val reply: CompletableDeferred<McpToolResult>,
         var onReplyDispose: DisposableHandle? = null,
+        val requireConfirm: Boolean = false,
+        val accepted: CompletableDeferred<Unit>? = null,
     )
 
     private val toolQueues = mutableMapOf<Long, ArrayDeque<PendingTool>>()
@@ -467,6 +471,7 @@ class HomeViewModel(
                 return
             }
             updateStream(turnId) { it.copy(toolCard = null) }
+            pending.accepted?.complete(Unit)
             launchMcpToolJob(turnId, card.input, pending) {
                 if (pending.reply.isCompleted || !isStreamOrWorking(turnId)) {
                     finishActiveTool(turnId, card.input)
@@ -588,7 +593,12 @@ class HomeViewModel(
         }
         if (l.actionableTurnId != turnId) return
         if (!card.isPending() && card !is AgentCard.Working) return
-        val shownAt = (card as? AgentCard.Confirm)?.shownAtMs ?: (card as? AgentCard.ChooseContact)?.shownAtMs
+        val shownAt = when (card) {
+            is AgentCard.Confirm -> card.shownAtMs
+            is AgentCard.ChooseContact -> card.shownAtMs
+            is AgentCard.NeedsPermission -> card.shownAtMs
+            else -> null
+        }
         if (shownAt != null && uptimeMs() - shownAt < PERMISSION_ARM_MS) return
         stopWork(turnId)
         finishTurn(turnId, AgentCard.Status(CANCELLED_TEXT))
@@ -734,7 +744,7 @@ class HomeViewModel(
                 if (streamCard(turnId)?.toolCard == null) setActionable(turnId)
             }
             is TurnEvent.ToolRequest -> {
-                val pending = PendingTool(ev.call, ev.reply)
+                val pending = PendingTool(ev.call, ev.reply, requireConfirm = ev.requireConfirm, accepted = ev.accepted)
                 pending.onReplyDispose = ev.reply.invokeOnCompletion {
                     viewModelScope.launch {
                         if (activeTools[turnId] === pending) {
@@ -1053,7 +1063,7 @@ class HomeViewModel(
                 showToolCard(turnId, input, AgentCard.ChooseContact(step.call, step.options, input = input))
             }
             is PreparedStep.Ready -> {
-                val cancelPrimary = pending.call.tool in AGENT_CONFIRM_TOOLS
+                val cancelPrimary = pending.call.tool in AGENT_CONFIRM_TOOLS || pending.requireConfirm
                 val needsConfirm = step.needsConfirm || cancelPrimary
                 if (needsConfirm) {
                     showToolCard(
@@ -1461,7 +1471,7 @@ class HomeViewModel(
             var changed = false
             val nextThread = l.thread.map { item ->
                 val card = (item as? ThreadItem.AgentItem)?.card
-                if (card is AgentCard.Confirm || card is AgentCard.ChooseContact) {
+                if (card is AgentCard.Confirm || card is AgentCard.ChooseContact || card is AgentCard.NeedsPermission) {
                     changed = true
                     return@map item.copy(card = stampShown(card, now))
                 }
@@ -1478,10 +1488,11 @@ class HomeViewModel(
         }
     }
 
-    /** Standalone Confirm / ChooseContact cards start their tap guard when shown. */
+    /** Standalone Confirm / ChooseContact / NeedsPermission cards start their tap guard when shown. */
     private fun stampShown(card: AgentCard, now: Long): AgentCard = when (card) {
         is AgentCard.Confirm -> card.copy(shownAtMs = now)
         is AgentCard.ChooseContact -> card.copy(shownAtMs = now)
+        is AgentCard.NeedsPermission -> card.copy(shownAtMs = now)
         else -> card
     }
 

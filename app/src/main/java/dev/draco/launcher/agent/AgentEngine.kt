@@ -56,11 +56,17 @@ sealed interface TurnEvent {
     /** Needs an answer through [AgentEngine.answerPermission]. Auto-allowed requests are never emitted. */
     data class Permission(val req: AcpEvent.PermissionRequest, val decision: PolicyDecision) : TurnEvent
 
-    /** Phone action from Draco's MCP server; the UI must complete [reply] (or cancel). */
+    /**
+     * Phone action from Draco's MCP server or the phone brain; the UI must complete [reply] (or cancel).
+     * [requireConfirm]: always show a Cancel-primary Confirm card, even for a tool that normally runs
+     * silently. [accepted], when set, is completed once the user's Confirm tap is accepted (the tool then runs).
+     */
     data class ToolRequest(
         val turnId: Long,
         val call: ToolCall,
         val reply: CompletableDeferred<McpToolResult>,
+        val requireConfirm: Boolean = false,
+        val accepted: CompletableDeferred<Unit>? = null,
     ) : TurnEvent
 
     /** Local-parser and on-device (Nano/cloud) results, shown with the existing cards. */

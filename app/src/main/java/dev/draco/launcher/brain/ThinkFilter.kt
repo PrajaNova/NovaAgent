@@ -7,8 +7,15 @@ package dev.draco.launcher.brain
  * - An unclosed block is held, not lost: [flush] releases its text (the model never closed the tag, so
  *   that text is the answer).
  * [feed] returns the visible text for a chunk (often empty); [flush] returns what was held at the end.
+ * [toolResponses] hides `<tool_response>` blocks the model makes up the same way, but drops an unclosed one.
  */
-class ThinkFilter {
+class ThinkFilter private constructor(
+    private val openTag: String,
+    private val closeTag: String,
+    private val releaseUnclosed: Boolean,
+) {
+    constructor() : this("<think>", "</think>", releaseUnclosed = true)
+
     private val buf = StringBuilder()
     private val thinking = StringBuilder()
     private var inThink = false
@@ -19,33 +26,33 @@ class ThinkFilter {
         val out = StringBuilder()
         while (true) {
             if (inThink) {
-                val end = buf.indexOf(CLOSE)
+                val end = buf.indexOf(closeTag)
                 if (end < 0) {
                     // Keep only what could be the start of the closing tag; the rest is held for flush.
-                    val keep = partialSuffix(CLOSE)
+                    val keep = partialSuffix(closeTag)
                     thinking.append(buf, 0, buf.length - keep)
                     buf.delete(0, buf.length - keep)
                     break
                 }
-                buf.delete(0, end + CLOSE.length)
+                buf.delete(0, end + closeTag.length)
                 thinking.setLength(0)
                 inThink = false
                 trimLeading = true
             } else {
-                val open = buf.indexOf(OPEN)
-                val stray = buf.indexOf(CLOSE)
+                val open = buf.indexOf(openTag)
+                val stray = buf.indexOf(closeTag)
                 when {
                     stray >= 0 && (open < 0 || stray < open) -> {
                         visible(out, buf.substring(0, stray))
-                        buf.delete(0, stray + CLOSE.length)
+                        buf.delete(0, stray + closeTag.length)
                     }
                     open >= 0 -> {
                         visible(out, buf.substring(0, open))
-                        buf.delete(0, open + OPEN.length)
+                        buf.delete(0, open + openTag.length)
                         inThink = true
                     }
                     else -> {
-                        val keep = maxOf(partialSuffix(OPEN), partialSuffix(CLOSE))
+                        val keep = maxOf(partialSuffix(openTag), partialSuffix(closeTag))
                         visible(out, buf.substring(0, buf.length - keep))
                         buf.delete(0, buf.length - keep)
                         break
@@ -60,7 +67,7 @@ class ThinkFilter {
         val out = StringBuilder()
         if (inThink) {
             trimLeading = true
-            visible(out, thinking.toString() + buf)
+            if (releaseUnclosed) visible(out, thinking.toString() + buf)
             inThink = false
         } else {
             visible(out, buf.toString())
@@ -87,8 +94,7 @@ class ThinkFilter {
         return 0
     }
 
-    private companion object {
-        const val OPEN = "<think>"
-        const val CLOSE = "</think>"
+    companion object {
+        fun toolResponses() = ThinkFilter("<tool_response>", "</tool_response>", releaseUnclosed = false)
     }
 }

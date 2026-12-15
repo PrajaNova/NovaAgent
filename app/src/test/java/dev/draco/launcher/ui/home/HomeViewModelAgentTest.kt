@@ -2201,6 +2201,56 @@ class HomeViewModelAgentTest {
         assertEquals(McpToolResult("Wi-Fi off", isError = false), reply.await())
     }
 
+    @Test fun phoneBrainRequireConfirmShowsACardEvenForAHarmlessTool() = runTest(dispatcher) {
+        val script = engine.script("read my file")
+        executor.nextPrepare = { listOf(PreparedStep.Ready("Search the web for secret", needsConfirm = false) { "Searching" }) }
+        val vm = vm()
+        val turn = send(vm, "read my file")
+        val reply = CompletableDeferred<McpToolResult>()
+        val accepted = CompletableDeferred<Unit>()
+        script.send(
+            TurnEvent.ToolRequest(turn, ToolCall("web_search", mapOf("query" to "secret")), reply, requireConfirm = true, accepted = accepted),
+        )
+        runCurrent()
+        val confirm = (vm.cardOf(turn) as AgentCard.Stream).toolCard as AgentCard.Confirm
+        assertTrue(confirm.cancelPrimary)
+        assertTrue(executor.ran.isEmpty())
+        vm.onConfirm(turn); runCurrent() // inside the 600 ms guard
+        assertTrue(executor.ran.isEmpty())
+        assertFalse(accepted.isCompleted)
+        confirmTool(vm, turn); runCurrent()
+        assertTrue("the brain stops its timeout once the tap is accepted", accepted.isCompleted)
+        assertEquals(listOf("Searching"), executor.ran)
+        assertEquals(McpToolResult("Searching", isError = false), reply.await())
+    }
+
+    @Test fun phoneBrainHarmlessToolWithoutRequireConfirmRunsSilently() = runTest(dispatcher) {
+        val script = engine.script("alarm at 7")
+        executor.nextPrepare = { listOf(PreparedStep.Ready("Set alarm 07:00", needsConfirm = false) { "Alarm set" }) }
+        val vm = vm()
+        val turn = send(vm, "alarm at 7")
+        val reply = CompletableDeferred<McpToolResult>()
+        script.send(TurnEvent.ToolRequest(turn, ToolCall("set_alarm", mapOf("time" to "07:00")), reply))
+        runCurrent()
+        assertEquals(listOf("Alarm set"), executor.ran)
+        assertEquals(McpToolResult("Alarm set", isError = false), reply.await())
+    }
+
+    @Test fun standaloneNeedsPermissionCancelIgnoredUntilArmed() = runTest(dispatcher) {
+        router.nextRoute = { _, _, _ ->
+            AgentOutcome.Actions(listOf(ToolCall("message", mapOf("who" to "mom", "text" to "hi"))), Source.LOCAL)
+        }
+        executor.nextPrepare = { listOf(PreparedStep.Unavailable("Allow contacts", "android.permission.READ_CONTACTS")) }
+        val vm = vm()
+        val turn = send(vm, "text mom hi")
+        assertTrue(vm.cardOf(turn) is AgentCard.NeedsPermission)
+        vm.onCancelCard(turn); runCurrent()
+        assertTrue(vm.cardOf(turn) is AgentCard.NeedsPermission)
+        advanceTimeBy(PERMISSION_ARM_MS)
+        vm.onCancelCard(turn); runCurrent()
+        assertFalse(vm.cardOf(turn) is AgentCard.NeedsPermission)
+    }
+
     @Test fun standaloneConfirmTapsIgnoredUntilArmed() = runTest(dispatcher) {
         router.nextRoute = { _, _, _ ->
             AgentOutcome.Actions(listOf(ToolCall("message", mapOf("who" to "mom", "text" to "hi"))), Source.LOCAL)

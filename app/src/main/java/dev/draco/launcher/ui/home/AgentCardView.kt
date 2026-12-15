@@ -191,7 +191,9 @@ fun AgentCardView(
                     card, actionable, onPickContact, onCancel, armed = rememberTapArmed(card, card.shownAtMs),
                 )
 
-                is AgentCard.NeedsPermission -> NeedsPermissionBody(card, actionable, onRequestPermission, onCancel)
+                is AgentCard.NeedsPermission -> NeedsPermissionBody(
+                    card, actionable, onRequestPermission, onCancel, armed = rememberTapArmed(card, card.shownAtMs),
+                )
 
                 is AgentCard.Stream -> StreamCardBody(
                     card = card,
