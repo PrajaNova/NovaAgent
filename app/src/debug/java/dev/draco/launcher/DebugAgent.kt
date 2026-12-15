@@ -7,7 +7,6 @@ import dev.draco.launcher.agent.TurnEvent
 import dev.draco.launcher.agent.acp.AcpEvent
 import dev.draco.launcher.agent.acp.ContentBlock
 import dev.draco.launcher.agent.acp.PermissionOption
-import dev.draco.launcher.settings.Brain
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.ProducerScope
@@ -32,7 +31,7 @@ private class FakeAgentEngine : TurnEngine {
     private val waiting = ConcurrentHashMap<Long, CompletableDeferred<String?>>()
     private val cancelled = ConcurrentHashMap.newKeySet<Long>()
 
-    override fun run(turnId: Long, input: String, brain: Brain, history: List<ChatTurn>): Flow<TurnEvent> = channelFlow {
+    override fun run(turnId: Long, input: String, history: List<ChatTurn>): Flow<TurnEvent> = channelFlow {
         cancelled.remove(turnId)
         val lower = input.lowercase()
         send(TurnEvent.Thought("The user wants: $input. I'll look on the phone first."))

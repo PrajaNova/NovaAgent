@@ -16,7 +16,6 @@ import dev.draco.launcher.agent.TurnEngine
 import dev.draco.launcher.agent.TurnEvent
 import dev.draco.launcher.agent.acp.AcpEvent
 import dev.draco.launcher.agent.mcp.McpToolResult
-import dev.draco.launcher.agent.relay.RelayHealth
 import dev.draco.launcher.agent.exec.AssistantHandoff
 import dev.draco.launcher.agent.exec.ContactOption
 import dev.draco.launcher.agent.exec.PreparedStep
@@ -30,7 +29,6 @@ import dev.draco.launcher.apps.AppMatch
 import dev.draco.launcher.apps.AppRepository
 import dev.draco.launcher.apps.AppSearch
 import dev.draco.launcher.apps.LaunchStats
-import dev.draco.launcher.settings.Brain
 import dev.draco.launcher.settings.CloudProvider
 import dev.draco.launcher.settings.LauncherSettings
 import dev.draco.launcher.settings.MAX_FAVORITES
@@ -298,13 +296,11 @@ data class HomeUiState(
     val gridApps: List<AppEntry> = emptyList(),
     /** The app whose long-press menu is open; one menu for the whole screen. */
     val menuFor: AppEntry? = null,
-    /** Drives the dot on the brain chip. */
-    val relayHealth: RelayHealth = RelayHealth.DOWN,
     /** Some running turn shows an unanswered permission prompt: the thread stops following the bottom. */
     val permissionPending: Boolean = false,
     /** True once [SettingsRepository.settings] has emitted the persisted settings. */
     val settingsLoaded: Boolean = false,
-    /** Phone is the brain and its model isn't downloaded: the "Download the phone brain" chip. */
+    /** The phone brain's model isn't downloaded: the "Download the phone brain" chip. */
     val phoneBrainNudge: Boolean = false,
 )
 
@@ -317,7 +313,6 @@ class HomeViewModel(
     private val toolExecutor: StepExecutor,
     private val systemActions: AssistantHandoff,
     private val engine: TurnEngine,
-    relayHealth: StateFlow<RelayHealth> = MutableStateFlow(RelayHealth.DOWN),
     private val clock: () -> LocalDateTime = { LocalDateTime.now() },
     /** Search, derivation, and markdown parsing run here, never on the main thread. */
     private val compute: CoroutineDispatcher = Dispatchers.Default,
@@ -383,12 +378,9 @@ class HomeViewModel(
             settingsRepository.settings,
             local,
             launchStats.ranked,
-            combine(relayHealth, phoneBrainMissing.onStart { emit(false) }, ::Pair),
-        ) { apps, settings, l, ranked, (health, missing) ->
-            derive(apps, settings, l, ranked).copy(
-                relayHealth = health,
-                phoneBrainNudge = missing && settings.brain == Brain.PHONE,
-            )
+            phoneBrainMissing.onStart { emit(false) },
+        ) { apps, settings, l, ranked, missing ->
+            derive(apps, settings, l, ranked).copy(phoneBrainNudge = missing)
         }.flowOn(compute).stateIn(viewModelScope, SharingStarted.Eagerly, HomeUiState())
 
     private fun derive(apps: List<AppEntry>, settings: LauncherSettings, l: Local, ranked: List<String>): HomeUiState {
@@ -828,11 +820,6 @@ class HomeViewModel(
         }
     }
 
-    /** The brain chip; saved to settings and used from the next turn on. */
-    fun selectBrain(brain: Brain) {
-        viewModelScope.launch { settingsRepository.setBrain(brain) }
-    }
-
     fun onAskGemini() {
         systemActions.askGemini()
     }
@@ -847,8 +834,7 @@ class HomeViewModel(
         engineTurns += turnId
         launchTurnJob(turnId) {
             try {
-                val brain = settingsRepository.settings.first().brain
-                engine.run(turnId, input, brain, history).collect { ev -> onTurnEvent(turnId, input, ev) }
+                engine.run(turnId, input, history).collect { ev -> onTurnEvent(turnId, input, ev) }
             } finally {
                 // Not if a retry already replaced this turn's job.
                 val current = turnJobs[turnId]
@@ -1770,7 +1756,6 @@ class HomeViewModel(
                     toolExecutor = AppGraph.toolExecutor,
                     systemActions = AppGraph.systemActions,
                     engine = AppGraph.turnEngine,
-                    relayHealth = AppGraph.relayManager.health,
                     phoneBrainMissing = AppGraph.phoneBrainMissing,
                 ) as T
         }

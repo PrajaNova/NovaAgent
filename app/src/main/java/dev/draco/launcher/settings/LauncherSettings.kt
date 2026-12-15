@@ -11,13 +11,6 @@ enum class FontScale(val factor: Float) {
 
 enum class CloudProvider { NONE, GEMINI, CLAUDE }
 
-/**
- * Which brain answers chat turns. PHONE (default) is the on-device phone brain (local parser, then Qwen;
- * Nano/cloud only as its fallback when Qwen isn't downloaded). AGY is the optional cloud agent.
- * Stored AUTO / ON_DEVICE (and unknown values) read as PHONE.
- */
-enum class Brain { PHONE, AGY }
-
 data class LauncherSettings(
     val theme: Theme = Theme.GLASS,
     val fontScale: FontScale = FontScale.MEDIUM,
@@ -27,9 +20,6 @@ data class LauncherSettings(
     val useCloud: Boolean = true,
     /** A `file://` URI of the background photo copied into app storage, or null for the built-in backdrop. */
     val backgroundUri: String? = null,
-    val brain: Brain = Brain.PHONE,
-    /** "Cloud agent (agy)" in Settings: off for new installs, on for installs that already used AGY. */
-    val cloudAgent: Boolean = false,
     val voiceReply: Boolean = true,
     val voiceHandsFree: Boolean = false,
     val voiceAlwaysSpeak: Boolean = false,
@@ -38,8 +28,4 @@ data class LauncherSettings(
     val voiceSpeakerId: Int = 0,
     val voiceSpeed: Float = 1.0f,
     val talkHintShown: Boolean = false,
-    val alwaysAllow: Set<String> = emptySet(),
-) {
-    /** The brain picker: AGY only while the cloud agent is enabled. */
-    val brainChoices: List<Brain> get() = if (cloudAgent) Brain.entries else listOf(Brain.PHONE)
-}
+)

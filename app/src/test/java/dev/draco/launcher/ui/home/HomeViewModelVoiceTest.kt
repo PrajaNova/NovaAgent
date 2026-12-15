@@ -23,7 +23,6 @@ import dev.draco.launcher.apps.AppEntry
 import dev.draco.launcher.apps.AppRepository
 import dev.draco.launcher.apps.FakeAppSource
 import dev.draco.launcher.apps.LaunchStats
-import dev.draco.launcher.settings.Brain
 import dev.draco.launcher.settings.SettingsRepository
 import dev.draco.launcher.voice.VisibleVoiceCard
 import dev.draco.launcher.voice.VoiceChatHost
@@ -104,7 +103,7 @@ class HomeViewModelVoiceTest {
         val scripts = mutableMapOf<String, Channel<TurnEvent>>()
         val answers = mutableListOf<String?>()
         fun script(input: String) = Channel<TurnEvent>(Channel.UNLIMITED).also { scripts[input] = it }
-        override fun run(turnId: Long, input: String, brain: Brain, history: List<ChatTurn>): Flow<TurnEvent> = channelFlow {
+        override fun run(turnId: Long, input: String, history: List<ChatTurn>): Flow<TurnEvent> = channelFlow {
             val s = scripts[input]
             if (s != null) {
                 for (ev in s) {

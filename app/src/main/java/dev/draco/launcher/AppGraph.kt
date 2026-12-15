@@ -131,15 +131,15 @@ object AppGraph {
         )
     }
 
-    /** Runs every chat turn (local parser, then the phone brain or agy over the relay). */
+    /** Runs every chat turn (local parser, then the phone brain). */
     val agentEngine: AgentEngine by lazy {
         AgentEngine(
             localParser = LocalParser({ appRepository.apps.value }, toolRegistry),
             phoneBrain = phoneBrain,
             relay = relayManager,
             relayToken = { withContext(Dispatchers.IO) { apiKeyStore.relayToken() } },
-            allowList = { settingsRepository.settings.first().alwaysAllow },
-            rememberAllow = { key -> settingsRepository.addAlwaysAllow(key) },
+            allowList = { emptySet() }, // agy is unreachable; the engine path goes in Task 3
+            rememberAllow = {},
             clock = { LocalDateTime.now() },
             scope = agentScope,
             onTurnStarted = { AgentService.start(appContext) },

@@ -12,7 +12,6 @@ import dev.draco.launcher.agent.mcp.McpToolResult
 import dev.draco.launcher.agent.mcp.ToolCallHandler
 import dev.draco.launcher.agent.relay.AgentRelay
 import dev.draco.launcher.agent.relay.RelayManager
-import dev.draco.launcher.settings.Brain
 import java.time.LocalDateTime
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -92,7 +91,7 @@ fun interface PhoneTurns {
 /** What the chat needs from [AgentEngine]; a seam for UI tests and the debug fake engine. */
 interface TurnEngine {
     /** Streams one turn; ends with exactly one [TurnEvent.Done] or [TurnEvent.Failed]. */
-    fun run(turnId: Long, input: String, brain: Brain, history: List<ChatTurn>): Flow<TurnEvent>
+    fun run(turnId: Long, input: String, history: List<ChatTurn>): Flow<TurnEvent>
 
     /** Answers a surfaced [TurnEvent.Permission]. A null [optionId] answers "cancelled". */
     suspend fun answerPermission(turnId: Long, req: AcpEvent.PermissionRequest, optionId: String?, rememberKey: String?)
@@ -103,6 +102,9 @@ interface TurnEngine {
     /** Reports whether [turnId] currently shows a tool card waiting for a user tap. */
     fun setToolAwaitingApproval(turnId: Long, awaiting: Boolean) {}
 }
+
+/** Which path runs a turn. Only [PHONE] is reachable from [TurnEngine.run]; the agy path goes in Task 3's removal. */
+internal enum class Brain { PHONE, AGY }
 
 /**
  * Runs chat turns: the local parser first, then the phone brain ([Brain.PHONE]) or agy over ACP ([Brain.AGY]).
@@ -200,7 +202,10 @@ class AgentEngine(
 
     @Volatile private var lastBrain: Brain? = null
 
-    override fun run(turnId: Long, input: String, brain: Brain, history: List<ChatTurn>): Flow<TurnEvent> {
+    override fun run(turnId: Long, input: String, history: List<ChatTurn>): Flow<TurnEvent> =
+        run(turnId, input, Brain.PHONE, history)
+
+    internal fun run(turnId: Long, input: String, brain: Brain, history: List<ChatTurn>): Flow<TurnEvent> {
         val turn = runUntimed(turnId, input, brain, history)
         val log = debugLog ?: return turn
         return flow {

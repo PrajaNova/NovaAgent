@@ -6,7 +6,6 @@ import dev.draco.launcher.agent.acp.ContentBlock
 import dev.draco.launcher.agent.mcp.McpToolResult
 import dev.draco.launcher.agent.relay.AgentRelay
 import dev.draco.launcher.agent.relay.RelayHealth
-import dev.draco.launcher.settings.Brain
 import java.io.IOException
 import java.net.ConnectException
 import java.net.InetSocketAddress

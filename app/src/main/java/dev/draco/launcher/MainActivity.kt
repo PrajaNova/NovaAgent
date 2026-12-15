@@ -14,11 +14,6 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
-import androidx.lifecycle.lifecycleScope
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
-import dev.draco.launcher.agent.AgentEngine
-import dev.draco.launcher.settings.Brain
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -94,17 +89,8 @@ class MainActivity : ComponentActivity() {
                         settings = state.settings,
                         repo = AppGraph.settingsRepository,
                         keyStore = AppGraph.apiKeyStore,
-                        relay = AppGraph.relayManager,
                         phoneBrain = AppGraph.phoneBrainSettings,
                         scrollToPhoneBrain = phoneBrainScrollRequest,
-                        onResetAgent = {
-                            val result = AppGraph.relayManager.resetConnection(AgentEngine.AGENT) {
-                                AppGraph.apiKeyStore.rotateRelayToken()
-                            }
-                            // The warm session still carries the old MCP bearer token.
-                            if (result.rotated) AppGraph.agentEngine.resetSessions()
-                            result
-                        },
                         onClose = { showSettings = false },
                         voiceModels = AppGraph.modelManager,
                     )
@@ -157,13 +143,6 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         AppGraph.onAppForeground()
-        lifecycleScope.launch {
-            val s = AppGraph.settingsRepository.settings.first()
-            // Not while a turn runs or the session is warm: nothing to warm, and no extra relay traffic.
-            if (s.brain == Brain.AGY && !AppGraph.agentEngine.isBusy) {
-                AppGraph.relayManager.warmUp(AgentEngine.AGENT)
-            }
-        }
     }
 
     override fun onNewIntent(intent: Intent) {

@@ -1,16 +1,7 @@
 package dev.draco.launcher.ui.home
 
-import android.content.ActivityNotFoundException
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
-import android.net.Uri
 import android.provider.Settings
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,9 +13,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.relocation.BringIntoViewRequester
@@ -41,11 +29,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,17 +45,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
-import androidx.core.content.ContextCompat
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.repeatOnLifecycle
-import dev.draco.launcher.agent.AgentEngine
-import dev.draco.launcher.agent.PermissionPolicy
-import dev.draco.launcher.agent.relay.RelayManager
-import dev.draco.launcher.agent.relay.RelayResetResult
-import dev.draco.launcher.agent.relay.TermuxRelayStarter
 import dev.draco.launcher.security.ApiKeyStore
-import dev.draco.launcher.settings.Brain
 import dev.draco.launcher.settings.CloudProvider
 import dev.draco.launcher.settings.FontScale
 import dev.draco.launcher.settings.LauncherSettings
@@ -98,9 +74,6 @@ fun SettingsScreen(
     settings: LauncherSettings,
     repo: SettingsRepository,
     keyStore: ApiKeyStore,
-    relay: RelayManager,
-    /** Stops the old relay, rotates the token, restarts the relay and drops the agent session. */
-    onResetAgent: suspend () -> RelayResetResult,
     phoneBrain: PhoneBrainSettings,
     scrollToPhoneBrain: Int = 0,
     onClose: () -> Unit,
@@ -110,32 +83,6 @@ fun SettingsScreen(
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var apiKeyDraft by remember(settings.cloudProvider) { mutableStateOf("") }
-    val health by relay.health.collectAsState()
-    val signedIn by relay.signedIn.collectAsState()
-    // Re-read Termux install state and the RUN_COMMAND grant, and ping the relay, each time Settings resumes.
-    var refresh by remember { mutableIntStateOf(0) }
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val cloudAgent by rememberUpdatedState(settings.cloudAgent)
-    LaunchedEffect(lifecycle) {
-        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            refresh++
-            if (cloudAgent) relay.checkHealth(AgentEngine.AGENT)
-        }
-    }
-    val runCommandLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        refresh++
-    }
-    val setupRows = remember(refresh, health, signedIn) {
-        AgentSetup.rows(
-            termuxInstalled = ctx.isTermuxInstalled(),
-            runCommandGranted = ContextCompat.checkSelfPermission(ctx, TermuxRelayStarter.PERMISSION_RUN_COMMAND) ==
-                PackageManager.PERMISSION_GRANTED,
-            health = health,
-            signedIn = signedIn,
-        )
-    }
-    var resetNote by remember { mutableStateOf<String?>(null) }
-    var resetting by remember { mutableStateOf(false) }
     val phoneBrainRequester = remember { BringIntoViewRequester() }
     LaunchedEffect(scrollToPhoneBrain) {
         if (scrollToPhoneBrain > 0) phoneBrainRequester.bringIntoView()
@@ -161,99 +108,6 @@ fun SettingsScreen(
             }
 
             PhoneBrainSection(phoneBrain, Modifier.bringIntoViewRequester(phoneBrainRequester))
-
-            SectionCard("Brain") {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    settings.brainChoices.forEach { b ->
-                        GlassChip(
-                            text = brainLabel(b),
-                            selected = settings.brain == b,
-                            onClick = { scope.launch { repo.setBrain(b) } },
-                        )
-                    }
-                }
-            }
-
-            SectionCard("Cloud agent (optional)") {
-                ToggleRow(
-                    label = "Cloud agent (agy)",
-                    checked = settings.cloudAgent,
-                    onCheckedChange = { v -> scope.launch { repo.setCloudAgent(v) } },
-                )
-                if (settings.cloudAgent) {
-                    Spacer(Modifier.height(12.dp))
-                    Text("Agent setup", color = g.fgMuted, fontSize = 12.sp)
-                    Spacer(Modifier.height(8.dp))
-                    for (row in setupRows) {
-                        SetupRowView(
-                            row = row,
-                            onFix = { fix ->
-                                when (fix) {
-                                    SetupFix.GetTermux -> Unit // handled by the row's own buttons
-                                    is SetupFix.CopyCommand -> ctx.copyToClipboard(fix.command)
-                                    SetupFix.RequestRunCommand ->
-                                        runCommandLauncher.launch(TermuxRelayStarter.PERMISSION_RUN_COMMAND)
-                                    SetupFix.StartRelay -> relay.warmUp(AgentEngine.AGENT)
-                                    SetupFix.OpenTermux -> ctx.packageManager
-                                        .getLaunchIntentForPackage(TermuxRelayStarter.TERMUX_PACKAGE)
-                                        ?.let { ctx.tryStartActivity(it) }
-                                }
-                            },
-                        )
-                        Spacer(Modifier.height(10.dp))
-                    }
-                    PillButton(
-                        text = "Reset agent connection",
-                        onClick = {
-                            if (!resetting) {
-                                resetting = true
-                                resetNote = "Resetting…"
-                                scope.launch {
-                                    resetNote = try {
-                                        AgentSetup.resetMessage(onResetAgent())
-                                    } finally {
-                                        resetting = false
-                                    }
-                                }
-                            }
-                        },
-                        primary = false,
-                    )
-                    resetNote?.let {
-                        Spacer(Modifier.height(6.dp))
-                        Text(it, color = g.fgMuted, fontSize = 12.sp)
-                    }
-                }
-            }
-
-            SectionCard("Always allowed") {
-                val keys = settings.alwaysAllow.sorted()
-                if (keys.isEmpty()) {
-                    Text("Nothing is always allowed. Agents ask each time.", color = g.fgMuted, fontSize = 13.sp)
-                } else {
-                    for (key in keys) {
-                        Row(
-                            Modifier.fillMaxWidth().padding(vertical = 3.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            val described = PermissionPolicy.describeAllowKey(key)
-                            Text(
-                                described,
-                                color = g.fg,
-                                fontSize = 13.sp,
-                                fontFamily = if (described == key) FontFamily.Monospace else FontFamily.Default,
-                                modifier = Modifier.weight(1f),
-                            )
-                            PillButton("Remove", onClick = { scope.launch { repo.removeAlwaysAllow(key) } }, primary = false)
-                        }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    PillButton("Clear all", onClick = { scope.launch { repo.clearAlwaysAllow() } }, primary = false)
-                }
-            }
 
             SectionCard("On-device fallback cloud AI") {
                 FlowRow(
@@ -543,90 +397,6 @@ private fun PhoneBrainSection(phoneBrain: PhoneBrainSettings, modifier: Modifier
                 }
             }
         }
-    }
-}
-
-/** One checklist row: state mark, title, and its fix button(s) when not OK. */
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun SetupRowView(row: SetupRow, onFix: (SetupFix) -> Unit) {
-    val g = LocalGlass.current
-    val ctx = LocalContext.current
-    Column(Modifier.fillMaxWidth()) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            val (mark, color) = when (row.state) {
-                SetupState.OK -> "✓" to g.accent
-                SetupState.NOT_OK -> "✕" to Color(0xFFE5484D)
-                SetupState.UNKNOWN -> "?" to g.fgMuted
-            }
-            Box(
-                Modifier.size(22.dp).clip(CircleShape).background(color),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(mark, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-            }
-            Spacer(Modifier.width(10.dp))
-            Text(row.item.title, color = g.fg, fontSize = 14.sp, modifier = Modifier.weight(1f))
-            if (row.state == SetupState.UNKNOWN) {
-                Text("unknown", color = g.fgMuted, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
-            }
-        }
-        val fix = row.fix ?: return@Column
-        Spacer(Modifier.height(6.dp))
-        Column(Modifier.padding(start = 32.dp)) {
-            when (fix) {
-                SetupFix.GetTermux -> FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    PillButton("Play Store", onClick = {
-                        ctx.tryStartActivity(Intent(Intent.ACTION_VIEW, Uri.parse(TERMUX_PLAY_URL)))
-                    }, primary = false)
-                    PillButton("F-Droid", onClick = {
-                        ctx.tryStartActivity(Intent(Intent.ACTION_VIEW, Uri.parse(TERMUX_FDROID_URL)))
-                    }, primary = false)
-                }
-                is SetupFix.CopyCommand -> {
-                    Text(
-                        fix.command,
-                        color = g.fg,
-                        fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace,
-                        lineHeight = 15.sp,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Color.Black.copy(alpha = 0.25f))
-                            .padding(8.dp),
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    PillButton("Copy command", onClick = { onFix(fix) }, primary = false)
-                }
-                SetupFix.RequestRunCommand -> PillButton("Allow", onClick = { onFix(fix) }, primary = false)
-                SetupFix.StartRelay -> PillButton("Start relay", onClick = { onFix(fix) }, primary = false)
-                SetupFix.OpenTermux -> PillButton("Open Termux", onClick = { onFix(fix) }, primary = false)
-            }
-        }
-    }
-}
-
-private const val TERMUX_PLAY_URL = "https://play.google.com/store/apps/details?id=com.termux"
-private const val TERMUX_FDROID_URL = "https://f-droid.org/packages/com.termux/"
-
-private fun Context.isTermuxInstalled(): Boolean = try {
-    packageManager.getPackageInfo(TermuxRelayStarter.TERMUX_PACKAGE, PackageManager.PackageInfoFlags.of(0))
-    true
-} catch (_: PackageManager.NameNotFoundException) {
-    false
-}
-
-private fun Context.copyToClipboard(text: String) {
-    val cm = getSystemService(ClipboardManager::class.java) ?: return
-    cm.setPrimaryClip(ClipData.newPlainText("Termux command", text))
-}
-
-private fun Context.tryStartActivity(intent: Intent) {
-    try {
-        startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-    } catch (_: ActivityNotFoundException) {
-    } catch (_: SecurityException) {
     }
 }
 

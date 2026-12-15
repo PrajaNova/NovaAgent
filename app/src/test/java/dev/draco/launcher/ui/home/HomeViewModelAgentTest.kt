@@ -27,7 +27,6 @@ import dev.draco.launcher.apps.AppRepository
 import dev.draco.launcher.apps.FakeAppSource
 import dev.draco.launcher.apps.LaunchStats
 import dev.draco.launcher.apps.appEntryOf
-import dev.draco.launcher.settings.Brain
 import dev.draco.launcher.settings.CloudProvider
 import dev.draco.launcher.settings.SettingsRepository
 import dev.draco.launcher.ui.chat.ChatMedia
@@ -141,7 +140,6 @@ class HomeViewModelAgentTest {
 
         val scripts = mutableMapOf<String, Channel<TurnEvent>>()
         val runs = mutableListOf<Pair<Long, String>>()
-        val brains = mutableListOf<Brain>()
         val cancels = mutableListOf<Long>()
         val answers = mutableListOf<Answer>()
         val toolAwaitingEvents = mutableListOf<Pair<Long, Boolean>>()
@@ -155,9 +153,8 @@ class HomeViewModelAgentTest {
 
         fun script(input: String): Channel<TurnEvent> = Channel<TurnEvent>(Channel.UNLIMITED).also { scripts[input] = it }
 
-        override fun run(turnId: Long, input: String, brain: Brain, history: List<ChatTurn>): Flow<TurnEvent> = channelFlow {
+        override fun run(turnId: Long, input: String, history: List<ChatTurn>): Flow<TurnEvent> = channelFlow {
             runs += turnId to input
-            brains += brain
             val script = scripts[input]
             if (script != null) {
                 for (ev in script) {
@@ -1115,15 +1112,6 @@ class HomeViewModelAgentTest {
         val card = vm.cardOf(turn) as AgentCard.Stream
         assertEquals("Stopped", card.status)
         assertFalse(card.running)
-    }
-
-    @Test fun brainChipPersists() = runTest(dispatcher) {
-        val vm = vm()
-        vm.selectBrain(Brain.AGY); runCurrent()
-        assertEquals(Brain.AGY, settings.settings.first().brain)
-        assertEquals(Brain.AGY, vm.state.value.settings.brain)
-        send(vm, "hello")
-        assertEquals(Brain.AGY, engine.brains.last())
     }
 
     @Test fun finishedStreamTextIsHistoryForNextTurn() = runTest(dispatcher) {

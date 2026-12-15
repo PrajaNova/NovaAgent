@@ -23,7 +23,6 @@ import dev.draco.launcher.apps.AppRepository
 import dev.draco.launcher.apps.FakeAppSource
 import dev.draco.launcher.apps.LaunchStats
 import dev.draco.launcher.apps.appEntryOf
-import dev.draco.launcher.settings.Brain
 import dev.draco.launcher.settings.SettingsRepository
 import java.time.LocalDateTime
 import kotlinx.coroutines.CompletableDeferred
@@ -83,7 +82,9 @@ class HomeViewModelTest {
 
     /** The on-device path only: routes through [router] like the real engine does. */
     private class StubEngine(private val router: AgentRouter) : TurnEngine {
-        override fun run(turnId: Long, input: String, brain: Brain, history: List<ChatTurn>): Flow<TurnEvent> = flow {
+        val runs = mutableListOf<Triple<Long, String, List<ChatTurn>>>()
+        override fun run(turnId: Long, input: String, history: List<ChatTurn>): Flow<TurnEvent> = flow {
+            runs += Triple(turnId, input, history)
             emit(TurnEvent.LocalOutcome(router.route(input, history) {}))
             emit(TurnEvent.Done)
         }
@@ -134,6 +135,7 @@ class HomeViewModelTest {
     @After fun tearDown() { Dispatchers.resetMain() }
 
     private val phoneBrainMissing = MutableStateFlow(false)
+    private val engine by lazy { StubEngine(router) }
 
     private fun TestScope.vm(): HomeViewModel {
         val repo = AppRepository(src, backgroundScope, dispatcher)
@@ -141,7 +143,7 @@ class HomeViewModelTest {
         val vm = HomeViewModel(
             repo, settings, actions, stats,
             router, StubExecutor(), StubHandoff(),
-            engine = StubEngine(router),
+            engine = engine,
             compute = dispatcher,
             phoneBrainMissing = phoneBrainMissing,
         )
@@ -427,17 +429,12 @@ class HomeViewModelTest {
         assertEquals(2, opened)
     }
 
-    @Test fun nudgeShowsWhenPhoneIsSelectedAndTheModelIsMissing() = runTest(dispatcher) {
+    @Test fun nudgeShowsWhenTheModelIsMissing() = runTest(dispatcher) {
         phoneBrainMissing.value = true
         val vm = vm()
         assertTrue(vm.state.value.phoneBrainNudge)
 
         phoneBrainMissing.value = false; runCurrent()
-        assertFalse(vm.state.value.phoneBrainNudge)
-
-        phoneBrainMissing.value = true
-        settings.setCloudAgent(true)
-        settings.setBrain(Brain.AGY); runCurrent()
         assertFalse(vm.state.value.phoneBrainNudge)
     }
 
@@ -462,5 +459,13 @@ class HomeViewModelTest {
 
         gate.complete(Unit); runCurrent()
         assertTrue(vm.state.value.phoneBrainNudge)
+    }
+
+    @Test fun everyTurnRunsOnThePhoneBrain() = runTest(dispatcher) {
+        val vm = vm()
+        vm.openComposer(); vm.onQueryChange("what is the capital of France"); runCurrent()
+        vm.onSubmit(); runCurrent()
+        assertEquals(listOf("what is the capital of France"), engine.runs.map { it.second })
+        assertEquals(emptyList<ChatTurn>(), engine.runs.single().third)
     }
 }
