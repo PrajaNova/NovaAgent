@@ -1,7 +1,7 @@
 # Phone Brain: on-device models as Draco's default brain
 
 Date: 2026-12-15
-Status: Approved by owner (2026-12-15)
+Status: Approved by owner (2026-12-15). **Revised 2026-12-15 after the speed test: Qwen-only (see "Decision after speed test").**
 Builds on: Stage 2 design (`2026-12-15-mobile-agent-stage2-design.md`). Changes its brain lineup.
 
 ## Why
@@ -55,3 +55,17 @@ The owner wants Draco to work **without agy by default**: offline, private and f
 
 ## Left to the builder
 The runtime JNI/AAR integration details, prompt templates, the exact quantisation files, and the router keyword lists (tested).
+
+## Decision after speed test (owner, 2026-12-15)
+Speed test (S22 Ultra, `.superpowers/phone-brain-bench-report.md`):
+- **Qwen3 1.7B on LiteRT-LM GPU:** 634 ms first token (short question), 26 tok/s, tool calls parse.
+- **Gemma 3 1B:** llama.cpp CPU gives 21.7 tok/s, but it ignores the tool-call format. The LiteRT build is licence-gated.
+
+**Owner chose Qwen only, on one engine:**
+- **Qwen3 1.7B on LiteRT-LM (GPU backend, CPU fallback)** handles everything: chat, tools and Hindi.
+- **Changes from the original design:**
+  - No Gemma and no llama.cpp.
+  - The router is reduced to: local parser → Qwen.
+  - The model stays loaded while Draco is in the foreground, because warm load is 6.6 s and cold load 12 s. It still unloads after 2 min in the background.
+  - Show "Loading the phone brain…" on the first message after a cold start.
+- **Model:** `litert-community` Qwen3-1.7B `.litertlm` (dynamic wi4/afp32, ~977 MB). The exact file and SHA-256 are in the bench report.

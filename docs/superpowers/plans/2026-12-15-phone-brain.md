@@ -2,6 +2,8 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans. Steps use checkbox (`- [ ]`) syntax. Builders: agy or Claude subagents; Claude coordinates.
 
+> **Revised 2026-12-15 (owner): Qwen3 1.7B only, on LiteRT-LM (GPU, CPU fallback). Drop Gemma, llama.cpp and model switching. Router = local parser → Qwen. Keep the model loaded in the foreground. Tasks 2–3 simplify accordingly; Task 1 is done (llm-bench 3310508).**
+
 **Goal:** On-device Gemma 3 1B and Qwen3 1.7B become Draco's default brain, routed per task, with new Draco-native tools (find/read files, device info, Shizuku toggles). agy becomes an optional "Cloud agent".
 
 **Architecture:**
