@@ -1,8 +1,10 @@
 package dev.draco.launcher.ui.home
 
+import android.Manifest
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.emptyPreferences
+import dev.draco.launcher.autoPromptKey
 import dev.draco.launcher.agent.AgentOutcome
 import dev.draco.launcher.agent.AgentRouter
 import dev.draco.launcher.agent.ChatTurn
@@ -13,6 +15,7 @@ import dev.draco.launcher.agent.TurnEngine
 import dev.draco.launcher.agent.TurnEvent
 import dev.draco.launcher.agent.acp.AcpEvent
 import dev.draco.launcher.agent.acp.PermissionOption
+import dev.draco.launcher.agent.mcp.McpToolResult
 import dev.draco.launcher.agent.exec.AssistantHandoff
 import dev.draco.launcher.agent.exec.ContactOption
 import dev.draco.launcher.agent.exec.PreparedStep
@@ -26,15 +29,21 @@ import dev.draco.launcher.apps.appEntryOf
 import dev.draco.launcher.settings.Brain
 import dev.draco.launcher.settings.CloudProvider
 import dev.draco.launcher.settings.SettingsRepository
+import dev.draco.launcher.ui.chat.Markdown
+import dev.draco.launcher.ui.chat.MdBlock
+import dev.draco.launcher.ui.chat.MdBlockList
 import java.time.LocalDateTime
+import java.util.concurrent.Executors
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -132,6 +141,14 @@ class HomeViewModelAgentTest {
         val brains = mutableListOf<Brain>()
         val cancels = mutableListOf<Long>()
         val answers = mutableListOf<Answer>()
+        val toolAwaitingEvents = mutableListOf<Pair<Long, Boolean>>()
+        val awaitingToolByTurn = mutableMapOf<Long, Boolean>()
+
+        override fun setToolAwaitingApproval(turnId: Long, awaiting: Boolean) {
+            if (awaitingToolByTurn[turnId] == awaiting) return
+            awaitingToolByTurn[turnId] = awaiting
+            toolAwaitingEvents += turnId to awaiting
+        }
 
         fun script(input: String): Channel<TurnEvent> = Channel<TurnEvent>(Channel.UNLIMITED).also { scripts[input] = it }
 
@@ -203,8 +220,12 @@ class HomeViewModelAgentTest {
 
     @After fun tearDown() { Dispatchers.resetMain() }
 
-    private fun TestScope.vm(): HomeViewModel {
-        val repo = AppRepository(FakeAppSource(listOf(spotify, maps)), backgroundScope, dispatcher)
+    private fun TestScope.vm(
+        mainDispatcher: kotlinx.coroutines.CoroutineDispatcher = dispatcher,
+        computeDispatcher: kotlinx.coroutines.CoroutineDispatcher = mainDispatcher,
+        parseMarkdown: (String) -> List<MdBlock> = Markdown::parse,
+    ): HomeViewModel {
+        val repo = AppRepository(FakeAppSource(listOf(spotify, maps)), backgroundScope, mainDispatcher)
         repo.start()
         val vm = HomeViewModel(
             appRepository = repo,
@@ -216,8 +237,10 @@ class HomeViewModelAgentTest {
             systemActions = handoff,
             engine = engine,
             clock = { LocalDateTime.of(2026, 12, 14, 9, 0) },
-            compute = dispatcher,
+            compute = computeDispatcher,
+            io = mainDispatcher,
             uptimeMs = { testScheduler.currentTime },
+            parseMarkdown = parseMarkdown,
         )
         runCurrent()
         return vm
@@ -227,6 +250,21 @@ class HomeViewModelAgentTest {
     private fun TestScope.choose(vm: HomeViewModel, turnId: Long, choice: PermissionChoice) {
         advanceTimeBy(PERMISSION_ARM_MS)
         vm.onPermissionChoice(turnId, choice)
+    }
+
+    private fun TestScope.confirmTool(vm: HomeViewModel, turnId: Long) {
+        advanceTimeBy(PERMISSION_ARM_MS)
+        vm.onConfirm(turnId)
+    }
+
+    private fun TestScope.pickToolContact(vm: HomeViewModel, turnId: Long, option: ContactOption) {
+        advanceTimeBy(PERMISSION_ARM_MS)
+        vm.onPickContact(turnId, option)
+    }
+
+    private fun TestScope.cancelTool(vm: HomeViewModel, turnId: Long) {
+        advanceTimeBy(PERMISSION_ARM_MS)
+        vm.onCancelCard(turnId)
     }
 
     @Test fun showsCloudLabelWhileWaiting() = runTest(dispatcher) {
@@ -739,6 +777,7 @@ class HomeViewModelAgentTest {
         val turn = send(vm, "hi agy")
         script.send(TurnEvent.TextDelta("Hel")); runCurrent()
         script.send(TurnEvent.TextDelta("lo")); runCurrent()
+        advanceTimeBy(HomeViewModel.MARKDOWN_THROTTLE_MS); runCurrent()
         val card = vm.cardOf(turn) as AgentCard.Stream
         assertEquals("Hello", card.text)
         assertTrue(card.running)
@@ -1199,5 +1238,867 @@ class HomeViewModelAgentTest {
         assertTrue(vm.state.value.permissionPending)
         choose(vm, turn, PermissionChoice.DENY); runCurrent()
         assertFalse(vm.state.value.permissionPending)
+    }
+
+    // ---- Stage 2 Phase 2 Task 3: MCP tool requests ----
+
+    @Test fun mcpMessageShowsConfirmCardAndDoesNotRunUntilConfirm() = runTest(dispatcher) {
+        val script = engine.script("text mom")
+        val vm = vm()
+        val turn = send(vm, "text mom")
+        val call = ToolCall("message", mapOf("who" to "Mom", "text" to "hi"))
+        executor.nextPrepare = { calls ->
+            assertEquals(listOf(call), calls)
+            listOf(PreparedStep.Ready("Text Mom (+911): hi", needsConfirm = true) { "Texting Mom" })
+        }
+        val reply = CompletableDeferred<McpToolResult>()
+        script.send(TurnEvent.ToolRequest(turn, call, reply)); runCurrent()
+
+        val stream = vm.cardOf(turn) as AgentCard.Stream
+        assertTrue(stream.toolCard is AgentCard.Confirm)
+        assertEquals(turn, vm.state.value.actionableTurnId)
+        assertTrue(vm.state.value.permissionPending)
+        assertTrue(executor.ran.isEmpty())
+        assertFalse(reply.isCompleted)
+
+        confirmTool(vm, turn); runCurrent()
+        assertEquals(listOf("Texting Mom"), executor.ran)
+        assertEquals(McpToolResult("Texting Mom", isError = false), reply.await())
+        val after = vm.cardOf(turn) as AgentCard.Stream
+        assertNull(after.toolCard)
+        assertFalse(vm.state.value.permissionPending)
+        assertNull(vm.state.value.actionableTurnId)
+    }
+
+    @Test fun mcpCallAndDeleteNoteAlwaysRequireConfirmEvenIfStepSaysSafe() = runTest(dispatcher) {
+        val script = engine.script("call mom and delete note")
+        val vm = vm()
+        val turn = send(vm, "call mom and delete note")
+
+        val callReq = ToolCall("call", mapOf("who" to "Mom"))
+        val deleteReq = ToolCall("delete_note", mapOf("id" to "1"))
+        executor.nextPrepare = { calls ->
+            when (calls.single().tool) {
+                "call" -> listOf(PreparedStep.Ready("Call Mom", needsConfirm = false) { "Calling Mom" })
+                else -> listOf(PreparedStep.Ready("Delete note #1", needsConfirm = false) { "Note deleted" })
+            }
+        }
+        val r1 = CompletableDeferred<McpToolResult>()
+        val r2 = CompletableDeferred<McpToolResult>()
+        script.send(TurnEvent.ToolRequest(turn, callReq, r1)); runCurrent()
+        assertTrue((vm.cardOf(turn) as AgentCard.Stream).toolCard is AgentCard.Confirm)
+        assertTrue(executor.ran.isEmpty())
+
+        script.send(TurnEvent.ToolRequest(turn, deleteReq, r2)); runCurrent()
+        assertEquals(1, (vm.cardOf(turn) as AgentCard.Stream).queuedTools)
+
+        confirmTool(vm, turn); runCurrent()
+        assertEquals(McpToolResult("Calling Mom", isError = false), r1.await())
+        assertTrue((vm.cardOf(turn) as AgentCard.Stream).toolCard is AgentCard.Confirm)
+        assertEquals(0, (vm.cardOf(turn) as AgentCard.Stream).queuedTools)
+        assertFalse(r2.isCompleted)
+
+        confirmTool(vm, turn); runCurrent()
+        assertEquals(McpToolResult("Note deleted", isError = false), r2.await())
+        assertEquals(listOf("Calling Mom", "Note deleted"), executor.ran)
+    }
+
+    @Test fun mcpCancelCompletesReplyWithIsErrorAndKeepsTurnRunning() = runTest(dispatcher) {
+        val script = engine.script("text mom")
+        val vm = vm()
+        val turn = send(vm, "text mom")
+        executor.nextPrepare = { listOf(PreparedStep.Ready("Text Mom: hi", needsConfirm = true) { "Texting Mom" }) }
+        val reply = CompletableDeferred<McpToolResult>()
+        script.send(TurnEvent.ToolRequest(turn, ToolCall("message", mapOf("who" to "Mom", "text" to "hi")), reply))
+        runCurrent()
+
+        cancelTool(vm, turn); runCurrent()
+        assertTrue(executor.ran.isEmpty())
+        assertEquals(McpToolResult("User cancelled", isError = true), reply.await())
+        val stream = vm.cardOf(turn) as AgentCard.Stream
+        assertNull(stream.toolCard)
+        assertTrue(stream.running)
+        assertTrue(engine.cancels.isEmpty())
+
+        script.send(TurnEvent.TextDelta("Okay, cancelled.")); runCurrent()
+        script.send(TurnEvent.Done); runCurrent()
+        assertEquals("Okay, cancelled.", (vm.cardOf(turn) as AgentCard.Stream).text)
+    }
+
+    @Test fun closeThreadCompletesPendingAndQueuedMcpToolRequestsWithError() = runTest(dispatcher) {
+        val script = engine.script("text mom")
+        val vm = vm()
+        val turn = send(vm, "text mom")
+        executor.nextPrepare = { listOf(PreparedStep.Ready("Text Mom: hi", needsConfirm = true) { "Texting Mom" }) }
+        val r1 = CompletableDeferred<McpToolResult>()
+        val r2 = CompletableDeferred<McpToolResult>()
+        script.send(TurnEvent.ToolRequest(turn, ToolCall("message", mapOf("who" to "Mom", "text" to "hi")), r1))
+        script.send(TurnEvent.ToolRequest(turn, ToolCall("call", mapOf("who" to "Dad")), r2))
+        runCurrent()
+
+        vm.closeThread(); runCurrent()
+        assertEquals(McpToolResult("User cancelled", isError = true), r1.await())
+        assertEquals(McpToolResult("User cancelled", isError = true), r2.await())
+        assertTrue(executor.ran.isEmpty())
+    }
+
+    @Test fun mcpSafeToolSetTimerRunsWithoutCard() = runTest(dispatcher) {
+        val script = engine.script("timer 10 min")
+        val vm = vm()
+        val turn = send(vm, "timer 10 min")
+        executor.nextPrepare = { listOf(PreparedStep.Ready("Set timer for 10 min", needsConfirm = false) { "Timer set for 10 min" }) }
+        val reply = CompletableDeferred<McpToolResult>()
+        script.send(TurnEvent.ToolRequest(turn, ToolCall("set_timer", mapOf("seconds" to "600")), reply))
+        runCurrent()
+
+        assertEquals(AgentCard.Working("Thinking…"), vm.cardOf(turn))
+        assertEquals(listOf("Timer set for 10 min"), executor.ran)
+        assertEquals(McpToolResult("Timer set for 10 min", isError = false), reply.await())
+    }
+
+    @Test fun mcpChooseContactLeadsToConfirmForCall() = runTest(dispatcher) {
+        val script = engine.script("call mom")
+        val vm = vm()
+        val turn = send(vm, "call mom")
+        val call = ToolCall("call", mapOf("who" to "Mom"))
+        val momHome = ContactOption("Mom", "555-0100", "Home")
+        val momWork = ContactOption("Mom", "555-0199", "Work")
+        executor.nextPrepare = { listOf(PreparedStep.ChooseContact(call, listOf(momHome, momWork))) }
+        executor.nextChosen = { _, opt -> PreparedStep.Ready("Call ${opt.name} (${opt.number})", needsConfirm = false) { "Calling ${opt.name}" } }
+
+        val reply = CompletableDeferred<McpToolResult>()
+        script.send(TurnEvent.ToolRequest(turn, call, reply)); runCurrent()
+        assertTrue((vm.cardOf(turn) as AgentCard.Stream).toolCard is AgentCard.ChooseContact)
+
+        pickToolContact(vm, turn, momWork); runCurrent()
+        val confirm = (vm.cardOf(turn) as AgentCard.Stream).toolCard as AgentCard.Confirm
+        assertEquals(listOf("Call Mom (555-0199)"), confirm.lines)
+        assertTrue(executor.ran.isEmpty())
+        assertFalse(reply.isCompleted)
+
+        confirmTool(vm, turn); runCurrent()
+        assertEquals(McpToolResult("Calling Mom", isError = false), reply.await())
+        assertEquals(listOf("Calling Mom"), executor.ran)
+    }
+
+    @Test fun mcpNeedsPermissionAndUnavailableHandled() = runTest(dispatcher) {
+        val script = engine.script("call mom")
+        val vm = vm()
+        val turn = send(vm, "call mom")
+        val call = ToolCall("call", mapOf("who" to "Mom"))
+        var granted = false
+        executor.nextPrepare = {
+            if (!granted) listOf(PreparedStep.Unavailable("Allow contacts access to find people", Manifest.permission.READ_CONTACTS))
+            else listOf(PreparedStep.Ready("Call Mom", needsConfirm = false) { "Calling Mom" })
+        }
+        val r1 = CompletableDeferred<McpToolResult>()
+        script.send(TurnEvent.ToolRequest(turn, call, r1)); runCurrent()
+        val permCard = (vm.cardOf(turn) as AgentCard.Stream).toolCard as AgentCard.NeedsPermission
+        assertEquals(Manifest.permission.READ_CONTACTS, permCard.permission)
+
+        granted = true
+        vm.onPermissionResult(turn, granted = true); runCurrent()
+        assertTrue((vm.cardOf(turn) as AgentCard.Stream).toolCard is AgentCard.Confirm)
+        confirmTool(vm, turn); runCurrent()
+        assertEquals(McpToolResult("Calling Mom", isError = false), r1.await())
+
+        executor.nextPrepare = { listOf(PreparedStep.Unavailable("No contact called Nobody")) }
+        val r2 = CompletableDeferred<McpToolResult>()
+        script.send(TurnEvent.ToolRequest(turn, ToolCall("call", mapOf("who" to "Nobody")), r2)); runCurrent()
+        assertEquals(McpToolResult("No contact called Nobody", isError = true), r2.await())
+        assertNull((vm.cardOf(turn) as AgentCard.Stream).toolCard)
+    }
+
+    @Test fun mcpToolRequestQueuesBehindPendingPermission() = runTest(dispatcher) {
+        val script = engine.script("perm then msg")
+        val vm = vm()
+        val turn = send(vm, "perm then msg")
+        val req = shellPermission("fd -e pdf")
+        script.send(TurnEvent.Permission(req, PolicyDecision.Ask("prog:fd"))); runCurrent()
+
+        executor.nextPrepare = { listOf(PreparedStep.Ready("Text Mom: hi", needsConfirm = true) { "Texting Mom" }) }
+        val reply = CompletableDeferred<McpToolResult>()
+        script.send(TurnEvent.ToolRequest(turn, ToolCall("message", mapOf("who" to "Mom", "text" to "hi")), reply))
+        runCurrent()
+
+        var stream = vm.cardOf(turn) as AgentCard.Stream
+        assertNull(stream.toolCard)
+        assertEquals(1, stream.queuedTools)
+        assertTrue(executor.ran.isEmpty())
+
+        choose(vm, turn, PermissionChoice.ONCE); runCurrent()
+        stream = vm.cardOf(turn) as AgentCard.Stream
+        assertTrue(stream.toolCard is AgentCard.Confirm)
+        assertEquals(0, stream.queuedTools)
+
+        confirmTool(vm, turn); runCurrent()
+        assertEquals(McpToolResult("Texting Mom", isError = false), reply.await())
+        assertEquals(listOf("Texting Mom"), executor.ran)
+    }
+
+    @Test fun toolRequestThenPermissionThenSecondToolRequestArmsPermissionOnTransition() = runTest(dispatcher) {
+        val script = engine.script("two tools with permission")
+        val vm = vm()
+        val turn = send(vm, "two tools with permission")
+        executor.nextPrepare = { calls ->
+            when (calls.single().tool) {
+                "message" -> listOf(PreparedStep.Ready("Text Mom: hi", needsConfirm = true) { "Texting Mom" })
+                else -> listOf(PreparedStep.Ready("Call Dad", needsConfirm = true) { "Calling Dad" })
+            }
+        }
+        val r1 = CompletableDeferred<McpToolResult>()
+        val r2 = CompletableDeferred<McpToolResult>()
+        val permReq = shellPermission("fd -e pdf", id = 42)
+
+        script.send(TurnEvent.ToolRequest(turn, ToolCall("message", mapOf("who" to "Mom", "text" to "hi")), r1))
+        runCurrent()
+        assertTrue((vm.cardOf(turn) as AgentCard.Stream).toolCard is AgentCard.Confirm)
+
+        script.send(TurnEvent.Permission(permReq, PolicyDecision.Ask("prog:fd")))
+        script.send(TurnEvent.ToolRequest(turn, ToolCall("call", mapOf("who" to "Dad")), r2))
+        runCurrent()
+
+        confirmTool(vm, turn); runCurrent()
+        assertEquals(McpToolResult("Texting Mom", isError = false), r1.await())
+
+        // First tool finished: permission is now visible instead of starting tool #2, and its 600 ms guard is armed NOW.
+        val streamAfterFirst = vm.cardOf(turn) as AgentCard.Stream
+        assertNull(streamAfterFirst.toolCard)
+        assertEquals(1, streamAfterFirst.queuedTools)
+        assertEquals(turn, vm.state.value.actionableTurnId)
+        val perm = streamAfterFirst.permission!!
+        assertEquals(permReq, perm.req)
+        assertEquals(testScheduler.currentTime, perm.shownAtMs)
+        assertTrue(perm.shownAtMs > 0L)
+        assertFalse(r2.isCompleted)
+
+        // Guard holds for PERMISSION_ARM_MS after the permission becomes visible.
+        vm.onPermissionChoice(turn, PermissionChoice.ONCE); runCurrent()
+        advanceTimeBy(PERMISSION_ARM_MS - 1)
+        vm.onPermissionChoice(turn, PermissionChoice.ONCE); runCurrent()
+        assertTrue(engine.answers.isEmpty())
+
+        advanceTimeBy(1)
+        vm.onPermissionChoice(turn, PermissionChoice.ONCE); runCurrent()
+        assertEquals(listOf(FakeEngine.Answer(turn, permReq, "allow-1", null)), engine.answers)
+
+        // Once permission is answered, tool #2 surfaces with its own 600 ms guard.
+        val streamSecond = vm.cardOf(turn) as AgentCard.Stream
+        assertTrue(streamSecond.toolCard is AgentCard.Confirm)
+        assertEquals(0, streamSecond.queuedTools)
+        assertEquals(testScheduler.currentTime, streamSecond.toolCardShownAtMs)
+
+        confirmTool(vm, turn); runCurrent()
+        assertEquals(McpToolResult("Calling Dad", isError = false), r2.await())
+        assertEquals(listOf("Texting Mom", "Calling Dad"), executor.ran)
+    }
+
+    @Test fun streamToolCardsEnforceTapGuardAndCancelPrimaryOnConfirm() = runTest(dispatcher) {
+        val script = engine.script("guarded tools")
+        val vm = vm()
+        val turn = send(vm, "guarded tools")
+        val call = ToolCall("call", mapOf("who" to "Mom"))
+        val momHome = ContactOption("Mom", "555-0100", "Home")
+        val momWork = ContactOption("Mom", "555-0199", "Work")
+        var granted = false
+        executor.nextPrepare = { calls ->
+            when (calls.single().tool) {
+                "message" -> listOf(PreparedStep.Ready("Text Mom: hi", needsConfirm = true) { "Texting Mom" })
+                "delete_note" -> listOf(PreparedStep.Ready("Delete note #1", needsConfirm = true) { "Deleted note" })
+                "custom_confirm" -> listOf(PreparedStep.Ready("Run custom", needsConfirm = true) { "Ran custom" })
+                else -> {
+                    if (!granted) listOf(PreparedStep.Unavailable("Allow contacts", Manifest.permission.READ_CONTACTS))
+                    else listOf(PreparedStep.ChooseContact(call, listOf(momHome, momWork)))
+                }
+            }
+        }
+        executor.nextChosen = { _, opt ->
+            PreparedStep.Ready("Call ${opt.name} (${opt.number})", needsConfirm = false) { "Calling ${opt.name}" }
+        }
+
+        // 1. NeedsPermission inside Stream: Cancel guarded for 600 ms; OS callback still works immediately.
+        val rCall = CompletableDeferred<McpToolResult>()
+        script.send(TurnEvent.ToolRequest(turn, call, rCall)); runCurrent()
+        val permCard = (vm.cardOf(turn) as AgentCard.Stream).toolCard as AgentCard.NeedsPermission
+        assertEquals(Manifest.permission.READ_CONTACTS, permCard.permission)
+        assertEquals(testScheduler.currentTime, (vm.cardOf(turn) as AgentCard.Stream).toolCardShownAtMs)
+        vm.onCancelCard(turn); runCurrent()
+        advanceTimeBy(PERMISSION_ARM_MS - 1)
+        vm.onCancelCard(turn); runCurrent()
+        assertFalse(rCall.isCompleted)
+        assertTrue((vm.cardOf(turn) as AgentCard.Stream).toolCard is AgentCard.NeedsPermission)
+
+        granted = true
+        vm.onPermissionResult(turn, granted = true); runCurrent()
+
+        // 2. ChooseContact inside Stream: pick & cancel guarded for 600 ms.
+        val afterGrant = vm.cardOf(turn) as AgentCard.Stream
+        assertTrue(afterGrant.toolCard is AgentCard.ChooseContact)
+        assertEquals(testScheduler.currentTime, afterGrant.toolCardShownAtMs)
+        vm.onPickContact(turn, momHome); runCurrent()
+        advanceTimeBy(PERMISSION_ARM_MS - 1)
+        vm.onPickContact(turn, momHome); runCurrent()
+        vm.onCancelCard(turn); runCurrent()
+        assertTrue((vm.cardOf(turn) as AgentCard.Stream).toolCard is AgentCard.ChooseContact)
+
+        advanceTimeBy(1)
+        vm.onPickContact(turn, momWork); runCurrent()
+
+        // 3. Confirm for call: cancelPrimary = true and fresh 600 ms guard.
+        val callConfirmStream = vm.cardOf(turn) as AgentCard.Stream
+        val callConfirm = callConfirmStream.toolCard as AgentCard.Confirm
+        assertTrue(callConfirm.cancelPrimary)
+        assertEquals(testScheduler.currentTime, callConfirmStream.toolCardShownAtMs)
+        vm.onConfirm(turn); runCurrent()
+        vm.onCancelCard(turn); runCurrent()
+        assertTrue(executor.ran.isEmpty())
+        assertFalse(rCall.isCompleted)
+        advanceTimeBy(PERMISSION_ARM_MS)
+        vm.onConfirm(turn); runCurrent()
+        assertEquals(McpToolResult("Calling Mom", isError = false), rCall.await())
+
+        // 4. message & delete_note have cancelPrimary = true; non-risky confirm has cancelPrimary = false.
+        val rMsg = CompletableDeferred<McpToolResult>()
+        script.send(TurnEvent.ToolRequest(turn, ToolCall("message", mapOf("who" to "Mom", "text" to "hi")), rMsg))
+        runCurrent()
+        assertTrue(((vm.cardOf(turn) as AgentCard.Stream).toolCard as AgentCard.Confirm).cancelPrimary)
+        vm.onCancelCard(turn); runCurrent() // ignored (< 600 ms)
+        assertFalse(rMsg.isCompleted)
+        cancelTool(vm, turn); runCurrent()
+        assertEquals(McpToolResult("User cancelled", isError = true), rMsg.await())
+
+        val rDel = CompletableDeferred<McpToolResult>()
+        script.send(TurnEvent.ToolRequest(turn, ToolCall("delete_note", mapOf("id" to "1")), rDel))
+        runCurrent()
+        assertTrue(((vm.cardOf(turn) as AgentCard.Stream).toolCard as AgentCard.Confirm).cancelPrimary)
+        confirmTool(vm, turn); runCurrent()
+        assertEquals(McpToolResult("Deleted note", isError = false), rDel.await())
+
+        val rCustom = CompletableDeferred<McpToolResult>()
+        script.send(TurnEvent.ToolRequest(turn, ToolCall("custom_confirm", emptyMap()), rCustom))
+        runCurrent()
+        assertFalse(((vm.cardOf(turn) as AgentCard.Stream).toolCard as AgentCard.Confirm).cancelPrimary)
+        confirmTool(vm, turn); runCurrent()
+        assertEquals(McpToolResult("Ran custom", isError = false), rCustom.await())
+    }
+
+    @Test fun secondNeedsPermissionInSameTurnGetsDistinctRequestSeq() = runTest(dispatcher) {
+        val unconfined = UnconfinedTestDispatcher(testScheduler)
+        Dispatchers.setMain(unconfined)
+        val script = engine.script("two permissions in same turn")
+        val vm = vm(unconfined)
+        val turn = send(vm, "two permissions in same turn")
+
+        var contactsGranted = false
+        var callPhoneGranted = false
+        executor.nextPrepare = { calls ->
+            when (calls.single().tool) {
+                "call" -> when {
+                    !contactsGranted -> listOf(PreparedStep.Unavailable("Need contacts", Manifest.permission.READ_CONTACTS))
+                    !callPhoneGranted -> listOf(PreparedStep.Unavailable("Need phone", Manifest.permission.CALL_PHONE))
+                    else -> listOf(PreparedStep.Ready("Call Mom", needsConfirm = true) { "Calling Mom" })
+                }
+                else -> listOf(PreparedStep.Unavailable("Need contacts again", Manifest.permission.READ_CONTACTS))
+            }
+        }
+
+        val r1 = CompletableDeferred<McpToolResult>()
+        script.send(TurnEvent.ToolRequest(turn, ToolCall("call", mapOf("who" to "Mom")), r1))
+        val firstPerm = (vm.cardOf(turn) as AgentCard.Stream).toolCard as AgentCard.NeedsPermission
+        assertEquals(Manifest.permission.READ_CONTACTS, firstPerm.permission)
+        val firstKey = autoPromptKey(vm.state.value.thread.lastOrNull { it is ThreadItem.AgentItem && it.turnId == vm.state.value.actionableTurnId } as? ThreadItem.AgentItem)
+        assertEquals(Triple(turn, Manifest.permission.READ_CONTACTS, firstPerm.requestSeq), firstKey)
+
+        // Granting READ_CONTACTS synchronously triggers CALL_PHONE in the same turn (StateFlow conflates null).
+        contactsGranted = true
+        vm.onPermissionResult(turn, granted = true)
+        val secondPerm = (vm.cardOf(turn) as AgentCard.Stream).toolCard as AgentCard.NeedsPermission
+        assertEquals(Manifest.permission.CALL_PHONE, secondPerm.permission)
+        assertTrue(secondPerm.requestSeq > firstPerm.requestSeq)
+        val secondKey = autoPromptKey(vm.state.value.thread.lastOrNull { it is ThreadItem.AgentItem && it.turnId == vm.state.value.actionableTurnId } as? ThreadItem.AgentItem)
+        assertEquals(Triple(turn, Manifest.permission.CALL_PHONE, secondPerm.requestSeq), secondKey)
+        assertTrue(secondKey != firstKey)
+
+        // Denying CALL_PHONE and starting another tool requesting READ_CONTACTS still increments requestSeq.
+        val r2 = CompletableDeferred<McpToolResult>()
+        script.send(TurnEvent.ToolRequest(turn, ToolCall("message", mapOf("who" to "Mom", "text" to "hi")), r2))
+        contactsGranted = false
+        vm.onPermissionResult(turn, granted = false)
+        val thirdPerm = (vm.cardOf(turn) as AgentCard.Stream).toolCard as AgentCard.NeedsPermission
+        assertEquals(Manifest.permission.READ_CONTACTS, thirdPerm.permission)
+        assertTrue(thirdPerm.requestSeq > secondPerm.requestSeq)
+        val thirdKey = autoPromptKey(vm.state.value.thread.lastOrNull { it is ThreadItem.AgentItem && it.turnId == vm.state.value.actionableTurnId } as? ThreadItem.AgentItem)
+        assertEquals(Triple(turn, Manifest.permission.READ_CONTACTS, thirdPerm.requestSeq), thirdKey)
+        assertTrue(thirdKey != firstKey && thirdKey != secondKey)
+    }
+
+    // ---- Stage 2 Phase 2 Task 4: Images and file cards ----
+
+    @Test fun streamExtractsTextPathsOnDoneAndDeduplicatesMedia() = runTest(dispatcher) {
+        val script = engine.script("find files")
+        val vm = vm()
+        val turn = send(vm, "find files")
+        script.send(
+            TurnEvent.Media(
+                dev.draco.launcher.agent.acp.ContentBlock.ResourceLink(
+                    uri = "file:///sdcard/Download/a.pdf",
+                    name = "a.pdf",
+                    mimeType = "application/pdf",
+                    size = 2048L,
+                ),
+            ),
+        )
+        script.send(
+            TurnEvent.TextDelta(
+                "Found /storage/emulated/0/Download/a.pdf and /sdcard/Documents/notes.txt, " +
+                    "skipping /sdcard/.hidden/secret.txt and /sdcard/../etc/passwd.",
+            ),
+        )
+        runCurrent()
+
+        val mid = vm.cardOf(turn) as AgentCard.Stream
+        assertEquals(listOf("a.pdf"), mid.media.map { it.label })
+
+        script.send(TurnEvent.Done); runCurrent()
+        val done = vm.cardOf(turn) as AgentCard.Stream
+        assertEquals(listOf("a.pdf", "notes.txt"), done.media.map { it.label })
+        val firstFile = done.media[0] as dev.draco.launcher.ui.chat.ChatMedia.File
+        assertEquals("2 KB", firstFile.model.sizeLabel)
+    }
+
+    @Test fun streamKeepsImageMediaAndFileMediaInOrder() = runTest(dispatcher) {
+        val script = engine.script("show screenshot")
+        val vm = vm()
+        val turn = send(vm, "show screenshot")
+        script.send(
+            TurnEvent.Media(
+                dev.draco.launcher.agent.acp.ContentBlock.Image("image/png", "AAAA"),
+            ),
+        )
+        script.send(TurnEvent.TextDelta("Also saved /sdcard/Pictures/shot.png"))
+        script.send(TurnEvent.Done); runCurrent()
+
+        val done = vm.cardOf(turn) as AgentCard.Stream
+        assertEquals(2, done.media.size)
+        assertTrue(done.media[0] is dev.draco.launcher.ui.chat.ChatMedia.Image)
+        assertTrue(done.media[1] is dev.draco.launcher.ui.chat.ChatMedia.File)
+        assertEquals("shot.png", done.media[1].label)
+    }
+
+    // ---- Stage 2 Phase 2 Task 5: Throttled markdown parsing in Stream card ----
+
+    @Test fun streamMarkdownIsThrottledToAtMost10ReParsesPerSecondAndFinalizedOnDone() = runTest(dispatcher) {
+        val script = engine.script("stream md")
+        val parseTimesMs = mutableListOf<Long>()
+        val parsedInputs = mutableListOf<String>()
+        val vm = vm(
+            parseMarkdown = { text ->
+                parseTimesMs += testScheduler.currentTime
+                parsedInputs += text
+                Markdown.parse(text)
+            },
+        )
+        val turn = send(vm, "stream md")
+
+        // Leading edge parses immediately at t = 0.
+        script.send(TurnEvent.TextDelta("# Title\n")); runCurrent()
+        assertEquals(listOf(0L), parseTimesMs)
+        assertEquals(MdBlockList(Markdown.parse("# Title\n")), (vm.cardOf(turn) as AgentCard.Stream).blocks)
+
+        // Rapid deltas over 1000 ms (every 10 ms): re-parses happen at most every 100 ms (<= 10 re-parses/s).
+        for (i in 1..100) {
+            advanceTimeBy(10)
+            script.send(TurnEvent.TextDelta("w$i "))
+            runCurrent()
+        }
+        // 1 initial parse at t=0 + 10 re-parses at t=100, 200, ..., 1000.
+        assertEquals(11, parseTimesMs.size)
+        for (i in 1 until parseTimesMs.size) {
+            assertTrue(
+                "Expected >= 100ms between parses, got ${parseTimesMs[i] - parseTimesMs[i - 1]}",
+                parseTimesMs[i] - parseTimesMs[i - 1] >= HomeViewModel.MARKDOWN_THROTTLE_MS,
+            )
+        }
+
+        // Delta inside the next 100 ms throttle window is held until Done, which immediately triggers final parse.
+        advanceTimeBy(20)
+        script.send(TurnEvent.TextDelta("**done**"))
+        runCurrent()
+        assertEquals(11, parseTimesMs.size)
+
+        advanceTimeBy(10)
+        script.send(TurnEvent.Done); runCurrent()
+        assertEquals(12, parseTimesMs.size)
+        val done = vm.cardOf(turn) as AgentCard.Stream
+        assertFalse(done.running)
+        assertEquals(MdBlockList(Markdown.parse(done.text)), done.blocks)
+        assertEquals(done.text, parsedInputs.last())
+    }
+
+    @Test fun streamDoneSkipsDuplicateParseWhenLatestTextAlreadyParsed() = runTest(dispatcher) {
+        val script = engine.script("exact md")
+        var parseCount = 0
+        val vm = vm(
+            parseMarkdown = { text ->
+                parseCount++
+                Markdown.parse(text)
+            },
+        )
+        val turn = send(vm, "exact md")
+        script.send(TurnEvent.TextDelta("**exact**")); runCurrent()
+        assertEquals(1, parseCount)
+
+        script.send(TurnEvent.Done); runCurrent()
+        assertEquals(1, parseCount)
+        val done = vm.cardOf(turn) as AgentCard.Stream
+        assertEquals(MdBlockList(Markdown.parse("**exact**")), done.blocks)
+    }
+
+    @Test fun streamMarkdownParsesOffMainThread() = runTest(dispatcher) {
+        val bgExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "test-md-compute") }
+        val bgDispatcher = bgExecutor.asCoroutineDispatcher()
+        try {
+            val script = engine.script("bg md")
+            val parseThreads = mutableListOf<String>()
+            val parsedSignal = CompletableDeferred<Unit>()
+            val vm = vm(
+                computeDispatcher = bgDispatcher,
+                parseMarkdown = { text ->
+                    parseThreads += Thread.currentThread().name
+                    Markdown.parse(text).also {
+                        if (text.contains("Done!")) parsedSignal.complete(Unit)
+                    }
+                },
+            )
+            val turn = vm.submitVoice("bg md")!!
+            runCurrent()
+            script.send(TurnEvent.TextDelta("- **Done!**")); runCurrent()
+            parsedSignal.await()
+            val streamDeadline = System.nanoTime() + 2_000_000_000L
+            while (System.nanoTime() < streamDeadline) {
+                val c = vm.cardOf(turn) as? AgentCard.Stream
+                if (c != null && c.blocks.items.isNotEmpty()) break
+                Thread.sleep(5)
+                runCurrent()
+            }
+            val streamingCard = vm.cardOf(turn) as AgentCard.Stream
+            assertTrue(streamingCard.running)
+            assertEquals(MdBlockList(Markdown.parse("- **Done!**")), streamingCard.blocks)
+
+            script.send(TurnEvent.Done); runCurrent()
+            val deadline = System.nanoTime() + 2_000_000_000L
+            while (System.nanoTime() < deadline) {
+                val c = vm.state.value.thread.lastOrNull { it is ThreadItem.AgentItem && it.turnId == turn }
+                    ?.let { (it as ThreadItem.AgentItem).card as? AgentCard.Stream }
+                if (c != null && !c.running) break
+                Thread.sleep(5)
+                runCurrent()
+            }
+            val finalCard = vm.cardOf(turn) as AgentCard.Stream
+            assertFalse("Expected turn to finish within 2s", finalCard.running)
+            assertTrue(parseThreads.isNotEmpty())
+            assertTrue(parseThreads.all { it.startsWith("test-md-compute") })
+            assertEquals(MdBlockList(Markdown.parse("- **Done!**")), finalCard.blocks)
+            assertEquals("- **Done!**", finalCard.text)
+        } finally {
+            bgDispatcher.close()
+            bgExecutor.shutdownNow()
+        }
+    }
+
+    @Test fun streamMarkdownThrottledUpdatesPreservePermissionAndToolTapGuards() = runTest(dispatcher) {
+        val script = engine.script("guard md")
+        val vm = vm()
+        val turn = send(vm, "guard md")
+
+        // Start streaming text and leave a throttled update pending.
+        script.send(TurnEvent.TextDelta("Checking ")); runCurrent()
+        advanceTimeBy(20)
+        script.send(TurnEvent.TextDelta("**files**")); runCurrent()
+
+        val req = shellPermission("ls /sdcard", id = 9)
+        script.send(TurnEvent.Permission(req, PolicyDecision.Ask("prog:ls"))); runCurrent()
+        val shownAt = (vm.cardOf(turn) as AgentCard.Stream).permission!!.shownAtMs
+
+        // Let the throttled markdown parse fire while permission is waiting: shownAtMs must NOT reset.
+        advanceTimeBy(100)
+        runCurrent()
+        val stream = vm.cardOf(turn) as AgentCard.Stream
+        assertEquals(shownAt, stream.permission!!.shownAtMs)
+        assertEquals(MdBlockList(Markdown.parse("Checking **files**")), stream.blocks)
+
+        // Tap guard still arms at shownAt + PERMISSION_ARM_MS.
+        advanceTimeBy(PERMISSION_ARM_MS - 101)
+        vm.onPermissionChoice(turn, PermissionChoice.DENY); runCurrent()
+        assertTrue(engine.answers.isEmpty())
+
+        advanceTimeBy(1)
+        vm.onPermissionChoice(turn, PermissionChoice.DENY); runCurrent()
+        assertEquals(1, engine.answers.size)
+
+        // Now verify toolCard tap guard survives a throttled markdown update too.
+        executor.nextPrepare = {
+            listOf(PreparedStep.Ready("Send SMS", needsConfirm = true) { "Sent SMS" })
+        }
+        script.send(TurnEvent.TextDelta(" Preparing ")); runCurrent()
+        advanceTimeBy(20)
+        script.send(TurnEvent.TextDelta("**tool**")); runCurrent()
+        val reply = CompletableDeferred<McpToolResult>()
+        script.send(TurnEvent.ToolRequest(turn, ToolCall("message", mapOf("who" to "Mom")), reply)); runCurrent()
+        val toolShownAt = (vm.cardOf(turn) as AgentCard.Stream).toolCardShownAtMs
+        assertTrue((vm.cardOf(turn) as AgentCard.Stream).toolCard is AgentCard.Confirm)
+
+        // Let the throttled markdown parse fire while toolCard is waiting: toolCardShownAtMs must NOT reset.
+        advanceTimeBy(100)
+        runCurrent()
+        val afterToolParse = vm.cardOf(turn) as AgentCard.Stream
+        assertEquals(toolShownAt, afterToolParse.toolCardShownAtMs)
+        assertEquals(MdBlockList(Markdown.parse("Checking **files** Preparing **tool**")), afterToolParse.blocks)
+
+        // Tool tap guard still arms at toolShownAt + PERMISSION_ARM_MS.
+        advanceTimeBy(PERMISSION_ARM_MS - 101)
+        vm.onConfirm(turn); runCurrent()
+        assertTrue(executor.ran.isEmpty())
+        assertFalse(reply.isCompleted)
+
+        advanceTimeBy(1)
+        vm.onConfirm(turn); runCurrent()
+        assertEquals(listOf("Sent SMS"), executor.ran)
+        assertEquals(McpToolResult("Sent SMS", isError = false), reply.await())
+        assertNull((vm.cardOf(turn) as AgentCard.Stream).toolCard)
+    }
+
+    @Test fun streamFailedParsesTrailingMarkdownAndStopCancelsPendingParse() = runTest(dispatcher) {
+        val scriptFail = engine.script("fail md")
+        val vm = vm()
+        val tFail = send(vm, "fail md")
+        scriptFail.send(TurnEvent.TextDelta("Part 1 ")); runCurrent()
+        advanceTimeBy(20)
+        scriptFail.send(TurnEvent.TextDelta("**Part 2**")); runCurrent()
+        scriptFail.send(TurnEvent.Failed("Lost connection", retryable = true)); runCurrent()
+
+        val failedCard = vm.cardOf(tFail) as AgentCard.Stream
+        assertFalse(failedCard.running)
+        assertEquals(MdBlockList(Markdown.parse("Part 1 **Part 2**")), failedCard.blocks)
+
+        val scriptStop = engine.script("stop md")
+        var stopParseCount = 0
+        val vm2 = vm(parseMarkdown = { text -> stopParseCount++; Markdown.parse(text) })
+        val tStop = send(vm2, "stop md")
+        scriptStop.send(TurnEvent.TextDelta("Alpha ")); runCurrent()
+        assertEquals(1, stopParseCount)
+        advanceTimeBy(20)
+        scriptStop.send(TurnEvent.TextDelta("Beta")); runCurrent()
+        vm2.onCancelCard(tStop); runCurrent()
+        advanceTimeBy(500)
+        runCurrent()
+        assertEquals(1, stopParseCount)
+        val stoppedCard = vm2.cardOf(tStop) as AgentCard.Stream
+        assertFalse(stoppedCard.running)
+        assertEquals("Stopped", stoppedCard.status)
+        assertEquals("Alpha Beta", stoppedCard.text)
+        assertTrue(stoppedCard.blocks.items.isEmpty())
+
+        // Stopping when text is already parsed preserves consistent blocks.
+        val scriptStopClean = engine.script("stop clean")
+        val tClean = send(vm2, "stop clean")
+        scriptStopClean.send(TurnEvent.TextDelta("**Exact**")); runCurrent()
+        vm2.onCancelCard(tClean); runCurrent()
+        val cleanCard = vm2.cardOf(tClean) as AgentCard.Stream
+        assertFalse(cleanCard.running)
+        assertEquals("**Exact**", cleanCard.text)
+        assertEquals(MdBlockList(Markdown.parse("**Exact**")), cleanCard.blocks)
+    }
+
+    @Test fun stream100DeltasInside100MsProduceAtMostTwoCardEmissions() = runTest(dispatcher) {
+        val script = engine.script("burst md")
+        val vm = vm()
+        val turn = send(vm, "burst md")
+
+        val cardEmissions = mutableListOf<AgentCard>()
+        val collectJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            var lastCard: AgentCard? = vm.cardOf(turn)
+            vm.state.collect { st ->
+                val current = st.thread.lastOrNull { it is ThreadItem.AgentItem && it.turnId == turn }
+                    ?.let { (it as ThreadItem.AgentItem).card }
+                if (current != null && current != lastCard) {
+                    lastCard = current
+                    cardEmissions += current
+                }
+            }
+        }
+
+        // Send 100 deltas inside 100 ms (t = 0..99 ms).
+        val expected = StringBuilder()
+        for (i in 0 until 100) {
+            if (i > 0) advanceTimeBy(1)
+            val chunk = "d$i "
+            expected.append(chunk)
+            script.send(TurnEvent.TextDelta(chunk))
+            runCurrent()
+        }
+        assertTrue("Expected <= 1 card emission inside <100ms, got ${cardEmissions.size}", cardEmissions.size <= 1)
+
+        // Advance to t = 100 ms: trailing throttled publish emits text + blocks together.
+        advanceTimeBy(1)
+        runCurrent()
+        assertTrue("Expected <= 2 card emissions over 100ms, got ${cardEmissions.size}", cardEmissions.size <= 2)
+        val streamed = vm.cardOf(turn) as AgentCard.Stream
+        assertEquals(expected.toString(), streamed.text)
+        assertEquals(MdBlockList(Markdown.parse(expected.toString())), streamed.blocks)
+
+        script.send(TurnEvent.Done); runCurrent()
+        assertFalse((vm.cardOf(turn) as AgentCard.Stream).running)
+        collectJob.cancel()
+    }
+
+    @Test fun confirmedToolCardDropsWithoutRunningWhenReplyAlreadyCompleted() = runTest(dispatcher) {
+        val script = engine.script("completed reply confirm")
+        val vm = vm()
+        val turn = send(vm, "completed reply confirm")
+        executor.nextPrepare = {
+            listOf(PreparedStep.Ready("Text Mom: hi", needsConfirm = true) { "Texting Mom" })
+        }
+        val reply = CompletableDeferred<McpToolResult>()
+        script.send(TurnEvent.ToolRequest(turn, ToolCall("message", mapOf("who" to "Mom", "text" to "hi")), reply))
+        runCurrent()
+        assertTrue((vm.cardOf(turn) as AgentCard.Stream).toolCard is AgentCard.Confirm)
+
+        advanceTimeBy(PERMISSION_ARM_MS)
+        // External completion (e.g. 25s timeout) happens before user tap is dispatched.
+        reply.complete(McpToolResult("Timed out waiting for the user", isError = true))
+        vm.onConfirm(turn)
+        runCurrent()
+
+        assertTrue(executor.ran.isEmpty())
+        assertNull((vm.cardOf(turn) as AgentCard.Stream).toolCard)
+        assertNull(vm.state.value.actionableTurnId)
+    }
+
+    @Test fun externalReplyCompletionRemovesToolCardAndAdvancesQueue() = runTest(dispatcher) {
+        val script = engine.script("external completion")
+        val vm = vm()
+        val turn = send(vm, "external completion")
+        executor.nextPrepare = { calls ->
+            when (calls.single().tool) {
+                "message" -> listOf(PreparedStep.Ready("Text Mom: hi", needsConfirm = true) { "Texting Mom" })
+                else -> listOf(PreparedStep.Ready("Call Dad", needsConfirm = true) { "Calling Dad" })
+            }
+        }
+        val r1 = CompletableDeferred<McpToolResult>()
+        val r2 = CompletableDeferred<McpToolResult>()
+        script.send(TurnEvent.ToolRequest(turn, ToolCall("message", mapOf("who" to "Mom", "text" to "hi")), r1))
+        script.send(TurnEvent.ToolRequest(turn, ToolCall("call", mapOf("who" to "Dad")), r2))
+        runCurrent()
+
+        val firstStream = vm.cardOf(turn) as AgentCard.Stream
+        assertTrue(firstStream.toolCard is AgentCard.Confirm)
+        assertEquals(1, firstStream.queuedTools)
+
+        // r1 completes externally (timeout / cancelled elsewhere): card drops and r2 advances automatically.
+        r1.complete(McpToolResult("Timed out waiting for the user", isError = true))
+        runCurrent()
+
+        val secondStream = vm.cardOf(turn) as AgentCard.Stream
+        val secondConfirm = secondStream.toolCard as? AgentCard.Confirm
+        assertNotNull(secondConfirm)
+        assertEquals(listOf("Call Dad"), secondConfirm!!.lines)
+        assertEquals(0, secondStream.queuedTools)
+
+        // r2 completes externally: toolCard clears completely.
+        r2.complete(McpToolResult("Timed out waiting for the user", isError = true))
+        runCurrent()
+        assertNull((vm.cardOf(turn) as AgentCard.Stream).toolCard)
+        assertNull(vm.state.value.actionableTurnId)
+    }
+
+    @Test fun safeToolDoesNotSignalAwaitingApprovalWhileConfirmCardDoesUntilTapped() = runTest(dispatcher) {
+        val script = engine.script("safe vs confirm awaiting")
+        val vm = vm()
+        val turn = send(vm, "safe vs confirm awaiting")
+
+        // Safe tool (needsConfirm = false, e.g. list_notes) never sets awaitingApproval.
+        executor.nextPrepare = {
+            listOf(PreparedStep.Ready("Show notes", needsConfirm = false) { "Notes: none" })
+        }
+        val rSafe = CompletableDeferred<McpToolResult>()
+        script.send(TurnEvent.ToolRequest(turn, ToolCall("list_notes", emptyMap()), rSafe))
+        runCurrent()
+        assertEquals(McpToolResult("Notes: none", isError = false), rSafe.await())
+        assertTrue(engine.toolAwaitingEvents.none { it.second })
+
+        // Confirm tool signals awaiting = true when card appears, and false as soon as tapped.
+        val execGate = CompletableDeferred<Unit>()
+        executor.nextPrepare = {
+            listOf(
+                PreparedStep.Ready("Text Mom: hi", needsConfirm = true) {
+                    execGate.await()
+                    "Texting Mom"
+                },
+            )
+        }
+        val rConfirm = CompletableDeferred<McpToolResult>()
+        script.send(TurnEvent.ToolRequest(turn, ToolCall("message", mapOf("who" to "Mom", "text" to "hi")), rConfirm))
+        runCurrent()
+        assertEquals(listOf(turn to true), engine.toolAwaitingEvents)
+
+        advanceTimeBy(PERMISSION_ARM_MS)
+        vm.onConfirm(turn)
+        runCurrent()
+        // Card dismissed & awaiting cleared immediately even while execution is still running.
+        assertFalse(rConfirm.isCompleted)
+        assertEquals(listOf(turn to true, turn to false), engine.toolAwaitingEvents)
+
+        execGate.complete(Unit)
+        runCurrent()
+        assertEquals(McpToolResult("Texting Mom", isError = false), rConfirm.await())
+    }
+
+    @Test fun onResumedRestampsPermissionAndToolCardTapGuards() = runTest(dispatcher) {
+        val script = engine.script("resume guard")
+        val vm = vm()
+        val turn = send(vm, "resume guard")
+
+        // 1. Permission prompt arms after PERMISSION_ARM_MS, then onResumed() re-stamps it.
+        val req = shellPermission("ls /sdcard", id = 51)
+        script.send(TurnEvent.Permission(req, PolicyDecision.Ask("prog:ls")))
+        runCurrent()
+        advanceTimeBy(PERMISSION_ARM_MS)
+        vm.onResumed()
+        runCurrent()
+        val permAfterResume = (vm.cardOf(turn) as AgentCard.Stream).permission!!
+        assertEquals(testScheduler.currentTime, permAfterResume.shownAtMs)
+
+        vm.onPermissionChoice(turn, PermissionChoice.ONCE); runCurrent()
+        assertTrue(engine.answers.isEmpty())
+        advanceTimeBy(PERMISSION_ARM_MS - 1)
+        vm.onPermissionChoice(turn, PermissionChoice.ONCE); runCurrent()
+        assertTrue(engine.answers.isEmpty())
+        advanceTimeBy(1)
+        vm.onPermissionChoice(turn, PermissionChoice.ONCE); runCurrent()
+        assertEquals(1, engine.answers.size)
+
+        // 2. Visible tool card arms after PERMISSION_ARM_MS, then onResumed() re-stamps it.
+        executor.nextPrepare = {
+            listOf(PreparedStep.Ready("Text Mom: hi", needsConfirm = true) { "Texting Mom" })
+        }
+        val reply = CompletableDeferred<McpToolResult>()
+        script.send(TurnEvent.ToolRequest(turn, ToolCall("message", mapOf("who" to "Mom", "text" to "hi")), reply))
+        runCurrent()
+        advanceTimeBy(PERMISSION_ARM_MS)
+        vm.onResumed()
+        runCurrent()
+        val streamAfterResume = vm.cardOf(turn) as AgentCard.Stream
+        assertEquals(testScheduler.currentTime, streamAfterResume.toolCardShownAtMs)
+
+        vm.onConfirm(turn); runCurrent()
+        assertTrue(executor.ran.isEmpty())
+        advanceTimeBy(PERMISSION_ARM_MS - 1)
+        vm.onConfirm(turn); runCurrent()
+        assertTrue(executor.ran.isEmpty())
+        advanceTimeBy(1)
+        vm.onConfirm(turn); runCurrent()
+        assertEquals(listOf("Texting Mom"), executor.ran)
+        assertEquals(McpToolResult("Texting Mom", isError = false), reply.await())
     }
 }

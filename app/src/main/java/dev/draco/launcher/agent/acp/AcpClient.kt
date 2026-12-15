@@ -316,7 +316,7 @@ class AcpClient(
             return
         }
 
-        debugLog?.invoke("session/request_permission params=$params")
+        debugLog?.invoke(redactAcpLog("session/request_permission params=$params"))
         val req = try {
             AcpProtocol.parsePermissionRequest(idElem, params ?: JsonObject(emptyMap()))
         } catch (e: CancellationException) {
@@ -361,7 +361,9 @@ class AcpClient(
         val update = params["update"] as? JsonObject ?: return
         if (debugLog != null) {
             val kind = update.str("sessionUpdate")
-            if (kind == "tool_call" || kind == "tool_call_update") debugLog.invoke("$kind update=$update")
+            if (kind == "tool_call" || kind == "tool_call_update") {
+                debugLog.invoke(redactAcpLog("$kind update=$update"))
+            }
         }
         val event = try {
             AcpProtocol.parseSessionUpdate(update)
@@ -406,4 +408,22 @@ class AcpClient(
     private companion object {
         val LOG: Logger = Logger.getLogger(AcpClient::class.java.name)
     }
+}
+
+private val BEARER_REGEX = Regex("""(?i)\bBearer\s+[^\s"',}\\]+""")
+private val AUTH_HEADER_NAME_VALUE_REGEX =
+    Regex("""(?i)(\\?"name\\?"\s*:\s*\\?"authorization\\?"\s*,\s*\\?"value\\?"\s*:\s*\\?")([^"\\]*)(\\?")""")
+private val PLAIN_SECRET_JSON_FIELD_REGEX =
+    Regex("""(?i)("(?:authorization|(?:[a-z0-9_]*_)?token|[a-z0-9]*Token)"\s*:\s*")((?:[^"\\]|\\.)*)(")""")
+private val ESCAPED_SECRET_JSON_FIELD_REGEX =
+    Regex("""(?i)(\\"(?:authorization|(?:[a-z0-9_]*_)?token|[a-z0-9]*Token)\\"\s*:\s*\\")([^"\\]*)(\\")""")
+private val AUTH_HEADER_LINE_REGEX = Regex("""(?i)(\bAuthorization\s*:\s*)([^\r\n"',}\\]+)""")
+
+internal fun redactAcpLog(text: String): String {
+    var out = BEARER_REGEX.replace(text, "Bearer [REDACTED]")
+    out = AUTH_HEADER_NAME_VALUE_REGEX.replace(out) { m -> "${m.groupValues[1]}[REDACTED]${m.groupValues[3]}" }
+    out = PLAIN_SECRET_JSON_FIELD_REGEX.replace(out) { m -> "${m.groupValues[1]}[REDACTED]${m.groupValues[3]}" }
+    out = ESCAPED_SECRET_JSON_FIELD_REGEX.replace(out) { m -> "${m.groupValues[1]}[REDACTED]${m.groupValues[3]}" }
+    out = AUTH_HEADER_LINE_REGEX.replace(out) { m -> "${m.groupValues[1]}[REDACTED]" }
+    return out
 }

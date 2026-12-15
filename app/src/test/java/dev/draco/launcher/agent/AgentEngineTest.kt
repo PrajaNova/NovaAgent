@@ -3,14 +3,24 @@ package dev.draco.launcher.agent
 import dev.draco.launcher.agent.acp.AcpEvent
 import dev.draco.launcher.agent.acp.AcpTransport
 import dev.draco.launcher.agent.acp.ContentBlock
+import dev.draco.launcher.agent.mcp.McpToolResult
 import dev.draco.launcher.agent.relay.AgentRelay
 import dev.draco.launcher.agent.relay.RelayHealth
 import dev.draco.launcher.settings.Brain
 import java.io.IOException
+import java.net.ConnectException
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.net.URI
 import java.time.LocalDateTime
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -18,21 +28,30 @@ import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.yield
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -41,7 +60,9 @@ class AgentEngineTest {
     private val registry = ToolRegistry()
     private val localParser = LocalParser({ emptyList() }, registry)
 
-    private class FakeTransport : AcpTransport {
+    private class FakeTransport(
+        var onSend: suspend (String) -> Unit = {},
+    ) : AcpTransport {
         val incomingChannel = Channel<String>(Channel.UNLIMITED)
         val outgoingChannel = Channel<String>(Channel.UNLIMITED)
         var closed = false
@@ -49,6 +70,7 @@ class AgentEngineTest {
         override val incoming: Flow<String> = incomingChannel.receiveAsFlow()
 
         override suspend fun send(line: String) {
+            onSend(line)
             outgoingChannel.send(line)
         }
 
@@ -165,12 +187,24 @@ class AgentEngineTest {
             val newReq = handleHandshake(transport)
             val newParams = newReq["params"]!!.jsonObject
             assertEquals("/sdcard", newParams["cwd"]!!.jsonPrimitive.content)
-            val mcp = newParams["mcpServers"]!!.jsonArray.single().jsonObject
-            assertEquals("http", mcp["type"]!!.jsonPrimitive.content)
-            assertEquals("http://127.0.0.1:8767/mcp", mcp["url"]!!.jsonPrimitive.content)
-            val auth = mcp["headers"]!!.jsonArray.single().jsonObject
-            assertEquals("Authorization", auth["name"]!!.jsonPrimitive.content)
-            assertEquals("Bearer secret-tok", auth["value"]!!.jsonPrimitive.content)
+            val servers = newParams["mcpServers"]!!.jsonArray
+            assertEquals(2, servers.size)
+            val phoneMcp = servers.first { it.jsonObject["name"]!!.jsonPrimitive.content == "draco-phone" }.jsonObject
+            assertEquals("http", phoneMcp["type"]!!.jsonPrimitive.content)
+            assertEquals("http://127.0.0.1:8767/mcp", phoneMcp["url"]!!.jsonPrimitive.content)
+            val phoneAuth = phoneMcp["headers"]!!.jsonArray.single().jsonObject
+            assertEquals("Authorization", phoneAuth["name"]!!.jsonPrimitive.content)
+            assertEquals("Bearer secret-tok", phoneAuth["value"]!!.jsonPrimitive.content)
+
+            val dracoMcp = servers.first { it.jsonObject["name"]!!.jsonPrimitive.content == "draco" }.jsonObject
+            assertEquals("http", dracoMcp["type"]!!.jsonPrimitive.content)
+            val dracoUrl = dracoMcp["url"]!!.jsonPrimitive.content
+            assertTrue(dracoUrl, dracoUrl.startsWith("http://127.0.0.1:") && dracoUrl.endsWith("/mcp"))
+            val dracoAuth = dracoMcp["headers"]!!.jsonArray.single().jsonObject
+            assertEquals("Authorization", dracoAuth["name"]!!.jsonPrimitive.content)
+            val dracoBearer = dracoAuth["value"]!!.jsonPrimitive.content
+            assertTrue(dracoBearer.startsWith("Bearer "))
+            assertNotEquals("Bearer secret-tok", dracoBearer)
 
             val promptReq = transport.nextSentJson()
             assertEquals("session/prompt", promptReq["method"]!!.jsonPrimitive.content)
@@ -895,5 +929,486 @@ class AgentEngineTest {
         transport.finish(promptReq)
         turn.join()
         assertEquals(TurnEvent.Done, events.last())
+    }
+
+    private fun JsonObject.dracoMcpEndpoint(): Pair<String, String> {
+        val draco = this["params"]!!.jsonObject["mcpServers"]!!.jsonArray
+            .first { it.jsonObject["name"]!!.jsonPrimitive.content == "draco" }
+            .jsonObject
+        val url = draco["url"]!!.jsonPrimitive.content
+        val token = draco["headers"]!!.jsonArray.single().jsonObject["value"]!!.jsonPrimitive.content
+            .removePrefix("Bearer ")
+        return url to token
+    }
+
+    private fun postMcp(url: String, token: String, body: String): Pair<Int, String> {
+        val client = OkHttpClient()
+        val req = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer $token")
+            .post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .build()
+        client.newCall(req).execute().use { resp ->
+            return resp.code to (resp.body?.string() ?: "")
+        }
+    }
+
+    @Test fun dracoMcpToolCallEmitsToolRequestAndReturnsReplyToAgent() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val transport = FakeTransport()
+            val engine = AgentEngine(
+                localParser = localParser,
+                commandRouter = FakeRouter(),
+                relay = FakeRelay(RelayHealth.READY) { _, _ -> Result.success(transport) },
+                relayToken = { "tok" },
+                allowList = { emptySet() },
+                rememberAllow = {},
+                clock = { now },
+                scope = scope,
+            )
+            val reqDeferred = CompletableDeferred<TurnEvent.ToolRequest>()
+            val events = mutableListOf<TurnEvent>()
+            val turn = launch(Dispatchers.Default) {
+                engine.run(1L, "set a 1 min timer via agent", Brain.AGY, emptyList()).collect { ev ->
+                    events += ev
+                    if (ev is TurnEvent.ToolRequest) reqDeferred.complete(ev)
+                }
+            }
+
+            val newReq = handleHandshake(transport)
+            val (mcpUrl, mcpToken) = newReq.dracoMcpEndpoint()
+            val promptReq = transport.nextSentJson()
+
+            val httpCall = async(Dispatchers.IO) {
+                postMcp(
+                    mcpUrl,
+                    mcpToken,
+                    """{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"set_timer","arguments":{"seconds":60}}}""",
+                )
+            }
+
+            val toolReq = withTimeout(5_000) { reqDeferred.await() }
+            assertEquals(1L, toolReq.turnId)
+            assertEquals(ToolCall("set_timer", mapOf("seconds" to "60")), toolReq.call)
+            assertFalse(engine.awaitingApproval.value)
+            toolReq.reply.complete(McpToolResult("Timer set for 1 min", isError = false))
+
+            val (code, respBody) = withTimeout(5_000) { httpCall.await() }
+            assertEquals(200, code)
+            val result = Json.parseToJsonElement(respBody).jsonObject["result"]!!.jsonObject
+            assertFalse(result["isError"]!!.jsonPrimitive.boolean)
+            assertEquals("Timer set for 1 min", result["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content)
+            assertFalse(engine.awaitingApproval.value)
+
+            transport.finish(promptReq)
+            turn.join()
+            assertEquals(TurnEvent.Done, events.last())
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test fun cancelTurnCompletesPendingMcpToolRequestAsUserCancelled() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val transport = FakeTransport()
+            val engine = AgentEngine(
+                localParser = localParser,
+                commandRouter = FakeRouter(),
+                relay = FakeRelay(RelayHealth.READY) { _, _ -> Result.success(transport) },
+                relayToken = { "tok" },
+                allowList = { emptySet() },
+                rememberAllow = {},
+                clock = { now },
+                scope = scope,
+            )
+            val reqDeferred = CompletableDeferred<TurnEvent.ToolRequest>()
+            val turn = launch(Dispatchers.Default) {
+                engine.run(1L, "text mom", Brain.AGY, emptyList()).collect { ev ->
+                    if (ev is TurnEvent.ToolRequest) reqDeferred.complete(ev)
+                }
+            }
+
+            val newReq = handleHandshake(transport)
+            val (mcpUrl, mcpToken) = newReq.dracoMcpEndpoint()
+            val promptReq = transport.nextSentJson()
+
+            val httpCall = async(Dispatchers.IO) {
+                postMcp(
+                    mcpUrl,
+                    mcpToken,
+                    """{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"message","arguments":{"who":"Mom","text":"hi"}}}""",
+                )
+            }
+
+            val toolReq = withTimeout(5_000) { reqDeferred.await() }
+            engine.cancel(1L)
+
+            val reply = withTimeout(5_000) { toolReq.reply.await() }
+            assertTrue(reply.isError)
+            assertEquals("User cancelled", reply.text)
+
+            val (code, respBody) = withTimeout(5_000) { httpCall.await() }
+            assertEquals(200, code)
+            val result = Json.parseToJsonElement(respBody).jsonObject["result"]!!.jsonObject
+            assertTrue(result["isError"]!!.jsonPrimitive.boolean)
+            assertEquals("User cancelled", result["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content)
+
+            assertEquals("session/cancel", transport.nextSentJson().method())
+            transport.finish(promptReq, "cancelled")
+            turn.join()
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test fun sessionDropStopsDracoMcpServerAndCompletesPendingToolRequest() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val transport = FakeTransport()
+            val engine = AgentEngine(
+                localParser = localParser,
+                commandRouter = FakeRouter(),
+                relay = FakeRelay(RelayHealth.READY) { _, _ -> Result.success(transport) },
+                relayToken = { "tok" },
+                allowList = { emptySet() },
+                rememberAllow = {},
+                clock = { now },
+                scope = scope,
+            )
+            val reqDeferred = CompletableDeferred<TurnEvent.ToolRequest>()
+            val turn = launch(Dispatchers.Default) {
+                engine.run(1L, "text mom", Brain.AGY, emptyList()).collect { ev ->
+                    if (ev is TurnEvent.ToolRequest) reqDeferred.complete(ev)
+                }
+            }
+
+            val newReq = handleHandshake(transport)
+            val (mcpUrl, mcpToken) = newReq.dracoMcpEndpoint()
+            transport.nextSentJson() // session/prompt
+
+            val httpCall = async(Dispatchers.IO) {
+                runCatching {
+                    postMcp(
+                        mcpUrl,
+                        mcpToken,
+                        """{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"message","arguments":{"who":"Mom","text":"hi"}}}""",
+                    )
+                }
+            }
+
+            val toolReq = withTimeout(5_000) { reqDeferred.await() }
+            transport.close()
+            turn.join()
+
+            val reply = withTimeout(5_000) { toolReq.reply.await() }
+            assertTrue(reply.isError)
+            assertEquals("User cancelled", reply.text)
+            withTimeout(5_000) { httpCall.await() }
+
+            val uri = URI(mcpUrl)
+            try {
+                Socket().use { sock -> sock.connect(InetSocketAddress(uri.host, uri.port), 500) }
+                fail("Expected ConnectException after session drop")
+            } catch (_: ConnectException) {
+                // Expected
+            }
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test fun resetSessionsStopsDracoMcpServer() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val transport = FakeTransport()
+            val engine = AgentEngine(
+                localParser = localParser,
+                commandRouter = FakeRouter(),
+                relay = FakeRelay(RelayHealth.READY) { _, _ -> Result.success(transport) },
+                relayToken = { "tok" },
+                allowList = { emptySet() },
+                rememberAllow = {},
+                clock = { now },
+                scope = scope,
+            )
+            var mcpEndpoint = "" to ""
+            val agentJob = launch(Dispatchers.Default) {
+                val newReq = handleHandshake(transport)
+                mcpEndpoint = newReq.dracoMcpEndpoint()
+                transport.finish(transport.nextSentJson())
+            }
+            engine.run(1L, "hello agy", Brain.AGY, emptyList()).toList()
+            agentJob.join()
+            val (mcpUrl, mcpToken) = mcpEndpoint
+            assertTrue(mcpUrl.isNotEmpty())
+
+            val (listCode, _) = withTimeout(5_000) {
+                async(Dispatchers.IO) {
+                    postMcp(mcpUrl, mcpToken, """{"jsonrpc":"2.0","id":1,"method":"tools/list"}""")
+                }.await()
+            }
+            assertEquals(200, listCode)
+
+            engine.resetSessions()
+            val uri = URI(mcpUrl)
+            try {
+                Socket().use { sock -> sock.connect(InetSocketAddress(uri.host, uri.port), 500) }
+                fail("Expected ConnectException after resetSessions()")
+            } catch (_: ConnectException) {
+                // Expected
+            }
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test fun racingMcpToolCallDuringIdleTimeoutIsRejectedWithoutRegistering() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val mcpEndpoint = CompletableDeferred<Pair<String, String>>()
+            val raceDone = CompletableDeferred<Pair<Int, String>>()
+            val transport = FakeTransport()
+            transport.onSend = { line ->
+                if (Json.parseToJsonElement(line).jsonObject.method() == "session/cancel") {
+                    val (mcpUrl, mcpToken) = mcpEndpoint.await()
+                    val result = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                        postMcp(
+                            mcpUrl,
+                            mcpToken,
+                            """{"jsonrpc":"2.0","id":99,"method":"tools/call","params":{"name":"message","arguments":{"who":"Mom","text":"hi"}}}""",
+                        )
+                    }
+                    raceDone.complete(result)
+                }
+            }
+            val engine = AgentEngine(
+                localParser = localParser,
+                commandRouter = FakeRouter(),
+                relay = FakeRelay(RelayHealth.READY) { _, _ -> Result.success(transport) },
+                relayToken = { "tok" },
+                allowList = { emptySet() },
+                rememberAllow = {},
+                clock = { now },
+                scope = scope,
+                idleTimeoutMs = 150L,
+            )
+            val events = mutableListOf<TurnEvent>()
+            val turn = launch(Dispatchers.Default) {
+                engine.run(1L, "text mom", Brain.AGY, emptyList()).collect { events += it }
+            }
+
+            val newReq = handleHandshake(transport)
+            mcpEndpoint.complete(newReq.dracoMcpEndpoint())
+            transport.nextSentJson() // session/prompt
+
+            val (code, respBody) = withTimeout(5_000) { raceDone.await() }
+            assertEquals(200, code)
+            val result = Json.parseToJsonElement(respBody).jsonObject["result"]!!.jsonObject
+            assertTrue(result["isError"]!!.jsonPrimitive.boolean)
+            assertEquals("User cancelled", result["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content)
+
+            turn.join()
+            assertTrue(events.none { it is TurnEvent.ToolRequest })
+            assertEquals(TurnEvent.Failed("agy didn't respond", retryable = true), events.last())
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test fun lateMcpToolCallWhileNextTurnAwaitsPreviousTurnIsRejected() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val transport = FakeTransport()
+            val engine = AgentEngine(
+                localParser = localParser,
+                commandRouter = FakeRouter(),
+                relay = FakeRelay(RelayHealth.READY) { _, _ -> Result.success(transport) },
+                relayToken = { "tok" },
+                allowList = { emptySet() },
+                rememberAllow = {},
+                clock = { now },
+                scope = scope,
+            )
+            val eventsA = mutableListOf<TurnEvent>()
+            val turnA = launch(Dispatchers.Default) {
+                engine.run(1L, "text mom", Brain.AGY, emptyList()).collect { eventsA += it }
+            }
+            val newReq = handleHandshake(transport)
+            val (mcpUrl, mcpToken) = newReq.dracoMcpEndpoint()
+            val promptA = transport.nextSentJson()
+
+            engine.cancel(1L)
+            assertEquals("session/cancel", transport.nextSentJson().method())
+
+            val eventsB = mutableListOf<TurnEvent>()
+            val turnB = launch(Dispatchers.Default) {
+                engine.run(2L, "second turn", Brain.AGY, emptyList()).collect { eventsB += it }
+            }
+            // Wait until turn B is registered and parked inside awaitPreviousTurn.
+            withTimeout(5_000) {
+                while (2L !in engine.activeTurns.value) kotlinx.coroutines.delay(5)
+                kotlinx.coroutines.delay(40)
+            }
+
+            val (code, respBody) = withTimeout(5_000) {
+                async(Dispatchers.IO) {
+                    postMcp(
+                        mcpUrl,
+                        mcpToken,
+                        """{"jsonrpc":"2.0","id":77,"method":"tools/call","params":{"name":"message","arguments":{"who":"Mom","text":"hi"}}}""",
+                    )
+                }.await()
+            }
+            assertEquals(200, code)
+            val result = Json.parseToJsonElement(respBody).jsonObject["result"]!!.jsonObject
+            assertTrue(result["isError"]!!.jsonPrimitive.boolean)
+            assertEquals("User cancelled", result["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content)
+            assertTrue(eventsB.none { it is TurnEvent.ToolRequest })
+
+            transport.finish(promptA, "cancelled")
+            turnA.join()
+            val promptB = transport.nextSentJson()
+            transport.finish(promptB)
+            turnB.join()
+            assertTrue(eventsB.none { it is TurnEvent.ToolRequest })
+            assertEquals(TurnEvent.Done, eventsB.last())
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test fun mcpToolCallTimesOutAfterApprovalBudget() = runBlocking {
+        assertEquals(25_000L, AgentEngine.TOOL_APPROVAL_TIMEOUT_MS)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val transport = FakeTransport()
+            val engine = AgentEngine(
+                localParser = localParser,
+                commandRouter = FakeRouter(),
+                relay = FakeRelay(RelayHealth.READY) { _, _ -> Result.success(transport) },
+                relayToken = { "tok" },
+                allowList = { emptySet() },
+                rememberAllow = {},
+                clock = { now },
+                scope = scope,
+                toolApprovalTimeoutMs = 150L,
+            )
+            val reqDeferred = CompletableDeferred<TurnEvent.ToolRequest>()
+            val turn = launch(Dispatchers.Default) {
+                engine.run(1L, "text mom", Brain.AGY, emptyList()).collect { ev ->
+                    if (ev is TurnEvent.ToolRequest) reqDeferred.complete(ev)
+                }
+            }
+            val newReq = handleHandshake(transport)
+            val (mcpUrl, mcpToken) = newReq.dracoMcpEndpoint()
+            val promptReq = transport.nextSentJson()
+
+            val httpCall = async(Dispatchers.IO) {
+                postMcp(
+                    mcpUrl,
+                    mcpToken,
+                    """{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"message","arguments":{"who":"Mom","text":"hi"}}}""",
+                )
+            }
+            val toolReq = withTimeout(5_000) { reqDeferred.await() }
+            val (code, respBody) = withTimeout(5_000) { httpCall.await() }
+            assertEquals(200, code)
+            val result = Json.parseToJsonElement(respBody).jsonObject["result"]!!.jsonObject
+            assertTrue(result["isError"]!!.jsonPrimitive.boolean)
+            assertEquals(
+                "Timed out waiting for the user",
+                result["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content,
+            )
+            assertTrue(toolReq.reply.isCompleted)
+            assertEquals(McpToolResult("Timed out waiting for the user", isError = true), toolReq.reply.await())
+            assertFalse(engine.awaitingApproval.value)
+
+            transport.finish(promptReq)
+            turn.join()
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test fun awaitingApprovalCountsOnlyVisibleToolCardsAndPermissions() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val transport = FakeTransport()
+            val engine = AgentEngine(
+                localParser = localParser,
+                commandRouter = FakeRouter(),
+                relay = FakeRelay(RelayHealth.READY) { _, _ -> Result.success(transport) },
+                relayToken = { "tok" },
+                allowList = { emptySet() },
+                rememberAllow = {},
+                clock = { now },
+                scope = scope,
+            )
+            val reqDeferred = CompletableDeferred<TurnEvent.ToolRequest>()
+            val turn = launch(Dispatchers.Default) {
+                engine.run(1L, "check", Brain.AGY, emptyList()).collect { ev ->
+                    if (ev is TurnEvent.ToolRequest) reqDeferred.complete(ev)
+                }
+            }
+            val newReq = handleHandshake(transport)
+            val (mcpUrl, mcpToken) = newReq.dracoMcpEndpoint()
+            val promptReq = transport.nextSentJson()
+
+            val httpCall = async(Dispatchers.IO) {
+                postMcp(
+                    mcpUrl,
+                    mcpToken,
+                    """{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"message","arguments":{"who":"Mom","text":"hi"}}}""",
+                )
+            }
+            val toolReq = withTimeout(5_000) { reqDeferred.await() }
+            // Safe or not-yet-surfaced tool does not raise awaitingApproval.
+            assertFalse(engine.awaitingApproval.value)
+
+            engine.setToolAwaitingApproval(1L, true)
+            assertTrue(engine.awaitingApproval.value)
+
+            // User tapped confirm -> card dismissed while execution still running.
+            engine.setToolAwaitingApproval(1L, false)
+            assertFalse(engine.awaitingApproval.value)
+
+            // Re-arm and complete reply concurrently -> never stuck true.
+            engine.setToolAwaitingApproval(1L, true)
+            assertTrue(engine.awaitingApproval.value)
+            toolReq.reply.complete(McpToolResult("Sent", isError = false))
+            withTimeout(5_000) { httpCall.await() }
+            assertFalse(engine.awaitingApproval.value)
+
+            transport.finish(promptReq)
+            turn.join()
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test fun singleChunkAcpDebugLogIsRedacted() = runTest {
+        val engine = AgentEngine(
+            localParser = localParser,
+            commandRouter = FakeRouter(),
+            relay = FakeRelay(RelayHealth.READY) { _, _ -> Result.failure(AssertionError("should not connect")) },
+            relayToken = { "tok" },
+            allowList = { emptySet() },
+            rememberAllow = {},
+            clock = { now },
+            scope = backgroundScope,
+        )
+        val emitted = mutableListOf<Pair<String, String>>()
+
+        engine.logChunked(
+            log = { tag, msg -> emitted += tag to msg },
+            msg = """{"Authorization":"Bearer abc123"}""",
+        )
+
+        assertEquals(1, emitted.size)
+        assertEquals(AgentEngine.ACP_LOG_TAG, emitted[0].first)
+        assertFalse("Secret leaked in single-chunk ACP log: ${emitted[0].second}", emitted[0].second.contains("abc123"))
+        assertEquals("""{"Authorization":"[REDACTED]"}""", emitted[0].second)
     }
 }
