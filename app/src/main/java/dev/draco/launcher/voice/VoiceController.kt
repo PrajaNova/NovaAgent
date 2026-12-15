@@ -3,7 +3,10 @@ package dev.draco.launcher.voice
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.util.Log
 import androidx.core.content.ContextCompat
+import dev.draco.launcher.BuildConfig
+import dev.draco.launcher.agent.AgentEngine
 import dev.draco.launcher.settings.LauncherSettings
 import dev.draco.launcher.ui.home.PERMISSION_ARM_MS
 import dev.draco.launcher.ui.home.permissionClockMs
@@ -190,6 +193,8 @@ class VoiceController internal constructor(
     private val noSpeechTimeoutMs: Long = NO_SPEECH_TIMEOUT_MS,
     private val talkSilenceTimeoutMs: Long = TALK_SILENCE_TIMEOUT_MS,
     private val thinkingTimeoutMs: Long = THINKING_TIMEOUT_MS,
+    /** Debug builds only: voice latency lines for the [AgentEngine.TIMING_LOG_TAG] log. */
+    private val timingLog: ((String) -> Unit)? = null,
 ) {
     constructor(
         context: Context,
@@ -213,6 +218,7 @@ class VoiceController internal constructor(
         fallback = SystemVoiceFallback(context.applicationContext),
         hasMicPermission = hasMicPermission,
         requestMicPermission = requestMicPermission,
+        timingLog = if (BuildConfig.DEBUG) { msg -> Log.d(AgentEngine.TIMING_LOG_TAG, msg) } else null,
     )
 
     private enum class ListenMode { TAP, HOLD, TALK }
@@ -805,8 +811,12 @@ class VoiceController internal constructor(
             return
         }
 
+        val finishStartMs = clockMs()
         val transcript = try {
-            transcriber.finish(finishAudio)
+            transcriber.finish(finishAudio).also {
+                // 16 kHz mono: samples / 16 = ms. Excludes the VAD hangover before capture ends.
+                timingLog?.invoke("stt audio=${finishAudio.size / 16}ms captureEnd→text=${clockMs() - finishStartMs}ms")
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1015,9 +1025,17 @@ class VoiceController internal constructor(
                 if (sessionId != mySession || !inForeground) return@launch
 
                 var gotText = false
+                var firstTextMs = -1L
+                var firstAudioLogged = false
+                fun logFirstAudio() {
+                    if (firstAudioLogged || firstTextMs < 0) return
+                    firstAudioLogged = true
+                    timingLog?.invoke("tts firstText→firstAudio=${clockMs() - firstTextMs}ms")
+                }
                 val trackedFlow = textFlow.onEach { delta ->
                     if (!gotText && delta.isNotEmpty() && sessionId == mySession) {
                         gotText = true
+                        firstTextMs = clockMs()
                         thinkingTimeoutJob?.cancel()
                         thinkingTimeoutJob = null
                         _phase.value = VoicePhase.Speaking
@@ -1038,6 +1056,7 @@ class VoiceController internal constructor(
                     playWatcherJob = launch {
                         speechPlayer.playing.collect { playing ->
                             if (playing && sessionId == mySession && inForeground) {
+                                logFirstAudio()
                                 ttsPlaying = true
                                 startBargeInMonitor(mySession)
                             } else {
@@ -1090,6 +1109,7 @@ class VoiceController internal constructor(
                     playWatcherJob = launch {
                         fallback.state.map { it.speaking }.distinctUntilChanged().collect { playing ->
                             if (playing && sessionId == mySession && inForeground) {
+                                logFirstAudio()
                                 ttsPlaying = true
                                 startBargeInMonitor(mySession)
                             } else {
