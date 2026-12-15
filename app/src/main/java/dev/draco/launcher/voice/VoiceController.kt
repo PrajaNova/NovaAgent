@@ -12,6 +12,7 @@ import dev.draco.launcher.voice.asr.SpeechToText
 import dev.draco.launcher.voice.asr.WhisperStt
 import dev.draco.launcher.voice.audio.MicCapture
 import dev.draco.launcher.voice.audio.MicException
+import dev.draco.launcher.voice.audio.MicStream
 import dev.draco.launcher.voice.models.ModelState
 import dev.draco.launcher.voice.models.VoiceModelId
 import dev.draco.launcher.voice.models.VoiceModelStore
@@ -23,7 +24,6 @@ import dev.draco.launcher.voice.tts.SpeechLang
 import dev.draco.launcher.voice.tts.SpeechPlayer
 import dev.draco.launcher.voice.tts.SystemTts
 import dev.draco.launcher.voice.tts.TtsEngine
-import dev.draco.launcher.voice.tts.TtsException
 import dev.draco.launcher.voice.tts.TtsModelException
 import dev.draco.launcher.voice.vad.DetectorEvent
 import dev.draco.launcher.voice.vad.SileroVad
@@ -31,6 +31,8 @@ import dev.draco.launcher.voice.vad.SpeechDetector
 import dev.draco.launcher.voice.vad.VadEngine
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -39,14 +41,22 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 enum class VoicePhase { Idle, Listening, Thinking, Speaking }
@@ -95,15 +105,21 @@ interface VoiceChatHost {
 
 enum class SpokenDecision { YES, NO }
 
-/** Whole-utterance matcher for spoken confirmation and cancellation in English and Hindi. */
+/**
+ * Whole-utterance matcher for spoken confirmation and cancellation in English and Hindi.
+ *
+ * Leading/trailing punctuation is trimmed and internal commas are replaced with spaces before
+ * collapsing whitespace and matching whole phrases (so `"Yes, do it"` matches `"yes do it"`, while
+ * `"Yes, but wait"` remains unmatched and returns `null`).
+ */
 object SpokenConfirm {
     private val EDGE_PUNCT = Regex("""^[\s.,!?।॥"'`]+|[\s.,!?।॥"'`]+$""")
     private val WHITESPACE = Regex("""\s+""")
 
     private val YES_PHRASES = setOf(
         "yes", "yeah", "yes do it", "do it", "confirm",
-        "haan", "ha", "haan karo", "ha karo",
-        "हाँ", "हां", "हाँ करो", "हां करो",
+        "haan", "haan ji", "haan karo",
+        "हाँ", "हां", "हाँ जी", "हां जी", "हाँ करो", "हां करो",
     )
 
     private val NO_PHRASES = setOf(
@@ -115,6 +131,7 @@ object SpokenConfirm {
     fun parse(transcript: String): SpokenDecision? {
         val norm = transcript
             .replace(EDGE_PUNCT, "")
+            .replace(',', ' ')
             .trim()
             .replace(WHITESPACE, " ")
             .lowercase(Locale.ROOT)
@@ -141,15 +158,17 @@ class VoiceController internal constructor(
     private val kokoroFactory: (File) -> TtsEngine,
     private val systemTtsFactory: () -> TtsEngine,
     private val audioSinkFactory: () -> AudioSink,
-    private val micFrames: () -> Flow<FloatArray>,
+    private val micFactory: (echoCancel: Boolean) -> MicStream,
     private val fallback: VoiceFallback,
     private val hasMicPermission: () -> Boolean,
     private val requestMicPermission: () -> Unit,
     private val uptimeMs: () -> Long = ::permissionClockMs,
     private val synthDispatcher: CoroutineDispatcher = Dispatchers.Default,
     private val audioDispatcher: CoroutineDispatcher? = null,
+    private val vadDispatcher: CoroutineDispatcher = Dispatchers.Default,
     private val clockMs: () -> Long = { System.nanoTime() / 1_000_000 },
     private val handsFreeTimeoutMs: Long = HANDS_FREE_TIMEOUT_MS,
+    private val noSpeechTimeoutMs: Long = NO_SPEECH_TIMEOUT_MS,
 ) {
     constructor(
         context: Context,
@@ -169,7 +188,7 @@ class VoiceController internal constructor(
         kokoroFactory = { dir -> KokoroTts(dir) },
         systemTtsFactory = { SystemTts(context.applicationContext) },
         audioSinkFactory = { AudioTrackSink(context.applicationContext) },
-        micFrames = { MicCapture(context.applicationContext).frames() },
+        micFactory = { echoCancel -> MicCapture(context.applicationContext, echoCancel = echoCancel) },
         fallback = SystemVoiceFallback(context.applicationContext),
         hasMicPermission = hasMicPermission,
         requestMicPermission = requestMicPermission,
@@ -177,6 +196,15 @@ class VoiceController internal constructor(
 
     private enum class ListenMode { TAP, HOLD }
     private class StopCapture : CancellationException("stop capture")
+
+    private class VadFrame(
+        val events: List<DetectorEvent>,
+        val speechSamples: Int,
+        val audioSnapshot: FloatArray?,
+        val speechStartLeadMs: Long,
+        val eventTimeMs: Long,
+        val aecActive: Boolean,
+    )
 
     private val _phase = MutableStateFlow(VoicePhase.Idle)
     val phase: StateFlow<VoicePhase> = _phase.asStateFlow()
@@ -194,15 +222,22 @@ class VoiceController internal constructor(
     private var hostTurnsJob: Job? = null
     private var permissionRequester: (() -> Unit)? = null
 
-    private var inForeground = true
+    @Volatile private var inForeground = true
     private var pendingPermMode: ListenMode? = null
+    private var pendingResumeMode: ListenMode? = null
     private var activeListenMode: ListenMode? = null
     private var holdEndSignal: CompletableDeferred<Unit>? = null
+    private var usingFallback = false
 
-    private var sessionId = 0L
+    @Volatile private var sessionId = 0L
     private var listenJob: Job? = null
     private var speakJob: Job? = null
     private var bargeInMonitorJob: Job? = null
+    private var fallbackTimeoutJob: Job? = null
+
+    private var cachedVad: VadEngine? = null
+    private var cachedVadDir: File? = null
+    private val vadMutex = Mutex()
 
     private var stt: SpeechToText? = null
     private var sttDir: File? = null
@@ -214,6 +249,9 @@ class VoiceController internal constructor(
     private var modelObserverJob: Job? = null
     private var downloadHintShown = false
     private var pendingVoiceTurnId: Long? = null
+
+    @Volatile private var ttsPlaying = false
+    @Volatile private var lastTtsStoppedAtMs = Long.MIN_VALUE
 
     init {
         initialHost?.let { startCollectingTurns(it) }
@@ -234,7 +272,7 @@ class VoiceController internal constructor(
         hostTurnsJob?.cancel()
         hostTurnsJob = null
         host = null
-        stopAll(clearPendingTurn = true)
+        stopAll(clearPendingTurn = true, clearPendingPerm = true)
     }
 
     fun clearMessage() {
@@ -265,6 +303,9 @@ class VoiceController internal constructor(
     fun holdEnd() {
         if (_phase.value == VoicePhase.Listening && activeListenMode == ListenMode.HOLD) {
             holdEndSignal?.complete(Unit)
+            if (usingFallback) {
+                fallback.stopListening()
+            }
         }
     }
 
@@ -278,29 +319,41 @@ class VoiceController internal constructor(
         val mode = pendingPermMode
         pendingPermMode = null
         if (!granted) {
+            pendingResumeMode = null
             _message.value = "Microphone permission denied"
             _phase.value = VoicePhase.Idle
             return
         }
-        if (mode != null && inForeground) {
-            launchListen(mode, timeoutMs = null)
+        if (mode != null) {
+            if (inForeground) {
+                launchListen(mode, timeoutMs = noSpeechTimeoutFor(mode))
+            } else {
+                pendingResumeMode = mode
+            }
         }
     }
 
     fun onAppBackground() {
         inForeground = false
-        pendingPermMode = null
-        stopAll(clearPendingTurn = true)
+        stopAll(clearPendingTurn = true, clearPendingPerm = false)
     }
 
     fun onAppForeground() {
         inForeground = true
+        val mode = pendingResumeMode
+        pendingResumeMode = null
+        if (mode != null) {
+            launchListen(mode, timeoutMs = noSpeechTimeoutFor(mode))
+        }
     }
 
     /** Stops any active listening or speaking without leaving the foreground. */
     fun stop() {
-        stopAll(clearPendingTurn = true)
+        stopAll(clearPendingTurn = true, clearPendingPerm = true)
     }
+
+    private fun noSpeechTimeoutFor(mode: ListenMode): Long? =
+        if (mode == ListenMode.TAP) noSpeechTimeoutMs else null
 
     private fun startCollectingTurns(chatHost: VoiceChatHost) {
         hostTurnsJob = scope.launch {
@@ -317,19 +370,22 @@ class VoiceController internal constructor(
     }
 
     private fun startWithPermissionCheck(mode: ListenMode) {
+        pendingResumeMode = null
         if (!hasMicPermission()) {
             pendingPermMode = mode
             (permissionRequester ?: requestMicPermission).invoke()
             return
         }
-        launchListen(mode, timeoutMs = null)
+        launchListen(mode, timeoutMs = noSpeechTimeoutFor(mode))
     }
 
     private fun launchListen(mode: ListenMode, timeoutMs: Long?) {
         stopSpeakingNow()
         val prevListen = listenJob
+        val prevBarge = bargeInMonitorJob
         val mySession = ++sessionId
         activeListenMode = mode
+        usingFallback = false
         val holdSignal = if (mode == ListenMode.HOLD) CompletableDeferred<Unit>() else null
         holdEndSignal = holdSignal
         _partial.value = ""
@@ -338,48 +394,97 @@ class VoiceController internal constructor(
         _phase.value = VoicePhase.Listening
 
         listenJob = scope.launch {
-            prevListen?.cancelAndJoin()
-            ensureModelObserver()
-            val vadDir = models.ready(VoiceModelId.VAD)
-            val currentStt = ensureStt()
-            if (vadDir == null || currentStt == null) {
-                runFallbackListen(mySession)
-                return@launch
-            }
-            val vad = try {
-                vadFactory(vadDir)
-            } catch (_: Throwable) {
-                runFallbackListen(mySession)
-                return@launch
-            }
             try {
+                prevBarge?.cancelAndJoin()
+                prevListen?.cancelAndJoin()
+                ensureModelObserver()
+                val vadDir = models.ready(VoiceModelId.VAD)
+                val currentStt = ensureStt()
+                if (vadDir == null || currentStt == null) {
+                    runFallbackListen(mySession, holdSignal, timeoutMs)
+                    return@launch
+                }
+                val vad = try {
+                    ensureVad(vadDir)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    runFallbackListen(mySession, holdSignal, timeoutMs)
+                    return@launch
+                }
                 runOnDeviceListen(mySession, vad, currentStt, holdSignal, timeoutMs)
-            } finally {
-                try { (vad as? AutoCloseable)?.close() } catch (_: Throwable) {}
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                if (sessionId == mySession) {
+                    _partial.value = ""
+                    _level.value = 0f
+                    _phase.value = VoicePhase.Idle
+                    _message.value = t.message?.takeIf { it.isNotBlank() } ?: "Voice input failed"
+                }
             }
         }
     }
 
-    private fun runFallbackListen(mySession: Long) {
+    private fun runFallbackListen(
+        mySession: Long,
+        holdSignal: CompletableDeferred<Unit>?,
+        timeoutMs: Long?,
+    ) {
         if (sessionId != mySession || !inForeground) return
+        if (holdSignal?.isCompleted == true) {
+            _partial.value = ""
+            _phase.value = VoicePhase.Idle
+            return
+        }
+        usingFallback = true
+        val micTapMs = uptimeMs()
         if (!downloadHintShown) {
             downloadHintShown = true
             _message.value = "Download better voice in Settings"
         }
         val startCard = host?.visibleVoiceCard()
+        if (timeoutMs != null) {
+            fallbackTimeoutJob?.cancel()
+            fallbackTimeoutJob = scope.launch {
+                delay(timeoutMs)
+                if (sessionId == mySession && _phase.value == VoicePhase.Listening && usingFallback) {
+                    sessionId++
+                    usingFallback = false
+                    fallback.stopListening()
+                    _partial.value = ""
+                    _level.value = 0f
+                    _phase.value = VoicePhase.Idle
+                }
+            }
+        }
         fallback.startListening(
             onPartial = { text ->
-                if (sessionId == mySession) _partial.value = text
+                if (sessionId == mySession) {
+                    fallbackTimeoutJob?.cancel()
+                    _partial.value = text
+                }
             },
             onResult = { text ->
+                fallbackTimeoutJob?.cancel()
                 scope.launch {
                     if (sessionId != mySession) return@launch
+                    usingFallback = false
                     _partial.value = ""
-                    handleTranscript(mySession, text, startCard, usedFallback = true)
+                    handleTranscript(
+                        mySession = mySession,
+                        rawText = text,
+                        startCard = startCard,
+                        audioStartMs = micTapMs,
+                        aecActive = false,
+                        usedFallback = true,
+                    )
                 }
             },
             onError = { err ->
+                fallbackTimeoutJob?.cancel()
                 if (sessionId == mySession) {
+                    usingFallback = false
                     _partial.value = ""
                     _level.value = 0f
                     _phase.value = VoicePhase.Idle
@@ -396,11 +501,14 @@ class VoiceController internal constructor(
         holdSignal: CompletableDeferred<Unit>?,
         timeoutMs: Long?,
     ) {
-        val detector = SpeechDetector(vad)
+        val echoCancel = shouldUseEchoCancel()
+        val mic = micFactory(echoCancel)
         val transcriber = LiveTranscriber(currentStt, scope, clockMs = clockMs)
         var speechStarted = false
         var inHangover = false
         var lastSpeechSamples = 0
+        var audioStartMs = 0L
+        var sessionAecActive = false
         var startCard: VisibleVoiceCard? = null
         var endAudio: FloatArray? = null
         var endedByVad = false
@@ -408,13 +516,85 @@ class VoiceController internal constructor(
         var holdEnded = false
         var partialJob: Job? = null
         var timeoutJob: Job? = null
+        val holdAudioRef = AtomicReference<FloatArray?>(null)
+        val endedByVadFlag = AtomicBoolean(false)
+
+        val detectorFlow = flow {
+            vadMutex.withLock {
+                val detector = SpeechDetector(vad)
+                detector.reset()
+                var localSpeechStarted = false
+                var localInHangover = false
+                try {
+                    mic.frames().collect { frame ->
+                        if (sessionId != mySession || !inForeground) throw StopCapture()
+                        val events = detector.feed(frame)
+                        val endsOrEntersHangover = events.any {
+                            it is DetectorEvent.SpeechEnd || it is DetectorEvent.SpeechEnding
+                        }
+                        var audioSnapshot: FloatArray? = null
+                        var startLeadMs = 0L
+                        var eventTimeMs = 0L
+                        var speechEndAudio: FloatArray? = null
+                        for (ev in events) {
+                            when (ev) {
+                                DetectorEvent.SpeechStart -> {
+                                    localSpeechStarted = true
+                                    localInHangover = false
+                                    eventTimeMs = uptimeMs()
+                                    startLeadMs = detector.speechStartLeadMs
+                                    if (transcriber.canSchedulePartial()) {
+                                        audioSnapshot = detector.currentAudio()
+                                    }
+                                }
+                                DetectorEvent.SpeechEnding -> {
+                                    localInHangover = true
+                                }
+                                DetectorEvent.SpeechResumed -> {
+                                    localInHangover = false
+                                    if (transcriber.canSchedulePartial()) {
+                                        audioSnapshot = detector.currentAudio()
+                                    }
+                                }
+                                is DetectorEvent.SpeechEnd -> {
+                                    speechEndAudio = ev.audio
+                                    endedByVadFlag.set(true)
+                                }
+                                is DetectorEvent.Level -> {
+                                    if (localSpeechStarted && !endsOrEntersHangover && !localInHangover &&
+                                        audioSnapshot == null && transcriber.canSchedulePartial()
+                                    ) {
+                                        audioSnapshot = detector.currentAudio()
+                                    }
+                                }
+                            }
+                        }
+                        emit(
+                            VadFrame(
+                                events = events,
+                                speechSamples = detector.currentSpeechSamples,
+                                audioSnapshot = audioSnapshot,
+                                speechStartLeadMs = startLeadMs,
+                                eventTimeMs = eventTimeMs,
+                                aecActive = mic.aecActive,
+                            ),
+                        )
+                        if (speechEndAudio != null) throw StopCapture()
+                    }
+                } finally {
+                    if (localSpeechStarted && !endedByVadFlag.get()) {
+                        holdAudioRef.set(detector.currentAudio())
+                    }
+                }
+            }
+        }.flowOn(vadDispatcher)
 
         try {
             coroutineScope {
                 val captureJob = launch {
-                    micFrames().collect { frame ->
+                    detectorFlow.collect { frame ->
                         if (sessionId != mySession || !inForeground) throw StopCapture()
-                        val events = detector.feed(frame)
+                        val events = frame.events
                         val endsOrEntersHangover = events.any {
                             it is DetectorEvent.SpeechEnd || it is DetectorEvent.SpeechEnding
                         }
@@ -422,26 +602,30 @@ class VoiceController internal constructor(
                             when (ev) {
                                 is DetectorEvent.Level -> {
                                     _level.value = ev.rms
-                                    if (speechStarted && !endsOrEntersHangover && detector.currentSpeechSamples > 0) {
-                                        lastSpeechSamples = detector.currentSpeechSamples
+                                    if (speechStarted && !endsOrEntersHangover && frame.speechSamples > 0) {
+                                        lastSpeechSamples = frame.speechSamples
                                     }
-                                    if (speechStarted && !endsOrEntersHangover && !inHangover && transcriber.canSchedulePartial()) {
-                                        transcriber.onAudio(detector.currentAudio())
+                                    if (speechStarted && !endsOrEntersHangover && !inHangover) {
+                                        frame.audioSnapshot?.let {
+                                            if (transcriber.canSchedulePartial()) transcriber.onAudio(it)
+                                        }
                                     }
                                 }
                                 DetectorEvent.SpeechStart -> {
                                     timeoutJob?.cancel()
                                     speechStarted = true
                                     inHangover = false
+                                    audioStartMs = frame.eventTimeMs - frame.speechStartLeadMs
+                                    sessionAecActive = frame.aecActive
                                     startCard = host?.visibleVoiceCard()
-                                    lastSpeechSamples = detector.currentSpeechSamples
+                                    lastSpeechSamples = frame.speechSamples
                                     if (partialJob == null) {
                                         partialJob = launch {
                                             transcriber.partial.collect { _partial.value = it }
                                         }
                                     }
-                                    if (transcriber.canSchedulePartial()) {
-                                        transcriber.onAudio(detector.currentAudio())
+                                    frame.audioSnapshot?.let {
+                                        if (transcriber.canSchedulePartial()) transcriber.onAudio(it)
                                     }
                                 }
                                 DetectorEvent.SpeechEnding -> {
@@ -451,18 +635,17 @@ class VoiceController internal constructor(
                                 DetectorEvent.SpeechResumed -> {
                                     inHangover = false
                                     transcriber.onSpeechResumed()
-                                    if (detector.currentSpeechSamples > 0) {
-                                        lastSpeechSamples = detector.currentSpeechSamples
+                                    if (frame.speechSamples > 0) {
+                                        lastSpeechSamples = frame.speechSamples
                                     }
-                                    if (transcriber.canSchedulePartial()) {
-                                        transcriber.onAudio(detector.currentAudio())
+                                    frame.audioSnapshot?.let {
+                                        if (transcriber.canSchedulePartial()) transcriber.onAudio(it)
                                     }
                                 }
                                 is DetectorEvent.SpeechEnd -> {
                                     endAudio = ev.audio
                                     endedByVad = true
                                     endedInHangover = inHangover
-                                    throw StopCapture()
                                 }
                             }
                         }
@@ -527,7 +710,7 @@ class VoiceController internal constructor(
                     raw
                 }
             }
-            holdEnded && speechStarted -> detector.currentAudio()
+            holdEnded && speechStarted -> holdAudioRef.get()
             else -> null
         }
 
@@ -553,13 +736,25 @@ class VoiceController internal constructor(
 
         if (sessionId != mySession || !inForeground) return
         _partial.value = ""
-        handleTranscript(mySession, transcript.text, startCard, usedFallback = false)
+        handleTranscript(
+            mySession = mySession,
+            rawText = transcript.text,
+            startCard = startCard,
+            audioStartMs = audioStartMs,
+            aecActive = sessionAecActive,
+            usedFallback = false,
+        )
     }
+
+    private fun shouldUseEchoCancel(): Boolean =
+        ttsPlaying || (lastTtsStoppedAtMs != Long.MIN_VALUE && (uptimeMs() - lastTtsStoppedAtMs) < TTS_CONFIRM_COOLDOWN_MS)
 
     private fun handleTranscript(
         mySession: Long,
         rawText: String,
         startCard: VisibleVoiceCard?,
+        audioStartMs: Long,
+        aecActive: Boolean,
         usedFallback: Boolean,
     ) {
         if (sessionId != mySession || !inForeground) return
@@ -580,10 +775,25 @@ class VoiceController internal constructor(
             val sameCard = startCard != null && endCard != null && startCard.cardId == endCard.cardId
             if (!sameCard) {
                 // Card changed or appeared mid-utterance: never approve or submit.
+                _message.value = if (endCard != null) TAP_CARD_MESSAGE else SAY_AGAIN_MESSAGE
                 _phase.value = VoicePhase.Idle
                 return
             }
             val decision = SpokenConfirm.parse(text)
+            if (decision == null) {
+                // Ambiguous speech while a card is visible: take no action.
+                _message.value = SAY_AGAIN_MESSAGE
+                _phase.value = VoicePhase.Idle
+                return
+            }
+            val ttsCooldownActive = !aecActive &&
+                lastTtsStoppedAtMs != Long.MIN_VALUE &&
+                (audioStartMs - lastTtsStoppedAtMs) < TTS_CONFIRM_COOLDOWN_MS
+            if (ttsCooldownActive) {
+                _message.value = TAP_CARD_MESSAGE
+                _phase.value = VoicePhase.Idle
+                return
+            }
             when (decision) {
                 SpokenDecision.YES -> {
                     when (endCard) {
@@ -592,18 +802,17 @@ class VoiceController internal constructor(
                                 speakNotice(mySession, TAP_REQUIRED_SPEECH, usedFallback)
                                 return
                             }
-                            if (uptimeMs() - endCard.shownAtMs < PERMISSION_ARM_MS) {
+                            if (audioStartMs - endCard.shownAtMs < PERMISSION_ARM_MS) {
+                                _message.value = TAP_CARD_MESSAGE
                                 _phase.value = VoicePhase.Idle
                                 return
                             }
-                            if (chatHost.confirmFromVoice(endCard.turnId, endCard.cardId)) {
-                                if (chatHost.currentSettings().voiceReply) {
-                                    pendingVoiceTurnId = endCard.turnId
-                                }
-                                _phase.value = VoicePhase.Idle
-                            } else {
-                                _phase.value = VoicePhase.Idle
+                            pendingVoiceTurnId = if (chatHost.currentSettings().voiceReply) endCard.turnId else null
+                            if (!chatHost.confirmFromVoice(endCard.turnId, endCard.cardId)) {
+                                pendingVoiceTurnId = null
+                                _message.value = TAP_CARD_MESSAGE
                             }
+                            _phase.value = VoicePhase.Idle
                         }
                         is VisibleVoiceCard.Permission,
                         is VisibleVoiceCard.Other,
@@ -611,16 +820,18 @@ class VoiceController internal constructor(
                     }
                 }
                 SpokenDecision.NO -> {
-                    when (endCard) {
+                    if (audioStartMs - endCard.shownAtMs < PERMISSION_ARM_MS) {
+                        _message.value = TAP_CARD_MESSAGE
+                        _phase.value = VoicePhase.Idle
+                        return
+                    }
+                    val acted = when (endCard) {
                         is VisibleVoiceCard.Permission -> chatHost.denyPermissionFromVoice(endCard.turnId, endCard.cardId)
                         is VisibleVoiceCard.Confirm,
                         is VisibleVoiceCard.Other,
                         -> chatHost.cancelFromVoice(endCard.turnId, endCard.cardId)
                     }
-                    _phase.value = VoicePhase.Idle
-                }
-                null -> {
-                    // Ambiguous speech while a card is visible: take no action.
+                    if (!acted) _message.value = TAP_CARD_MESSAGE
                     _phase.value = VoicePhase.Idle
                 }
             }
@@ -630,6 +841,7 @@ class VoiceController internal constructor(
         _phase.value = VoicePhase.Thinking
         val turnId = chatHost.submitFromVoice(text)
         if (turnId == null) {
+            _message.value = SAY_AGAIN_MESSAGE
             _phase.value = VoicePhase.Idle
             return
         }
@@ -660,53 +872,115 @@ class VoiceController internal constructor(
         val prevBarge = bargeInMonitorJob
         val mySession = ++sessionId
         speakJob = scope.launch {
-            prevBarge?.cancel()
-            prevSpeak?.cancelAndJoin()
-            ensureModelObserver()
-            if (sessionId != mySession || !inForeground) return@launch
+            var playWatcherJob: Job? = null
+            try {
+                prevBarge?.cancel()
+                prevSpeak?.cancelAndJoin()
+                ensureModelObserver()
+                if (sessionId != mySession || !inForeground) return@launch
 
-            var gotText = false
-            val trackedFlow = textFlow.onEach { delta ->
-                if (!gotText && delta.isNotEmpty() && sessionId == mySession) {
-                    gotText = true
-                    _phase.value = VoicePhase.Speaking
-                    startBargeInMonitor(mySession)
+                var gotText = false
+                val trackedFlow = textFlow.onEach { delta ->
+                    if (!gotText && delta.isNotEmpty() && sessionId == mySession) {
+                        gotText = true
+                        _phase.value = VoicePhase.Speaking
+                    }
                 }
-            }
 
-            val kokoroReadyDir = if (preferFallback) null else models.ready(VoiceModelId.TTS_KOKORO_EN)
-            if (kokoroReadyDir != null) {
-                val speechPlayer = ensurePlayer(kokoroReadyDir)
-                val result = try {
-                    speechPlayer.speakStreaming(trackedFlow)
-                } catch (e: CancellationException) {
-                    throw e
+                val kokoroReadyDir = if (preferFallback) null else models.ready(VoiceModelId.TTS_KOKORO_EN)
+                if (kokoroReadyDir != null) {
+                    val speechPlayer = ensurePlayer(kokoroReadyDir)
+                    playWatcherJob = launch {
+                        speechPlayer.speaking.collect { playing ->
+                            if (playing && sessionId == mySession && inForeground) {
+                                ttsPlaying = true
+                                startBargeInMonitor(mySession)
+                            } else {
+                                if (ttsPlaying) {
+                                    ttsPlaying = false
+                                    lastTtsStoppedAtMs = uptimeMs()
+                                }
+                                bargeInMonitorJob?.cancel()
+                                bargeInMonitorJob = null
+                            }
+                        }
+                    }
+                    val result = speechPlayer.speakStreaming(trackedFlow)
+                    playWatcherJob.cancel()
+                    if (ttsPlaying) {
+                        ttsPlaying = false
+                        lastTtsStoppedAtMs = uptimeMs()
+                    }
+                    bargeInMonitorJob?.cancel()
+                    bargeInMonitorJob = null
+                    if (sessionId != mySession) return@launch
+                    if (result.moreOnScreen && turnId > 0L) host?.markMoreOnScreen(turnId)
+                    if (result.error != null) {
+                        if (result.error is TtsModelException) releaseKokoro()
+                        _message.value = result.error.message
+                    }
+                    finishSpeaking(mySession, gotText, allowHandsFree)
+                } else {
+                    val sb = StringBuilder()
+                    trackedFlow.collect { sb.append(it) }
+                    if (sessionId != mySession) return@launch
+                    val full = sb.toString().trim()
+                    if (full.isEmpty()) {
+                        _phase.value = VoicePhase.Idle
+                        return@launch
+                    }
+                    playWatcherJob = launch {
+                        fallback.state.map { it.speaking }.distinctUntilChanged().collect { playing ->
+                            if (playing && sessionId == mySession && inForeground) {
+                                ttsPlaying = true
+                                startBargeInMonitor(mySession)
+                            } else {
+                                if (ttsPlaying) {
+                                    ttsPlaying = false
+                                    lastTtsStoppedAtMs = uptimeMs()
+                                }
+                                bargeInMonitorJob?.cancel()
+                                bargeInMonitorJob = null
+                            }
+                        }
+                    }
+                    val done = CompletableDeferred<String?>()
+                    fallback.speak(full) { err -> done.complete(err) }
+                    val err = done.await()
+                    playWatcherJob.cancel()
+                    if (ttsPlaying) {
+                        ttsPlaying = false
+                        lastTtsStoppedAtMs = uptimeMs()
+                    }
+                    bargeInMonitorJob?.cancel()
+                    bargeInMonitorJob = null
+                    if (sessionId != mySession) return@launch
+                    if (err != null) {
+                        _message.value = err
+                        _phase.value = VoicePhase.Idle
+                        return@launch
+                    }
+                    finishSpeaking(mySession, gotText = true, allowHandsFree = allowHandsFree)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                if (ttsPlaying) {
+                    ttsPlaying = false
+                    lastTtsStoppedAtMs = uptimeMs()
                 }
                 bargeInMonitorJob?.cancel()
                 bargeInMonitorJob = null
-                if (sessionId != mySession) return@launch
-                if (result.moreOnScreen && turnId > 0L) host?.markMoreOnScreen(turnId)
-                if (result.error != null) {
-                    if (result.error is TtsModelException) releaseKokoro()
-                    _message.value = result.error.message
-                }
-                finishSpeaking(mySession, gotText, allowHandsFree)
-            } else {
-                val sb = StringBuilder()
-                trackedFlow.collect { sb.append(it) }
-                bargeInMonitorJob?.cancel()
-                bargeInMonitorJob = null
-                if (sessionId != mySession) return@launch
-                val full = sb.toString().trim()
-                if (full.isEmpty()) {
+                if (sessionId == mySession) {
                     _phase.value = VoicePhase.Idle
-                    return@launch
+                    _message.value = t.message?.takeIf { it.isNotBlank() } ?: "Speech playback failed"
                 }
-                val done = CompletableDeferred<Unit>()
-                fallback.speak(full) { done.complete(Unit) }
-                done.await()
-                if (sessionId != mySession) return@launch
-                finishSpeaking(mySession, gotText = true, allowHandsFree = allowHandsFree)
+            } finally {
+                playWatcherJob?.cancel()
+                if (ttsPlaying) {
+                    ttsPlaying = false
+                    lastTtsStoppedAtMs = uptimeMs()
+                }
             }
         }
     }
@@ -725,24 +999,41 @@ class VoiceController internal constructor(
         bargeInMonitorJob?.cancel()
         bargeInMonitorJob = scope.launch {
             val vadDir = models.ready(VoiceModelId.VAD) ?: return@launch
-            if (ensureStt() == null) return@launch
-            val vad = runCatching { vadFactory(vadDir) }.getOrNull() ?: return@launch
-            val detector = SpeechDetector(vad)
-            try {
-                micFrames().collect { frame ->
-                    if (sessionId != mySession || !inForeground || _phase.value != VoicePhase.Speaking) {
-                        throw StopCapture()
+            val vad = try {
+                ensureVad(vadDir)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                return@launch
+            }
+            val mic = micFactory(true)
+            val monitorFlow = flow {
+                vadMutex.withLock {
+                    val detector = SpeechDetector(vad)
+                    detector.reset()
+                    mic.frames().collect { frame ->
+                        if (sessionId != mySession || !inForeground || _phase.value != VoicePhase.Speaking) {
+                            throw StopCapture()
+                        }
+                        val events = detector.feed(frame)
+                        if (events.any { it is DetectorEvent.SpeechStart }) {
+                            emit(Unit)
+                            throw StopCapture()
+                        }
                     }
-                    val events = detector.feed(frame)
-                    if (events.any { it is DetectorEvent.SpeechStart }) {
+                }
+            }.flowOn(vadDispatcher)
+            try {
+                monitorFlow.collect {
+                    if (sessionId == mySession && inForeground && _phase.value == VoicePhase.Speaking) {
                         bargeIn()
-                        throw StopCapture()
                     }
                 }
             } catch (_: StopCapture) {
             } catch (_: MicException) {
-            } finally {
-                try { (vad as? AutoCloseable)?.close() } catch (_: Throwable) {}
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
             }
         }
     }
@@ -750,6 +1041,14 @@ class VoiceController internal constructor(
     private fun ensureModelObserver() {
         if (modelObserverJob != null) return
         modelObserverJob = scope.launch {
+            launch {
+                models.state(VoiceModelId.VAD).drop(1).collect { st ->
+                    val desired = (st as? ModelState.Ready)?.dir
+                    if (cachedVadDir != null && desired != cachedVadDir) {
+                        releaseVad()
+                    }
+                }
+            }
             for (id in listOf(VoiceModelId.ASR_WHISPER_BASE, VoiceModelId.ASR_WHISPER_SMALL)) {
                 launch {
                     models.state(id).drop(1).collect {
@@ -771,6 +1070,31 @@ class VoiceController internal constructor(
                 }
             }
         }
+    }
+
+    private suspend fun ensureVad(dir: File): VadEngine = withContext(vadDispatcher) {
+        vadMutex.withLock {
+            val cur = cachedVad
+            if (cur != null && cachedVadDir == dir) return@withLock cur
+            releaseVadLocked()
+            vadFactory(dir).also {
+                cachedVad = it
+                cachedVadDir = dir
+            }
+        }
+    }
+
+    private suspend fun releaseVad() {
+        withContext(vadDispatcher) {
+            vadMutex.withLock { releaseVadLocked() }
+        }
+    }
+
+    private fun releaseVadLocked() {
+        val old = cachedVad
+        cachedVad = null
+        cachedVadDir = null
+        try { (old as? AutoCloseable)?.close() } catch (_: Throwable) {}
     }
 
     private suspend fun ensureStt(): SpeechToText? {
@@ -836,6 +1160,9 @@ class VoiceController internal constructor(
         sessionId++
         activeListenMode = null
         holdEndSignal = null
+        usingFallback = false
+        fallbackTimeoutJob?.cancel()
+        fallbackTimeoutJob = null
         listenJob?.cancel()
         listenJob = null
         fallback.stopListening()
@@ -846,6 +1173,10 @@ class VoiceController internal constructor(
 
     private fun stopSpeakingNow() {
         sessionId++
+        if (ttsPlaying) {
+            ttsPlaying = false
+            lastTtsStoppedAtMs = uptimeMs()
+        }
         bargeInMonitorJob?.cancel()
         bargeInMonitorJob = null
         speakJob?.cancel()
@@ -855,11 +1186,22 @@ class VoiceController internal constructor(
         if (_phase.value == VoicePhase.Speaking) _phase.value = VoicePhase.Idle
     }
 
-    private fun stopAll(clearPendingTurn: Boolean) {
+    private fun stopAll(clearPendingTurn: Boolean, clearPendingPerm: Boolean) {
         sessionId++
         if (clearPendingTurn) pendingVoiceTurnId = null
+        if (clearPendingPerm) {
+            pendingPermMode = null
+            pendingResumeMode = null
+        }
+        if (ttsPlaying) {
+            ttsPlaying = false
+            lastTtsStoppedAtMs = uptimeMs()
+        }
         activeListenMode = null
         holdEndSignal = null
+        usingFallback = false
+        fallbackTimeoutJob?.cancel()
+        fallbackTimeoutJob = null
         listenJob?.cancel()
         listenJob = null
         bargeInMonitorJob?.cancel()
@@ -875,7 +1217,7 @@ class VoiceController internal constructor(
     }
 
     fun shutdown() {
-        stopAll(clearPendingTurn = true)
+        stopAll(clearPendingTurn = true, clearPendingPerm = true)
         modelObserverJob?.cancel()
         modelObserverJob = null
         hostTurnsJob?.cancel()
@@ -893,6 +1235,7 @@ class VoiceController internal constructor(
         sink = null
         fallback.shutdown()
         scope.launch {
+            releaseVad()
             (oldStt as? WhisperStt)?.release()
             (oldKokoro as? SherpaTtsEngine)?.release()
             (oldSys as? SystemTts)?.release()
@@ -901,6 +1244,10 @@ class VoiceController internal constructor(
 
     companion object {
         const val HANDS_FREE_TIMEOUT_MS = 6_000L
+        const val NO_SPEECH_TIMEOUT_MS = 7_000L
+        const val TTS_CONFIRM_COOLDOWN_MS = 1_000L
         const val TAP_REQUIRED_SPEECH = "This one needs a tap."
+        const val TAP_CARD_MESSAGE = "Tap the card"
+        const val SAY_AGAIN_MESSAGE = "Say that again"
     }
 }

@@ -92,7 +92,7 @@ sealed interface AgentCard {
         val lines: List<String>,
         val steps: List<PreparedStep.Ready>,
         val cancelPrimary: Boolean = false,
-        val voiceConfirmable: Boolean = true,
+        val voiceConfirmable: Boolean = !cancelPrimary,
         val id: Long = 0L,
     ) : AgentCard
     data class ChooseContact(

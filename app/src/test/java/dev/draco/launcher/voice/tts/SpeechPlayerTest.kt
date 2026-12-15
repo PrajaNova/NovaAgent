@@ -324,4 +324,42 @@ class SpeechPlayerTest {
             assertEquals(2, serializedSink.begins.get())
         }
     }
+
+    @Test
+    fun externalStopWhileQueuedOnMutexPreventsPlayback() {
+        val firstInSynth = CompletableDeferred<Unit>()
+        val releaseFirst = CompletableDeferred<Unit>()
+        val serializedSink = FakeSink()
+        val engine = object : TtsEngine {
+            override val sampleRate = 1000
+            val spoken = CopyOnWriteArrayList<String>()
+            override suspend fun synth(text: String, onChunk: (FloatArray) -> Boolean) {
+                spoken += text
+                if (text.startsWith("First")) {
+                    firstInSynth.complete(Unit)
+                    try {
+                        releaseFirst.await()
+                    } finally {
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { delay(50) }
+                    }
+                }
+                if (!onChunk(FloatArray(10) { 1f })) return
+            }
+        }
+        val p = SpeechPlayer({ engine }, serializedSink)
+        player = p
+        run {
+            val j1 = async { p.speakStreaming(text("First sentence.")) }
+            firstInSynth.await()
+            // Queue j2 while j1 is cleaning up inside NonCancellable, then call external stop()
+            val j2 = async { p.speakStreaming(text("Second sentence.")) }
+            delay(10)
+            p.stop()
+            val r1 = j1.await()
+            val r2 = j2.await()
+            assertTrue(r1.moreOnScreen)
+            assertTrue(r2.moreOnScreen)
+            assertFalse(engine.spoken.contains("Second sentence."))
+        }
+    }
 }

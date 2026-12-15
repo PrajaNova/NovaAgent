@@ -34,6 +34,7 @@ import dev.draco.launcher.voice.VoicePhase
 import dev.draco.launcher.voice.VoiceUiState
 import dev.draco.launcher.voice.asr.SpeechToText
 import dev.draco.launcher.voice.asr.Transcript
+import dev.draco.launcher.voice.audio.MicStream
 import dev.draco.launcher.voice.models.ModelState
 import dev.draco.launcher.voice.models.VoiceModelId
 import dev.draco.launcher.voice.tts.AudioSink
@@ -168,9 +169,10 @@ class HomeViewModelVoiceTest {
         return vm
     }
 
-    private class FakeMic {
+    private class FakeMic : MicStream {
+        override var aecActive: Boolean = false
         @Volatile var latest: Channel<FloatArray>? = null
-        fun frames(): Flow<FloatArray> = flow {
+        override fun frames(): Flow<FloatArray> = flow {
             val ch = Channel<FloatArray>(Channel.UNLIMITED)
             latest = ch
             for (f in ch) emit(f)
@@ -216,7 +218,7 @@ class HomeViewModelVoiceTest {
             override val state = MutableStateFlow(VoiceUiState())
             override fun startListening(onPartial: (String) -> Unit, onResult: (String) -> Unit, onError: (String) -> Unit) {}
             override fun stopListening() {}
-            override fun speak(text: String, onDone: () -> Unit) { onDone() }
+            override fun speak(text: String, onDone: (String?) -> Unit) { onDone(null) }
             override fun stopSpeaking() {}
             override fun shutdown() {}
         }
@@ -238,13 +240,14 @@ class HomeViewModelVoiceTest {
             kokoroFactory = { tts },
             systemTtsFactory = { tts },
             audioSinkFactory = { sink },
-            micFrames = { mic.frames() },
+            micFactory = { mic },
             fallback = fallback,
             hasMicPermission = { true },
             requestMicPermission = {},
             uptimeMs = { testScheduler.currentTime },
             synthDispatcher = dispatcher,
             audioDispatcher = dispatcher,
+            vadDispatcher = dispatcher,
             clockMs = { testScheduler.currentTime },
         )
     }
@@ -267,8 +270,8 @@ class HomeViewModelVoiceTest {
         vm.onSubmit(); runCurrent()
         assertTrue(vm.state.value.card is AgentCard.Confirm)
 
-        // Wait 600ms guard and say "yes"
-        advanceTimeBy(PERMISSION_ARM_MS)
+        // Wait > 600ms guard + onset frames so audioStartMs >= shownAtMs + PERMISSION_ARM_MS
+        advanceTimeBy(PERMISSION_ARM_MS + 100)
         vc.tapMic(); runCurrent()
         mic.speak(); runCurrent()
 
@@ -406,13 +409,13 @@ class HomeViewModelVoiceTest {
         vm.onQueryChange("call alex"); runCurrent()
         vm.onSubmit(); runCurrent()
         assertTrue(vm.state.value.card is AgentCard.ChooseContact)
-        advanceTimeBy(PERMISSION_ARM_MS)
+        advanceTimeBy(PERMISSION_ARM_MS + 100)
         vc.tapMic(); runCurrent()
         mic.speak(); runCurrent()
         assertTrue(executor.ran.isEmpty())
         assertTrue(vm.state.value.card is AgentCard.ChooseContact)
 
-        // 2. Spoken "nahin" cancels Confirm card
+        // 2. Spoken "nahin" cancels Confirm card (after TTS cooldown + card guard)
         router.nextRoute = { _, _, _ ->
             AgentOutcome.Actions(listOf(ToolCall("delete_note", mapOf("id" to "1"))), Source.LOCAL)
         }
@@ -421,7 +424,7 @@ class HomeViewModelVoiceTest {
         }
         vm.onQueryChange("delete note 1"); runCurrent()
         vm.onSubmit(); runCurrent()
-        advanceTimeBy(PERMISSION_ARM_MS)
+        advanceTimeBy(PERMISSION_ARM_MS + 500)
         utterance = "nahin"
         vc.tapMic(); runCurrent()
         mic.speak(); runCurrent()
@@ -437,7 +440,7 @@ class HomeViewModelVoiceTest {
             options = listOf(PermissionOption("allow", "Allow", "allow_once"), PermissionOption("deny", "Deny", "reject_once")),
         )
         script.send(TurnEvent.Permission(req, PolicyDecision.AlwaysAsk)); runCurrent()
-        advanceTimeBy(PERMISSION_ARM_MS)
+        advanceTimeBy(PERMISSION_ARM_MS + 100)
         utterance = "no"
         vc.tapMic(); runCurrent()
         mic.speak(); runCurrent()
@@ -458,19 +461,84 @@ class HomeViewModelVoiceTest {
         assertTrue(spoken.isEmpty())
 
         executor.nextPrepare = {
-            listOf(PreparedStep.Ready("Delete note #2", needsConfirm = true) { "Deleted #2" })
+            listOf(PreparedStep.Ready("Run custom safe tool", needsConfirm = true) { "Ran custom #2" })
         }
         val reply = CompletableDeferred<McpToolResult>()
-        script.send(TurnEvent.ToolRequest(1L, ToolCall("delete_note", mapOf("id" to "2")), reply))
+        script.send(TurnEvent.ToolRequest(1L, ToolCall("custom_confirm", mapOf("id" to "2")), reply))
         runCurrent()
-        advanceTimeBy(PERMISSION_ARM_MS)
+        advanceTimeBy(PERMISSION_ARM_MS + 100)
 
         vc.tapMic(); runCurrent()
         mic.speak(); runCurrent()
-        assertEquals(listOf("Deleted #2"), executor.ran)
-        assertEquals(McpToolResult("Deleted #2", isError = false), reply.await())
+        assertEquals(listOf("Ran custom #2"), executor.ran)
+        assertEquals(McpToolResult("Ran custom #2", isError = false), reply.await())
 
         script.send(TurnEvent.Done); runCurrent()
         assertTrue(spoken.isEmpty())
+    }
+
+    @Test
+    fun agentConfirmToolsAndCancelPrimaryAreNotVoiceConfirmableAndSpeakTapMessage() = runTest(dispatcher) {
+        val vm = vm()
+        val script = engine.script("agent tools")
+        val mic = FakeMic()
+        val spoken = mutableListOf<String>()
+        val vc = wireVoice(vm, { "yes" }, spoken, mic)
+
+        vm.submitFromVoice("agent tools"); runCurrent()
+
+        for (tool in listOf("call", "message", "delete_note")) {
+            executor.nextPrepare = {
+                listOf(PreparedStep.Ready("Confirm $tool", needsConfirm = true) { "Ran $tool" })
+            }
+            val reply = CompletableDeferred<McpToolResult>()
+            script.send(TurnEvent.ToolRequest(1L, ToolCall(tool, emptyMap()), reply))
+            runCurrent()
+
+            val confirmCard = (vm.state.value.card as AgentCard.Stream).toolCard as AgentCard.Confirm
+            assertTrue("$tool must have cancelPrimary=true", confirmCard.cancelPrimary)
+            assertFalse("$tool must have voiceConfirmable=false", confirmCard.voiceConfirmable)
+
+            advanceTimeBy(PERMISSION_ARM_MS + 200)
+            vc.tapMic(); runCurrent()
+            mic.speak(); runCurrent()
+
+            assertTrue("$tool must not execute from voice", executor.ran.isEmpty())
+            assertFalse("$tool reply must still be pending", reply.isCompleted)
+            assertTrue("Expected tap-required notice for $tool", spoken.any { it.contains("This one needs a tap") })
+            spoken.clear()
+
+            // Cancel via tap so next tool can be tested
+            vm.onCancelCard(1L); runCurrent()
+        }
+    }
+
+    @Test
+    fun cardAppearing50msBeforeSpeechStartIsNotApproved() = runTest(dispatcher) {
+        val vm = vm()
+        router.nextRoute = { _, _, _ ->
+            AgentOutcome.Actions(listOf(ToolCall("custom_confirm", emptyMap())), Source.LOCAL)
+        }
+        executor.nextPrepare = {
+            listOf(PreparedStep.Ready("Run safe action", needsConfirm = true) { "Ran safe" })
+        }
+        val mic = FakeMic()
+        val spoken = mutableListOf<String>()
+        val vc = wireVoice(vm, { "yes" }, spoken, mic)
+
+        vc.tapMic(); runCurrent()
+        val ch = mic.latest!!
+
+        // Card appears, then only 50 ms later SpeechStart fires
+        vm.onQueryChange("do safe action"); runCurrent()
+        vm.onSubmit(); runCurrent()
+        assertTrue(vm.state.value.card is AgentCard.Confirm)
+
+        advanceTimeBy(50)
+        mic.speak(ch); runCurrent()
+
+        assertTrue(executor.ran.isEmpty())
+        assertTrue(vm.state.value.card is AgentCard.Confirm)
+        assertEquals("Tap the card", vc.message.value)
     }
 }

@@ -66,9 +66,13 @@ class SpeechDetector(
     private var activeFrames = 0
     private var silenceFrames = 0
     private var speechSamples = 0
+    private var startLeadMs = 0L
 
     /** Samples accumulated in the active utterance up to the most recent speech frame (excluding trailing silence). */
     val currentSpeechSamples: Int get() = speechSamples
+
+    /** Duration in ms of onset + pre-roll frames captured when the current utterance started. */
+    val speechStartLeadMs: Long get() = startLeadMs
 
     /** True while inside an utterance and counting end-of-speech silence hangover frames. */
     val isInHangover: Boolean get() = inSpeech && silenceFrames > 0
@@ -98,6 +102,7 @@ class SpeechDetector(
                     activeFrames = candidate.size
                     silenceFrames = 0
                     speechSamples = utterance.sumOf { it.size }
+                    startLeadMs = utterance.size * frameMs.toLong()
                     preRoll.clear()
                     candidate.clear()
                     return listOf(level, DetectorEvent.SpeechStart)
@@ -144,6 +149,7 @@ class SpeechDetector(
         activeFrames = 0
         silenceFrames = 0
         speechSamples = 0
+        startLeadMs = 0L
         preRoll.clear()
         candidate.clear()
         utterance.clear()

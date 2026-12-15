@@ -2,6 +2,7 @@ package dev.draco.launcher.voice.tts
 
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -169,6 +170,8 @@ class SpeechPlayer(
     }
 
     private val speakMutex = Mutex()
+    private val enterSeq = AtomicLong(0)
+    private val stopSeq = AtomicLong(0)
     @Volatile private var current: Session? = null
 
     /** Test hook: runs after a session is registered, before the sink is begun. */
@@ -176,8 +179,14 @@ class SpeechPlayer(
 
     /** Speaks [textFlow] (text deltas, markdown allowed); engine failures are reported in the result, not thrown. */
     suspend fun speakStreaming(textFlow: Flow<String>): SpeechResult {
-        stop()
+        val ticket = enterSeq.incrementAndGet()
+        val stopSnapshot = stopSeq.get()
+        stopCurrent()
         return speakMutex.withLock {
+            if (enterSeq.get() != ticket || stopSeq.get() != stopSnapshot) {
+                return@withLock SpeechResult(moreOnScreen = true)
+            }
+            stopCurrent()
             val s = Session()
             current = s
             afterRegister?.invoke()
@@ -200,6 +209,11 @@ class SpeechPlayer(
 
     /** Stops speech: flushes the sink immediately and tells synthesis to cease. */
     fun stop() {
+        stopSeq.incrementAndGet()
+        stopCurrent()
+    }
+
+    private fun stopCurrent() {
         val s = current
         if (s != null) {
             synchronized(s) { s.stopped = true }

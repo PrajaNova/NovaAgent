@@ -9,6 +9,8 @@ import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioRecordingConfiguration
 import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.AudioEffect
 import android.os.Process
 import androidx.core.content.ContextCompat
 import java.util.concurrent.Executor
@@ -42,9 +44,16 @@ sealed class MicException(message: String, cause: Throwable? = null) : Exception
         MicException(detail, cause)
 }
 
+/** Audio frame stream with hardware acoustic echo cancellation status. */
+interface MicStream {
+    val aecActive: Boolean
+    fun frames(): Flow<FloatArray>
+}
+
 /**
- * Captures 16 kHz mono PCM16 audio via [AudioRecord] ([MediaRecorder.AudioSource.VOICE_RECOGNITION])
- * as normalized 32 ms (512-sample) float frames.
+ * Captures 16 kHz mono PCM16 audio via [AudioRecord] as normalized 32 ms (512-sample) float frames,
+ * using [MediaRecorder.AudioSource.VOICE_COMMUNICATION] + [AcousticEchoCanceler] when [echoCancel] is true
+ * and [MediaRecorder.AudioSource.VOICE_RECOGNITION] otherwise.
  *
  * Reads run on a dedicated thread at [Process.THREAD_PRIORITY_URGENT_AUDIO] that does nothing but
  * read and convert. Frames reach the collector (where VAD work happens) through a bounded queue of
@@ -53,29 +62,41 @@ sealed class MicException(message: String, cause: Throwable? = null) : Exception
  */
 class MicCapture(
     context: Context,
-    private val audioInputFactory: () -> AudioInput = { createAudioRecordInput() },
+    private val echoCancel: Boolean = false,
+    private val audioInputFactory: () -> AudioInput = { createAudioRecordInput(echoCancel) },
     private val queueCapacity: Int = DEFAULT_QUEUE_CAPACITY,
-) {
+) : MicStream {
     init {
         require(queueCapacity > 0) { "queueCapacity must be positive" }
     }
 
     private val appContext = context.applicationContext
     private val dropped = AtomicLong()
+    private val activeAec = AtomicBoolean(false)
 
     /** Frames dropped (oldest first) because the collector fell behind, across all collections. */
     val droppedFrames: Long get() = dropped.get()
+
+    /** True while capturing with an enabled hardware [AcousticEchoCanceler]. */
+    override val aecActive: Boolean get() = activeAec.get()
+
+    internal interface AecHandle {
+        val active: Boolean
+        fun release()
+    }
 
     /** Minimal abstraction over [AudioRecord] for unit testing frame assembly and error mapping. */
     interface AudioInput {
         /** True while the platform reports this client as silenced (API 29+ recording callback). */
         val isSilenced: Boolean get() = false
+        /** True when hardware acoustic echo cancellation is active on this input. */
+        val aecActive: Boolean get() = false
         fun read(buffer: ShortArray, offset: Int, size: Int): Int
         fun stop()
         fun release()
     }
 
-    fun frames(): Flow<FloatArray> = flow {
+    override fun frames(): Flow<FloatArray> = flow {
         if (ContextCompat.checkSelfPermission(appContext, Manifest.permission.RECORD_AUDIO) !=
             PackageManager.PERMISSION_GRANTED
         ) {
@@ -111,6 +132,7 @@ class MicCapture(
 
     private suspend fun readLoop(queue: Channel<FloatArray>) {
         val input = openInput()
+        activeAec.set(input.aecActive)
         try {
             val pcm = ShortArray(FRAME_SAMPLES)
             var zeroReads = 0
@@ -145,6 +167,7 @@ class MicCapture(
                 offerDroppingOldest(queue, frame)
             }
         } finally {
+            activeAec.set(false)
             ignoreError { input.stop() }
             ignoreError { input.release() }
         }
@@ -209,15 +232,49 @@ class MicCapture(
                 }, AUDIO_THREAD_NAME).apply { isDaemon = true }
             }.asCoroutineDispatcher()
 
+        internal fun audioSourceFor(echoCancel: Boolean): Int =
+            if (echoCancel) MediaRecorder.AudioSource.VOICE_COMMUNICATION
+            else MediaRecorder.AudioSource.VOICE_RECOGNITION
+
+        internal fun attachAec(
+            audioSessionId: Int,
+            echoCancel: Boolean,
+            isAvailable: () -> Boolean = { AcousticEchoCanceler.isAvailable() },
+            create: (Int) -> AecHandle? = { id -> createPlatformAec(id) },
+        ): AecHandle? {
+            if (!echoCancel || !isAvailable()) return null
+            val handle = runCatching { create(audioSessionId) }.getOrNull() ?: return null
+            if (!handle.active) {
+                ignoreError { handle.release() }
+                return null
+            }
+            return handle
+        }
+
+        private fun createPlatformAec(sessionId: Int): AecHandle? {
+            val effect = AcousticEchoCanceler.create(sessionId) ?: return null
+            val enabled = runCatching {
+                effect.setEnabled(true) == AudioEffect.SUCCESS && effect.enabled
+            }.getOrDefault(false)
+            if (!enabled) {
+                ignoreError { effect.release() }
+                return null
+            }
+            return object : AecHandle {
+                override val active: Boolean = true
+                override fun release() = effect.release()
+            }
+        }
+
         @SuppressLint("MissingPermission")
-        private fun createAudioRecordInput(): AudioInput {
+        private fun createAudioRecordInput(echoCancel: Boolean): AudioInput {
             val minBuffer = AudioRecord.getMinBufferSize(SAMPLE_RATE, CHANNEL_CONFIG, AUDIO_FORMAT)
             if (minBuffer <= 0) {
                 throw mapMinBufferError(minBuffer)
             }
             val bufferBytes = maxOf(minBuffer, FRAME_SAMPLES * Short.SIZE_BYTES * 8)
             val record = AudioRecord(
-                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                audioSourceFor(echoCancel),
                 SAMPLE_RATE,
                 CHANNEL_CONFIG,
                 AUDIO_FORMAT,
@@ -228,6 +285,7 @@ class MicCapture(
                 throw MicException.MicBusy()
             }
 
+            val aec = attachAec(record.audioSessionId, echoCancel)
             val silenced = AtomicBoolean(false)
             val callback = object : AudioManager.AudioRecordingCallback() {
                 override fun onRecordingConfigChanged(configs: List<AudioRecordingConfiguration>) {
@@ -239,6 +297,7 @@ class MicCapture(
             record.registerAudioRecordingCallback(Executor { it.run() }, callback)
             val releaseRecord = {
                 ignoreError { record.unregisterAudioRecordingCallback(callback) }
+                ignoreError { aec?.release() }
                 record.release()
             }
 
@@ -260,6 +319,7 @@ class MicCapture(
 
             return object : AudioInput {
                 override val isSilenced: Boolean get() = silenced.get()
+                override val aecActive: Boolean get() = aec?.active == true
 
                 override fun read(buffer: ShortArray, offset: Int, size: Int): Int =
                     record.read(buffer, offset, size)

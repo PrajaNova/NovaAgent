@@ -309,4 +309,61 @@ class MicCaptureTest {
         assertEquals(total, received.last())
         assertEquals(received.sorted(), received)
     }
+
+    @Test
+    fun audioSourceUsesVoiceCommunicationWhenEchoCancelRequested() {
+        assertEquals(
+            android.media.MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            MicCapture.audioSourceFor(echoCancel = false),
+        )
+        assertEquals(
+            android.media.MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+            MicCapture.audioSourceFor(echoCancel = true),
+        )
+    }
+
+    @Test
+    fun aecIsAttachedAndReleasedWithInputAndAecActiveMirrorsState() = runBlocking {
+        var releasedAec = false
+        val fakeAec = object : MicCapture.AecHandle {
+            override val active: Boolean = true
+            override fun release() { releasedAec = true }
+        }
+        var createdSessionId = -1
+        val handle = MicCapture.attachAec(
+            audioSessionId = 42,
+            echoCancel = true,
+            isAvailable = { true },
+            create = { id -> createdSessionId = id; fakeAec },
+        )
+        assertEquals(42, createdSessionId)
+        assertTrue(handle?.active == true)
+        handle?.release()
+        assertTrue(releasedAec)
+
+        val unavailableHandle = MicCapture.attachAec(
+            audioSessionId = 42,
+            echoCancel = true,
+            isAvailable = { false },
+            create = { error("Should not create when unavailable") },
+        )
+        assertEquals(null, unavailableHandle)
+
+        val activeDuringCapture = CompletableDeferred<Boolean>()
+        val input = object : MicCapture.AudioInput {
+            override val aecActive: Boolean = true
+            override fun read(buffer: ShortArray, offset: Int, size: Int): Int {
+                buffer.fill(5, offset, offset + size)
+                return size
+            }
+            override fun stop() {}
+            override fun release() {}
+        }
+        val mic = MicCapture(app, echoCancel = true, audioInputFactory = { input })
+        mic.frames().take(1).collect {
+            activeDuringCapture.complete(mic.aecActive)
+        }
+        assertTrue(activeDuringCapture.await())
+        assertTrue(!mic.aecActive)
+    }
 }
