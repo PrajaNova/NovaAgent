@@ -23,13 +23,15 @@ private class FakeSink : AudioSink {
     @Volatile var stopAt = 0L
     @Volatile var released = false
     @Volatile var begins = 0
-    override fun begin() { begins++ }
-    override fun write(samples: FloatArray, sampleRate: Int) {
+    val stopEpochs = CopyOnWriteArrayList<Int>()
+    override fun begin(): Int = ++begins
+    override fun write(epoch: Int, samples: FloatArray, sampleRate: Int) {
         writes.add(samples[0] to samples.size)
         firstWrite.complete(Unit)
     }
     override fun stop() { stopAt = System.nanoTime() }
-    override fun drain() {}
+    override fun stop(epoch: Int) { stopEpochs.add(epoch); stopAt = System.nanoTime() }
+    override fun drain(epoch: Int) {}
     override fun release() { released = true }
 }
 
@@ -52,6 +54,7 @@ class SpeechPlayerTest {
     private var player: SpeechPlayer? = null
 
     @After fun tearDown() { player?.release() }
+
 
     private fun make(
         en: TtsEngine = FakeEngine(),
@@ -232,6 +235,40 @@ class SpeechPlayerTest {
             assertTrue("synth not halted", synthStopped.get() >= t0 && (synthStopped.get() - t0) / 1_000_000 < 150)
             assertFalse(p.speaking.value)
         }
+    }
+
+    @Test
+    fun callerCancellationStopsTheSink() {
+        val endless = object : FakeEngine() {
+            override suspend fun synth(text: String, onChunk: (FloatArray) -> Boolean) {
+                while (onChunk(FloatArray(10) { 1f })) delay(5)
+            }
+        }
+        val p = make(endless)
+        run {
+            val job = async { p.speakStreaming(text("A long sentence")) }
+            sink.firstWrite.await()
+            job.cancel()
+            job.join()
+            assertEquals(listOf(1), sink.stopEpochs)
+        }
+    }
+
+    @Test
+    fun normalCompletionDoesNotStopTheSink() {
+        run { make().speakStreaming(text("One.")) }
+        assertTrue(sink.stopEpochs.isEmpty())
+    }
+
+    @Test
+    fun stopBetweenRegistrationAndBeginSkipsBegin() {
+        val p = make()
+        p.afterRegister = { p.stop() }
+        val r = run { p.speakStreaming(text("One. Two.")) }
+        assertEquals(0, sink.begins)
+        assertTrue(r.moreOnScreen)
+        assertTrue(sink.writes.isEmpty())
+        assertFalse(p.speaking.value)
     }
 
     @Test

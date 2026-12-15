@@ -1,13 +1,13 @@
 package dev.draco.launcher.voice.tts
 
 import android.content.Context
+import android.media.AudioFormat
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
@@ -22,17 +22,33 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 /** Callbacks from the platform synthesizer, delivered on its binder threads. */
 internal interface SynthListener {
-    fun onBegin(sampleRate: Int, channels: Int)
+    /** [audioFormat] is an [AudioFormat] ENCODING_PCM_* constant. */
+    fun onBegin(sampleRate: Int, channels: Int, audioFormat: Int)
     fun onAudio(pcm16: ByteArray)
     fun onDone()
     fun onError(code: Int)
+    /** The engine was stopped (by us or anyone else) before finishing. */
+    fun onStopped()
 }
+
+internal enum class BackendInit { READY, FAILED, TIMEOUT }
+
+/** What [SystemTts] needs to know about a platform voice. */
+internal data class VoiceCandidate(
+    val name: String,
+    val language: String,
+    val country: String,
+    val networkRequired: Boolean,
+    val notInstalled: Boolean,
+    val quality: Int,
+)
 
 /** Seam over [TextToSpeech] so [SystemTts] is testable without Android. */
 internal interface SystemTtsBackend {
-    /** Waits for the engine binding; false on failure or timeout. */
-    suspend fun awaitReady(timeoutMs: Long): Boolean
-    fun isHindiAvailable(): Boolean
+    /** Waits for the engine binding: [BackendInit.TIMEOUT] means it may still come up later. */
+    suspend fun awaitReady(timeoutMs: Long): BackendInit
+    /** Picks and sets an installed offline Hindi voice; false if there is none. */
+    fun selectHindiVoice(): Boolean
     /** Starts synthesis into [file]; false if the engine refused the request. */
     fun synthesizeToFile(text: String, file: File, listener: SynthListener): Boolean
     fun stop()
@@ -50,34 +66,55 @@ private class AndroidBackend(context: Context, speed: Float) : SystemTtsBackend 
             override fun onStart(utteranceId: String?) {}
 
             override fun onBeginSynthesis(utteranceId: String?, sampleRateInHz: Int, audioFormat: Int, channelCount: Int) {
-                listeners[utteranceId]?.onBegin(sampleRateInHz, channelCount)
+                val id = utteranceId ?: return
+                listeners[id]?.onBegin(sampleRateInHz, channelCount, audioFormat)
             }
 
             override fun onAudioAvailable(utteranceId: String?, audio: ByteArray?) {
-                if (audio != null) listeners[utteranceId]?.onAudio(audio)
+                val id = utteranceId ?: return
+                if (audio != null) listeners[id]?.onAudio(audio)
             }
 
             override fun onDone(utteranceId: String?) {
-                listeners.remove(utteranceId)?.onDone()
+                val id = utteranceId ?: return
+                listeners.remove(id)?.onDone()
+            }
+
+            override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                val id = utteranceId ?: return
+                listeners.remove(id)?.onStopped()
             }
 
             override fun onError(utteranceId: String?, errorCode: Int) {
-                listeners.remove(utteranceId)?.onError(errorCode)
+                val id = utteranceId ?: return
+                listeners.remove(id)?.onError(errorCode)
             }
 
             @Deprecated("Replaced by onError(String, Int)")
             override fun onError(utteranceId: String?) {
-                listeners.remove(utteranceId)?.onError(-1)
+                val id = utteranceId ?: return
+                listeners.remove(id)?.onError(-1)
             }
         })
     }
 
-    override suspend fun awaitReady(timeoutMs: Long): Boolean = withTimeoutOrNull(timeoutMs) { ready.await() } ?: false
+    override suspend fun awaitReady(timeoutMs: Long): BackendInit {
+        val ok = withTimeoutOrNull(timeoutMs) { ready.await() } ?: return BackendInit.TIMEOUT
+        return if (ok) BackendInit.READY else BackendInit.FAILED
+    }
 
-    override fun isHindiAvailable(): Boolean {
-        val r = tts.isLanguageAvailable(HINDI)
-        if (r < TextToSpeech.LANG_AVAILABLE) return false
-        return tts.setLanguage(HINDI) >= TextToSpeech.LANG_AVAILABLE
+    override fun selectHindiVoice(): Boolean {
+        val voices = try { tts.voices } catch (_: Exception) { null } ?: return false
+        val byName = voices.associateBy { it.name }
+        val best = SystemTts.pickHindi(
+            voices.map {
+                VoiceCandidate(
+                    it.name, it.locale.language, it.locale.country, it.isNetworkConnectionRequired,
+                    it.features.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED), it.quality,
+                )
+            },
+        ) ?: return false
+        return tts.setVoice(byName.getValue(best.name)) == TextToSpeech.SUCCESS
     }
 
     override fun synthesizeToFile(text: String, file: File, listener: SynthListener): Boolean {
@@ -89,17 +126,13 @@ private class AndroidBackend(context: Context, speed: Float) : SystemTtsBackend 
     }
 
     override fun stop() {
+        // Listeners stay registered: the engine reports onStop/onDone/onError for the stopped utterance.
         tts.stop()
-        listeners.clear()
     }
 
     override fun shutdown() {
         listeners.clear()
         tts.shutdown()
-    }
-
-    companion object {
-        val HINDI: Locale = Locale.Builder().setLanguage("hi").setRegion("IN").build()
     }
 }
 
@@ -122,14 +155,17 @@ class SystemTts internal constructor(
         this(context.cacheDir, speed, dispatcher, INIT_TIMEOUT_MS, EVENT_TIMEOUT_MS, { AndroidBackend(context, speed) })
 
     private sealed interface Event {
-        data class Begin(val rate: Int, val channels: Int) : Event
+        data class Begin(val rate: Int, val channels: Int, val format: Int) : Event
         class Audio(val pcm: ByteArray) : Event
         data object Done : Event
         data class Error(val code: Int) : Event
+        data object Stopped : Event
     }
 
     private val lock = Mutex()
-    private var backend: SystemTtsBackend? = null
+    @Volatile private var backend: SystemTtsBackend? = null
+    private var pending: SystemTtsBackend? = null
+    private var hindiReady = false
     @Volatile private var closed = false
     @Volatile private var rate = 22050
 
@@ -140,21 +176,34 @@ class SystemTts internal constructor(
         backend?.stop()
     }
 
+    init {
+        // Orphans from a crash or kill mid-synthesis.
+        cacheDir.listFiles { f -> f.name.startsWith("tts-") && f.name.endsWith(".wav") }?.forEach { it.delete() }
+    }
+
     private suspend fun ensureBackend(): SystemTtsBackend {
         backend?.let { return it }
-        val b = try {
-            backendFactory()
+        val b = pending ?: try {
+            backendFactory().also { pending = it }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
             throw TtsUnavailableException("System speech is not available: ${e.message}", e)
         }
-        if (!b.awaitReady(initTimeoutMs)) {
-            b.shutdown()
-            throw TtsUnavailableException("System speech did not start", null)
+        when (b.awaitReady(initTimeoutMs)) {
+            BackendInit.READY -> {
+                pending = null
+                backend = b
+                return b
+            }
+            // Keep the pending engine: binding can finish later and the next call keeps waiting.
+            BackendInit.TIMEOUT -> throw TtsUnavailableException("System speech is still starting", null)
+            BackendInit.FAILED -> {
+                pending = null
+                b.shutdown()
+                throw TtsUnavailableException("System speech did not start", null)
+            }
         }
-        backend = b
-        return b
     }
 
     override suspend fun synth(text: String, onChunk: (FloatArray) -> Boolean) {
@@ -163,14 +212,20 @@ class SystemTts internal constructor(
             if (closed) throw TtsClosedException()
             withContext(dispatcher) {
                 val b = ensureBackend()
-                if (!b.isHindiAvailable()) throw TtsLanguageUnavailableException("hi-IN")
+                if (!hindiReady) {
+                    if (!b.selectHindiVoice()) throw TtsLanguageUnavailableException("hi-IN")
+                    hindiReady = true
+                }
                 val file = File.createTempFile("tts-", ".wav", cacheDir)
                 val events = Channel<Event>(Channel.UNLIMITED)
                 val listener = object : SynthListener {
-                    override fun onBegin(sampleRate: Int, channels: Int) { events.trySend(Event.Begin(sampleRate, channels)) }
+                    override fun onBegin(sampleRate: Int, channels: Int, audioFormat: Int) {
+                        events.trySend(Event.Begin(sampleRate, channels, audioFormat))
+                    }
                     override fun onAudio(pcm16: ByteArray) { events.trySend(Event.Audio(pcm16)) }
                     override fun onDone() { events.trySend(Event.Done) }
                     override fun onError(code: Int) { events.trySend(Event.Error(code)) }
+                    override fun onStopped() { events.trySend(Event.Stopped) }
                 }
                 var finished = false
                 try {
@@ -178,20 +233,28 @@ class SystemTts internal constructor(
                         throw TtsUnavailableException("System voice refused the request", null)
                     }
                     var channels = 1
+                    var format = AudioFormat.ENCODING_PCM_16BIT
                     var gotAudio = false
                     var carry = ByteArray(0)
                     while (true) {
                         val ev = withTimeoutOrNull(eventTimeoutMs) { events.receive() }
                             ?: throw TtsUnavailableException("System voice timed out", null)
                         when (ev) {
-                            is Event.Begin -> { rate = ev.rate; channels = ev.channels.coerceAtLeast(1) }
+                            is Event.Begin -> {
+                                if (bytesPerSample(ev.format) == 0) {
+                                    throw TtsUnavailableException("Unsupported system voice audio format ${ev.format}", null)
+                                }
+                                rate = ev.rate
+                                channels = ev.channels.coerceAtLeast(1)
+                                format = ev.format
+                            }
                             is Event.Audio -> {
                                 gotAudio = true
                                 val data = carry + ev.pcm
-                                val frameBytes = 2 * channels
+                                val frameBytes = bytesPerSample(format) * channels
                                 val usable = data.size - data.size % frameBytes
                                 carry = data.copyOfRange(usable, data.size)
-                                if (usable > 0 && !onChunk(toFloats(data, usable, channels))) {
+                                if (usable > 0 && !onChunk(toFloats(data, usable, channels, format))) {
                                     b.stop()
                                     finished = true
                                     return@withContext
@@ -203,6 +266,7 @@ class SystemTts internal constructor(
                                 return@withContext
                             }
                             is Event.Error -> throw TtsUnavailableException("System voice error ${ev.code}", null)
+                            Event.Stopped -> throw if (closed) TtsClosedException() else TtsUnavailableException("System voice was interrupted", null)
                         }
                     }
                 } finally {
@@ -236,7 +300,8 @@ class SystemTts internal constructor(
                 bits = bb.getShort(body + 14).toInt()
             } else if (id == "data") {
                 dataStart = body
-                dataLen = if (size < 0 || body + size > bytes.size) bytes.size - body else size
+                // Streaming writers leave the size at 0 or -1: the data runs to the end of the file.
+                dataLen = if (size <= 0 || body + size > bytes.size) bytes.size - body else size
                 break
             }
             if (size < 0) break
@@ -253,35 +318,56 @@ class SystemTts internal constructor(
             val n = minOf(step, dataLen - off)
             val usable = n - n % frameBytes
             if (usable <= 0) break
-            if (!onChunk(toFloats(bytes.copyOfRange(dataStart + off, dataStart + off + usable), usable, channels))) return
+            if (!onChunk(toFloats(bytes.copyOfRange(dataStart + off, dataStart + off + usable), usable, channels, AudioFormat.ENCODING_PCM_16BIT))) return
             off += usable
         }
     }
 
-    /** PCM16 little-endian, [channels] interleaved, to mono float (channels averaged). */
-    private fun toFloats(data: ByteArray, length: Int, channels: Int): FloatArray {
+    private fun bytesPerSample(format: Int): Int = when (format) {
+        AudioFormat.ENCODING_PCM_16BIT -> 2
+        AudioFormat.ENCODING_PCM_8BIT -> 1
+        AudioFormat.ENCODING_PCM_FLOAT -> 4
+        else -> 0
+    }
+
+    /** Little-endian PCM (16-bit, unsigned 8-bit or 32-bit float), [channels] interleaved, to mono float. */
+    private fun toFloats(data: ByteArray, length: Int, channels: Int, format: Int): FloatArray {
         val bb = ByteBuffer.wrap(data, 0, length).order(ByteOrder.LITTLE_ENDIAN)
-        val frames = length / (2 * channels)
+        val frames = length / (bytesPerSample(format) * channels)
         return FloatArray(frames) {
             var sum = 0f
-            repeat(channels) { sum += bb.getShort() / 32768f }
+            repeat(channels) {
+                sum += when (format) {
+                    AudioFormat.ENCODING_PCM_8BIT -> ((bb.get().toInt() and 0xFF) - 128) / 128f
+                    AudioFormat.ENCODING_PCM_FLOAT -> bb.getFloat()
+                    else -> bb.getShort() / 32768f
+                }
+            }
             sum / channels
         }
     }
 
     /** Shuts the platform engine down after any in-flight synthesis ends. Idempotent. */
     suspend fun release() {
-        backend?.stop()
+        closed = true
+        backend?.stop() // ends an in-flight synthesis now instead of at its event timeout
         lock.withLock {
-            closed = true
             backend?.shutdown()
             backend = null
+            pending?.shutdown()
+            pending = null
         }
     }
 
-    private companion object {
-        const val INIT_TIMEOUT_MS = 3000L
-        const val EVENT_TIMEOUT_MS = 15000L
-        const val CHUNK_FRAMES = 4096
+    internal companion object {
+        /** The best installed, offline hi voice (prefers hi-IN, then higher quality), or null. */
+        fun pickHindi(voices: List<VoiceCandidate>): VoiceCandidate? =
+            voices.filter { it.language == "hi" && !it.networkRequired && !it.notInstalled }
+                .sortedWith(compareByDescending<VoiceCandidate> { it.country == "IN" }.thenByDescending { it.quality })
+                .firstOrNull()
+
+        private const val INIT_TIMEOUT_MS = 3000L
+        private const val EVENT_TIMEOUT_MS = 15000L
+        private const val CHUNK_FRAMES = 4096
     }
 }

@@ -8,22 +8,26 @@ import android.media.AudioManager
 import android.media.AudioTrack
 
 /**
- * Where synthesized PCM goes. [write], [drain] are called from one dedicated audio thread; [begin], [stop]
- * and [release] from any thread. Lifecycle: [begin] starts a session, [write] adds audio, [drain] waits for it
- * to finish playing, [stop] cuts it. After [stop], writes are dropped until the next [begin].
+ * Where synthesized PCM goes. [write] and [drain] are called from one dedicated audio thread; the rest
+ * from any thread. Lifecycle: [begin] starts a session and returns its epoch; [write] adds audio and
+ * [drain] waits for it to finish playing; [stop] cuts it. Calls carrying an old epoch, and writes after
+ * [stop], are dropped, so a late writer can never revive playback or touch a newer session.
  */
 interface AudioSink {
-    /** Starts a playback session (requests audio focus, re-arms writes after a [stop]). */
-    fun begin()
+    /** Starts a playback session (requests audio focus) and returns its epoch. */
+    fun begin(): Int
 
-    /** Blocks until [samples] (mono float PCM) are queued. Dropped if the session was stopped. */
-    fun write(samples: FloatArray, sampleRate: Int)
+    /** Blocks until [samples] (mono float PCM) are queued. Dropped if [epoch] is stale or the session stopped. */
+    fun write(epoch: Int, samples: FloatArray, sampleRate: Int)
 
-    /** Blocks until everything written has played (bounded by a deadline) or [stop]; then pauses. */
-    fun drain()
+    /** Blocks until everything written has played (bounded by a deadline) or the session ends; then pauses. */
+    fun drain(epoch: Int)
 
-    /** Halts playback now and discards queued audio. Safe from any thread. */
+    /** Halts playback now and discards queued audio, whatever the session. Safe from any thread. */
     fun stop()
+
+    /** Like [stop] but only if [epoch] is still the current session. */
+    fun stop(epoch: Int)
 
     fun release()
 }
@@ -72,24 +76,34 @@ class AudioTrackSink internal constructor(
     private var cur: Cur? = null
     private var stopped = true
     private var epoch = 0
-    private var focused = false
 
-    override fun begin() {
-        synchronized(lock) {
+    // Audio focus binder calls are made outside [lock]; state is guarded by [focusLock].
+    private val focusLock = Any()
+    private var focused = false
+    private var focusEpoch = 0
+
+    override fun begin(): Int {
+        val e = synchronized(lock) {
             epoch++
             stopped = false
-            if (!focused) { focused = true; focus.request() }
+            epoch
         }
+        synchronized(focusLock) {
+            if (!focused) { focused = true; focus.request() }
+            if (e > focusEpoch) focusEpoch = e
+        }
+        return e
     }
 
-    override fun write(samples: FloatArray, sampleRate: Int) {
-        val e = synchronized(lock) { if (stopped) return; epoch }
-        var old = synchronized(lock) { cur?.takeIf { it.stale } }
-        if (old != null) {
-            old.track.release()
-            synchronized(lock) { if (cur === old) cur = null }
+    override fun write(epoch: Int, samples: FloatArray, sampleRate: Int) {
+        val e = epoch
+        synchronized(lock) { if (stopped || this.epoch != e) return }
+        val stale = synchronized(lock) { cur?.takeIf { it.stale } }
+        if (stale != null) {
+            stale.track.release()
+            synchronized(lock) { if (cur === stale) cur = null }
         }
-        old = synchronized(lock) { cur?.takeIf { it.rate != sampleRate } }
+        val old = synchronized(lock) { cur?.takeIf { it.rate != sampleRate } }
         if (old != null) {
             drainTrack(old, e)
             synchronized(lock) {
@@ -98,14 +112,14 @@ class AudioTrackSink internal constructor(
             }
         }
         val c = synchronized(lock) {
-            if (stopped || epoch != e) return
+            if (stopped || this.epoch != e) return
             val c = cur ?: Cur(factory(sampleRate), sampleRate).also { cur = it }
             if (!c.playing) { c.track.play(); c.playing = true }
             c
         }
         var off = 0
         while (off < samples.size) {
-            if (synchronized(lock) { stopped || epoch != e }) return
+            if (synchronized(lock) { stopped || this.epoch != e }) return
             val n = c.track.write(samples, off, samples.size - off)
             if (n <= 0) return
             off += n
@@ -113,10 +127,10 @@ class AudioTrackSink internal constructor(
         }
     }
 
-    override fun drain() {
-        val (c, e) = synchronized(lock) { cur to epoch }
-        if (c != null) drainTrack(c, e)
-        synchronized(lock) { releaseFocus() }
+    override fun drain(epoch: Int) {
+        val c = synchronized(lock) { if (this.epoch == epoch) cur else null }
+        if (c != null) drainTrack(c, epoch)
+        releaseFocus(epoch)
     }
 
     /** Waits until [c] has played everything written (deadline: expected remaining time + 500 ms), then pauses it. */
@@ -134,32 +148,47 @@ class AudioTrackSink internal constructor(
     }
 
     override fun stop() {
-        synchronized(lock) {
-            stopped = true
-            cur?.let {
-                try {
-                    it.track.pause()
-                    it.track.flush()
-                } catch (_: IllegalStateException) {
-                }
-                it.stale = true
-                it.playing = false
+        val e = synchronized(lock) { stopLocked(); epoch }
+        releaseFocus(e)
+    }
+
+    override fun stop(epoch: Int) {
+        val e = synchronized(lock) {
+            if (this.epoch != epoch) return
+            stopLocked()
+            epoch
+        }
+        releaseFocus(e)
+    }
+
+    private fun stopLocked() {
+        stopped = true
+        cur?.let {
+            try {
+                it.track.pause()
+                it.track.flush()
+            } catch (_: IllegalStateException) {
             }
-            releaseFocus()
+            it.stale = true
+            it.playing = false
         }
     }
 
     override fun release() {
-        synchronized(lock) {
+        val e = synchronized(lock) {
             stopped = true
             cur?.track?.release()
             cur = null
-            releaseFocus()
+            epoch
         }
+        releaseFocus(e)
     }
 
-    private fun releaseFocus() {
-        if (focused) { focused = false; focus.abandon() }
+    /** Abandons focus only if the session [e] still owns it (a newer session may have taken over). */
+    private fun releaseFocus(e: Int) {
+        synchronized(focusLock) {
+            if (focused && focusEpoch == e) { focused = false; focus.abandon() }
+        }
     }
 
     private companion object {

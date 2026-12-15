@@ -3,7 +3,7 @@ package dev.draco.launcher.voice.tts
 /** Turns markdown replies into short speakable sentences. Code, tables and extra list items are never spoken. */
 object SpeechText {
     private val LIST_ITEM = Regex("""^\s*(?:[-*+]|\d+[.)])\s+""")
-    private val LINK = Regex("""!?\[([^\]]*)]\([^)]*\)""")
+    private val LINK = Regex("""!?\[([^\]]*)]\((?:[^()]|\([^()]*\))*\)""")
     private val HEADING = Regex("""^\s{0,3}#{1,6}\s+""")
     private val QUOTE = Regex("""^\s*(?:>\s?)+""")
     private val URL = Regex("""https?://\S*[^\s.,;:!?)\]>"'”’]""")

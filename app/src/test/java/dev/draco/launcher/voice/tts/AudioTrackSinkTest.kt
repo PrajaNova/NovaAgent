@@ -51,11 +51,11 @@ class AudioTrackSinkTest {
     private val tracks = java.util.concurrent.CopyOnWriteArrayList<FakeTrack>()
     private var customTrack: ((Int) -> FakeTrack)? = null
 
-    private fun sink() = AudioTrackSink(
+    private fun sink(sleeper: (Long) -> Unit = { clock.now += it }) = AudioTrackSink(
         factory = { rate -> (customTrack?.invoke(rate) ?: FakeTrack(rate, events, clock)).also { tracks.add(it) } },
         focus = FakeFocus(events),
         nowMs = { clock.now },
-        sleeper = { clock.now += it },
+        sleeper = sleeper,
     )
 
     private fun focusEvents() = events.filter { it.startsWith("focus") }
@@ -63,16 +63,17 @@ class AudioTrackSinkTest {
     @Test
     fun writeIsDroppedUntilBeginAndAfterStop() {
         val s = sink()
-        s.write(FloatArray(100), 1000)
+        s.write(0, FloatArray(100), 1000)
         assertTrue(tracks.isEmpty())
-        s.begin()
-        s.write(FloatArray(100), 1000)
+        val e1 = s.begin()
+        s.write(e1, FloatArray(100), 1000)
         assertEquals(100L, tracks.single().written)
         s.stop()
-        s.write(FloatArray(100), 1000) // late write from the old session
+        s.write(e1, FloatArray(100), 1000) // late write from the old session
         assertEquals(100L, tracks.single().written)
-        s.begin()
-        s.write(FloatArray(50), 1000)
+        val e2 = s.begin()
+        s.write(e1, FloatArray(30), 1000) // stale epoch, dropped
+        s.write(e2, FloatArray(50), 1000)
         assertEquals(50L, tracks.last().written)
     }
 
@@ -81,8 +82,8 @@ class AudioTrackSinkTest {
         val s = sink()
         val started = CountDownLatch(1)
         customTrack = { rate -> FakeTrack(rate, events, clock).also { it.blockFirstWrite = started } }
-        s.begin()
-        val t = thread { s.write(FloatArray(1000), 1000) }
+        val e1 = s.begin()
+        val t = thread { s.write(e1, FloatArray(1000), 1000) }
         assertTrue(started.await(2, TimeUnit.SECONDS))
         s.stop()
         s.begin() // a new session starts before the old writer noticed
@@ -95,9 +96,9 @@ class AudioTrackSinkTest {
     @Test
     fun rateSwitchDrainsTheOldTrackBeforeReleasingIt() {
         val s = sink()
-        s.begin()
-        s.write(FloatArray(2400), 24000) // 100 ms of audio
-        s.write(FloatArray(2205), 22050)
+        val e = s.begin()
+        s.write(e, FloatArray(2400), 24000) // 100 ms of audio
+        s.write(e, FloatArray(2205), 22050)
         assertTrue("old track not fully played", tracks[0].headPosition >= 2400L)
         assertTrue(events.indexOf("release24000") > events.indexOf("pause24000"))
         assertTrue(clock.now >= 100)
@@ -109,10 +110,10 @@ class AudioTrackSinkTest {
     fun drainHasADeadlineAndPausesTheTrack() {
         customTrack = { rate -> FakeTrack(rate, events, clock).also { it.autoPlay = false } }
         val s = sink()
-        s.begin()
-        s.write(FloatArray(1000), 1000) // 1 s expected, head never moves
+        val e = s.begin()
+        s.write(e, FloatArray(1000), 1000) // 1 s expected, head never moves
         val t0 = clock.now
-        s.drain()
+        s.drain(e)
         val elapsed = clock.now - t0
         assertTrue("elapsed $elapsed", elapsed in 1500..1600)
         assertTrue(tracks.single().paused)
@@ -121,9 +122,9 @@ class AudioTrackSinkTest {
     @Test
     fun drainReturnsEarlyWhenPlaybackFinishes() {
         val s = sink()
-        s.begin()
-        s.write(FloatArray(500), 1000)
-        s.drain()
+        val e = s.begin()
+        s.write(e, FloatArray(500), 1000)
+        s.drain(e)
         assertTrue(clock.now in 500..600)
         assertTrue(tracks.single().paused)
     }
@@ -131,14 +132,37 @@ class AudioTrackSinkTest {
     @Test
     fun audioFocusIsHeldWhileSpeaking() {
         val s = sink()
-        s.begin()
-        s.write(FloatArray(10), 1000)
+        val e1 = s.begin()
+        s.write(e1, FloatArray(10), 1000)
         assertEquals(listOf("focus+"), focusEvents())
-        s.drain()
+        s.drain(e1)
         assertEquals(listOf("focus+", "focus-"), focusEvents())
-        s.begin()
-        s.write(FloatArray(10), 1000)
+        val e2 = s.begin()
+        s.write(e2, FloatArray(10), 1000)
         s.stop()
         assertEquals(listOf("focus+", "focus-", "focus+", "focus-"), focusEvents())
+    }
+
+    @Test
+    fun interruptedDrainDoesNotAbandonTheNextSessionsFocus() {
+        customTrack = { rate -> FakeTrack(rate, events, clock).also { it.autoPlay = false } }
+        lateinit var s: AudioTrackSink
+        var e2 = -1
+        var first = true
+        s = sink(sleeper = {
+            clock.now += it
+            if (first) { // the drain is interrupted: stop, and a new session begins
+                first = false
+                s.stop()
+                e2 = s.begin()
+            }
+        })
+        val e1 = s.begin()
+        s.write(e1, FloatArray(1000), 1000)
+        s.drain(e1)
+        assertTrue(e2 > e1)
+        assertEquals(listOf("focus+", "focus-", "focus+"), focusEvents())
+        s.stop(e1) // stale stop from the old session must not touch the new one either
+        assertEquals(listOf("focus+", "focus-", "focus+"), focusEvents())
     }
 }

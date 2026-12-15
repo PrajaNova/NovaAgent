@@ -21,6 +21,11 @@ class SpeechTextTest {
     }
 
     @Test
+    fun linkUrlsWithParenthesesLeaveNoStrayBracket() {
+        assertEquals(listOf("See wiki now."), SpeechText.sentences("See [wiki](https://en.wikipedia.org/wiki/Foo_(bar)) now."))
+    }
+
+    @Test
     fun codeBlocksAreNotSpoken() {
         val md = "Here:\n```kotlin\nval x = 1. y\n```\nDone."
         assertEquals(listOf("Here:", "Done."), SpeechText.sentences(md))

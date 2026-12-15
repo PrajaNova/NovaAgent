@@ -48,6 +48,7 @@ class SpeechPlayer(
 
     private inner class Session {
         @Volatile var stopped = false
+        @Volatile var epoch = -1
         @Volatile var job: Job? = null
         val more = AtomicBoolean(false)
         val timeCapped = AtomicBoolean(false)
@@ -68,9 +69,6 @@ class SpeechPlayer(
             } catch (e: CancellationException) {
                 if (!stopped || !currentCoroutineContext().isActive) throw e
                 more.set(true)
-            } catch (e: Throwable) {
-                sink.stop()
-                throw e
             }
             return SpeechResult(more.get(), error)
         }
@@ -157,23 +155,32 @@ class SpeechPlayer(
             for (c in audio) {
                 if (stopped) return
                 _speaking.value = true
-                sink.write(c.samples, c.rate)
+                sink.write(epoch, c.samples, c.rate)
             }
-            if (!stopped) sink.drain()
+            if (!stopped) sink.drain(epoch)
         }
     }
 
     @Volatile private var current: Session? = null
+
+    /** Test hook: runs after a session is registered, before the sink is begun. */
+    internal var afterRegister: (() -> Unit)? = null
 
     /** Speaks [textFlow] (text deltas, markdown allowed); engine failures are reported in the result, not thrown. */
     suspend fun speakStreaming(textFlow: Flow<String>): SpeechResult {
         stop()
         val s = Session()
         current = s
-        sink.begin()
+        afterRegister?.invoke()
+        synchronized(s) { if (!s.stopped) s.epoch = sink.begin() }
+        var normal = false
         try {
-            return s.run(textFlow)
+            val r = s.run(textFlow)
+            normal = !s.stopped
+            return r
         } finally {
+            // Cancellation, failure or stop: make sure this session's audio and focus are gone.
+            if (!normal) sink.stop(s.epoch)
             if (current === s) {
                 current = null
                 _speaking.value = false
@@ -185,7 +192,7 @@ class SpeechPlayer(
     fun stop() {
         val s = current
         if (s != null) {
-            s.stopped = true
+            synchronized(s) { s.stopped = true }
             s.job?.cancel()
         }
         sink.stop()
