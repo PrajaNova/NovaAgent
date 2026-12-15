@@ -1,6 +1,9 @@
 package dev.draco.launcher
 
+import android.Manifest
 import android.content.Intent
+import dev.draco.launcher.agent.tools.SHIZUKU_PERMISSION
+import dev.draco.launcher.ui.chat.openManageAllFiles
 import android.graphics.Color.TRANSPARENT
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -100,8 +103,20 @@ class MainActivity : ComponentActivity() {
                         iconLoader = AppGraph.appIconLoader,
                         onOpenSettings = { showSettings = true },
                         onRequestPermission = { turnId, permission ->
-                            pendingPermissionTurnId = turnId
-                            permissionLauncher.launch(permission)
+                            when (permission) {
+                                SHIZUKU_PERMISSION -> AppGraph.shizuku.requestPermission { granted ->
+                                    vm.onPermissionResult(turnId, granted)
+                                }
+                                // A Settings page, not a runtime dialog: the card ends with its message; ask again after.
+                                Manifest.permission.MANAGE_EXTERNAL_STORAGE -> {
+                                    openManageAllFiles(this@MainActivity)
+                                    vm.onPermissionResult(turnId, false)
+                                }
+                                else -> {
+                                    pendingPermissionTurnId = turnId
+                                    permissionLauncher.launch(permission)
+                                }
+                            }
                         },
                     )
                 }
@@ -156,5 +171,7 @@ internal fun autoPromptKey(item: ThreadItem.AgentItem?): Triple<Long, String, Lo
     val perm = (item.card as? AgentCard.NeedsPermission)
         ?: ((item.card as? AgentCard.Stream)?.toolCard as? AgentCard.NeedsPermission)
         ?: return null
+    // Shizuku and all-files access are never asked for automatically: only from the card's Allow tap.
+    if (perm.permission == SHIZUKU_PERMISSION || perm.permission == Manifest.permission.MANAGE_EXTERNAL_STORAGE) return null
     return Triple(item.turnId, perm.permission, perm.requestSeq)
 }

@@ -9,6 +9,7 @@ import java.net.Inet4Address
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.net.URI
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
@@ -174,7 +175,7 @@ class DracoMcpServerTest {
     }
 
     @Test
-    fun toolsListHas15ToolsWithExpectedSchemas() = withServer { _, endpoint ->
+    fun toolsListHas19ToolsWithExpectedSchemas() = withServer { _, endpoint ->
         val (code, body) = post(
             endpoint.url,
             endpoint.token,
@@ -182,7 +183,7 @@ class DracoMcpServerTest {
         )
         assertEquals(200, code)
         val tools = json.parseToJsonElement(body).jsonObject["result"]!!.jsonObject["tools"]!!.jsonArray
-        assertEquals(15, tools.size)
+        assertEquals(19, tools.size)
 
         val setTimer = tools.first { it.jsonObject["name"]!!.jsonPrimitive.content == "set_timer" }.jsonObject
         val schema = setTimer["inputSchema"]!!.jsonObject
@@ -318,6 +319,8 @@ class DracoMcpServerTest {
                 fail("Should not accept connections on non-loopback address ${nonLoopbackIp.hostAddress}")
             } catch (_: ConnectException) {
                 // Expected
+            } catch (_: SocketTimeoutException) {
+                // Also refused in effect: a VPN or firewall drops the SYN instead of resetting it.
             }
         }
     }

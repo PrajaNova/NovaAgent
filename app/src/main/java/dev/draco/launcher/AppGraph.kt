@@ -1,5 +1,7 @@
 package dev.draco.launcher
 
+import dev.draco.launcher.agent.tools.RealShizuku
+import dev.draco.launcher.agent.tools.ShizukuAccess
 import android.app.Application
 import android.util.Log
 import androidx.datastore.preferences.preferencesDataStore
@@ -74,6 +76,7 @@ object AppGraph {
 
     lateinit var systemActions: SystemActions
         private set
+    val shizuku: ShizukuAccess = RealShizuku()
 
     lateinit var launchStats: LaunchStats
         private set
@@ -279,6 +282,7 @@ object AppGraph {
             appActions = appLauncher,
             contacts = contactResolver,
             system = systemActions,
+            shizuku = shizuku,
             notes = notesRepository,
             reminders = { reminderScheduler },
         )
