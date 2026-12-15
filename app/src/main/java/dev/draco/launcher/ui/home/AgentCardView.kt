@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.draco.launcher.agent.Source
 import dev.draco.launcher.agent.exec.ContactOption
+import dev.draco.launcher.ui.chat.MarkdownView
 import dev.draco.launcher.ui.chat.MediaCardsList
 import dev.draco.launcher.ui.glass.GlassCard
 import dev.draco.launcher.ui.glass.GlassIcons
@@ -362,7 +363,7 @@ private fun StreamCardBody(
     var showThinking by rememberSaveable { mutableStateOf(false) }
     var progressExpanded by rememberSaveable { mutableStateOf(true) }
 
-    val statusLine = card.status ?: if (card.running && card.text.isEmpty() && card.permission == null && card.toolCard == null) "Working…" else null
+    val statusLine = card.status ?: if (card.running && card.blocks.isEmpty() && card.permission == null && card.toolCard == null) "Working…" else null
     if (statusLine != null) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (card.running) {
@@ -453,19 +454,22 @@ private fun StreamCardBody(
         Spacer(Modifier.height(10.dp))
     }
 
-    if (card.text.isNotEmpty()) {
+    val hasVisibleText = card.blocks.isNotEmpty() || (!card.running && card.text.isNotBlank())
+    if (card.blocks.isNotEmpty()) {
+        MarkdownView(card.blocks)
+    } else if (!card.running && card.text.isNotBlank()) {
         Text(card.text, color = g.fg, fontSize = 15.sp, lineHeight = 21.sp)
     }
 
     if (card.media.isNotEmpty()) {
-        if (card.text.isNotEmpty() || card.progress.isNotEmpty() || card.thoughts.isNotBlank() || statusLine != null) {
+        if (hasVisibleText || card.progress.isNotEmpty() || card.thoughts.isNotBlank() || statusLine != null) {
             Spacer(Modifier.height(10.dp))
         }
         MediaCardsList(card.media)
     }
 
     card.failed?.let { failure ->
-        if (card.text.isNotEmpty() || card.progress.isNotEmpty()) Spacer(Modifier.height(10.dp))
+        if (hasVisibleText || card.progress.isNotEmpty()) Spacer(Modifier.height(10.dp))
         Text(failure.message, color = g.fg, fontSize = 14.sp, fontWeight = FontWeight.Medium)
         if (failure.retryable) {
             Spacer(Modifier.height(10.dp))

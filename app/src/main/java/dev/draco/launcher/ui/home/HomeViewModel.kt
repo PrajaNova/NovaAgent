@@ -33,6 +33,8 @@ import dev.draco.launcher.settings.LauncherSettings
 import dev.draco.launcher.settings.MAX_FAVORITES
 import dev.draco.launcher.settings.SettingsRepository
 import dev.draco.launcher.ui.chat.ChatMedia
+import dev.draco.launcher.ui.chat.Markdown
+import dev.draco.launcher.ui.chat.MdBlock
 import dev.draco.launcher.ui.chat.chatMediaOf
 import dev.draco.launcher.ui.chat.extractFileCardsFromText
 import dev.draco.launcher.ui.chat.normalizedPathKey
@@ -99,6 +101,8 @@ sealed interface AgentCard {
     data class Stream(
         val input: String,
         val text: String = "",
+        /** Parsed markdown blocks for [text]; throttled while streaming and finalized on Done. */
+        val blocks: List<MdBlock> = emptyList(),
         /** Hidden unless "show thinking" is toggled. */
         val thoughts: String = "",
         /** Tool-call rows, oldest first, updated in place by id. */
@@ -282,11 +286,12 @@ class HomeViewModel(
     private val engine: TurnEngine,
     relayHealth: StateFlow<RelayHealth> = MutableStateFlow(RelayHealth.DOWN),
     private val clock: () -> LocalDateTime = { LocalDateTime.now() },
-    /** Search and derivation run here, never on the main thread. */
-    compute: CoroutineDispatcher = Dispatchers.Default,
+    /** Search, derivation, and markdown parsing run here, never on the main thread. */
+    private val compute: CoroutineDispatcher = Dispatchers.Default,
     /** Filesystem path canonicalization runs here, never on the main thread. */
     private val io: CoroutineDispatcher = Dispatchers.IO,
     private val uptimeMs: () -> Long = ::permissionClockMs,
+    private val parseMarkdown: (String) -> List<MdBlock> = Markdown::parse,
 ) : ViewModel() {
 
     private data class Local(
@@ -309,6 +314,9 @@ class HomeViewModel(
     /** Turns whose engine flow is still being collected (until its Done/Failed). */
     private val engineTurns = mutableSetOf<Long>()
     private val dismissJobs = mutableMapOf<Long, Job>()
+    private val parseJobs = mutableMapOf<Long, Job>()
+    private val lastParseAtMs = mutableMapOf<Long, Long>()
+    private val parsedTextByTurn = mutableMapOf<Long, String>()
 
     private class PendingTool(
         val call: ToolCall,
@@ -651,6 +659,7 @@ class HomeViewModel(
         if (!live) return
         when (ev) {
             is TurnEvent.LocalOutcome -> {
+                cancelMarkdownParse(turnId)
                 val resolved = resolveOutcome(input, ev.outcome)
                 val now = agentCard(turnId)
                 if (now is AgentCard.Working || (now is AgentCard.Stream && now.running)) finishTurn(turnId, resolved)
@@ -660,7 +669,14 @@ class HomeViewModel(
                 card is AgentCard.Stream -> updateStream(turnId) { it.copy(status = ev.text) }
                 else -> setAgentCard(turnId, AgentCard.Working(ev.text))
             }
-            is TurnEvent.TextDelta -> updateStream(turnId, input) { it.copy(text = it.text + ev.text) }
+            is TurnEvent.TextDelta -> {
+                if (ev.text.isNotEmpty()) {
+                    updateStream(turnId, input) { it.copy(text = it.text + ev.text) }
+                    scheduleMarkdownParse(turnId)
+                } else if (card is AgentCard.Working) {
+                    updateStream(turnId, input) { it }
+                }
+            }
             is TurnEvent.Thought -> updateStream(turnId, input) { it.copy(thoughts = it.thoughts + ev.text) }
             is TurnEvent.Progress -> updateStream(turnId, input) { s ->
                 val row = ProgressRow(ev.id, ev.title, ev.status)
@@ -697,12 +713,21 @@ class HomeViewModel(
             }
             is TurnEvent.Done -> {
                 cancelTurnTools(turnId)
+                val alreadyParsed = parsedTextByTurn[turnId]
+                cancelMarkdownParse(turnId)
                 if (card is AgentCard.Working) {
                     finishTurn(turnId, AgentCard.Status(NO_REPLY_TEXT))
                 } else {
-                    val streamText = (card as? AgentCard.Stream)?.text.orEmpty()
+                    val stream = card as? AgentCard.Stream
+                    val streamText = stream?.text.orEmpty()
+                    val finalBlocks = when {
+                        streamText.isEmpty() -> emptyList()
+                        alreadyParsed == streamText -> stream?.blocks ?: emptyList()
+                        else -> withContext(compute) { parseMarkdown(streamText) }
+                    }
                     val textFiles = withContext(io) { extractFileCardsFromText(streamText) }
                     updateStream(turnId) { s ->
+                        if (!s.running) return@updateStream s
                         val existingPaths = s.media.mapNotNull {
                             (it as? ChatMedia.File)?.model?.path?.let(::normalizedPathKey)
                         }.toSet()
@@ -710,6 +735,7 @@ class HomeViewModel(
                             .filter { normalizedPathKey(it.path) !in existingPaths }
                             .map { ChatMedia.File(it) }
                         s.copy(
+                            blocks = finalBlocks,
                             running = false,
                             status = null,
                             toolCard = null,
@@ -722,8 +748,19 @@ class HomeViewModel(
             }
             is TurnEvent.Failed -> {
                 cancelTurnTools(turnId)
+                val alreadyParsed = parsedTextByTurn[turnId]
+                cancelMarkdownParse(turnId)
+                val stream = card as? AgentCard.Stream
+                val streamText = stream?.text.orEmpty()
+                val finalBlocks = when {
+                    streamText.isEmpty() -> emptyList()
+                    alreadyParsed == streamText -> stream?.blocks ?: emptyList()
+                    else -> withContext(compute) { parseMarkdown(streamText) }
+                }
                 updateStream(turnId, input) {
+                    if (!it.running) return@updateStream it
                     it.copy(
+                        blocks = finalBlocks,
                         running = false,
                         status = null,
                         toolCard = null,
@@ -799,9 +836,49 @@ class HomeViewModel(
         local.update { if (it.actionableTurnId == turnId) it.copy(actionableTurnId = null) else it }
     }
 
+    private fun scheduleMarkdownParse(turnId: Long) {
+        if (parseJobs[turnId]?.isActive == true) return
+        parseJobs[turnId] = viewModelScope.launch {
+            try {
+                while (true) {
+                    val stream = streamCard(turnId)
+                    if (stream == null || !stream.running) break
+                    if (stream.text == parsedTextByTurn[turnId]) break
+                    val waitMs = lastParseAtMs[turnId]?.let { last ->
+                        (MARKDOWN_THROTTLE_MS - (uptimeMs() - last)).coerceAtLeast(0L)
+                    } ?: 0L
+                    if (waitMs > 0L) delay(waitMs)
+                    val latest = streamCard(turnId)
+                    if (latest == null || !latest.running) break
+                    val toParse = latest.text
+                    if (toParse.isEmpty()) {
+                        parsedTextByTurn[turnId] = ""
+                        break
+                    }
+                    if (toParse == parsedTextByTurn[turnId]) break
+                    val blocks = withContext(compute) { parseMarkdown(toParse) }
+                    val current = streamCard(turnId)
+                    if (current == null || !current.running) break
+                    lastParseAtMs[turnId] = uptimeMs()
+                    parsedTextByTurn[turnId] = toParse
+                    updateStream(turnId) { it.copy(blocks = blocks) }
+                }
+            } finally {
+                if (parseJobs[turnId] === coroutineContext[Job]) parseJobs.remove(turnId)
+            }
+        }
+    }
+
+    private fun cancelMarkdownParse(turnId: Long) {
+        parseJobs.remove(turnId)?.cancel()
+        lastParseAtMs.remove(turnId)
+        parsedTextByTurn.remove(turnId)
+    }
+
     /** Marks a running card stopped: Working shows "Stopped"; a stream keeps its text with status "Stopped". */
     private fun markStopped(turnId: Long) {
         cancelTurnTools(turnId)
+        cancelMarkdownParse(turnId)
         when (val c = agentCard(turnId)) {
             is AgentCard.Working -> setAgentCard(turnId, AgentCard.Status(STOPPED_TEXT))
             is AgentCard.Stream -> if (c.running) {
@@ -1117,6 +1194,10 @@ class HomeViewModel(
         }
         dismissJobs.values.forEach { it.cancel() }
         dismissJobs.clear()
+        parseJobs.values.forEach { it.cancel() }
+        parseJobs.clear()
+        lastParseAtMs.clear()
+        parsedTextByTurn.clear()
     }
 
     override fun onCleared() {
@@ -1124,6 +1205,8 @@ class HomeViewModel(
         for (turnId in (activeTools.keys + toolQueues.keys + toolJobs.keys).toSet()) {
             cancelTurnTools(turnId)
         }
+        parseJobs.values.forEach { it.cancel() }
+        parseJobs.clear()
     }
 
     private fun AgentCard.isPending(): Boolean =
@@ -1250,6 +1333,9 @@ class HomeViewModel(
 
         /** After cancel(), give the engine this long to end the flow before dropping the collector. */
         private const val STOP_BACKSTOP_MS = 5_000L
+
+        /** At most 10 markdown re-parses per second while streaming. */
+        internal const val MARKDOWN_THROTTLE_MS = 100L
 
         val Factory: ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")

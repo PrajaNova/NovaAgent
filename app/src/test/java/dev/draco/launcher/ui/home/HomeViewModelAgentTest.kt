@@ -29,10 +29,14 @@ import dev.draco.launcher.apps.appEntryOf
 import dev.draco.launcher.settings.Brain
 import dev.draco.launcher.settings.CloudProvider
 import dev.draco.launcher.settings.SettingsRepository
+import dev.draco.launcher.ui.chat.Markdown
+import dev.draco.launcher.ui.chat.MdBlock
 import java.time.LocalDateTime
+import java.util.concurrent.Executors
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -208,6 +212,8 @@ class HomeViewModelAgentTest {
 
     private fun TestScope.vm(
         mainDispatcher: kotlinx.coroutines.CoroutineDispatcher = dispatcher,
+        computeDispatcher: kotlinx.coroutines.CoroutineDispatcher = mainDispatcher,
+        parseMarkdown: (String) -> List<MdBlock> = Markdown::parse,
     ): HomeViewModel {
         val repo = AppRepository(FakeAppSource(listOf(spotify, maps)), backgroundScope, mainDispatcher)
         repo.start()
@@ -221,9 +227,10 @@ class HomeViewModelAgentTest {
             systemActions = handoff,
             engine = engine,
             clock = { LocalDateTime.of(2026, 12, 14, 9, 0) },
-            compute = mainDispatcher,
+            compute = computeDispatcher,
             io = mainDispatcher,
             uptimeMs = { testScheduler.currentTime },
+            parseMarkdown = parseMarkdown,
         )
         runCurrent()
         return vm
@@ -1665,5 +1672,170 @@ class HomeViewModelAgentTest {
         assertTrue(done.media[0] is dev.draco.launcher.ui.chat.ChatMedia.Image)
         assertTrue(done.media[1] is dev.draco.launcher.ui.chat.ChatMedia.File)
         assertEquals("shot.png", done.media[1].label)
+    }
+
+    // ---- Stage 2 Phase 2 Task 5: Throttled markdown parsing in Stream card ----
+
+    @Test fun streamMarkdownIsThrottledToAtMost10ReParsesPerSecondAndFinalizedOnDone() = runTest(dispatcher) {
+        val script = engine.script("stream md")
+        val parseTimesMs = mutableListOf<Long>()
+        val parsedInputs = mutableListOf<String>()
+        val vm = vm(
+            parseMarkdown = { text ->
+                parseTimesMs += testScheduler.currentTime
+                parsedInputs += text
+                Markdown.parse(text)
+            },
+        )
+        val turn = send(vm, "stream md")
+
+        // Leading edge parses immediately at t = 0.
+        script.send(TurnEvent.TextDelta("# Title\n")); runCurrent()
+        assertEquals(listOf(0L), parseTimesMs)
+        assertEquals(Markdown.parse("# Title\n"), (vm.cardOf(turn) as AgentCard.Stream).blocks)
+
+        // Rapid deltas over 1000 ms (every 10 ms): re-parses happen at most every 100 ms (<= 10 re-parses/s).
+        for (i in 1..100) {
+            advanceTimeBy(10)
+            script.send(TurnEvent.TextDelta("w$i "))
+            runCurrent()
+        }
+        // 1 initial parse at t=0 + 10 re-parses at t=100, 200, ..., 1000.
+        assertEquals(11, parseTimesMs.size)
+        for (i in 1 until parseTimesMs.size) {
+            assertTrue(
+                "Expected >= 100ms between parses, got ${parseTimesMs[i] - parseTimesMs[i - 1]}",
+                parseTimesMs[i] - parseTimesMs[i - 1] >= HomeViewModel.MARKDOWN_THROTTLE_MS,
+            )
+        }
+
+        // Delta inside the next 100 ms throttle window is held until Done, which immediately triggers final parse.
+        advanceTimeBy(20)
+        script.send(TurnEvent.TextDelta("**done**"))
+        runCurrent()
+        assertEquals(11, parseTimesMs.size)
+
+        advanceTimeBy(10)
+        script.send(TurnEvent.Done); runCurrent()
+        assertEquals(12, parseTimesMs.size)
+        val done = vm.cardOf(turn) as AgentCard.Stream
+        assertFalse(done.running)
+        assertEquals(Markdown.parse(done.text), done.blocks)
+        assertEquals(done.text, parsedInputs.last())
+    }
+
+    @Test fun streamDoneSkipsDuplicateParseWhenLatestTextAlreadyParsed() = runTest(dispatcher) {
+        val script = engine.script("exact md")
+        var parseCount = 0
+        val vm = vm(
+            parseMarkdown = { text ->
+                parseCount++
+                Markdown.parse(text)
+            },
+        )
+        val turn = send(vm, "exact md")
+        script.send(TurnEvent.TextDelta("**exact**")); runCurrent()
+        assertEquals(1, parseCount)
+
+        script.send(TurnEvent.Done); runCurrent()
+        assertEquals(1, parseCount)
+        val done = vm.cardOf(turn) as AgentCard.Stream
+        assertEquals(Markdown.parse("**exact**"), done.blocks)
+    }
+
+    @Test fun streamMarkdownParsesOffMainThread() = runTest(dispatcher) {
+        val bgExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "test-md-compute") }
+        val bgDispatcher = bgExecutor.asCoroutineDispatcher()
+        try {
+            val script = engine.script("bg md")
+            val parseThreads = mutableListOf<String>()
+            val parsedSignal = CompletableDeferred<Unit>()
+            val vm = vm(
+                computeDispatcher = bgDispatcher,
+                parseMarkdown = { text ->
+                    parseThreads += Thread.currentThread().name
+                    Markdown.parse(text).also {
+                        if (text.contains("Done!")) parsedSignal.complete(Unit)
+                    }
+                },
+            )
+            val turn = vm.submitVoice("bg md")!!
+            runCurrent()
+            script.send(TurnEvent.TextDelta("- **Done!**")); runCurrent()
+            parsedSignal.await()
+            script.send(TurnEvent.Done); runCurrent()
+            val deadline = System.nanoTime() + 2_000_000_000L
+            while (System.nanoTime() < deadline) {
+                val c = vm.state.value.thread.lastOrNull { it is ThreadItem.AgentItem && it.turnId == turn }
+                    ?.let { (it as ThreadItem.AgentItem).card as? AgentCard.Stream }
+                if (c != null && !c.running) break
+                Thread.sleep(5)
+                runCurrent()
+            }
+            assertTrue(parseThreads.isNotEmpty())
+            assertTrue(parseThreads.all { it.startsWith("test-md-compute") })
+            assertEquals(Markdown.parse("- **Done!**"), (vm.cardOf(turn) as AgentCard.Stream).blocks)
+        } finally {
+            bgDispatcher.close()
+            bgExecutor.shutdownNow()
+        }
+    }
+
+    @Test fun streamMarkdownThrottledUpdatesPreservePermissionAndToolTapGuards() = runTest(dispatcher) {
+        val script = engine.script("guard md")
+        val vm = vm()
+        val turn = send(vm, "guard md")
+
+        // Start streaming text and leave a throttled update pending.
+        script.send(TurnEvent.TextDelta("Checking ")); runCurrent()
+        advanceTimeBy(20)
+        script.send(TurnEvent.TextDelta("**files**")); runCurrent()
+
+        val req = shellPermission("ls /sdcard", id = 9)
+        script.send(TurnEvent.Permission(req, PolicyDecision.Ask("prog:ls"))); runCurrent()
+        val shownAt = (vm.cardOf(turn) as AgentCard.Stream).permission!!.shownAtMs
+
+        // Let the throttled markdown parse fire while permission is waiting: shownAtMs must NOT reset.
+        advanceTimeBy(100)
+        runCurrent()
+        val stream = vm.cardOf(turn) as AgentCard.Stream
+        assertEquals(shownAt, stream.permission!!.shownAtMs)
+        assertEquals(Markdown.parse("Checking **files**"), stream.blocks)
+
+        // Tap guard still arms at shownAt + PERMISSION_ARM_MS.
+        advanceTimeBy(PERMISSION_ARM_MS - 101)
+        vm.onPermissionChoice(turn, PermissionChoice.DENY); runCurrent()
+        assertTrue(engine.answers.isEmpty())
+
+        advanceTimeBy(1)
+        vm.onPermissionChoice(turn, PermissionChoice.DENY); runCurrent()
+        assertEquals(1, engine.answers.size)
+    }
+
+    @Test fun streamFailedParsesTrailingMarkdownAndStopCancelsPendingParse() = runTest(dispatcher) {
+        val scriptFail = engine.script("fail md")
+        val vm = vm()
+        val tFail = send(vm, "fail md")
+        scriptFail.send(TurnEvent.TextDelta("Part 1 ")); runCurrent()
+        advanceTimeBy(20)
+        scriptFail.send(TurnEvent.TextDelta("**Part 2**")); runCurrent()
+        scriptFail.send(TurnEvent.Failed("Lost connection", retryable = true)); runCurrent()
+
+        val failedCard = vm.cardOf(tFail) as AgentCard.Stream
+        assertFalse(failedCard.running)
+        assertEquals(Markdown.parse("Part 1 **Part 2**"), failedCard.blocks)
+
+        val scriptStop = engine.script("stop md")
+        var stopParseCount = 0
+        val vm2 = vm(parseMarkdown = { text -> stopParseCount++; Markdown.parse(text) })
+        val tStop = send(vm2, "stop md")
+        scriptStop.send(TurnEvent.TextDelta("Alpha ")); runCurrent()
+        assertEquals(1, stopParseCount)
+        advanceTimeBy(20)
+        scriptStop.send(TurnEvent.TextDelta("Beta")); runCurrent()
+        vm2.onCancelCard(tStop); runCurrent()
+        advanceTimeBy(500)
+        runCurrent()
+        assertEquals(1, stopParseCount)
     }
 }
