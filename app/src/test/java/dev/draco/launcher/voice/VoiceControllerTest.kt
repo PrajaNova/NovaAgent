@@ -1904,27 +1904,159 @@ class VoiceControllerTest {
 
     @Test
     fun thinkingTimeoutReturnsIdleInSingleModeAndRelistensInTalkMode() = runTest(dispatcher) {
+        assertEquals(120_000L, VoiceController.THINKING_TIMEOUT_MS)
         val host = FakeChatHost()
         val mic = FakeMic()
         val vc = controller(host = host, mic = mic)
 
-        // Single mode: no stream arrives for 60 s -> Idle
+        // Single mode: no stream arrives for 120 s -> Idle
         vc.tapMic(); runCurrent()
         mic.emitSpeechAndSilence(); runCurrent()
         assertEquals(VoicePhase.Thinking, vc.phase.value)
-        advanceTimeBy(59_999); runCurrent()
+        advanceTimeBy(119_999); runCurrent()
         assertEquals(VoicePhase.Thinking, vc.phase.value)
         advanceTimeBy(1); runCurrent()
         assertEquals(VoicePhase.Idle, vc.phase.value)
 
-        // Talk mode: no stream arrives for 60 s -> relistens in Talk mode
+        // Talk mode: no stream arrives for 120 s -> relistens in Talk mode
         vc.startTalkMode(); runCurrent()
         mic.emitSpeechAndSilence(); runCurrent()
         assertEquals(VoicePhase.Thinking, vc.phase.value)
-        advanceTimeBy(60_000); runCurrent()
+        advanceTimeBy(119_999); runCurrent()
+        assertEquals(VoicePhase.Thinking, vc.phase.value)
+        advanceTimeBy(1); runCurrent()
         assertTrue(vc.talkMode.value)
         assertEquals(VoicePhase.Listening, vc.phase.value)
         vc.endTalkMode(); runCurrent()
+    }
+
+    @Test
+    fun lateReplyAfterThinkingTimeoutIsSpokenInSingleAndTalkMode() = runTest(dispatcher) {
+        val host = FakeChatHost()
+        val mic = FakeMic()
+        val tts = FakeTtsEngine()
+        val vc = controller(host = host, mic = mic, tts = tts)
+
+        // 1. Single mode: timeout at 120 s -> Idle, then slow reply arrives and is spoken
+        vc.tapMic(); runCurrent()
+        mic.emitSpeechAndSilence(); runCurrent()
+        advanceTimeBy(120_000); runCurrent()
+        assertEquals(VoicePhase.Idle, vc.phase.value)
+
+        host.sendReply(1L, "Slow single reply.")
+        runCurrent()
+        assertEquals(listOf("Slow single reply."), tts.spoken)
+        assertEquals(VoicePhase.Idle, vc.phase.value)
+
+        // 2. Talk mode: timeout at 120 s -> Listening, then slow reply interrupts listening and is spoken
+        vc.startTalkMode(); runCurrent()
+        mic.emitSpeechAndSilence(); runCurrent()
+        advanceTimeBy(120_000); runCurrent()
+        assertTrue(vc.talkMode.value)
+        assertEquals(VoicePhase.Listening, vc.phase.value)
+
+        host.sendReply(2L, "Slow talk reply.")
+        runCurrent()
+        assertEquals(listOf("Slow single reply.", "Slow talk reply."), tts.spoken)
+        assertTrue(vc.talkMode.value)
+        assertEquals(VoicePhase.Listening, vc.phase.value)
+        vc.endTalkMode(); runCurrent()
+    }
+
+    @Test
+    fun delayedSpeechTurnEventAfterThinkingTimeoutIsStillSpoken() = runTest(dispatcher) {
+        val backing = FakeChatHost()
+        var allowFlow = false
+        val delayedHost = object : VoiceChatHost {
+            override fun currentSettings() = backing.currentSettings()
+            override val speechTurns get() = backing.speechTurns
+            override fun speechFlowFor(turnId: Long): Flow<String>? =
+                if (allowFlow) backing.speechFlowFor(turnId) else null
+            override fun visibleVoiceCard() = backing.visibleVoiceCard()
+            override fun submitFromVoice(text: String) = backing.submitFromVoice(text)
+            override fun confirmFromVoice(turnId: Long, expectedCardId: String) = backing.confirmFromVoice(turnId, expectedCardId)
+            override fun cancelFromVoice(turnId: Long, expectedCardId: String) = backing.cancelFromVoice(turnId, expectedCardId)
+            override fun denyPermissionFromVoice(turnId: Long, expectedCardId: String) = backing.denyPermissionFromVoice(turnId, expectedCardId)
+            override fun markMoreOnScreen(turnId: Long) = backing.markMoreOnScreen(turnId)
+        }
+        val mic = FakeMic()
+        val tts = FakeTtsEngine()
+        val vc = controller(host = delayedHost, mic = mic, tts = tts)
+
+        vc.tapMic(); runCurrent()
+        mic.emitSpeechAndSilence(); runCurrent()
+        advanceTimeBy(120_000); runCurrent()
+        assertEquals(VoicePhase.Idle, vc.phase.value)
+
+        allowFlow = true
+        backing.sendReply(1L, "Delayed turn event reply.")
+        backing.speechTurns.tryEmit(SpeechTurnEvent(1L, fromVoice = true))
+        runCurrent()
+        assertEquals(listOf("Delayed turn event reply."), tts.spoken)
+        assertEquals(VoicePhase.Idle, vc.phase.value)
+    }
+
+    @Test
+    fun newVoiceTurnOrExplicitStopAfterThinkingTimeoutClearsOldTurn() = runTest(dispatcher) {
+        val host = FakeChatHost()
+        val mic = FakeMic()
+        val tts = FakeTtsEngine()
+        val vc = controller(host = host, mic = mic, tts = tts)
+
+        // Single mode: timeout at 120 s -> start new voice turn -> old reply ignored, new reply spoken
+        vc.tapMic(); runCurrent()
+        mic.emitSpeechAndSilence(); runCurrent()
+        advanceTimeBy(120_000); runCurrent()
+        assertEquals(VoicePhase.Idle, vc.phase.value)
+
+        vc.tapMic(); runCurrent()
+        assertEquals(VoicePhase.Listening, vc.phase.value)
+        // Starting a new voice turn immediately clears the old id, even before turn 2 is submitted
+        host.sendReply(1L, "Stale during listening.")
+        runCurrent()
+        assertTrue(tts.spoken.isEmpty())
+        assertEquals(VoicePhase.Listening, vc.phase.value)
+
+        mic.emitSpeechAndSilence(); runCurrent()
+        assertEquals(VoicePhase.Thinking, vc.phase.value)
+
+        host.sendReply(2L, "Fresh single reply.")
+        runCurrent()
+        assertEquals(listOf("Fresh single reply."), tts.spoken)
+
+        // Talk mode: timeout at 120 s -> speak new turn -> old reply ignored, new reply spoken
+        vc.startTalkMode(); runCurrent()
+        mic.emitSpeechAndSilence(); runCurrent()
+        advanceTimeBy(120_000); runCurrent()
+        assertEquals(VoicePhase.Listening, vc.phase.value)
+
+        mic.emitSpeechAndSilence(); runCurrent()
+        assertEquals(VoicePhase.Thinking, vc.phase.value)
+        host.sendReply(3L, "Stale talk reply.")
+        runCurrent()
+        assertEquals(listOf("Fresh single reply."), tts.spoken)
+
+        host.sendReply(4L, "Fresh talk reply.")
+        runCurrent()
+        assertEquals(listOf("Fresh single reply.", "Fresh talk reply."), tts.spoken)
+        vc.endTalkMode(); runCurrent()
+
+        // Explicit stop after single-mode timeout and endTalkMode after Talk-mode timeout clear old turn
+        vc.tapMic(); runCurrent()
+        mic.emitSpeechAndSilence(); runCurrent()
+        advanceTimeBy(120_000); runCurrent()
+        vc.stop(); runCurrent()
+        host.sendReply(5L, "Stopped reply.")
+        runCurrent()
+        assertEquals(listOf("Fresh single reply.", "Fresh talk reply."), tts.spoken)
+
+        vc.startTalkMode(); runCurrent()
+        mic.emitSpeechAndSilence(); runCurrent()
+        advanceTimeBy(120_000); runCurrent()
+        vc.endTalkMode(); runCurrent()
+        host.sendReply(6L, "Ended talk reply.")
+        runCurrent()
+        assertEquals(listOf("Fresh single reply.", "Fresh talk reply."), tts.spoken)
     }
 
     @Test
