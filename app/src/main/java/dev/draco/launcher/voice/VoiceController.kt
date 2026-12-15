@@ -45,6 +45,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -288,6 +289,8 @@ class VoiceController internal constructor(
     private var modelObserverJob: Job? = null
     private var downloadHintShown = false
     private var pendingVoiceTurnId: Long? = null
+    private var pendingReplyTurnId: Long? = null
+    private var pendingReplyJob: Job? = null
 
     @Volatile private var ttsPlaying = false
     @Volatile private var lastTtsStoppedAtMs = Long.MIN_VALUE
@@ -322,12 +325,16 @@ class VoiceController internal constructor(
         if (!inForeground) return
         when (_phase.value) {
             VoicePhase.Speaking -> bargeIn()
-            VoicePhase.Listening -> if (_talkMode.value) endTalkMode() else stopListeningNow()
-            VoicePhase.Thinking -> {
-                pendingVoiceTurnId = null
+            VoicePhase.Listening -> if (_talkMode.value) endTalkMode() else {
+                clearPendingVoiceTurn()
+                stopListeningNow()
+            }
+            VoicePhase.Thinking,
+            VoicePhase.Idle,
+            -> {
+                clearPendingVoiceTurn()
                 startWithPermissionCheck(if (_talkMode.value) ListenMode.TALK else ListenMode.TAP)
             }
-            VoicePhase.Idle -> startWithPermissionCheck(if (_talkMode.value) ListenMode.TALK else ListenMode.TAP)
         }
     }
 
@@ -352,8 +359,8 @@ class VoiceController internal constructor(
     fun holdStart() {
         if (!inForeground) return
         if (_phase.value == VoicePhase.Speaking) stopSpeakingNow()
-        if (_phase.value == VoicePhase.Thinking) pendingVoiceTurnId = null
         if (_phase.value == VoicePhase.Listening) return
+        clearPendingVoiceTurn()
         startWithPermissionCheck(ListenMode.HOLD)
     }
 
@@ -369,6 +376,7 @@ class VoiceController internal constructor(
     fun bargeIn() {
         if (_phase.value != VoicePhase.Speaking) return
         stopSpeakingNow()
+        clearPendingVoiceTurn()
         val mode = if (_talkMode.value) ListenMode.TALK else ListenMode.TAP
         if (inForeground) startWithPermissionCheck(mode)
     }
@@ -427,16 +435,33 @@ class VoiceController internal constructor(
         ListenMode.TALK -> talkSilenceTimeoutMs
     }
 
+    private fun clearPendingVoiceTurn() {
+        pendingVoiceTurnId = null
+        pendingReplyTurnId = null
+        pendingReplyJob?.cancel()
+        pendingReplyJob = null
+    }
+
     private fun startCollectingTurns(chatHost: VoiceChatHost) {
         hostTurnsJob = scope.launch {
             chatHost.speechTurns.collect { ev ->
                 val settings = chatHost.currentSettings()
-                val isTargetVoiceTurn = ev.fromVoice && pendingVoiceTurnId == ev.turnId && (settings.voiceReply || _talkMode.value)
+                val isTargetVoiceTurn = ev.fromVoice &&
+                    pendingVoiceTurnId == ev.turnId &&
+                    pendingReplyTurnId != ev.turnId &&
+                    (settings.voiceReply || _talkMode.value)
                 val shouldSpeak = isTargetVoiceTurn || (!ev.fromVoice && settings.voiceAlwaysSpeak)
                 if (!shouldSpeak || !inForeground) return@collect
-                if (isTargetVoiceTurn) pendingVoiceTurnId = null
                 val flow = chatHost.speechFlowFor(ev.turnId) ?: return@collect
-                startSpeakTurn(ev.turnId, flow, allowHandsFree = ev.fromVoice && settings.voiceHandsFree)
+                if (isTargetVoiceTurn) {
+                    awaitAndSpeakReply(
+                        turnId = ev.turnId,
+                        textFlow = flow,
+                        allowHandsFree = settings.voiceHandsFree,
+                    )
+                } else {
+                    startSpeakTurn(ev.turnId, flow, allowHandsFree = false)
+                }
             }
         }
     }
@@ -541,6 +566,7 @@ class VoiceController internal constructor(
         fallback.startListening(
             onPartial = { text ->
                 if (sessionId == mySession) {
+                    if (text.isNotEmpty()) clearPendingVoiceTurn()
                     fallbackTimeoutJob?.cancel()
                     _partial.value = text
                 }
@@ -701,6 +727,7 @@ class VoiceController internal constructor(
                                     }
                                 }
                                 DetectorEvent.SpeechStart -> {
+                                    clearPendingVoiceTurn()
                                     timeoutJob?.cancel()
                                     speechStarted = true
                                     inHangover = false
@@ -853,11 +880,11 @@ class VoiceController internal constructor(
             thinkingTimeoutJob = null
             if (_phase.value == VoicePhase.Thinking && inForeground) {
                 val wasTalk = _talkMode.value
-                pendingVoiceTurnId = null
                 if (wasTalk) {
                     launchListen(ListenMode.TALK, timeoutMs = talkSilenceTimeoutMs)
                 } else {
-                    stopAll(clearPendingTurn = true, clearPendingPerm = false, clearTalkMode = true)
+                    // Keep pendingVoiceTurnId (and pendingReplyJob) so a slow reply can still be spoken.
+                    stopAll(clearPendingTurn = false, clearPendingPerm = false, clearTalkMode = true)
                 }
             }
         }
@@ -899,6 +926,7 @@ class VoiceController internal constructor(
             endTalkMode()
             return
         }
+        clearPendingVoiceTurn()
 
         val chatHost = host ?: run {
             _talkMode.value = false
@@ -990,13 +1018,86 @@ class VoiceController internal constructor(
             pendingVoiceTurnId = turnId
             val flow = chatHost.speechFlowFor(turnId)
             if (flow != null) {
-                pendingVoiceTurnId = null
-                startSpeakTurn(turnId, flow, allowHandsFree = chatHost.currentSettings().voiceHandsFree, preferFallback = usedFallback)
+                awaitAndSpeakReply(
+                    turnId = turnId,
+                    textFlow = flow,
+                    allowHandsFree = chatHost.currentSettings().voiceHandsFree,
+                    preferFallback = usedFallback,
+                )
             }
         } else {
             thinkingTimeoutJob?.cancel()
             thinkingTimeoutJob = null
             _phase.value = VoicePhase.Idle
+        }
+    }
+
+    /**
+     * Waits for the first non-empty delta on [textFlow] before starting TTS playback, so a Thinking
+     * timeout can return the UI to Idle or Listening without severing the reply stream.
+     */
+    private fun awaitAndSpeakReply(
+        turnId: Long,
+        textFlow: Flow<String>,
+        allowHandsFree: Boolean,
+        preferFallback: Boolean = false,
+    ) {
+        pendingReplyJob?.cancel()
+        pendingReplyTurnId = turnId
+        pendingReplyJob = scope.launch {
+            val myJob = coroutineContext[Job]
+            var bridged: Channel<String>? = null
+            try {
+                textFlow.collect { delta ->
+                    if (bridged == null) {
+                        if (pendingVoiceTurnId != turnId) throw CancellationException("stale turn")
+                        if (delta.isEmpty()) return@collect
+                        val settings = host?.currentSettings()
+                        if (!inForeground || (!_talkMode.value && settings?.voiceReply != true)) {
+                            clearPendingVoiceTurn()
+                            throw CancellationException("not speakable")
+                        }
+                        pendingVoiceTurnId = null
+                        pendingReplyTurnId = null
+                        if (pendingReplyJob === myJob) pendingReplyJob = null
+                        val ch = Channel<String>(Channel.UNLIMITED)
+                        bridged = ch
+                        ch.trySend(delta)
+                        val speak = startSpeakTurn(
+                            turnId = turnId,
+                            textFlow = flow { for (item in ch) emit(item) },
+                            allowHandsFree = settings?.voiceHandsFree ?: allowHandsFree,
+                            preferFallback = preferFallback,
+                        )
+                        speak.invokeOnCompletion {
+                            ch.close()
+                            myJob?.cancel()
+                        }
+                    } else {
+                        bridged.trySend(delta)
+                    }
+                }
+                if (bridged == null) {
+                    if (pendingVoiceTurnId == turnId) {
+                        pendingVoiceTurnId = null
+                        pendingReplyTurnId = null
+                        if (pendingReplyJob === myJob) pendingReplyJob = null
+                        if (_phase.value == VoicePhase.Thinking) {
+                            finishNonSpeakingTurn(_talkMode.value)
+                        }
+                    }
+                } else {
+                    bridged.close()
+                }
+            } catch (e: CancellationException) {
+                bridged?.close()
+                throw e
+            } finally {
+                if (pendingReplyJob === myJob) {
+                    pendingReplyJob = null
+                    if (pendingReplyTurnId == turnId) pendingReplyTurnId = null
+                }
+            }
         }
     }
 
@@ -1010,12 +1111,12 @@ class VoiceController internal constructor(
         textFlow: Flow<String>,
         allowHandsFree: Boolean,
         preferFallback: Boolean = false,
-    ) {
+    ): Job {
         stopListeningNow()
         val prevSpeak = speakJob
         val prevBarge = bargeInMonitorJob
         val mySession = ++sessionId
-        speakJob = scope.launch {
+        val job = scope.launch {
             var playWatcherJob: Job? = null
             var levelWatcherJob: Job? = null
             try {
@@ -1165,6 +1266,8 @@ class VoiceController internal constructor(
                 }
             }
         }
+        speakJob = job
+        return job
     }
 
     private fun finishSpeaking(mySession: Long, gotText: Boolean, allowHandsFree: Boolean) {
@@ -1396,7 +1499,7 @@ class VoiceController internal constructor(
         thinkingTimeoutJob?.cancel()
         thinkingTimeoutJob = null
         if (clearTalkMode) _talkMode.value = false
-        if (clearPendingTurn) pendingVoiceTurnId = null
+        if (clearPendingTurn) clearPendingVoiceTurn()
         if (clearPendingPerm) {
             pendingPermMode = null
             pendingResumeMode = null
@@ -1456,7 +1559,7 @@ class VoiceController internal constructor(
         const val HANDS_FREE_TIMEOUT_MS = 6_000L
         const val NO_SPEECH_TIMEOUT_MS = 7_000L
         const val TALK_SILENCE_TIMEOUT_MS = 20_000L
-        const val THINKING_TIMEOUT_MS = 60_000L
+        const val THINKING_TIMEOUT_MS = 120_000L
         const val MAX_EMPTY_TALK_TRANSCRIPTS = 3
         const val SINGLE_MAX_SENTENCES = 2
         const val SINGLE_MAX_SECONDS = 20f
