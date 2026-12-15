@@ -1,6 +1,7 @@
 package dev.draco.launcher.brain.llm
 
 import java.io.File
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -450,7 +451,7 @@ class ModelSlotTest {
         assertTrue(llm.loaded)
 
         var loadedDuringBlock: Boolean? = null
-        slot.evict {
+        slot.evict(ModelSlot.EvictReason.DELETE) {
             loadedDuringBlock = llm.loaded
             // A use while the model is being removed never loads it again.
             try {
@@ -481,7 +482,7 @@ class ModelSlotTest {
         assertEquals(SlotState.Loading, slot.state.value)
 
         var ran = false
-        slot.evict { ran = !llm.loaded }
+        slot.evict(ModelSlot.EvictReason.DELETE) { ran = !llm.loaded }
         warm.join()
 
         assertTrue(ran)
@@ -494,7 +495,7 @@ class ModelSlotTest {
         val llm = FakeLlm()
         val slot = slot(llm)
         var ran = false
-        slot.evict { ran = true }
+        slot.evict(ModelSlot.EvictReason.DELETE) { ran = true }
         assertTrue(ran)
         assertEquals(0, llm.unloads)
         assertEquals("Hi there", slot.generate(ask).toList().joinToString(""))
@@ -518,7 +519,7 @@ class ModelSlotTest {
         assertTrue(slot.state.value is SlotState.Failed)
 
         var ran = false
-        slot.evict { ran = true }
+        slot.evict(ModelSlot.EvictReason.DELETE) { ran = true }
 
         assertTrue(ran)
         assertEquals(SlotState.Unloaded, slot.state.value)
@@ -580,7 +581,7 @@ class ModelSlotTest {
         runCurrent()
         assertTrue(llm.loaded)
 
-        slot.evict {
+        slot.evict(ModelSlot.EvictReason.SWITCH) {
             order += "unloaded=${!llm.loaded}"
             active = newFile // registry.setActive(id)
         }
@@ -592,6 +593,40 @@ class ModelSlotTest {
         assertEquals(listOf("load qwen.litertlm", "unloaded=true", "load gemma.litertlm"), order)
         assertEquals(newFile, llm.loadedFile)
         assertEquals(1, llm.unloads)
+    }
+
+    @Test
+    fun aTurnStartedDuringASwitchWaitsForItInsteadOfFailing() = runTest {
+        val llm = FakeLlm(script = { TokenScript(listOf("ok")) })
+        val newFile = File("/models/gemma.litertlm")
+        var active = modelFile
+        val slot = ModelSlot(
+            modelFile = { active },
+            llm = llm,
+            scope = backgroundScope,
+            foreground = true,
+            io = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler),
+            gate = { null },
+        )
+        val switchGate = CompletableDeferred<Unit>()
+        val switching = launch { slot.evict(ModelSlot.EvictReason.SWITCH) { switchGate.await(); active = newFile } }
+        runCurrent()
+        var reply: String? = null
+        var error: Throwable? = null
+        val turn = launch {
+            try {
+                reply = slot.generate(ask).toList().joinToString("")
+            } catch (e: LlmError) {
+                error = e
+            }
+        }
+        advanceTimeBy(5_000); runCurrent()
+        assertEquals(null, error)
+        switchGate.complete(Unit)
+        switching.join(); turn.join()
+        assertEquals(null, error)
+        assertEquals("ok", reply)
+        assertEquals(newFile, llm.loadedFile)
     }
 
     @Test
@@ -614,7 +649,7 @@ class ModelSlotTest {
         runCurrent()
         assertEquals(listOf(modelFile), reported)
 
-        slot.evict {}
+        slot.evict(ModelSlot.EvictReason.DELETE) {}
         slot.generate(ask).toList()
         runCurrent()
         assertEquals(listOf(modelFile, modelFile), reported)

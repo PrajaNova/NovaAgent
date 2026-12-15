@@ -448,7 +448,7 @@ class PhoneBrainTest {
         advanceTimeBy(1_000 + 150) // loaded + hidden <think> chunk emitted, no visible text yet
         runCurrent()
 
-        slot.evict { file = null }
+        slot.evict(ModelSlot.EvictReason.DELETE) { file = null }
         job.join()
 
         assertEquals(1, llm.loads)

@@ -154,7 +154,11 @@ internal class ResumableFetch(private val http: OkHttpClient, private val io: Co
         try {
             http.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
-                (resp.header("Content-Length") ?: resp.header("X-Linked-Size"))?.toLongOrNull()?.takeIf { it > 0 }
+                // The final response's length, else the size Hugging Face puts on its redirect (never a
+                // redirect's own Content-Length, which is the size of its tiny body).
+                resp.header("Content-Length")?.toLongOrNull()?.takeIf { it > 0 }
+                    ?: generateSequence(resp) { it.priorResponse }
+                        .firstNotNullOfOrNull { it.header("X-Linked-Size")?.toLongOrNull()?.takeIf { n -> n > 0 } }
             }
         } catch (e: IOException) {
             null

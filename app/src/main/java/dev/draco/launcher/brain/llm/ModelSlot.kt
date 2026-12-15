@@ -60,6 +60,9 @@ class ModelSlot(
     // Guarded by [lock].
     private var foreground = foreground
     private var evicting = 0
+    // Of [evicting], those switching to another model: a new turn waits for them instead of failing.
+    private var switching = 0
+    private val evictions = MutableStateFlow(0)
     private val generations = mutableSetOf<Generation>()
     private val activeCount = MutableStateFlow(0)
     private var active: Int
@@ -149,9 +152,11 @@ class ModelSlot(
      * generation is cancelled (its caller gets [LlmError.GenerationFailed]), a load in progress is
      * awaited and undone, and uses during [block] fail with [LlmError.NotDownloaded] instead of loading.
      */
-    suspend fun <T> evict(reason: EvictReason = EvictReason.DELETE, block: suspend () -> T): T {
+    suspend fun <T> evict(reason: EvictReason, block: suspend () -> T): T {
         val running = synchronized(lock) {
             evicting++
+            if (reason == EvictReason.SWITCH) switching++
+            evictions.value = evicting
             cancelUnloadTimer()
             generations.toList()
         }
@@ -172,6 +177,8 @@ class ModelSlot(
         } finally {
             synchronized(lock) {
                 evicting--
+                if (reason == EvictReason.SWITCH) switching--
+                evictions.value = evicting
                 if (evicting == 0 && !llm.loaded && transition == null) {
                     _state.value = SlotState.Unloaded
                 }
@@ -216,25 +223,33 @@ class ModelSlot(
     private suspend fun lease(): LocalLlm {
         while (true) {
             val pending = synchronized(lock) {
-                if (evicting > 0) throw LlmError.NotDownloaded() // the model is being removed
-                cancelUnloadTimer()
-                val t = transition
-                when {
-                    t != null -> t
-                    // A wedged (or reload-requested) model is swapped for a fresh one before anyone uses it again.
-                    llm.loaded && (llm.needsReload || reloadRequested) && active == 0 -> {
-                        reloadRequested = false
-                        newUnload().also { transition = it }
-                    }
-                    llm.loaded -> {
-                        active++
-                        return llm
-                    }
-                    else -> {
-                        reloadRequested = false // a fresh load is the reload
-                        newTransition { load() }.also { transition = it }
+                if (evicting > 0) {
+                    if (switching < evicting) throw LlmError.NotDownloaded() // the model is being removed
+                    null // a switch: wait for it below, then load the new model
+                } else {
+                    cancelUnloadTimer()
+                    val t = transition
+                    when {
+                        t != null -> t
+                        // A wedged (or reload-requested) model is swapped for a fresh one before anyone uses it again.
+                        llm.loaded && (llm.needsReload || reloadRequested) && active == 0 -> {
+                            reloadRequested = false
+                            newUnload().also { transition = it }
+                        }
+                        llm.loaded -> {
+                            active++
+                            return llm
+                        }
+                        else -> {
+                            reloadRequested = false // a fresh load is the reload
+                            newTransition { load() }.also { transition = it }
+                        }
                     }
                 }
+            }
+            if (pending == null) {
+                evictions.first { it == 0 }
+                continue
             }
             pending.start()
             pending.await()

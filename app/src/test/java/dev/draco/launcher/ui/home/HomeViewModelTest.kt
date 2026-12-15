@@ -121,6 +121,7 @@ class HomeViewModelTest {
     private val engine by lazy { StubEngine(router) }
 
     private var defaultModelUses = 0
+    private var useDefaultModelImpl: suspend () -> Unit = { defaultModelUses++ }
 
     private fun TestScope.vm(): HomeViewModel {
         val repo = AppRepository(src, backgroundScope, dispatcher)
@@ -131,7 +132,7 @@ class HomeViewModelTest {
             engine = engine,
             compute = dispatcher,
             phoneBrainMissing = phoneBrainMissing,
-            useDefaultModel = { defaultModelUses++ },
+            useDefaultModel = { useDefaultModelImpl() },
         )
         runCurrent()
         return vm
@@ -413,6 +414,13 @@ class HomeViewModelTest {
 
         vm.onOpenPhoneBrainSettings(); runCurrent()
         assertEquals(2, opened)
+    }
+
+    @Test fun failedSwitchToQwenDoesNotCrash() = runTest(dispatcher) {
+        useDefaultModelImpl = { throw java.io.IOException("disk full") }
+        val vm = vm()
+        vm.onFailureAction(dev.draco.launcher.agent.TurnAction.USE_DEFAULT_MODEL); runCurrent()
+        vm.onFailureAction(dev.draco.launcher.agent.TurnAction.USE_DEFAULT_MODEL); runCurrent()
     }
 
     @Test fun useDefaultModelButtonSwitchesToQwen() = runTest(dispatcher) {

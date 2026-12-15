@@ -1,5 +1,6 @@
 package dev.draco.launcher.ui.home
 
+import dev.draco.launcher.brain.llm.MemoryGate
 import dev.draco.launcher.brain.llm.SlotState
 import dev.draco.launcher.brain.models.AddResult
 import dev.draco.launcher.brain.models.BuiltInModels
@@ -20,6 +21,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
@@ -78,16 +80,18 @@ class PhoneBrainSettings(
     private val memoryNeed: (LlmModel, Long) -> Long,
     private val likelyTooBig: (LlmModel, Long) -> Boolean,
     private val metered: () -> Boolean,
+    /** Added to every row's memory figure: the free memory the launcher itself keeps, as the load check does. */
+    private val reserveBytes: Long = MemoryGate.RESERVE_BYTES,
     private val scope: CoroutineScope,
     private val io: CoroutineDispatcher = Dispatchers.IO,
 ) {
     private val actionErrors = MutableStateFlow<Map<String, String>>(emptyMap())
     private val tokenTick = MutableStateFlow(0)
 
-    private val tokens: Flow<Map<String, Boolean>> = combine(registry.models, tokenTick) { models, _ -> models }
-        .map { models ->
-            withContext(io) { models.associate { it.id to (registry.token(it.id) != null) } }
-        }
+    // Keystore reads only when the set of models changes or a token was edited, not on every registry write.
+    private val tokens: Flow<Map<String, Boolean>> =
+        combine(registry.models.map { models -> models.map { it.id } }.distinctUntilChanged(), tokenTick) { ids, _ -> ids }
+            .map { ids -> withContext(io) { ids.associateWith { registry.token(it) != null } } }
 
     private val modelStates: Flow<Map<String, ModelState>> = registry.models.flatMapLatest { models ->
         if (models.isEmpty()) {
@@ -117,12 +121,8 @@ class PhoneBrainSettings(
             val err = errors[model.id]
             val row = if (err != null) ModelRow.Error(err) else (states[model.id] ?: ModelState.Missing).toModelRow()
             val knownSize = model.sizeBytes
-            val need = when {
-                model.measuredPeakBytes != null -> model.measuredPeakBytes
-                model.memoryBytes != null -> model.memoryBytes
-                knownSize != null -> memoryNeed(model, knownSize)
-                else -> null
-            }
+            val known = model.measuredPeakBytes != null || model.memoryBytes != null || knownSize != null
+            val need = if (known) memoryNeed(model, knownSize ?: 0L) + reserveBytes else null
             ModelRowUi(
                 model = model,
                 row = row,
@@ -142,6 +142,10 @@ class PhoneBrainSettings(
             is SlotState.Failed -> "Error: ${s.error.message}"
         }
     }.stateIn(scope, SharingStarted.Eagerly, "Not loaded")
+
+    private val _notice = MutableStateFlow<String?>(null)
+    /** A failed Use or Edit: shown under the list, so the row keeps its download state and buttons. */
+    val notice: StateFlow<String?> = _notice.asStateFlow()
 
     private val _prompt = MutableStateFlow<PhoneBrainPrompt?>(null)
     val prompt: StateFlow<PhoneBrainPrompt?> = _prompt.asStateFlow()
@@ -190,17 +194,24 @@ class PhoneBrainSettings(
         if (registry.active.first().id == id) evict { deleteModel(id) } else deleteModel(id)
     }
 
-    fun onUse(id: String) = launchAction(id) {
+    fun onUse(id: String) = launchAction(id, asRowError = false) {
         if (registry.active.first().id != id) useModel(id)
     }
 
+    /** Never throws (a failed save comes back as [AddResult.Invalid]); cancellation still propagates. */
     suspend fun onAdd(url: String, name: String?, style: PromptStyle?, token: String?): AddResult {
-        val result = registry.add(url, name, style, token)
+        val result = try {
+            registry.add(url, name, style, token)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            AddResult.Invalid(t.message?.takeIf { it.isNotBlank() } ?: "Couldn't save the model")
+        }
         if (result is AddResult.Added) tokenTick.value++
         return result
     }
 
-    fun onEdit(id: String, name: String, style: PromptStyle, token: TokenChange) = launchAction(id) {
+    fun onEdit(id: String, name: String, style: PromptStyle, token: TokenChange) = launchAction(id, asRowError = false) {
         registry.update(id, name, style, token)
         tokenTick.value++
     }
@@ -227,17 +238,17 @@ class PhoneBrainSettings(
         }
     }
 
-    private fun launchAction(id: String, block: suspend () -> Unit) {
+    private fun launchAction(id: String, asRowError: Boolean = true, block: suspend () -> Unit) {
         scope.launch {
             clearActionError(id)
+            _notice.value = null
             try {
                 block()
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
-                actionErrors.update {
-                    it + (id to (t.message?.takeIf { m -> m.isNotBlank() } ?: "Something went wrong"))
-                }
+                val message = t.message?.takeIf { m -> m.isNotBlank() } ?: "Something went wrong"
+                if (asRowError) actionErrors.update { it + (id to message) } else _notice.value = message
             }
         }
     }

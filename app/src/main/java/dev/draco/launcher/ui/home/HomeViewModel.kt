@@ -646,6 +646,10 @@ class HomeViewModel(
                     try {
                         useDefaultModel()
                         clearFailureAction(TurnAction.USE_DEFAULT_MODEL)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        // The switch failed (e.g. storage): keep the card and its button so it can be tried again.
                     } finally {
                         if (switchJob === coroutineContext[Job]) switchJob = null
                     }

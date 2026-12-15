@@ -41,9 +41,16 @@ class PhoneBrainSettingsTest {
             mutex.withLock { transform(state.value).also { state.value = it } }
     }
 
+    private class FailingPrefs : DataStore<Preferences> {
+        override val data = kotlinx.coroutines.flow.flowOf(androidx.datastore.preferences.core.emptyPreferences())
+        override suspend fun updateData(transform: suspend (t: Preferences) -> Preferences): Preferences =
+            throw java.io.IOException("disk full")
+    }
+
     private class FakeSecrets : SecretStore {
         val values = mutableMapOf<String, String>()
-        override fun get(name: String): String? = values[name]
+        var reads = 0
+        override fun get(name: String): String? = values[name].also { reads++ }
         override fun set(name: String, value: String?) {
             if (value == null) values.remove(name) else values[name] = value
         }
@@ -338,6 +345,44 @@ class PhoneBrainSettingsTest {
     }
 
     @Test
+    fun addFailureIsShownNotThrown() = runTest {
+        registry = ModelRegistry(FailingPrefs(), secrets) { "m${nextId++}" }
+        val s = settings()
+        val r = s.onAdd(gemmaUrl, null, null, null)
+        assertEquals(AddResult.Invalid("disk full"), r)
+    }
+
+    @Test
+    fun useFailureKeepsTheRowAndShowsANotice() = runTest {
+        val s = settings(useModel = { error("switch broke") })
+        val added = (s.onAdd(gemmaUrl, "E4B", PromptStyle.GEMMA, null) as AddResult.Added).model
+        stateOf(added.id).value = ModelState.Ready(java.io.File("/x"))
+        runCurrent()
+        s.onUse(added.id); runCurrent()
+        assertEquals(ModelRow.Ready, s.rows.value.first { it.model.id == added.id }.row)
+        assertEquals("switch broke", s.notice.value)
+    }
+
+    @Test
+    fun tokensAreNotReReadWhenOnlyTheActiveModelChanges() = runTest {
+        val s = settings()
+        val added = (s.onAdd(gemmaUrl, "E4B", PromptStyle.GEMMA, "hf_abc") as AddResult.Added).model
+        runCurrent()
+        val before = secrets.reads
+        registry.setActive(added.id); runCurrent()
+        registry.recordSize(added.id, 123L); runCurrent()
+        assertEquals(before, secrets.reads)
+        assertTrue(s.rows.value.first { it.model.id == added.id }.hasToken)
+    }
+
+    @Test
+    fun memoryLabelIncludesTheLaunchersReserve() = runTest {
+        val s = settings()
+        val qwen = s.rows.value.first { it.model.id == qwenId }
+        assertEquals(BuiltInModels.QWEN.memoryBytes!! + MemoryGate.RESERVE_BYTES, qwen.memoryNeedBytes)
+    }
+
+    @Test
     fun removeAsksFirstAndDeletesFile() = runTest {
         val s = settings()
         val added = (s.onAdd(e2bUrl, "E2B", PromptStyle.GEMMA, "hf_secret") as AddResult.Added).model
@@ -394,11 +439,11 @@ class PhoneBrainSettingsTest {
     fun memoryNeedAndMeasuredPeakAndTokenSavedOnRows() = runTest {
         val s = settings()
         val qwenRow = s.rows.value.single()
-        assertEquals(3_300_000_000L, qwenRow.memoryNeedBytes)
+        assertEquals(3_300_000_000L + MemoryGate.RESERVE_BYTES, qwenRow.memoryNeedBytes)
         assertFalse(qwenRow.hasToken)
 
         registry.recordPeak(qwenId, 3_050_000_000L); runCurrent()
-        assertEquals(3_050_000_000L, s.rows.value.single().memoryNeedBytes)
+        assertEquals(3_050_000_000L + MemoryGate.RESERVE_BYTES, s.rows.value.single().memoryNeedBytes)
 
         val added = (s.onAdd(e2bUrl, "E2B", PromptStyle.GEMMA, "hf_tok") as AddResult.Added).model
         runCurrent()
@@ -407,7 +452,7 @@ class PhoneBrainSettingsTest {
         assertNull(addedRow.memoryNeedBytes)
 
         registry.recordSize(added.id, 2_400_000_000L); runCurrent()
-        assertEquals(3_600_000_000L, s.rows.value.first { it.model.id == added.id }.memoryNeedBytes)
+        assertEquals(3_600_000_000L + MemoryGate.RESERVE_BYTES, s.rows.value.first { it.model.id == added.id }.memoryNeedBytes)
 
         s.onEdit(added.id, "E2B Updated", PromptStyle.QWEN, TokenChange.Clear); runCurrent()
         val edited = s.rows.value.first { it.model.id == added.id }

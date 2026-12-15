@@ -126,6 +126,13 @@ class LlmModelsTest {
         assertEquals(1, server.requestCount)
     }
 
+    @Test fun probeSizeReadsTheRedirectsLinkedSize() = runBlocking {
+        val model = add("https://huggingface.co/m/big.litertlm")
+        server.enqueue(MockResponse().setResponseCode(302).setHeader("Location", "/cdn/big.litertlm").setHeader("X-Linked-Size", "5000").setHeader("Content-Length", "1068"))
+        server.enqueue(MockResponse().setResponseCode(200))
+        assertEquals(5000L, models().probeSize(model.id))
+    }
+
     @Test fun probeSizeIsNullWhenTheServerWontSay() = runBlocking {
         val model = add("https://example.com/m/x.litertlm")
         server.enqueue(MockResponse().setResponseCode(404))

@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -27,6 +28,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
@@ -51,6 +53,7 @@ internal fun PhoneBrainModelList(phoneBrain: PhoneBrainSettings) {
     val rows by phoneBrain.rows.collectAsState()
     val status by phoneBrain.status.collectAsState()
     val prompt by phoneBrain.prompt.collectAsState()
+    val notice by phoneBrain.notice.collectAsState()
     var adding by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<ModelRowUi?>(null) }
 
@@ -66,6 +69,7 @@ internal fun PhoneBrainModelList(phoneBrain: PhoneBrainSettings) {
                 onRemove = { phoneBrain.onRemove(row.model.id) },
             )
         }
+        notice?.let { Text(it, color = ErrorRed, fontSize = 13.sp) }
         PillButton("Add a model", onClick = { adding = true }, primary = false)
         Row(Modifier.fillMaxWidth()) {
             Text("Status", color = g.fgMuted, fontSize = 13.sp, modifier = Modifier.weight(1f))
@@ -182,25 +186,29 @@ private fun AddModelDialog(phoneBrain: PhoneBrainSettings, onDone: () -> Unit) {
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     val style = picked ?: PromptStyle.guess("$link $name")
-    GlassDialog("Add a model", "A download link to a .litertlm file.", onDismiss = onDone, body = {
+    // While saving, the dialog stays: closing it would cancel the save between the model and its token.
+    GlassDialog("Add a model", "A download link to a .litertlm file.", onDismiss = { if (!busy) onDone() }, body = {
         LabeledField("Link", link, { link = it; error = null }, placeholder = "https://…/model.litertlm")
         LabeledField("Name (optional)", name, { name = it })
         LabeledField("Hugging Face token (optional)", token, { token = it }, secret = true)
         StylePicker(style) { picked = it }
         error?.let { Text(it, color = ErrorRed, fontSize = 13.sp) }
     }) {
-        PillButton("Cancel", onClick = onDone, primary = false)
+        PillButton("Cancel", onClick = { if (!busy) onDone() }, primary = false)
         PillButton(
             if (busy) "Adding…" else "Add",
             onClick = {
                 if (busy) return@PillButton
                 busy = true
                 scope.launch {
-                    when (val r = phoneBrain.onAdd(link, name.ifBlank { null }, style, token.ifBlank { null })) {
-                        is AddResult.Added -> onDone()
-                        is AddResult.Invalid -> error = r.reason
+                    try {
+                        when (val r = phoneBrain.onAdd(link, name.ifBlank { null }, style, token.ifBlank { null })) {
+                            is AddResult.Added -> onDone()
+                            is AddResult.Invalid -> error = r.reason
+                        }
+                    } finally {
+                        busy = false
                     }
-                    busy = false
                 }
             },
         )
@@ -277,6 +285,12 @@ private fun LabeledField(
                 textStyle = TextStyle(color = g.onLightCard, fontSize = 14.sp),
                 cursorBrush = SolidColor(g.accent),
                 visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
+                // A token must not reach the keyboard's suggestions or learned words.
+                keyboardOptions = if (secret) {
+                    KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false)
+                } else {
+                    KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false)
+                },
                 modifier = Modifier.fillMaxWidth(),
             )
         }
