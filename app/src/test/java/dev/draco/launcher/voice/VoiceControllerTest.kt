@@ -1833,4 +1833,121 @@ class VoiceControllerTest {
         gate.complete(Unit)
         vc.endTalkMode(); runCurrent()
     }
+
+    @Test
+    fun talkModeEndsAfterThreeConsecutiveEmptyTranscripts() = runTest(dispatcher) {
+        val host = FakeChatHost()
+        val mic = FakeMic()
+        var replyText = "   "
+        val vc = controller(host = host, mic = mic, sttFactory = {
+            object : SpeechToText {
+                override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript(replyText, "en")
+            }
+        })
+
+        vc.startTalkMode(); runCurrent()
+        // 2 empty transcripts -> stays in Talk listening
+        mic.emitSpeechAndSilence(); runCurrent()
+        assertTrue(vc.talkMode.value)
+        assertEquals("Didn't catch that", vc.message.value)
+        mic.emitSpeechAndSilence(); runCurrent()
+        assertTrue(vc.talkMode.value)
+
+        // 1 valid transcript resets the streak
+        replyText = "hello"
+        mic.emitSpeechAndSilence(); runCurrent()
+        host.sendReply(1L, "Hi.")
+        runCurrent()
+        assertTrue(vc.talkMode.value)
+
+        // Now 3 consecutive empty transcripts end Talk mode
+        replyText = ""
+        mic.emitSpeechAndSilence(); runCurrent()
+        assertTrue(vc.talkMode.value)
+        mic.emitSpeechAndSilence(); runCurrent()
+        assertTrue(vc.talkMode.value)
+        mic.emitSpeechAndSilence(); runCurrent()
+
+        assertFalse(vc.talkMode.value)
+        assertEquals(VoicePhase.Idle, vc.phase.value)
+        assertEquals("Didn't catch that", vc.message.value)
+    }
+
+    @Test
+    fun fallbackTtsHonoursPerModeSentenceCaps() = runTest(dispatcher) {
+        val models = FakeModelStore() // fallback
+        val host = FakeChatHost()
+        val fallback = FakeFallback()
+        val vc = controller(models = models, host = host, fallback = fallback)
+        val seven = "One. Two. Three. Four. Five. Six. Seven."
+
+        // Single mode caps at 2 sentences
+        vc.tapMic(); runCurrent()
+        fallback.deliverResult("one")
+        runCurrent()
+        host.sendReply(1L, seven)
+        runCurrent()
+        assertEquals(listOf("One. Two."), fallback.spoken)
+        assertTrue(1L in host.moreOnScreenTurns)
+        fallback.spoken.clear()
+
+        // Talk mode caps at 6 sentences
+        vc.startTalkMode(); runCurrent()
+        fallback.deliverResult("two")
+        runCurrent()
+        host.sendReply(2L, seven)
+        runCurrent()
+        assertEquals(listOf("One. Two. Three. Four. Five. Six."), fallback.spoken)
+        assertTrue(2L in host.moreOnScreenTurns)
+        vc.endTalkMode(); runCurrent()
+    }
+
+    @Test
+    fun thinkingTimeoutReturnsIdleInSingleModeAndRelistensInTalkMode() = runTest(dispatcher) {
+        val host = FakeChatHost()
+        val mic = FakeMic()
+        val vc = controller(host = host, mic = mic)
+
+        // Single mode: no stream arrives for 60 s -> Idle
+        vc.tapMic(); runCurrent()
+        mic.emitSpeechAndSilence(); runCurrent()
+        assertEquals(VoicePhase.Thinking, vc.phase.value)
+        advanceTimeBy(59_999); runCurrent()
+        assertEquals(VoicePhase.Thinking, vc.phase.value)
+        advanceTimeBy(1); runCurrent()
+        assertEquals(VoicePhase.Idle, vc.phase.value)
+
+        // Talk mode: no stream arrives for 60 s -> relistens in Talk mode
+        vc.startTalkMode(); runCurrent()
+        mic.emitSpeechAndSilence(); runCurrent()
+        assertEquals(VoicePhase.Thinking, vc.phase.value)
+        advanceTimeBy(60_000); runCurrent()
+        assertTrue(vc.talkMode.value)
+        assertEquals(VoicePhase.Listening, vc.phase.value)
+        vc.endTalkMode(); runCurrent()
+    }
+
+    @Test
+    fun tapMicInThinkingCancelsPendingTurnAndStartsListening() = runTest(dispatcher) {
+        val host = FakeChatHost()
+        val mic = FakeMic()
+        val tts = FakeTtsEngine()
+        val vc = controller(host = host, mic = mic, tts = tts)
+
+        vc.startTalkMode(); runCurrent()
+        mic.emitSpeechAndSilence(); runCurrent()
+        assertEquals(VoicePhase.Thinking, vc.phase.value)
+
+        // Tapping orb (tapMic) during Thinking cancels waiting for turn 1 and starts Listening
+        vc.tapMic(); runCurrent()
+        assertTrue(vc.talkMode.value)
+        assertEquals(VoicePhase.Listening, vc.phase.value)
+
+        // Late reply from cancelled turn 1 does not interrupt Listening or speak
+        host.sendReply(1L, "Too late.")
+        runCurrent()
+        assertEquals(VoicePhase.Listening, vc.phase.value)
+        assertTrue(tts.spoken.isEmpty())
+        vc.endTalkMode(); runCurrent()
+    }
 }

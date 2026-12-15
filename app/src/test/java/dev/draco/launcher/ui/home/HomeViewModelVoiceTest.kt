@@ -602,4 +602,33 @@ class HomeViewModelVoiceTest {
         assertEquals("Thinking", TalkUi.phaseLabel(VoicePhase.Thinking))
         assertEquals("Speaking", TalkUi.phaseLabel(VoicePhase.Speaking))
     }
+
+    @Test
+    fun talkUiRestrictsInterruptWhenActionableCardVisible() {
+        val confirmItem = ThreadItem.AgentItem(2L, AgentCard.Confirm(listOf("Send"), emptyList(), id = 1L))
+        val contactItem = ThreadItem.AgentItem(
+            3L,
+            AgentCard.ChooseContact(ToolCall("call", emptyMap()), emptyList()),
+        )
+        val permItem = ThreadItem.AgentItem(4L, AgentCard.NeedsPermission("p", "msg", "in", 1L))
+        val answerItem = ThreadItem.AgentItem(
+            5L,
+            AgentCard.Answer("Hi", Source.LOCAL, false, null, "hi"),
+        )
+
+        assertTrue(TalkUi.isActionableCardVisible(HomeUiState(thread = listOf(confirmItem), actionableTurnId = 2L), 1L))
+        assertTrue(TalkUi.isActionableCardVisible(HomeUiState(thread = listOf(contactItem), actionableTurnId = 3L), 1L))
+        assertTrue(TalkUi.isActionableCardVisible(HomeUiState(thread = listOf(permItem), actionableTurnId = 4L), 1L))
+        assertFalse(TalkUi.isActionableCardVisible(HomeUiState(thread = listOf(answerItem), actionableTurnId = 5L), 1L))
+        assertFalse(TalkUi.isActionableCardVisible(HomeUiState(thread = listOf(confirmItem), actionableTurnId = null), 1L))
+    }
+
+    @Test
+    fun dismissTalkHintPersistsSettingOnce() = runTest(dispatcher) {
+        val vm = vm()
+        assertTrue(vm.state.value.settingsLoaded)
+        assertFalse(vm.state.value.settings.talkHintShown)
+        vm.dismissTalkHint(); runCurrent()
+        assertTrue(vm.state.value.settings.talkHintShown)
+    }
 }

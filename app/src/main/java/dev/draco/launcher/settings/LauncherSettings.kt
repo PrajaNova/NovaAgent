@@ -32,5 +32,6 @@ data class LauncherSettings(
     val voiceAlwaysSpeak: Boolean = false,
     val voiceSpeakerId: Int = 0,
     val voiceSpeed: Float = 1.0f,
+    val talkHintShown: Boolean = false,
     val alwaysAllow: Set<String> = emptySet(),
 )

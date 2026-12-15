@@ -114,6 +114,7 @@ class SettingsRepositoryTest {
         repo.setVoiceAlwaysSpeak(true)
         repo.setVoiceSpeakerId(3)
         repo.setVoiceSpeed(1.2f)
+        repo.setTalkHintShown(true)
         assertEquals(
             LauncherSettings(
                 theme = Theme.LIGHT,
@@ -126,6 +127,7 @@ class SettingsRepositoryTest {
                 voiceAlwaysSpeak = true,
                 voiceSpeakerId = 3,
                 voiceSpeed = 1.2f,
+                talkHintShown = true,
             ),
             repo.settings.first(),
         )

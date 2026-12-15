@@ -11,6 +11,7 @@ import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -177,16 +178,51 @@ class SpeechPlayer(
                     while (!stopped) {
                         drained = false
                         spoke.set(true)
-                        _level.value = chunkRms(c.samples)
-                        sink.write(epoch, c.samples, c.rate)
+                        val windowSamples = (c.rate / 20).coerceAtLeast(1)
+                        val firstEnd = minOf(windowSamples, c.samples.size)
+                        _level.value = chunkRms(c.samples, 0, firstEnd)
+                        coroutineScope {
+                            val levelJob = if (firstEnd < c.samples.size) {
+                                launch(synthDispatcher) {
+                                    var off = firstEnd
+                                    while (!stopped && off < c.samples.size) {
+                                        delay(LEVEL_WINDOW_MS)
+                                        if (stopped) break
+                                        val end = minOf(off + windowSamples, c.samples.size)
+                                        _level.value = chunkRms(c.samples, off, end)
+                                        off = end
+                                    }
+                                }
+                            } else {
+                                null
+                            }
+                            sink.write(epoch, c.samples, c.rate)
+                            levelJob?.cancel()
+                        }
                         val next = audio.tryReceive().getOrNull()
                         if (next != null) {
                             c = next
                             continue
                         }
-                        _level.value = 0f
                         if (!stopped) {
-                            sink.drainKeepFocus(epoch)
+                            coroutineScope {
+                                val decayJob = if (_level.value > MIN_DECAY_LEVEL) {
+                                    launch(synthDispatcher) {
+                                        var lvl = _level.value
+                                        while (!stopped && lvl > MIN_DECAY_LEVEL) {
+                                            delay(DRAIN_DECAY_STEP_MS)
+                                            lvl *= DRAIN_DECAY_FACTOR
+                                            _level.value = if (lvl <= MIN_DECAY_LEVEL) 0f else lvl
+                                        }
+                                        _level.value = 0f
+                                    }
+                                } else {
+                                    null
+                                }
+                                sink.drainKeepFocus(epoch)
+                                decayJob?.cancel()
+                            }
+                            _level.value = 0f
                             drained = true
                         }
                         val arrivedDuringDrain = audio.tryReceive().getOrNull()
@@ -208,11 +244,22 @@ class SpeechPlayer(
         }
     }
 
-    private fun chunkRms(samples: FloatArray): Float {
-        if (samples.isEmpty()) return 0f
+    private fun chunkRms(samples: FloatArray, start: Int = 0, end: Int = samples.size): Float {
+        val count = end - start
+        if (count <= 0) return 0f
         var sum = 0.0
-        for (s in samples) sum += s * s
-        return kotlin.math.sqrt(sum / samples.size).toFloat().coerceIn(0f, 1f)
+        for (i in start until end) {
+            val s = samples[i]
+            sum += s * s
+        }
+        return kotlin.math.sqrt(sum / count).toFloat().coerceIn(0f, 1f)
+    }
+
+    private companion object {
+        const val LEVEL_WINDOW_MS = 50L
+        const val DRAIN_DECAY_STEP_MS = 35L
+        const val DRAIN_DECAY_FACTOR = 0.55f
+        const val MIN_DECAY_LEVEL = 0.01f
     }
 
     private val speakMutex = Mutex()

@@ -1,24 +1,18 @@
 package dev.draco.launcher.ui.home
 
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
@@ -27,15 +21,21 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
@@ -56,6 +56,10 @@ import dev.draco.launcher.ui.glass.GlassPill
 import dev.draco.launcher.ui.glass.PillStyle
 import dev.draco.launcher.ui.theme.LocalGlass
 import dev.draco.launcher.voice.VoicePhase
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
+
+private val WAVEFORM_WEIGHTS = floatArrayOf(0.55f, 1.0f, 0.75f, 0.45f)
 
 /**
  * The glass bar at the bottom of home: "✦ Ask Draco…" with a mic. Tapping the text field focuses in
@@ -84,7 +88,7 @@ fun AgentBar(
         else -> VoicePhase.Idle
     },
     voicePartial: String = "",
-    voiceLevel: Float = 0f,
+    voiceLevel: StateFlow<Float>? = null,
     onTalkMode: () -> Unit = {},
     onBargeIn: () -> Unit = onMic,
 ) {
@@ -162,18 +166,29 @@ fun AgentBar(
             }
         }
         val activeColor = if (isListening || isSpeaking) g.accent else g.circle
-        val ringAlpha = if (isListening) (voiceLevel * 4f).coerceIn(0.15f, 0.5f) else 0f
+        val ringAlpha = remember { mutableFloatStateOf(0f) }
+        LaunchedEffect(isListening, voiceLevel) {
+            if (!isListening || voiceLevel == null) {
+                ringAlpha.floatValue = 0f
+                return@LaunchedEffect
+            }
+            voiceLevel.collect { raw ->
+                ringAlpha.floatValue = (raw * 4f).coerceIn(0.15f, 0.5f)
+            }
+        }
         Box(
             Modifier
                 .size(32.dp)
                 .clip(CircleShape)
-                .background(if (isListening) activeColor.copy(alpha = 0.7f + ringAlpha * 0.6f) else activeColor)
+                .drawBehind {
+                    drawRect(if (isListening) activeColor.copy(alpha = 0.7f + ringAlpha.floatValue * 0.6f) else activeColor)
+                }
                 .semantics {
                     role = Role.Button
                     contentDescription = when {
                         isListening -> "Stop listening"
                         isSpeaking -> "Stop speaking"
-                        else -> "Voice input"
+                        else -> "Voice input. Long-press for Talk mode"
                     }
                     onClick {
                         if (currentPhase == VoicePhase.Speaking) currentOnBargeIn() else currentOnMic()
@@ -208,7 +223,7 @@ fun AgentBar(
                     tint = g.onAccent,
                     modifier = Modifier.size(16.dp),
                 )
-                isListening -> VoiceWaveform(level = voiceLevel, color = g.onAccent)
+                isListening -> VoiceWaveform(levelFlow = voiceLevel, color = g.onAccent)
                 else -> Icon(
                     GlassIcons.Mic,
                     contentDescription = null,
@@ -221,28 +236,38 @@ fun AgentBar(
 }
 
 @Composable
-private fun VoiceWaveform(level: Float, color: Color) {
-    val norm by animateFloatAsState(
-        targetValue = (level * 5f).coerceIn(0.12f, 1f),
-        animationSpec = tween(durationMillis = 80),
-        label = "micWaveform",
-    )
-    val weights = listOf(0.55f, 1.0f, 0.75f, 0.45f)
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        for (w in weights) {
-            val h = (4f + 12f * norm * w).dp
-            Box(
-                Modifier
-                    .width(2.5.dp)
-                    .height(h)
-                    .clip(RoundedCornerShape(50))
-                    .background(color),
-            )
+private fun VoiceWaveform(levelFlow: StateFlow<Float>?, color: Color) {
+    val normAnim = remember { Animatable(0.12f) }
+    LaunchedEffect(levelFlow) {
+        if (levelFlow == null) {
+            normAnim.snapTo(0.12f)
+            return@LaunchedEffect
+        }
+        levelFlow.collectLatest { level ->
+            normAnim.animateTo((level * 5f).coerceIn(0.12f, 1f), tween(durationMillis = 80))
         }
     }
+    Box(
+        Modifier
+            .size(width = 16.dp, height = 16.dp)
+            .drawBehind {
+                val norm = normAnim.value
+                val barWidth = 2.5.dp.toPx()
+                val gap = 2.dp.toPx()
+                val radius = CornerRadius(barWidth / 2f, barWidth / 2f)
+                for (i in WAVEFORM_WEIGHTS.indices) {
+                    val h = (4f + 12f * norm * WAVEFORM_WEIGHTS[i]).dp.toPx()
+                    val x = i * (barWidth + gap)
+                    val y = (size.height - h) / 2f
+                    drawRoundRect(
+                        color = color,
+                        topLeft = Offset(x, y),
+                        size = Size(barWidth, h),
+                        cornerRadius = radius,
+                    )
+                }
+            },
+    )
 }
 
 /**

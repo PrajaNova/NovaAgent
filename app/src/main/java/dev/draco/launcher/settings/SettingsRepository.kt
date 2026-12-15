@@ -36,6 +36,7 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
         val voiceAlwaysSpeak = booleanPreferencesKey("voice_always_speak")
         val voiceSpeakerId = intPreferencesKey("voice_speaker_id")
         val voiceSpeed = floatPreferencesKey("voice_speed")
+        val talkHintShown = booleanPreferencesKey("talk_hint_shown")
         val alwaysAllow = stringSetPreferencesKey("always_allow")
     }
 
@@ -54,6 +55,7 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
             voiceAlwaysSpeak = p[Keys.voiceAlwaysSpeak] ?: false,
             voiceSpeakerId = (p[Keys.voiceSpeakerId] ?: 0).coerceAtLeast(0),
             voiceSpeed = (p[Keys.voiceSpeed] ?: 1.0f).coerceIn(MIN_VOICE_SPEED, MAX_VOICE_SPEED),
+            talkHintShown = p[Keys.talkHintShown] ?: false,
             alwaysAllow = p.alwaysAllow(),
         )
     }
@@ -110,6 +112,7 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
     suspend fun setVoiceSpeed(speed: Float) {
         dataStore.edit { it[Keys.voiceSpeed] = speed.coerceIn(MIN_VOICE_SPEED, MAX_VOICE_SPEED) }
     }
+    suspend fun setTalkHintShown(shown: Boolean) { dataStore.edit { it[Keys.talkHintShown] = shown } }
 
     /** `tool:` keys are refused: agent file tools always ask (see PermissionPolicy). */
     suspend fun addAlwaysAllow(key: String) {

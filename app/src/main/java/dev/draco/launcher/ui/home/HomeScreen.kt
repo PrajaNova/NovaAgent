@@ -56,6 +56,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -100,6 +101,8 @@ import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -122,14 +125,22 @@ fun HomeScreen(
     val haze = rememberHazeState()
     var barMenuOpen by remember { mutableStateOf(false) }
     var voice by remember { mutableStateOf(voiceIfCreated()) }
+    val zeroLevel = remember { MutableStateFlow(0f) }
     val voicePhase = voice?.let { it.phase.collectAsState().value } ?: VoicePhase.Idle
     val voicePartial = voice?.let { it.partial.collectAsState().value } ?: ""
-    val voiceLevel = voice?.let { it.level.collectAsState().value } ?: 0f
-    val voiceOutputLevel = voice?.let { it.outputLevel.collectAsState().value } ?: 0f
+    val voiceLevelFlow = voice?.level ?: zeroLevel
+    val voiceOutputLevelFlow = voice?.outputLevel ?: zeroLevel
     val talkMode = voice?.let { it.talkMode.collectAsState().value } ?: false
     val voiceMessage = voice?.let { it.message.collectAsState().value }
     val talkBaseLong = remember(talkMode) {
         if (talkMode) state.thread.lastOrNull()?.turnId ?: 0L else 0L
+    }
+    var showTalkHint by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(state.settingsLoaded, state.settings.talkHintShown) {
+        if (state.settingsLoaded && !state.settings.talkHintShown) {
+            showTalkHint = true
+            vm.dismissTalkHint()
+        }
     }
 
     val micPermLauncher = rememberLauncherForActivityResult(
@@ -180,6 +191,7 @@ fun HomeScreen(
     }
 
     fun onTalkMode() {
+        showTalkHint = false
         keyboard?.hide()
         focusManager.clearFocus()
         ensureVoice().startTalkMode()
@@ -251,8 +263,9 @@ fun HomeScreen(
                         focusRequester = focusRequester,
                         voicePhase = voicePhase,
                         voicePartial = voicePartial,
-                        voiceLevel = voiceLevel,
+                        voiceLevel = voiceLevelFlow,
                         voiceMessage = voiceMessage,
+                        showTalkHint = showTalkHint,
                         onOpen = vm::openApp,
                         onLongPressApp = vm::showMenu,
                         onOpenComposer = vm::openComposer,
@@ -313,11 +326,12 @@ fun HomeScreen(
                     baseTurnId = talkBaseLong,
                     voicePhase = voicePhase,
                     voicePartial = voicePartial,
-                    voiceLevel = voiceLevel,
-                    voiceOutputLevel = voiceOutputLevel,
+                    voiceLevel = voiceLevelFlow,
+                    voiceOutputLevel = voiceOutputLevelFlow,
                     voiceMessage = voiceMessage,
                     onClose = { voice?.endTalkMode() },
                     onBargeIn = { voice?.bargeIn() },
+                    onTapOrb = { voice?.tapMic() },
                     onAskCloud = vm::onAskCloud,
                     onConfirm = vm::onConfirm,
                     onCancelCard = vm::onCancelCard,
@@ -340,8 +354,9 @@ private fun HomeContent(
     focusRequester: FocusRequester,
     voicePhase: VoicePhase,
     voicePartial: String,
-    voiceLevel: Float,
+    voiceLevel: StateFlow<Float>,
     voiceMessage: String?,
+    showTalkHint: Boolean,
     onOpen: (AppEntry) -> Unit,
     onLongPressApp: (AppEntry) -> Unit,
     onOpenComposer: () -> Unit,
@@ -538,8 +553,18 @@ private fun HomeContent(
             voiceLevel = voiceLevel,
             onTalkMode = onTalkMode,
             onBargeIn = onBargeIn,
-            modifier = Modifier.padding(bottom = 12.dp),
+            modifier = Modifier.padding(bottom = if (showTalkHint) 0.dp else 12.dp),
         )
+        if (showTalkHint) {
+            Text(
+                "Long-press the mic to talk",
+                color = g.fgMuted,
+                fontSize = 11.sp,
+                modifier = Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .padding(top = 4.dp, bottom = 10.dp),
+            )
+        }
     }
 }
 

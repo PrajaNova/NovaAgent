@@ -533,4 +533,80 @@ class SpeechPlayerTest {
             assertEquals(0f, p.level.value, 0.001f)
         }
     }
+
+    @Test
+    fun levelUpdatesPer50msWindowAndDecaysDuringDrain() {
+        val writeEntered = CompletableDeferred<Unit>()
+        val writeRelease = CompletableDeferred<Unit>()
+        val drainEntered = CompletableDeferred<Unit>()
+        val drainRelease = CompletableDeferred<Unit>()
+        val gatedSink = object : AudioSink {
+            @Volatile var begun = false
+            override fun begin(): Int {
+                begun = true
+                return 1
+            }
+            override fun write(epoch: Int, samples: FloatArray, sampleRate: Int) {
+                writeEntered.complete(Unit)
+                runBlocking { writeRelease.await() }
+            }
+            override fun drain(epoch: Int) {
+                drainEntered.complete(Unit)
+                runBlocking { drainRelease.await() }
+            }
+            override fun drainKeepFocus(epoch: Int) = drain(epoch)
+            override fun end(epoch: Int) {}
+            override fun stop() {
+                if (begun) {
+                    writeRelease.complete(Unit)
+                    drainRelease.complete(Unit)
+                }
+            }
+            override fun stop(epoch: Int) = stop()
+            override fun release() {}
+        }
+        // Single 200 ms chunk at 1000 Hz: four 50 ms windows with distinct amplitudes.
+        val chunk = FloatArray(200) { i ->
+            when (i / 50) {
+                0 -> 0.1f
+                1 -> 0.8f
+                2 -> 0.2f
+                else -> 0.9f
+            }
+        }
+        val engine = object : TtsEngine {
+            override val sampleRate = 1000
+            override suspend fun synth(text: String, onChunk: (FloatArray) -> Boolean) {
+                if (!onChunk(chunk)) return
+            }
+        }
+        val p = SpeechPlayer({ engine }, gatedSink).also { player = it }
+        run {
+            val job = async { p.speakStreaming(text("One long chunk.")) }
+            try {
+                writeEntered.await()
+                // Wait long enough for later 50 ms windows (> 0.1f) to be observed while write is still active.
+                withTimeout(1000) { while (p.level.value < 0.7f) delay(5) }
+                val peakDuringWrite = p.level.value
+                assertTrue("Expected > 0.7f window level during write, got $peakDuringWrite", peakDuringWrite > 0.7f)
+                writeRelease.complete(Unit)
+
+                drainEntered.await()
+                // Wait slightly so decay step runs while drain is active, without snapping directly to 0f first.
+                val samplesDuringDrain = mutableListOf<Float>()
+                repeat(5) {
+                    delay(20)
+                    samplesDuringDrain += p.level.value
+                }
+                assertTrue("Expected non-zero decaying level during drain, got $samplesDuringDrain", samplesDuringDrain.any { it > 0.01f })
+                assertTrue("Expected level to decay below $peakDuringWrite, got $samplesDuringDrain", samplesDuringDrain.last() < peakDuringWrite)
+                drainRelease.complete(Unit)
+                job.await()
+                assertEquals(0f, p.level.value, 0.001f)
+            } finally {
+                writeRelease.complete(Unit)
+                drainRelease.complete(Unit)
+            }
+        }
+    }
 }

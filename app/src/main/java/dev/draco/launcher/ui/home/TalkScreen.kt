@@ -1,8 +1,8 @@
 package dev.draco.launcher.ui.home
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
@@ -29,14 +29,17 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -52,6 +55,8 @@ import dev.draco.launcher.ui.glass.GlassPill
 import dev.draco.launcher.ui.glass.PillButton
 import dev.draco.launcher.ui.theme.LocalGlass
 import dev.draco.launcher.voice.VoicePhase
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
 
 /** Pure state helpers for [TalkScreen]. */
 object TalkUi {
@@ -74,6 +79,12 @@ object TalkUi {
     fun latestUserText(state: HomeUiState, baseTurnId: Long): String? =
         (state.thread.lastOrNull { it is ThreadItem.UserMsg && it.turnId > baseTurnId } as? ThreadItem.UserMsg)?.text
 
+    /** True while an actionable card is visible in [TalkScreen], so tap-to-interrupt stays away from buttons. */
+    fun isActionableCardVisible(state: HomeUiState, baseTurnId: Long): Boolean {
+        val item = latestItem(state, baseTurnId) ?: return false
+        return item.turnId == state.actionableTurnId && isActionableCard(item.card)
+    }
+
     private fun isActionableCard(card: AgentCard): Boolean = when (card) {
         is AgentCard.Confirm,
         is AgentCard.ChooseContact,
@@ -94,11 +105,12 @@ fun TalkScreen(
     baseTurnId: Long,
     voicePhase: VoicePhase,
     voicePartial: String,
-    voiceLevel: Float,
-    voiceOutputLevel: Float,
+    voiceLevel: StateFlow<Float>,
+    voiceOutputLevel: StateFlow<Float>,
     voiceMessage: String?,
     onClose: () -> Unit,
     onBargeIn: () -> Unit,
+    onTapOrb: () -> Unit,
     onAskCloud: (Long) -> Unit,
     onConfirm: (Long) -> Unit,
     onCancelCard: (Long) -> Unit,
@@ -112,6 +124,7 @@ fun TalkScreen(
     val g = LocalGlass.current
     val latestItem = TalkUi.latestItem(state, baseTurnId)
     val latestUser = TalkUi.latestUserText(state, baseTurnId)
+    val actionableCardVisible = TalkUi.isActionableCardVisible(state, baseTurnId)
     val tapToInterrupt = voicePhase == VoicePhase.Speaking
     val noRipple = remember { MutableInteractionSource() }
 
@@ -119,12 +132,7 @@ fun TalkScreen(
         Modifier
             .fillMaxSize()
             .background(g.hazeBase.copy(alpha = 0.72f))
-            .clickable(
-                interactionSource = noRipple,
-                indication = null,
-                enabled = tapToInterrupt,
-                onClick = onBargeIn,
-            )
+            .interruptTarget(enabled = tapToInterrupt && !actionableCardVisible, interactionSource = noRipple, onClick = onBargeIn)
             .systemBarsPadding()
             .padding(horizontal = 20.dp, vertical = 16.dp),
     ) {
@@ -132,42 +140,53 @@ fun TalkScreen(
             Modifier.fillMaxSize(),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .interruptTarget(enabled = tapToInterrupt && actionableCardVisible, interactionSource = noRipple, onClick = onBargeIn),
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                GlassPill(contentPadding = PaddingValues(horizontal = 14.dp)) {
-                    Text("Talk", color = g.fg, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                }
-                Box(
-                    Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(g.circle)
-                        .border(1.dp, g.circleBorder, CircleShape)
-                        .clickable(role = Role.Button, onClickLabel = "Close talk mode", onClick = onClose)
-                        .semantics { contentDescription = "Close talk mode" },
-                    contentAlignment = Alignment.Center,
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(GlassIcons.Close, contentDescription = null, tint = g.fg, modifier = Modifier.size(18.dp))
+                    GlassPill(contentPadding = PaddingValues(horizontal = 14.dp)) {
+                        Text("Talk", color = g.fg, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    }
+                    Box(
+                        Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(g.circle)
+                            .border(1.dp, g.circleBorder, CircleShape)
+                            .clickable(role = Role.Button, onClickLabel = "Close talk mode", onClick = onClose)
+                            .semantics { contentDescription = "Close talk mode" },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(GlassIcons.Close, contentDescription = null, tint = g.fg, modifier = Modifier.size(18.dp))
+                    }
                 }
-            }
 
-            Spacer(Modifier.height(24.dp))
-            TalkOrb(
-                phase = voicePhase,
-                inputLevel = voiceLevel,
-                outputLevel = voiceOutputLevel,
-            )
+                Spacer(Modifier.height(24.dp))
+                TalkOrb(
+                    phase = voicePhase,
+                    inputLevel = voiceLevel,
+                    outputLevel = voiceOutputLevel,
+                    onTapThinking = onTapOrb,
+                )
+            }
             Spacer(Modifier.height(14.dp))
             Text(
                 text = TalkUi.phaseLabel(voicePhase),
                 color = if (voicePhase == VoicePhase.Listening || voicePhase == VoicePhase.Speaking) g.accent else g.fg,
                 fontSize = 17.sp,
                 fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.semantics(mergeDescendants = true) {
+                    liveRegion = LiveRegionMode.Polite
+                },
             )
-            if (voicePhase == VoicePhase.Speaking) {
+            if (voicePhase == VoicePhase.Speaking && !actionableCardVisible) {
                 Spacer(Modifier.height(4.dp))
                 Text("Tap anywhere to interrupt", color = g.fgMuted, fontSize = 12.sp)
             }
@@ -244,7 +263,7 @@ private fun TalkAnswerCard(
 ) {
     val g = LocalGlass.current
     val blocks = remember(card.text) { MdBlockList(Markdown.parse(card.text)) }
-    GlassCard(modifier = Modifier.fillMaxWidth()) {
+    GlassCard(modifier = Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}) {
         Column(Modifier.padding(16.dp)) {
             if (blocks.items.isNotEmpty()) {
                 MarkdownView(blocks)
@@ -263,36 +282,69 @@ private fun TalkAnswerCard(
     }
 }
 
+private fun Modifier.interruptTarget(
+    enabled: Boolean,
+    interactionSource: MutableInteractionSource,
+    onClick: () -> Unit,
+): Modifier = if (!enabled) {
+    this
+} else {
+    clickable(
+        interactionSource = interactionSource,
+        indication = null,
+        role = Role.Button,
+        onClickLabel = "Interrupt",
+        onClick = onClick,
+    ).semantics { contentDescription = "Interrupt" }
+}
+
 @Composable
 private fun TalkOrb(
     phase: VoicePhase,
-    inputLevel: Float,
-    outputLevel: Float,
+    inputLevel: StateFlow<Float>,
+    outputLevel: StateFlow<Float>,
+    onTapThinking: () -> Unit,
 ) {
     val g = LocalGlass.current
-    val pulseTransition = rememberInfiniteTransition(label = "orbPulse")
-    val breathe by pulseTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1200),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "orbBreathe",
-    )
-    val rawDrive = when (phase) {
-        VoicePhase.Listening -> (inputLevel * 4.5f).coerceIn(0f, 1f)
-        VoicePhase.Speaking -> maxOf((outputLevel * 3.5f).coerceIn(0f, 1f), 0.12f + 0.14f * breathe)
-        VoicePhase.Thinking -> 0.10f + 0.15f * breathe
-        VoicePhase.Idle -> 0f
+    val noRipple = remember { MutableInteractionSource() }
+    val usesBreathe = phase == VoicePhase.Speaking || phase == VoicePhase.Thinking
+    val breatheState: State<Float>? = if (usesBreathe) {
+        rememberInfiniteTransition(label = "orbPulse").animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1200),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "orbBreathe",
+        )
+    } else {
+        null
     }
-    val drive by animateFloatAsState(
-        targetValue = rawDrive,
-        animationSpec = spring(stiffness = 500f, dampingRatio = 0.7f),
-        label = "orbScale",
-    )
-    val outerScale = 1f + 0.35f * drive
-    val innerScale = 1f + 0.18f * drive
+    val levelDrive = remember { Animatable(0f) }
+    LaunchedEffect(phase, inputLevel, outputLevel) {
+        val (flow, gain) = when (phase) {
+            VoicePhase.Listening -> inputLevel to 4.5f
+            VoicePhase.Speaking -> outputLevel to 3.5f
+            else -> null to 0f
+        }
+        if (flow == null) {
+            levelDrive.animateTo(0f, spring(stiffness = 500f, dampingRatio = 0.7f))
+        } else {
+            flow.collectLatest { raw ->
+                levelDrive.animateTo((raw * gain).coerceIn(0f, 1f), spring(stiffness = 500f, dampingRatio = 0.7f))
+            }
+        }
+    }
+    val currentDrive = {
+        val breathe = breatheState?.value ?: 0f
+        when (phase) {
+            VoicePhase.Listening -> levelDrive.value
+            VoicePhase.Speaking -> maxOf(levelDrive.value, 0.12f + 0.14f * breathe)
+            VoicePhase.Thinking -> 0.10f + 0.15f * breathe
+            VoicePhase.Idle -> 0f
+        }
+    }
     val coreColor = when (phase) {
         VoicePhase.Listening, VoicePhase.Speaking -> g.accent
         VoicePhase.Thinking -> g.fg.copy(alpha = 0.35f)
@@ -300,13 +352,33 @@ private fun TalkOrb(
     }
 
     Box(
-        modifier = Modifier.size(164.dp),
+        modifier = Modifier
+            .size(164.dp)
+            .let { base ->
+                if (phase == VoicePhase.Thinking) {
+                    base
+                        .clickable(
+                            interactionSource = noRipple,
+                            indication = null,
+                            role = Role.Button,
+                            onClickLabel = "Listen",
+                            onClick = onTapThinking,
+                        )
+                        .semantics { contentDescription = "Cancel thinking and listen" }
+                } else {
+                    base
+                }
+            },
         contentAlignment = Alignment.Center,
     ) {
         Box(
             Modifier
                 .size(132.dp)
-                .scale(outerScale)
+                .graphicsLayer {
+                    val scale = 1f + 0.35f * currentDrive()
+                    scaleX = scale
+                    scaleY = scale
+                }
                 .clip(CircleShape)
                 .background(coreColor.copy(alpha = 0.16f))
                 .border(1.dp, g.circleBorder, CircleShape),
@@ -314,7 +386,11 @@ private fun TalkOrb(
         Box(
             Modifier
                 .size(92.dp)
-                .scale(innerScale)
+                .graphicsLayer {
+                    val scale = 1f + 0.18f * currentDrive()
+                    scaleX = scale
+                    scaleY = scale
+                }
                 .clip(CircleShape)
                 .background(coreColor.copy(alpha = 0.75f))
                 .border(1.dp, g.circleBorder, CircleShape),

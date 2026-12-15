@@ -22,6 +22,7 @@ import dev.draco.launcher.voice.tts.KokoroTts
 import dev.draco.launcher.voice.tts.SherpaTtsEngine
 import dev.draco.launcher.voice.tts.SpeechLang
 import dev.draco.launcher.voice.tts.SpeechPlayer
+import dev.draco.launcher.voice.tts.SpeechText
 import dev.draco.launcher.voice.tts.SystemTts
 import dev.draco.launcher.voice.tts.TtsEngine
 import dev.draco.launcher.voice.tts.TtsModelException
@@ -188,6 +189,7 @@ class VoiceController internal constructor(
     private val handsFreeTimeoutMs: Long = HANDS_FREE_TIMEOUT_MS,
     private val noSpeechTimeoutMs: Long = NO_SPEECH_TIMEOUT_MS,
     private val talkSilenceTimeoutMs: Long = TALK_SILENCE_TIMEOUT_MS,
+    private val thinkingTimeoutMs: Long = THINKING_TIMEOUT_MS,
 ) {
     constructor(
         context: Context,
@@ -260,6 +262,8 @@ class VoiceController internal constructor(
     private var speakJob: Job? = null
     private var bargeInMonitorJob: Job? = null
     private var fallbackTimeoutJob: Job? = null
+    private var thinkingTimeoutJob: Job? = null
+    private var consecutiveEmptyTranscripts = 0
 
     private var cachedVad: VadEngine? = null
     private var cachedVadDir: File? = null
@@ -329,6 +333,7 @@ class VoiceController internal constructor(
             return
         }
         stopAll(clearPendingTurn = true, clearPendingPerm = true)
+        consecutiveEmptyTranscripts = 0
         _talkMode.value = true
         startWithPermissionCheck(ListenMode.TALK)
     }
@@ -444,7 +449,9 @@ class VoiceController internal constructor(
         launchListen(mode, timeoutMs = noSpeechTimeoutFor(mode))
     }
 
-    private fun launchListen(mode: ListenMode, timeoutMs: Long?) {
+    private fun launchListen(mode: ListenMode, timeoutMs: Long?, clearMessage: Boolean = true) {
+        thinkingTimeoutJob?.cancel()
+        thinkingTimeoutJob = null
         stopSpeakingNow()
         val prevListen = listenJob
         val prevBarge = bargeInMonitorJob
@@ -455,7 +462,7 @@ class VoiceController internal constructor(
         holdEndSignal = holdSignal
         _partial.value = ""
         _level.value = 0f
-        _message.value = null
+        if (clearMessage) _message.value = null
         _phase.value = VoicePhase.Listening
 
         listenJob = scope.launch {
@@ -828,9 +835,29 @@ class VoiceController internal constructor(
     private fun shouldUseEchoCancel(): Boolean =
         ttsPlaying || (lastTtsStoppedAtMs != Long.MIN_VALUE && (uptimeMs() - lastTtsStoppedAtMs) < TTS_CONFIRM_COOLDOWN_MS)
 
+    private fun enterThinking() {
+        _phase.value = VoicePhase.Thinking
+        thinkingTimeoutJob?.cancel()
+        thinkingTimeoutJob = scope.launch {
+            delay(thinkingTimeoutMs)
+            thinkingTimeoutJob = null
+            if (_phase.value == VoicePhase.Thinking && inForeground) {
+                val wasTalk = _talkMode.value
+                pendingVoiceTurnId = null
+                if (wasTalk) {
+                    launchListen(ListenMode.TALK, timeoutMs = talkSilenceTimeoutMs)
+                } else {
+                    stopAll(clearPendingTurn = true, clearPendingPerm = false, clearTalkMode = true)
+                }
+            }
+        }
+    }
+
     private fun finishNonSpeakingTurn(isTalk: Boolean) {
+        thinkingTimeoutJob?.cancel()
+        thinkingTimeoutJob = null
         if (isTalk && _talkMode.value && inForeground) {
-            launchListen(ListenMode.TALK, timeoutMs = talkSilenceTimeoutMs)
+            launchListen(ListenMode.TALK, timeoutMs = talkSilenceTimeoutMs, clearMessage = false)
         } else {
             _phase.value = VoicePhase.Idle
         }
@@ -849,9 +876,14 @@ class VoiceController internal constructor(
         val text = rawText.trim()
         if (text.isEmpty()) {
             _message.value = "Didn't catch that"
+            if (isTalk && ++consecutiveEmptyTranscripts >= MAX_EMPTY_TALK_TRANSCRIPTS) {
+                endTalkMode()
+                return
+            }
             finishNonSpeakingTurn(isTalk)
             return
         }
+        consecutiveEmptyTranscripts = 0
 
         if (isTalk && TalkEndPhrases.isEndPhrase(text)) {
             endTalkMode()
@@ -910,7 +942,7 @@ class VoiceController internal constructor(
                             if (!shouldSpeakConfirm || pendingVoiceTurnId == null) {
                                 finishNonSpeakingTurn(isTalk)
                             } else {
-                                _phase.value = VoicePhase.Thinking
+                                enterThinking()
                             }
                         }
                         is VisibleVoiceCard.Permission,
@@ -937,7 +969,7 @@ class VoiceController internal constructor(
             return
         }
 
-        _phase.value = VoicePhase.Thinking
+        enterThinking()
         val turnId = chatHost.submitFromVoice(text)
         if (turnId == null) {
             _message.value = SAY_AGAIN_MESSAGE
@@ -952,6 +984,8 @@ class VoiceController internal constructor(
                 startSpeakTurn(turnId, flow, allowHandsFree = chatHost.currentSettings().voiceHandsFree, preferFallback = usedFallback)
             }
         } else {
+            thinkingTimeoutJob?.cancel()
+            thinkingTimeoutJob = null
             _phase.value = VoicePhase.Idle
         }
     }
@@ -984,6 +1018,8 @@ class VoiceController internal constructor(
                 val trackedFlow = textFlow.onEach { delta ->
                     if (!gotText && delta.isNotEmpty() && sessionId == mySession) {
                         gotText = true
+                        thinkingTimeoutJob?.cancel()
+                        thinkingTimeoutJob = null
                         _phase.value = VoicePhase.Speaking
                     }
                 }
@@ -1044,6 +1080,13 @@ class VoiceController internal constructor(
                         finishSpeaking(mySession, gotText = false, allowHandsFree = false)
                         return@launch
                     }
+                    val sentences = SpeechText.sentences(full)
+                    if (sentences.isEmpty()) {
+                        finishSpeaking(mySession, gotText = false, allowHandsFree = false)
+                        return@launch
+                    }
+                    val toSpeak = sentences.take(maxSentences).joinToString(" ")
+                    val moreOnScreen = sentences.size > maxSentences
                     playWatcherJob = launch {
                         fallback.state.map { it.speaking }.distinctUntilChanged().collect { playing ->
                             if (playing && sessionId == mySession && inForeground) {
@@ -1060,7 +1103,7 @@ class VoiceController internal constructor(
                         }
                     }
                     val done = CompletableDeferred<String?>()
-                    fallback.speak(full) { err -> done.complete(err) }
+                    fallback.speak(toSpeak) { err -> done.complete(err) }
                     val err = done.await()
                     playWatcherJob.cancel()
                     if (ttsPlaying) {
@@ -1070,6 +1113,7 @@ class VoiceController internal constructor(
                     bargeInMonitorJob?.cancel()
                     bargeInMonitorJob = null
                     if (sessionId != mySession) return@launch
+                    if (moreOnScreen && turnId > 0L) host?.markMoreOnScreen(turnId)
                     if (err != null) {
                         _message.value = err
                         finishSpeaking(mySession, gotText = false, allowHandsFree = false)
@@ -1105,6 +1149,8 @@ class VoiceController internal constructor(
 
     private fun finishSpeaking(mySession: Long, gotText: Boolean, allowHandsFree: Boolean) {
         if (sessionId != mySession) return
+        thinkingTimeoutJob?.cancel()
+        thinkingTimeoutJob = null
         if (_talkMode.value && inForeground) {
             launchListen(ListenMode.TALK, timeoutMs = talkSilenceTimeoutMs)
         } else if (gotText && allowHandsFree && inForeground && host?.currentSettings()?.voiceHandsFree == true) {
@@ -1326,6 +1372,9 @@ class VoiceController internal constructor(
         clearTalkMode: Boolean = true,
     ) {
         sessionId++
+        consecutiveEmptyTranscripts = 0
+        thinkingTimeoutJob?.cancel()
+        thinkingTimeoutJob = null
         if (clearTalkMode) _talkMode.value = false
         if (clearPendingTurn) pendingVoiceTurnId = null
         if (clearPendingPerm) {
@@ -1387,6 +1436,8 @@ class VoiceController internal constructor(
         const val HANDS_FREE_TIMEOUT_MS = 6_000L
         const val NO_SPEECH_TIMEOUT_MS = 7_000L
         const val TALK_SILENCE_TIMEOUT_MS = 20_000L
+        const val THINKING_TIMEOUT_MS = 60_000L
+        const val MAX_EMPTY_TALK_TRANSCRIPTS = 3
         const val SINGLE_MAX_SENTENCES = 2
         const val SINGLE_MAX_SECONDS = 20f
         const val TALK_MAX_SENTENCES = 6
