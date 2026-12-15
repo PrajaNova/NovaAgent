@@ -81,7 +81,7 @@ val DEFAULT_TOOLS: List<ToolSpec> = listOf(
         "read_file", "Read a text, markdown, csv, json or PDF file from shared storage (first 8000 characters).",
         listOf(str("path", "Absolute path, e.g. /storage/emulated/0/Download/notes.txt")),
     ),
-    ToolSpec("device_info", "Battery, charging, temperature, free storage, Wi-Fi name and Android version.", emptyList()),
+    ToolSpec("device_info", "Battery, charging, temperature, free storage and Android version.", emptyList()),
     ToolSpec(
         "toggle", "Turn a phone setting on or off.",
         listOf(

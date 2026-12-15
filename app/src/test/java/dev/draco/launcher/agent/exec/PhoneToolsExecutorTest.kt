@@ -14,6 +14,7 @@ import dev.draco.launcher.agent.exec.PreparedStep.Ready
 import dev.draco.launcher.agent.exec.PreparedStep.Unavailable
 import dev.draco.launcher.agent.tools.DeviceSnapshot
 import dev.draco.launcher.agent.tools.FindFiles
+import dev.draco.launcher.agent.tools.MAX_PDF_BYTES
 import dev.draco.launcher.agent.tools.ReadFile
 import dev.draco.launcher.agent.tools.SHIZUKU_PERMISSION
 import dev.draco.launcher.agent.tools.ShizukuAccess
@@ -85,9 +86,9 @@ class PhoneToolsExecutorTest {
             notes = NotesRepository(db.dao()) { 1L },
             reminders = { error("unused") },
             io = Dispatchers.Unconfined,
-            findFiles = FindFiles(root = { root }, hasAccess = { access }, query = { null }),
+            findFiles = FindFiles(root = { root }, hasAccess = { access }, query = { _, _ -> null }),
             readFile = ReadFile(root = { root }, hasAccess = { access }, pdfText = { _, _ -> null }),
-            device = { DeviceSnapshot(50, false, null, null, null, null, "16", "Pixel") },
+            device = { DeviceSnapshot(50, false, null, null, null, "16", "Pixel") },
             shizuku = shizuku,
         )
     }
@@ -131,6 +132,14 @@ class PhoneToolsExecutorTest {
         val f = File(root, "Download/big.txt").apply { writeText("z".repeat(9000)) }
         val out = exec.runAll(listOf(one("read_file", "path" to f.path) as Ready)).single()
         assertTrue(out.endsWith(ToolTexts.TRUNCATED))
+    }
+
+    @Test fun readFileTooLargePdfSaysSo() = runTest {
+        val f = File(root, "Download/huge.pdf").apply { parentFile!!.mkdirs() }
+        java.io.RandomAccessFile(f, "rw").use { it.setLength(MAX_PDF_BYTES + 1) }
+        val s = one("read_file", "path" to f.path) as Unavailable
+        assertNull(s.permission)
+        assertEquals(ToolTexts.PDF_TOO_LARGE, s.message)
     }
 
     @Test fun readFileOutsideGateIsRefusedWithoutPermissionPrompt() = runTest {

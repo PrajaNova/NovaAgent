@@ -184,9 +184,12 @@ fun AgentCardView(
                     }
                 }
 
-                is AgentCard.Confirm -> ConfirmBody(card, actionable, onConfirm, onCancel)
+                is AgentCard.Confirm ->
+                    ConfirmBody(card, actionable, onConfirm, onCancel, armed = rememberTapArmed(card, card.shownAtMs))
 
-                is AgentCard.ChooseContact -> ChooseContactBody(card, actionable, onPickContact, onCancel)
+                is AgentCard.ChooseContact -> ChooseContactBody(
+                    card, actionable, onPickContact, onCancel, armed = rememberTapArmed(card, card.shownAtMs),
+                )
 
                 is AgentCard.NeedsPermission -> NeedsPermissionBody(card, actionable, onRequestPermission, onCancel)
 

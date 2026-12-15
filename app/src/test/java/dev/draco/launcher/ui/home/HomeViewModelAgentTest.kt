@@ -330,9 +330,69 @@ class HomeViewModelAgentTest {
         val confirm = vm.state.value.card as AgentCard.Confirm
         assertEquals(listOf("Text Mom (+123): hi"), confirm.lines)
         assertTrue(executor.ran.isEmpty())
-        vm.onConfirm(vm.state.value.actionableTurnId!!); runCurrent()
+        confirmTool(vm, vm.state.value.actionableTurnId!!); runCurrent()
         assertEquals(listOf("Texting Mom"), executor.ran)
         assertEquals(AgentCard.Done("Texting Mom"), vm.state.value.card)
+    }
+
+    @Test fun standaloneConfirmIgnoresEarlyTap() = runTest(dispatcher) {
+        router.nextRoute = { _, _, _ ->
+            AgentOutcome.Actions(listOf(ToolCall("message", mapOf("who" to "mom", "text" to "hi"))), Source.LOCAL)
+        }
+        executor.nextPrepare = { listOf(PreparedStep.Ready("Text Mom: hi", needsConfirm = true) { "Texting Mom" }) }
+        val vm = vm()
+        vm.onQueryChange("text mom hi"); runCurrent()
+        vm.onSubmit(); runCurrent()
+        val turn = vm.state.value.actionableTurnId!!
+        assertEquals(testScheduler.currentTime, (vm.state.value.card as AgentCard.Confirm).shownAtMs)
+        vm.onConfirm(turn); runCurrent()
+        advanceTimeBy(PERMISSION_ARM_MS - 1)
+        vm.onConfirm(turn); runCurrent()
+        assertTrue(executor.ran.isEmpty())
+        assertTrue(vm.state.value.card is AgentCard.Confirm)
+        advanceTimeBy(1)
+        vm.onConfirm(turn); runCurrent()
+        assertEquals(listOf("Texting Mom"), executor.ran)
+    }
+
+    @Test fun standaloneConfirmRestampedOnResume() = runTest(dispatcher) {
+        router.nextRoute = { _, _, _ ->
+            AgentOutcome.Actions(listOf(ToolCall("message", mapOf("who" to "mom", "text" to "hi"))), Source.LOCAL)
+        }
+        executor.nextPrepare = { listOf(PreparedStep.Ready("Text Mom: hi", needsConfirm = true) { "Texting Mom" }) }
+        val vm = vm()
+        vm.onQueryChange("text mom hi"); runCurrent()
+        vm.onSubmit(); runCurrent()
+        val turn = vm.state.value.actionableTurnId!!
+        advanceTimeBy(PERMISSION_ARM_MS * 5)
+        vm.onResumed(); runCurrent()
+        assertEquals(testScheduler.currentTime, (vm.state.value.card as AgentCard.Confirm).shownAtMs)
+        vm.onConfirm(turn); runCurrent()
+        assertTrue(executor.ran.isEmpty())
+        advanceTimeBy(PERMISSION_ARM_MS)
+        vm.onConfirm(turn); runCurrent()
+        assertEquals(listOf("Texting Mom"), executor.ran)
+    }
+
+    @Test fun standaloneChooseContactIgnoresEarlyTap() = runTest(dispatcher) {
+        val momWork = ContactOption("Mom", "111", "Work")
+        router.nextRoute = { _, _, _ ->
+            AgentOutcome.Actions(listOf(ToolCall("message", mapOf("who" to "mom", "text" to "hi"))), Source.LOCAL)
+        }
+        executor.nextPrepare = { calls -> listOf(PreparedStep.ChooseContact(calls.first(), listOf(momWork))) }
+        executor.nextChosen = { _, opt ->
+            PreparedStep.Ready("Text ${opt.name}: hi", needsConfirm = true) { "Texting ${opt.name}" }
+        }
+        val vm = vm()
+        vm.onQueryChange("text mom hi"); runCurrent()
+        vm.onSubmit(); runCurrent()
+        val turn = vm.state.value.actionableTurnId!!
+        vm.onPickContact(turn, momWork); runCurrent()
+        assertTrue(vm.state.value.card is AgentCard.ChooseContact)
+        advanceTimeBy(PERMISSION_ARM_MS)
+        vm.onPickContact(turn, momWork); runCurrent()
+        val confirm = vm.state.value.card as AgentCard.Confirm
+        assertEquals(testScheduler.currentTime, confirm.shownAtMs)
     }
 
     @Test fun cancelDoesNothing() = runTest(dispatcher) {
@@ -522,7 +582,7 @@ class HomeViewModelAgentTest {
         assertEquals(listOf(momWork, momMobile), choose.options)
         assertEquals(1, choose.remaining.size)
 
-        vm.onPickContact(vm.state.value.actionableTurnId!!, momMobile); runCurrent()
+        pickToolContact(vm, vm.state.value.actionableTurnId!!, momMobile); runCurrent()
         val confirm = vm.state.value.card as AgentCard.Confirm
         assertEquals(listOf("Text Mom (222): hi", "Set timer for 1 min"), confirm.lines)
     }
@@ -646,7 +706,7 @@ class HomeViewModelAgentTest {
         vm.onSubmit(); runCurrent()
         val turnId = vm.state.value.actionableTurnId!!
 
-        vm.onConfirm(turnId)
+        confirmTool(vm, turnId)
         vm.onConfirm(turnId)
         runCurrent()
         assertTrue(vm.state.value.card is AgentCard.Working)
@@ -694,12 +754,12 @@ class HomeViewModelAgentTest {
         assertEquals(listOf(momWork, momMobile), choose1.options)
         assertEquals(1, prepareCalls)
 
-        vm.onPickContact(turnId, momMobile); runCurrent()
+        pickToolContact(vm, turnId, momMobile); runCurrent()
         val choose2 = vm.state.value.card as AgentCard.ChooseContact
         assertEquals(listOf(dadHome, dadCell), choose2.options)
         assertEquals(1, prepareCalls)
 
-        vm.onPickContact(turnId, dadCell); runCurrent()
+        pickToolContact(vm, turnId, dadCell); runCurrent()
         assertEquals(1, prepareCalls)
         val confirm = vm.state.value.card as AgentCard.Confirm
         assertEquals(
@@ -707,7 +767,7 @@ class HomeViewModelAgentTest {
             confirm.lines,
         )
 
-        vm.onConfirm(turnId); runCurrent()
+        confirmTool(vm, turnId); runCurrent()
         assertEquals(listOf("Timer set for 1 min", "Texting Mom", "Texting Dad"), executor.ran)
     }
 
@@ -2158,6 +2218,30 @@ class HomeViewModelAgentTest {
         assertEquals(McpToolResult(found, isError = false), reply.await())
         val media = (vm.cardOf(turn) as AgentCard.Stream).media
         assertEquals(listOf("/storage/emulated/0/Download/a.pdf"), media.map { (it as ChatMedia.File).model.path })
+    }
+
+    @Test fun fileCardsSkipAndroidPathsAndNonFindTools() = runTest(dispatcher) {
+        val script = engine.script("find")
+        val vm = vm()
+        val turn = send(vm, "find")
+        val found = "Found 2 files:\n• a.pdf — /storage/emulated/0/Android/data/x/a.pdf\n• b.pdf — /storage/emulated/0/Download/b.pdf"
+        executor.nextPrepare = { listOf(PreparedStep.Ready("Find files", needsConfirm = false) { found }) }
+        val r1 = CompletableDeferred<McpToolResult>()
+        script.send(TurnEvent.ToolRequest(turn, ToolCall("find_files", mapOf("query" to "pdf")), r1))
+        runCurrent()
+        r1.await()
+        assertEquals(
+            listOf("/storage/emulated/0/Download/b.pdf"),
+            (vm.cardOf(turn) as AgentCard.Stream).media.map { (it as ChatMedia.File).model.path },
+        )
+
+        val text = "see /storage/emulated/0/Documents/c.pdf"
+        executor.nextPrepare = { listOf(PreparedStep.Ready("Read file", needsConfirm = false) { text }) }
+        val r2 = CompletableDeferred<McpToolResult>()
+        script.send(TurnEvent.ToolRequest(turn, ToolCall("read_file", mapOf("path" to "/storage/emulated/0/Download/b.txt")), r2))
+        runCurrent()
+        r2.await()
+        assertEquals(1, (vm.cardOf(turn) as AgentCard.Stream).media.size)
     }
 
     @Test fun specialPermissionsAreNeverAutoPrompted() = runTest(dispatcher) {

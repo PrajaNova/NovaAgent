@@ -25,10 +25,11 @@ class FindFilesTest {
     private fun row(name: String, rel: String, modified: Long, mime: String, size: Long = 100L) =
         arrayOf<Any?>(name, rel, size, modified, mime)
 
-    private var lastQuery: String? = null
+    private var lastSelection: String? = null
+    private var lastArgs: List<String> = emptyList()
 
     private fun finder(access: Boolean = true, rows: () -> MatrixCursor) =
-        FindFiles(root = { root }, hasAccess = { access }, query = { q -> lastQuery = q; rows() })
+        FindFiles(root = { root }, hasAccess = { access }, query = { sel, args -> lastSelection = sel; lastArgs = args.toList(); rows() })
 
     private fun found(r: FindResult) = (r as FindResult.Found).files
 
@@ -45,7 +46,7 @@ class FindFilesTest {
         assertEquals("${root.canonicalPath}/Download/Invoice-Dec.pdf", files[0].path)
         assertEquals(300_000L, files[0].modifiedMs)
         assertEquals("application/pdf", files[0].mime)
-        assertEquals("INVOICE", lastQuery)
+        assertEquals("%INVOICE%", lastArgs.first())
     }
 
     @Test fun kindFilter() {
@@ -102,13 +103,13 @@ class FindFilesTest {
 
     @Test fun missingAccessIsNeedsPermission() {
         var queried = false
-        val f = FindFiles(root = { root }, hasAccess = { false }, query = { queried = true; null })
+        val f = FindFiles(root = { root }, hasAccess = { false }, query = { _, _ -> queried = true; null })
         assertEquals(FindResult.NeedsPermission, f.find("x", null, null))
         assertEquals(false, queried)
     }
 
     @Test fun nullCursorIsEmpty() {
-        val f = FindFiles(root = { root }, hasAccess = { true }, query = { null })
+        val f = FindFiles(root = { root }, hasAccess = { true }, query = { _, _ -> null })
         assertEquals(FindResult.Found(emptyList()), f.find("x", null, null))
     }
 
@@ -127,5 +128,25 @@ class FindFilesTest {
             listOf(MediaColumns.DISPLAY_NAME, MediaColumns.RELATIVE_PATH, MediaColumns.SIZE, MediaColumns.DATE_MODIFIED, MediaColumns.MIME_TYPE),
             FindFiles.PROJECTION.toList(),
         )
+    }
+
+    @Test fun selectionPushesFoldersAndMimeIntoTheQuery() {
+        finder { cursor() }.find("a_b%", null, null)
+        val sel = lastSelection!!
+        assertTrue(sel, "${MediaColumns.MIME_TYPE} IS NOT NULL" in sel)
+        assertEquals(6, Regex("${MediaColumns.RELATIVE_PATH} LIKE \\?").findAll(sel).count())
+        assertEquals(
+            listOf("%a\\_b\\%%") + FindFiles.FOLDERS.map { "$it/%" },
+            lastArgs,
+        )
+        finder { cursor() }.find("a", "documents", null)
+        assertEquals(listOf("%a%", "Documents/%"), lastArgs)
+    }
+
+    @Test fun unknownFolderRunsNoQuery() {
+        var queried = false
+        val f = FindFiles(root = { root }, hasAccess = { true }, query = { _, _ -> queried = true; null })
+        assertEquals(FindResult.Found(emptyList()), f.find("a", "WhatsApp", null))
+        assertEquals(false, queried)
     }
 }

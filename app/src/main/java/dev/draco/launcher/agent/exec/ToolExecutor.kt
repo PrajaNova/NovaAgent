@@ -70,6 +70,7 @@ object ToolTexts {
     const val FILE_NOT_FOUND = "That file doesn't exist"
     const val NO_PDF_TEXT = "Can't read PDF text: it has no text layer, is encrypted or is damaged"
     const val TRUNCATED = "\n[truncated]"
+    const val PDF_TOO_LARGE = "That PDF is over 40 MB, too big to read on the phone"
     const val DEVICE_INFO = "Check battery and storage"
 
     fun findDesc(q: String) = "Find files: $q"
@@ -375,6 +376,7 @@ class ToolExecutor(
             }
             ReadResult.Blocked -> PreparedStep.Unavailable(ToolTexts.NOT_SHARED)
             ReadResult.NotFound -> PreparedStep.Unavailable(ToolTexts.FILE_NOT_FOUND)
+            ReadResult.TooLarge -> PreparedStep.Unavailable(ToolTexts.PDF_TOO_LARGE)
             ReadResult.NeedsPermission ->
                 PreparedStep.Unavailable(ToolTexts.NEED_ALL_FILES, Manifest.permission.MANAGE_EXTERNAL_STORAGE)
             is ReadResult.Unsupported -> PreparedStep.Unavailable(

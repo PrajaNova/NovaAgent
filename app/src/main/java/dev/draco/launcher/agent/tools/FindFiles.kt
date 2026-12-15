@@ -1,7 +1,9 @@
 package dev.draco.launcher.agent.tools
 
+import android.content.ContentResolver
 import android.content.Context
 import android.database.Cursor
+import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
 import android.provider.MediaStore.MediaColumns
@@ -21,19 +23,25 @@ sealed interface FindResult {
 
 /**
  * find_files: MediaStore Files rows whose name contains the query, in the shared folders only, newest first,
- * top [MAX_RESULTS]. Every path passes [gateSharedFile]. [query] returns rows in [PROJECTION] order.
+ * top [MAX_RESULTS]. Every path passes [gateSharedFile]. [query] runs a selection with its bound args and
+ * returns rows in [PROJECTION] order, newest first.
  */
 class FindFiles(
     private val root: () -> File?,
     private val hasAccess: () -> Boolean,
-    private val query: (String) -> Cursor?,
+    private val query: (selection: String, args: Array<String>) -> Cursor?,
 ) {
     fun find(name: String, folder: String?, kind: String?): FindResult {
         if (!hasAccess()) return FindResult.NeedsPermission
         val base = root() ?: return FindResult.Found(emptyList())
         val folders = if (folder == null) FOLDERS else FOLDERS.filter { it.equals(folder, ignoreCase = true) }
+        if (folders.isEmpty()) return FindResult.Found(emptyList())
+        val selection = "${MediaColumns.DISPLAY_NAME} LIKE ? ESCAPE '\\' AND ${MediaColumns.MIME_TYPE} IS NOT NULL AND (" +
+            folders.joinToString(" OR ") { "${MediaColumns.RELATIVE_PATH} LIKE ? ESCAPE '\\'" } + ")"
+        val args = arrayOf("%${escapeLike(name)}%") + folders.map { "${escapeLike(it)}/%" }
         val out = ArrayList<FoundFile>()
-        query(name)?.use { c ->
+        // The gate checks below still run: the query narrows rows, it doesn't vouch for them.
+        query(selection, args)?.use { c ->
             var scanned = 0
             while (out.size < MAX_RESULTS && scanned++ < MAX_SCANNED && c.moveToNext()) {
                 val display = c.getString(0) ?: continue
@@ -57,21 +65,25 @@ class FindFiles(
             MediaColumns.DATE_MODIFIED, MediaColumns.MIME_TYPE,
         )
         private const val MAX_RESULTS = 10
-        private const val MAX_SCANNED = 500
+        /** Rows the query returns at most (and so rows scanned). */
+        private const val MAX_SCANNED = 200
+
+        private fun escapeLike(s: String) = s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
         fun create(context: Context): FindFiles {
             val resolver = context.applicationContext.contentResolver
             return FindFiles(
                 root = { sharedRoot() },
                 hasAccess = Environment::isExternalStorageManager,
-                query = { name ->
-                    val like = "%" + name.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+                query = { selection, args ->
+                    val queryArgs = Bundle().apply {
+                        putString(ContentResolver.QUERY_ARG_SQL_SELECTION, selection)
+                        putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, args)
+                        putString(ContentResolver.QUERY_ARG_SQL_SORT_ORDER, "${MediaColumns.DATE_MODIFIED} DESC")
+                        putInt(ContentResolver.QUERY_ARG_LIMIT, MAX_SCANNED)
+                    }
                     resolver.query(
-                        MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
-                        PROJECTION,
-                        "${MediaColumns.DISPLAY_NAME} LIKE ? ESCAPE '\\'",
-                        arrayOf(like),
-                        "${MediaColumns.DATE_MODIFIED} DESC",
+                        MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), PROJECTION, queryArgs, null,
                     )
                 },
             )

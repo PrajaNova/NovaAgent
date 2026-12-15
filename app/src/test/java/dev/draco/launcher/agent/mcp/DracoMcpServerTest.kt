@@ -9,6 +9,7 @@ import java.net.Inet4Address
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.net.URI
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
@@ -318,6 +319,8 @@ class DracoMcpServerTest {
                 fail("Should not accept connections on non-loopback address ${nonLoopbackIp.hostAddress}")
             } catch (_: ConnectException) {
                 // Expected
+            } catch (_: SocketTimeoutException) {
+                // Also refused in effect: a VPN or firewall drops the SYN instead of resetting it.
             }
         }
     }

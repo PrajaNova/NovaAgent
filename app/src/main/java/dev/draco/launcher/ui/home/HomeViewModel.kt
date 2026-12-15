@@ -21,6 +21,8 @@ import dev.draco.launcher.agent.exec.AssistantHandoff
 import dev.draco.launcher.agent.exec.ContactOption
 import dev.draco.launcher.agent.exec.PreparedStep
 import dev.draco.launcher.agent.exec.StepExecutor
+import dev.draco.launcher.agent.tools.gateSharedFile
+import dev.draco.launcher.agent.tools.sharedRoot
 import dev.draco.launcher.apps.AppActions
 import dev.draco.launcher.apps.AppCategory
 import dev.draco.launcher.apps.AppEntry
@@ -84,6 +86,8 @@ sealed interface AgentCard {
         val lines: List<String>,
         val steps: List<PreparedStep.Ready>,
         val cancelPrimary: Boolean = false,
+        /** [permissionClockMs] when shown standalone; taps count from [PERMISSION_ARM_MS] later. */
+        val shownAtMs: Long = 0L,
     ) : AgentCard
     data class ChooseContact(
         val call: ToolCall,
@@ -91,6 +95,8 @@ sealed interface AgentCard {
         val ready: List<PreparedStep.Ready> = emptyList(),
         val remaining: List<PreparedStep> = emptyList(),
         val input: String = "",
+        /** [permissionClockMs] when shown standalone; taps count from [PERMISSION_ARM_MS] later. */
+        val shownAtMs: Long = 0L,
     ) : AgentCard
     data class NeedsPermission(
         val permission: String,
@@ -472,6 +478,7 @@ class HomeViewModel(
             return
         }
         val confirm = card as? AgentCard.Confirm ?: return
+        if (uptimeMs() - confirm.shownAtMs < PERMISSION_ARM_MS) return
         supersedeInFlight()
         setAgentCard(turnId, AgentCard.Working(WORKING_TEXT), actionable = turnId)
         launchTurnJob(turnId) {
@@ -507,6 +514,7 @@ class HomeViewModel(
             return
         }
         val choose = card as? AgentCard.ChooseContact ?: return
+        if (uptimeMs() - choose.shownAtMs < PERMISSION_ARM_MS) return
         supersedeInFlight()
         setAgentCard(turnId, AgentCard.Working(WORKING_TEXT), actionable = turnId)
         launchTurnJob(turnId) {
@@ -1055,16 +1063,19 @@ class HomeViewModel(
                     finishActiveTool(turnId, input)
                 } else {
                     val text = runMcpSteps(listOf(step), fallback = step.description)
-                    attachFileCards(turnId, input, text)
+                    if (pending.call.tool == "find_files") attachFileCards(turnId, input, text)
                     completeActiveTool(turnId, input, pending, McpToolResult(text, isError = false))
                 }
             }
         }
     }
 
-    /** Shared-storage paths in a tool result (e.g. find_files) show as file cards on the turn. */
+    /** Shared-storage paths in a find_files result show as file cards on the turn (Android/ excluded). */
     private suspend fun attachFileCards(turnId: Long, input: String, text: String) {
-        val files = withContext(io) { extractFileCardsFromText(text) }
+        val files = withContext(io) {
+            val root = sharedRoot()
+            extractFileCardsFromText(text).filter { gateSharedFile(it.path, root) != null }
+        }
         if (files.isEmpty()) return
         updateStream(turnId, input) { s ->
             val have = s.media.mapNotNull { (it as? ChatMedia.File)?.model?.path?.let(::normalizedPathKey) }.toSet()
@@ -1262,11 +1273,12 @@ class HomeViewModel(
         actionable: Long? = null,
         clearActionableIfTerminal: Boolean = false,
     ) {
+        val shown = stampShown(card, uptimeMs())
         local.update { l ->
             val idx = findAgentIndex(l.thread, turnId)
             if (idx < 0) return@update l
             val nextThread = l.thread.toMutableList().apply {
-                this[idx] = ThreadItem.AgentItem(turnId, card)
+                this[idx] = ThreadItem.AgentItem(turnId, shown)
             }
             val nextActionable = when {
                 actionable != null -> actionable
@@ -1276,7 +1288,7 @@ class HomeViewModel(
             l.copy(thread = nextThread, actionableTurnId = nextActionable)
         }
         if (turnId in engineTurns) {
-            engine.setToolAwaitingApproval(turnId, card is AgentCard.Stream && card.running && card.toolCard != null)
+            engine.setToolAwaitingApproval(turnId, shown is AgentCard.Stream && shown.running && shown.toolCard != null)
         }
     }
 
@@ -1446,7 +1458,12 @@ class HomeViewModel(
         local.update { l ->
             var changed = false
             val nextThread = l.thread.map { item ->
-                val stream = (item as? ThreadItem.AgentItem)?.card as? AgentCard.Stream
+                val card = (item as? ThreadItem.AgentItem)?.card
+                if (card is AgentCard.Confirm || card is AgentCard.ChooseContact) {
+                    changed = true
+                    return@map item.copy(card = stampShown(card, now))
+                }
+                val stream = card as? AgentCard.Stream
                 if (stream == null || !stream.running) return@map item
                 val restamped = restampGuards(stream, now)
                 if (restamped === stream) item
@@ -1457,6 +1474,13 @@ class HomeViewModel(
             }
             if (changed) l.copy(thread = nextThread) else l
         }
+    }
+
+    /** Standalone Confirm / ChooseContact cards start their tap guard when shown. */
+    private fun stampShown(card: AgentCard, now: Long): AgentCard = when (card) {
+        is AgentCard.Confirm -> card.copy(shownAtMs = now)
+        is AgentCard.ChooseContact -> card.copy(shownAtMs = now)
+        else -> card
     }
 
     private fun restampGuards(stream: AgentCard.Stream, now: Long): AgentCard.Stream {

@@ -1,9 +1,18 @@
 package dev.draco.launcher.agent.tools
 
+import android.app.Application
+import androidx.test.core.app.ApplicationProvider
+import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.pdmodel.PDPage
+import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
+import com.tom_roush.pdfbox.pdmodel.font.PDType1Font
 import java.io.File
+import java.io.RandomAccessFile
 import java.nio.file.Files
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -18,7 +27,7 @@ class ReadFileTest {
     private val root: File by lazy { tmp.newFolder("emulated0") }
     private var pdfCalls = 0
 
-    private fun reader(access: Boolean = true, pdf: (File, Int) -> String? = { _, _ -> pdfCalls++; "pdf text" }) =
+    private fun reader(access: Boolean = true, pdf: (File, Int) -> PdfText? = { _, _ -> pdfCalls++; PdfText("pdf text", false) }) =
         ReadFile(root = { root }, hasAccess = { access }, pdfText = pdf)
 
     private fun file(rel: String, text: String = "hello"): File =
@@ -44,7 +53,7 @@ class ReadFileTest {
         val f = file("Download/doc.pdf")
         assertEquals(ReadResult.Text("pdf text", false), reader().read(f.path))
         assertEquals(1, pdfCalls)
-        val long = reader(pdf = { _, limit -> "p".repeat(limit + 1) }).read(f.path) as ReadResult.Text
+        val long = reader(pdf = { _, limit -> PdfText("p".repeat(limit + 1), false) }).read(f.path) as ReadResult.Text
         assertEquals(READ_LIMIT, long.text.length)
         assertTrue(long.truncated)
     }
@@ -107,5 +116,70 @@ class ReadFileTest {
     @Test fun directoryIsNotFound() {
         File(root, "Download/dir.txt").mkdirs()
         assertEquals(ReadResult.NotFound, reader().read("${root.path}/Download/dir.txt"))
+    }
+
+    @Test fun pdfOver40MbIsTooLargeAndNeverParsed() {
+        val f = File(root, "Download/huge.pdf").apply { parentFile!!.mkdirs() }
+        RandomAccessFile(f, "rw").use { it.setLength(MAX_PDF_BYTES + 1) }
+        assertEquals(ReadResult.TooLarge, reader().read(f.path))
+        assertEquals(0, pdfCalls)
+    }
+
+    @Test fun pdfWithMorePagesIsFlaggedTruncated() {
+        val f = file("Download/long.pdf")
+        assertEquals(ReadResult.Text("short", truncated = true), reader(pdf = { _, _ -> PdfText("short", true) }).read(f.path))
+    }
+
+    private fun realPdf(pages: Int, line: String = "Hello page"): File {
+        val app: Application = ApplicationProvider.getApplicationContext()
+        PDFBoxResourceLoader.init(app)
+        val f = File(root, "Download/real.pdf").apply { parentFile!!.mkdirs() }
+        PDDocument().use { doc ->
+            repeat(pages) { i ->
+                val page = PDPage().also(doc::addPage)
+                PDPageContentStream(doc, page).use { cs ->
+                    cs.beginText()
+                    cs.setFont(PDType1Font.HELVETICA, 10f)
+                    cs.newLineAtOffset(20f, 700f)
+                    cs.showText("$line $i")
+                    cs.endText()
+                }
+            }
+            doc.save(f)
+        }
+        return f
+    }
+
+    private val app: Application get() = ApplicationProvider.getApplicationContext()
+
+    @Test fun extractsRealPdfText() {
+        val r = extractPdfText(app, realPdf(2), limit = 1000)!!
+        assertTrue(r.text, "Hello page 0" in r.text && "Hello page 1" in r.text)
+        assertFalse(r.truncated)
+    }
+
+    @Test fun pdfPagesBeyondMaxAreFlaggedTruncated() {
+        val r = extractPdfText(app, realPdf(3), limit = 1000, maxPages = 2)!!
+        assertTrue(r.text, "Hello page 1" in r.text)
+        assertFalse(r.text, "Hello page 2" in r.text)
+        assertTrue(r.truncated)
+    }
+
+    @Test fun pdfStripperStopsAtOutputLimit() {
+        val r = extractPdfText(app, realPdf(20, "x".repeat(80)), limit = 100)!!
+        assertTrue("${r.text.length}", r.text.length <= 100 + 200)
+        assertTrue(r.truncated)
+    }
+
+    @Test fun pdfPastDeadlineStops() {
+        assertNull(extractPdfText(app, realPdf(5), limit = 1000, timeoutMs = 0))
+    }
+
+    @Test fun gateRejectsFormatAndInvisibleCharacters() {
+        for (bad in listOf("a\u200Bb.txt", "a\u202Etxt.exe", "a\uFEFFb.txt", "a\u2028b.txt", "a\uE000b.txt")) {
+            val f = file("Download/$bad")
+            assertNull(bad, gateSharedFile(f.path, root))
+        }
+        assertEquals(File(root, "Download/ok.txt").canonicalPath, gateSharedFile(file("Download/ok.txt").path, root)?.path)
     }
 }
