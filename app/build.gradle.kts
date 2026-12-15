@@ -16,6 +16,9 @@ android {
         versionCode = 1
         versionName = "0.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        ndk {
+            abiFilters += "arm64-v8a"
+        }
     }
 
     buildTypes {
@@ -49,7 +52,15 @@ kotlin {
     jvmToolchain(17)
 }
 
+val sherpaAar = file("libs/sherpa-onnx-static-link-onnxruntime-2.0.4.aar")
+if (!sherpaAar.exists()) {
+    throw GradleException(
+        "Missing ${sherpaAar.path}. Run ./scripts/fetch-sherpa-aar.sh to download and verify it."
+    )
+}
+
 dependencies {
+    implementation(files(sherpaAar))
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
     implementation(platform(libs.androidx.compose.bom))
