@@ -40,7 +40,7 @@ import okhttp3.Request
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import org.apache.commons.compress.compressors.bzip2.BZip2CompressorInputStream
 
-/** Lifecycle state of a locally cached voice model. */
+/** Lifecycle state of a locally cached model. */
 sealed interface ModelState {
     data object Missing : ModelState
     data class Downloading(val bytes: Long, val total: Long) : ModelState
@@ -50,7 +50,8 @@ sealed interface ModelState {
 }
 
 /**
- * Downloads, verifies (SHA-256), and extracts on-device voice models into `filesDir/voice/<id>`.
+ * Downloads (resumable), verifies (SHA-256), and installs (atomic move) on-device models into
+ * `filesDir/voice/<id>`: tar.bz2 archives are extracted; single-file models are installed as `<id>/<fileName>`.
  */
 class ModelManager(
     context: Context,
@@ -101,6 +102,14 @@ class ModelManager(
                 null
             }
         }
+    }
+
+    /** The installed model file of a single-file (non-archive) model, or null when it isn't ready. */
+    suspend fun readyFile(id: VoiceModelId): File? {
+        val spec = catalog[id] ?: return null
+        require(!spec.archive) { "Model $id is an archive; use ready()" }
+        val dir = ready(id) ?: return null
+        return File(dir, spec.fileName).takeIf { it.isFile }
     }
 
     suspend fun freeSpaceOk(id: VoiceModelId): Boolean = withContext(io) {
@@ -349,8 +358,7 @@ class ModelManager(
                     throw IOException("Archive contained no matching model files")
                 }
             } else {
-                val fileName = spec.url.substringAfterLast('/').substringBefore('?').ifEmpty { "model.onnx" }
-                val target = File(tmp, fileName)
+                val target = File(tmp, spec.fileName)
                 Files.move(part.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
                 sourceDir = tmp
             }
@@ -477,7 +485,9 @@ class ModelManager(
         return ContentRange(start, end, total)
     }
 
-    private fun requiredBytes(spec: VoiceModelSpec): Long = ceil(spec.approxBytes * SPACE_MULTIPLIER).toLong()
+    /** Archives need the download plus the extracted files; a single file is moved (renamed) into place. */
+    private fun requiredBytes(spec: VoiceModelSpec): Long =
+        ceil(spec.approxBytes * if (spec.archive) SPACE_MULTIPLIER else SINGLE_FILE_SPACE_MULTIPLIER).toLong()
 
     private fun modelDir(id: VoiceModelId): File = File(rootDir, id.name.lowercase())
 
@@ -501,6 +511,7 @@ class ModelManager(
 
     private companion object {
         const val SPACE_MULTIPLIER = 2.2
+        const val SINGLE_FILE_SPACE_MULTIPLIER = 1.1
         const val MAX_EXTRACT_MULTIPLIER = 3L
         const val MAX_TAR_ENTRIES = 10_000
         const val BYTES_PER_MIB = 1024.0 * 1024.0

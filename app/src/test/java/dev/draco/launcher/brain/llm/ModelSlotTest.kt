@@ -1,0 +1,291 @@
+package dev.draco.launcher.brain.llm
+
+import java.io.File
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class ModelSlotTest {
+    private val modelFile = File("/models/qwen.litertlm")
+
+    private fun TestScope.slot(
+        llm: FakeLlm,
+        file: File? = modelFile,
+        foreground: Boolean = true,
+    ) = ModelSlot(
+        modelFile = { file },
+        llm = llm,
+        scope = backgroundScope,
+        foreground = foreground,
+    )
+
+    private val ask = LlmRequest(user = "hi")
+
+    @Test
+    fun nothingLoadsUntilFirstUse() = runTest {
+        val llm = FakeLlm()
+        val slot = slot(llm)
+        advanceUntilIdle()
+
+        assertEquals(0, llm.loads)
+        assertEquals(SlotState.Unloaded, slot.state.value)
+    }
+
+    @Test
+    fun concurrentCallersShareOneLoad() = runTest {
+        val llm = FakeLlm()
+        val slot = slot(llm)
+
+        val replies = (1..5).map { async { slot.generate(ask).toList().joinToString("") } }.awaitAll()
+
+        assertEquals(1, llm.loads)
+        assertEquals(modelFile, llm.loadedFile)
+        assertEquals(List(5) { "Hi there" }, replies)
+        assertEquals(SlotState.Ready("GPU"), slot.state.value)
+    }
+
+    @Test
+    fun showsLoadingWhileTheModelLoads() = runTest {
+        val llm = FakeLlm(loadMs = 6_000)
+        val slot = slot(llm)
+
+        val job = launch { slot.warmUp() }
+        advanceTimeBy(100)
+        assertEquals(SlotState.Loading, slot.state.value)
+        job.join()
+        assertEquals(SlotState.Ready("GPU"), slot.state.value)
+    }
+
+    @Test
+    fun staysLoadedWhileInForeground() = runTest {
+        val llm = FakeLlm()
+        val slot = slot(llm)
+        slot.generate(ask).toList()
+
+        advanceTimeBy(60 * 60 * 1_000L)
+
+        assertTrue(llm.loaded)
+        assertEquals(0, llm.unloads)
+    }
+
+    @Test
+    fun unloadsTwoMinutesAfterGoingToBackground() = runTest {
+        val llm = FakeLlm()
+        val slot = slot(llm)
+        slot.generate(ask).toList()
+
+        slot.onBackground()
+        advanceTimeBy(ModelSlot.BACKGROUND_UNLOAD_MS - 1)
+        runCurrent()
+        assertTrue(llm.loaded)
+
+        advanceTimeBy(2)
+        runCurrent()
+        assertFalse(llm.loaded)
+        assertEquals(1, llm.unloads)
+        assertEquals(SlotState.Unloaded, slot.state.value)
+    }
+
+    @Test
+    fun comingBackToForegroundCancelsThePendingUnload() = runTest {
+        val llm = FakeLlm()
+        val slot = slot(llm)
+        slot.generate(ask).toList()
+
+        slot.onBackground()
+        advanceTimeBy(60_000)
+        slot.onForeground()
+        advanceTimeBy(10 * 60_000L)
+        runCurrent()
+
+        assertTrue(llm.loaded)
+        assertEquals(0, llm.unloads)
+    }
+
+    @Test
+    fun backgroundWithNothingLoadedDoesNothing() = runTest {
+        val llm = FakeLlm()
+        val slot = slot(llm)
+
+        slot.onBackground()
+        advanceTimeBy(10 * 60_000L)
+        runCurrent()
+
+        assertEquals(0, llm.loads)
+        assertEquals(0, llm.unloads)
+    }
+
+    @Test
+    fun useAfterUnloadReloads() = runTest {
+        val llm = FakeLlm()
+        val slot = slot(llm)
+        slot.generate(ask).toList()
+        slot.onBackground()
+        advanceTimeBy(ModelSlot.BACKGROUND_UNLOAD_MS + 1)
+        runCurrent()
+        slot.onForeground()
+
+        assertEquals("Hi there", slot.generate(ask).toList().joinToString(""))
+        assertEquals(2, llm.loads)
+        assertTrue(llm.loaded)
+    }
+
+    @Test
+    fun doesNotUnloadMidGenerationAndRestartsTheTimerAfterward() = runTest {
+        val llm = FakeLlm(script = { TokenScript(List(30) { "t" }, gapMs = 10_000) }) // 5 minutes of tokens
+        val slot = slot(llm)
+        val gen = launch { slot.generate(ask).toList() }
+        advanceTimeBy(2_000) // loaded, generating
+        slot.onBackground()
+
+        advanceTimeBy(4 * 60_000L)
+        runCurrent()
+        assertTrue("must not unload mid-generation", llm.loaded)
+
+        gen.join() // generation done at ~5 min
+        advanceTimeBy(ModelSlot.BACKGROUND_UNLOAD_MS - 1_000)
+        runCurrent()
+        assertTrue(llm.loaded)
+        advanceTimeBy(2_000)
+        runCurrent()
+        assertFalse(llm.loaded)
+    }
+
+    @Test
+    fun useWhileBackgroundedUnloadsTwoMinutesAfterTheLastUse() = runTest {
+        val llm = FakeLlm()
+        val slot = slot(llm, foreground = false)
+
+        slot.generate(ask).toList() // e.g. a voice turn from the service
+        advanceTimeBy(ModelSlot.BACKGROUND_UNLOAD_MS - 1)
+        runCurrent()
+        assertTrue(llm.loaded)
+        advanceTimeBy(2)
+        runCurrent()
+        assertFalse(llm.loaded)
+    }
+
+    @Test
+    fun cancellingTheTokenFlowStopsGenerationAndReleasesTheModel() = runTest {
+        val llm = FakeLlm(script = { TokenScript(listOf("t"), endless = true) })
+        val slot = slot(llm)
+        val got = mutableListOf<String>()
+        val job = launch { slot.generate(ask).collect { got += it } }
+        advanceTimeBy(1_000 + 35)
+        runCurrent()
+
+        job.cancel()
+        runCurrent()
+        val script = llm.lastScript!!
+        val count = got.size
+        advanceTimeBy(1_000)
+        runCurrent()
+
+        assertTrue(script.cancelled)
+        assertEquals(count, got.size)
+        assertEquals(3, count)
+
+        // The lease was released, so going to background unloads on schedule.
+        slot.onBackground()
+        advanceTimeBy(ModelSlot.BACKGROUND_UNLOAD_MS + 1)
+        runCurrent()
+        assertFalse(llm.loaded)
+    }
+
+    @Test
+    fun notDownloadedIsTypedAndNeverLoads() = runTest {
+        val llm = FakeLlm()
+        val slot = slot(llm, file = null)
+
+        try {
+            slot.generate(ask).toList()
+            fail("expected NotDownloaded")
+        } catch (_: LlmError.NotDownloaded) {
+        }
+        assertEquals(0, llm.loads)
+        assertTrue(slot.state.value is SlotState.Failed)
+        assertTrue((slot.state.value as SlotState.Failed).error is LlmError.NotDownloaded)
+    }
+
+    @Test
+    fun runtimeLoadErrorBecomesLoadFailedAndNextUseRetries() = runTest {
+        val boom = RuntimeException("engine init failed")
+        val llm = FakeLlm(loadError = boom)
+        val slot = slot(llm)
+
+        try {
+            slot.generate(ask).toList()
+            fail("expected LoadFailed")
+        } catch (e: LlmError.LoadFailed) {
+            assertSame(boom, e.cause)
+        }
+        assertTrue((slot.state.value as SlotState.Failed).error is LlmError.LoadFailed)
+
+        llm.loadError = null
+        assertEquals("Hi there", slot.generate(ask).toList().joinToString(""))
+        assertEquals(2, llm.loads)
+    }
+
+    @Test
+    fun typedRuntimeErrorsPassThrough() = runTest {
+        val typed = LlmError.LoadFailed("CPU", IllegalStateException("bad"))
+        val slot = slot(FakeLlm(loadError = typed))
+        try {
+            slot.generate(ask).toList()
+            fail("expected LoadFailed")
+        } catch (e: LlmError.LoadFailed) {
+            assertSame(typed, e)
+            assertEquals("CPU", e.backend)
+        }
+    }
+
+    @Test
+    fun outOfMemoryDuringLoadIsTyped() = runTest {
+        val slot = slot(FakeLlm(loadError = OutOfMemoryError("no ram")))
+        try {
+            slot.generate(ask).toList()
+            fail("expected OutOfMemory")
+        } catch (e: LlmError.OutOfMemory) {
+            assertTrue(e.cause is OutOfMemoryError)
+        }
+    }
+
+    @Test
+    fun concurrentCallersAllSeeTheSameLoadFailure() = runTest {
+        val llm = FakeLlm(loadError = RuntimeException("x"))
+        val slot = slot(llm)
+
+        val results = (1..3).map { async { runCatching { slot.generate(ask).toList() }.exceptionOrNull() } }.awaitAll()
+
+        assertEquals(1, llm.loads)
+        assertTrue(results.all { it is LlmError.LoadFailed })
+    }
+
+    @Test
+    fun aCancelledCallerDoesNotAbortTheSharedLoad() = runTest {
+        val llm = FakeLlm(loadMs = 5_000)
+        val slot = slot(llm)
+
+        val first = launch { slot.generate(ask).toList() }
+        advanceTimeBy(1_000)
+        val second = async { slot.generate(ask).toList().joinToString("") }
+        first.cancel()
+
+        assertEquals("Hi there", second.await())
+        assertEquals(1, llm.loads)
+    }
+}

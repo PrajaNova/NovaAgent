@@ -21,3 +21,8 @@
 
 # kotlinx.serialization: Gemini uses only the JsonElement tree API (no @Serializable classes); the
 # library's bundled rules cover the rest.
+
+# LiteRT-LM (phone brain): the JNI library calls back into these classes by name and the AAR ships no
+# consumer rules. Release/R8 behaviour is not yet verified on device.
+-keep class com.google.ai.edge.litertlm.** { *; }
+-keep class com.google.ai.edge.litert.** { *; }

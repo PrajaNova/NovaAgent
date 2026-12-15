@@ -44,6 +44,13 @@ import dev.draco.launcher.notes.NotesRepository
 import dev.draco.launcher.notes.ReminderScheduler
 import dev.draco.launcher.settings.SettingsRepository
 import dev.draco.launcher.voice.models.ModelManager
+import dev.draco.launcher.voice.models.VoiceModelId
+import dev.draco.launcher.brain.llm.LiteRtEngineFactory
+import dev.draco.launcher.brain.llm.LiteRtLlm
+import dev.draco.launcher.brain.llm.ModelSlot
+import java.io.File
+import java.util.concurrent.Executors
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -177,6 +184,33 @@ object AppGraph {
     val modelManager: ModelManager
         get() = modelManagerFactory!!.value
 
+    /** All LiteRT-LM native calls run on this one thread, so an unload always finishes before a reload. */
+    private val llmNative by lazy {
+        Executors.newSingleThreadExecutor { r -> Thread(r, "phone-brain-llm") }.asCoroutineDispatcher()
+    }
+
+    @Volatile private var appForeground = false
+    private var modelSlotFactory: Lazy<ModelSlot>? = null
+
+    /**
+     * The phone brain's model (Qwen3 1.7B on LiteRT-LM). Created on first use; the model itself loads
+     * lazily on the first generation. Not yet used for agent turns (Phone brain Task 3).
+     */
+    val modelSlot: ModelSlot
+        get() = modelSlotFactory!!.value
+
+    /** From [MainActivity.onStart]: keep the phone brain loaded while Draco is visible. */
+    fun onAppForeground() {
+        appForeground = true
+        modelSlotFactory?.takeIf { it.isInitialized() }?.value?.onForeground()
+    }
+
+    /** From [MainActivity.onStop]: the phone brain unloads after 2 min in the background. */
+    fun onAppBackground() {
+        appForeground = false
+        modelSlotFactory?.takeIf { it.isInitialized() }?.value?.onBackground()
+    }
+
     private const val MODEL_CONNECT_TIMEOUT_S = 30L
     private const val MODEL_READ_TIMEOUT_S = 60L
 
@@ -208,6 +242,14 @@ object AppGraph {
         )
         schedulerFactory = lazy { ReminderScheduler(WorkManager.getInstance(app)) }
         modelManagerFactory = lazy { ModelManager(app, modelHttp, Dispatchers.IO, requireHttps = true) }
+        modelSlotFactory = lazy {
+            ModelSlot(
+                modelFile = { modelManager.readyFile(VoiceModelId.LLM_QWEN3_1_7B) },
+                llm = LiteRtLlm(LiteRtEngineFactory(File(app.cacheDir, "litertlm")), llmNative),
+                scope = agentScope,
+                foreground = appForeground,
+            )
+        }
         toolExecutor = ToolExecutor(
             context = app,
             registry = toolRegistry,

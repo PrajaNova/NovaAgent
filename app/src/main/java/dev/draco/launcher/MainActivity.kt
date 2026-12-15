@@ -114,8 +114,14 @@ class MainActivity : ComponentActivity() {
         vm.onResumed()
     }
 
+    override fun onStop() {
+        AppGraph.onAppBackground()
+        super.onStop()
+    }
+
     override fun onStart() {
         super.onStart()
+        AppGraph.onAppForeground()
         lifecycleScope.launch {
             val s = AppGraph.settingsRepository.settings.first()
             // Not while a turn runs or the session is warm: nothing to warm, and no extra relay traffic.

@@ -1,0 +1,110 @@
+package dev.draco.launcher.brain.llm
+
+import java.io.File
+import kotlinx.coroutines.CopyableThrowable
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.transformWhile
+
+/** Who said a turn in [LlmRequest.history]. */
+enum class LlmRole { USER, MODEL }
+
+data class LlmTurn(val role: LlmRole, val text: String)
+
+/**
+ * One generation, shaped like LiteRT-LM's Conversation API: the runtime renders the model's own chat
+ * template (Qwen3 ChatML), so callers pass structured turns, never a pre-templated prompt string.
+ * - [system] → `ConversationConfig.systemInstruction` (Task 4 appends the tool schema here).
+ * - [history] → `ConversationConfig.initialMessages` (prior user/model turns, oldest first).
+ * - [user] → the message sent; the reply streams back.
+ * - [maxTokens] → `maxOutputToken`; [stop] is applied by the wrapper (LiteRT-LM has no stop strings).
+ * - [temperature] 0 means greedy; otherwise Qwen3's non-thinking sampling (top-k 20, top-p 0.8).
+ */
+data class LlmRequest(
+    val system: String? = null,
+    val history: List<LlmTurn> = emptyList(),
+    val user: String,
+    val maxTokens: Int = DEFAULT_MAX_TOKENS,
+    val stop: List<String> = emptyList(),
+    val temperature: Double = DEFAULT_TEMPERATURE,
+) {
+    companion object {
+        const val DEFAULT_MAX_TOKENS = 512
+        const val DEFAULT_TEMPERATURE = 0.7
+    }
+}
+
+/** An on-device language model runtime. One instance holds at most one loaded model. */
+interface LocalLlm {
+    val loaded: Boolean
+
+    /** The backend in use ("GPU", "CPU"), or "none" when not loaded. */
+    val backend: String
+
+    /** Loads [file] (no-op when already loaded). Throws [LlmError]. Native work runs off the caller's thread. */
+    suspend fun load(file: File)
+
+    /**
+     * Streams the reply as text chunks. Cold: nothing runs until collected. Cancelling the collector
+     * (or the stream ending at a stop string) stops native generation. Throws if not loaded.
+     */
+    fun generate(request: LlmRequest): Flow<String>
+
+    /** Frees the model. Callers must not unload while a generation is being collected. */
+    fun unload()
+}
+
+/**
+ * Typed failures surfaced to the brain/UI ("Download the phone brain in Settings", etc.). Opts out of
+ * coroutine stack-trace recovery so callers always get the original instance with its real cause.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+sealed class LlmError(message: String, cause: Throwable? = null) :
+    Exception(message, cause), CopyableThrowable<LlmError> {
+    override fun createCopy(): LlmError? = null
+
+    class NotDownloaded : LlmError("The phone brain model is not downloaded")
+
+    class LoadFailed(val backend: String, cause: Throwable) :
+        LlmError("Phone brain failed to load on $backend: ${cause.message}", cause)
+
+    class OutOfMemory(cause: Throwable?) : LlmError("Not enough memory to load the phone brain", cause)
+}
+
+/**
+ * Ends the stream at the earliest of [stop] (the stop string itself is dropped). Text that could be the
+ * start of a stop string is held back until disambiguated, so no partial stop string leaks out. Stopping
+ * cancels the upstream, which stops native generation.
+ */
+fun Flow<String>.stopAt(stop: List<String>): Flow<String> {
+    val stops = stop.filter { it.isNotEmpty() }
+    if (stops.isEmpty()) return this
+    val hold = stops.maxOf { it.length } - 1
+    val upstream = this
+    return flow {
+        val buf = StringBuilder()
+        var stopped = false
+        emitAll(
+            upstream.transformWhile { chunk ->
+                buf.append(chunk)
+                val at = stops.mapNotNull { s -> buf.indexOf(s).takeIf { it >= 0 } }.minOrNull()
+                if (at != null) {
+                    if (at > 0) emit(buf.substring(0, at))
+                    buf.setLength(0)
+                    stopped = true
+                    false
+                } else {
+                    val safe = buf.length - hold
+                    if (safe > 0) {
+                        emit(buf.substring(0, safe))
+                        buf.delete(0, safe)
+                    }
+                    true
+                }
+            },
+        )
+        if (!stopped && buf.isNotEmpty()) emit(buf.toString())
+    }
+}

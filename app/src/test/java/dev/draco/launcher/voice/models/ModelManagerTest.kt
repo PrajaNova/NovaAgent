@@ -697,6 +697,64 @@ class ModelManagerTest {
         assertNull(mgr.ready(VoiceModelId.ASR_WHISPER_BASE))
     }
 
+    @Test
+    fun singleFileModelResumesVerifiesAndInstallsAsOneFile() = runBlocking {
+        val bytes = ByteArray(64 * 1024).also(Random(7)::nextBytes)
+        val spec = VoiceModels[VoiceModelId.LLM_QWEN3_1_7B].copy(
+            url = server.url("/resolve/abc/Qwen3-1.7B_dynamic_wi4b32_afp32.litertlm").toString(),
+            sha256 = sha256Hex(bytes),
+            approxBytes = bytes.size.toLong(),
+        )
+        var attempt = 0
+        var requestedRange: String? = null
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                attempt++
+                requestedRange = request.getHeader("Range")
+                if (attempt == 1) {
+                    return MockResponse()
+                        .setHeader("Content-Length", bytes.size)
+                        .setBody(Buffer().write(bytes))
+                        .setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY)
+                }
+                val offset = requestedRange?.removePrefix("bytes=")?.removeSuffix("-")?.toInt() ?: 0
+                return MockResponse()
+                    .setResponseCode(206)
+                    .setHeader("Content-Range", "bytes $offset-${bytes.size - 1}/${bytes.size}")
+                    .setBody(Buffer().write(bytes, offset, bytes.size - offset))
+            }
+        }
+        val mgr = ModelManager(context, http, Dispatchers.IO, catalog = mapOf(VoiceModelId.LLM_QWEN3_1_7B to spec))
+
+        mgr.download(VoiceModelId.LLM_QWEN3_1_7B)
+        assertNull(mgr.readyFile(VoiceModelId.LLM_QWEN3_1_7B))
+        mgr.download(VoiceModelId.LLM_QWEN3_1_7B)
+
+        val file = mgr.readyFile(VoiceModelId.LLM_QWEN3_1_7B)
+        assertNotNull(file)
+        assertEquals("Qwen3-1.7B_dynamic_wi4b32_afp32.litertlm", file!!.name)
+        assertTrue(bytes.contentEquals(file.readBytes()))
+        val resumedFrom = requestedRange!!.removePrefix("bytes=").removeSuffix("-").toInt()
+        assertTrue("Expected a partial resume, got $resumedFrom", resumedFrom in 1 until bytes.size)
+        val leftovers = File(context.filesDir, "voice").listFiles()!!.map { it.name }
+        assertEquals(listOf("llm_qwen3_1_7b"), leftovers)
+    }
+
+    @Test
+    fun singleFileModelNeedsRoughlyItsOwnSizeFree() = runBlocking {
+        val size = VoiceModels[VoiceModelId.LLM_QWEN3_1_7B].approxBytes
+        val roomy = ModelManager(context, http, Dispatchers.IO, availableBytes = { size * 13 / 10 })
+        assertTrue(roomy.freeSpaceOk(VoiceModelId.LLM_QWEN3_1_7B))
+        val tight = ModelManager(context, http, Dispatchers.IO, availableBytes = { size })
+        assertFalse(tight.freeSpaceOk(VoiceModelId.LLM_QWEN3_1_7B))
+    }
+
+    @Test
+    fun readyFileIsNullForMissingModel() = runBlocking {
+        val mgr = ModelManager(context, http, Dispatchers.IO)
+        assertNull(mgr.readyFile(VoiceModelId.LLM_QWEN3_1_7B))
+    }
+
     private fun buildTarBz2(entries: Map<String, ByteArray>): ByteArray {
         val baos = ByteArrayOutputStream()
         BZip2CompressorOutputStream(baos).use { bzOut ->
