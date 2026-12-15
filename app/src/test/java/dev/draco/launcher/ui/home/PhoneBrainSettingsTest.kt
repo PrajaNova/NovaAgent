@@ -1,73 +1,151 @@
 package dev.draco.launcher.ui.home
 
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.emptyPreferences
 import dev.draco.launcher.brain.llm.LlmError
+import dev.draco.launcher.brain.llm.MemoryGate
 import dev.draco.launcher.brain.llm.SlotState
+import dev.draco.launcher.brain.models.AddResult
+import dev.draco.launcher.brain.models.BuiltInModels
+import dev.draco.launcher.brain.models.ModelRegistry
+import dev.draco.launcher.brain.models.PromptStyle
+import dev.draco.launcher.brain.models.TokenChange
+import dev.draco.launcher.security.SecretStore
 import dev.draco.launcher.voice.models.ModelState
 import java.io.File
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PhoneBrainSettingsTest {
-    private val model = MutableStateFlow<ModelState>(ModelState.Missing)
+    private class InMemoryPrefs : DataStore<Preferences> {
+        private val state = MutableStateFlow(emptyPreferences())
+        private val mutex = Mutex()
+        override val data: Flow<Preferences> = state
+        override suspend fun updateData(transform: suspend (t: Preferences) -> Preferences): Preferences =
+            mutex.withLock { transform(state.value).also { state.value = it } }
+    }
+
+    private class FailingPrefs : DataStore<Preferences> {
+        override val data = kotlinx.coroutines.flow.flowOf(androidx.datastore.preferences.core.emptyPreferences())
+        override suspend fun updateData(transform: suspend (t: Preferences) -> Preferences): Preferences =
+            throw java.io.IOException("disk full")
+    }
+
+    private class FakeSecrets : SecretStore {
+        val values = mutableMapOf<String, String>()
+        var reads = 0
+        override fun get(name: String): String? = values[name].also { reads++ }
+        override fun set(name: String, value: String?) {
+            if (value == null) values.remove(name) else values[name] = value
+        }
+    }
+
+    private val qwenId = BuiltInModels.QWEN.id
+    private val gemmaUrl = "https://huggingface.co/litert-community/gemma-4-E4B-it-litert-lm/resolve/main/gemma-4-E4B-it.litertlm"
+    private val e2bUrl = "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it.litertlm"
+
+    private val modelStates = mutableMapOf<String, MutableStateFlow<ModelState>>()
     private val slot = MutableStateFlow<SlotState>(SlotState.Unloaded)
+    private val secrets = FakeSecrets()
+    private var nextId = 0
     private var spaceOk = true
     private var metered = false
+    private var totalRamBytes = 12_000_000_000L
     private val calls = mutableListOf<String>()
+    private val usedIds = mutableListOf<String>()
     private var downloadGate: CompletableDeferred<Unit>? = null
+    private lateinit var registry: ModelRegistry
+    private val probedSizes = mutableMapOf<String, Long>()
 
-    private fun TestScope.settings() = PhoneBrainSettings(
-        modelState = model,
-        slotState = slot,
-        freeSpaceOk = { spaceOk },
-        download = {
-            calls += "download"
+    private fun stateOf(id: String): MutableStateFlow<ModelState> =
+        modelStates.getOrPut(id) { MutableStateFlow(ModelState.Missing) }
+
+    private fun TestScope.settings(
+        freeSpaceOk: suspend (String) -> Boolean = { spaceOk },
+        download: suspend (String) -> Unit = { id ->
+            calls += "download:$id"
             downloadGate?.await()
         },
-        cancelDownload = { calls += "cancel" },
-        deleteModel = { calls += "delete" },
-        evict = { block ->
+        cancelDownload: suspend (String) -> Unit = { id -> calls += "cancel:$id" },
+        deleteModel: suspend (String) -> Unit = { id -> calls += "delete:$id" },
+        evict: suspend (suspend () -> Unit) -> Unit = { block ->
             calls += "unload"
             block()
             calls += "unload done"
         },
-        metered = { metered },
-        scope = backgroundScope,
-    ).also { runCurrent() }
+        useModel: suspend (String) -> Unit = { id ->
+            usedIds += id
+            calls += "use:$id"
+            registry.setActive(id)
+        },
+        probeSize: suspend (String) -> Long? = { id -> probedSizes[id]?.also { registry.recordSize(id, it) } },
+    ): PhoneBrainSettings {
+        if (!::registry.isInitialized) {
+            registry = ModelRegistry(InMemoryPrefs(), secrets) { "m${nextId++}" }
+        }
+        val gate = MemoryGate(availBytes = { 4_000_000_000L }, totalBytes = { totalRamBytes })
+        return PhoneBrainSettings(
+            registry = registry,
+            modelState = ::stateOf,
+            slotState = slot,
+            freeSpaceOk = freeSpaceOk,
+            download = download,
+            cancelDownload = cancelDownload,
+            deleteModel = deleteModel,
+            evict = evict,
+            useModel = useModel,
+            probeSize = probeSize,
+            memoryNeed = gate::need,
+            likelyTooBig = gate::likelyTooBig,
+            metered = { metered },
+            scope = backgroundScope,
+            io = StandardTestDispatcher(testScheduler),
+        ).also { runCurrent() }
+    }
 
     @Test
     fun modelRowFollowsTheDownload() = runTest {
         val s = settings()
-        assertEquals(ModelRow.NotDownloaded, s.row.value)
+        val qwen = stateOf(qwenId)
+        assertEquals(ModelRow.NotDownloaded, s.rows.value.single().row)
 
-        model.value = ModelState.Downloading(bytes = 250, total = 1_000); runCurrent()
-        assertEquals(ModelRow.Downloading(25), s.row.value)
+        qwen.value = ModelState.Downloading(bytes = 250, total = 1_000); runCurrent()
+        assertEquals(ModelRow.Downloading(25), s.rows.value.single().row)
 
-        model.value = ModelState.Downloading(bytes = 0, total = 0); runCurrent()
-        assertEquals(ModelRow.Downloading(0), s.row.value)
+        qwen.value = ModelState.Downloading(bytes = 0, total = 0); runCurrent()
+        assertEquals(ModelRow.Downloading(0), s.rows.value.single().row)
 
-        model.value = ModelState.Extracting; runCurrent()
-        assertEquals(ModelRow.Downloading(100), s.row.value)
+        qwen.value = ModelState.Extracting; runCurrent()
+        assertEquals(ModelRow.Downloading(100), s.rows.value.single().row)
 
-        model.value = ModelState.Ready(File("/m")); runCurrent()
-        assertEquals(ModelRow.Ready, s.row.value)
+        qwen.value = ModelState.Ready(File("/m")); runCurrent()
+        assertEquals(ModelRow.Ready, s.rows.value.single().row)
 
-        model.value = ModelState.Failed("SHA-256 mismatch", retryable = true); runCurrent()
-        assertEquals(ModelRow.Error("SHA-256 mismatch"), s.row.value)
+        qwen.value = ModelState.Failed("SHA-256 mismatch", retryable = true); runCurrent()
+        assertEquals(ModelRow.Error("SHA-256 mismatch"), s.rows.value.single().row)
     }
 
     @Test
     fun downloadOnWifiStartsRightAway() = runTest {
         val s = settings()
-        s.onDownload(); runCurrent()
-        assertEquals(listOf("download"), calls)
+        s.onDownload(qwenId); runCurrent()
+        assertEquals(listOf("download:$qwenId"), calls)
         assertNull(s.prompt.value)
     }
 
@@ -75,20 +153,20 @@ class PhoneBrainSettingsTest {
     fun downloadOnMobileDataAsksFirst() = runTest {
         metered = true
         val s = settings()
-        s.onDownload(); runCurrent()
-        assertEquals(PhoneBrainPrompt.MeteredWarning, s.prompt.value)
+        s.onDownload(qwenId); runCurrent()
+        assertEquals(PhoneBrainPrompt.MeteredWarning(qwenId), s.prompt.value)
         assertEquals(emptyList<String>(), calls)
 
-        s.onConfirmMetered(); runCurrent()
+        s.onConfirmDownload(); runCurrent()
         assertNull(s.prompt.value)
-        assertEquals(listOf("download"), calls)
+        assertEquals(listOf("download:$qwenId"), calls)
     }
 
     @Test
     fun dismissingTheMobileDataWarningDoesNotDownload() = runTest {
         metered = true
         val s = settings()
-        s.onDownload(); runCurrent()
+        s.onDownload(qwenId); runCurrent()
         s.onDismissPrompt(); runCurrent()
         assertNull(s.prompt.value)
         assertEquals(emptyList<String>(), calls)
@@ -99,7 +177,7 @@ class PhoneBrainSettingsTest {
         spaceOk = false
         metered = true // space is checked first: no point warning about data for a download that can't fit
         val s = settings()
-        s.onDownload(); runCurrent()
+        s.onDownload(qwenId); runCurrent()
         assertEquals(PhoneBrainPrompt.LowSpace, s.prompt.value)
         assertEquals(emptyList<String>(), calls)
     }
@@ -108,33 +186,33 @@ class PhoneBrainSettingsTest {
     fun cancelStopsTheDownload() = runTest {
         downloadGate = CompletableDeferred()
         val s = settings()
-        s.onDownload(); runCurrent()
-        model.value = ModelState.Downloading(10, 100); runCurrent()
+        s.onDownload(qwenId); runCurrent()
+        stateOf(qwenId).value = ModelState.Downloading(10, 100); runCurrent()
 
-        s.onCancel(); runCurrent()
-        model.value = ModelState.Missing; runCurrent()
+        s.onCancel(qwenId); runCurrent()
+        stateOf(qwenId).value = ModelState.Missing; runCurrent()
 
-        assertEquals(listOf("download", "cancel"), calls)
-        assertEquals(ModelRow.NotDownloaded, s.row.value)
+        assertEquals(listOf("download:$qwenId", "cancel:$qwenId"), calls)
+        assertEquals(ModelRow.NotDownloaded, s.rows.value.single().row)
     }
 
     @Test
     fun retryAfterAnErrorDownloadsAgain() = runTest {
-        model.value = ModelState.Failed("HTTP 503", retryable = true)
+        stateOf(qwenId).value = ModelState.Failed("HTTP 503", retryable = true)
         val s = settings()
-        assertEquals(ModelRow.Error("HTTP 503"), s.row.value)
+        assertEquals(ModelRow.Error("HTTP 503"), s.rows.value.single().row)
 
-        s.onDownload(); runCurrent()
-        assertEquals(listOf("download"), calls)
+        s.onDownload(qwenId); runCurrent()
+        assertEquals(listOf("download:$qwenId"), calls)
     }
 
     @Test
     fun deleteUnloadsTheModelBeforeDeletingIt() = runTest {
-        model.value = ModelState.Ready(File("/m"))
+        stateOf(qwenId).value = ModelState.Ready(File("/m"))
         slot.value = SlotState.Ready("GPU")
         val s = settings()
-        s.onDelete(); runCurrent()
-        assertEquals(listOf("unload", "delete", "unload done"), calls)
+        s.onDelete(qwenId); runCurrent()
+        assertEquals(listOf("unload", "delete:$qwenId", "unload done"), calls)
     }
 
     @Test
@@ -153,48 +231,233 @@ class PhoneBrainSettingsTest {
 
     @Test
     fun exceptionInActionDoesNotCrashAndSurfacesError() = runTest {
-        val s = PhoneBrainSettings(
-            modelState = model,
-            slotState = slot,
-            freeSpaceOk = { throw IllegalStateException("storage check failed") },
-            download = {},
-            cancelDownload = {},
-            deleteModel = {},
-            evict = { it() },
-            metered = { false },
-            scope = backgroundScope,
-        ).also { runCurrent() }
+        val s = settings(freeSpaceOk = { throw IllegalStateException("storage check failed") })
 
-        s.onDownload(); runCurrent()
+        s.onDownload(qwenId); runCurrent()
 
-        assertEquals(ModelRow.Error("storage check failed"), s.row.value)
+        assertEquals(ModelRow.Error("storage check failed"), s.rows.value.single().row)
 
         // Subsequent modelState updates clear the transient action error.
-        model.value = ModelState.Downloading(10, 100); runCurrent()
-        assertEquals(ModelRow.Downloading(10), s.row.value)
+        stateOf(qwenId).value = ModelState.Downloading(10, 100); runCurrent()
+        assertEquals(ModelRow.Downloading(10), s.rows.value.single().row)
     }
 
     @Test
     fun exceptionsInOtherActionsDoNotCrashAndSurfaceError() = runTest {
-        val s = PhoneBrainSettings(
-            modelState = model,
-            slotState = slot,
-            freeSpaceOk = { true },
+        val s = settings(
             download = { throw RuntimeException("download failed") },
             cancelDownload = { throw RuntimeException("cancel failed") },
             deleteModel = { throw RuntimeException("delete failed") },
             evict = { it() },
-            metered = { false },
-            scope = backgroundScope,
-        ).also { runCurrent() }
+        )
 
-        s.onDownload(); runCurrent()
-        assertEquals(ModelRow.Error("download failed"), s.row.value)
+        s.onDownload(qwenId); runCurrent()
+        assertEquals(ModelRow.Error("download failed"), s.rows.value.single().row)
 
-        s.onCancel(); runCurrent()
-        assertEquals(ModelRow.Error("cancel failed"), s.row.value)
+        s.onCancel(qwenId); runCurrent()
+        assertEquals(ModelRow.Error("cancel failed"), s.rows.value.single().row)
 
-        s.onDelete(); runCurrent()
-        assertEquals(ModelRow.Error("delete failed"), s.row.value)
+        s.onDelete(qwenId); runCurrent()
+        assertEquals(ModelRow.Error("delete failed"), s.rows.value.single().row)
+    }
+
+    @Test
+    fun rowsListQwenFirstThenAdded() = runTest {
+        val s = settings()
+        val first = (s.onAdd(gemmaUrl, "E4B", PromptStyle.GEMMA, null) as AddResult.Added).model
+        val second = (s.onAdd(e2bUrl, "E2B", PromptStyle.GEMMA, null) as AddResult.Added).model
+        runCurrent()
+
+        assertEquals(listOf(qwenId, first.id, second.id), s.rows.value.map { it.model.id })
+    }
+
+    @Test
+    fun exactlyOneActive() = runTest {
+        val s = settings()
+        val added = (s.onAdd(e2bUrl, "E2B", PromptStyle.GEMMA, null) as AddResult.Added).model
+        runCurrent()
+
+        assertEquals(listOf(true, false), s.rows.value.map { it.active })
+
+        s.onUse(added.id); runCurrent()
+        assertEquals(listOf(false, true), s.rows.value.map { it.active })
+    }
+
+    @Test
+    fun useSwitchesViaEvict() = runTest {
+        val s = settings()
+        val added = (s.onAdd(e2bUrl, "E2B", PromptStyle.GEMMA, null) as AddResult.Added).model
+        runCurrent()
+
+        s.onUse(added.id); runCurrent()
+
+        assertEquals(listOf(added.id), usedIds)
+        assertEquals(added.id, registry.active.first().id)
+    }
+
+    @Test
+    fun downloadChecksSpaceThenSizeThenMetered() = runTest {
+        totalRamBytes = 8_000_000_000L // 50% = 4.0 GB; 3.5 GB * 1.5 = 5.25 GB -> maybeTooBig = true
+        spaceOk = false
+        metered = true
+        val s = settings()
+        val added = (s.onAdd(gemmaUrl, "E4B", PromptStyle.GEMMA, null) as AddResult.Added).model
+        registry.recordSize(added.id, 3_500_000_000L)
+        runCurrent()
+
+        assertTrue(s.rows.value.first { it.model.id == added.id }.maybeTooBig)
+
+        // 1. LowSpace wins over MaybeTooBig and MeteredWarning.
+        s.onDownload(added.id); runCurrent()
+        assertEquals(PhoneBrainPrompt.LowSpace, s.prompt.value)
+        assertEquals(emptyList<String>(), calls)
+
+        // 2. Once space is ok, MaybeTooBig comes before MeteredWarning.
+        spaceOk = true
+        s.onDismissPrompt(); runCurrent()
+        s.onDownload(added.id); runCurrent()
+        assertEquals(PhoneBrainPrompt.MaybeTooBig(added.id), s.prompt.value)
+        assertEquals(emptyList<String>(), calls)
+
+        // 3. Confirming MaybeTooBig on metered data leads to MeteredWarning.
+        s.onConfirmDownload(); runCurrent()
+        assertEquals(PhoneBrainPrompt.MeteredWarning(added.id), s.prompt.value)
+        assertEquals(emptyList<String>(), calls)
+
+        // 4. Confirming MeteredWarning starts the download.
+        s.onConfirmDownload(); runCurrent()
+        assertNull(s.prompt.value)
+        assertEquals(listOf("download:${added.id}"), calls)
+    }
+
+    @Test
+    fun unknownSizeIsAskedForBeforeTheTooBigCheck() = runTest {
+        totalRamBytes = 8_000_000_000L
+        val s = settings()
+        val added = (s.onAdd(gemmaUrl, "E4B", PromptStyle.GEMMA, null) as AddResult.Added).model
+        probedSizes[added.id] = 3_486_040_064L
+        runCurrent()
+
+        s.onDownload(added.id); runCurrent()
+
+        assertEquals(PhoneBrainPrompt.MaybeTooBig(added.id), s.prompt.value)
+        assertEquals(emptyList<String>(), calls)
+    }
+
+    @Test
+    fun addFailureIsShownNotThrown() = runTest {
+        registry = ModelRegistry(FailingPrefs(), secrets) { "m${nextId++}" }
+        val s = settings()
+        val r = s.onAdd(gemmaUrl, null, null, null)
+        assertEquals(AddResult.Invalid("disk full"), r)
+    }
+
+    @Test
+    fun useFailureKeepsTheRowAndShowsANotice() = runTest {
+        val s = settings(useModel = { error("switch broke") })
+        val added = (s.onAdd(gemmaUrl, "E4B", PromptStyle.GEMMA, null) as AddResult.Added).model
+        stateOf(added.id).value = ModelState.Ready(java.io.File("/x"))
+        runCurrent()
+        s.onUse(added.id); runCurrent()
+        assertEquals(ModelRow.Ready, s.rows.value.first { it.model.id == added.id }.row)
+        assertEquals("switch broke", s.notice.value)
+    }
+
+    @Test
+    fun tokensAreNotReReadWhenOnlyTheActiveModelChanges() = runTest {
+        val s = settings()
+        val added = (s.onAdd(gemmaUrl, "E4B", PromptStyle.GEMMA, "hf_abc") as AddResult.Added).model
+        runCurrent()
+        val before = secrets.reads
+        registry.setActive(added.id); runCurrent()
+        registry.recordSize(added.id, 123L); runCurrent()
+        assertEquals(before, secrets.reads)
+        assertTrue(s.rows.value.first { it.model.id == added.id }.hasToken)
+    }
+
+    @Test
+    fun memoryLabelIncludesTheLaunchersReserve() = runTest {
+        val s = settings()
+        val qwen = s.rows.value.first { it.model.id == qwenId }
+        assertEquals(BuiltInModels.QWEN.memoryBytes!! + MemoryGate.RESERVE_BYTES, qwen.memoryNeedBytes)
+    }
+
+    @Test
+    fun removeAsksFirstAndDeletesFile() = runTest {
+        val s = settings()
+        val added = (s.onAdd(e2bUrl, "E2B", PromptStyle.GEMMA, "hf_secret") as AddResult.Added).model
+        runCurrent()
+        assertTrue(s.rows.value.first { it.model.id == added.id }.hasToken)
+
+        s.onRemove(added.id); runCurrent()
+        assertEquals(PhoneBrainPrompt.ConfirmRemove(added.id), s.prompt.value)
+        assertEquals(2, s.rows.value.size)
+        assertEquals(emptyList<String>(), calls)
+
+        s.onConfirmRemove(); runCurrent()
+        assertNull(s.prompt.value)
+        assertEquals(listOf("delete:${added.id}"), calls)
+        assertEquals(listOf(qwenId), s.rows.value.map { it.model.id })
+        assertNull(registry.token(added.id))
+    }
+
+    @Test
+    fun removingActiveModelSwitchesToQwenBeforeDeleting() = runTest {
+        val s = settings()
+        val added = (s.onAdd(e2bUrl, "E2B", PromptStyle.GEMMA, null) as AddResult.Added).model
+        s.onUse(added.id); runCurrent()
+        calls.clear()
+
+        s.onRemove(added.id); runCurrent()
+        s.onConfirmRemove(); runCurrent()
+
+        assertEquals(listOf("use:$qwenId", "delete:${added.id}"), calls)
+        assertEquals(qwenId, registry.active.first().id)
+        assertEquals(listOf(qwenId), s.rows.value.map { it.model.id })
+    }
+
+    @Test
+    fun qwenRowHasNoRemove() = runTest {
+        val s = settings()
+        s.onRemove(qwenId); runCurrent()
+        assertNull(s.prompt.value)
+        assertEquals(listOf(qwenId), s.rows.value.map { it.model.id })
+    }
+
+    @Test
+    fun addInvalidShowsReason() = runTest {
+        val s = settings()
+        val result = s.onAdd("http://example.com/model.litertlm", null, null, null)
+        runCurrent()
+
+        assertTrue(result is AddResult.Invalid)
+        assertTrue((result as AddResult.Invalid).reason.isNotBlank())
+        assertEquals(listOf(qwenId), s.rows.value.map { it.model.id })
+    }
+
+    @Test
+    fun memoryNeedAndMeasuredPeakAndTokenSavedOnRows() = runTest {
+        val s = settings()
+        val qwenRow = s.rows.value.single()
+        assertEquals(3_300_000_000L + MemoryGate.RESERVE_BYTES, qwenRow.memoryNeedBytes)
+        assertFalse(qwenRow.hasToken)
+
+        registry.recordPeak(qwenId, 3_050_000_000L); runCurrent()
+        assertEquals(3_050_000_000L + MemoryGate.RESERVE_BYTES, s.rows.value.single().memoryNeedBytes)
+
+        val added = (s.onAdd(e2bUrl, "E2B", PromptStyle.GEMMA, "hf_tok") as AddResult.Added).model
+        runCurrent()
+        val addedRow = s.rows.value.first { it.model.id == added.id }
+        assertTrue(addedRow.hasToken)
+        assertNull(addedRow.memoryNeedBytes)
+
+        registry.recordSize(added.id, 2_400_000_000L); runCurrent()
+        assertEquals(3_600_000_000L + MemoryGate.RESERVE_BYTES, s.rows.value.first { it.model.id == added.id }.memoryNeedBytes)
+
+        s.onEdit(added.id, "E2B Updated", PromptStyle.QWEN, TokenChange.Clear); runCurrent()
+        val edited = s.rows.value.first { it.model.id == added.id }
+        assertEquals("E2B Updated", edited.model.name)
+        assertEquals(PromptStyle.QWEN, edited.model.style)
+        assertFalse(edited.hasToken)
     }
 }

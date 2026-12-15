@@ -24,6 +24,7 @@ import dev.draco.launcher.apps.AppMatch
 import dev.draco.launcher.apps.AppRepository
 import dev.draco.launcher.apps.AppSearch
 import dev.draco.launcher.apps.LaunchStats
+import dev.draco.launcher.brain.models.BuiltInModels
 import dev.draco.launcher.settings.LauncherSettings
 import dev.draco.launcher.settings.MAX_FAVORITES
 import dev.draco.launcher.settings.SettingsRepository
@@ -203,6 +204,8 @@ class HomeViewModel(
     private val parseMarkdown: (String) -> List<MdBlock> = Markdown::parse,
     /** True while the phone brain's model is neither downloaded nor downloading. */
     phoneBrainMissing: Flow<Boolean> = flowOf(false),
+    /** Switches back to the default built-in model from a memory-refusal failure card. */
+    private val useDefaultModel: suspend () -> Unit = {},
 ) : ViewModel(), VoiceChatHost {
 
     private data class Local(
@@ -227,6 +230,7 @@ class HomeViewModel(
 
     /** One job per turn, so stopping one card never strands another turn's work (Stage 1 finding). */
     private val turnJobs = mutableMapOf<Long, Job>()
+    private var switchJob: Job? = null
 
     /** Turns whose engine flow is still being collected (until its Done/Failed). */
     private val engineTurns = mutableSetOf<Long>()
@@ -636,6 +640,40 @@ class HomeViewModel(
     fun onFailureAction(action: TurnAction) {
         when (action) {
             TurnAction.OPEN_PHONE_BRAIN_SETTINGS -> onOpenPhoneBrainSettings()
+            TurnAction.USE_DEFAULT_MODEL -> {
+                if (switchJob?.isActive == true) return
+                val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+                    try {
+                        useDefaultModel()
+                        clearFailureAction(TurnAction.USE_DEFAULT_MODEL)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        // The switch failed (e.g. storage): keep the card and its button so it can be tried again.
+                    } finally {
+                        if (switchJob === coroutineContext[Job]) switchJob = null
+                    }
+                }
+                switchJob = job
+                job.start()
+            }
+        }
+    }
+
+    private fun clearFailureAction(action: TurnAction) {
+        local.update { l ->
+            var changed = false
+            val nextThread = l.thread.map { item ->
+                val stream = (item as? ThreadItem.AgentItem)?.card as? AgentCard.Stream
+                val failed = stream?.failed
+                if (failed?.action == action) {
+                    changed = true
+                    item.copy(card = stream.copy(failed = failed.copy(action = null)))
+                } else {
+                    item
+                }
+            }
+            if (changed) l.copy(thread = nextThread) else l
         }
     }
 
@@ -645,6 +683,7 @@ class HomeViewModel(
         engineTurns += turnId
         launchTurnJob(turnId) {
             try {
+                switchJob?.join()
                 engine.run(turnId, input, history).collect { ev -> onTurnEvent(turnId, input, ev) }
             } finally {
                 // Not if a retry already replaced this turn's job.
@@ -1471,6 +1510,7 @@ class HomeViewModel(
                     toolExecutor = AppGraph.toolExecutor,
                     engine = AppGraph.turnEngine,
                     phoneBrainMissing = AppGraph.phoneBrainMissing,
+                    useDefaultModel = { AppGraph.useModel(BuiltInModels.QWEN.id) },
                 ) as T
         }
     }

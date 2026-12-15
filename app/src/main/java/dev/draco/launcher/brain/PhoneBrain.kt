@@ -12,6 +12,9 @@ import dev.draco.launcher.agent.ToolSpec
 import dev.draco.launcher.agent.TurnAction
 import dev.draco.launcher.agent.TurnEvent
 import dev.draco.launcher.agent.ToolResult
+import dev.draco.launcher.brain.dialect.PromptDialect
+import dev.draco.launcher.brain.dialect.QwenDialect
+import dev.draco.launcher.brain.models.BuiltInModels
 import dev.draco.launcher.brain.llm.LiteRtLlm
 import dev.draco.launcher.brain.llm.LlmError
 import dev.draco.launcher.brain.llm.LlmRequest
@@ -67,6 +70,7 @@ class PhoneBrain(
     private val parser: LocalParser,
     private val slot: ModelSlot,
     private val clock: () -> LocalDateTime,
+    private val dialect: suspend () -> PromptDialect = { QwenDialect },
     private val contextTokens: Int = LiteRtLlm.DEFAULT_CONTEXT_TOKENS,
     private val maxTokens: Int = MAX_REPLY_TOKENS,
     private val registry: ToolRegistry = ToolRegistry(),
@@ -75,6 +79,7 @@ class PhoneBrain(
     private val acceptedTimeoutMs: Long = ACCEPTED_TIMEOUT_MS,
     /** Debug builds: the offered tools, the model's raw output and the parsed call, per round. */
     private val trace: (String) -> Unit = {},
+    private val modelId: suspend () -> String = { BuiltInModels.QWEN.id },
 ) : PhoneTurns {
     /** Bounded LRU set of SHA-256 hashes of trimmed visible replies from tainted turns. */
     private val taintedReplies = object : LinkedHashMap<String, Unit>(MAX_TAINTED_REPLIES + 1, 0.75f, true) {
@@ -88,13 +93,16 @@ class PhoneBrain(
             emit(TurnEvent.Done)
             return@flow
         }
+        // A switch in progress decides which model (and prompt style) this turn uses: wait for it first.
+        slot.awaitSwitch()
         if (!slot.available()) {
             emit(unavailable(LlmError.NotDownloaded()))
             return@flow
         }
-        val offered = offeredTools(now, input, history)
-        trace("turn=$turnId tools=${offered.joinToString(",") { it.name }}")
-        val system = Prompts.system(now, offered)
+        val activeDialect = dialect()
+        val offered = offeredTools(now, input, history, activeDialect)
+        trace("turn=$turnId model=${modelId()} tools=${offered.joinToString(",") { it.name }}")
+        val system = Prompts.system(now, offered, activeDialect)
         // This turn's tool exchange after the user's message: the model's call, then the result.
         val exchange = ArrayList<LlmTurn>()
         fun request(h: List<LlmTurn>): LlmRequest =
@@ -140,9 +148,9 @@ class PhoneBrain(
                 // "shown": this attempt put text on screen; hidden <think> or tool-call output and whitespace don't
                 // count, so such an attempt can still be retried. Leading whitespace-only chunks are dropped.
                 var shown = false
-                val think = ThinkFilter()
-                val fakeResults = ThinkFilter.toolResponses()
-                val calls = ToolCallFilter()
+                val think = activeDialect.thinkFilter()
+                val fakeResults = activeDialect.fakeResultFilter()
+                val calls = activeDialect.callFilter()
                 suspend fun show(text: String) {
                     if (text.isEmpty() || (text.isBlank() && !shown)) return
                     // A later round's text starts on its own line.
@@ -166,7 +174,7 @@ class PhoneBrain(
                 }
                 if (error == null) {
                     val body = calls.call
-                    val call = body?.let(ToolCallParser::parse)
+                    val call = body?.let(activeDialect::parseCall)
                     if (body != null) trace("turn=$turnId call=${call?.tool} args=${call?.args} body=${body.take(200)}")
                     if (body != null && call != null) {
                         if (rounds == MAX_TOOL_ROUNDS) {
@@ -191,12 +199,9 @@ class PhoneBrain(
                             fallbackText = if (r.isError) COULDNT else cap(r.text, MAX_RESULT_CHARS)
                             if (r.isError) "Error: ${r.text}" else r.text
                         }
-                        exchange += LlmTurn(
-                            LlmRole.MODEL,
-                            "<tool_call>\n${sanitizeMarkup(body).take(MAX_CALL_REPLAY_CHARS)}\n</tool_call>",
-                        )
-                        val limit = if (call.tool == "read_file") readLimit(::request) else MAX_RESULT_CHARS
-                        exchange += LlmTurn(LlmRole.USER, "<tool_response>\n${cap(result, limit)}\n</tool_response>")
+                        exchange += LlmTurn(LlmRole.MODEL, replayCall(activeDialect, call))
+                        val limit = if (call.tool == "read_file") readLimit(::request, activeDialect) else MAX_RESULT_CHARS
+                        exchange += LlmTurn(LlmRole.USER, activeDialect.wrapResult(sanitizeMarkup(call.tool), cap(result, limit)))
                         // The exchange grows: drop older chat to keep it in the window (overflow is handled below).
                         turns = fit(turns, ::request) ?: emptyList()
                         retriedEmpty = false
@@ -220,12 +225,12 @@ class PhoneBrain(
                     }
                     return@flow emit(TurnEvent.Failed(GENERATION_FAILED, retryable = !ranTool))
                 }
-                // Deleted from Settings mid-turn: treat as not downloaded (no reload, no retry).
-                val effective = if (error is LlmError.GenerationFailed && error.cause is ModelSlot.Evicted) {
-                    LlmError.NotDownloaded()
-                } else {
-                    error
+                val evicted = (error as? LlmError.GenerationFailed)?.cause as? ModelSlot.Evicted
+                if (evicted?.reason == ModelSlot.EvictReason.SWITCH) {
+                    return@flow emit(TurnEvent.Failed(GENERATION_FAILED, retryable = !ranTool))
                 }
+                // Deleted from Settings mid-turn: treat as not downloaded (no reload, no retry).
+                val effective = if (evicted != null) LlmError.NotDownloaded() else error
                 when (effective) {
                     is LlmError.ContextOverflow -> {
                         if (trimmed || turns.isEmpty()) {
@@ -240,7 +245,7 @@ class PhoneBrain(
                         reloading = true
                         slot.requestReload()
                     }
-                    is LlmError.NotDownloaded, is LlmError.LoadFailed, is LlmError.OutOfMemory ->
+                    is LlmError.NotDownloaded, is LlmError.LoadFailed, is LlmError.OutOfMemory, is LlmError.NotEnoughMemory ->
                         // Mid tool exchange: the generic failure, not retryable once a tool ran (it could repeat the action).
                         if (exchange.isNotEmpty()) {
                             return@flow emit(TurnEvent.Failed(GENERATION_FAILED, retryable = !ranTool))
@@ -314,20 +319,49 @@ class PhoneBrain(
      * Core tools plus the ones the user's words point at (this message and their previous one), the
      * fewest dropped until the system prompt leaves [minFreeTokens] for input and history after the reply.
      */
-    private fun offeredTools(now: LocalDateTime, input: String, history: List<ChatTurn>): List<ToolSpec> {
+    private fun offeredTools(
+        now: LocalDateTime,
+        input: String,
+        history: List<ChatTurn>,
+        dialect: PromptDialect,
+    ): List<ToolSpec> {
         val previous = history.lastOrNull { it.fromUser }?.text.orEmpty()
         var specs = Prompts.toolsFor(registry.specs, "$previous\n$input")
-        fun fits() = LlmRequest(system = Prompts.system(now, specs), user = "").estimatedPromptTokens() +
+        fun fits() = LlmRequest(system = Prompts.system(now, specs, dialect), user = "").estimatedPromptTokens() +
             maxTokens + minFreeTokens <= contextTokens
         while (specs.isNotEmpty() && !fits()) specs = specs.dropLast(1)
         return specs
     }
 
     /** read_file may use what the window has left with no chat history (dropped later by [fit]), within bounds. */
-    private fun readLimit(request: (List<LlmTurn>) -> LlmRequest): Int {
-        val free = contextTokens - maxTokens - request(emptyList()).estimatedPromptTokens() - RESPONSE_WRAPPER_TOKENS
+    private fun readLimit(request: (List<LlmTurn>) -> LlmRequest, dialect: PromptDialect): Int {
+        val wrapper = dialect.wrapResult("read_file", "")
+        val wrapperTokens = maxOf(RESPONSE_WRAPPER_TOKENS, (wrapper.length * 2 + 6) / 7 + 4)
+        val free = contextTokens - maxTokens - request(emptyList()).estimatedPromptTokens() - wrapperTokens
         // 2.5 chars/token: the estimator's densest (JSON) rate, so any file content fits.
         return (free * 5 / 2).coerceIn(MAX_RESULT_CHARS, MAX_READ_CHARS)
+    }
+
+    /** Formats [call] via [dialect] with markup neutralised and args trimmed to stay within [MAX_CALL_REPLAY_CHARS]. */
+    private fun replayCall(dialect: PromptDialect, call: ToolCall): String {
+        val safe = ToolCall(sanitizeMarkup(call.tool), call.args.mapValues { (_, v) -> sanitizeMarkup(v) })
+        val full = dialect.formatCall(safe)
+        if (full.length <= MAX_CALL_REPLAY_CHARS) return full
+        var budget = MAX_CALL_REPLAY_CHARS
+        val trimmed = LinkedHashMap<String, String>(safe.args.size)
+        for ((k, v) in safe.args) {
+            val keep = minOf(v.length, budget)
+            trimmed[k] = v.take(keep)
+            budget -= keep
+        }
+        var out = dialect.formatCall(safe.copy(args = trimmed))
+        while (out.length > MAX_CALL_REPLAY_CHARS) {
+            val longest = trimmed.maxByOrNull { it.value.length }?.takeIf { it.value.isNotEmpty() } ?: break
+            val excess = (out.length - MAX_CALL_REPLAY_CHARS).coerceAtLeast(1)
+            trimmed[longest.key] = longest.value.dropLast(minOf(longest.value.length, excess))
+            out = dialect.formatCall(safe.copy(args = trimmed))
+        }
+        return out
     }
 
     /** Neutralises chat-template and tool markup: "<" in those sequences becomes "‹". */
@@ -369,11 +403,16 @@ class PhoneBrain(
         return h.takeIf { fits(it) }
     }
 
-    /** The card for a model that can't run ([error] is NotDownloaded / LoadFailed / OutOfMemory). */
-    private fun unavailable(error: LlmError): TurnEvent.Failed =
+    /** The card for a model that can't run ([error] is NotDownloaded / LoadFailed / OutOfMemory / NotEnoughMemory). */
+    private suspend fun unavailable(error: LlmError): TurnEvent.Failed =
         when (error) {
             is LlmError.NotDownloaded ->
                 TurnEvent.Failed(DOWNLOAD_MESSAGE, retryable = false, action = TurnAction.OPEN_PHONE_BRAIN_SETTINGS)
+            is LlmError.NotEnoughMemory -> TurnEvent.Failed(
+                error.message ?: OUT_OF_MEMORY,
+                retryable = true,
+                action = TurnAction.USE_DEFAULT_MODEL.takeIf { modelId() != BuiltInModels.QWEN.id },
+            )
             is LlmError.OutOfMemory -> TurnEvent.Failed(OUT_OF_MEMORY, retryable = true)
             is LlmError.LoadFailed -> TurnEvent.Failed(LOAD_FAILED, retryable = true)
             // Not routed here by run(); listed so a new error type must be placed deliberately.
@@ -427,7 +466,7 @@ class PhoneBrain(
         /** They send data off the phone, so a phone-brain call always needs a card. */
         private val OUTWARD_TOOLS = setOf("web_search", "navigate")
 
-        private val MARKUP = Regex("<(\\||/?tool_call|/?tool_response)")
+        private val MARKUP = Regex("<(\\||/?tool_call|/?tool_response|(?:turn|channel|tool)\\|)")
 
         /** Status and error texts that can end up in chat history but were never the model's answer. */
         private val NOT_MODEL_OUTPUT = setOf(

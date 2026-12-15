@@ -193,4 +193,20 @@ class ModelRegistryTest {
             if (value.isNullOrBlank()) values.remove(name) else values[name] = value.trim()
         }
     }
+
+    @Test fun recordPeakKeepsTheHigherValue() = runTest {
+        val model = addGemma()
+        registry.recordPeak(model.id, 4_000_000_000L)
+        registry.recordPeak(model.id, 3_000_000_000L)
+        assertEquals(4_000_000_000L, registry.models.first().last().measuredPeakBytes)
+    }
+
+    @Test fun builtInPeakIsStoredToo() = runTest {
+        registry.recordPeak(BuiltInModels.QWEN.id, 3_100_000_000L)
+        registry.recordPeak(BuiltInModels.QWEN.id, 2_900_000_000L)
+        assertEquals(3_100_000_000L, registry.models.first().first().measuredPeakBytes)
+        assertEquals(3_100_000_000L, registry.active.first().measuredPeakBytes)
+        registry.recordPeak("unknown", 1L) // ignored
+        assertEquals(1, registry.models.first().size)
+    }
 }

@@ -32,22 +32,23 @@ sealed interface TokenChange {
 
 /**
  * The phone-brain models: [BuiltInModels] in code, then models the owner added by link, stored as JSON
- * (key [MODELS]) with the active id (key [ACTIVE]) in the `phone_brain_models` DataStore. Hugging Face
- * tokens live only in [secrets] as `hf_token_<id>`, never in the JSON. Entries that don't decode (say, from a
- * newer app version) aren't listed but are written back untouched; if the whole value isn't a JSON array,
- * nothing writes to it.
+ * (key [MODELS]) with the active id (key [ACTIVE]) and built-in peak PSS overrides (key [PEAKS]) in the
+ * `phone_brain_models` DataStore. Hugging Face tokens live only in [secrets] as `hf_token_<id>`, never in
+ * the JSON. Entries that don't decode (say, from a newer app version) aren't listed but are written back
+ * untouched; if the whole value isn't a JSON array, nothing writes to it.
  */
 class ModelRegistry(
     private val store: DataStore<Preferences>,
     private val secrets: SecretStore,
     private val newId: () -> String = { UUID.randomUUID().toString().replace("-", "").take(8) },
 ) {
-    val models: Flow<List<LlmModel>> = store.data.map { BuiltInModels.all + added(it) }
+    val models: Flow<List<LlmModel>> = store.data.map { builtIns(it) + added(it) }
 
     /** A missing or unknown stored id reads as Qwen. */
     val active: Flow<LlmModel> = store.data.map { prefs ->
         val id = prefs[ACTIVE]
-        (BuiltInModels.all + added(prefs)).firstOrNull { it.id == id } ?: BuiltInModels.QWEN
+        val all = builtIns(prefs) + added(prefs)
+        all.firstOrNull { it.id == id } ?: all.first()
     }
 
     suspend fun add(url: String, name: String?, style: PromptStyle?, token: String?): AddResult {
@@ -133,6 +134,33 @@ class ModelRegistry(
         }
     }
 
+    /** Records the app's PSS peak for [id], keeping the max across runs (for both built-in and added models). */
+    suspend fun recordPeak(id: String, bytes: Long) {
+        if (bytes <= 0L) return
+        store.edit { prefs ->
+            if (BuiltInModels.all.any { it.id == id }) {
+                val peaks = peaksOrNull(prefs) ?: return@edit
+                val prev = peaks[id]
+                if (prev == null || bytes > prev) {
+                    prefs[PEAKS] = json.encodeToString(peaks + (id to bytes))
+                }
+                return@edit
+            }
+            val saved = saved(prefs) ?: return@edit
+            if (saved.models.none { it.id == id }) return@edit
+            prefs.save(
+                saved,
+                saved.models.map {
+                    if (it.id == id && (it.measuredPeakBytes == null || bytes > it.measuredPeakBytes)) {
+                        it.copy(measuredPeakBytes = bytes)
+                    } else {
+                        it
+                    }
+                },
+            )
+        }
+    }
+
     /** Blocking (Keystore): call off the main thread. */
     fun token(id: String): String? = secrets.get(tokenName(id))
 
@@ -140,6 +168,19 @@ class ModelRegistry(
         withContext(Dispatchers.IO) { secrets.set(tokenName(id), value) }
 
     private class Saved(val models: List<LlmModel>, val unreadable: List<JsonElement>)
+
+    private fun builtIns(prefs: Preferences): List<LlmModel> {
+        val peaks = peaksOrNull(prefs).orEmpty()
+        return BuiltInModels.all.map { m ->
+            val peak = peaks[m.id]
+            if (peak != null && peak > (m.measuredPeakBytes ?: 0L)) m.copy(measuredPeakBytes = peak) else m
+        }
+    }
+
+    private fun peaksOrNull(prefs: Preferences): Map<String, Long>? {
+        val raw = prefs[PEAKS] ?: return emptyMap()
+        return runCatching { json.decodeFromString<Map<String, Long>>(raw) }.getOrNull()
+    }
 
     private fun added(prefs: Preferences): List<LlmModel> = saved(prefs)?.models.orEmpty()
 
@@ -164,6 +205,7 @@ class ModelRegistry(
     companion object {
         private val MODELS = stringPreferencesKey("models")
         private val ACTIVE = stringPreferencesKey("active_id")
+        private val PEAKS = stringPreferencesKey("peaks")
         private val json = Json { ignoreUnknownKeys = true }
 
         private fun tokenName(id: String) = "hf_token_$id"

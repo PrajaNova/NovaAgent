@@ -1,6 +1,7 @@
 package dev.draco.launcher.brain.llm
 
 import java.io.File
+import java.util.Locale
 import kotlinx.coroutines.CopyableThrowable
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -76,6 +77,10 @@ sealed class LlmError(message: String, cause: Throwable? = null) :
     class LoadFailed(val backend: String, cause: Throwable) :
         LlmError("Phone brain failed to load on $backend: ${cause.message}", cause)
 
+    /** [MemoryGate] refused the load: [freeBytes] available, [needBytes] wanted (reserve included). */
+    class NotEnoughMemory(val modelName: String, val needBytes: Long, val freeBytes: Long) :
+        LlmError(notEnoughMemoryMessage(modelName, needBytes, freeBytes))
+
     class OutOfMemory(cause: Throwable?) : LlmError("Not enough memory to load the phone brain", cause)
 
     /** The prompt plus the reply budget doesn't fit the model's context window (estimated or native). */
@@ -136,6 +141,11 @@ internal fun Throwable.toGenerationError(): LlmError {
 
 /** Substrings of LiteRT-LM 0.20.1's native context errors (from liblitertlm_jni.so). */
 private val CONTEXT_FULL_MARKERS = listOf("context window", "exceeds cache capacity")
+
+private fun notEnoughMemoryMessage(modelName: String, needBytes: Long, freeBytes: Long): String {
+    fun gb(bytes: Long) = String.format(Locale.US, "%.1f", bytes / 1_000_000_000.0)
+    return "Not enough free memory for $modelName (needs about ${gb(needBytes)} GB, ${gb(freeBytes)} GB free)"
+}
 
 /**
  * Ends the stream at the earliest of [stop] (the stop string itself is dropped). Text that could be the

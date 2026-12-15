@@ -51,6 +51,8 @@ class ModelSlot(
     foreground: Boolean,
     private val backgroundUnloadMs: Long = BACKGROUND_UNLOAD_MS,
     private val io: CoroutineDispatcher = Dispatchers.IO,
+    private val gate: suspend (File) -> LlmError? = { null },
+    private val afterFirstReply: suspend (File) -> Unit = {},
 ) {
     private val jobs = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
     private val lock = Any()
@@ -58,6 +60,9 @@ class ModelSlot(
     // Guarded by [lock].
     private var foreground = foreground
     private var evicting = 0
+    // Of [evicting], those switching to another model; PhoneBrain waits for them via [awaitSwitch].
+    private var switching = 0
+    private val switches = MutableStateFlow(0)
     private val generations = mutableSetOf<Generation>()
     private val activeCount = MutableStateFlow(0)
     private var active: Int
@@ -67,6 +72,8 @@ class ModelSlot(
     private var unloadTimer: Job? = null
     private var timerToken = 0L
     private var reloadRequested = false
+    private var loadedFile: File? = null
+    private var firstReplyPending = false
 
     private val _state = MutableStateFlow<SlotState>(SlotState.Unloaded)
     val state: StateFlow<SlotState> = _state.asStateFlow()
@@ -85,6 +92,22 @@ class ModelSlot(
                     model.generate(request).collect {
                         emitted = true
                         emit(it)
+                    }
+                }
+                val firstFile = synchronized(lock) {
+                    if (firstReplyPending) {
+                        firstReplyPending = false
+                        loadedFile
+                    } else {
+                        null
+                    }
+                }
+                if (firstFile != null) {
+                    try {
+                        withContext(io) { afterFirstReply(firstFile) }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
                     }
                 }
                 return@flow
@@ -118,26 +141,30 @@ class ModelSlot(
                 }
             }
         } catch (e: CancellationException) {
-            if (!gen.evicted) throw e
+            val reason = gen.evicted ?: throw e
             currentCoroutineContext().ensureActive()
-            throw LlmError.GenerationFailed(Evicted())
+            throw LlmError.GenerationFailed(Evicted(reason))
         }
     }
 
     /**
-     * Unloads the model now and keeps it out while [block] runs (e.g. deleting the model file): any
+     * Unloads the model now and keeps it out while [block] runs (e.g. deleting or switching the model): any
      * generation is cancelled (its caller gets [LlmError.GenerationFailed]), a load in progress is
-     * awaited and undone, and uses during [block] fail with [LlmError.NotDownloaded] instead of loading.
+     * awaited and undone, and uses during [block] fail instead of loading: [LlmError.NotDownloaded] for a
+     * DELETE, a retryable [LlmError.GenerationFailed] ([Evicted] SWITCH) for a switch.
      */
-    suspend fun <T> evict(block: suspend () -> T): T {
+    suspend fun <T> evict(reason: EvictReason, block: suspend () -> T): T {
         val running = synchronized(lock) {
             evicting++
+            if (reason == EvictReason.SWITCH) switching++
+            switches.value = switching
             cancelUnloadTimer()
             generations.toList()
         }
         try {
             for (gen in running) {
-                gen.evicted = true
+                // Every registered turn stops, including one still loading: it built its prompt for the old model.
+                gen.evicted = reason
                 gen.job?.cancel()
             }
             activeCount.first { it == 0 } // no new leases start while evicting
@@ -152,11 +179,21 @@ class ModelSlot(
         } finally {
             synchronized(lock) {
                 evicting--
+                if (reason == EvictReason.SWITCH) switching--
+                switches.value = switching
                 if (evicting == 0 && !llm.loaded && transition == null) {
                     _state.value = SlotState.Unloaded
                 }
             }
         }
+    }
+
+    /**
+     * Returns once no switch to another model is in progress, so a turn reads the new active model (its file
+     * and its prompt style) rather than the one being replaced.
+     */
+    suspend fun awaitSwitch() {
+        switches.first { it == 0 }
     }
 
     /**
@@ -196,23 +233,29 @@ class ModelSlot(
     private suspend fun lease(): LocalLlm {
         while (true) {
             val pending = synchronized(lock) {
-                if (evicting > 0) throw LlmError.NotDownloaded() // the model is being removed
-                cancelUnloadTimer()
-                val t = transition
-                when {
-                    t != null -> t
-                    // A wedged (or reload-requested) model is swapped for a fresh one before anyone uses it again.
-                    llm.loaded && (llm.needsReload || reloadRequested) && active == 0 -> {
-                        reloadRequested = false
-                        newUnload().also { transition = it }
-                    }
-                    llm.loaded -> {
-                        active++
-                        return llm
-                    }
-                    else -> {
-                        reloadRequested = false // a fresh load is the reload
-                        newTransition { load() }.also { transition = it }
+                if (evicting > 0) {
+                    if (switching < evicting) throw LlmError.NotDownloaded() // the model is being removed
+                    // A switch: the caller's request was built for the old model, so it must not run on the new one.
+                    // PhoneBrain turns wait in awaitSwitch() before building it; this catches the narrow race.
+                    throw LlmError.GenerationFailed(Evicted(EvictReason.SWITCH))
+                } else {
+                    cancelUnloadTimer()
+                    val t = transition
+                    when {
+                        t != null -> t
+                        // A wedged (or reload-requested) model is swapped for a fresh one before anyone uses it again.
+                        llm.loaded && (llm.needsReload || reloadRequested) && active == 0 -> {
+                            reloadRequested = false
+                            newUnload().also { transition = it }
+                        }
+                        llm.loaded -> {
+                            active++
+                            return llm
+                        }
+                        else -> {
+                            reloadRequested = false // a fresh load is the reload
+                            newTransition { load() }.also { transition = it }
+                        }
                     }
                 }
             }
@@ -230,7 +273,12 @@ class ModelSlot(
         _state.value = SlotState.Loading
         try {
             val file = withContext(io) { modelFile() } ?: throw LlmError.NotDownloaded()
+            withContext(io) { gate(file) }?.let { throw it }
             llm.load(file)
+            synchronized(lock) {
+                loadedFile = file
+                firstReplyPending = true
+            }
             _state.value = SlotState.Ready(llm.backend)
         } catch (e: CancellationException) {
             _state.value = SlotState.Unloaded
@@ -295,6 +343,10 @@ class ModelSlot(
     }
 
     private fun newUnload(): Deferred<Unit> = newTransition {
+        synchronized(lock) {
+            loadedFile = null
+            firstReplyPending = false
+        }
         try {
             llm.unload()
         } catch (_: Exception) {
@@ -305,11 +357,16 @@ class ModelSlot(
 
     private class Generation {
         var job: Job? = null
-        @Volatile var evicted = false
+        @Volatile var evicted: EvictReason? = null
     }
 
-    /** Why a generation stopped: [evict] removed the model. */
-    internal class Evicted : CancellationException("The phone brain was removed")
+    enum class EvictReason { SWITCH, DELETE }
+
+    /** Why a generation stopped: [evict] switched or removed the model. */
+    internal class Evicted(val reason: EvictReason) :
+        CancellationException(
+            if (reason == EvictReason.SWITCH) "The phone brain was switched" else "The phone brain was removed",
+        )
 
     companion object {
         /** Unload after this long idle in the background. */

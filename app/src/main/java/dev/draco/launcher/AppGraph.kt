@@ -2,7 +2,9 @@ package dev.draco.launcher
 
 import dev.draco.launcher.agent.tools.RealShizuku
 import dev.draco.launcher.agent.tools.ShizukuAccess
+import android.app.ActivityManager
 import android.app.Application
+import android.os.Debug
 import android.util.Log
 import androidx.datastore.preferences.preferencesDataStore
 import dev.draco.launcher.agent.AgentEngine
@@ -32,18 +34,26 @@ import dev.draco.launcher.notes.ReminderScheduler
 import dev.draco.launcher.settings.SettingsRepository
 import dev.draco.launcher.voice.VoiceController
 import dev.draco.launcher.voice.models.ModelManager
-import dev.draco.launcher.voice.models.VoiceModelId
 import dev.draco.launcher.voice.models.ModelState
+import dev.draco.launcher.voice.models.ResumableFetch
+import dev.draco.launcher.brain.models.LlmModels
+import dev.draco.launcher.brain.models.ModelRegistry
+import dev.draco.launcher.brain.models.folder
 import dev.draco.launcher.ui.home.PhoneBrainSettings
 import android.net.ConnectivityManager
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import dev.draco.launcher.brain.PhoneBrain
+import dev.draco.launcher.brain.dialect.dialect
 import dev.draco.launcher.brain.llm.LiteRtEngineFactory
 import dev.draco.launcher.brain.llm.LiteRtLlm
+import dev.draco.launcher.brain.llm.MemoryGate
 import dev.draco.launcher.brain.llm.ModelSlot
 import java.io.File
 import java.util.concurrent.Executors
@@ -52,10 +62,12 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 private val Application.settingsDataStore by preferencesDataStore(name = "launcher_settings")
 private val Application.launchStatsDataStore by preferencesDataStore(name = "launch_stats")
+private val Application.phoneBrainModelsDataStore by preferencesDataStore(name = "phone_brain_models")
 
 /** Manual wiring of every singleton. Call [init] once from [LauncherApp.onCreate]. */
 object AppGraph {
@@ -90,14 +102,16 @@ object AppGraph {
     lateinit var toolExecutor: ToolExecutor
         private set
 
-    /** The only brain: local parser → Qwen on the phone. */
+    /** The only brain: local parser → the active phone-brain model. */
     val phoneBrain: PhoneBrain by lazy {
         PhoneBrain(
             parser = LocalParser({ appRepository.apps.value }, toolRegistry),
             slot = modelSlot,
             clock = { LocalDateTime.now() },
+            dialect = { modelRegistry.active.first().style.dialect() },
             registry = toolRegistry,
             trace = { if (BuildConfig.DEBUG) Log.d("DracoBrain", it) },
+            modelId = { modelRegistry.active.first().id },
         )
     }
 
@@ -144,9 +158,19 @@ object AppGraph {
 
     private var modelManagerFactory: Lazy<ModelManager>? = null
 
-    /** Created on first use off the main thread ([phoneBrainMissing] triggers this during home startup). */
+    /** Voice models. Created on first use (first mic tap or Settings → Voice). */
     val modelManager: ModelManager
         get() = modelManagerFactory!!.value
+
+    /** Phone-brain models: built-in Qwen plus the ones added by link. */
+    lateinit var modelRegistry: ModelRegistry
+        private set
+
+    private var llmModelsFactory: Lazy<LlmModels>? = null
+
+    /** Downloads and files of [modelRegistry]'s models. Created on first use. */
+    val llmModels: LlmModels
+        get() = llmModelsFactory!!.value
 
     private var voiceControllerFactory: Lazy<VoiceController>? = null
 
@@ -176,33 +200,70 @@ object AppGraph {
             slot ?: slotFactory!!().also { slot = it }
         }
 
-    /** Qwen's download state, after the on-disk check (so the UI doesn't flash "Not downloaded"). */
-    private fun phoneBrainModelState(): Flow<ModelState> = flow {
-        modelManager.ready(VoiceModelId.LLM_QWEN3_1_7B)
-        emitAll(modelManager.state(VoiceModelId.LLM_QWEN3_1_7B))
-    }
+    /** Active model's download state, after the on-disk check (so the UI doesn't flash "Not downloaded"). */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun activeModelState(): Flow<ModelState> =
+        modelRegistry.active
+            .map { it.id }
+            .distinctUntilChanged()
+            .flatMapLatest { id ->
+                flow {
+                    llmModels.readyFile(id)
+                    emitAll(llmModels.state(id))
+                }
+            }
 
-    /** Neither downloaded nor downloading: the agent bar shows "Download the phone brain". */
+    /** Active model is neither downloaded nor downloading: the agent bar shows "Download the phone brain". */
     val phoneBrainMissing: Flow<Boolean>
-        get() = phoneBrainModelState()
+        get() = activeModelState()
             .map { it is ModelState.Missing || it is ModelState.Failed }
             .onStart { emit(false) }
 
     /** Settings → Phone brain. */
     val phoneBrainSettings: PhoneBrainSettings by lazy {
-        val id = VoiceModelId.LLM_QWEN3_1_7B
         PhoneBrainSettings(
-            modelState = phoneBrainModelState(),
+            registry = modelRegistry,
+            modelState = llmModels::state,
             slotState = modelSlot.state,
-            freeSpaceOk = { modelManager.freeSpaceOk(id) },
-            download = { modelManager.download(id) },
-            cancelDownload = { modelManager.cancel(id) },
-            deleteModel = { modelManager.delete(id) },
-            evict = { block -> modelSlot.evict(block) },
+            freeSpaceOk = llmModels::freeSpaceOk,
+            download = llmModels::download,
+            cancelDownload = llmModels::cancel,
+            deleteModel = llmModels::delete,
+            evict = { block -> modelSlot.evict(ModelSlot.EvictReason.DELETE) { block() } },
+            useModel = ::useModel,
+            probeSize = llmModels::probeSize,
+            memoryNeed = memoryGate::need,
+            likelyTooBig = memoryGate::likelyTooBig,
             // No network info → assume metered, so the user is asked rather than charged.
             metered = { appContext.getSystemService(ConnectivityManager::class.java)?.isActiveNetworkMetered ?: true },
             scope = agentScope,
         )
+    }
+
+    /** Refuses a model load when free memory is short and checks whether a download fits the phone's RAM. */
+    val memoryGate: MemoryGate by lazy {
+        MemoryGate(
+            availBytes = { memoryInfo().availMem },
+            totalBytes = { memoryInfo().totalMem },
+        )
+    }
+
+    private fun memoryInfo(): ActivityManager.MemoryInfo = ActivityManager.MemoryInfo().also {
+        appContext.getSystemService(ActivityManager::class.java)?.getMemoryInfo(it)
+    }
+
+    /** Switches the active phone-brain model, unloading any currently loaded or generating model first. */
+    suspend fun useModel(id: String) {
+        modelSlot.evict(ModelSlot.EvictReason.SWITCH) { modelRegistry.setActive(id) }
+    }
+
+    private suspend fun recordPssPeak(file: File) {
+        val pssBytes = Debug.getPss() * 1024L
+        if (pssBytes <= 0L) return
+        val folder = file.parentFile?.name
+        val model = modelRegistry.models.first().firstOrNull { it.folder == folder } ?: return
+        if (BuildConfig.DEBUG) Log.d("DracoBrain", "model=${model.id} pss=$pssBytes")
+        modelRegistry.recordPeak(model.id, pssBytes)
     }
 
     /** From [MainActivity.onStart]: keep the phone brain loaded while Draco is visible. */
@@ -240,16 +301,26 @@ object AppGraph {
         )
         schedulerFactory = lazy { ReminderScheduler(WorkManager.getInstance(app)) }
         modelManagerFactory = lazy { ModelManager(app, modelHttp, Dispatchers.IO, requireHttps = true) }
+        modelRegistry = ModelRegistry(app.phoneBrainModelsDataStore, secretStore)
+        llmModelsFactory = lazy {
+            LlmModels(File(app.filesDir, "voice"), ResumableFetch(modelHttp, Dispatchers.IO), modelRegistry, Dispatchers.IO)
+        }
         voiceControllerFactory?.takeIf { it.isInitialized() }?.value?.shutdown()
         voiceControllerFactory = lazy { VoiceController(app, modelManager, scope) }
         synchronized(slotLock) {
             slot = null
             slotFactory = {
                 ModelSlot(
-                    modelFile = { modelManager.readyFile(VoiceModelId.LLM_QWEN3_1_7B) },
+                    modelFile = { llmModels.readyFile(modelRegistry.active.first().id) },
                     llm = LiteRtLlm(LiteRtEngineFactory(File(app.cacheDir, "litertlm"), llmNative), llmNative),
                     scope = agentScope,
                     foreground = appForeground, // read under slotLock (the getter holds it)
+                    gate = { file ->
+                        val model = modelRegistry.models.first().firstOrNull { it.folder == file.parentFile?.name }
+                            ?: modelRegistry.active.first()
+                        memoryGate.check(model, file)
+                    },
+                    afterFirstReply = { file -> recordPssPeak(file) },
                 )
             }
         }
