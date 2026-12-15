@@ -76,6 +76,8 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+            // "Open Settings" on the download card and the agent bar chip: Phone brain is Settings' first section.
+            LaunchedEffect(Unit) { vm.openPhoneBrainSettings.collect { showSettings = true } }
             // Back on home is a no-op; screens register their own handlers after this one, which win.
             BackHandler {}
             DracoTheme(theme = theme, fontScale = state.settings.fontScale) {
@@ -86,6 +88,7 @@ class MainActivity : ComponentActivity() {
                         repo = AppGraph.settingsRepository,
                         keyStore = AppGraph.apiKeyStore,
                         relay = AppGraph.relayManager,
+                        phoneBrain = AppGraph.phoneBrainSettings,
                         onResetAgent = {
                             val result = AppGraph.relayManager.resetConnection(AgentEngine.AGENT) {
                                 AppGraph.apiKeyStore.rotateRelayToken()

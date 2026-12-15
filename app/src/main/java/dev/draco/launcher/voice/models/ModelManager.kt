@@ -149,6 +149,11 @@ class ModelManager(
         }
     }
 
+    /** Stops an in-flight download; the partial file stays, so the next [download] resumes it. */
+    suspend fun cancel(id: VoiceModelId) {
+        locks.getValue(id).withLock { inFlight[id]?.cancelAndJoin() }
+    }
+
     suspend fun delete(id: VoiceModelId) {
         awaitInitialized()
         locks.getValue(id).withLock {

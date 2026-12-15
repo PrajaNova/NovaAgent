@@ -4,6 +4,7 @@ import java.io.File
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
@@ -423,5 +424,85 @@ class ModelSlotTest {
 
         assertEquals(2, seen.size)
         seen.forEach { assertSame(io, it) }
+    }
+
+    @Test
+    fun evictCancelsTheRunningGenerationAndUnloadsBeforeTheBlockRuns() = runTest {
+        val llm = FakeLlm(script = { TokenScript(listOf("t"), endless = true) })
+        var file: File? = modelFile
+        val slot = ModelSlot(
+            modelFile = { file },
+            llm = llm,
+            scope = backgroundScope,
+            foreground = true,
+            io = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler),
+        )
+        var genError: Throwable? = null
+        val gen = launch {
+            try {
+                slot.generate(ask).collect {}
+            } catch (e: LlmError) {
+                genError = e
+            }
+        }
+        advanceTimeBy(1_000 + 35)
+        runCurrent()
+        assertTrue(llm.loaded)
+
+        var loadedDuringBlock: Boolean? = null
+        slot.evict {
+            loadedDuringBlock = llm.loaded
+            // A use while the model is being removed never loads it again.
+            try {
+                slot.generate(ask).toList()
+                fail("expected NotDownloaded")
+            } catch (_: LlmError.NotDownloaded) {
+            }
+            file = null // the block deletes the model
+        }
+        gen.join()
+
+        assertEquals(false, loadedDuringBlock)
+        assertTrue(llm.lastScript!!.cancelled)
+        // The caller's turn isn't cancelled; it gets a typed error it can show.
+        assertTrue(genError is LlmError.GenerationFailed)
+        assertEquals(1, llm.unloads)
+        assertEquals(1, llm.loads)
+        assertEquals(SlotState.Unloaded, slot.state.value)
+        assertFalse(slot.available())
+    }
+
+    @Test
+    fun evictWaitsForALoadInProgressThenUnloads() = runTest {
+        val llm = FakeLlm(loadMs = 6_000)
+        val slot = slot(llm)
+        val warm = launch { runCatching { slot.warmUp() } }
+        advanceTimeBy(100)
+        assertEquals(SlotState.Loading, slot.state.value)
+
+        var ran = false
+        slot.evict { ran = !llm.loaded }
+        warm.join()
+
+        assertTrue(ran)
+        assertFalse(llm.loaded)
+        assertEquals(SlotState.Unloaded, slot.state.value)
+    }
+
+    @Test
+    fun evictWithNothingLoadedJustRunsTheBlockAndTheSlotWorksAfter() = runTest {
+        val llm = FakeLlm()
+        val slot = slot(llm)
+        var ran = false
+        slot.evict { ran = true }
+        assertTrue(ran)
+        assertEquals(0, llm.unloads)
+        assertEquals("Hi there", slot.generate(ask).toList().joinToString(""))
+    }
+
+    @Test
+    fun takingTheFirstTokenIsNotMistakenForEviction() = runTest {
+        val slot = slot(FakeLlm())
+        assertEquals("Hi", slot.generate(ask).first())
     }
 }

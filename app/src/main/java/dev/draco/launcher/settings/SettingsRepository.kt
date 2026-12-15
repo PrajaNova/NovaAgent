@@ -30,6 +30,7 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
         val voiceReply = booleanPreferencesKey("voice_reply")
         val voiceHandsFree = booleanPreferencesKey("voice_hands_free")
         val alwaysAllow = stringSetPreferencesKey("always_allow")
+        val cloudAgent = booleanPreferencesKey("cloud_agent")
     }
 
     val settings: Flow<LauncherSettings> = dataStore.data.map { p ->
@@ -41,7 +42,8 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
             cloudProvider = p[Keys.cloudProvider].toEnum(CloudProvider.NONE),
             useCloud = p[Keys.useCloud] ?: true,
             backgroundUri = p[Keys.backgroundUri],
-            brain = p.brain(),
+            brain = if (p.cloudAgent()) p.brain() else Brain.PHONE,
+            cloudAgent = p.cloudAgent(),
             voiceReply = p[Keys.voiceReply] ?: true,
             voiceHandsFree = p[Keys.voiceHandsFree] ?: false,
             alwaysAllow = p.alwaysAllow(),
@@ -93,6 +95,14 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
     }
     suspend fun setUseCloud(use: Boolean) { dataStore.edit { it[Keys.useCloud] = use } }
     suspend fun setBrain(brain: Brain) { dataStore.edit { it[Keys.brain] = brain.name } }
+
+    /** Turning the cloud agent off while AGY is selected switches the brain to PHONE. */
+    suspend fun setCloudAgent(enabled: Boolean) {
+        dataStore.edit { p ->
+            if (!enabled && p.brain() == Brain.AGY) p[Keys.brain] = Brain.PHONE.name
+            p[Keys.cloudAgent] = enabled
+        }
+    }
     suspend fun setVoiceReply(enabled: Boolean) { dataStore.edit { it[Keys.voiceReply] = enabled } }
     suspend fun setVoiceHandsFree(enabled: Boolean) { dataStore.edit { it[Keys.voiceHandsFree] = enabled } }
 
@@ -125,6 +135,9 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
     /** Stored allow-list minus retired `tool:` keys, so stale file-tool approvals vanish. */
     private fun Preferences.alwaysAllow(): Set<String> =
         (this[Keys.alwaysAllow] ?: emptySet()).filterTo(LinkedHashSet()) { !it.startsWith(RETIRED_TOOL_PREFIX) }
+
+    /** Never stored until toggled: an install that already uses AGY keeps the cloud agent on. */
+    private fun Preferences.cloudAgent(): Boolean = this[Keys.cloudAgent] ?: (brain() == Brain.AGY)
 
     /** Installs from before Stage 2 stored provider "TERMUX_AGY"; that now means brain AGY. */
     private fun Preferences.brain(): Brain {

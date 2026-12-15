@@ -40,6 +40,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,6 +53,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -85,6 +87,7 @@ fun SettingsScreen(
     relay: RelayManager,
     /** Stops the old relay, rotates the token, restarts the relay and drops the agent session. */
     onResetAgent: suspend () -> RelayResetResult,
+    phoneBrain: PhoneBrainSettings,
     onClose: () -> Unit,
 ) {
     val g = LocalGlass.current
@@ -96,10 +99,11 @@ fun SettingsScreen(
     // Re-read Termux install state and the RUN_COMMAND grant, and ping the relay, each time Settings resumes.
     var refresh by remember { mutableIntStateOf(0) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val cloudAgent by rememberUpdatedState(settings.cloudAgent)
     LaunchedEffect(lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             refresh++
-            relay.checkHealth(AgentEngine.AGENT)
+            if (cloudAgent) relay.checkHealth(AgentEngine.AGENT)
         }
     }
     val runCommandLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -136,12 +140,15 @@ fun SettingsScreen(
                 PillButton("Done", onClick = onClose, primary = false)
             }
 
+            // First, so "Open Settings" on the download card and the agent bar chip land on it.
+            PhoneBrainSection(phoneBrain)
+
             SectionCard("Brain") {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Brain.entries.forEach { b ->
+                    settings.brainChoices.forEach { b ->
                         GlassChip(
                             text = brainLabel(b),
                             selected = settings.brain == b,
@@ -151,45 +158,55 @@ fun SettingsScreen(
                 }
             }
 
-            SectionCard("Agent setup") {
-                for (row in setupRows) {
-                    SetupRowView(
-                        row = row,
-                        onFix = { fix ->
-                            when (fix) {
-                                SetupFix.GetTermux -> Unit // handled by the row's own buttons
-                                is SetupFix.CopyCommand -> ctx.copyToClipboard(fix.command)
-                                SetupFix.RequestRunCommand ->
-                                    runCommandLauncher.launch(TermuxRelayStarter.PERMISSION_RUN_COMMAND)
-                                SetupFix.StartRelay -> relay.warmUp(AgentEngine.AGENT)
-                                SetupFix.OpenTermux -> ctx.packageManager
-                                    .getLaunchIntentForPackage(TermuxRelayStarter.TERMUX_PACKAGE)
-                                    ?.let { ctx.tryStartActivity(it) }
-                            }
-                        },
-                    )
-                    Spacer(Modifier.height(10.dp))
-                }
-                PillButton(
-                    text = "Reset agent connection",
-                    onClick = {
-                        if (!resetting) {
-                            resetting = true
-                            resetNote = "Resetting…"
-                            scope.launch {
-                                resetNote = try {
-                                    AgentSetup.resetMessage(onResetAgent())
-                                } finally {
-                                    resetting = false
+            SectionCard("Cloud agent (optional)") {
+                ToggleRow(
+                    label = "Cloud agent (agy)",
+                    checked = settings.cloudAgent,
+                    onCheckedChange = { v -> scope.launch { repo.setCloudAgent(v) } },
+                )
+                if (settings.cloudAgent) {
+                    Spacer(Modifier.height(12.dp))
+                    Text("Agent setup", color = g.fgMuted, fontSize = 12.sp)
+                    Spacer(Modifier.height(8.dp))
+                    for (row in setupRows) {
+                        SetupRowView(
+                            row = row,
+                            onFix = { fix ->
+                                when (fix) {
+                                    SetupFix.GetTermux -> Unit // handled by the row's own buttons
+                                    is SetupFix.CopyCommand -> ctx.copyToClipboard(fix.command)
+                                    SetupFix.RequestRunCommand ->
+                                        runCommandLauncher.launch(TermuxRelayStarter.PERMISSION_RUN_COMMAND)
+                                    SetupFix.StartRelay -> relay.warmUp(AgentEngine.AGENT)
+                                    SetupFix.OpenTermux -> ctx.packageManager
+                                        .getLaunchIntentForPackage(TermuxRelayStarter.TERMUX_PACKAGE)
+                                        ?.let { ctx.tryStartActivity(it) }
+                                }
+                            },
+                        )
+                        Spacer(Modifier.height(10.dp))
+                    }
+                    PillButton(
+                        text = "Reset agent connection",
+                        onClick = {
+                            if (!resetting) {
+                                resetting = true
+                                resetNote = "Resetting…"
+                                scope.launch {
+                                    resetNote = try {
+                                        AgentSetup.resetMessage(onResetAgent())
+                                    } finally {
+                                        resetting = false
+                                    }
                                 }
                             }
-                        }
-                    },
-                    primary = false,
-                )
-                resetNote?.let {
-                    Spacer(Modifier.height(6.dp))
-                    Text(it, color = g.fgMuted, fontSize = 12.sp)
+                        },
+                        primary = false,
+                    )
+                    resetNote?.let {
+                        Spacer(Modifier.height(6.dp))
+                        Text(it, color = g.fgMuted, fontSize = 12.sp)
+                    }
                 }
             }
 
@@ -319,6 +336,65 @@ fun SettingsScreen(
                     },
                     primary = false,
                 )
+            }
+        }
+    }
+}
+
+/** Settings → Phone brain: the Qwen model row (download / cancel / delete / retry) and the slot status. */
+@Composable
+private fun PhoneBrainSection(phoneBrain: PhoneBrainSettings) {
+    val g = LocalGlass.current
+    val row by phoneBrain.row.collectAsState()
+    val status by phoneBrain.status.collectAsState()
+    val prompt by phoneBrain.prompt.collectAsState()
+    SectionCard("Phone brain") {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                Text(PHONE_BRAIN_MODEL_LABEL, color = g.fg, fontSize = 14.sp)
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    when (val r = row) {
+                        ModelRow.NotDownloaded -> "Not downloaded"
+                        is ModelRow.Downloading -> "Downloading ${r.percent}%"
+                        ModelRow.Ready -> "Ready"
+                        is ModelRow.Error -> "Error: ${r.message}"
+                    },
+                    color = if (row is ModelRow.Error) Color(0xFFE5484D) else g.fgMuted,
+                    fontSize = 12.sp,
+                )
+            }
+            when (row) {
+                ModelRow.NotDownloaded -> PillButton("Download", onClick = phoneBrain::onDownload)
+                is ModelRow.Downloading -> PillButton("Cancel", onClick = phoneBrain::onCancel, primary = false)
+                ModelRow.Ready -> PillButton("Delete", onClick = phoneBrain::onDelete, primary = false)
+                is ModelRow.Error -> PillButton("Retry", onClick = phoneBrain::onDownload)
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(Modifier.fillMaxWidth()) {
+            Text("Status", color = g.fgMuted, fontSize = 13.sp, modifier = Modifier.weight(1f))
+            Text(status, color = g.fg, fontSize = 13.sp)
+        }
+    }
+    prompt?.let { p ->
+        Dialog(onDismissRequest = phoneBrain::onDismissPrompt) {
+            GlassCard(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(18.dp)) {
+                    Text(p.title, color = g.fg, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(8.dp))
+                    Text(p.message, color = g.fgMuted, fontSize = 14.sp)
+                    Spacer(Modifier.height(16.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+                        if (p == PhoneBrainPrompt.MeteredWarning) {
+                            // Cancel is the safe default, so it's the primary button.
+                            PillButton("Download anyway", onClick = phoneBrain::onConfirmMetered, primary = false)
+                            PillButton("Cancel", onClick = phoneBrain::onDismissPrompt)
+                        } else {
+                            PillButton("OK", onClick = phoneBrain::onDismissPrompt)
+                        }
+                    }
+                }
             }
         }
     }

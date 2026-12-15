@@ -118,6 +118,7 @@ class SettingsRepositoryTest {
                 cloudProvider = CloudProvider.CLAUDE,
                 useCloud = false,
                 brain = Brain.AGY,
+                cloudAgent = true, // derived: a stored AGY brain keeps the cloud agent on
                 voiceReply = false,
                 voiceHandsFree = true,
             ),
@@ -144,6 +145,54 @@ class SettingsRepositoryTest {
         }
         store.edit { it[stringPreferencesKey("brain")] = "AGY" }
         assertEquals(Brain.AGY, repo.settings.first().brain)
+    }
+
+    @Test fun cloudAgentIsOffForNewInstallsAndThePickerShowsOnlyPhone() = runTest {
+        val s = repo.settings.first()
+        assertFalse(s.cloudAgent)
+        assertEquals(listOf(Brain.PHONE), s.brainChoices)
+    }
+
+    @Test fun existingAgyUsersKeepTheCloudAgentOn() = runTest {
+        store.edit { it[stringPreferencesKey("brain")] = "AGY" }
+        val s = repo.settings.first()
+        assertTrue(s.cloudAgent)
+        assertEquals(Brain.AGY, s.brain)
+        assertEquals(listOf(Brain.PHONE, Brain.AGY), s.brainChoices)
+    }
+
+    @Test fun legacyTermuxUsersKeepTheCloudAgentOn() = runTest {
+        store.edit { it[stringPreferencesKey("cloud_provider")] = "TERMUX_AGY" }
+        val s = repo.settings.first()
+        assertTrue(s.cloudAgent)
+        assertEquals(Brain.AGY, s.brain)
+    }
+
+    @Test fun enablingTheCloudAgentShowsAgyInThePicker() = runTest {
+        repo.setCloudAgent(true)
+        val s = repo.settings.first()
+        assertTrue(s.cloudAgent)
+        assertEquals(Brain.PHONE, s.brain)
+        assertEquals(listOf(Brain.PHONE, Brain.AGY), s.brainChoices)
+    }
+
+    @Test fun turningTheCloudAgentOffWhileAgyIsSelectedSwitchesToPhone() = runTest {
+        repo.setCloudAgent(true)
+        repo.setBrain(Brain.AGY)
+        repo.setCloudAgent(false)
+        val s = repo.settings.first()
+        assertFalse(s.cloudAgent)
+        assertEquals(Brain.PHONE, s.brain)
+        assertEquals(listOf(Brain.PHONE), s.brainChoices)
+        // Turning it back on doesn't silently bring agy back.
+        repo.setCloudAgent(true)
+        assertEquals(Brain.PHONE, repo.settings.first().brain)
+    }
+
+    @Test fun agyIsNeverTheBrainWhileTheCloudAgentIsOff() = runTest {
+        repo.setCloudAgent(false)
+        repo.setBrain(Brain.AGY)
+        assertEquals(Brain.PHONE, repo.settings.first().brain)
     }
 
     @Test fun alwaysAllowRoundTrip() = runTest {

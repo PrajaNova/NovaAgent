@@ -750,6 +750,49 @@ class ModelManagerTest {
     }
 
     @Test
+    fun cancelStopsTheDownloadAndKeepsThePartialForResume() = runBlocking {
+        val bytes = ByteArray(256 * 1024).also(Random(9)::nextBytes)
+        val spec = VoiceModels[VoiceModelId.LLM_QWEN3_1_7B].copy(
+            url = server.url("/resolve/abc/q.litertlm").toString(),
+            sha256 = sha256Hex(bytes),
+            approxBytes = bytes.size.toLong(),
+        )
+        var requestedRange: String? = null
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                requestedRange = request.getHeader("Range")
+                val offset = requestedRange?.removePrefix("bytes=")?.removeSuffix("-")?.toInt() ?: 0
+                if (offset == 0) {
+                    // Slow first attempt: 16 KB every 100 ms.
+                    return MockResponse()
+                        .setHeader("Content-Length", bytes.size)
+                        .setBody(Buffer().write(bytes))
+                        .throttleBody(16 * 1024L, 100, TimeUnit.MILLISECONDS)
+                }
+                return MockResponse()
+                    .setResponseCode(206)
+                    .setHeader("Content-Range", "bytes $offset-${bytes.size - 1}/${bytes.size}")
+                    .setBody(Buffer().write(bytes, offset, bytes.size - offset))
+            }
+        }
+        val id = VoiceModelId.LLM_QWEN3_1_7B
+        val mgr = ModelManager(context, http, Dispatchers.IO, catalog = mapOf(id to spec))
+        val download = launch(Dispatchers.IO) { mgr.download(id) }
+        mgr.state(id).first { it is ModelState.Downloading && it.bytes > 0 }
+
+        mgr.cancel(id)
+        download.join()
+
+        assertEquals(ModelState.Missing, mgr.state(id).value)
+        val part = File(context.filesDir, "voice/llm_qwen3_1_7b.part")
+        assertTrue("partial download kept", part.isFile && part.length() in 1 until bytes.size)
+
+        mgr.download(id)
+        assertNotNull(mgr.readyFile(id))
+        assertTrue(Regex("""^bytes=[1-9]\d*-$""").matches(requestedRange!!))
+    }
+
+    @Test
     fun readyFileIsNullForMissingModel() = runBlocking {
         val mgr = ModelManager(context, http, Dispatchers.IO)
         assertNull(mgr.readyFile(VoiceModelId.LLM_QWEN3_1_7B))

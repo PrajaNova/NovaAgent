@@ -10,11 +10,13 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -55,7 +57,12 @@ class ModelSlot(
 
     // Guarded by [lock].
     private var foreground = foreground
-    private var active = 0
+    private var evicting = 0
+    private val generations = mutableSetOf<Generation>()
+    private val activeCount = MutableStateFlow(0)
+    private var active: Int
+        get() = activeCount.value
+        set(v) { activeCount.value = v }
     private var transition: Deferred<Unit>? = null
     private var unloadTimer: Job? = null
     private var timerToken = 0L
@@ -72,20 +79,78 @@ class ModelSlot(
     fun generate(request: LlmRequest): Flow<String> = flow {
         var retried = false
         while (true) {
-            val model = lease()
             var emitted = false
             try {
-                model.generate(request).collect {
-                    emitted = true
-                    emit(it)
+                leased { model ->
+                    model.generate(request).collect {
+                        emitted = true
+                        emit(it)
+                    }
                 }
                 return@flow
             } catch (e: LlmError.GenerationFailed) {
-                if (emitted || retried || !model.needsReload) throw e
+                if (emitted || retried || !llm.needsReload || e.cause is Evicted) throw e
                 retried = true
-            } finally {
-                release()
             }
+        }
+    }
+
+    /**
+     * Runs [block] holding a lease, registered so [evict] can cancel it. An eviction surfaces as
+     * [LlmError.GenerationFailed] (the caller's own job stays active and shows a card); a cancelled
+     * caller or a downstream abort (`first()`) stays a plain cancellation.
+     */
+    private suspend fun leased(block: suspend (LocalLlm) -> Unit) {
+        val gen = Generation()
+        try {
+            coroutineScope {
+                gen.job = coroutineContext.job
+                synchronized(lock) { generations += gen }
+                try {
+                    val model = lease()
+                    try {
+                        block(model)
+                    } finally {
+                        release()
+                    }
+                } finally {
+                    synchronized(lock) { generations -= gen }
+                }
+            }
+        } catch (e: CancellationException) {
+            if (!gen.evicted) throw e
+            currentCoroutineContext().ensureActive()
+            throw LlmError.GenerationFailed(Evicted())
+        }
+    }
+
+    /**
+     * Unloads the model now and keeps it out while [block] runs (e.g. deleting the model file): any
+     * generation is cancelled (its caller gets [LlmError.GenerationFailed]), a load in progress is
+     * awaited and undone, and uses during [block] fail with [LlmError.NotDownloaded] instead of loading.
+     */
+    suspend fun <T> evict(block: suspend () -> T): T {
+        val running = synchronized(lock) {
+            evicting++
+            cancelUnloadTimer()
+            generations.toList()
+        }
+        try {
+            for (gen in running) {
+                gen.evicted = true
+                gen.job?.cancel()
+            }
+            activeCount.first { it == 0 } // no new leases start while evicting
+            while (true) {
+                val t = synchronized(lock) {
+                    transition ?: if (llm.loaded) newUnload().also { transition = it } else null
+                } ?: break
+                t.start()
+                t.join()
+            }
+            return block()
+        } finally {
+            synchronized(lock) { evicting-- }
         }
     }
 
@@ -126,6 +191,7 @@ class ModelSlot(
     private suspend fun lease(): LocalLlm {
         while (true) {
             val pending = synchronized(lock) {
+                if (evicting > 0) throw LlmError.NotDownloaded() // the model is being removed
                 cancelUnloadTimer()
                 val t = transition
                 when {
@@ -231,6 +297,14 @@ class ModelSlot(
         }
         _state.value = SlotState.Unloaded
     }
+
+    private class Generation {
+        var job: Job? = null
+        @Volatile var evicted = false
+    }
+
+    /** Why a generation stopped: [evict] removed the model. */
+    private class Evicted : CancellationException("The phone brain was removed")
 
     companion object {
         /** Unload after this long idle in the background. */

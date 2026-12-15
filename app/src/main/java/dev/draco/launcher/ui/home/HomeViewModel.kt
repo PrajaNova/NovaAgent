@@ -51,13 +51,17 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.DisposableHandle
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -284,6 +288,8 @@ data class HomeUiState(
     val relayHealth: RelayHealth = RelayHealth.DOWN,
     /** Some running turn shows an unanswered permission prompt: the thread stops following the bottom. */
     val permissionPending: Boolean = false,
+    /** Phone is the brain and its model isn't downloaded: the "Download the phone brain" chip. */
+    val phoneBrainNudge: Boolean = false,
 )
 
 class HomeViewModel(
@@ -303,6 +309,8 @@ class HomeViewModel(
     private val io: CoroutineDispatcher = Dispatchers.IO,
     private val uptimeMs: () -> Long = ::permissionClockMs,
     private val parseMarkdown: (String) -> List<MdBlock> = Markdown::parse,
+    /** True while the phone brain's model is neither downloaded nor downloading. */
+    phoneBrainMissing: Flow<Boolean> = flowOf(false),
 ) : ViewModel() {
 
     private data class Local(
@@ -353,9 +361,12 @@ class HomeViewModel(
             settingsRepository.settings,
             local,
             launchStats.ranked,
-            relayHealth,
-        ) { apps, settings, l, ranked, health ->
-            derive(apps, settings, l, ranked).copy(relayHealth = health)
+            combine(relayHealth, phoneBrainMissing, ::Pair),
+        ) { apps, settings, l, ranked, (health, missing) ->
+            derive(apps, settings, l, ranked).copy(
+                relayHealth = health,
+                phoneBrainNudge = missing && settings.brain == Brain.PHONE,
+            )
         }.flowOn(compute).stateIn(viewModelScope, SharingStarted.Eagerly, HomeUiState())
 
     private fun derive(apps: List<AppEntry>, settings: LauncherSettings, l: Local, ranked: List<String>): HomeUiState {
@@ -648,6 +659,21 @@ class HomeViewModel(
         supersedeInFlight()
         setAgentCard(turnId, AgentCard.Working(THINKING_TEXT), actionable = turnId)
         runTurn(turnId, stream.input, history)
+    }
+
+    private val _openPhoneBrainSettings = Channel<Unit>(Channel.CONFLATED)
+
+    /** Opens Settings scrolled to Phone brain (the download card's button and the agent bar chip). */
+    val openPhoneBrainSettings: Flow<Unit> = _openPhoneBrainSettings.receiveAsFlow()
+
+    fun onOpenPhoneBrainSettings() {
+        _openPhoneBrainSettings.trySend(Unit)
+    }
+
+    fun onFailureAction(action: TurnAction) {
+        when (action) {
+            TurnAction.OPEN_PHONE_BRAIN_SETTINGS -> onOpenPhoneBrainSettings()
+        }
     }
 
     /** The brain chip; saved to settings and used from the next turn on. */
@@ -1552,6 +1578,7 @@ class HomeViewModel(
                     systemActions = AppGraph.systemActions,
                     engine = AppGraph.turnEngine,
                     relayHealth = AppGraph.relayManager.health,
+                    phoneBrainMissing = AppGraph.phoneBrainMissing,
                 ) as T
         }
     }

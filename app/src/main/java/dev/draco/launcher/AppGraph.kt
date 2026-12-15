@@ -48,6 +48,13 @@ import dev.draco.launcher.notes.ReminderScheduler
 import dev.draco.launcher.settings.SettingsRepository
 import dev.draco.launcher.voice.models.ModelManager
 import dev.draco.launcher.voice.models.VoiceModelId
+import dev.draco.launcher.voice.models.ModelState
+import dev.draco.launcher.ui.home.PhoneBrainSettings
+import android.net.ConnectivityManager
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
 import dev.draco.launcher.brain.PhoneBrain
 import dev.draco.launcher.brain.llm.LiteRtEngineFactory
 import dev.draco.launcher.brain.llm.LiteRtLlm
@@ -220,6 +227,33 @@ object AppGraph {
         get() = synchronized(slotLock) {
             slot ?: slotFactory!!().also { slot = it }
         }
+
+    /** Qwen's download state, after the on-disk check (so the UI doesn't flash "Not downloaded"). */
+    private fun phoneBrainModelState(): Flow<ModelState> = flow {
+        modelManager.ready(VoiceModelId.LLM_QWEN3_1_7B)
+        emitAll(modelManager.state(VoiceModelId.LLM_QWEN3_1_7B))
+    }
+
+    /** Neither downloaded nor downloading: the agent bar shows "Download the phone brain". */
+    val phoneBrainMissing: Flow<Boolean>
+        get() = phoneBrainModelState().map { it is ModelState.Missing || it is ModelState.Failed }
+
+    /** Settings → Phone brain. */
+    val phoneBrainSettings: PhoneBrainSettings by lazy {
+        val id = VoiceModelId.LLM_QWEN3_1_7B
+        PhoneBrainSettings(
+            modelState = phoneBrainModelState(),
+            slotState = modelSlot.state,
+            freeSpaceOk = { modelManager.freeSpaceOk(id) },
+            download = { modelManager.download(id) },
+            cancelDownload = { modelManager.cancel(id) },
+            deleteModel = { modelManager.delete(id) },
+            evict = { block -> modelSlot.evict(block) },
+            // No network info → assume metered, so the user is asked rather than charged.
+            metered = { appContext.getSystemService(ConnectivityManager::class.java)?.isActiveNetworkMetered ?: true },
+            scope = agentScope,
+        )
+    }
 
     /** From [MainActivity.onStart]: keep the phone brain loaded while Draco is visible. */
     fun onAppForeground() = synchronized(slotLock) {
