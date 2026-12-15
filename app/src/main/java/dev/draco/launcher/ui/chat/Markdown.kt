@@ -14,6 +14,10 @@ sealed interface MdBlock {
     data object Rule : MdBlock
 }
 
+/** Stable wrapper around parsed [MdBlock]s so Compose can skip unchanged markdown bodies. */
+@Immutable
+data class MdBlockList(val items: List<MdBlock> = emptyList())
+
 /** Inline AST nodes inside blocks. */
 @Immutable
 sealed interface MdSpan {

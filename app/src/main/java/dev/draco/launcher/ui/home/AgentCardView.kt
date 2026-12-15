@@ -363,7 +363,7 @@ private fun StreamCardBody(
     var showThinking by rememberSaveable { mutableStateOf(false) }
     var progressExpanded by rememberSaveable { mutableStateOf(true) }
 
-    val statusLine = card.status ?: if (card.running && card.blocks.isEmpty() && card.permission == null && card.toolCard == null) "Working…" else null
+    val statusLine = card.status ?: if (card.running && card.blocks.items.isEmpty() && card.permission == null && card.toolCard == null) "Working…" else null
     if (statusLine != null) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (card.running) {
@@ -454,8 +454,8 @@ private fun StreamCardBody(
         Spacer(Modifier.height(10.dp))
     }
 
-    val hasVisibleText = card.blocks.isNotEmpty() || (!card.running && card.text.isNotBlank())
-    if (card.blocks.isNotEmpty()) {
+    val hasVisibleText = card.blocks.items.isNotEmpty() || (!card.running && card.text.isNotBlank())
+    if (card.blocks.items.isNotEmpty()) {
         MarkdownView(card.blocks)
     } else if (!card.running && card.text.isNotBlank()) {
         Text(card.text, color = g.fg, fontSize = 15.sp, lineHeight = 21.sp)

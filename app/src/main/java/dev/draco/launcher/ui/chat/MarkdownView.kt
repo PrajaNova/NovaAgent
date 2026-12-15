@@ -58,16 +58,16 @@ import kotlinx.coroutines.delay
 @Immutable
 private data class SpanList(val items: List<MdSpan>)
 
-/** Renders parsed [MdBlock] elements using the launcher's glass colors and typography. */
+/** Renders parsed [MdBlockList] elements using the launcher's glass colors and typography. */
 @Composable
-fun MarkdownView(blocks: List<MdBlock>, modifier: Modifier = Modifier) {
+fun MarkdownView(blocks: MdBlockList, modifier: Modifier = Modifier) {
     val g = LocalGlass.current
 
     Column(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        for (block in blocks) {
+        for (block in blocks.items) {
             when (block) {
                 is MdBlock.Paragraph -> RichSpansText(
                     spans = SpanList(block.spans),
