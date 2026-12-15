@@ -3,6 +3,7 @@ package dev.draco.launcher.brain.models
 import dev.draco.launcher.voice.models.DownloadException
 import dev.draco.launcher.voice.models.ModelState
 import dev.draco.launcher.voice.models.ResumableFetch
+import dev.draco.launcher.voice.models.deletePart
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
@@ -86,14 +87,15 @@ class LlmModels internal constructor(
         lock.withLock { inFlight[id]?.cancelAndJoin() }
     }
 
-    /** Stops any download and deletes the model's folder and `.part`. Call before [ModelRegistry.remove]. */
+    /** Stops any download and deletes the model's folder and `.part`; works after [ModelRegistry.remove] too. */
     suspend fun delete(id: String) {
-        val model = model(id) ?: return
+        if (!SAFE_ID.matches(id)) return
+        val folder = llmFolder(id)
         lock.withLock {
             inFlight[id]?.cancelAndJoin()
             withContext(io) {
-                File(rootDir, model.folder).deleteRecursively()
-                partFile(model).delete()
+                File(rootDir, folder).deleteRecursively()
+                deletePart(File(rootDir, "$folder.part"))
             }
             flow(id).value = ModelState.Missing
         }
@@ -116,7 +118,7 @@ class LlmModels internal constructor(
             val marker = if (model.sha256 != null) {
                 val hash = fetch.sha256(part)
                 if (!hash.equals(model.sha256, ignoreCase = true)) {
-                    part.delete()
+                    deletePart(part)
                     state.value = ModelState.Failed("SHA-256 mismatch", retryable = true)
                     return
                 }
@@ -124,7 +126,7 @@ class LlmModels internal constructor(
             } else {
                 val total = result.total
                 if (total == null) {
-                    part.delete()
+                    deletePart(part)
                     state.value = ModelState.Failed("The server didn't say how big the file is", retryable = true)
                     return
                 }
@@ -136,6 +138,7 @@ class LlmModels internal constructor(
                 dir.deleteRecursively()
                 dir.mkdirs()
                 Files.move(part.toPath(), File(dir, fileName(model)).toPath(), StandardCopyOption.REPLACE_EXISTING)
+                deletePart(part)
                 marker(dir).writeText(marker) // last: the marker is what makes it Ready
             }
             state.value = ModelState.Ready(File(rootDir, model.folder))
@@ -169,6 +172,7 @@ class LlmModels internal constructor(
 
     private companion object {
         const val HF_HOST = "huggingface.co"
+        val SAFE_ID = Regex("[A-Za-z0-9_-]+")
         const val VERIFIED_MARKER = ".verified"
         const val SPACE_MULTIPLIER = 1.1
         const val BYTES_PER_MIB = 1024.0 * 1024.0

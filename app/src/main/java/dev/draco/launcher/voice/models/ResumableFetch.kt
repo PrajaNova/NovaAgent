@@ -21,8 +21,18 @@ internal data class FetchResult(val total: Long?)
 
 internal class DownloadException(message: String, val retryable: Boolean) : IOException(message)
 
+/** Where [ResumableFetch] keeps the server's ETag / Last-Modified for a `.part`, sent as `If-Range` on resume. */
+internal fun validatorFile(part: File) = File(part.path + ".etag")
+
+/** Deletes a `.part` and its validator. */
+internal fun deletePart(part: File) {
+    part.delete()
+    validatorFile(part).delete()
+}
+
 /**
- * Downloads a URL into a `.part` file, resuming from the bytes already there with `Range`. Cancelling the
+ * Downloads a URL into a `.part` file, resuming from the bytes already there with `Range` and `If-Range`
+ * (so a changed file comes back whole with 200 instead of being joined onto the old bytes). Cancelling the
  * coroutine cancels the HTTP call and keeps the partial file.
  */
 internal class ResumableFetch(private val http: OkHttpClient, private val io: CoroutineDispatcher) {
@@ -39,11 +49,16 @@ internal class ResumableFetch(private val http: OkHttpClient, private val io: Co
     ): FetchResult = withContext(io) {
         part.parentFile?.mkdirs()
         var resumeFrom = if (part.isFile) part.length() else 0L
+        val validator = validatorFile(part)
         for (attempt in 0..1) {
             currentCoroutineContext().ensureActive()
             val req = Request.Builder().url(url).apply {
                 headers.forEach { (k, v) -> header(k, v) }
-                if (resumeFrom > 0L) header("Range", "bytes=$resumeFrom-")
+                if (resumeFrom > 0L) {
+                    header("Range", "bytes=$resumeFrom-")
+                    // ponytail: a .part without a validator (server sent neither) still resumes blind.
+                    validator.takeIf { it.isFile }?.readText()?.let { header("If-Range", it) }
+                }
             }.build()
             val call = http.newCall(req)
             var responseCompleted = false
@@ -59,7 +74,7 @@ internal class ResumableFetch(private val http: OkHttpClient, private val io: Co
                     try {
                         call.execute().use { resp ->
                             if (resp.code == 416 && resumeFrom > 0L && attempt == 0) {
-                                part.delete()
+                                deletePart(part)
                                 resumeFrom = 0L
                                 responseCompleted = true
                                 return@coroutineScope null
@@ -73,7 +88,7 @@ internal class ResumableFetch(private val http: OkHttpClient, private val io: Co
                             val isPartial = resp.code == 206
                             val range = if (isPartial) parseContentRange(resp.header("Content-Range")) else null
                             if (isPartial && (range == null || range.start != resumeFrom)) {
-                                part.delete()
+                                deletePart(part)
                                 if (attempt == 0 && resumeFrom > 0L) {
                                     resumeFrom = 0L
                                     responseCompleted = true
@@ -92,6 +107,12 @@ internal class ResumableFetch(private val http: OkHttpClient, private val io: Co
                                     ?: if (contentLength > 0L) resumeFrom + contentLength else null
                                 contentLength > 0L -> contentLength
                                 else -> null
+                            }
+                            if (!append) {
+                                // If-Range takes a strong ETag or a date; a weak ETag can't be used.
+                                val etag = resp.header("ETag")?.takeUnless { it.startsWith("W/") }
+                                val v = etag ?: resp.header("Last-Modified")
+                                if (v != null) validator.writeText(v) else validator.delete()
                             }
                             var written = if (append) resumeFrom else 0L
                             onProgress(written, total)

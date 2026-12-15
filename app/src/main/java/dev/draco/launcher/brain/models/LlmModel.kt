@@ -28,7 +28,9 @@ data class LlmModel(
 
 /** Folder under `files/voice/`. Qwen keeps the folder existing installs already have. */
 val LlmModel.folder: String
-    get() = if (id == BuiltInModels.QWEN.id) "llm_qwen3_1_7b" else "llm_$id"
+    get() = llmFolder(id)
+
+internal fun llmFolder(id: String): String = if (id == BuiltInModels.QWEN.id) "llm_qwen3_1_7b" else "llm_$id"
 
 object BuiltInModels {
     val QWEN = LlmModel(

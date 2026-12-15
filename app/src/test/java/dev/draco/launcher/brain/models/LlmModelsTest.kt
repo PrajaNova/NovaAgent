@@ -169,6 +169,42 @@ class LlmModelsTest {
         assertTrue(bytes.contentEquals(mm.readyFile(model.id)!!.readBytes()))
     }
 
+    @Test fun resumeAfterFileChangedRestarts() = runBlocking {
+        val old = ByteArray(64 * 1024).also(Random(4)::nextBytes)
+        val new = ByteArray(48 * 1024).also(Random(5)::nextBytes)
+        val model = add("https://example.com/m/changed.litertlm")
+        server.enqueue(
+            MockResponse().setBody(Buffer().write(old, 0, old.size / 2)).setHeader("Content-Length", old.size)
+                .setHeader("ETag", "\"a\"").setSocketPolicy(SocketPolicy.DISCONNECT_AT_END),
+        )
+        server.enqueue(MockResponse().setHeader("ETag", "\"b\"").setBody(Buffer().write(new)))
+        val mm = models()
+
+        mm.download(model.id)
+        assertNull(mm.readyFile(model.id))
+        mm.download(model.id)
+
+        server.takeRequest()
+        assertEquals("\"a\"", server.takeRequest().getHeader("If-Range"))
+        assertTrue(mm.state(model.id).value is ModelState.Ready)
+        assertTrue(new.contentEquals(mm.readyFile(model.id)!!.readBytes()))
+    }
+
+    @Test fun partialContentShortIsRetryable() = runBlocking {
+        val model = add("https://example.com/m/short206.litertlm")
+        server.enqueue(
+            MockResponse().setResponseCode(206).setHeader("Content-Range", "bytes 0-599/1000")
+                .setBody(Buffer().write(ByteArray(600))),
+        )
+        val mm = models()
+
+        mm.download(model.id)
+
+        val state = mm.state(model.id).value
+        assertTrue("got $state", state is ModelState.Failed && state.retryable)
+        assertEquals(600L, File(root, "llm_id0.part").length())
+    }
+
     @Test fun shortFileIsFailed() = runBlocking {
         val model = add("https://example.com/m/short.litertlm")
         server.enqueue(
@@ -240,6 +276,24 @@ class LlmModelsTest {
         assertFalse(File(root, "llm_id0.part").exists())
         assertEquals(ModelState.Missing, mm.state(model.id).value)
         assertNull(mm.readyFile(model.id))
+    }
+
+    @Test fun deleteWorksAfterRegistryRemove() = runBlocking {
+        val model = add("https://example.com/m/gone.litertlm")
+        server.enqueue(MockResponse().setBody("whole"))
+        val mm = models()
+        mm.download(model.id)
+        File(root, "llm_id0.part").writeText("leftover")
+        File(root, "llm_id0.part.etag").writeText("\"a\"")
+        registry.remove(model.id)
+
+        mm.delete(model.id)
+        mm.delete("../voice")
+
+        assertFalse(File(root, "llm_id0").exists())
+        assertFalse(File(root, "llm_id0.part").exists())
+        assertFalse(File(root, "llm_id0.part.etag").exists())
+        assertTrue(root.isDirectory)
     }
 
     @Test fun freeSpaceUsesKnownSize() = runBlocking {

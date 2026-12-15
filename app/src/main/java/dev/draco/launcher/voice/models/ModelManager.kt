@@ -161,7 +161,7 @@ class ModelManager(
             }
             withContext(io) {
                 modelDir(id).deleteRecursively()
-                partFile(id).delete()
+                deletePart(partFile(id))
                 tmpDir(id).deleteRecursively()
                 states.getValue(id).value = ModelState.Missing
             }
@@ -223,7 +223,7 @@ class ModelManager(
             val actualHash = fetch.sha256(part)
             currentCoroutineContext().ensureActive()
             if (!actualHash.equals(spec.sha256, ignoreCase = true)) {
-                part.delete()
+                deletePart(part)
                 tmp.deleteRecursively()
                 dest.deleteRecursively()
                 state.value = ModelState.Failed("SHA-256 mismatch", retryable = true)
@@ -262,7 +262,7 @@ class ModelManager(
             val sourceDir: File
             if (spec.archive) {
                 extractTarBz2(part, tmp, spec.keep, maxBytes = spec.approxBytes * MAX_EXTRACT_MULTIPLIER)
-                part.delete()
+                deletePart(part)
                 val children = tmp.listFiles()?.toList().orEmpty()
                 sourceDir = if (children.size == 1 && children[0].isDirectory && children[0].name != "espeak-ng-data") {
                     children[0]
@@ -283,7 +283,7 @@ class ModelManager(
             dest.deleteRecursively()
             throw e
         } catch (t: Throwable) {
-            part.delete()
+            deletePart(part)
             dest.deleteRecursively()
             throw t
         } finally {
