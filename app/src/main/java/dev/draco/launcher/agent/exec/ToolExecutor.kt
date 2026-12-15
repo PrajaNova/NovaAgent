@@ -15,6 +15,21 @@ import androidx.core.content.ContextCompat
 import dev.draco.launcher.agent.Risk
 import dev.draco.launcher.agent.ToolCall
 import dev.draco.launcher.agent.ToolRegistry
+import dev.draco.launcher.agent.tools.AndroidDeviceProbe
+import dev.draco.launcher.agent.tools.DeviceProbe
+import dev.draco.launcher.agent.tools.FindFiles
+import dev.draco.launcher.agent.tools.FindResult
+import dev.draco.launcher.agent.tools.RealShizuku
+import dev.draco.launcher.agent.tools.ReadFile
+import dev.draco.launcher.agent.tools.ReadResult
+import dev.draco.launcher.agent.tools.SHIZUKU_PERMISSION
+import dev.draco.launcher.agent.tools.ShizukuAccess
+import dev.draco.launcher.agent.tools.ShizukuState
+import dev.draco.launcher.agent.tools.describe
+import dev.draco.launcher.agent.tools.describeFound
+import dev.draco.launcher.agent.tools.toggleCommand
+import dev.draco.launcher.agent.tools.toggleLabel
+import dev.draco.launcher.agent.tools.toggleSettingsIntent
 import dev.draco.launcher.apps.AppActions
 import dev.draco.launcher.apps.AppRepository
 import dev.draco.launcher.apps.AppSearch
@@ -50,6 +65,25 @@ object ToolTexts {
     const val NO_NOTES = "No notes yet"
     const val SHOW_NOTES = "Show notes"
     const val TORCH_FAILED = "Couldn't switch the flashlight"
+    const val NEED_ALL_FILES = "Allow all files access so Draco can find and read your files"
+    const val NOT_SHARED = "I can only read files in shared storage (not Android/ or hidden folders)"
+    const val FILE_NOT_FOUND = "That file doesn't exist"
+    const val NO_PDF_TEXT = "Can't read PDF text: it has no text layer, is encrypted or is damaged"
+    const val TRUNCATED = "\n[truncated]"
+    const val DEVICE_INFO = "Check battery and storage"
+
+    fun findDesc(q: String) = "Find files: $q"
+    fun readDesc(path: String) = "Read ${path.substringAfterLast('/')}"
+    fun unsupportedFile(reason: String) = "Can't read that file: $reason"
+    fun toggleDesc(label: String, on: Boolean) = "Turn $label ${if (on) "on" else "off"}"
+    fun toggleDone(label: String, on: Boolean) = "$label ${if (on) "on" else "off"}"
+    fun toggleFailed(label: String) = "Couldn't switch $label"
+    fun toggleSettingsDesc(label: String, on: Boolean) =
+        "Open $label settings to turn it ${if (on) "on" else "off"} (Shizuku isn't running)"
+    fun toggleSettingsDone(label: String, on: Boolean) =
+        "Shizuku isn't running, so I opened $label settings: turn it ${if (on) "on" else "off"} there"
+    fun shizukuNotGranted(label: String) =
+        "To switch $label, Draco needs Shizuku access. Tap Allow to ask Shizuku, then try again."
 
     fun noAppCalled(name: String) = "No app called $name"
     fun noContact(who: String) = "No contact called $who"
@@ -123,6 +157,10 @@ class ToolExecutor(
     private val notes: NotesRepository,
     private val reminders: () -> ReminderScheduler,
     private val io: CoroutineDispatcher = Dispatchers.IO,
+    private val findFiles: FindFiles = FindFiles.create(context),
+    private val readFile: ReadFile = ReadFile.create(context),
+    private val device: DeviceProbe = AndroidDeviceProbe(context),
+    private val shizuku: ShizukuAccess = RealShizuku(),
 ) : StepExecutor {
     private val ctx = context.applicationContext
 
@@ -222,6 +260,12 @@ class ToolExecutor(
                 }
             }
             "remind" -> remind(a.getValue("text"), LocalDateTime.parse(a.getValue("at")), now)
+            "find_files" -> findStep(a.getValue("query"), a["folder"], a["kind"])
+            "read_file" -> readStep(a.getValue("path"))
+            "device_info" -> PreparedStep.Ready(ToolTexts.DEVICE_INFO, needsConfirm = false) {
+                withContext(io) { device.snapshot().describe() }
+            }
+            "toggle" -> toggleStep(a.getValue("setting"), a.getValue("on") == "true")
             else -> PreparedStep.Unavailable(ToolTexts.invalid("unknown tool ${call.tool}"))
         }
     }
@@ -312,6 +356,47 @@ class ToolExecutor(
         }
         return PreparedStep.Ready(ToolTexts.remindDesc(text, at), needsConfirm = false) {
             if (reminders().schedule(text, at, now)) ToolTexts.remindDone(at) else ToolTexts.TIME_PASSED
+        }
+    }
+
+    private suspend fun findStep(query: String, folder: String?, kind: String?): PreparedStep =
+        when (val r = withContext(io) { findFiles.find(query, folder, kind) }) {
+            FindResult.NeedsPermission ->
+                PreparedStep.Unavailable(ToolTexts.NEED_ALL_FILES, Manifest.permission.MANAGE_EXTERNAL_STORAGE)
+            is FindResult.Found -> PreparedStep.Ready(ToolTexts.findDesc(query), needsConfirm = false) {
+                describeFound(query, r.files)
+            }
+        }
+
+    private suspend fun readStep(path: String): PreparedStep =
+        when (val r = withContext(io) { readFile.read(path) }) {
+            is ReadResult.Text -> PreparedStep.Ready(ToolTexts.readDesc(path), needsConfirm = false) {
+                if (r.truncated) r.text + ToolTexts.TRUNCATED else r.text
+            }
+            ReadResult.Blocked -> PreparedStep.Unavailable(ToolTexts.NOT_SHARED)
+            ReadResult.NotFound -> PreparedStep.Unavailable(ToolTexts.FILE_NOT_FOUND)
+            ReadResult.NeedsPermission ->
+                PreparedStep.Unavailable(ToolTexts.NEED_ALL_FILES, Manifest.permission.MANAGE_EXTERNAL_STORAGE)
+            is ReadResult.Unsupported -> PreparedStep.Unavailable(
+                if (path.endsWith(".pdf", ignoreCase = true)) ToolTexts.NO_PDF_TEXT else ToolTexts.unsupportedFile(r.reason),
+            )
+        }
+
+    /** Always a confirm card; Shizuku if granted, else the settings page. Never asks Shizuku without a tap. */
+    private fun toggleStep(setting: String, on: Boolean): PreparedStep {
+        val label = toggleLabel(setting)
+        return when (shizuku.state()) {
+            ShizukuState.READY -> PreparedStep.Ready(ToolTexts.toggleDesc(label, on), needsConfirm = true) {
+                val ok = withContext(io) { shizuku.run(toggleCommand(setting, on)) }
+                if (ok) ToolTexts.toggleDone(label, on) else ToolTexts.toggleFailed(label)
+            }
+            ShizukuState.NOT_GRANTED -> PreparedStep.Unavailable(ToolTexts.shizukuNotGranted(label), SHIZUKU_PERMISSION)
+            ShizukuState.UNAVAILABLE -> intentStep(
+                toggleSettingsIntent(setting),
+                ToolTexts.toggleSettingsDesc(label, on),
+                ToolTexts.toggleSettingsDone(label, on),
+                needsConfirm = true,
+            )
         }
     }
 

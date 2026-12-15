@@ -1055,9 +1055,20 @@ class HomeViewModel(
                     finishActiveTool(turnId, input)
                 } else {
                     val text = runMcpSteps(listOf(step), fallback = step.description)
+                    attachFileCards(turnId, input, text)
                     completeActiveTool(turnId, input, pending, McpToolResult(text, isError = false))
                 }
             }
+        }
+    }
+
+    /** Shared-storage paths in a tool result (e.g. find_files) show as file cards on the turn. */
+    private suspend fun attachFileCards(turnId: Long, input: String, text: String) {
+        val files = withContext(io) { extractFileCardsFromText(text) }
+        if (files.isEmpty()) return
+        updateStream(turnId, input) { s ->
+            val have = s.media.mapNotNull { (it as? ChatMedia.File)?.model?.path?.let(::normalizedPathKey) }.toSet()
+            s.copy(media = s.media + files.filter { normalizedPathKey(it.path) !in have }.map { ChatMedia.File(it) })
         }
     }
 
@@ -1185,12 +1196,17 @@ class HomeViewModel(
             AgentCard.Answer(outcome.text, outcome.source, outcome.canAskCloud, cloudName, input)
         }
         is AgentOutcome.Failure -> AgentCard.Fallback(outcome.message, input)
-        is AgentOutcome.Actions -> resolveSteps(input, toolExecutor.prepare(outcome.calls, clock()))
+        is AgentOutcome.Actions -> resolveSteps(
+            input,
+            toolExecutor.prepare(outcome.calls, clock()),
+            cancelPrimary = outcome.calls.any { it.tool in AGENT_CONFIRM_TOOLS },
+        )
     }
 
     private suspend fun resolveSteps(
         input: String,
         steps: List<PreparedStep>,
+        cancelPrimary: Boolean = false,
     ): AgentCard {
         val unavailPerm = steps.filterIsInstance<PreparedStep.Unavailable>().firstOrNull { it.permission != null }
         if (unavailPerm != null) {
@@ -1214,7 +1230,7 @@ class HomeViewModel(
         }
         val ready = steps.filterIsInstance<PreparedStep.Ready>()
         if (ready.any { it.needsConfirm }) {
-            return AgentCard.Confirm(ready.map { it.description }, ready)
+            return AgentCard.Confirm(ready.map { it.description }, ready, cancelPrimary = cancelPrimary)
         }
         val texts = toolExecutor.runAll(ready)
         return AgentCard.Done(texts.filter { it.isNotBlank() }.joinToString("\n"))
@@ -1478,7 +1494,7 @@ class HomeViewModel(
         private const val USER_CANCELLED = "User cancelled"
         private const val TOOL_FAILED_TEXT = "Something went wrong"
         private const val NO_REPLY_TEXT = "No reply"
-        private val AGENT_CONFIRM_TOOLS = setOf("call", "message", "delete_note")
+        private val AGENT_CONFIRM_TOOLS = setOf("call", "message", "delete_note", "toggle")
 
         /** After cancel(), give the engine this long to end the flow before dropping the collector. */
         private const val STOP_BACKSTOP_MS = 5_000L

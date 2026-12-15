@@ -1,0 +1,202 @@
+package dev.draco.launcher.agent.exec
+
+import android.Manifest
+import android.app.Application
+import android.content.ComponentName
+import android.content.Intent
+import android.content.IntentFilter
+import android.provider.Settings
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import dev.draco.launcher.agent.ToolCall
+import dev.draco.launcher.agent.ToolRegistry
+import dev.draco.launcher.agent.exec.PreparedStep.Ready
+import dev.draco.launcher.agent.exec.PreparedStep.Unavailable
+import dev.draco.launcher.agent.tools.DeviceSnapshot
+import dev.draco.launcher.agent.tools.FindFiles
+import dev.draco.launcher.agent.tools.ReadFile
+import dev.draco.launcher.agent.tools.SHIZUKU_PERMISSION
+import dev.draco.launcher.agent.tools.ShizukuAccess
+import dev.draco.launcher.agent.tools.ShizukuState
+import dev.draco.launcher.apps.AppActions
+import dev.draco.launcher.apps.AppEntry
+import dev.draco.launcher.apps.AppRepository
+import dev.draco.launcher.apps.FakeAppSource
+import dev.draco.launcher.notes.NotesDb
+import dev.draco.launcher.notes.NotesRepository
+import dev.draco.launcher.notes.ReminderScheduler
+import java.io.File
+import java.time.LocalDateTime
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.test.runTest
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+
+@RunWith(RobolectricTestRunner::class)
+class PhoneToolsExecutorTest {
+    @get:Rule val tmp = TemporaryFolder()
+
+    private val app: Application = ApplicationProvider.getApplicationContext()
+    private val now = LocalDateTime.of(2026, 12, 15, 10, 0)
+    private lateinit var db: NotesDb
+    private lateinit var root: File
+    private var access = true
+
+    private class FakeShizuku(var state: ShizukuState, var ok: Boolean = true) : ShizukuAccess {
+        val ran = mutableListOf<List<String>>()
+        var requested = 0
+        override fun state() = state
+        override fun run(command: List<String>): Boolean { ran += command; return ok }
+        override fun requestPermission(onResult: (Boolean) -> Unit) { requested++ }
+    }
+
+    private val shizuku = FakeShizuku(ShizukuState.READY)
+
+    private val noActions = object : AppActions {
+        override fun launch(app: AppEntry) = Unit
+        override fun openInfo(app: AppEntry) = Unit
+        override fun uninstall(app: AppEntry) = Unit
+    }
+
+    private lateinit var exec: ToolExecutor
+
+    @Before fun setUp() {
+        root = tmp.newFolder("emulated0")
+        db = Room.inMemoryDatabaseBuilder(app, NotesDb::class.java).allowMainThreadQueries().build()
+        val repo = AppRepository(FakeAppSource(emptyList()), CoroutineScope(Dispatchers.Unconfined), Dispatchers.Unconfined)
+        exec = ToolExecutor(
+            context = app,
+            registry = ToolRegistry(),
+            apps = repo,
+            appActions = noActions,
+            contacts = ContactResolver(app),
+            system = SystemActions(app),
+            notes = NotesRepository(db.dao()) { 1L },
+            reminders = { error("unused") },
+            io = Dispatchers.Unconfined,
+            findFiles = FindFiles(root = { root }, hasAccess = { access }, query = { null }),
+            readFile = ReadFile(root = { root }, hasAccess = { access }, pdfText = { _, _ -> null }),
+            device = { DeviceSnapshot(50, false, null, null, null, null, "16", "Pixel") },
+            shizuku = shizuku,
+        )
+    }
+
+    @After fun tearDown() = db.close()
+
+    private suspend fun one(tool: String, vararg args: Pair<String, String>) =
+        exec.prepare(listOf(ToolCall(tool, mapOf(*args))), now).single()
+
+    private fun handles(action: String) {
+        val cn = ComponentName("handler.${action.hashCode()}", "Main")
+        val pm = shadowOf(app.packageManager)
+        pm.addActivityIfNotPresent(cn)
+        pm.addIntentFilterForActivity(cn, IntentFilter(action).apply { addCategory(Intent.CATEGORY_DEFAULT) })
+    }
+
+    // --- read-only tools: no confirm card ---
+
+    @Test fun findFilesRunsWithoutConfirm() = runTest {
+        val s = one("find_files", "query" to "invoice") as Ready
+        assertFalse(s.needsConfirm)
+        assertTrue(exec.runAll(listOf(s)).single().contains("No files"))
+    }
+
+    @Test fun findFilesWithoutAccessAsksForAllFiles() = runTest {
+        access = false
+        val s = one("find_files", "query" to "invoice") as Unavailable
+        assertEquals(Manifest.permission.MANAGE_EXTERNAL_STORAGE, s.permission)
+    }
+
+    @Test fun readFileReturnsTextWithoutConfirm() = runTest {
+        File(root, "Documents").mkdirs()
+        val f = File(root, "Documents/a.md").apply { writeText("# hi") }
+        val s = one("read_file", "path" to f.path) as Ready
+        assertFalse(s.needsConfirm)
+        assertEquals("# hi", exec.runAll(listOf(s)).single())
+    }
+
+    @Test fun readFileMarksTruncation() = runTest {
+        File(root, "Download").mkdirs()
+        val f = File(root, "Download/big.txt").apply { writeText("z".repeat(9000)) }
+        val out = exec.runAll(listOf(one("read_file", "path" to f.path) as Ready)).single()
+        assertTrue(out.endsWith(ToolTexts.TRUNCATED))
+    }
+
+    @Test fun readFileOutsideGateIsRefusedWithoutPermissionPrompt() = runTest {
+        val outside = tmp.newFile("x.txt").apply { writeText("secret") }
+        val s = one("read_file", "path" to outside.path) as Unavailable
+        assertNull(s.permission)
+        assertEquals(ToolTexts.NOT_SHARED, s.message)
+    }
+
+    @Test fun readFileWithoutAccessAsksForAllFiles() = runTest {
+        access = false
+        val s = one("read_file", "path" to "${root.path}/Download/a.txt") as Unavailable
+        assertEquals(Manifest.permission.MANAGE_EXTERNAL_STORAGE, s.permission)
+    }
+
+    @Test fun pdfWithoutTextSaysSo() = runTest {
+        File(root, "Download").mkdirs()
+        val f = File(root, "Download/scan.pdf").apply { writeText("%PDF") }
+        assertEquals(ToolTexts.NO_PDF_TEXT, (one("read_file", "path" to f.path) as Unavailable).message)
+    }
+
+    @Test fun deviceInfoRunsWithoutConfirm() = runTest {
+        val s = one("device_info") as Ready
+        assertFalse(s.needsConfirm)
+        assertTrue(exec.runAll(listOf(s)).single().contains("50%"))
+    }
+
+    // --- toggle: always a confirm card ---
+
+    @Test fun toggleWithShizukuConfirmsThenRunsCommand() = runTest {
+        val s = one("toggle", "setting" to "wifi", "on" to "false") as Ready
+        assertTrue(s.needsConfirm)
+        assertTrue(shizuku.ran.isEmpty()) // nothing runs before the tap
+        assertEquals("Wi-Fi off", exec.runAll(listOf(s)).single())
+        assertEquals(listOf(listOf("svc", "wifi", "disable")), shizuku.ran)
+    }
+
+    @Test fun toggleShizukuFailureIsReported() = runTest {
+        shizuku.ok = false
+        val s = one("toggle", "setting" to "dark_mode", "on" to "true") as Ready
+        assertEquals(ToolTexts.toggleFailed("Dark mode"), exec.runAll(listOf(s)).single())
+    }
+
+    @Test fun toggleWithoutShizukuConfirmsThenOpensSettingsPanel() = runTest {
+        shizuku.state = ShizukuState.UNAVAILABLE
+        handles(Settings.Panel.ACTION_WIFI)
+        val s = one("toggle", "setting" to "wifi", "on" to "true") as Ready
+        assertTrue(s.needsConfirm)
+        val out = exec.runAll(listOf(s)).single()
+        assertTrue(out, out.contains("Shizuku"))
+        assertEquals(Settings.Panel.ACTION_WIFI, shadowOf(app).nextStartedActivity.action)
+        assertTrue(shizuku.ran.isEmpty())
+    }
+
+    @Test fun toggleNotGrantedShowsShizukuCardAndNeverRequestsSilently() = runTest {
+        shizuku.state = ShizukuState.NOT_GRANTED
+        val s = one("toggle", "setting" to "bluetooth", "on" to "true") as Unavailable
+        assertEquals(SHIZUKU_PERMISSION, s.permission)
+        assertTrue(s.message.contains("Shizuku"))
+        assertEquals(0, shizuku.requested)
+    }
+
+    @Test fun toggleArgsAreValidated() = runTest {
+        assertTrue(one("toggle", "setting" to "airplane", "on" to "true") is Unavailable)
+        assertTrue(one("toggle", "setting" to "wifi", "on" to "maybe") is Unavailable)
+        assertTrue(one("toggle", "setting" to "wifi") is Unavailable)
+        assertTrue(shizuku.ran.isEmpty())
+    }
+}

@@ -26,3 +26,8 @@
 # consumer rules. Release/R8 behaviour is not yet verified on device.
 -keep class com.google.ai.edge.litertlm.** { *; }
 -keep class com.google.ai.edge.litert.** { *; }
+
+# Phone tools. Toggle runs `svc`/`cmd` through Shizuku's private newProcess (reflection, see Toggle.kt).
+-keepclassmembers class rikka.shizuku.Shizuku { *** newProcess(...); }
+# PdfBox-Android: JPEG2000 decoder is optional; BouncyCastle is excluded (encrypted PDFs aren't read).
+-dontwarn com.gemalto.jp2.**

@@ -444,7 +444,7 @@ internal fun manageAllFilesIntent(packageName: String): Intent =
         Uri.parse("package:$packageName"),
     ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
-private fun openManageAllFiles(context: Context) {
+internal fun openManageAllFiles(context: Context) {
     if (context.tryStart(manageAllFilesIntent(context.packageName))) return
     context.tryStart(
         Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),

@@ -20,6 +20,7 @@ import dev.draco.launcher.agent.exec.AssistantHandoff
 import dev.draco.launcher.agent.exec.ContactOption
 import dev.draco.launcher.agent.exec.PreparedStep
 import dev.draco.launcher.agent.exec.StepExecutor
+import dev.draco.launcher.agent.tools.SHIZUKU_PERMISSION
 import dev.draco.launcher.apps.AppActions
 import dev.draco.launcher.apps.AppEntry
 import dev.draco.launcher.apps.AppRepository
@@ -29,6 +30,7 @@ import dev.draco.launcher.apps.appEntryOf
 import dev.draco.launcher.settings.Brain
 import dev.draco.launcher.settings.CloudProvider
 import dev.draco.launcher.settings.SettingsRepository
+import dev.draco.launcher.ui.chat.ChatMedia
 import dev.draco.launcher.ui.chat.Markdown
 import dev.draco.launcher.ui.chat.MdBlock
 import dev.draco.launcher.ui.chat.MdBlockList
@@ -2112,5 +2114,58 @@ class HomeViewModelAgentTest {
         vm.onConfirm(turn); runCurrent()
         assertEquals(listOf("Texting Mom"), executor.ran)
         assertEquals(McpToolResult("Texting Mom", isError = false), reply.await())
+    }
+
+    // --- Draco-native phone tools ---
+
+    @Test fun toggleFromAgentIsCancelPrimaryConfirm() = runTest(dispatcher) {
+        val script = engine.script("wifi off")
+        val vm = vm()
+        val turn = send(vm, "wifi off")
+        executor.nextPrepare = { listOf(PreparedStep.Ready("Turn Wi-Fi off", needsConfirm = true) { "Wi-Fi off" }) }
+        val reply = CompletableDeferred<McpToolResult>()
+        script.send(TurnEvent.ToolRequest(turn, ToolCall("toggle", mapOf("setting" to "wifi", "on" to "false")), reply))
+        runCurrent()
+        val confirm = (vm.cardOf(turn) as AgentCard.Stream).toolCard as AgentCard.Confirm
+        assertTrue(confirm.cancelPrimary)
+        vm.onConfirm(turn); runCurrent() // inside the 600 ms guard: ignored
+        assertTrue(executor.ran.isEmpty())
+        confirmTool(vm, turn); runCurrent()
+        assertEquals(McpToolResult("Wi-Fi off", isError = false), reply.await())
+    }
+
+    @Test fun localToggleConfirmIsCancelPrimary() = runTest(dispatcher) {
+        router.nextRoute = { _, _, _ ->
+            AgentOutcome.Actions(listOf(ToolCall("toggle", mapOf("setting" to "wifi", "on" to "false"))), Source.LOCAL)
+        }
+        executor.nextPrepare = { listOf(PreparedStep.Ready("Turn Wi-Fi off", needsConfirm = true) { "Wi-Fi off" }) }
+        val vm = vm()
+        vm.onQueryChange("wifi off"); runCurrent()
+        vm.onSubmit(); runCurrent()
+        assertTrue((vm.state.value.card as AgentCard.Confirm).cancelPrimary)
+        assertTrue(executor.ran.isEmpty())
+    }
+
+    @Test fun findFilesResultBecomesFileCards() = runTest(dispatcher) {
+        val script = engine.script("find pdf")
+        val vm = vm()
+        val turn = send(vm, "find pdf")
+        val found = "Found 1 file:\n• a.pdf — /storage/emulated/0/Download/a.pdf (2 KB)"
+        executor.nextPrepare = { listOf(PreparedStep.Ready("Find files", needsConfirm = false) { found }) }
+        val reply = CompletableDeferred<McpToolResult>()
+        script.send(TurnEvent.ToolRequest(turn, ToolCall("find_files", mapOf("query" to "a")), reply))
+        runCurrent()
+        assertEquals(McpToolResult(found, isError = false), reply.await())
+        val media = (vm.cardOf(turn) as AgentCard.Stream).media
+        assertEquals(listOf("/storage/emulated/0/Download/a.pdf"), media.map { (it as ChatMedia.File).model.path })
+    }
+
+    @Test fun specialPermissionsAreNeverAutoPrompted() = runTest(dispatcher) {
+        for (perm in listOf(SHIZUKU_PERMISSION, Manifest.permission.MANAGE_EXTERNAL_STORAGE)) {
+            val item = ThreadItem.AgentItem(1L, AgentCard.NeedsPermission(perm, "msg", "in", requestSeq = 1L))
+            assertNull(autoPromptKey(item))
+        }
+        val contacts = ThreadItem.AgentItem(1L, AgentCard.NeedsPermission(Manifest.permission.READ_CONTACTS, "m", "in", 1L))
+        assertNotNull(autoPromptKey(contacts))
     }
 }
