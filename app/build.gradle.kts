@@ -1,3 +1,9 @@
+import java.net.URI
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -52,15 +58,24 @@ kotlin {
     jvmToolchain(17)
 }
 
-val sherpaAar = file("libs/sherpa-onnx-static-link-onnxruntime-2.0.4.aar")
-if (!sherpaAar.exists()) {
-    throw GradleException(
-        "Missing ${sherpaAar.path}. Run ./scripts/fetch-sherpa-aar.sh to download and verify it."
-    )
+// sherpa-onnx AAR: not committed. fetchSherpaAar downloads it and verifies the size + SHA-256
+// pinned in gradle/sherpa-aar.properties (shared with scripts/fetch-sherpa-aar.sh).
+val sherpaProps = Properties().apply {
+    rootProject.file("gradle/sherpa-aar.properties").inputStream().use { load(it) }
 }
+val sherpaAar = file("libs/${sherpaProps.getProperty("file")}")
+
+val fetchSherpaAar = tasks.register<FetchVerifiedFile>("fetchSherpaAar") {
+    description = "Downloads the sherpa-onnx AAR into app/libs/ and verifies its pinned SHA-256."
+    url.set(sherpaProps.getProperty("url"))
+    expectedSize.set(sherpaProps.getProperty("size").toLong())
+    expectedSha256.set(sherpaProps.getProperty("sha256"))
+    output.set(sherpaAar)
+}
+tasks.named("preBuild") { dependsOn(fetchSherpaAar) }
 
 dependencies {
-    implementation(files(sherpaAar))
+    implementation(files(sherpaAar).builtBy(fetchSherpaAar))
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
     implementation(platform(libs.androidx.compose.bom))
@@ -94,4 +109,53 @@ dependencies {
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.androidx.test.ext.junit)
     androidTestImplementation(libs.junit)
+}
+
+/**
+ * Downloads [url] to [output] via a temp file, verifying [expectedSize] and [expectedSha256] before an
+ * atomic move. Skips the download when [output] already verifies; fails (deleting the temp) on mismatch.
+ */
+abstract class FetchVerifiedFile : DefaultTask() {
+    @get:Input abstract val url: Property<String>
+    @get:Input abstract val expectedSize: Property<Long>
+    @get:Input abstract val expectedSha256: Property<String>
+    @get:OutputFile abstract val output: RegularFileProperty
+
+    @TaskAction
+    fun fetch() {
+        val dest = output.get().asFile
+        if (dest.isFile && mismatch(dest) == null) return
+        dest.parentFile.mkdirs()
+        val tmp = File(temporaryDir, "${dest.name}.part")
+        try {
+            logger.lifecycle("Downloading ${url.get()}")
+            URI(url.get()).toURL().openStream().use { input ->
+                tmp.outputStream().use { input.copyTo(it) }
+            }
+            mismatch(tmp)?.let { throw GradleException("Downloaded ${dest.name} failed verification: $it") }
+            Files.move(
+                tmp.toPath(), dest.toPath(),
+                StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE,
+            )
+        } finally {
+            tmp.delete()
+        }
+    }
+
+    /** Returns a description of the mismatch, or null when [file] matches the pinned size and hash. */
+    private fun mismatch(file: File): String? {
+        val size = file.length()
+        if (size != expectedSize.get()) return "size $size, expected ${expectedSize.get()}"
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buf = ByteArray(1 shl 16)
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                digest.update(buf, 0, n)
+            }
+        }
+        val sha = digest.digest().joinToString("") { "%02x".format(it) }
+        return if (sha == expectedSha256.get()) null else "SHA-256 $sha, expected ${expectedSha256.get()}"
+    }
 }

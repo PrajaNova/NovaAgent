@@ -29,6 +29,7 @@ sealed interface DetectorEvent {
 /**
  * Segments a stream of fixed-duration audio frames into speech utterances with onset hysteresis,
  * pre-roll retention, end-of-speech silence detection, and a hard maximum utterance cap.
+ * Not thread-safe: feed it from one coroutine/thread (the [MicCapture] collector, not its audio thread).
  */
 class SpeechDetector(
     private val vad: VadEngine,
@@ -59,14 +60,21 @@ class SpeechDetector(
     private var activeFrames = 0
     private var silenceFrames = 0
 
-    fun feed(samples: FloatArray): DetectorEvent? {
-        if (samples.isEmpty()) return null
-        val frame = samples.copyOf()
-        val isSpeech = vad.accept(frame)
+    /**
+     * Processes one frame and returns its events: always a [DetectorEvent.Level] first (so a UI meter
+     * moves on every frame), followed by [DetectorEvent.SpeechStart] or [DetectorEvent.SpeechEnd]
+     * when this frame crosses a boundary. The detector keeps a reference to [samples] (no copy), so
+     * the caller must not reuse or mutate the array after feeding it; [MicCapture] allocates a
+     * fresh array per frame.
+     */
+    fun feed(samples: FloatArray): List<DetectorEvent> {
+        if (samples.isEmpty()) return emptyList()
+        val level = DetectorEvent.Level(rms(samples))
+        val isSpeech = vad.accept(samples)
 
         if (!inSpeech) {
             if (isSpeech) {
-                candidate.add(frame)
+                candidate.add(samples)
                 if (candidate.size >= startFrames) {
                     inSpeech = true
                     utterance.addAll(preRoll)
@@ -75,19 +83,19 @@ class SpeechDetector(
                     silenceFrames = 0
                     preRoll.clear()
                     candidate.clear()
-                    return DetectorEvent.SpeechStart
+                    return listOf(level, DetectorEvent.SpeechStart)
                 }
             } else {
                 if (candidate.isNotEmpty()) {
                     candidate.forEach(::pushPreRoll)
                     candidate.clear()
                 }
-                pushPreRoll(frame)
+                pushPreRoll(samples)
             }
-            return null
+            return listOf(level)
         }
 
-        utterance.add(frame)
+        utterance.add(samples)
         activeFrames++
         if (isSpeech) {
             silenceFrames = 0
@@ -98,10 +106,10 @@ class SpeechDetector(
         if (silenceFrames >= endSilenceFrames || activeFrames >= maxUtteranceFrames) {
             val audio = flatten(utterance)
             reset()
-            return DetectorEvent.SpeechEnd(audio)
+            return listOf(level, DetectorEvent.SpeechEnd(audio))
         }
 
-        return DetectorEvent.Level(rms(frame))
+        return listOf(level)
     }
 
     fun reset() {

@@ -1,13 +1,26 @@
 #!/usr/bin/env bash
+# Optional manual fetch; the Gradle build runs the equivalent fetchSherpaAar task automatically.
 set -euo pipefail
 
-VERSION="2.0.4"
-AAR_NAME="sherpa-onnx-static-link-onnxruntime-${VERSION}.aar"
-URL="https://github.com/k2-fsa/sherpa-onnx/releases/download/v${VERSION}/${AAR_NAME}"
-EXPECTED_SHA256="0a8a733aeec4da28f0a22375606ee1c7d8b9c7125babd707a9a0d4e3a3975087"
-EXPECTED_SIZE="42076452"
-
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+PROPS="${ROOT_DIR}/gradle/sherpa-aar.properties"
+
+# Pinned values live only in gradle/sherpa-aar.properties (also read by app/build.gradle.kts).
+prop() {
+    local value
+    value="$(grep -E "^$1=" "$PROPS" | head -n1 | cut -d= -f2-)"
+    if [[ -z "$value" ]]; then
+        echo "Error: missing '$1' in ${PROPS}" >&2
+        exit 1
+    fi
+    printf '%s' "$value"
+}
+
+AAR_NAME="$(prop file)"
+URL="$(prop url)"
+EXPECTED_SHA256="$(prop sha256)"
+EXPECTED_SIZE="$(prop size)"
+
 DEST_DIR="${ROOT_DIR}/app/libs"
 DEST_FILE="${DEST_DIR}/${AAR_NAME}"
 

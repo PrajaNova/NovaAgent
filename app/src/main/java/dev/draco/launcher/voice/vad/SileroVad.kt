@@ -8,6 +8,10 @@ import java.io.File
 /**
  * [VadEngine] backed by sherpa-onnx's Silero VAD model on 16 kHz mono 512-sample (32 ms) frames.
  * Uses `Vad.compute` for raw frame probability so [SpeechDetector] owns onset/hangover timing.
+ *
+ * Not thread-safe: the underlying native Silero state is recurrent, so [accept], [reset] and [close]
+ * must all be called from a single thread (the same one feeding [SpeechDetector]), and never after
+ * [close]. Construction loads the native sherpa-onnx library.
  */
 class SileroVad(
     modelDir: File,
@@ -49,19 +53,19 @@ class SileroVad(
         vad.release()
     }
 
-    private fun resolveModelFile(modelDir: File): File {
-        val preferred = listOf("silero_vad.int8.onnx", "silero_vad.onnx")
-            .map { File(modelDir, it) }
-            .firstOrNull { it.isFile }
-        val fallback = preferred ?: modelDir.listFiles()
-            ?.firstOrNull { it.isFile && it.extension.equals("onnx", ignoreCase = true) }
-        return requireNotNull(fallback) {
-            "No Silero VAD .onnx model found in ${modelDir.absolutePath}"
-        }
-    }
-
     companion object {
         const val SAMPLE_RATE = 16_000
         const val WINDOW_SIZE = 512
+
+        /** Accepted model filenames, in preference order (ModelManager installs the int8 one). */
+        val MODEL_FILES = listOf("silero_vad.int8.onnx", "silero_vad.onnx")
+
+        /** Returns the Silero model in [modelDir]; other .onnx files are never accepted. */
+        internal fun resolveModelFile(modelDir: File): File {
+            val model = MODEL_FILES.map { File(modelDir, it) }.firstOrNull { it.isFile }
+            return requireNotNull(model) {
+                "No Silero VAD model (${MODEL_FILES.joinToString(" or ")}) in ${modelDir.absolutePath}"
+            }
+        }
     }
 }

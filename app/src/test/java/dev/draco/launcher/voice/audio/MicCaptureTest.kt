@@ -3,9 +3,10 @@ package dev.draco.launcher.voice.audio
 import android.Manifest
 import android.app.Application
 import android.media.AudioRecord
+import android.os.Process
 import androidx.test.core.app.ApplicationProvider
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
@@ -26,20 +27,24 @@ class MicCaptureTest {
 
     private lateinit var app: Application
 
+    /** Serves [chunks] then reports a dead object (mic lost). Reads happen on the audio thread. */
     private class FakeAudioInput(
         private val chunks: ArrayDeque<ShortArray>,
-        private val onChunkRead: () -> Unit = {},
     ) : MicCapture.AudioInput {
-        var stopped = false
+        @Volatile var stopped = false
             private set
-        var released = false
+        @Volatile var released = false
             private set
+        val exhausted = CompletableDeferred<Unit>()
 
         private var offsetInChunk = 0
 
         override fun read(buffer: ShortArray, offset: Int, size: Int): Int {
             while (true) {
-                val head = chunks.firstOrNull() ?: return AudioRecord.ERROR_DEAD_OBJECT
+                val head = chunks.firstOrNull() ?: run {
+                    exhausted.complete(Unit)
+                    return AudioRecord.ERROR_DEAD_OBJECT
+                }
                 val available = head.size - offsetInChunk
                 if (available <= 0) {
                     chunks.removeFirst()
@@ -53,7 +58,6 @@ class MicCaptureTest {
                     chunks.removeFirst()
                     offsetInChunk = 0
                 }
-                onChunkRead()
                 return toCopy
             }
         }
@@ -67,6 +71,35 @@ class MicCaptureTest {
         }
     }
 
+    /** Endless frames filled with [sample]; [silencedAfter] frames later reports client silencing. */
+    private class EndlessInput(
+        private val sample: Short,
+        private val silencedAfter: Int = Int.MAX_VALUE,
+    ) : MicCapture.AudioInput {
+        @Volatile var stopped = false
+        @Volatile var released = false
+        val reads = AtomicInteger()
+
+        override val isSilenced: Boolean get() = reads.get() >= silencedAfter
+
+        override fun read(buffer: ShortArray, offset: Int, size: Int): Int {
+            buffer.fill(sample, offset, offset + size)
+            reads.incrementAndGet()
+            Thread.sleep(1)
+            return size
+        }
+
+        override fun stop() {
+            stopped = true
+        }
+
+        override fun release() {
+            released = true
+        }
+    }
+
+    private fun frames(n: Int, value: (Int) -> Short) = ArrayDeque(List(n) { i -> ShortArray(512) { value(i) } })
+
     @Before
     fun setUp() {
         app = ApplicationProvider.getApplicationContext()
@@ -77,19 +110,15 @@ class MicCaptureTest {
     fun permissionDeniedThrowsTypedError() = runBlocking {
         Shadows.shadowOf(app).denyPermissions(Manifest.permission.RECORD_AUDIO)
         var factoryCalled = false
-        val mic = MicCapture(
-            context = app,
-            io = Dispatchers.Unconfined,
-            audioInputFactory = {
-                factoryCalled = true
-                error("Factory must not be called without RECORD_AUDIO")
-            },
-        )
+        val mic = MicCapture(app, audioInputFactory = {
+            factoryCalled = true
+            error("Factory must not be called without RECORD_AUDIO")
+        })
 
         try {
             mic.frames().toList()
             fail("Expected MicException.PermissionDenied")
-        } catch (e: MicException.PermissionDenied) {
+        } catch (_: MicException.PermissionDenied) {
             assertTrue(!factoryCalled)
         }
     }
@@ -100,30 +129,24 @@ class MicCaptureTest {
         val allSamples = ShortArray(1024) { i ->
             when (i) {
                 0 -> Short.MIN_VALUE
-                1 -> 0
                 2 -> Short.MAX_VALUE
                 512 -> 16384
                 else -> 0
             }
         }
-        val chunks = ArrayDeque(
-            listOf(
-                allSamples.copyOfRange(0, 200),
-                allSamples.copyOfRange(200, 400),
-                allSamples.copyOfRange(400, 700),
-                allSamples.copyOfRange(700, 1024),
-                // Padding frame: flowOn reads one frame ahead, so it must not hit end-of-data.
-                ShortArray(512),
+        val input = FakeAudioInput(
+            ArrayDeque(
+                listOf(
+                    allSamples.copyOfRange(0, 200),
+                    allSamples.copyOfRange(200, 400),
+                    allSamples.copyOfRange(400, 700),
+                    allSamples.copyOfRange(700, 1024),
+                ),
             ),
         )
-        val input = FakeAudioInput(chunks)
-        val mic = MicCapture(
-            context = app,
-            io = Dispatchers.Unconfined,
-            audioInputFactory = { input },
-        )
+        val mic = MicCapture(app, audioInputFactory = { input })
 
-        val frames = mic.frames().take(2).toList()
+        val frames = withTimeout(5_000) { mic.frames().take(2).toList() }
 
         assertEquals(2, frames.size)
         assertEquals(512, frames[0].size)
@@ -139,45 +162,16 @@ class MicCaptureTest {
     @Test
     fun cancelReleasesMic() = runBlocking {
         val firstFrame = CompletableDeferred<Unit>()
-        val infiniteInput = object : MicCapture.AudioInput {
-            @Volatile
-            var stopped = false
+        val input = EndlessInput(sample = 100)
+        val mic = MicCapture(app, audioInputFactory = { input })
 
-            @Volatile
-            var released = false
-
-            override fun read(buffer: ShortArray, offset: Int, size: Int): Int {
-                buffer.fill(0, offset, offset + size)
-                Thread.sleep(5)
-                return size
-            }
-
-            override fun stop() {
-                stopped = true
-            }
-
-            override fun release() {
-                released = true
-            }
-        }
-
-        val mic = MicCapture(
-            context = app,
-            io = Dispatchers.IO,
-            audioInputFactory = { infiniteInput },
-        )
-
-        val job = launch {
-            mic.frames().collect {
-                firstFrame.complete(Unit)
-            }
-        }
+        val job = launch { mic.frames().collect { firstFrame.complete(Unit) } }
 
         withTimeout(2_000) { firstFrame.await() }
         job.cancelAndJoin()
 
-        assertTrue(infiniteInput.stopped)
-        assertTrue(infiniteInput.released)
+        assertTrue(input.stopped)
+        assertTrue(input.released)
     }
 
     @Test
@@ -188,22 +182,14 @@ class MicCaptureTest {
         assertTrue(MicCapture.mapReadError(AudioRecord.ERROR) is MicException.Unavailable)
         assertTrue(MicCapture.mapMinBufferError(AudioRecord.ERROR_BAD_VALUE) is MicException.Unavailable)
 
-        val busyMic = MicCapture(
-            context = app,
-            io = Dispatchers.Unconfined,
-            audioInputFactory = { throw IllegalStateException("AudioRecord in use") },
-        )
+        val busyMic = MicCapture(app, audioInputFactory = { throw IllegalStateException("AudioRecord in use") })
         try {
             busyMic.frames().toList()
             fail("Expected MicException.MicBusy")
         } catch (_: MicException.MicBusy) {
         }
 
-        val deniedMic = MicCapture(
-            context = app,
-            io = Dispatchers.Unconfined,
-            audioInputFactory = { throw SecurityException("Permission revoked") },
-        )
+        val deniedMic = MicCapture(app, audioInputFactory = { throw SecurityException("Permission revoked") })
         try {
             deniedMic.frames().toList()
             fail("Expected MicException.PermissionDenied")
@@ -212,18 +198,13 @@ class MicCaptureTest {
     }
 
     @Test
-    fun readFailureMidStreamThrowsMicBusyAndReleasesMic() = runBlocking {
-        // One full frame, then the HAL reports a dead object (another app grabbed the mic).
-        val input = FakeAudioInput(ArrayDeque(listOf(ShortArray(512))))
-        val mic = MicCapture(
-            context = app,
-            io = Dispatchers.Unconfined,
-            audioInputFactory = { input },
-        )
+    fun readFailureMidStreamDeliversQueuedFramesThenThrowsMicBusy() = runBlocking {
+        val input = FakeAudioInput(frames(1) { 1 })
+        val mic = MicCapture(app, audioInputFactory = { input })
 
         val received = mutableListOf<FloatArray>()
         try {
-            mic.frames().collect { received.add(it) }
+            withTimeout(5_000) { mic.frames().collect { received.add(it) } }
             fail("Expected MicException.MicBusy")
         } catch (_: MicException.MicBusy) {
         }
@@ -231,5 +212,101 @@ class MicCaptureTest {
         assertEquals(1, received.size)
         assertTrue(input.stopped)
         assertTrue(input.released)
+    }
+
+    @Test
+    fun consecutiveAllZeroFramesThrowSilenced() = runBlocking {
+        val input = EndlessInput(sample = 0)
+        val mic = MicCapture(app, audioInputFactory = { input })
+
+        var count = 0
+        try {
+            withTimeout(10_000) { mic.frames().collect { count++ } }
+            fail("Expected MicException.Silenced")
+        } catch (_: MicException.Silenced) {
+        }
+
+        // Detection fires on the SILENT_FRAME_LIMIT-th zero frame, which is not delivered.
+        assertEquals(MicCapture.SILENT_FRAME_LIMIT, input.reads.get())
+        assertTrue(count < MicCapture.SILENT_FRAME_LIMIT)
+        assertTrue(input.released)
+    }
+
+    @Test
+    fun nonZeroFramesResetTheSilenceCounter() = runBlocking {
+        // limit-1 zero frames, one non-zero frame, limit-1 zero frames, then mic lost: never Silenced.
+        val limit = MicCapture.SILENT_FRAME_LIMIT
+        val input = FakeAudioInput(frames(2 * limit - 1) { i -> if (i == limit - 1) 7 else 0 })
+        val mic = MicCapture(app, audioInputFactory = { input }, queueCapacity = 4 * limit)
+
+        val received = mutableListOf<FloatArray>()
+        try {
+            withTimeout(5_000) { mic.frames().collect { received.add(it) } }
+            fail("Expected MicException.MicBusy at end of data")
+        } catch (_: MicException.MicBusy) {
+        }
+        assertEquals(2 * limit - 1, received.size)
+    }
+
+    @Test
+    fun clientSilencedByPlatformThrowsSilenced() = runBlocking {
+        val input = EndlessInput(sample = 500, silencedAfter = 3)
+        val mic = MicCapture(app, audioInputFactory = { input })
+
+        try {
+            withTimeout(5_000) { mic.frames().collect {} }
+            fail("Expected MicException.Silenced")
+        } catch (_: MicException.Silenced) {
+        }
+        assertTrue(input.released)
+    }
+
+    @Test
+    fun readsRunOnAnUrgentAudioPriorityThread() = runBlocking {
+        var priority = Int.MIN_VALUE
+        var threadName = ""
+        val input = object : MicCapture.AudioInput {
+            override fun read(buffer: ShortArray, offset: Int, size: Int): Int {
+                priority = Process.getThreadPriority(Process.myTid())
+                threadName = Thread.currentThread().name
+                buffer.fill(9, offset, offset + size)
+                return size
+            }
+
+            override fun stop() {}
+
+            override fun release() {}
+        }
+        val mic = MicCapture(app, audioInputFactory = { input })
+
+        withTimeout(5_000) { mic.frames().take(1).toList() }
+
+        assertEquals(Process.THREAD_PRIORITY_URGENT_AUDIO, priority)
+        assertTrue(threadName, threadName.startsWith(MicCapture.AUDIO_THREAD_NAME))
+    }
+
+    @Test
+    fun slowConsumerDropsOldestFramesAndCountsThem() = runBlocking {
+        val total = 20
+        val input = FakeAudioInput(frames(total) { i -> (i + 1).toShort() })
+        val mic = MicCapture(app, audioInputFactory = { input }, queueCapacity = 4)
+
+        val received = mutableListOf<Int>()
+        try {
+            withTimeout(5_000) {
+                mic.frames().collect { frame ->
+                    // Stall until the reader has produced every frame.
+                    input.exhausted.await()
+                    received += Math.round(frame[0] * 32768f)
+                }
+            }
+            fail("Expected MicException.MicBusy at end of data")
+        } catch (_: MicException.MicBusy) {
+        }
+
+        assertTrue("expected drops, got ${mic.droppedFrames}", mic.droppedFrames > 0)
+        assertEquals(total.toLong(), received.size + mic.droppedFrames)
+        assertEquals(total, received.last())
+        assertEquals(received.sorted(), received)
     }
 }
