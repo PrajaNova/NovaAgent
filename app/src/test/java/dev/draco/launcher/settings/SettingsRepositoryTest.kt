@@ -112,6 +112,7 @@ class SettingsRepositoryTest {
         repo.setVoiceReply(false)
         repo.setVoiceHandsFree(true)
         repo.setVoiceAlwaysSpeak(true)
+        repo.setVoiceHindi(true)
         repo.setVoiceSpeakerId(3)
         repo.setVoiceSpeed(1.2f)
         repo.setTalkHintShown(true)
@@ -126,6 +127,7 @@ class SettingsRepositoryTest {
                 voiceReply = false,
                 voiceHandsFree = true,
                 voiceAlwaysSpeak = true,
+                voiceHindi = true,
                 voiceSpeakerId = 3,
                 voiceSpeed = 1.2f,
                 talkHintShown = true,

@@ -46,6 +46,12 @@ class WhisperSttTest {
         assertEquals(File(d, "small-encoder.int8.onnx").absolutePath, w.encoder)
     }
 
+    @Test
+    fun englishOnlyConfigForcesEnglish() {
+        val d = dir("small-encoder.int8.onnx", "small-decoder.int8.onnx", "small-tokens.txt")
+        assertEquals("en", WhisperStt.buildConfig(d, 4, englishOnly = true).modelConfig.whisper.language)
+    }
+
     private class FakeDecoder : AsrDecoder {
         @Volatile var active = 0
         @Volatile var maxActive = 0

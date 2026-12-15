@@ -349,6 +349,12 @@ fun SettingsScreen(
                     checked = settings.voiceAlwaysSpeak,
                     onCheckedChange = { v -> scope.launch { repo.setVoiceAlwaysSpeak(v) } },
                 )
+                Spacer(Modifier.height(8.dp))
+                ToggleRow(
+                    label = "Hindi speech",
+                    checked = settings.voiceHindi,
+                    onCheckedChange = { v -> scope.launch { repo.setVoiceHindi(v) } },
+                )
 
                 Spacer(Modifier.height(14.dp))
                 var voicesExpanded by remember { mutableStateOf(false) }

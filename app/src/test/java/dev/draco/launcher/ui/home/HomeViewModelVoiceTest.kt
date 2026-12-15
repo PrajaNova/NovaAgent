@@ -232,7 +232,7 @@ class HomeViewModelVoiceTest {
                     override fun reset() {}
                 }
             },
-            sttFactory = {
+            sttFactory = { _, _ ->
                 object : SpeechToText {
                     override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript(transcript(), "en")
                 }

@@ -177,7 +177,7 @@ class VoiceController internal constructor(
     private val scope: CoroutineScope,
     initialHost: VoiceChatHost? = null,
     private val vadFactory: (File) -> VadEngine,
-    private val sttFactory: (File) -> SpeechToText,
+    private val sttFactory: (File, englishOnly: Boolean) -> SpeechToText,
     private val kokoroFactory: (File, Int, Float) -> TtsEngine,
     private val systemTtsFactory: (Float) -> TtsEngine,
     private val audioSinkFactory: () -> AudioSink,
@@ -211,7 +211,7 @@ class VoiceController internal constructor(
         scope = scope,
         initialHost = null,
         vadFactory = { dir -> SileroVad(dir) },
-        sttFactory = { dir -> WhisperStt(dir) },
+        sttFactory = { dir, englishOnly -> WhisperStt(dir, englishOnly = englishOnly) },
         kokoroFactory = { dir, speakerId, speed -> KokoroTts(dir, speakerId = speakerId, speed = speed) },
         systemTtsFactory = { speed -> SystemTts(context.applicationContext, speed = speed) },
         audioSinkFactory = { AudioTrackSink(context.applicationContext) },
@@ -278,6 +278,7 @@ class VoiceController internal constructor(
 
     private var stt: SpeechToText? = null
     private var sttDir: File? = null
+    private var sttEnglishOnly = false
     private var kokoro: TtsEngine? = null
     private var kokoroDir: File? = null
     private var kokoroSpeakerId: Int = 0
@@ -1388,18 +1389,20 @@ class VoiceController internal constructor(
     }
 
     private suspend fun ensureStt(): SpeechToText? {
-        val dir = models.ready(VoiceModelId.ASR_WHISPER_SMALL)
+        val hindi = host?.currentSettings()?.voiceHindi ?: false
+        val dir = (if (hindi) models.ready(VoiceModelId.ASR_WHISPER_SMALL) else null)
             ?: models.ready(VoiceModelId.ASR_WHISPER_BASE)
             ?: run {
                 releaseStt()
                 return null
             }
         val cur = stt
-        if (cur != null && sttDir == dir && isSttUsable(cur)) return cur
+        if (cur != null && sttDir == dir && sttEnglishOnly == !hindi && isSttUsable(cur)) return cur
         releaseStt()
-        return sttFactory(dir).also {
+        return sttFactory(dir, !hindi).also {
             stt = it
             sttDir = dir
+            sttEnglishOnly = !hindi
         }
     }
 

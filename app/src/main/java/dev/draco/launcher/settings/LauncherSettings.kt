@@ -33,6 +33,8 @@ data class LauncherSettings(
     val voiceReply: Boolean = true,
     val voiceHandsFree: Boolean = false,
     val voiceAlwaysSpeak: Boolean = false,
+    /** Off: Whisper is forced to English and Whisper small is not used. */
+    val voiceHindi: Boolean = false,
     val voiceSpeakerId: Int = 0,
     val voiceSpeed: Float = 1.0f,
     val talkHintShown: Boolean = false,

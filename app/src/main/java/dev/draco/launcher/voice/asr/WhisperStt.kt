@@ -68,8 +68,9 @@ class WhisperStt internal constructor(
         modelDir: File,
         threads: Int = 4,
         dispatcher: CoroutineDispatcher = Dispatchers.Default,
+        englishOnly: Boolean = false,
     ) : this(modelDir, threads, dispatcher, { dir, n ->
-        SherpaDecoder(OfflineRecognizer(assetManager = null, config = buildConfig(dir, n)))
+        SherpaDecoder(OfflineRecognizer(assetManager = null, config = buildConfig(dir, n, englishOnly)))
     })
 
     private val lock = Mutex()
@@ -133,7 +134,7 @@ class WhisperStt internal constructor(
             return WhisperFiles(find(ENCODER_SUFFIX), find(DECODER_SUFFIX), find(TOKENS_SUFFIX))
         }
 
-        fun buildConfig(dir: File, threads: Int): OfflineRecognizerConfig {
+        fun buildConfig(dir: File, threads: Int, englishOnly: Boolean = false): OfflineRecognizerConfig {
             val f = resolveFiles(dir)
             return OfflineRecognizerConfig(
                 featConfig = FeatureConfig(sampleRate = 16000, featureDim = 80),
@@ -141,7 +142,7 @@ class WhisperStt internal constructor(
                     whisper = OfflineWhisperModelConfig(
                         encoder = f.encoder.absolutePath,
                         decoder = f.decoder.absolutePath,
-                        language = "",
+                        language = if (englishOnly) "en" else "",
                         task = "transcribe",
                     ),
                     tokens = f.tokens.absolutePath,
