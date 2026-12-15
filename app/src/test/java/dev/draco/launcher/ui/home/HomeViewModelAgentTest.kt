@@ -141,6 +141,14 @@ class HomeViewModelAgentTest {
         val brains = mutableListOf<Brain>()
         val cancels = mutableListOf<Long>()
         val answers = mutableListOf<Answer>()
+        val toolAwaitingEvents = mutableListOf<Pair<Long, Boolean>>()
+        val awaitingToolByTurn = mutableMapOf<Long, Boolean>()
+
+        override fun setToolAwaitingApproval(turnId: Long, awaiting: Boolean) {
+            if (awaitingToolByTurn[turnId] == awaiting) return
+            awaitingToolByTurn[turnId] = awaiting
+            toolAwaitingEvents += turnId to awaiting
+        }
 
         fun script(input: String): Channel<TurnEvent> = Channel<TurnEvent>(Channel.UNLIMITED).also { scripts[input] = it }
 
@@ -1942,5 +1950,155 @@ class HomeViewModelAgentTest {
         script.send(TurnEvent.Done); runCurrent()
         assertFalse((vm.cardOf(turn) as AgentCard.Stream).running)
         collectJob.cancel()
+    }
+
+    @Test fun confirmedToolCardDropsWithoutRunningWhenReplyAlreadyCompleted() = runTest(dispatcher) {
+        val script = engine.script("completed reply confirm")
+        val vm = vm()
+        val turn = send(vm, "completed reply confirm")
+        executor.nextPrepare = {
+            listOf(PreparedStep.Ready("Text Mom: hi", needsConfirm = true) { "Texting Mom" })
+        }
+        val reply = CompletableDeferred<McpToolResult>()
+        script.send(TurnEvent.ToolRequest(turn, ToolCall("message", mapOf("who" to "Mom", "text" to "hi")), reply))
+        runCurrent()
+        assertTrue((vm.cardOf(turn) as AgentCard.Stream).toolCard is AgentCard.Confirm)
+
+        advanceTimeBy(PERMISSION_ARM_MS)
+        // External completion (e.g. 25s timeout) happens before user tap is dispatched.
+        reply.complete(McpToolResult("Timed out waiting for the user", isError = true))
+        vm.onConfirm(turn)
+        runCurrent()
+
+        assertTrue(executor.ran.isEmpty())
+        assertNull((vm.cardOf(turn) as AgentCard.Stream).toolCard)
+        assertNull(vm.state.value.actionableTurnId)
+    }
+
+    @Test fun externalReplyCompletionRemovesToolCardAndAdvancesQueue() = runTest(dispatcher) {
+        val script = engine.script("external completion")
+        val vm = vm()
+        val turn = send(vm, "external completion")
+        executor.nextPrepare = { calls ->
+            when (calls.single().tool) {
+                "message" -> listOf(PreparedStep.Ready("Text Mom: hi", needsConfirm = true) { "Texting Mom" })
+                else -> listOf(PreparedStep.Ready("Call Dad", needsConfirm = true) { "Calling Dad" })
+            }
+        }
+        val r1 = CompletableDeferred<McpToolResult>()
+        val r2 = CompletableDeferred<McpToolResult>()
+        script.send(TurnEvent.ToolRequest(turn, ToolCall("message", mapOf("who" to "Mom", "text" to "hi")), r1))
+        script.send(TurnEvent.ToolRequest(turn, ToolCall("call", mapOf("who" to "Dad")), r2))
+        runCurrent()
+
+        val firstStream = vm.cardOf(turn) as AgentCard.Stream
+        assertTrue(firstStream.toolCard is AgentCard.Confirm)
+        assertEquals(1, firstStream.queuedTools)
+
+        // r1 completes externally (timeout / cancelled elsewhere): card drops and r2 advances automatically.
+        r1.complete(McpToolResult("Timed out waiting for the user", isError = true))
+        runCurrent()
+
+        val secondStream = vm.cardOf(turn) as AgentCard.Stream
+        val secondConfirm = secondStream.toolCard as? AgentCard.Confirm
+        assertNotNull(secondConfirm)
+        assertEquals(listOf("Call Dad"), secondConfirm!!.lines)
+        assertEquals(0, secondStream.queuedTools)
+
+        // r2 completes externally: toolCard clears completely.
+        r2.complete(McpToolResult("Timed out waiting for the user", isError = true))
+        runCurrent()
+        assertNull((vm.cardOf(turn) as AgentCard.Stream).toolCard)
+        assertNull(vm.state.value.actionableTurnId)
+    }
+
+    @Test fun safeToolDoesNotSignalAwaitingApprovalWhileConfirmCardDoesUntilTapped() = runTest(dispatcher) {
+        val script = engine.script("safe vs confirm awaiting")
+        val vm = vm()
+        val turn = send(vm, "safe vs confirm awaiting")
+
+        // Safe tool (needsConfirm = false, e.g. list_notes) never sets awaitingApproval.
+        executor.nextPrepare = {
+            listOf(PreparedStep.Ready("Show notes", needsConfirm = false) { "Notes: none" })
+        }
+        val rSafe = CompletableDeferred<McpToolResult>()
+        script.send(TurnEvent.ToolRequest(turn, ToolCall("list_notes", emptyMap()), rSafe))
+        runCurrent()
+        assertEquals(McpToolResult("Notes: none", isError = false), rSafe.await())
+        assertTrue(engine.toolAwaitingEvents.none { it.second })
+
+        // Confirm tool signals awaiting = true when card appears, and false as soon as tapped.
+        val execGate = CompletableDeferred<Unit>()
+        executor.nextPrepare = {
+            listOf(
+                PreparedStep.Ready("Text Mom: hi", needsConfirm = true) {
+                    execGate.await()
+                    "Texting Mom"
+                },
+            )
+        }
+        val rConfirm = CompletableDeferred<McpToolResult>()
+        script.send(TurnEvent.ToolRequest(turn, ToolCall("message", mapOf("who" to "Mom", "text" to "hi")), rConfirm))
+        runCurrent()
+        assertEquals(listOf(turn to true), engine.toolAwaitingEvents)
+
+        advanceTimeBy(PERMISSION_ARM_MS)
+        vm.onConfirm(turn)
+        runCurrent()
+        // Card dismissed & awaiting cleared immediately even while execution is still running.
+        assertFalse(rConfirm.isCompleted)
+        assertEquals(listOf(turn to true, turn to false), engine.toolAwaitingEvents)
+
+        execGate.complete(Unit)
+        runCurrent()
+        assertEquals(McpToolResult("Texting Mom", isError = false), rConfirm.await())
+    }
+
+    @Test fun onResumedRestampsPermissionAndToolCardTapGuards() = runTest(dispatcher) {
+        val script = engine.script("resume guard")
+        val vm = vm()
+        val turn = send(vm, "resume guard")
+
+        // 1. Permission prompt arms after PERMISSION_ARM_MS, then onResumed() re-stamps it.
+        val req = shellPermission("ls /sdcard", id = 51)
+        script.send(TurnEvent.Permission(req, PolicyDecision.Ask("prog:ls")))
+        runCurrent()
+        advanceTimeBy(PERMISSION_ARM_MS)
+        vm.onResumed()
+        runCurrent()
+        val permAfterResume = (vm.cardOf(turn) as AgentCard.Stream).permission!!
+        assertEquals(testScheduler.currentTime, permAfterResume.shownAtMs)
+
+        vm.onPermissionChoice(turn, PermissionChoice.ONCE); runCurrent()
+        assertTrue(engine.answers.isEmpty())
+        advanceTimeBy(PERMISSION_ARM_MS - 1)
+        vm.onPermissionChoice(turn, PermissionChoice.ONCE); runCurrent()
+        assertTrue(engine.answers.isEmpty())
+        advanceTimeBy(1)
+        vm.onPermissionChoice(turn, PermissionChoice.ONCE); runCurrent()
+        assertEquals(1, engine.answers.size)
+
+        // 2. Visible tool card arms after PERMISSION_ARM_MS, then onResumed() re-stamps it.
+        executor.nextPrepare = {
+            listOf(PreparedStep.Ready("Text Mom: hi", needsConfirm = true) { "Texting Mom" })
+        }
+        val reply = CompletableDeferred<McpToolResult>()
+        script.send(TurnEvent.ToolRequest(turn, ToolCall("message", mapOf("who" to "Mom", "text" to "hi")), reply))
+        runCurrent()
+        advanceTimeBy(PERMISSION_ARM_MS)
+        vm.onResumed()
+        runCurrent()
+        val streamAfterResume = vm.cardOf(turn) as AgentCard.Stream
+        assertEquals(testScheduler.currentTime, streamAfterResume.toolCardShownAtMs)
+
+        vm.onConfirm(turn); runCurrent()
+        assertTrue(executor.ran.isEmpty())
+        advanceTimeBy(PERMISSION_ARM_MS - 1)
+        vm.onConfirm(turn); runCurrent()
+        assertTrue(executor.ran.isEmpty())
+        advanceTimeBy(1)
+        vm.onConfirm(turn); runCurrent()
+        assertEquals(listOf("Texting Mom"), executor.ran)
+        assertEquals(McpToolResult("Texting Mom", isError = false), reply.await())
     }
 }

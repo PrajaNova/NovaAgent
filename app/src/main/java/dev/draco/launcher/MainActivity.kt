@@ -109,6 +109,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        vm.onResumed()
+    }
+
     override fun onStart() {
         super.onStart()
         lifecycleScope.launch {

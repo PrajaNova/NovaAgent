@@ -6,6 +6,7 @@ import dev.draco.launcher.agent.acp.AcpTransport
 import dev.draco.launcher.agent.acp.ContentBlock
 import dev.draco.launcher.agent.acp.HttpHeader
 import dev.draco.launcher.agent.acp.McpServer
+import dev.draco.launcher.agent.acp.redactAcpLog
 import dev.draco.launcher.agent.mcp.DracoMcpServer
 import dev.draco.launcher.agent.mcp.McpToolResult
 import dev.draco.launcher.agent.mcp.ToolCallHandler
@@ -80,6 +81,9 @@ interface TurnEngine {
 
     /** Stops a running turn; its flow then ends with Status("Stopped") and Done. */
     suspend fun cancel(turnId: Long)
+
+    /** Reports whether [turnId] currently shows a tool card waiting for a user tap. */
+    fun setToolAwaitingApproval(turnId: Long, awaiting: Boolean) {}
 }
 
 /**
@@ -106,6 +110,7 @@ class AgentEngine(
     /** Debug builds only: `(tag, message)` sink for raw ACP JSON ([ACP_LOG_TAG]) and turn timings ([TIMING_LOG_TAG]). */
     private val debugLog: ((String, String) -> Unit)? = null,
     private val nanoTime: () -> Long = System::nanoTime,
+    private val toolApprovalTimeoutMs: Long = TOOL_APPROVAL_TIMEOUT_MS,
 ) : TurnEngine {
     private class TrackedTransport(
         private val inner: AcpTransport,
@@ -150,11 +155,14 @@ class AgentEngine(
         val cancelled = AtomicBoolean(false)
         val agentStopped = AtomicBoolean(false)
         val terminalSent = AtomicBoolean(false)
+        val awaitingToolCard = AtomicBoolean(false)
         val pending = ConcurrentHashMap<JsonElement, AcpEvent.PermissionRequest>()
         val pendingTools = ConcurrentHashMap<CompletableDeferred<McpToolResult>, Unit>()
     }
 
     private class AgentUnavailable(message: String) : Exception(message)
+
+    private val approvalLock = Any()
 
     private val sessionMutex = Mutex()
     private val sessions = ConcurrentHashMap<Brain, AgentSession>()
@@ -246,6 +254,12 @@ class AgentEngine(
     /** Stops a running turn: answers pending permissions "cancelled" and sends `session/cancel`. */
     override suspend fun cancel(turnId: Long) {
         cancelCtx(turns[turnId] ?: return)
+    }
+
+    override fun setToolAwaitingApproval(turnId: Long, awaiting: Boolean) {
+        val ctx = turns[turnId] ?: return
+        ctx.awaitingToolCard.set(awaiting)
+        refreshAwaitingApproval()
     }
 
     private suspend fun cancelCtx(ctx: TurnCtx) {
@@ -517,8 +531,19 @@ class AgentEngine(
                 reply.complete(McpToolResult(USER_CANCELLED, isError = true))
             }
         }
+        if (ctx.pendingTools.isEmpty()) ctx.awaitingToolCard.set(false)
         refreshAwaitingApproval()
     }
+
+    private fun isToolCallEligible(session: AgentSession?, ctx: TurnCtx?): Boolean =
+        session != null &&
+            !session.closed.get() &&
+            ctx != null &&
+            ctx.activity != null &&
+            !ctx.cancelled.get() &&
+            !ctx.agentStopped.get() &&
+            !ctx.promptDone &&
+            !ctx.terminalSent.get()
 
     private suspend fun handleMcpToolCall(
         sessionRef: AtomicReference<AgentSession?>,
@@ -527,27 +552,28 @@ class AgentEngine(
     ): McpToolResult {
         val session = sessionRef.get()
         val ctx = ownerRef.get()
-        if (session == null || session.closed.get() || ctx == null ||
-            ctx.cancelled.get() || ctx.agentStopped.get() || ctx.promptDone || ctx.terminalSent.get()
-        ) {
+        if (!isToolCallEligible(session, ctx)) {
             return McpToolResult(USER_CANCELLED, isError = true)
         }
+        val activeCtx = ctx!!
         val reply = CompletableDeferred<McpToolResult>()
-        ctx.pendingTools[reply] = Unit
-        if (session.closed.get() || ctx.cancelled.get() || ctx.agentStopped.get() || ctx.promptDone || ctx.terminalSent.get()) {
-            ctx.pendingTools.remove(reply)
+        activeCtx.pendingTools[reply] = Unit
+        if (!isToolCallEligible(session, activeCtx)) {
+            activeCtx.pendingTools.remove(reply)
             reply.complete(McpToolResult(USER_CANCELLED, isError = true))
             return McpToolResult(USER_CANCELLED, isError = true)
         }
         refreshAwaitingApproval()
         return try {
-            val out = ctx.out
-            if (out == null || ctx.agentStopped.get() || ctx.cancelled.get() || reply.isCompleted) {
+            val out = activeCtx.out
+            if (out == null || !isToolCallEligible(session, activeCtx) || reply.isCompleted) {
                 reply.complete(McpToolResult(USER_CANCELLED, isError = true))
                 McpToolResult(USER_CANCELLED, isError = true)
             } else {
-                out.send(TurnEvent.ToolRequest(ctx.turnId, call, reply))
-                reply.await()
+                out.send(TurnEvent.ToolRequest(activeCtx.turnId, call, reply))
+                val timedOut = McpToolResult(TOOL_TIMED_OUT, isError = true)
+                withTimeoutOrNull(toolApprovalTimeoutMs) { reply.await() }
+                    ?: if (reply.complete(timedOut)) timedOut else reply.await()
             }
         } catch (e: CancellationException) {
             reply.complete(McpToolResult(USER_CANCELLED, isError = true))
@@ -556,8 +582,9 @@ class AgentEngine(
             reply.complete(McpToolResult(USER_CANCELLED, isError = true))
             McpToolResult(USER_CANCELLED, isError = true)
         } finally {
-            ctx.pendingTools.remove(reply)
-            ctx.activity?.trySend(Unit)
+            activeCtx.pendingTools.remove(reply)
+            if (activeCtx.pendingTools.isEmpty()) activeCtx.awaitingToolCard.set(false)
+            activeCtx.activity?.trySend(Unit)
             refreshAwaitingApproval()
         }
     }
@@ -642,7 +669,7 @@ class AgentEngine(
 
     /** Logcat truncates long lines; split raw JSON into numbered pieces. */
     private fun logChunked(log: (String, String) -> Unit, msg: String) {
-        val parts = msg.chunked(LOG_CHUNK)
+        val parts = redactAcpLog(msg).chunked(LOG_CHUNK)
         if (parts.size == 1) {
             log(ACP_LOG_TAG, msg)
         } else {
@@ -666,7 +693,11 @@ class AgentEngine(
     }
 
     private fun refreshAwaitingApproval() {
-        _awaitingApproval.value = turns.values.any { it.pending.isNotEmpty() || it.pendingTools.isNotEmpty() }
+        synchronized(approvalLock) {
+            _awaitingApproval.update {
+                turns.values.any { it.pending.isNotEmpty() || (it.awaitingToolCard.get() && it.pendingTools.isNotEmpty()) }
+            }
+        }
     }
 
     private fun register(turnId: Long, ctx: TurnCtx) {
@@ -705,6 +736,9 @@ class AgentEngine(
         const val MCP_SERVER_NAME = "draco-phone"
         const val DRACO_MCP_SERVER_NAME = "draco"
         const val USER_CANCELLED = "User cancelled"
+        const val TOOL_TIMED_OUT = "Timed out waiting for the user"
+        /** Cap server-side MCP tool approval wait below typical MCP client timeouts. */
+        const val TOOL_APPROVAL_TIMEOUT_MS = 25_000L
         /** Explicit agy: connect + initialize + session/new, in total (Global Constraint). */
         const val EXPLICIT_BUDGET_MS = 20_000L
 

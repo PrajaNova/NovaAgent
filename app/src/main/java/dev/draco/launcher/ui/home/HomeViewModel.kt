@@ -46,6 +46,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.DisposableHandle
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -323,6 +324,7 @@ class HomeViewModel(
     private class PendingTool(
         val call: ToolCall,
         val reply: CompletableDeferred<McpToolResult>,
+        var onReplyDispose: DisposableHandle? = null,
     )
 
     private val toolQueues = mutableMapOf<Long, ArrayDeque<PendingTool>>()
@@ -453,11 +455,18 @@ class HomeViewModel(
             val confirm = card.toolCard as? AgentCard.Confirm ?: return
             if (uptimeMs() - card.toolCardShownAtMs < PERMISSION_ARM_MS) return
             val pending = activeTools[turnId] ?: return
+            if (pending.reply.isCompleted) {
+                finishActiveTool(turnId, card.input)
+                return
+            }
             updateStream(turnId) { it.copy(toolCard = null) }
             launchMcpToolJob(turnId, card.input, pending) {
+                if (pending.reply.isCompleted || !isStreamOrWorking(turnId)) {
+                    finishActiveTool(turnId, card.input)
+                    return@launchMcpToolJob
+                }
                 val text = runMcpSteps(confirm.steps, fallback = confirm.lines.joinToString("\n"))
-                pending.reply.complete(McpToolResult(text, isError = false))
-                finishActiveTool(turnId, card.input)
+                completeActiveTool(turnId, card.input, pending, McpToolResult(text, isError = false))
             }
             return
         }
@@ -481,12 +490,15 @@ class HomeViewModel(
             val choose = card.toolCard as? AgentCard.ChooseContact ?: return
             if (uptimeMs() - card.toolCardShownAtMs < PERMISSION_ARM_MS) return
             val pending = activeTools[turnId] ?: return
+            if (pending.reply.isCompleted) {
+                finishActiveTool(turnId, card.input)
+                return
+            }
             updateStream(turnId) { it.copy(toolCard = null) }
             launchMcpToolJob(turnId, card.input, pending) {
                 val chosen = toolExecutor.prepareChosen(choose.call, option)
                 if (pending.reply.isCompleted || !isStreamOrWorking(turnId)) {
-                    pending.reply.complete(McpToolResult(USER_CANCELLED, isError = true))
-                    finishActiveTool(turnId, card.input)
+                    completeActiveTool(turnId, card.input, pending, McpToolResult(USER_CANCELLED, isError = true))
                     return@launchMcpToolJob
                 }
                 resolveMcpStep(turnId, card.input, pending, chosen)
@@ -513,17 +525,19 @@ class HomeViewModel(
             if (!card.running) return
             val perm = card.toolCard as? AgentCard.NeedsPermission ?: return
             val pending = activeTools[turnId] ?: return
+            if (pending.reply.isCompleted) {
+                finishActiveTool(turnId, card.input)
+                return
+            }
             updateStream(turnId) { it.copy(toolCard = null) }
             if (!granted) {
-                pending.reply.complete(McpToolResult(perm.message, isError = true))
-                finishActiveTool(turnId, card.input)
+                completeActiveTool(turnId, card.input, pending, McpToolResult(perm.message, isError = true))
                 return
             }
             launchMcpToolJob(turnId, card.input, pending) {
                 val step = prepareMcpCall(pending.call)
                 if (pending.reply.isCompleted || !isStreamOrWorking(turnId)) {
-                    pending.reply.complete(McpToolResult(USER_CANCELLED, isError = true))
-                    finishActiveTool(turnId, card.input)
+                    completeActiveTool(turnId, card.input, pending, McpToolResult(USER_CANCELLED, isError = true))
                     return@launchMcpToolJob
                 }
                 resolveMcpStep(turnId, card.input, pending, step)
@@ -552,7 +566,10 @@ class HomeViewModel(
                 if (l.actionableTurnId != turnId) return
                 if (uptimeMs() - card.toolCardShownAtMs < PERMISSION_ARM_MS) return
                 toolJobs.remove(turnId)?.cancel()
-                activeTools.remove(turnId)?.reply?.complete(McpToolResult(USER_CANCELLED, isError = true))
+                activeTools.remove(turnId)?.let {
+                    it.onReplyDispose?.dispose()
+                    it.reply.complete(McpToolResult(USER_CANCELLED, isError = true))
+                }
                 updateStream(turnId) { it.copy(toolCard = null) }
                 advanceAfterTool(turnId, card.input)
             } else if (card.running) {
@@ -706,7 +723,19 @@ class HomeViewModel(
                 if (streamCard(turnId)?.toolCard == null) setActionable(turnId)
             }
             is TurnEvent.ToolRequest -> {
-                toolQueues.getOrPut(turnId) { ArrayDeque() }.addLast(PendingTool(ev.call, ev.reply))
+                val pending = PendingTool(ev.call, ev.reply)
+                pending.onReplyDispose = ev.reply.invokeOnCompletion {
+                    viewModelScope.launch {
+                        if (activeTools[turnId] === pending) {
+                            toolJobs.remove(turnId)?.cancel()
+                            finishActiveTool(turnId, input)
+                        } else if (toolQueues[turnId]?.remove(pending) == true) {
+                            if (toolQueues[turnId]?.isEmpty() == true) toolQueues.remove(turnId)
+                            updateToolQueueCount(turnId)
+                        }
+                    }
+                }
+                toolQueues.getOrPut(turnId) { ArrayDeque() }.addLast(pending)
                 val waitingOnPerm = (card as? AgentCard.Stream)?.permissions?.any { it.answer == null } == true
                 if (activeTools.containsKey(turnId) || waitingOnPerm) {
                     updateToolQueueCount(turnId)
@@ -966,14 +995,17 @@ class HomeViewModel(
         val queue = toolQueues[turnId] ?: return
         while (queue.isNotEmpty()) {
             val next = queue.removeFirst()
-            if (next.reply.isCompleted) continue
+            if (next.reply.isCompleted) {
+                next.onReplyDispose?.dispose()
+                next.onReplyDispose = null
+                continue
+            }
             activeTools[turnId] = next
             updateToolQueueCount(turnId)
             launchMcpToolJob(turnId, input, next) {
                 val step = prepareMcpCall(next.call)
                 if (next.reply.isCompleted || !isStreamOrWorking(turnId)) {
-                    next.reply.complete(McpToolResult(USER_CANCELLED, isError = true))
-                    finishActiveTool(turnId, input)
+                    completeActiveTool(turnId, input, next, McpToolResult(USER_CANCELLED, isError = true))
                     return@launchMcpToolJob
                 }
                 resolveMcpStep(turnId, input, next, step)
@@ -1003,8 +1035,7 @@ class HomeViewModel(
                     )
                     showToolCard(turnId, input, perm)
                 } else {
-                    pending.reply.complete(McpToolResult(step.message, isError = true))
-                    finishActiveTool(turnId, input)
+                    completeActiveTool(turnId, input, pending, McpToolResult(step.message, isError = true))
                 }
             }
             is PreparedStep.ChooseContact -> {
@@ -1019,10 +1050,11 @@ class HomeViewModel(
                         input,
                         AgentCard.Confirm(listOf(step.description), listOf(step), cancelPrimary = cancelPrimary),
                     )
+                } else if (pending.reply.isCompleted) {
+                    finishActiveTool(turnId, input)
                 } else {
                     val text = runMcpSteps(listOf(step), fallback = step.description)
-                    pending.reply.complete(McpToolResult(text, isError = false))
-                    finishActiveTool(turnId, input)
+                    completeActiveTool(turnId, input, pending, McpToolResult(text, isError = false))
                 }
             }
         }
@@ -1057,17 +1089,35 @@ class HomeViewModel(
             try {
                 block()
             } catch (e: CancellationException) {
+                pending.onReplyDispose?.dispose()
+                pending.onReplyDispose = null
                 pending.reply.complete(McpToolResult(USER_CANCELLED, isError = true))
                 throw e
             } catch (_: Throwable) {
-                pending.reply.complete(McpToolResult(TOOL_FAILED_TEXT, isError = true))
-                finishActiveTool(turnId, input)
+                completeActiveTool(turnId, input, pending, McpToolResult(TOOL_FAILED_TEXT, isError = true))
             }
         }
     }
 
+    private fun completeActiveTool(
+        turnId: Long,
+        input: String,
+        pending: PendingTool,
+        result: McpToolResult,
+    ) {
+        pending.onReplyDispose?.dispose()
+        pending.onReplyDispose = null
+        pending.reply.complete(result)
+        if (activeTools[turnId] === pending) {
+            finishActiveTool(turnId, input)
+        }
+    }
+
     private fun finishActiveTool(turnId: Long, input: String) {
-        activeTools.remove(turnId)
+        activeTools.remove(turnId)?.let {
+            it.onReplyDispose?.dispose()
+            it.onReplyDispose = null
+        }
         updateStream(turnId) { it.copy(toolCard = null) }
         advanceAfterTool(turnId, input)
     }
@@ -1088,8 +1138,16 @@ class HomeViewModel(
 
     private fun cancelTurnTools(turnId: Long) {
         toolJobs.remove(turnId)?.cancel()
-        activeTools.remove(turnId)?.reply?.complete(McpToolResult(USER_CANCELLED, isError = true))
-        toolQueues.remove(turnId)?.forEach { it.reply.complete(McpToolResult(USER_CANCELLED, isError = true)) }
+        activeTools.remove(turnId)?.let {
+            it.onReplyDispose?.dispose()
+            it.onReplyDispose = null
+            it.reply.complete(McpToolResult(USER_CANCELLED, isError = true))
+        }
+        toolQueues.remove(turnId)?.forEach {
+            it.onReplyDispose?.dispose()
+            it.onReplyDispose = null
+            it.reply.complete(McpToolResult(USER_CANCELLED, isError = true))
+        }
     }
 
     /**
@@ -1199,6 +1257,9 @@ class HomeViewModel(
                 else -> l.actionableTurnId
             }
             l.copy(thread = nextThread, actionableTurnId = nextActionable)
+        }
+        if (turnId in engineTurns) {
+            engine.setToolAwaitingApproval(turnId, card is AgentCard.Stream && card.running && card.toolCard != null)
         }
     }
 
@@ -1360,6 +1421,39 @@ class HomeViewModel(
             val hidden = app.id in settingsRepository.settings.first().hidden
             settingsRepository.setHidden(app.id, !hidden)
         }
+    }
+
+    /** Re-stamps visible tap guards on resume so cards cannot pre-arm while in the background. */
+    fun onResumed() {
+        val now = uptimeMs()
+        local.update { l ->
+            var changed = false
+            val nextThread = l.thread.map { item ->
+                val stream = (item as? ThreadItem.AgentItem)?.card as? AgentCard.Stream
+                if (stream == null || !stream.running) return@map item
+                val restamped = restampGuards(stream, now)
+                if (restamped === stream) item
+                else {
+                    changed = true
+                    item.copy(card = restamped)
+                }
+            }
+            if (changed) l.copy(thread = nextThread) else l
+        }
+    }
+
+    private fun restampGuards(stream: AgentCard.Stream, now: Long): AgentCard.Stream {
+        var next = stream
+        if (next.toolCard != null) next = next.copy(toolCardShownAtMs = now)
+        val firstUnanswered = next.permissions.indexOfFirst { it.answer == null }
+        if (firstUnanswered >= 0) {
+            next = next.copy(
+                permissions = next.permissions.mapIndexed { idx, p ->
+                    if (idx == firstUnanswered) p.copy(shownAtMs = now) else p
+                },
+            )
+        }
+        return next
     }
 
     /** Clears query, drawer, chip and menu; optionally clears the chat thread. */

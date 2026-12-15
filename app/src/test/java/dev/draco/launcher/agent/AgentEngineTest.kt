@@ -991,7 +991,7 @@ class AgentEngineTest {
             val toolReq = withTimeout(5_000) { reqDeferred.await() }
             assertEquals(1L, toolReq.turnId)
             assertEquals(ToolCall("set_timer", mapOf("seconds" to "60")), toolReq.call)
-            assertTrue(engine.awaitingApproval.value)
+            assertFalse(engine.awaitingApproval.value)
             toolReq.reply.complete(McpToolResult("Timer set for 1 min", isError = false))
 
             val (code, respBody) = withTimeout(5_000) { httpCall.await() }
@@ -1212,6 +1212,177 @@ class AgentEngineTest {
             turn.join()
             assertTrue(events.none { it is TurnEvent.ToolRequest })
             assertEquals(TurnEvent.Failed("agy didn't respond", retryable = true), events.last())
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test fun lateMcpToolCallWhileNextTurnAwaitsPreviousTurnIsRejected() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val transport = FakeTransport()
+            val engine = AgentEngine(
+                localParser = localParser,
+                commandRouter = FakeRouter(),
+                relay = FakeRelay(RelayHealth.READY) { _, _ -> Result.success(transport) },
+                relayToken = { "tok" },
+                allowList = { emptySet() },
+                rememberAllow = {},
+                clock = { now },
+                scope = scope,
+            )
+            val eventsA = mutableListOf<TurnEvent>()
+            val turnA = launch(Dispatchers.Default) {
+                engine.run(1L, "text mom", Brain.AGY, emptyList()).collect { eventsA += it }
+            }
+            val newReq = handleHandshake(transport)
+            val (mcpUrl, mcpToken) = newReq.dracoMcpEndpoint()
+            val promptA = transport.nextSentJson()
+
+            engine.cancel(1L)
+            assertEquals("session/cancel", transport.nextSentJson().method())
+
+            val eventsB = mutableListOf<TurnEvent>()
+            val turnB = launch(Dispatchers.Default) {
+                engine.run(2L, "second turn", Brain.AGY, emptyList()).collect { eventsB += it }
+            }
+            // Wait until turn B is registered and parked inside awaitPreviousTurn.
+            withTimeout(5_000) {
+                while (2L !in engine.activeTurns.value) kotlinx.coroutines.delay(5)
+                kotlinx.coroutines.delay(40)
+            }
+
+            val (code, respBody) = withTimeout(5_000) {
+                async(Dispatchers.IO) {
+                    postMcp(
+                        mcpUrl,
+                        mcpToken,
+                        """{"jsonrpc":"2.0","id":77,"method":"tools/call","params":{"name":"message","arguments":{"who":"Mom","text":"hi"}}}""",
+                    )
+                }.await()
+            }
+            assertEquals(200, code)
+            val result = Json.parseToJsonElement(respBody).jsonObject["result"]!!.jsonObject
+            assertTrue(result["isError"]!!.jsonPrimitive.boolean)
+            assertEquals("User cancelled", result["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content)
+            assertTrue(eventsB.none { it is TurnEvent.ToolRequest })
+
+            transport.finish(promptA, "cancelled")
+            turnA.join()
+            val promptB = transport.nextSentJson()
+            transport.finish(promptB)
+            turnB.join()
+            assertTrue(eventsB.none { it is TurnEvent.ToolRequest })
+            assertEquals(TurnEvent.Done, eventsB.last())
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test fun mcpToolCallTimesOutAfterApprovalBudget() = runBlocking {
+        assertEquals(25_000L, AgentEngine.TOOL_APPROVAL_TIMEOUT_MS)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val transport = FakeTransport()
+            val engine = AgentEngine(
+                localParser = localParser,
+                commandRouter = FakeRouter(),
+                relay = FakeRelay(RelayHealth.READY) { _, _ -> Result.success(transport) },
+                relayToken = { "tok" },
+                allowList = { emptySet() },
+                rememberAllow = {},
+                clock = { now },
+                scope = scope,
+                toolApprovalTimeoutMs = 150L,
+            )
+            val reqDeferred = CompletableDeferred<TurnEvent.ToolRequest>()
+            val turn = launch(Dispatchers.Default) {
+                engine.run(1L, "text mom", Brain.AGY, emptyList()).collect { ev ->
+                    if (ev is TurnEvent.ToolRequest) reqDeferred.complete(ev)
+                }
+            }
+            val newReq = handleHandshake(transport)
+            val (mcpUrl, mcpToken) = newReq.dracoMcpEndpoint()
+            val promptReq = transport.nextSentJson()
+
+            val httpCall = async(Dispatchers.IO) {
+                postMcp(
+                    mcpUrl,
+                    mcpToken,
+                    """{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"message","arguments":{"who":"Mom","text":"hi"}}}""",
+                )
+            }
+            val toolReq = withTimeout(5_000) { reqDeferred.await() }
+            val (code, respBody) = withTimeout(5_000) { httpCall.await() }
+            assertEquals(200, code)
+            val result = Json.parseToJsonElement(respBody).jsonObject["result"]!!.jsonObject
+            assertTrue(result["isError"]!!.jsonPrimitive.boolean)
+            assertEquals(
+                "Timed out waiting for the user",
+                result["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content,
+            )
+            assertTrue(toolReq.reply.isCompleted)
+            assertEquals(McpToolResult("Timed out waiting for the user", isError = true), toolReq.reply.await())
+            assertFalse(engine.awaitingApproval.value)
+
+            transport.finish(promptReq)
+            turn.join()
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test fun awaitingApprovalCountsOnlyVisibleToolCardsAndPermissions() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val transport = FakeTransport()
+            val engine = AgentEngine(
+                localParser = localParser,
+                commandRouter = FakeRouter(),
+                relay = FakeRelay(RelayHealth.READY) { _, _ -> Result.success(transport) },
+                relayToken = { "tok" },
+                allowList = { emptySet() },
+                rememberAllow = {},
+                clock = { now },
+                scope = scope,
+            )
+            val reqDeferred = CompletableDeferred<TurnEvent.ToolRequest>()
+            val turn = launch(Dispatchers.Default) {
+                engine.run(1L, "check", Brain.AGY, emptyList()).collect { ev ->
+                    if (ev is TurnEvent.ToolRequest) reqDeferred.complete(ev)
+                }
+            }
+            val newReq = handleHandshake(transport)
+            val (mcpUrl, mcpToken) = newReq.dracoMcpEndpoint()
+            val promptReq = transport.nextSentJson()
+
+            val httpCall = async(Dispatchers.IO) {
+                postMcp(
+                    mcpUrl,
+                    mcpToken,
+                    """{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"message","arguments":{"who":"Mom","text":"hi"}}}""",
+                )
+            }
+            val toolReq = withTimeout(5_000) { reqDeferred.await() }
+            // Safe or not-yet-surfaced tool does not raise awaitingApproval.
+            assertFalse(engine.awaitingApproval.value)
+
+            engine.setToolAwaitingApproval(1L, true)
+            assertTrue(engine.awaitingApproval.value)
+
+            // User tapped confirm -> card dismissed while execution still running.
+            engine.setToolAwaitingApproval(1L, false)
+            assertFalse(engine.awaitingApproval.value)
+
+            // Re-arm and complete reply concurrently -> never stuck true.
+            engine.setToolAwaitingApproval(1L, true)
+            assertTrue(engine.awaitingApproval.value)
+            toolReq.reply.complete(McpToolResult("Sent", isError = false))
+            withTimeout(5_000) { httpCall.await() }
+            assertFalse(engine.awaitingApproval.value)
+
+            transport.finish(promptReq)
+            turn.join()
         } finally {
             scope.cancel()
         }
