@@ -328,6 +328,7 @@ class HomeViewModelAgentTest {
         val confirm = vm.state.value.card as AgentCard.Confirm
         assertEquals(listOf("Text Mom (+123): hi"), confirm.lines)
         assertTrue(executor.ran.isEmpty())
+        advanceTimeBy(PERMISSION_ARM_MS) // tap guard on standalone cards
         vm.onConfirm(vm.state.value.actionableTurnId!!); runCurrent()
         assertEquals(listOf("Texting Mom"), executor.ran)
         assertEquals(AgentCard.Done("Texting Mom"), vm.state.value.card)
@@ -344,6 +345,7 @@ class HomeViewModelAgentTest {
         vm.onQueryChange("text mom hi"); runCurrent()
         vm.onSubmit(); runCurrent()
         assertTrue(vm.state.value.card is AgentCard.Confirm)
+        advanceTimeBy(PERMISSION_ARM_MS) // tap guard on standalone cards
         vm.onCancelCard(vm.state.value.actionableTurnId!!); runCurrent()
         assertTrue(executor.ran.isEmpty())
         assertEquals(
@@ -520,6 +522,7 @@ class HomeViewModelAgentTest {
         assertEquals(listOf(momWork, momMobile), choose.options)
         assertEquals(1, choose.remaining.size)
 
+        advanceTimeBy(PERMISSION_ARM_MS) // tap guard on standalone cards
         vm.onPickContact(vm.state.value.actionableTurnId!!, momMobile); runCurrent()
         val confirm = vm.state.value.card as AgentCard.Confirm
         assertEquals(listOf("Text Mom (222): hi", "Set timer for 1 min"), confirm.lines)
@@ -644,10 +647,12 @@ class HomeViewModelAgentTest {
         vm.onSubmit(); runCurrent()
         val turnId = vm.state.value.actionableTurnId!!
 
+        advanceTimeBy(PERMISSION_ARM_MS) // tap guard on standalone cards
         vm.onConfirm(turnId)
         vm.onConfirm(turnId)
         runCurrent()
         assertTrue(vm.state.value.card is AgentCard.Working)
+        advanceTimeBy(PERMISSION_ARM_MS) // tap guard on standalone cards
         vm.onConfirm(turnId)
         runCurrent()
 
@@ -692,11 +697,13 @@ class HomeViewModelAgentTest {
         assertEquals(listOf(momWork, momMobile), choose1.options)
         assertEquals(1, prepareCalls)
 
+        advanceTimeBy(PERMISSION_ARM_MS) // tap guard on standalone cards
         vm.onPickContact(turnId, momMobile); runCurrent()
         val choose2 = vm.state.value.card as AgentCard.ChooseContact
         assertEquals(listOf(dadHome, dadCell), choose2.options)
         assertEquals(1, prepareCalls)
 
+        advanceTimeBy(PERMISSION_ARM_MS) // tap guard on standalone cards
         vm.onPickContact(turnId, dadCell); runCurrent()
         assertEquals(1, prepareCalls)
         val confirm = vm.state.value.card as AgentCard.Confirm
@@ -705,6 +712,7 @@ class HomeViewModelAgentTest {
             confirm.lines,
         )
 
+        advanceTimeBy(PERMISSION_ARM_MS) // tap guard on standalone cards
         vm.onConfirm(turnId); runCurrent()
         assertEquals(listOf("Timer set for 1 min", "Texting Mom", "Texting Dad"), executor.ran)
     }
@@ -727,6 +735,7 @@ class HomeViewModelAgentTest {
         val vm = vm()
         vm.onQueryChange("text mom hi"); runCurrent()
         vm.onSubmit(); runCurrent()
+        advanceTimeBy(PERMISSION_ARM_MS) // tap guard on standalone cards
         vm.onCancelCard(vm.state.value.actionableTurnId!!); runCurrent()
 
         vm.onQueryChange("timer 1 min"); runCurrent()
@@ -854,6 +863,7 @@ class HomeViewModelAgentTest {
 
         vm.onAskCloud(t1); runCurrent()
         assertTrue(vm.cardOf(t1) is AgentCard.Working)
+        advanceTimeBy(PERMISSION_ARM_MS) // tap guard on standalone cards
         vm.onCancelCard(t2); runCurrent()
         assertEquals(AgentCard.Status("Cancelled"), vm.cardOf(t2))
 
@@ -2112,5 +2122,45 @@ class HomeViewModelAgentTest {
         vm.onConfirm(turn); runCurrent()
         assertEquals(listOf("Texting Mom"), executor.ran)
         assertEquals(McpToolResult("Texting Mom", isError = false), reply.await())
+    }
+
+    // ---- Phone brain Task 4: confirm cards from the phone brain and standalone cards are tap-guarded ----
+
+    @Test fun phoneBrainToggleRequestIsCancelPrimaryConfirmEvenIfExecutorSaysNoConfirm() = runTest(dispatcher) {
+        val script = engine.script("turn off wifi")
+        executor.nextPrepare = { listOf(PreparedStep.Ready("Turn Wi-Fi off", needsConfirm = false) { "Wi-Fi off" }) }
+        val vm = vm()
+        val turn = send(vm, "turn off wifi")
+        val reply = CompletableDeferred<McpToolResult>()
+        script.send(TurnEvent.ToolRequest(turn, ToolCall("toggle", mapOf("setting" to "wifi", "state" to "off")), reply))
+        runCurrent()
+        val confirm = (vm.cardOf(turn) as AgentCard.Stream).toolCard as AgentCard.Confirm
+        assertTrue(confirm.cancelPrimary)
+        vm.onConfirm(turn); runCurrent()
+        assertTrue(executor.ran.isEmpty())
+        assertFalse(reply.isCompleted)
+        advanceTimeBy(PERMISSION_ARM_MS)
+        vm.onConfirm(turn); runCurrent()
+        assertEquals(listOf("Wi-Fi off"), executor.ran)
+        assertEquals(McpToolResult("Wi-Fi off", isError = false), reply.await())
+    }
+
+    @Test fun standaloneConfirmTapsIgnoredUntilArmed() = runTest(dispatcher) {
+        router.nextRoute = { _, _, _ ->
+            AgentOutcome.Actions(listOf(ToolCall("message", mapOf("who" to "mom", "text" to "hi"))), Source.LOCAL)
+        }
+        executor.nextPrepare = { listOf(PreparedStep.Ready("Text Mom: hi", needsConfirm = true) { "Texting Mom" }) }
+        val vm = vm()
+        val turn = send(vm, "text mom hi")
+        assertTrue(vm.cardOf(turn) is AgentCard.Confirm)
+        vm.onConfirm(turn); runCurrent()
+        advanceTimeBy(PERMISSION_ARM_MS - 1)
+        vm.onConfirm(turn); runCurrent()
+        vm.onCancelCard(turn); runCurrent()
+        assertTrue(executor.ran.isEmpty())
+        assertTrue(vm.cardOf(turn) is AgentCard.Confirm)
+        advanceTimeBy(1)
+        vm.onConfirm(turn); runCurrent()
+        assertEquals(listOf("Texting Mom"), executor.ran)
     }
 }

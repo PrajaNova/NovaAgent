@@ -184,9 +184,12 @@ fun AgentCardView(
                     }
                 }
 
-                is AgentCard.Confirm -> ConfirmBody(card, actionable, onConfirm, onCancel)
+                // The VM ignores taps for PERMISSION_ARM_MS after a standalone card appears; dim them to match.
+                is AgentCard.Confirm ->
+                    ConfirmBody(card, actionable, onConfirm, onCancel, armed = rememberTapArmed(card, rememberShownAt(card)))
 
-                is AgentCard.ChooseContact -> ChooseContactBody(card, actionable, onPickContact, onCancel)
+                is AgentCard.ChooseContact ->
+                    ChooseContactBody(card, actionable, onPickContact, onCancel, armed = rememberTapArmed(card, rememberShownAt(card)))
 
                 is AgentCard.NeedsPermission -> NeedsPermissionBody(card, actionable, onRequestPermission, onCancel)
 
@@ -252,6 +255,9 @@ private fun sourceLabel(source: Source): String = when (source) {
 }
 
 private val RiskyRed = Color(0xFFE5484D)
+
+@Composable
+private fun rememberShownAt(key: Any): Long = remember(key) { permissionClockMs() }
 
 @Composable
 private fun rememberTapArmed(key: Any?, shownAtMs: Long): Boolean {

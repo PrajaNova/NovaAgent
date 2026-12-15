@@ -16,7 +16,7 @@ data class LlmTurn(val role: LlmRole, val text: String)
 /**
  * One generation, shaped like LiteRT-LM's Conversation API: the runtime renders the model's own chat
  * template (Qwen3 ChatML), so callers pass structured turns, never a pre-templated prompt string.
- * - [system] → `ConversationConfig.systemInstruction` (Task 4 appends the tool schema here).
+ * - [system] → `ConversationConfig.systemInstruction` (with the tool schema when tools are offered).
  * - [history] → `ConversationConfig.initialMessages` (prior user/model turns, oldest first).
  * - [user] → the message sent; the reply streams back.
  * - [maxTokens] → `maxOutputToken`; [stop] is applied by the wrapper (LiteRT-LM has no stop strings).
@@ -90,25 +90,33 @@ sealed class LlmError(message: String, cause: Throwable? = null) :
  * Rough prompt size in tokens, per script: Latin text (≤ U+024F: English, Hinglish, digits, ASCII
  * punctuation) averages ~3.5 characters per token in Qwen3's tokenizer, while Devanagari and other
  * non-Latin scripts get close to one token per code point. Plus a few template tokens per message.
- * It under-counts JSON (tool schemas and tool calls), so re-tune it in Task 4.
+ * A line containing JSON (`{"`: tool schema lines, tool calls) counts its Latin text at ~2.5 characters
+ * per token, since quotes, braces and short keys tokenize densely.
+ * ponytail: 2.5 is a planning figure, not measured (no Qwen3 tokenizer off-device; LiteRT-LM 0.20.1 only
+ * exposes `Conversation.getTokenCount()` on the phone). Re-measure on the S22 in Task 7.
  */
 fun LlmRequest.estimatedPromptTokens(): Int {
     var latin = 0
+    var json = 0
     var other = 0
     fun count(text: String) {
-        var i = 0
-        while (i < text.length) {
-            val cp = text.codePointAt(i)
-            if (cp <= LATIN_MAX_CODE_POINT) latin++ else other++
-            i += Character.charCount(cp)
+        for ((n, line) in text.lineSequence().withIndex()) {
+            var l = if (n == 0) 0 else 1 // the newline before it
+            var i = 0
+            while (i < line.length) {
+                val cp = line.codePointAt(i)
+                if (cp <= LATIN_MAX_CODE_POINT) l++ else other++
+                i += Character.charCount(cp)
+            }
+            if (line.contains("{\"")) json += l else latin += l
         }
     }
     system?.let(::count)
     history.forEach { count(it.text) }
     count(user)
     val messages = history.size + 1 + if (system != null) 1 else 0
-    // ceil(latin / 3.5) in integers.
-    return (latin * 2 + 6) / 7 + other + messages * TEMPLATE_TOKENS_PER_MESSAGE
+    // ceil(latin / 3.5) and ceil(json / 2.5) in integers.
+    return (latin * 2 + 6) / 7 + (json * 2 + 4) / 5 + other + messages * TEMPLATE_TOKENS_PER_MESSAGE
 }
 
 /** End of Latin Extended-B; anything above (Devanagari U+0900…, CJK, emoji) counts ~1 token per code point. */

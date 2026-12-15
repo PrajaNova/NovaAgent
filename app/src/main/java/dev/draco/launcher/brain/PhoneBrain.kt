@@ -7,8 +7,11 @@ import dev.draco.launcher.agent.ChatTurn
 import dev.draco.launcher.agent.LocalParser
 import dev.draco.launcher.agent.PhoneTurns
 import dev.draco.launcher.agent.Source
+import dev.draco.launcher.agent.ToolCall
+import dev.draco.launcher.agent.ToolRegistry
 import dev.draco.launcher.agent.TurnAction
 import dev.draco.launcher.agent.TurnEvent
+import dev.draco.launcher.agent.mcp.McpToolResult
 import dev.draco.launcher.brain.llm.LiteRtLlm
 import dev.draco.launcher.brain.llm.LlmError
 import dev.draco.launcher.brain.llm.LlmRequest
@@ -19,10 +22,13 @@ import dev.draco.launcher.brain.llm.SlotState
 import dev.draco.launcher.brain.llm.estimatedPromptTokens
 import java.time.LocalDateTime
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * The phone brain: the local command parser first (instant, no AI), otherwise Qwen3 1.7B on the phone
@@ -36,7 +42,18 @@ import kotlinx.coroutines.flow.flow
  *   GenerationFailed → retry once after a reload. Errors after text keep the text.
  * - Qwen not downloaded (or failed to load): [fallback] (Nano / cloud) when [fallbackAvailable] says so,
  *   otherwise a card pointing at Settings → Phone brain ([TurnAction.OPEN_PHONE_BRAIN_SETTINGS]).
- * - Cancelling the collector (Stop / Home) cancels generation.
+ * - Cancelling the collector (Stop / Home) cancels generation, and any tool card it is waiting on.
+ *
+ * Tools: every [registry] tool is offered in the system prompt (Qwen3's `<tools>` block). A reply with a
+ * `<tool_call>` (or a bare-JSON call; see [ToolCallFilter], [ToolCallParser]) is never shown:
+ * - Malformed calls are not run; the reply counts as text (empty → the usual retry once).
+ * - Unknown tools or bad args (`ToolRegistry.validate`) are not run: [COULDNT] is shown, and the error is
+ *   fed back once so the model can fix the call; a second invalid call ends the turn.
+ * - Valid calls are normalized and sent as [TurnEvent.ToolRequest], the agy MCP path: the chat runs
+ *   read-only tools directly and shows a tap-guarded Confirm card for the rest. The reply (or
+ *   [AgentEngine.TOOL_TIMED_OUT] after [toolTimeoutMs]) goes back to the model as Qwen's tool turn
+ *   (`<tool_response>`, capped at [MAX_RESULT_CHARS]), then the model answers.
+ * - At most [MAX_TOOL_ROUNDS] calls per turn; a further call ends the turn with [TOO_MANY_STEPS].
  */
 class PhoneBrain(
     private val parser: LocalParser,
@@ -46,6 +63,8 @@ class PhoneBrain(
     private val fallbackAvailable: suspend () -> Boolean = { false },
     private val contextTokens: Int = LiteRtLlm.DEFAULT_CONTEXT_TOKENS,
     private val maxTokens: Int = MAX_REPLY_TOKENS,
+    private val registry: ToolRegistry = ToolRegistry(),
+    private val toolTimeoutMs: Long = AgentEngine.TOOL_APPROVAL_TIMEOUT_MS,
 ) : PhoneTurns {
     override fun run(turnId: Long, input: String, history: List<ChatTurn>): Flow<TurnEvent> = flow {
         val now = clock()
@@ -58,42 +77,90 @@ class PhoneBrain(
             emitAll(unavailable(input, history, LlmError.NotDownloaded()))
             return@flow
         }
-        val system = Prompts.system(now)
-        var turns = fit(system, window(history), input) ?: run {
+        val system = Prompts.system(now, registry.specs)
+        // This turn's tool exchange after the user's message: the model's call, then the result.
+        val exchange = ArrayList<LlmTurn>()
+        fun request(h: List<LlmTurn>): LlmRequest =
+            if (exchange.isEmpty()) {
+                LlmRequest(system = system, history = h, user = input, maxTokens = maxTokens)
+            } else {
+                LlmRequest(
+                    system = system,
+                    history = h + LlmTurn(LlmRole.USER, input) + exchange.dropLast(1),
+                    user = exchange.last().text,
+                    maxTokens = maxTokens,
+                )
+            }
+        var turns = fit(window(history), ::request) ?: run {
             emit(TurnEvent.Failed(TOO_LONG, retryable = false))
             return@flow
         }
         var trimmed = false
         var reloading = false
         var retriedEmpty = false
+        // Non-blank visible text reached the screen this turn (any round).
+        var emitted = false
+        var rounds = 0
+        var refused = false
+        suspend fun say(text: String) {
+            emit(TurnEvent.TextDelta(if (emitted) "\n" + text else text))
+            emitted = true
+        }
         while (true) {
             if (reloading || slot.state.value !is SlotState.Ready) emit(TurnEvent.Status(LOADING))
-            // "emitted" means non-blank visible text reached the screen; hidden <think> output and
-            // whitespace don't count, so such an attempt can still be retried. Leading whitespace is dropped.
-            var emitted = false
+            // "shown": this attempt put text on screen; hidden <think> or tool-call output and whitespace don't
+            // count, so such an attempt can still be retried. Leading whitespace-only chunks are dropped.
+            var shown = false
             val think = ThinkFilter()
+            val calls = ToolCallFilter()
             suspend fun show(text: String) {
-                if (text.isBlank() && !emitted) return
-                if (text.isEmpty()) return
+                if (text.isEmpty() || (text.isBlank() && !shown)) return
+                // A later round's text starts on its own line.
+                emit(TurnEvent.TextDelta(if (!shown && emitted) "\n" + text.trimStart() else text))
+                shown = true
                 emitted = true
-                emit(TurnEvent.TextDelta(text))
             }
             val error = try {
-                slot.generate(LlmRequest(system = system, history = turns, user = input, maxTokens = maxTokens))
-                    .collect { chunk -> show(think.feed(chunk)) }
-                show(think.flush())
+                slot.generate(request(turns)).collect { chunk -> show(calls.feed(think.feed(chunk))) }
+                show(calls.feed(think.flush()))
+                show(calls.flush())
                 null
             } catch (e: LlmError) {
                 e
             }
             if (error == null) {
-                if (emitted) return@flow emit(TurnEvent.Done)
-                // Nothing visible (empty, whitespace or think-only): retry once, then say so, never an empty card.
+                val body = calls.call
+                val call = body?.let(ToolCallParser::parse)
+                if (body != null && call != null) {
+                    if (rounds == MAX_TOOL_ROUNDS) {
+                        if (!shown) say(TOO_MANY_STEPS)
+                        return@flow emit(TurnEvent.Done)
+                    }
+                    rounds++
+                    val invalid = registry.validate(call)
+                    val result = if (invalid != null) {
+                        if (refused) return@flow emit(TurnEvent.Done)
+                        refused = true
+                        say(COULDNT)
+                        "Error: $invalid"
+                    } else {
+                        runTool(turnId, registry.normalize(call))
+                    }
+                    exchange += LlmTurn(LlmRole.MODEL, "<tool_call>\n$body\n</tool_call>")
+                    exchange += LlmTurn(LlmRole.USER, "<tool_response>\n${cap(result)}\n</tool_response>")
+                    // The exchange grows: drop older chat to keep it in the window (overflow is handled below).
+                    turns = fit(turns, ::request) ?: emptyList()
+                    retriedEmpty = false
+                    continue
+                }
+                if (shown) return@flow emit(TurnEvent.Done)
+                // Nothing visible (empty, whitespace, think-only or a broken call): retry once, then say so,
+                // never an empty card.
                 if (!retriedEmpty) {
                     retriedEmpty = true
                     continue
                 }
-                emit(TurnEvent.TextDelta(NO_ANSWER))
+                if (!emitted) emit(TurnEvent.TextDelta(NO_ANSWER))
                 return@flow emit(TurnEvent.Done)
             }
             if (emitted) {
@@ -119,7 +186,12 @@ class PhoneBrain(
                     slot.requestReload()
                 }
                 is LlmError.NotDownloaded, is LlmError.LoadFailed, is LlmError.OutOfMemory ->
-                    return@flow emitAll(unavailable(input, history, error))
+                    // After a tool ran, never re-run the request on another brain (it could repeat the action).
+                    if (exchange.isNotEmpty()) {
+                        return@flow emit(TurnEvent.Failed(GENERATION_FAILED, retryable = true))
+                    } else {
+                        return@flow emitAll(unavailable(input, history, error))
+                    }
             }
         }
     }
@@ -151,11 +223,28 @@ class PhoneBrain(
         return merged
     }
 
-    /** Drops the oldest turns until the prompt fits; null when even the bare input doesn't. */
-    private fun fit(system: String, turns: List<LlmTurn>, input: String): List<LlmTurn>? {
-        fun fits(h: List<LlmTurn>) =
-            LlmRequest(system = system, history = h, user = input, maxTokens = maxTokens).estimatedPromptTokens() +
-                maxTokens <= contextTokens
+    /**
+     * Sends [call] the way agy's MCP calls go ([TurnEvent.ToolRequest]) and waits for the chat's reply.
+     * Returns the text for the model. Timeout or cancel closes the reply, so a late tap can't run it.
+     */
+    private suspend fun FlowCollector<TurnEvent>.runTool(turnId: Long, call: ToolCall): String {
+        val reply = CompletableDeferred<McpToolResult>()
+        val result = try {
+            emit(TurnEvent.ToolRequest(turnId, call, reply))
+            withTimeoutOrNull(toolTimeoutMs) { reply.await() }
+                ?: McpToolResult(AgentEngine.TOOL_TIMED_OUT, isError = true).let { if (reply.complete(it)) it else reply.await() }
+        } catch (e: CancellationException) {
+            reply.complete(McpToolResult(AgentEngine.USER_CANCELLED, isError = true))
+            throw e
+        }
+        return if (result.isError) "Error: ${result.text}" else result.text
+    }
+
+    private fun cap(text: String) = if (text.length <= MAX_RESULT_CHARS) text else text.take(MAX_RESULT_CHARS) + "…"
+
+    /** Drops the oldest turns until [request] fits; null when it doesn't fit even with no chat history. */
+    private fun fit(turns: List<LlmTurn>, request: (List<LlmTurn>) -> LlmRequest): List<LlmTurn>? {
+        fun fits(h: List<LlmTurn>) = request(h).estimatedPromptTokens() + maxTokens <= contextTokens
         var h = turns
         while (h.isNotEmpty() && !fits(h)) h = clean(h.drop(1))
         return h.takeIf { fits(it) }
@@ -208,7 +297,11 @@ class PhoneBrain(
 
     companion object {
         const val HISTORY_TURNS = 6
-        const val MAX_REPLY_TOKENS = 512
+        /**
+         * Reply budget. 256 (~190 words) leaves ~350 tokens of the 2048 window for input, history and a tool
+         * exchange after the system prompt (~1.4k estimated tokens with the 15 built-in tools' schema).
+         */
+        const val MAX_REPLY_TOKENS = 256
         const val LOADING = "Loading the phone brain…"
         const val DOWNLOAD_MESSAGE = "Download the phone brain in Settings → Phone brain"
         const val LOAD_FAILED = "The phone brain couldn't start. Try again."
@@ -218,10 +311,16 @@ class PhoneBrain(
         const val TOO_LONG_CHAT = "This chat is too long for the phone brain. Start a new chat."
         const val CUT_SHORT = "…"
         const val NO_ANSWER = "I don't have an answer for that."
+        const val COULDNT = "I couldn't do that."
+        const val TOO_MANY_STEPS = "That needs more steps than I can take. Try a simpler request."
+        const val MAX_TOOL_ROUNDS = 3
+
+        /** Tool output fed back to the model is cut here (~240 tokens; the context is only 2048). */
+        const val MAX_RESULT_CHARS = 600
 
         /** Status and error texts that can end up in chat history but were never the model's answer. */
         private val NOT_MODEL_OUTPUT = setOf(
-            LOADING, DOWNLOAD_MESSAGE, LOAD_FAILED, OUT_OF_MEMORY, GENERATION_FAILED, TOO_LONG, TOO_LONG_CHAT,
+            LOADING, DOWNLOAD_MESSAGE, LOAD_FAILED, OUT_OF_MEMORY, GENERATION_FAILED, TOO_LONG, TOO_LONG_CHAT, COULDNT, TOO_MANY_STEPS,
             AgentEngine.PHONE_FAILED, AgentEngine.STOPPED, "Thinking…", "Asking Gemini…", "Asking Claude…",
         )
     }

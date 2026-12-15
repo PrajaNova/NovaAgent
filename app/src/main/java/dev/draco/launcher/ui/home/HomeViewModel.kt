@@ -330,6 +330,9 @@ class HomeViewModel(
 
     private val toolQueues = mutableMapOf<Long, ArrayDeque<PendingTool>>()
     private val activeTools = mutableMapOf<Long, PendingTool>()
+
+    /** [uptimeMs] when a standalone Confirm / ChooseContact card was shown; taps count [PERMISSION_ARM_MS] later. */
+    private val cardShownAtMs = mutableMapOf<Long, Long>()
     private val toolJobs = mutableMapOf<Long, Job>()
 
     private val _inputResets = MutableStateFlow(0)
@@ -472,6 +475,7 @@ class HomeViewModel(
             return
         }
         val confirm = card as? AgentCard.Confirm ?: return
+        if (!standaloneArmed(turnId)) return
         supersedeInFlight()
         setAgentCard(turnId, AgentCard.Working(WORKING_TEXT), actionable = turnId)
         launchTurnJob(turnId) {
@@ -507,6 +511,7 @@ class HomeViewModel(
             return
         }
         val choose = card as? AgentCard.ChooseContact ?: return
+        if (!standaloneArmed(turnId)) return
         supersedeInFlight()
         setAgentCard(turnId, AgentCard.Working(WORKING_TEXT), actionable = turnId)
         launchTurnJob(turnId) {
@@ -580,6 +585,7 @@ class HomeViewModel(
         }
         if (l.actionableTurnId != turnId) return
         if (!card.isPending() && card !is AgentCard.Working) return
+        if ((card is AgentCard.Confirm || card is AgentCard.ChooseContact) && !standaloneArmed(turnId)) return
         stopWork(turnId)
         finishTurn(turnId, AgentCard.Status(CANCELLED_TEXT))
     }
@@ -1246,6 +1252,7 @@ class HomeViewModel(
         actionable: Long? = null,
         clearActionableIfTerminal: Boolean = false,
     ) {
+        if (card is AgentCard.Confirm || card is AgentCard.ChooseContact) cardShownAtMs[turnId] = uptimeMs()
         local.update { l ->
             val idx = findAgentIndex(l.thread, turnId)
             if (idx < 0) return@update l
@@ -1290,7 +1297,12 @@ class HomeViewModel(
      * The thread is going away: pending agent permissions are answered "cancelled" (so the agent never
      * hangs), running engine turns are cancelled, and other work is dropped.
      */
+    /** A tap on a standalone card right as it appears was aimed at something else (same rule as stream cards). */
+    private fun standaloneArmed(turnId: Long): Boolean =
+        uptimeMs() - (cardShownAtMs[turnId] ?: Long.MIN_VALUE / 2) >= PERMISSION_ARM_MS
+
     private fun clearJobs() {
+        cardShownAtMs.clear()
         for (turnId in (activeTools.keys + toolQueues.keys + toolJobs.keys).toSet()) {
             cancelTurnTools(turnId)
         }
@@ -1478,7 +1490,7 @@ class HomeViewModel(
         private const val USER_CANCELLED = "User cancelled"
         private const val TOOL_FAILED_TEXT = "Something went wrong"
         private const val NO_REPLY_TEXT = "No reply"
-        private val AGENT_CONFIRM_TOOLS = setOf("call", "message", "delete_note")
+        private val AGENT_CONFIRM_TOOLS = setOf("call", "message", "delete_note", "toggle")
 
         /** After cancel(), give the engine this long to end the flow before dropping the collector. */
         private const val STOP_BACKSTOP_MS = 5_000L

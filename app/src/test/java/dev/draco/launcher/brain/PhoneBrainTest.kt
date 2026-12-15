@@ -72,6 +72,8 @@ class PhoneBrainTest {
             fallbackAvailable = { nanoAvailable },
             contextTokens = contextTokens,
             maxTokens = maxTokens,
+            // Chat-only: tool schema budgets are covered in PhoneBrainToolsTest.
+            registry = ToolRegistry(emptyList()),
         )
     }
 

@@ -113,6 +113,7 @@ object AppGraph {
             clock = { LocalDateTime.now() },
             fallback = commandRouter,
             fallbackAvailable = { nanoModel.status() == NanoStatus.AVAILABLE },
+            registry = toolRegistry,
         )
     }
 
