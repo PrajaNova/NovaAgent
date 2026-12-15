@@ -12,39 +12,80 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
+/** Base type for speech recognition failures. */
+open class SttException(message: String, cause: Throwable? = null) : Exception(message, cause)
+
+/** The recognizer could not be created (cached; retry by creating a new [WhisperStt]). */
+class SttUnavailableException(message: String, cause: Throwable?) : SttException(message, cause)
+
+/** [WhisperStt.release] was called; the instance can no longer decode. */
+class SttClosedException : SttException("Speech recognizer was released")
+
+internal class RawResult(val text: String, val lang: String)
+
+/** Seam over the native recognizer so [WhisperStt] logic is testable without JNI. */
+internal interface AsrDecoder {
+    fun decode(audio: FloatArray, sampleRate: Int): RawResult
+    fun release()
+}
+
+private class SherpaDecoder(private val rec: OfflineRecognizer) : AsrDecoder {
+    override fun decode(audio: FloatArray, sampleRate: Int): RawResult {
+        val stream = rec.createStream()
+        try {
+            stream.acceptWaveform(audio, sampleRate)
+            rec.decode(stream)
+            val r = rec.getResult(stream)
+            return RawResult(r.text, r.lang)
+        } finally {
+            stream.release()
+        }
+    }
+
+    override fun release() = rec.release()
+}
+
 /**
  * [SpeechToText] backed by sherpa-onnx offline Whisper (int8 encoder/decoder). Language is
  * auto-detected (English and Hindi), task is transcribe. The recognizer is created lazily on first
- * use and decodes are serialized; call [release] (e.g. when the model is deleted) to free native memory.
+ * use and decodes are serialized; a creation failure is cached as [SttUnavailableException]. Call
+ * [release] (e.g. when the model is deleted) to free native memory.
  */
-class WhisperStt(
+class WhisperStt internal constructor(
     private val modelDir: File,
-    private val threads: Int = 4,
-    private val dispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val threads: Int,
+    private val dispatcher: CoroutineDispatcher,
+    private val factory: (File, Int) -> AsrDecoder,
 ) : SpeechToText {
 
+    constructor(
+        modelDir: File,
+        threads: Int = 4,
+        dispatcher: CoroutineDispatcher = Dispatchers.Default,
+    ) : this(modelDir, threads, dispatcher, { dir, n ->
+        SherpaDecoder(OfflineRecognizer(assetManager = null, config = buildConfig(dir, n)))
+    })
+
     private val lock = Mutex()
-    private var recognizer: OfflineRecognizer? = null
+    private var decoder: AsrDecoder? = null
+    private var failure: SttUnavailableException? = null
     private var closed = false
 
     override suspend fun transcribe(audio: FloatArray, sampleRate: Int): Transcript {
         if (audio.isEmpty()) return Transcript("")
         return lock.withLock {
+            if (closed) throw SttClosedException()
+            failure?.let { throw it }
             withContext(dispatcher) {
-                check(!closed) { "WhisperStt is closed" }
-                val rec = recognizer ?: OfflineRecognizer(
-                    assetManager = null,
-                    config = buildConfig(modelDir, threads),
-                ).also { recognizer = it }
-                val stream = rec.createStream()
-                try {
-                    stream.acceptWaveform(audio, sampleRate)
-                    rec.decode(stream)
-                    val result = rec.getResult(stream)
-                    Transcript(result.text.trim(), result.lang.trim())
-                } finally {
-                    stream.release()
+                val dec = decoder ?: try {
+                    factory(modelDir, threads).also { decoder = it }
+                } catch (e: Exception) {
+                    val f = SttUnavailableException("Could not load Whisper model: ${e.message}", e)
+                    failure = f
+                    throw f
                 }
+                val r = dec.decode(audio, sampleRate)
+                Transcript(r.text.trim(), normalizeLanguage(r.lang))
             }
         }
     }
@@ -53,12 +94,17 @@ class WhisperStt(
     suspend fun release() {
         lock.withLock {
             closed = true
-            recognizer?.release()
-            recognizer = null
+            failure = null
+            decoder?.release()
+            decoder = null
         }
     }
 
     internal companion object {
+        /** "<|hi|>" -> "hi". */
+        fun normalizeLanguage(raw: String): String =
+            raw.trim().removePrefix("<|").removeSuffix("|>").trim()
+
         const val ENCODER_SUFFIX = "-encoder.int8.onnx"
         const val DECODER_SUFFIX = "-decoder.int8.onnx"
         const val TOKENS_SUFFIX = "-tokens.txt"

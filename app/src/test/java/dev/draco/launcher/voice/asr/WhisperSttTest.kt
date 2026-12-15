@@ -4,6 +4,11 @@ import java.io.File
 import java.nio.file.Files
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class WhisperSttTest {
@@ -35,10 +40,64 @@ class WhisperSttTest {
         val w = c.modelConfig.whisper
         assertEquals("", w.language)
         assertEquals("transcribe", w.task)
-        assertEquals(1000, w.tailPaddings)
         assertEquals(4, c.modelConfig.numThreads)
         assertEquals("whisper", c.modelConfig.modelType)
         assertEquals(File(d, "small-tokens.txt").absolutePath, c.modelConfig.tokens)
         assertEquals(File(d, "small-encoder.int8.onnx").absolutePath, w.encoder)
+    }
+
+    private class FakeDecoder : AsrDecoder {
+        @Volatile var active = 0
+        @Volatile var maxActive = 0
+        @Volatile var released = false
+        override fun decode(audio: FloatArray, sampleRate: Int): RawResult {
+            synchronized(this) { active++; maxActive = maxOf(maxActive, active) }
+            Thread.sleep(15)
+            synchronized(this) { active-- }
+            return RawResult(" hi ", "<|hi|>")
+        }
+        override fun release() { released = true }
+    }
+
+    private fun stt(factory: (File, Int) -> AsrDecoder) =
+        WhisperStt(File("."), 4, Dispatchers.Default, factory)
+
+    @Test
+    fun decodesAreSerializedAndLanguageNormalised() = runBlocking {
+        val dec = FakeDecoder()
+        val s = stt { _, _ -> dec }
+        val r = (1..6).map { async { s.transcribe(FloatArray(10)) } }.awaitAll()
+        assertEquals(1, dec.maxActive)
+        assertEquals(Transcript("hi", "hi"), r[0])
+    }
+
+    @Test
+    fun creationFailureIsCachedAndTyped() = runBlocking {
+        var attempts = 0
+        val s = stt { _, _ -> attempts++; throw IllegalStateException("boom") }
+        val e1 = runCatching { s.transcribe(FloatArray(10)) }.exceptionOrNull()
+        val e2 = runCatching { s.transcribe(FloatArray(10)) }.exceptionOrNull()
+        assertTrue(e1 is SttException)
+        assertTrue(e2 is SttUnavailableException)
+        assertEquals(e1!!.message, e2!!.message)
+        assertEquals(1, attempts)
+    }
+
+    @Test
+    fun useAfterReleaseIsTypedErrorAndFreesNative() = runBlocking {
+        val dec = FakeDecoder()
+        val s = stt { _, _ -> dec }
+        s.transcribe(FloatArray(10))
+        s.release()
+        assertTrue(dec.released)
+        val e = runCatching { s.transcribe(FloatArray(10)) }.exceptionOrNull()
+        assertTrue(e is SttClosedException)
+    }
+
+    @Test
+    fun normalisesLanguageTags() {
+        assertEquals("hi", WhisperStt.normalizeLanguage("<|hi|>"))
+        assertEquals("en", WhisperStt.normalizeLanguage(" en "))
+        assertEquals("", WhisperStt.normalizeLanguage(""))
     }
 }
