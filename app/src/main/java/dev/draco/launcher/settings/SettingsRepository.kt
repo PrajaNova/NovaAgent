@@ -4,6 +4,8 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import kotlinx.coroutines.flow.Flow
@@ -11,6 +13,8 @@ import kotlinx.coroutines.flow.map
 
 /** The dock holds one row of favourites. */
 const val MAX_FAVORITES = 5
+const val MIN_VOICE_SPEED = 0.8f
+const val MAX_VOICE_SPEED = 1.3f
 
 private const val LEGACY_TERMUX_PROVIDER = "TERMUX_AGY"
 
@@ -30,6 +34,8 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
         val voiceReply = booleanPreferencesKey("voice_reply")
         val voiceHandsFree = booleanPreferencesKey("voice_hands_free")
         val voiceAlwaysSpeak = booleanPreferencesKey("voice_always_speak")
+        val voiceSpeakerId = intPreferencesKey("voice_speaker_id")
+        val voiceSpeed = floatPreferencesKey("voice_speed")
         val alwaysAllow = stringSetPreferencesKey("always_allow")
     }
 
@@ -46,6 +52,8 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
             voiceReply = p[Keys.voiceReply] ?: true,
             voiceHandsFree = p[Keys.voiceHandsFree] ?: false,
             voiceAlwaysSpeak = p[Keys.voiceAlwaysSpeak] ?: false,
+            voiceSpeakerId = (p[Keys.voiceSpeakerId] ?: 0).coerceAtLeast(0),
+            voiceSpeed = (p[Keys.voiceSpeed] ?: 1.0f).coerceIn(MIN_VOICE_SPEED, MAX_VOICE_SPEED),
             alwaysAllow = p.alwaysAllow(),
         )
     }
@@ -98,6 +106,10 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
     suspend fun setVoiceReply(enabled: Boolean) { dataStore.edit { it[Keys.voiceReply] = enabled } }
     suspend fun setVoiceHandsFree(enabled: Boolean) { dataStore.edit { it[Keys.voiceHandsFree] = enabled } }
     suspend fun setVoiceAlwaysSpeak(enabled: Boolean) { dataStore.edit { it[Keys.voiceAlwaysSpeak] = enabled } }
+    suspend fun setVoiceSpeakerId(id: Int) { dataStore.edit { it[Keys.voiceSpeakerId] = id.coerceAtLeast(0) } }
+    suspend fun setVoiceSpeed(speed: Float) {
+        dataStore.edit { it[Keys.voiceSpeed] = speed.coerceIn(MIN_VOICE_SPEED, MAX_VOICE_SPEED) }
+    }
 
     /** `tool:` keys are refused: agent file tools always ask (see PermissionPolicy). */
     suspend fun addAlwaysAllow(key: String) {

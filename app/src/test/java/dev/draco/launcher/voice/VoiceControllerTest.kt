@@ -286,8 +286,8 @@ class VoiceControllerTest {
         initialHost = host,
         vadFactory = { FakeVad() },
         sttFactory = sttFactory,
-        kokoroFactory = { tts },
-        systemTtsFactory = { tts },
+        kokoroFactory = { _, _, _ -> tts },
+        systemTtsFactory = { _ -> tts },
         audioSinkFactory = { sink },
         micFactory = { mic },
         fallback = fallback,
@@ -502,8 +502,8 @@ class VoiceControllerTest {
                     override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript("hello", "en")
                 }
             },
-            kokoroFactory = { tts },
-            systemTtsFactory = { tts },
+            kokoroFactory = { _, _, _ -> tts },
+            systemTtsFactory = { _ -> tts },
             audioSinkFactory = { sink },
             micFactory = { mic },
             fallback = FakeFallback(),
@@ -1022,8 +1022,8 @@ class VoiceControllerTest {
                     override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript("ok", "en")
                 }
             },
-            kokoroFactory = { FakeTtsEngine() },
-            systemTtsFactory = { FakeTtsEngine() },
+            kokoroFactory = { _, _, _ -> FakeTtsEngine() },
+            systemTtsFactory = { _ -> FakeTtsEngine() },
             audioSinkFactory = { FakeSink() },
             micFactory = { mic },
             fallback = FakeFallback(),
@@ -1077,8 +1077,8 @@ class VoiceControllerTest {
                     override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript("hi", "en")
                 }
             },
-            kokoroFactory = { throw AssertionError("boom speak") },
-            systemTtsFactory = { FakeTtsEngine() },
+            kokoroFactory = { _, _, _ -> throw AssertionError("boom speak") },
+            systemTtsFactory = { _ -> FakeTtsEngine() },
             audioSinkFactory = { FakeSink() },
             micFactory = { mic },
             fallback = FakeFallback(),
@@ -1316,8 +1316,8 @@ class VoiceControllerTest {
                     override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript("hello", "en")
                 }
             },
-            kokoroFactory = { FakeTtsEngine() },
-            systemTtsFactory = { FakeTtsEngine() },
+            kokoroFactory = { _, _, _ -> FakeTtsEngine() },
+            systemTtsFactory = { _ -> FakeTtsEngine() },
             audioSinkFactory = { gatingSink },
             micFactory = { mic },
             fallback = FakeFallback(),
@@ -1395,25 +1395,39 @@ class VoiceControllerTest {
             onRequestPerm = {},
         )
 
-        // Case 1: grant arrives >= 10 s after tapMic -> ignored
+        // Case 1: user takes 15 s to read permission dialog before tapping Allow -> measured from grant time, so fresh!
         vc.tapMic(); runCurrent()
-        advanceTimeBy(10_000)
+        advanceTimeBy(15_000)
         granted = true
         vc.onMicPermissionResult(true); runCurrent()
-        assertEquals(VoicePhase.Idle, vc.phase.value)
-        assertEquals(0, mic.openCount)
+        assertEquals(VoicePhase.Listening, vc.phase.value)
+        assertEquals(1, mic.openCount)
+        vc.stop(); runCurrent()
 
-        // Case 2: grant arrives while paused, then foreground resumes >= 10 s after request -> ignored
+        // Case 2: paused 15 s before grant, then resumed 100 ms after grant -> fresh from grant time -> Listening
+        granted = false
+        vc.tapMic(); runCurrent()
+        vc.onAppBackground(); runCurrent()
+        advanceTimeBy(15_000)
+        granted = true
+        vc.onMicPermissionResult(true); runCurrent()
+        advanceTimeBy(100)
+        vc.onAppForeground(); runCurrent()
+        assertEquals(VoicePhase.Listening, vc.phase.value)
+        assertEquals(2, mic.openCount)
+        vc.stop(); runCurrent()
+
+        // Case 3: grant arrives while paused, then >= 10 s elapses AFTER grant before resume -> stale, ignored
         granted = false
         vc.tapMic(); runCurrent()
         vc.onAppBackground(); runCurrent()
         advanceTimeBy(2_000)
         granted = true
         vc.onMicPermissionResult(true); runCurrent()
-        advanceTimeBy(8_000)
+        advanceTimeBy(10_000)
         vc.onAppForeground(); runCurrent()
         assertEquals(VoicePhase.Idle, vc.phase.value)
-        assertEquals(0, mic.openCount)
+        assertEquals(2, mic.openCount)
     }
 
     @Test
@@ -1439,8 +1453,8 @@ class VoiceControllerTest {
                     override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript("open camera", "en")
                 }
             },
-            kokoroFactory = { FakeTtsEngine() },
-            systemTtsFactory = { FakeTtsEngine() },
+            kokoroFactory = { _, _, _ -> FakeTtsEngine() },
+            systemTtsFactory = { _ -> FakeTtsEngine() },
             audioSinkFactory = { FakeSink() },
             micFactory = { mic },
             fallback = FakeFallback(),
@@ -1479,5 +1493,344 @@ class VoiceControllerTest {
         }
 
         assertEquals(listOf("open camera"), host.submitted)
+    }
+
+    @Test
+    fun talkModeEntersListeningAndContinuouslyLoopsWithout6sTimeoutBetweenTurns() = runTest(dispatcher) {
+        val host = FakeChatHost(LauncherSettings(voiceReply = false, voiceHandsFree = false))
+        val mic = FakeMic()
+        val tts = FakeTtsEngine()
+        val vc = controller(host = host, mic = mic, tts = tts)
+
+        vc.startTalkMode(); runCurrent()
+        assertTrue(vc.talkMode.value)
+        assertEquals(VoicePhase.Listening, vc.phase.value)
+
+        // Turn 1
+        mic.emitSpeechAndSilence(); runCurrent()
+        assertEquals(listOf("hello"), host.submitted)
+        assertEquals(VoicePhase.Thinking, vc.phase.value)
+
+        host.sendReply(1L, "First answer.")
+        runCurrent()
+        assertEquals(listOf("First answer."), tts.spoken)
+        // Immediately back to Listening in Talk mode (even with voiceReply/handsFree off!)
+        assertTrue(vc.talkMode.value)
+        assertEquals(VoicePhase.Listening, vc.phase.value)
+
+        // Wait 12 seconds (> 6s hands-free timeout, < 20s Talk silence timeout) -> still Listening!
+        advanceTimeBy(12_000); runCurrent()
+        assertTrue(vc.talkMode.value)
+        assertEquals(VoicePhase.Listening, vc.phase.value)
+
+        // Turn 2
+        mic.emitSpeechAndSilence(); runCurrent()
+        assertEquals(listOf("hello", "hello"), host.submitted)
+        host.sendReply(2L, "Second answer.")
+        runCurrent()
+        assertTrue(vc.talkMode.value)
+        assertEquals(VoicePhase.Listening, vc.phase.value)
+    }
+
+    @Test
+    fun talkModeEndsAfter20SecondsOfSilence() = runTest(dispatcher) {
+        val host = FakeChatHost()
+        val mic = FakeMic()
+        val vc = controller(host = host, mic = mic)
+
+        vc.startTalkMode(); runCurrent()
+        assertTrue(vc.talkMode.value)
+        assertEquals(VoicePhase.Listening, vc.phase.value)
+
+        mic.latestChannel?.trySend(FloatArray(512) { 0f })
+        advanceTimeBy(19_999); runCurrent()
+        assertTrue(vc.talkMode.value)
+        assertEquals(VoicePhase.Listening, vc.phase.value)
+
+        advanceTimeBy(1); runCurrent()
+        assertFalse(vc.talkMode.value)
+        assertEquals(VoicePhase.Idle, vc.phase.value)
+        assertEquals(0, mic.activeOpenCount)
+    }
+
+    @Test
+    fun talkModeEndsOnExactEndPhrasesOnly() = runTest(dispatcher) {
+        val host = FakeChatHost()
+        val mic = FakeMic()
+        var text = "please stop the timer"
+        val vc = controller(host = host, mic = mic, sttFactory = {
+            object : SpeechToText {
+                override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript(text, "en")
+            }
+        })
+
+        // Non-exact phrase does NOT end Talk mode
+        vc.startTalkMode(); runCurrent()
+        mic.emitSpeechAndSilence(); runCurrent()
+        assertEquals(listOf("please stop the timer"), host.submitted)
+        host.sendReply(1L, "Stopped timer.")
+        runCurrent()
+        assertTrue(vc.talkMode.value)
+
+        // Each exact whole-utterance end phrase ends Talk mode without submitting
+        for (phrase in listOf("stop", "Bye!", "goodbye.", "That's all")) {
+            if (!vc.talkMode.value) {
+                vc.startTalkMode(); runCurrent()
+            }
+            val beforeCount = host.submitted.size
+            text = phrase
+            mic.emitSpeechAndSilence(); runCurrent()
+            assertFalse("Expected '$phrase' to end talk mode", vc.talkMode.value)
+            assertEquals(VoicePhase.Idle, vc.phase.value)
+            assertEquals("End phrase '$phrase' should not submit", beforeCount, host.submitted.size)
+        }
+    }
+
+    @Test
+    fun talkModeBargeInStopsSpeechAndContinuesTalkModeWith20sTimeout() = runTest(dispatcher) {
+        val host = FakeChatHost()
+        val mic = FakeMic()
+        val gate = CompletableDeferred<Unit>()
+        val tts = FakeTtsEngine(gate = gate)
+        val sink = FakeSink()
+        val vc = controller(host = host, mic = mic, tts = tts, sink = sink)
+
+        vc.startTalkMode(); runCurrent()
+        mic.emitSpeechAndSilence(); runCurrent()
+        host.sendReply(1L, "Long talk reply.")
+        runCurrent()
+        assertEquals(VoicePhase.Speaking, vc.phase.value)
+
+        // Tap-to-interrupt (bargeIn) stops TTS and stays in Talk mode Listening
+        vc.bargeIn(); runCurrent()
+        assertTrue(sink.stopped)
+        assertTrue(vc.talkMode.value)
+        assertEquals(VoicePhase.Listening, vc.phase.value)
+
+        // Must NOT time out at 7s (single-question timeout); only at 20s
+        advanceTimeBy(7_500); runCurrent()
+        assertTrue(vc.talkMode.value)
+        assertEquals(VoicePhase.Listening, vc.phase.value)
+
+        advanceTimeBy(12_500); runCurrent()
+        assertFalse(vc.talkMode.value)
+        assertEquals(VoicePhase.Idle, vc.phase.value)
+        gate.complete(Unit)
+    }
+
+    @Test
+    fun talkModeBackgroundAndEndTalkModeStopMicAndSpeech() = runTest(dispatcher) {
+        val host = FakeChatHost()
+        val mic = FakeMic()
+        val gate = CompletableDeferred<Unit>()
+        val sink = FakeSink()
+        val vc = controller(host = host, mic = mic, tts = FakeTtsEngine(gate = gate), sink = sink)
+
+        // 1. Background during Talk Listening stops mic and exits Talk mode
+        vc.startTalkMode(); runCurrent()
+        assertTrue(vc.talkMode.value)
+        assertEquals(VoicePhase.Listening, vc.phase.value)
+        vc.onAppBackground(); runCurrent()
+        assertFalse(vc.talkMode.value)
+        assertEquals(VoicePhase.Idle, vc.phase.value)
+        assertEquals(0, mic.activeOpenCount)
+
+        // 2. Background during Talk Speaking stops sink and exits Talk mode
+        vc.onAppForeground(); runCurrent()
+        vc.startTalkMode(); runCurrent()
+        mic.emitSpeechAndSilence(); runCurrent()
+        host.sendReply(1L, "Talking now.")
+        runCurrent()
+        assertEquals(VoicePhase.Speaking, vc.phase.value)
+        vc.onAppBackground(); runCurrent()
+        assertFalse(vc.talkMode.value)
+        assertTrue(sink.stopped)
+        assertEquals(VoicePhase.Idle, vc.phase.value)
+
+        // 3. Explicit endTalkMode() stops mic and exits Talk mode
+        vc.onAppForeground(); runCurrent()
+        vc.startTalkMode(); runCurrent()
+        assertTrue(vc.talkMode.value)
+        vc.endTalkMode(); runCurrent()
+        assertFalse(vc.talkMode.value)
+        assertEquals(VoicePhase.Idle, vc.phase.value)
+        assertEquals(0, mic.activeOpenCount)
+        gate.complete(Unit)
+    }
+
+    @Test
+    fun talkModeUses6SentenceCapWhileSingleQuestionUses2SentenceCap() = runTest(dispatcher) {
+        val host = FakeChatHost()
+        val mic = FakeMic()
+        val tts = FakeTtsEngine()
+        val vc = controller(host = host, mic = mic, tts = tts)
+
+        val sevenSentences = "One. Two. Three. Four. Five. Six. Seven."
+
+        // Single-question mode: 2 sentences spoken
+        vc.tapMic(); runCurrent()
+        mic.emitSpeechAndSilence(); runCurrent()
+        host.sendReply(1L, sevenSentences)
+        runCurrent()
+        assertEquals(listOf("One.", "Two."), tts.spoken.toList())
+        tts.spoken.clear()
+
+        // Talk mode: 6 sentences spoken
+        vc.startTalkMode(); runCurrent()
+        mic.emitSpeechAndSilence(); runCurrent()
+        host.sendReply(2L, sevenSentences)
+        runCurrent()
+        assertEquals(listOf("One.", "Two.", "Three.", "Four.", "Five.", "Six."), tts.spoken.toList())
+        vc.endTalkMode(); runCurrent()
+    }
+
+    @Test
+    fun talkModePreservesSpokenConfirmSafetyRules() = runTest(dispatcher) {
+        val host = FakeChatHost()
+        val mic = FakeMic()
+        val tts = FakeTtsEngine()
+        val vc = controller(host = host, mic = mic, tts = tts, sttFactory = {
+            object : SpeechToText {
+                override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript("yes", "en")
+            }
+        })
+
+        advanceTimeBy(1000)
+        host.visibleCard = VisibleVoiceCard.Permission(turnId = 9L, cardId = "p-risky", shownAtMs = 0L, risky = true)
+        vc.startTalkMode(); runCurrent()
+        mic.emitSpeechAndSilence(); runCurrent()
+
+        assertTrue(host.confirmed.isEmpty())
+        assertTrue(host.submitted.isEmpty())
+        assertEquals(listOf("This one needs a tap."), tts.spoken.toList())
+        assertTrue(vc.talkMode.value)
+        assertEquals(VoicePhase.Listening, vc.phase.value)
+        vc.endTalkMode(); runCurrent()
+    }
+
+    @Test
+    fun kokoroEngineRecreatedWhenSpeakerOrSpeedSettingChanges() = runTest(dispatcher) {
+        val host = FakeChatHost(LauncherSettings(voiceReply = true, voiceAlwaysSpeak = true, voiceSpeakerId = 0, voiceSpeed = 1.0f))
+        val created = mutableListOf<Pair<Int, Float>>()
+        val tts = FakeTtsEngine()
+        val vc = VoiceController(
+            models = readyAllModels(),
+            scope = backgroundScope,
+            initialHost = host,
+            vadFactory = { FakeVad() },
+            sttFactory = {
+                object : SpeechToText {
+                    override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript("hi", "en")
+                }
+            },
+            kokoroFactory = { _, speakerId, speed ->
+                created += speakerId to speed
+                tts
+            },
+            systemTtsFactory = { _ -> tts },
+            audioSinkFactory = { FakeSink() },
+            micFactory = { FakeMic() },
+            fallback = FakeFallback(),
+            hasMicPermission = { true },
+            requestMicPermission = {},
+            uptimeMs = { testScheduler.currentTime },
+            synthDispatcher = dispatcher,
+            audioDispatcher = dispatcher,
+            vadDispatcher = dispatcher,
+            clockMs = { testScheduler.currentTime },
+        )
+
+        runCurrent()
+        host.submitTyped("one", flowOf("First."))
+        runCurrent()
+        assertEquals(listOf(0 to 1.0f), created)
+
+        host.settingsState.value = LauncherSettings(voiceReply = true, voiceAlwaysSpeak = true, voiceSpeakerId = 3, voiceSpeed = 1.2f)
+        host.submitTyped("two", flowOf("Second."))
+        runCurrent()
+        assertEquals(listOf(0 to 1.0f, 3 to 1.2f), created)
+        vc.shutdown()
+    }
+
+    @Test
+    fun talkModeVadBargeInAndEmptyTranscriptStayInTalkModeUntil20sSilence() = runTest(dispatcher) {
+        val host = FakeChatHost()
+        val mic = FakeMic()
+        var replyText = "   "
+        val gate = CompletableDeferred<Unit>()
+        val tts = FakeTtsEngine(gate = gate, emitBeforeGate = true)
+        val drainStarted = java.util.concurrent.CountDownLatch(1)
+        val drainRelease = java.util.concurrent.CountDownLatch(1)
+        val gatingSink = object : AudioSink {
+            @Volatile var stopped = false
+            @Volatile var begins = 0
+            override fun begin(): Int {
+                stopped = false
+                return ++begins
+            }
+            override fun write(epoch: Int, samples: FloatArray, sampleRate: Int) {}
+            override fun drain(epoch: Int) {
+                drainStarted.countDown()
+                drainRelease.await(2, java.util.concurrent.TimeUnit.SECONDS)
+            }
+            override fun drainKeepFocus(epoch: Int) = drain(epoch)
+            override fun stop() {
+                if (drainStarted.count == 0L) {
+                    stopped = true
+                    drainRelease.countDown()
+                }
+            }
+            override fun stop(epoch: Int) = stop()
+            override fun release() {}
+        }
+        val vc = VoiceController(
+            models = readyAllModels(),
+            scope = backgroundScope,
+            initialHost = host,
+            vadFactory = { FakeVad() },
+            sttFactory = {
+                object : SpeechToText {
+                    override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript(replyText, "en")
+                }
+            },
+            kokoroFactory = { _, _, _ -> tts },
+            systemTtsFactory = { _ -> tts },
+            audioSinkFactory = { gatingSink },
+            micFactory = { mic },
+            fallback = FakeFallback(),
+            hasMicPermission = { true },
+            requestMicPermission = {},
+            uptimeMs = { testScheduler.currentTime },
+            synthDispatcher = dispatcher,
+            audioDispatcher = null,
+            vadDispatcher = dispatcher,
+            clockMs = { testScheduler.currentTime },
+        )
+
+        // Empty transcript keeps Talk mode open in Listening
+        vc.startTalkMode(); runCurrent()
+        mic.emitSpeechAndSilence(); runCurrent()
+        assertTrue(host.submitted.isEmpty())
+        assertTrue(vc.talkMode.value)
+        assertEquals(VoicePhase.Listening, vc.phase.value)
+
+        // Real question -> Speaking -> VAD speech triggers barge-in back to Talk mode Listening
+        replyText = "hello"
+        mic.emitSpeechAndSilence(); runCurrent()
+        host.sendReply(1L, "Long answer.")
+        kotlinx.coroutines.withContext(Dispatchers.Default) {
+            assertTrue(drainStarted.await(2, java.util.concurrent.TimeUnit.SECONDS))
+        }
+        runCurrent()
+        assertEquals(VoicePhase.Speaking, vc.phase.value)
+
+        val speakingMic = mic.latestChannel!!
+        repeat(4) { speakingMic.trySend(FloatArray(512) { 0.6f }) }
+        runCurrent()
+        assertTrue(gatingSink.stopped)
+        assertTrue(vc.talkMode.value)
+        assertEquals(VoicePhase.Listening, vc.phase.value)
+        gate.complete(Unit)
+        vc.endTalkMode(); runCurrent()
     }
 }

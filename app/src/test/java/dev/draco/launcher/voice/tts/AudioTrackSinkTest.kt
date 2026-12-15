@@ -205,4 +205,25 @@ class AudioTrackSinkTest {
         s.drain(e)
         assertEquals(listOf("focus+", "focus-", "focus+", "focus-"), focusEvents())
     }
+
+    @Test
+    fun midStreamDrainKeepFocusPausesTrackAndEndReleasesFocus() {
+        val s = sink()
+        val e = s.begin()
+        s.write(e, FloatArray(100), 1000)
+        assertEquals(listOf("focus+"), focusEvents())
+
+        s.drainKeepFocus(e)
+        assertTrue(tracks.single().paused)
+        assertEquals(listOf("focus+"), focusEvents())
+
+        s.write(e, FloatArray(100), 1000)
+        assertFalse(tracks.single().paused)
+        s.drainKeepFocus(e)
+        assertTrue(tracks.single().paused)
+        assertEquals(listOf("focus+"), focusEvents())
+
+        s.end(e)
+        assertEquals(listOf("focus+", "focus-"), focusEvents())
+    }
 }

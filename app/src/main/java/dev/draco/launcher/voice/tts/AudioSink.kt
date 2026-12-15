@@ -20,8 +20,14 @@ interface AudioSink {
     /** Blocks until [samples] (mono float PCM) are queued. Dropped if [epoch] is stale or the session stopped. */
     fun write(epoch: Int, samples: FloatArray, sampleRate: Int)
 
-    /** Blocks until everything written has played (bounded by a deadline) or the session ends; then pauses. */
+    /** Blocks until everything written has played (bounded by a deadline) or the session ends; then pauses and releases focus. */
     fun drain(epoch: Int)
+
+    /** Like [drain], but pauses only the track and keeps audio focus for upcoming chunks in the same session. */
+    fun drainKeepFocus(epoch: Int) = drain(epoch)
+
+    /** Releases audio focus at the end of a speaking session after a [drainKeepFocus]. */
+    fun end(epoch: Int) {}
 
     /** Halts playback now and discards queued audio, whatever the session. Safe from any thread. */
     fun stop()
@@ -132,9 +138,21 @@ class AudioTrackSink internal constructor(
     }
 
     override fun drain(epoch: Int) {
+        drainTrackForEpoch(epoch)
+        releaseFocus(epoch)
+    }
+
+    override fun drainKeepFocus(epoch: Int) {
+        drainTrackForEpoch(epoch)
+    }
+
+    override fun end(epoch: Int) {
+        releaseFocus(epoch)
+    }
+
+    private fun drainTrackForEpoch(epoch: Int) {
         val c = synchronized(lock) { if (this.epoch == epoch) cur else null }
         if (c != null) drainTrack(c, epoch)
-        releaseFocus(epoch)
     }
 
     /** Waits until [c] has played everything written (deadline: expected remaining time + 500 ms), then pauses it. */

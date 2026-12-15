@@ -55,6 +55,13 @@ interface VoiceModelStore {
     suspend fun ready(id: VoiceModelId): File?
 }
 
+/** Download/delete controls exposed to Settings UI. */
+interface VoiceModelActions : VoiceModelStore {
+    suspend fun download(id: VoiceModelId)
+    suspend fun downloadDefaults()
+    suspend fun delete(id: VoiceModelId)
+}
+
 /**
  * Downloads, verifies (SHA-256), and extracts on-device voice models into `filesDir/voice/<id>`.
  */
@@ -65,7 +72,7 @@ class ModelManager(
     private val catalog: Map<VoiceModelId, VoiceModelSpec> = VoiceModels.byId,
     private val availableBytes: (File) -> Long = { it.usableSpace },
     private val requireHttps: Boolean = !"robolectric".equals(Build.FINGERPRINT, ignoreCase = true),
-) : VoiceModelStore {
+) : VoiceModelActions {
     private val filesDir: File = context.applicationContext.filesDir
     private val rootDir: File = File(filesDir, "voice")
     private val scope = CoroutineScope(SupervisorJob() + io)
@@ -115,7 +122,7 @@ class ModelManager(
         availableBytes(probe) >= requiredBytes(spec)
     }
 
-    suspend fun download(id: VoiceModelId) {
+    override suspend fun download(id: VoiceModelId) {
         if (ready(id) != null) return
 
         val job = locks.getValue(id).withLock {
@@ -140,13 +147,13 @@ class ModelManager(
         job.await()
     }
 
-    suspend fun downloadDefaults() {
+    override suspend fun downloadDefaults() {
         for (id in VoiceModels.defaults) {
             download(id)
         }
     }
 
-    suspend fun delete(id: VoiceModelId) {
+    override suspend fun delete(id: VoiceModelId) {
         awaitInitialized()
         locks.getValue(id).withLock {
             val job = inFlight[id]

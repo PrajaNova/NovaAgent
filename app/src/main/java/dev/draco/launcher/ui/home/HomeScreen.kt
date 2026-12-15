@@ -125,7 +125,12 @@ fun HomeScreen(
     val voicePhase = voice?.let { it.phase.collectAsState().value } ?: VoicePhase.Idle
     val voicePartial = voice?.let { it.partial.collectAsState().value } ?: ""
     val voiceLevel = voice?.let { it.level.collectAsState().value } ?: 0f
+    val voiceOutputLevel = voice?.let { it.outputLevel.collectAsState().value } ?: 0f
+    val talkMode = voice?.let { it.talkMode.collectAsState().value } ?: false
     val voiceMessage = voice?.let { it.message.collectAsState().value }
+    val talkBaseLong = remember(talkMode) {
+        if (talkMode) state.thread.lastOrNull()?.turnId ?: 0L else 0L
+    }
 
     val micPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -174,10 +179,10 @@ fun HomeScreen(
         ensureVoice().tapMic()
     }
 
-    fun onHoldStart() {
+    fun onTalkMode() {
         keyboard?.hide()
         focusManager.clearFocus()
-        ensureVoice().holdStart()
+        ensureVoice().startTalkMode()
     }
 
     // The text field is owned here so typing never waits on a VM round-trip.
@@ -223,6 +228,7 @@ fun HomeScreen(
     BackHandler(enabled = state.composerOpen) { vm.closeComposer() }
     BackHandler(enabled = state.menuFor != null) { vm.dismissMenu() }
     BackHandler(enabled = barMenuOpen) { barMenuOpen = false }
+    BackHandler(enabled = talkMode) { voice?.endTalkMode() }
 
     CompositionLocalProvider(LocalHazeState provides haze, LocalAppIconLoader provides iconLoader) {
         Box(Modifier.fillMaxSize()) {
@@ -253,8 +259,7 @@ fun HomeScreen(
                         onCloseComposer = vm::closeComposer,
                         onSubmit = vm::onSubmit,
                         onMic = ::onMicTap,
-                        onHoldStart = ::onHoldStart,
-                        onHoldEnd = { voice?.holdEnd() },
+                        onTalkMode = ::onTalkMode,
                         onBargeIn = { voice?.bargeIn() },
                         onLongPressBar = { barMenuOpen = true },
                         onCloseThread = {
@@ -302,6 +307,28 @@ fun HomeScreen(
                     onSettings = onOpenSettings,
                 )
             }
+            if (talkMode) {
+                TalkScreen(
+                    state = state,
+                    baseTurnId = talkBaseLong,
+                    voicePhase = voicePhase,
+                    voicePartial = voicePartial,
+                    voiceLevel = voiceLevel,
+                    voiceOutputLevel = voiceOutputLevel,
+                    voiceMessage = voiceMessage,
+                    onClose = { voice?.endTalkMode() },
+                    onBargeIn = { voice?.bargeIn() },
+                    onAskCloud = vm::onAskCloud,
+                    onConfirm = vm::onConfirm,
+                    onCancelCard = vm::onCancelCard,
+                    onPickContact = vm::onPickContact,
+                    onRequestPermission = onRequestPermission,
+                    onAskGemini = vm::onAskGemini,
+                    onSendToClaude = vm::onSendToClaude,
+                    onPermissionChoice = vm::onPermissionChoice,
+                    onRetry = vm::onRetry,
+                )
+            }
         }
     }
 }
@@ -321,8 +348,7 @@ private fun HomeContent(
     onCloseComposer: () -> Unit,
     onSubmit: () -> Unit,
     onMic: () -> Unit,
-    onHoldStart: () -> Unit,
-    onHoldEnd: () -> Unit,
+    onTalkMode: () -> Unit,
     onBargeIn: () -> Unit,
     onLongPressBar: () -> Unit,
     onCloseThread: () -> Unit,
@@ -510,8 +536,7 @@ private fun HomeContent(
             voicePhase = voicePhase,
             voicePartial = voicePartial,
             voiceLevel = voiceLevel,
-            onHoldStart = onHoldStart,
-            onHoldEnd = onHoldEnd,
+            onTalkMode = onTalkMode,
             onBargeIn = onBargeIn,
             modifier = Modifier.padding(bottom = 12.dp),
         )

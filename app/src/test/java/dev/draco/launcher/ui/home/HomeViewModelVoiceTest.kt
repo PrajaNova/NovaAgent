@@ -237,8 +237,8 @@ class HomeViewModelVoiceTest {
                     override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript(transcript(), "en")
                 }
             },
-            kokoroFactory = { tts },
-            systemTtsFactory = { tts },
+            kokoroFactory = { _, _, _ -> tts },
+            systemTtsFactory = { _ -> tts },
             audioSinkFactory = { sink },
             micFactory = { mic },
             fallback = fallback,
@@ -540,5 +540,66 @@ class HomeViewModelVoiceTest {
         assertTrue(executor.ran.isEmpty())
         assertTrue(vm.state.value.card is AgentCard.Confirm)
         assertEquals("Tap the card", vc.message.value)
+    }
+
+    @Test
+    fun talkModeStreamedTurnSpeaksUpTo6SentencesAndMarksMoreOnScreenOn7th() = runTest(dispatcher) {
+        val vm = vm()
+        val script = engine.script("tell me more")
+        val mic = FakeMic()
+        val spoken = mutableListOf<String>()
+        val vc = wireVoice(vm, { "tell me more" }, spoken, mic)
+
+        vc.startTalkMode(); runCurrent()
+        mic.speak(); runCurrent()
+        assertEquals(VoicePhase.Thinking, vc.phase.value)
+
+        script.send(TurnEvent.TextDelta("One. Two. Three. Four. Five. Six. "))
+        runCurrent()
+        script.send(TurnEvent.TextDelta("Seven."))
+        script.send(TurnEvent.Done)
+        runCurrent()
+
+        assertEquals(listOf("One.", "Two.", "Three.", "Four.", "Five.", "Six."), spoken)
+        assertTrue((vm.state.value.card as AgentCard.Stream).moreOnScreen)
+        assertTrue(vc.talkMode.value)
+        assertEquals(VoicePhase.Listening, vc.phase.value)
+        vc.endTalkMode()
+    }
+
+    @Test
+    fun talkUiContentShowsSessionTurnsOrActionablePendingCard() {
+        val oldAnswer = ThreadItem.AgentItem(
+            1L,
+            AgentCard.Answer("Old reply", dev.draco.launcher.agent.Source.LOCAL, false, null, "old"),
+        )
+        val stateWithOldOnly = HomeUiState(
+            thread = listOf(ThreadItem.UserMsg(1L, "old"), oldAnswer),
+            actionableTurnId = null,
+        )
+        assertEquals(null, TalkUi.latestItem(stateWithOldOnly, baseTurnId = 1L))
+
+        val pendingConfirm = ThreadItem.AgentItem(
+            2L,
+            AgentCard.Confirm(listOf("Delete note"), emptyList(), id = 10L),
+        )
+        val stateWithPending = HomeUiState(
+            thread = listOf(ThreadItem.UserMsg(1L, "old"), oldAnswer, pendingConfirm),
+            actionableTurnId = 2L,
+        )
+        assertEquals(pendingConfirm, TalkUi.latestItem(stateWithPending, baseTurnId = 2L))
+
+        val newAnswer = ThreadItem.AgentItem(
+            3L,
+            AgentCard.Answer("New talk reply", dev.draco.launcher.agent.Source.LOCAL, false, null, "new"),
+        )
+        val stateWithNew = HomeUiState(
+            thread = listOf(oldAnswer, ThreadItem.UserMsg(3L, "new"), newAnswer),
+            actionableTurnId = 3L,
+        )
+        assertEquals(newAnswer, TalkUi.latestItem(stateWithNew, baseTurnId = 1L))
+        assertEquals("Listening", TalkUi.phaseLabel(VoicePhase.Listening))
+        assertEquals("Thinking", TalkUi.phaseLabel(VoicePhase.Thinking))
+        assertEquals("Speaking", TalkUi.phaseLabel(VoicePhase.Speaking))
     }
 }

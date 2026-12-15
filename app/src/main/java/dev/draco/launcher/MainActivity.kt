@@ -92,6 +92,7 @@ class MainActivity : ComponentActivity() {
                             result
                         },
                         onClose = { showSettings = false },
+                        voiceModels = AppGraph.modelManager,
                     )
                 } else {
                     HomeScreen(

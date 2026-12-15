@@ -421,4 +421,116 @@ class SpeechPlayerTest {
             assertFalse(engine.spoken.contains("Second sentence."))
         }
     }
+
+    @Test
+    fun midStreamDrainKeepsFocusUntilSpeakingSessionEnds() {
+        val events = CopyOnWriteArrayList<String>()
+        val firstDrain = CompletableDeferred<Unit>()
+        val releaseFirst = CompletableDeferred<Unit>()
+        val focusSink = object : AudioSink {
+            @Volatile var begins = 0
+            override fun begin(): Int {
+                events.add("focus+")
+                return ++begins
+            }
+            override fun write(epoch: Int, samples: FloatArray, sampleRate: Int) {}
+            override fun drain(epoch: Int) {
+                events.add("drain")
+                events.add("focus-")
+            }
+            override fun drainKeepFocus(epoch: Int) {
+                events.add("drainKeepFocus")
+                if (firstDrain.complete(Unit)) runBlocking { releaseFirst.await() }
+            }
+            override fun end(epoch: Int) {
+                events.add("focus-")
+            }
+            override fun stop() {
+                if (begins > 0) {
+                    releaseFirst.complete(Unit)
+                    events.add("focus-")
+                }
+            }
+            override fun stop(epoch: Int) {
+                if (begins > 0) {
+                    releaseFirst.complete(Unit)
+                    events.add("focus-")
+                }
+            }
+            override fun release() {}
+        }
+        val p = SpeechPlayer({ FakeEngine() }, focusSink).also { player = it }
+        val ch = kotlinx.coroutines.channels.Channel<String>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+        run {
+            val job = async { p.speakStreaming(kotlinx.coroutines.flow.flow { for (s in ch) emit(s) }) }
+            ch.trySend("First.\n")
+            firstDrain.await()
+            assertEquals(listOf("focus+", "drainKeepFocus"), events.toList())
+            releaseFirst.complete(Unit)
+            withTimeout(1000) { while (p.playing.value) delay(5) }
+            // Still waiting on open flow: focus must still be held (no "focus-")
+            assertFalse(events.contains("focus-"))
+
+            ch.trySend("Second.\n")
+            ch.close()
+            job.await()
+            assertEquals("focus-", events.last())
+            assertEquals(1, events.count { it == "focus+" })
+            assertEquals(1, events.count { it == "focus-" })
+        }
+    }
+
+    @Test
+    fun talkModeCapsAllowUpTo6SentencesAnd45Seconds() {
+        val en = FakeEngine(sampleRate = 1000, chunks = 1, chunkSize = 10_000) // 10 s per sentence
+        val p = make(en)
+        // 6 sentences at 10s each = 60s -> hits 45s cap after 45_000 samples (during sentence 5)
+        val seven = "One. Two. Three. Four. Five. Six. Seven."
+        val r45 = run { p.speakStreaming(text(seven), maxSentences = 6, maxSeconds = 45f) }
+        assertEquals(45_000, sink.writes.sumOf { it.second })
+        assertTrue(r45.moreOnScreen)
+
+        // Short sentences: 7 sentences -> speaks 6, stops, moreOnScreen = true
+        val shortEn = FakeEngine(sampleRate = 1000, chunks = 1, chunkSize = 100)
+        val p2 = SpeechPlayer({ shortEn }, sink).also { player = it }
+        val r6 = run { p2.speakStreaming(text(seven), maxSentences = 6, maxSeconds = 45f) }
+        assertEquals(listOf("One.", "Two.", "Three.", "Four.", "Five.", "Six."), shortEn.spoken)
+        assertTrue(r6.moreOnScreen)
+    }
+
+    @Test
+    fun outputLevelReflectsPlayingAudioAndResetsWhenDone() {
+        val gate = CompletableDeferred<Unit>()
+        val gatedSink = object : AudioSink {
+            @Volatile var begun = false
+            override fun begin(): Int {
+                begun = true
+                return 1
+            }
+            override fun write(epoch: Int, samples: FloatArray, sampleRate: Int) {
+                runBlocking { gate.await() }
+            }
+            override fun drain(epoch: Int) {}
+            override fun drainKeepFocus(epoch: Int) {}
+            override fun end(epoch: Int) {}
+            override fun stop() { if (begun) gate.complete(Unit) }
+            override fun stop(epoch: Int) { if (begun) gate.complete(Unit) }
+            override fun release() {}
+        }
+        val engine = object : TtsEngine {
+            override val sampleRate = 1000
+            override suspend fun synth(text: String, onChunk: (FloatArray) -> Boolean) {
+                if (!onChunk(FloatArray(100) { 0.5f })) return
+            }
+        }
+        val p = SpeechPlayer({ engine }, gatedSink).also { player = it }
+        run {
+            val job = async { p.speakStreaming(text("Hello.")) }
+            withTimeout(1000) { while (p.level.value <= 0f) delay(5) }
+            assertTrue(p.level.value > 0.1f)
+            gate.complete(Unit)
+            job.await()
+            assertEquals(0f, p.level.value, 0.001f)
+        }
+    }
 }

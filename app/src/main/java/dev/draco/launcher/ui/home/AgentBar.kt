@@ -1,18 +1,24 @@
 package dev.draco.launcher.ui.home
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
@@ -30,11 +36,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -48,13 +56,14 @@ import dev.draco.launcher.ui.glass.GlassPill
 import dev.draco.launcher.ui.glass.PillStyle
 import dev.draco.launcher.ui.theme.LocalGlass
 import dev.draco.launcher.voice.VoicePhase
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
 /**
- * The glass bar at the bottom of home: "✦ Ask Draco…" with a mic. Tapping it focuses the field in place
- * (chat composer mode, keyboard up); long-pressing opens the bar menu. Enter calls [onSubmit].
+ * The glass bar at the bottom of home: "✦ Ask Draco…" with a mic. Tapping the text field focuses in
+ * place (chat composer mode, keyboard up); long-pressing the pill opens the bar menu.
+ *
+ * Mic gestures: tapping triggers single-question voice input (or barge-in while speaking); long-pressing
+ * enters full-screen Talk mode. Hold-to-talk on the mic button was dropped because it conflicts with
+ * long-press for Talk mode.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -76,8 +85,7 @@ fun AgentBar(
     },
     voicePartial: String = "",
     voiceLevel: Float = 0f,
-    onHoldStart: () -> Unit = {},
-    onHoldEnd: () -> Unit = {},
+    onTalkMode: () -> Unit = {},
     onBargeIn: () -> Unit = onMic,
 ) {
     val g = LocalGlass.current
@@ -86,8 +94,7 @@ fun AgentBar(
     val isThinking = voicePhase == VoicePhase.Thinking
     val isSpeaking = voicePhase == VoicePhase.Speaking
     val currentOnMic by rememberUpdatedState(onMic)
-    val currentOnHoldStart by rememberUpdatedState(onHoldStart)
-    val currentOnHoldEnd by rememberUpdatedState(onHoldEnd)
+    val currentOnTalkMode by rememberUpdatedState(onTalkMode)
     val currentOnBargeIn by rememberUpdatedState(onBargeIn)
     val currentPhase by rememberUpdatedState(voicePhase)
     GlassPill(
@@ -172,32 +179,18 @@ fun AgentBar(
                         if (currentPhase == VoicePhase.Speaking) currentOnBargeIn() else currentOnMic()
                         true
                     }
+                    onLongClick("Start Talk mode") {
+                        currentOnTalkMode()
+                        true
+                    }
                 }
                 .pointerInput(Unit) {
                     detectTapGestures(
-                        onPress = {
-                            if (currentPhase == VoicePhase.Speaking) {
-                                tryAwaitRelease()
-                                return@detectTapGestures
-                            }
-                            var held = false
-                            coroutineScope {
-                                val holdTimer = launch {
-                                    delay(250)
-                                    held = true
-                                    currentOnHoldStart()
-                                }
-                                val released = tryAwaitRelease()
-                                holdTimer.cancel()
-                                if (held) {
-                                    currentOnHoldEnd()
-                                } else if (released) {
-                                    currentOnMic()
-                                }
-                            }
-                        },
                         onTap = {
-                            if (currentPhase == VoicePhase.Speaking) currentOnBargeIn()
+                            if (currentPhase == VoicePhase.Speaking) currentOnBargeIn() else currentOnMic()
+                        },
+                        onLongPress = {
+                            currentOnTalkMode()
                         },
                     )
                 },
@@ -215,13 +208,39 @@ fun AgentBar(
                     tint = g.onAccent,
                     modifier = Modifier.size(16.dp),
                 )
+                isListening -> VoiceWaveform(level = voiceLevel, color = g.onAccent)
                 else -> Icon(
                     GlassIcons.Mic,
                     contentDescription = null,
-                    tint = if (isListening) g.onAccent else g.fg,
+                    tint = g.fg,
                     modifier = Modifier.size(18.dp),
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun VoiceWaveform(level: Float, color: Color) {
+    val norm by animateFloatAsState(
+        targetValue = (level * 5f).coerceIn(0.12f, 1f),
+        animationSpec = tween(durationMillis = 80),
+        label = "micWaveform",
+    )
+    val weights = listOf(0.55f, 1.0f, 0.75f, 0.45f)
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        for (w in weights) {
+            val h = (4f + 12f * norm * w).dp
+            Box(
+                Modifier
+                    .width(2.5.dp)
+                    .height(h)
+                    .clip(RoundedCornerShape(50))
+                    .background(color),
+            )
         }
     }
 }

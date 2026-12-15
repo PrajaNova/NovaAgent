@@ -52,11 +52,16 @@ class SpeechPlayer(
     val speaking: StateFlow<Boolean> = _speaking
     private val _playing = MutableStateFlow(false)
     val playing: StateFlow<Boolean> = _playing
+    private val _level = MutableStateFlow(0f)
+    val level: StateFlow<Float> = _level
 
     private class Chunk(val samples: FloatArray, val rate: Int)
     private class Done : RuntimeException(null, null, false, false)
 
-    private inner class Session {
+    private inner class Session(
+        private val maxSentences: Int,
+        private val maxSeconds: Float,
+    ) {
         @Volatile var stopped = false
         @Volatile var epoch = -1
         @Volatile var job: Job? = null
@@ -172,14 +177,16 @@ class SpeechPlayer(
                     while (!stopped) {
                         drained = false
                         spoke.set(true)
+                        _level.value = chunkRms(c.samples)
                         sink.write(epoch, c.samples, c.rate)
                         val next = audio.tryReceive().getOrNull()
                         if (next != null) {
                             c = next
                             continue
                         }
+                        _level.value = 0f
                         if (!stopped) {
-                            sink.drain(epoch)
+                            sink.drainKeepFocus(epoch)
                             drained = true
                         }
                         val arrivedDuringDrain = audio.tryReceive().getOrNull()
@@ -191,11 +198,21 @@ class SpeechPlayer(
                         break
                     }
                 }
-                if (!stopped && !drained) sink.drain(epoch)
+                if (!stopped) {
+                    if (!drained) sink.drain(epoch) else sink.end(epoch)
+                }
             } finally {
                 _playing.value = false
+                _level.value = 0f
             }
         }
+    }
+
+    private fun chunkRms(samples: FloatArray): Float {
+        if (samples.isEmpty()) return 0f
+        var sum = 0.0
+        for (s in samples) sum += s * s
+        return kotlin.math.sqrt(sum / samples.size).toFloat().coerceIn(0f, 1f)
     }
 
     private val speakMutex = Mutex()
@@ -207,7 +224,11 @@ class SpeechPlayer(
     internal var afterRegister: (() -> Unit)? = null
 
     /** Speaks [textFlow] (text deltas, markdown allowed); engine failures are reported in the result, not thrown. */
-    suspend fun speakStreaming(textFlow: Flow<String>): SpeechResult {
+    suspend fun speakStreaming(
+        textFlow: Flow<String>,
+        maxSentences: Int = this.maxSentences,
+        maxSeconds: Float = this.maxSeconds,
+    ): SpeechResult {
         val ticket = enterSeq.incrementAndGet()
         val stopSnapshot = stopSeq.get()
         stopCurrent()
@@ -216,7 +237,7 @@ class SpeechPlayer(
                 return@withLock SpeechResult(moreOnScreen = true)
             }
             stopCurrent()
-            val s = Session()
+            val s = Session(maxSentences, maxSeconds)
             current = s
             afterRegister?.invoke()
             synchronized(s) { if (!s.stopped) s.epoch = sink.begin() }
@@ -232,6 +253,7 @@ class SpeechPlayer(
                     current = null
                     _speaking.value = false
                     _playing.value = false
+                    _level.value = 0f
                 }
             }
         }
@@ -253,6 +275,7 @@ class SpeechPlayer(
         if (s != null && current === s) {
             _speaking.value = false
             _playing.value = false
+            _level.value = 0f
         }
     }
 

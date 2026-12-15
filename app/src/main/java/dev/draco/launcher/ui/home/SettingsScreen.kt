@@ -30,6 +30,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -65,6 +68,8 @@ import dev.draco.launcher.settings.Brain
 import dev.draco.launcher.settings.CloudProvider
 import dev.draco.launcher.settings.FontScale
 import dev.draco.launcher.settings.LauncherSettings
+import dev.draco.launcher.settings.MAX_VOICE_SPEED
+import dev.draco.launcher.settings.MIN_VOICE_SPEED
 import dev.draco.launcher.settings.SettingsRepository
 import dev.draco.launcher.settings.Theme
 import dev.draco.launcher.ui.glass.Backdrop
@@ -72,6 +77,12 @@ import dev.draco.launcher.ui.glass.GlassCard
 import dev.draco.launcher.ui.glass.GlassChip
 import dev.draco.launcher.ui.glass.PillButton
 import dev.draco.launcher.ui.theme.LocalGlass
+import dev.draco.launcher.voice.models.ModelState
+import dev.draco.launcher.voice.models.VoiceModelActions
+import dev.draco.launcher.voice.models.VoiceModelId
+import dev.draco.launcher.voice.models.VoiceModels
+import java.util.Locale
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -86,6 +97,7 @@ fun SettingsScreen(
     /** Stops the old relay, rotates the token, restarts the relay and drops the agent session. */
     onResetAgent: suspend () -> RelayResetResult,
     onClose: () -> Unit,
+    voiceModels: VoiceModelActions? = null,
 ) {
     val g = LocalGlass.current
     val ctx = LocalContext.current
@@ -298,18 +310,138 @@ fun SettingsScreen(
                 }
             }
 
-            SectionCard("Voice Mode") {
+            SectionCard("Voice") {
                 ToggleRow(
-                    label = "Speak replies for voice prompts",
+                    label = "Speak replies",
                     checked = settings.voiceReply,
                     onCheckedChange = { v -> scope.launch { repo.setVoiceReply(v) } },
                 )
                 Spacer(Modifier.height(8.dp))
                 ToggleRow(
-                    label = "Hands-free follow-up listening",
+                    label = "Hands-free",
                     checked = settings.voiceHandsFree,
                     onCheckedChange = { v -> scope.launch { repo.setVoiceHandsFree(v) } },
                 )
+                Spacer(Modifier.height(8.dp))
+                ToggleRow(
+                    label = "Always speak replies",
+                    checked = settings.voiceAlwaysSpeak,
+                    onCheckedChange = { v -> scope.launch { repo.setVoiceAlwaysSpeak(v) } },
+                )
+
+                Spacer(Modifier.height(14.dp))
+                var voicesExpanded by remember { mutableStateOf(false) }
+                val selectedVoice = remember(settings.voiceSpeakerId) { KokoroVoices.byId(settings.voiceSpeakerId) }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text("English voice", color = g.fg, fontSize = 14.sp)
+                        Text("${selectedVoice.label} · ${selectedVoice.accent}", color = g.fgMuted, fontSize = 12.sp)
+                    }
+                    PillButton(
+                        text = if (voicesExpanded) "Hide" else "Change",
+                        onClick = { voicesExpanded = !voicesExpanded },
+                        primary = false,
+                    )
+                }
+                if (voicesExpanded) {
+                    Spacer(Modifier.height(8.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        for (voice in KokoroVoices.english) {
+                            GlassChip(
+                                text = "${voice.label} (${voice.accent})",
+                                selected = voice.id == selectedVoice.id,
+                                onClick = { scope.launch { repo.setVoiceSpeakerId(voice.id) } },
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(14.dp))
+                var speedDraft by remember(settings.voiceSpeed) { mutableStateOf(settings.voiceSpeed) }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Speed", color = g.fg, fontSize = 14.sp)
+                    Text(
+                        String.format(Locale.US, "%.2f×", speedDraft).replace("0×", "×"),
+                        color = g.fgMuted,
+                        fontSize = 13.sp,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                }
+                Slider(
+                    value = speedDraft,
+                    onValueChange = { raw ->
+                        speedDraft = ((raw * 20f).roundToInt() / 20f).coerceIn(MIN_VOICE_SPEED, MAX_VOICE_SPEED)
+                    },
+                    onValueChangeFinished = {
+                        scope.launch { repo.setVoiceSpeed(speedDraft) }
+                    },
+                    valueRange = MIN_VOICE_SPEED..MAX_VOICE_SPEED,
+                    steps = 9,
+                    colors = SliderDefaults.colors(
+                        thumbColor = g.accent,
+                        activeTrackColor = g.accent,
+                        inactiveTrackColor = g.circle,
+                    ),
+                )
+
+                if (voiceModels != null) {
+                    Spacer(Modifier.height(10.dp))
+                    Text("On-device models", color = g.fgMuted, fontSize = 12.sp)
+                    Spacer(Modifier.height(8.dp))
+                    val statesById = VoiceModels.all.associate { spec ->
+                        val st by voiceModels.state(spec.id).collectAsState()
+                        spec.id to st
+                    }
+                    val rows = VoiceSettings.modelRows(VoiceModels.all, statesById)
+                    val anyDefaultMissing = VoiceModels.defaults.any { statesById[it] !is ModelState.Ready }
+                    if (anyDefaultMissing) {
+                        PillButton(
+                            text = "Download default models",
+                            onClick = { scope.launch { voiceModels.downloadDefaults() } },
+                            primary = true,
+                        )
+                        Spacer(Modifier.height(10.dp))
+                    }
+                    for (row in rows) {
+                        VoiceModelRowView(
+                            row = row,
+                            onAction = { scope.launch { VoiceSettings.triggerModelAction(voiceModels, row.id, row.state) } },
+                        )
+                        Spacer(Modifier.height(10.dp))
+                    }
+                }
+
+                var licensesExpanded by remember { mutableStateOf(false) }
+                PillButton(
+                    text = if (licensesExpanded) "Hide open-source licenses" else "Open-source licenses",
+                    onClick = { licensesExpanded = !licensesExpanded },
+                    primary = false,
+                )
+                if (licensesExpanded) {
+                    Spacer(Modifier.height(10.dp))
+                    for (item in VoiceSettings.licenses(VoiceModels.all)) {
+                        Column(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+                            Text(
+                                "${item.name} — ${item.license}",
+                                color = g.fg,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Text(item.detail, color = g.fgMuted, fontSize = 12.sp)
+                        }
+                    }
+                }
             }
 
             SectionCard("Launcher") {
@@ -409,6 +541,64 @@ private fun Context.tryStartActivity(intent: Intent) {
         startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     } catch (_: ActivityNotFoundException) {
     } catch (_: SecurityException) {
+    }
+}
+
+@Composable
+private fun VoiceModelRowView(row: VoiceModelRow, onAction: () -> Unit) {
+    val g = LocalGlass.current
+    val action = VoiceSettings.actionFor(row.state)
+    val status = VoiceSettings.statusLabel(row.state)
+    val progress = VoiceSettings.progressFor(row.state)
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f).padding(end = 10.dp)) {
+                Text(row.title, color = g.fg, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                Text("${row.subtitle} · ${row.sizeLabel}", color = g.fgMuted, fontSize = 12.sp)
+                if (status != null) {
+                    Text(
+                        status,
+                        color = if (row.state is ModelState.Failed) Color(0xFFE5484D) else g.fgMuted,
+                        fontSize = 12.sp,
+                    )
+                }
+            }
+            if (action != ModelAction.NONE) {
+                val label = when (action) {
+                    ModelAction.DOWNLOAD -> "Download"
+                    ModelAction.CANCEL -> "Cancel"
+                    ModelAction.DELETE -> "Delete"
+                    ModelAction.RETRY -> "Retry"
+                    ModelAction.NONE -> ""
+                }
+                PillButton(
+                    text = label,
+                    onClick = onAction,
+                    primary = action == ModelAction.DOWNLOAD || action == ModelAction.RETRY,
+                )
+            }
+        }
+        if (row.state is ModelState.Downloading || row.state is ModelState.Extracting) {
+            Spacer(Modifier.height(6.dp))
+            if (progress != null) {
+                LinearProgressIndicator(
+                    progress = { progress },
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)),
+                    color = g.accent,
+                    trackColor = g.circle,
+                )
+            } else {
+                LinearProgressIndicator(
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)),
+                    color = g.accent,
+                    trackColor = g.circle,
+                )
+            }
+        }
     }
 }
 

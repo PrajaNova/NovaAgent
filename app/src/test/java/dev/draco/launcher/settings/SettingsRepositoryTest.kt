@@ -111,6 +111,9 @@ class SettingsRepositoryTest {
         repo.setBrain(Brain.AGY)
         repo.setVoiceReply(false)
         repo.setVoiceHandsFree(true)
+        repo.setVoiceAlwaysSpeak(true)
+        repo.setVoiceSpeakerId(3)
+        repo.setVoiceSpeed(1.2f)
         assertEquals(
             LauncherSettings(
                 theme = Theme.LIGHT,
@@ -120,9 +123,21 @@ class SettingsRepositoryTest {
                 brain = Brain.AGY,
                 voiceReply = false,
                 voiceHandsFree = true,
+                voiceAlwaysSpeak = true,
+                voiceSpeakerId = 3,
+                voiceSpeed = 1.2f,
             ),
             repo.settings.first(),
         )
+    }
+
+    @Test fun voiceSpeedClampsToAllowedRangeAndSpeakerNonNegative() = runTest {
+        repo.setVoiceSpeed(0.5f)
+        assertEquals(0.8f, repo.settings.first().voiceSpeed, 0.001f)
+        repo.setVoiceSpeed(2.0f)
+        assertEquals(1.3f, repo.settings.first().voiceSpeed, 0.001f)
+        repo.setVoiceSpeakerId(-5)
+        assertEquals(0, repo.settings.first().voiceSpeakerId)
     }
 
     @Test fun storedTermuxProviderMigratesToAgyBrain() = runTest {
