@@ -34,8 +34,14 @@ class ThinkFilterTest {
     }
 
     @Test
-    fun anUnclosedThinkBlockShowsNothing() {
-        assertEquals(emptyList<String>(), run("<think>still thinking"))
+    fun anUnclosedThinkBlockReleasesItsTextAtFlush() {
+        assertEquals("Paris is the capital.", run("<think>\n", "Paris is ", "the capital.").joinToString(""))
+    }
+
+    @Test
+    fun aStrayCloseTagOutsideABlockIsDropped() {
+        assertEquals("Hi there", run("Hi</think> there").joinToString(""))
+        assertEquals("Hi there", run("Hi</th", "ink> there").joinToString(""))
     }
 
     @Test

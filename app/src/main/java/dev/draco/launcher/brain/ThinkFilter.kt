@@ -2,12 +2,15 @@ package dev.draco.launcher.brain
 
 /**
  * Hides Qwen3 `<think>…</think>` blocks from a streamed reply, with state across chunk boundaries.
- * Text that could be the start of a tag is held back until the next chunk decides it; whitespace right
- * after a closing tag is trimmed. [feed] returns the visible text for a chunk (often empty); [flush]
- * returns what was held back at the end (an unclosed think block shows nothing).
+ * - Text that could be the start of a tag is held back until the next chunk decides it.
+ * - Whitespace right after a closing tag is trimmed; a stray `</think>` outside a block is dropped.
+ * - An unclosed block is held, not lost: [flush] releases its text (the model never closed the tag, so
+ *   that text is the answer).
+ * [feed] returns the visible text for a chunk (often empty); [flush] returns what was held at the end.
  */
 class ThinkFilter {
     private val buf = StringBuilder()
+    private val thinking = StringBuilder()
     private var inThink = false
     private var trimLeading = false
 
@@ -18,25 +21,35 @@ class ThinkFilter {
             if (inThink) {
                 val end = buf.indexOf(CLOSE)
                 if (end < 0) {
-                    // Keep only what could be the start of the closing tag.
+                    // Keep only what could be the start of the closing tag; the rest is held for flush.
                     val keep = partialSuffix(CLOSE)
+                    thinking.append(buf, 0, buf.length - keep)
                     buf.delete(0, buf.length - keep)
                     break
                 }
                 buf.delete(0, end + CLOSE.length)
+                thinking.setLength(0)
                 inThink = false
                 trimLeading = true
             } else {
-                val start = buf.indexOf(OPEN)
-                if (start >= 0) {
-                    visible(out, buf.substring(0, start))
-                    buf.delete(0, start + OPEN.length)
-                    inThink = true
-                } else {
-                    val keep = partialSuffix(OPEN)
-                    visible(out, buf.substring(0, buf.length - keep))
-                    buf.delete(0, buf.length - keep)
-                    break
+                val open = buf.indexOf(OPEN)
+                val stray = buf.indexOf(CLOSE)
+                when {
+                    stray >= 0 && (open < 0 || stray < open) -> {
+                        visible(out, buf.substring(0, stray))
+                        buf.delete(0, stray + CLOSE.length)
+                    }
+                    open >= 0 -> {
+                        visible(out, buf.substring(0, open))
+                        buf.delete(0, open + OPEN.length)
+                        inThink = true
+                    }
+                    else -> {
+                        val keep = maxOf(partialSuffix(OPEN), partialSuffix(CLOSE))
+                        visible(out, buf.substring(0, buf.length - keep))
+                        buf.delete(0, buf.length - keep)
+                        break
+                    }
                 }
             }
         }
@@ -45,7 +58,14 @@ class ThinkFilter {
 
     fun flush(): String {
         val out = StringBuilder()
-        if (!inThink) visible(out, buf.toString())
+        if (inThink) {
+            trimLeading = true
+            visible(out, thinking.toString() + buf)
+            inThink = false
+        } else {
+            visible(out, buf.toString())
+        }
+        thinking.setLength(0)
         buf.setLength(0)
         return out.toString()
     }
@@ -62,14 +82,9 @@ class ThinkFilter {
     /** Length of the longest suffix of [buf] that is a proper prefix of [tag]. */
     private fun partialSuffix(tag: String): Int {
         for (n in minOf(tag.length - 1, buf.length) downTo 1) {
-            if (buf.regionMatches(buf.length - n, tag, 0, n)) return n
+            if ((0 until n).all { buf[buf.length - n + it] == tag[it] }) return n
         }
         return 0
-    }
-
-    private fun StringBuilder.regionMatches(start: Int, other: String, otherStart: Int, len: Int): Boolean {
-        for (i in 0 until len) if (this[start + i] != other[otherStart + i]) return false
-        return true
     }
 
     private companion object {

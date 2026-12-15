@@ -31,6 +31,7 @@ import kotlinx.coroutines.flow.flow
  * - Context: the last [HISTORY_TURNS] chat turns, then the oldest are dropped until system + history +
  *   input fit in [contextTokens] minus [maxTokens] (by [estimatedPromptTokens]).
  * - "Loading the phone brain…" ([LOADING]) is shown while the model isn't loaded yet.
+ * - A reply with no visible text is retried once, then answered with [NO_ANSWER].
  * - Errors before any text: ContextOverflow → retry once with the older half of history dropped;
  *   GenerationFailed → retry once after a reload. Errors after text keep the text.
  * - Qwen not downloaded (or failed to load): [fallback] (Nano / cloud) when [fallbackAvailable] says so,
@@ -64,13 +65,15 @@ class PhoneBrain(
         }
         var trimmed = false
         var reloading = false
+        var retriedEmpty = false
         while (true) {
             if (reloading || slot.state.value !is SlotState.Ready) emit(TurnEvent.Status(LOADING))
-            // "emitted" means visible text reached the screen; hidden <think> output doesn't count, so a
-            // think-only attempt that then fails can still be retried.
+            // "emitted" means non-blank visible text reached the screen; hidden <think> output and
+            // whitespace don't count, so such an attempt can still be retried. Leading whitespace is dropped.
             var emitted = false
             val think = ThinkFilter()
             suspend fun show(text: String) {
+                if (text.isBlank() && !emitted) return
                 if (text.isEmpty()) return
                 emitted = true
                 emit(TurnEvent.TextDelta(text))
@@ -83,7 +86,16 @@ class PhoneBrain(
             } catch (e: LlmError) {
                 e
             }
-            if (error == null) return@flow emit(TurnEvent.Done)
+            if (error == null) {
+                if (emitted) return@flow emit(TurnEvent.Done)
+                // Nothing visible (empty, whitespace or think-only): retry once, then say so, never an empty card.
+                if (!retriedEmpty) {
+                    retriedEmpty = true
+                    continue
+                }
+                emit(TurnEvent.TextDelta(NO_ANSWER))
+                return@flow emit(TurnEvent.Done)
+            }
             if (emitted) {
                 // Text is on screen: keep it. A full context mid-answer ends the answer, marked as cut short.
                 if (error is LlmError.ContextOverflow) {
@@ -205,6 +217,7 @@ class PhoneBrain(
         const val TOO_LONG = "That message is too long for the phone brain. Try a shorter one."
         const val TOO_LONG_CHAT = "This chat is too long for the phone brain. Start a new chat."
         const val CUT_SHORT = "…"
+        const val NO_ANSWER = "I don't have an answer for that."
 
         /** Status and error texts that can end up in chat history but were never the model's answer. */
         private val NOT_MODEL_OUTPUT = setOf(

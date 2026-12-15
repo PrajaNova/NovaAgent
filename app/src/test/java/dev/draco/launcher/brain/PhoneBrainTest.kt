@@ -411,4 +411,46 @@ class PhoneBrainTest {
         assertEquals(listOf(TurnEvent.TextDelta("Hal"), TurnEvent.TextDelta("…"), TurnEvent.Done), events.takeLast(3))
         assertEquals(1, llm.requests.size)
     }
+
+    @Test
+    fun anEmptyReplyIsRetriedOnceThenSaysItHasNoAnswer() = runTest {
+        val llm = FakeLlm()
+        llm.script = { TokenScript(listOf("<think>\n\n</think>", "\n\n")) }
+        val events = brain(llm).run(1L, "hello", emptyList()).toList()
+
+        assertEquals(2, llm.requests.size)
+        assertEquals(
+            listOf(TurnEvent.Status(PhoneBrain.LOADING), TurnEvent.TextDelta(PhoneBrain.NO_ANSWER), TurnEvent.Done),
+            events,
+        )
+    }
+
+    @Test
+    fun anEmptyReplyRetryCanSucceed() = runTest {
+        var calls = 0
+        val llm = FakeLlm()
+        llm.script = { calls++; if (calls == 1) TokenScript(emptyList()) else TokenScript(listOf("ok")) }
+        val events = brain(llm).run(1L, "hello", emptyList()).toList()
+
+        assertEquals(listOf(TurnEvent.TextDelta("ok"), TurnEvent.Done), events.takeLast(2))
+        assertEquals(0, llm.unloads)
+    }
+
+    @Test
+    fun whitespaceOnlyTextDoesNotCountAsEmittedSoAFailureStillRetries() = runTest {
+        var calls = 0
+        val llm = FakeLlm()
+        llm.script = {
+            calls++
+            if (calls == 1) {
+                TokenScript(listOf("\n", "  "), failWith = LlmError.GenerationFailed(RuntimeException("native")))
+            } else {
+                TokenScript(listOf("ok"))
+            }
+        }
+        val events = brain(llm).run(1L, "hello", emptyList()).toList()
+
+        assertEquals(2, llm.requests.size)
+        assertEquals(listOf("ok"), events.filterIsInstance<TurnEvent.TextDelta>().map { it.text })
+    }
 }
