@@ -45,6 +45,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.draco.launcher.agent.TurnAction
 import dev.draco.launcher.agent.exec.ContactOption
 import dev.draco.launcher.ui.chat.Markdown
 import dev.draco.launcher.ui.chat.MarkdownView
@@ -115,6 +116,7 @@ fun TalkScreen(
     onPickContact: (Long, ContactOption) -> Unit,
     onRequestPermission: (Long, String) -> Unit,
     onRetry: (Long) -> Unit,
+    onFailureAction: (TurnAction) -> Unit,
 ) {
     val g = LocalGlass.current
     val latestItem = TalkUi.latestItem(state, baseTurnId)
@@ -236,6 +238,7 @@ fun TalkScreen(
                             onPickContact = { onPickContact(latestItem.turnId, it) },
                             onRequestPermission = { perm -> onRequestPermission(latestItem.turnId, perm) },
                             onRetry = { onRetry(latestItem.turnId) },
+                            onFailureAction = onFailureAction,
                         )
                     }
                 }

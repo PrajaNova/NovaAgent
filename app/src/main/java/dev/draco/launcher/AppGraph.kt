@@ -52,6 +52,7 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 private val Application.settingsDataStore by preferencesDataStore(name = "launcher_settings")
 private val Application.launchStatsDataStore by preferencesDataStore(name = "launch_stats")
@@ -230,7 +231,7 @@ object AppGraph {
         settingsRepository = SettingsRepository(app.settingsDataStore)
         launchStats = LaunchStats(app.launchStatsDataStore)
         appIconLoader = AppIconLoader(app).also { it.startObserving() }
-        secretStore = KeystoreSecretStore(app)
+        secretStore = KeystoreSecretStore(app).also { store -> scope.launch(Dispatchers.IO) { store.clearRetired() } }
         systemActions = SystemActions(app)
         contactResolver = ContactResolver(app)
         notesRepository = NotesRepository(

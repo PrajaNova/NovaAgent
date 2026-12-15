@@ -30,11 +30,15 @@ class KeystoreSecretStore internal constructor(
 ) : SecretStore {
     constructor(context: Context) : this(context, null)
 
-    private val prefs: SharedPreferences =
-        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).also { prefs ->
-            // The agy relay token and the cloud API keys of removed features. apply(): built on the main thread.
-            prefs.edit().apply { RETIRED.forEach(::remove) }.apply()
-        }
+    // Lazy: the store is built on the main thread in AppGraph.init; the first real use is off it.
+    private val prefs: SharedPreferences by lazy {
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    }
+
+    /** Removes the agy relay token and the cloud API keys of removed features. Blocking: call off the main thread. */
+    fun clearRetired() {
+        prefs.edit().apply { RETIRED.forEach(::remove) }.commit()
+    }
 
     override fun get(name: String): String? {
         val stored = prefs.getString(name, null) ?: return null

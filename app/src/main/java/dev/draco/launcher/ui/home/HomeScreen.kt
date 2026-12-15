@@ -323,6 +323,7 @@ fun HomeScreen(
                     onPickContact = vm::onPickContact,
                     onRequestPermission = onRequestPermission,
                     onRetry = vm::onRetry,
+                    onFailureAction = vm::onFailureAction,
                 )
             }
         }

@@ -6,6 +6,7 @@ import javax.crypto.KeyGenerator
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -32,10 +33,14 @@ class SecretStoreTest {
     }
 
     @Test
-    fun constructionDeletesTheRelayTokenAndCloudKeys() {
+    fun clearRetiredDeletesTheRelayTokenAndCloudKeys() {
         val prefs = context.getSharedPreferences("keys", Context.MODE_PRIVATE)
         prefs.edit().putString("relay_token", "r").putString("CLAUDE", "c").putString("GEMINI", "g").commit()
-        store().set("hf_token_a", "kept")
+        val store = store()
+        // Construction does no disk work (it runs on the main thread); the cleanup is explicit.
+        assertTrue(prefs.contains("relay_token"))
+        store.clearRetired()
+        store.set("hf_token_a", "kept")
 
         assertFalse(prefs.contains("relay_token"))
         assertFalse(prefs.contains("CLAUDE"))
