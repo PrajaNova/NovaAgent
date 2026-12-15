@@ -1,7 +1,7 @@
 # Phone Brain: on-device models as Draco's default brain
 
 Date: 2026-12-15
-Status: Approved by owner (2026-12-15). **Revised 2026-12-15 after the speed test: Qwen-only (see "Decision after speed test").**
+Status: Approved by owner (2026-12-15). **Revised 2026-12-15 after the speed test: Qwen-only (see "Decision after speed test").** **Owner 2026-12-15: Phone brain replies in English only (Qwen 1.7B Hindi quality too low).**
 Builds on: Stage 2 design (`2026-12-15-mobile-agent-stage2-design.md`). Changes its brain lineup.
 
 ## Why
@@ -62,10 +62,17 @@ Speed test (S22 Ultra, `.superpowers/phone-brain-bench-report.md`):
 - **Gemma 3 1B:** llama.cpp CPU gives 21.7 tok/s, but it ignores the tool-call format. The LiteRT build is licence-gated.
 
 **Owner chose Qwen only, on one engine:**
-- **Qwen3 1.7B on LiteRT-LM (GPU backend, CPU fallback)** handles everything: chat, tools and Hindi.
+- **Qwen3 1.7B on LiteRT-LM (GPU backend, CPU fallback)** handles everything: chat and tools.
 - **Changes from the original design:**
   - No Gemma and no llama.cpp.
   - The router is reduced to: local parser → Qwen.
   - The model stays loaded while Draco is in the foreground, because warm load is 6.6 s and cold load 12 s. It still unloads after 2 min in the background.
   - Show "Loading the phone brain…" on the first message after a cold start.
 - **Model:** `litert-community` Qwen3-1.7B `.litertlm` (dynamic wi4/afp32, ~977 MB). The exact file and SHA-256 are in the bench report.
+
+## English only (owner, 2026-12-15)
+Owner 2026-12-15: Phone brain replies in English only (Qwen 1.7B Hindi quality too low).
+- In an on-phone test, Qwen3 1.7B answered a Hindi question wrongly.
+- The system prompt now always asks for English replies. Hindi/Hinglish input is still sent to Qwen unchanged, and the reply comes back in English.
+- There is no language routing. The per-script token estimate stays, because it is safer for pasted non-Latin text.
+- This supersedes the Hindi/Hinglish routing and same-language replies described above.

@@ -4,6 +4,8 @@
 
 > **Revised 2026-12-15 (owner): Qwen3 1.7B only, on LiteRT-LM (GPU, CPU fallback). Drop Gemma, llama.cpp and model switching. Router = local parser → Qwen. Keep the model loaded in the foreground. Tasks 2–3 simplify accordingly; Task 1 is done (llm-bench 3310508).**
 
+> **Owner 2026-12-15: Phone brain replies in English only (Qwen 1.7B Hindi quality too low).**
+
 **Goal:** On-device Gemma 3 1B and Qwen3 1.7B become Draco's default brain, routed per task, with new Draco-native tools (find/read files, device info, Shizuku toggles). agy becomes an optional "Cloud agent".
 
 **Architecture:**
@@ -34,7 +36,7 @@
 2. A tool call from a small model that hallucinates a tool or arguments → validated by `ToolRegistry`; invalid calls are shown as "I couldn't do that", never executed. (Task 4)
 3. Low memory / model load failure / model not downloaded → a clear card ("Download the phone brain in Settings"), not a crash. The launcher stays responsive. (Tasks 2 and 5)
 4. Switching models mid-conversation → the context is carried over and the previous model is unloaded with no leak. (Task 3)
-5. A Hindi/Hinglish request → routed to Qwen; the answer comes back in the user's language. (Task 3)
+5. A Hindi/Hinglish request → goes to Qwen like any other; the answer comes back in English (owner 2026-12-15: English only). (Task 3)
 
 ---
 

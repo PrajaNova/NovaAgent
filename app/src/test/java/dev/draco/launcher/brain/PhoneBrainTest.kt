@@ -115,21 +115,21 @@ class PhoneBrainTest {
     }
 
     @Test
-    fun systemPromptIsConciseAndAsksForTheUsersLanguage() = runTest {
+    fun systemPromptIsConciseAndEnglishOnly() = runTest {
         val llm = FakeLlm()
         brain(llm).run(1L, "hello", emptyList()).toList()
 
         val system = llm.requests.single().system!!
         assertTrue(system.contains("Draco"))
-        assertTrue(system.contains("language"))
-        assertTrue(system.contains("Hindi"))
-        assertTrue(system.contains("Hinglish"))
+        assertTrue(system.contains("Always reply in English"))
+        assertFalse(system.contains("same language"))
+        assertFalse(system.contains("Hinglish"))
         assertTrue(system.contains("short", ignoreCase = true))
         assertTrue("date in prompt", system.contains("2026"))
     }
 
     @Test
-    fun hindiAndHinglishInputPassThroughUnchangedWithTheLanguageInstruction() = runTest {
+    fun hindiAndHinglishInputGoUnchangedToQwenWithTheEnglishOnlyPrompt() = runTest {
         val llm = FakeLlm()
         val brain = brain(llm)
         brain.run(1L, "मेरी बैटरी कितनी है", emptyList()).toList()
@@ -137,7 +137,7 @@ class PhoneBrainTest {
 
         assertEquals("मेरी बैटरी कितनी है", llm.requests[0].user)
         assertEquals("aaj mausam kaisa hai yaar", llm.requests[1].user)
-        llm.requests.forEach { assertTrue(it.system!!.contains("same language")) }
+        llm.requests.forEach { assertTrue(it.system!!.contains("Always reply in English")) }
     }
 
     @Test
@@ -328,8 +328,8 @@ class PhoneBrainTest {
 
     @Test
     fun hindiHistoryIsTrimmedToFitWhileEnglishOfTheSameLengthIsNot() = runTest {
-        val hindi = (1..6).map { i -> ChatTurn(fromUser = i % 2 == 1, text = "म".repeat(100)) }
-        val english = (1..6).map { i -> ChatTurn(fromUser = i % 2 == 1, text = "m".repeat(100)) }
+        val hindi = (1..6).map { i -> ChatTurn(fromUser = i % 2 == 1, text = "म".repeat(150)) }
+        val english = (1..6).map { i -> ChatTurn(fromUser = i % 2 == 1, text = "m".repeat(150)) }
         val llm = FakeLlm()
         val brain = brain(llm, contextTokens = 1_200, maxTokens = 400)
 
