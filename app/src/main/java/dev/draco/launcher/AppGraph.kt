@@ -189,26 +189,31 @@ object AppGraph {
         Executors.newSingleThreadExecutor { r -> Thread(r, "phone-brain-llm") }.asCoroutineDispatcher()
     }
 
-    @Volatile private var appForeground = false
-    private var modelSlotFactory: Lazy<ModelSlot>? = null
+    // Guarded by [slotLock] so the slot's initial foreground flag and later hooks can't interleave.
+    private val slotLock = Any()
+    private var appForeground = false
+    private var slot: ModelSlot? = null
+    private var slotFactory: (() -> ModelSlot)? = null
 
     /**
      * The phone brain's model (Qwen3 1.7B on LiteRT-LM). Created on first use; the model itself loads
      * lazily on the first generation. Not yet used for agent turns (Phone brain Task 3).
      */
     val modelSlot: ModelSlot
-        get() = modelSlotFactory!!.value
+        get() = synchronized(slotLock) {
+            slot ?: slotFactory!!().also { slot = it }
+        }
 
     /** From [MainActivity.onStart]: keep the phone brain loaded while Draco is visible. */
-    fun onAppForeground() {
+    fun onAppForeground() = synchronized(slotLock) {
         appForeground = true
-        modelSlotFactory?.takeIf { it.isInitialized() }?.value?.onForeground()
+        slot?.onForeground()
     }
 
     /** From [MainActivity.onStop]: the phone brain unloads after 2 min in the background. */
-    fun onAppBackground() {
+    fun onAppBackground() = synchronized(slotLock) {
         appForeground = false
-        modelSlotFactory?.takeIf { it.isInitialized() }?.value?.onBackground()
+        slot?.onBackground()
     }
 
     private const val MODEL_CONNECT_TIMEOUT_S = 30L
@@ -242,13 +247,16 @@ object AppGraph {
         )
         schedulerFactory = lazy { ReminderScheduler(WorkManager.getInstance(app)) }
         modelManagerFactory = lazy { ModelManager(app, modelHttp, Dispatchers.IO, requireHttps = true) }
-        modelSlotFactory = lazy {
-            ModelSlot(
-                modelFile = { modelManager.readyFile(VoiceModelId.LLM_QWEN3_1_7B) },
-                llm = LiteRtLlm(LiteRtEngineFactory(File(app.cacheDir, "litertlm")), llmNative),
-                scope = agentScope,
-                foreground = appForeground,
-            )
+        synchronized(slotLock) {
+            slot = null
+            slotFactory = {
+                ModelSlot(
+                    modelFile = { modelManager.readyFile(VoiceModelId.LLM_QWEN3_1_7B) },
+                    llm = LiteRtLlm(LiteRtEngineFactory(File(app.cacheDir, "litertlm")), llmNative),
+                    scope = agentScope,
+                    foreground = appForeground, // read under slotLock (the getter holds it)
+                )
+            }
         }
         toolExecutor = ToolExecutor(
             context = app,

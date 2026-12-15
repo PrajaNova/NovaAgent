@@ -288,4 +288,28 @@ class ModelSlotTest {
         assertEquals("Hi there", second.await())
         assertEquals(1, llm.loads)
     }
+
+    @Test
+    fun modelLookupFailureBecomesLoadFailedNotStuckLoading() = runTest {
+        val llm = FakeLlm()
+        var fail = true
+        val slot = ModelSlot(
+            modelFile = { if (fail) throw java.io.IOException("disk error") else modelFile },
+            llm = llm,
+            scope = backgroundScope,
+            foreground = true,
+        )
+
+        try {
+            slot.generate(ask).toList()
+            fail("expected LoadFailed")
+        } catch (e: LlmError.LoadFailed) {
+            assertTrue(e.cause is java.io.IOException)
+        }
+        assertTrue((slot.state.value as SlotState.Failed).error is LlmError.LoadFailed)
+        assertEquals(0, llm.loads)
+
+        fail = false
+        assertEquals("Hi there", slot.generate(ask).toList().joinToString(""))
+    }
 }

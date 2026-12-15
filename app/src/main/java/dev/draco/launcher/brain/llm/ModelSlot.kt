@@ -8,6 +8,8 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emitAll
@@ -33,7 +35,8 @@ sealed interface SlotState {
  * - After [onBackground], unloads once it has been idle for [BACKGROUND_UNLOAD_MS]; [onForeground]
  *   cancels that. Never unloads mid-generation: the timer restarts when the last generation ends.
  * - Failures are typed [LlmError]s: [LlmError.NotDownloaded] when [modelFile] returns null,
- *   [LlmError.OutOfMemory], or [LlmError.LoadFailed]. The next use retries.
+ *   [LlmError.OutOfMemory], or [LlmError.LoadFailed] (including a [modelFile] that throws). The next
+ *   use retries. Generation errors come from [llm], typed by it (GenerationFailed / ContextOverflow).
  */
 class ModelSlot(
     private val modelFile: suspend () -> File?,
@@ -50,6 +53,7 @@ class ModelSlot(
     private var active = 0
     private var transition: Deferred<Unit>? = null
     private var unloadTimer: Job? = null
+    private var timerToken = 0L
 
     private val _state = MutableStateFlow<SlotState>(SlotState.Unloaded)
     val state: StateFlow<SlotState> = _state.asStateFlow()
@@ -105,24 +109,20 @@ class ModelSlot(
         _state.value = SlotState.Loading
         try {
             val file = modelFile() ?: throw LlmError.NotDownloaded()
-            try {
-                llm.load(file)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: LlmError) {
-                throw e
-            } catch (e: OutOfMemoryError) {
-                throw LlmError.OutOfMemory(e)
-            } catch (e: Throwable) {
-                throw LlmError.LoadFailed(llm.backend, e)
-            }
+            llm.load(file)
             _state.value = SlotState.Ready(llm.backend)
-        } catch (e: LlmError) {
-            _state.value = SlotState.Failed(e)
-            throw e
         } catch (e: CancellationException) {
             _state.value = SlotState.Unloaded
             throw e
+        } catch (e: Throwable) {
+            // Anything, including a ModelManager I/O error, ends in a typed Failed state, never stuck Loading.
+            val error = when (e) {
+                is LlmError -> e
+                is OutOfMemoryError -> LlmError.OutOfMemory(e)
+                else -> LlmError.LoadFailed(llm.backend, e)
+            }
+            _state.value = SlotState.Failed(error)
+            throw error
         }
     }
 
@@ -146,20 +146,26 @@ class ModelSlot(
     private fun scheduleUnloadIfIdle() {
         if (foreground || active > 0 || transition != null || !llm.loaded) return
         cancelUnloadTimer()
+        val token = timerToken
         unloadTimer = jobs.launch {
             delay(backgroundUnloadMs)
-            unloadIfIdle()
+            unloadIfIdle(token)
         }
     }
 
     /** Call with [lock] held. */
     private fun cancelUnloadTimer() {
+        timerToken++
         unloadTimer?.cancel()
         unloadTimer = null
     }
 
-    private fun unloadIfIdle() {
+    /** [token] guards against a timer that already finished its delay when it was cancelled/rescheduled. */
+    private suspend fun unloadIfIdle(token: Long) {
+        val ctx = currentCoroutineContext()
         val t = synchronized(lock) {
+            ctx.ensureActive()
+            if (token != timerToken) return
             unloadTimer = null
             if (foreground || active > 0 || transition != null || !llm.loaded) return
             newTransition {

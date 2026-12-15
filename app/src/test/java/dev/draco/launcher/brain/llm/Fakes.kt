@@ -11,6 +11,7 @@ class TokenScript(
     private val tokens: List<String>,
     private val gapMs: Long = 10,
     private val endless: Boolean = false,
+    private val failWith: Throwable? = null,
 ) {
     var emitted = 0
         private set
@@ -28,6 +29,7 @@ class TokenScript(
                     emit(t)
                 }
             } while (endless)
+            failWith?.let { throw it }
             completed = true
         } catch (e: CancellationException) {
             cancelled = true
@@ -59,10 +61,12 @@ class FakeEngineFactory(
     private val script: () -> TokenScript = { TokenScript(listOf("Hello", " world")) },
 ) : LlmEngineFactory {
     val attempts = mutableListOf<LlmBackend>()
+    val contexts = mutableListOf<Int>()
     val engines = mutableListOf<FakeEngine>()
 
-    override fun create(file: File, backend: LlmBackend): LlmEngine {
+    override fun create(file: File, backend: LlmBackend, contextTokens: Int): LlmEngine {
         attempts += backend
+        contexts += contextTokens
         failures[backend]?.let { throw it }
         return FakeEngine(backend, script).also { engines += it }
     }
@@ -103,5 +107,34 @@ class FakeLlm(
     override fun unload() {
         unloads++
         loaded = false
+    }
+}
+
+/** A scripted native conversation for [conversationFlow]. */
+class FakeConversation(
+    private val sendError: Throwable? = null,
+    private val onSend: (NativeConversation.Listener) -> Unit = {},
+    private val ignoresCancel: Boolean = false,
+) : NativeConversation {
+    var listener: NativeConversation.Listener? = null
+        private set
+    var cancels = 0
+        private set
+    var closed = false
+        private set
+
+    override fun send(user: String, listener: NativeConversation.Listener) {
+        sendError?.let { throw it }
+        this.listener = listener
+        onSend(listener)
+    }
+
+    override fun cancel() {
+        cancels++
+        if (!ignoresCancel) listener?.onDone()
+    }
+
+    override fun close() {
+        closed = true
     }
 }

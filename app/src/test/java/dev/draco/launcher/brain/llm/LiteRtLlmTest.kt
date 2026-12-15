@@ -35,8 +35,8 @@ class LiteRtLlmTest {
         model.delete()
     }
 
-    private fun TestScope.llm(factory: LlmEngineFactory) =
-        LiteRtLlm(factory, native = StandardTestDispatcher(testScheduler))
+    private fun TestScope.llm(factory: LlmEngineFactory, contextTokens: Int = LiteRtLlm.DEFAULT_CONTEXT_TOKENS) =
+        LiteRtLlm(factory, native = StandardTestDispatcher(testScheduler), contextTokens = contextTokens)
 
     @Test
     fun loadsOnGpuWhenItWorks() = runTest {
@@ -201,5 +201,99 @@ class LiteRtLlmTest {
         assertEquals(listOf("pl", "ain"), flowOf("pl", "ain").stopAt(emptyList()).toList())
         // The earliest of several stop strings wins.
         assertEquals("a", flowOf("a</s>b<|im_end|>").stopAt(listOf("<|im_end|>", "</s>")).toList().joinToString(""))
+    }
+
+    @Test
+    fun contextSizeIsPassedToTheEngine() = runTest {
+        val factory = FakeEngineFactory()
+        llm(factory, contextTokens = 4096).load(model)
+        assertEquals(listOf(4096), factory.contexts)
+    }
+
+    @Test
+    fun defaultContextIs2048() = runTest {
+        val factory = FakeEngineFactory()
+        llm(factory).load(model)
+        assertEquals(listOf(2048), factory.contexts)
+    }
+
+    @Test
+    fun promptTooBigForTheContextIsRejectedBeforeTheEngine() = runTest {
+        val factory = FakeEngineFactory()
+        val llm = llm(factory, contextTokens = 1_000)
+        llm.load(model)
+
+        try {
+            // ~3 chars per token: 2400 chars ≈ 800 tokens, + 512 reply tokens > 1000.
+            llm.generate(LlmRequest(user = "x".repeat(2_400), maxTokens = 512)).toList()
+            fail("expected ContextOverflow")
+        } catch (e: LlmError.ContextOverflow) {
+            assertEquals(1_000, e.limit)
+            assertTrue(e.neededTokens!! > 1_000)
+        }
+        assertTrue(factory.engines.single().requests.isEmpty())
+        // A prompt that fits still runs.
+        assertEquals("Hello world", llm.generate(LlmRequest(user = "hi", maxTokens = 512)).toList().joinToString(""))
+    }
+
+    @Test
+    fun historyAndSystemCountTowardTheContext() = runTest {
+        val llm = llm(FakeEngineFactory(), contextTokens = 1_000)
+        llm.load(model)
+        val req = LlmRequest(
+            system = "s".repeat(1_200),
+            history = listOf(LlmTurn(LlmRole.USER, "u".repeat(600)), LlmTurn(LlmRole.MODEL, "m".repeat(600))),
+            user = "hi",
+            maxTokens = 256,
+        )
+        try {
+            llm.generate(req).toList()
+            fail("expected ContextOverflow")
+        } catch (_: LlmError.ContextOverflow) {
+        }
+    }
+
+    @Test
+    fun engineErrorBecomesGenerationFailed() = runTest {
+        val boom = RuntimeException("decode failed")
+        val llm = llm(FakeEngineFactory(script = { TokenScript(listOf("a"), failWith = boom) }))
+        llm.load(model)
+        val got = mutableListOf<String>()
+
+        try {
+            llm.generate(LlmRequest(user = "x")).collect { got += it }
+            fail("expected GenerationFailed")
+        } catch (e: LlmError.GenerationFailed) {
+            // Crossing flowOn, debug-mode stack-trace recovery may hand back a copy of the cause.
+            assertEquals(boom.message, e.cause!!.message)
+            assertTrue(e.cause is RuntimeException)
+        }
+        // Text before the error may or may not arrive (flowOn's buffer); the error itself always does.
+        assertTrue(got.size <= 1)
+    }
+
+    @Test
+    fun nativeContextWindowErrorBecomesContextOverflow() = runTest {
+        val native = RuntimeException("Not enough space left in the context window for the input: 2100")
+        val llm = llm(FakeEngineFactory(script = { TokenScript(emptyList(), failWith = native) }))
+        llm.load(model)
+        try {
+            llm.generate(LlmRequest(user = "x")).toList()
+            fail("expected ContextOverflow")
+        } catch (e: LlmError.ContextOverflow) {
+            assertEquals(native.message, e.cause!!.message)
+        }
+    }
+
+    @Test
+    fun collectorExceptionsAreNotWrapped() = runTest {
+        val llm = llm(FakeEngineFactory())
+        llm.load(model)
+        try {
+            llm.generate(LlmRequest(user = "x")).collect { throw IllegalArgumentException("ui bug") }
+            fail("expected IllegalArgumentException")
+        } catch (e: IllegalArgumentException) {
+            assertEquals("ui bug", e.message)
+        }
     }
 }

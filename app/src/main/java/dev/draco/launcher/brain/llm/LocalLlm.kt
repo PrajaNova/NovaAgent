@@ -71,7 +71,41 @@ sealed class LlmError(message: String, cause: Throwable? = null) :
         LlmError("Phone brain failed to load on $backend: ${cause.message}", cause)
 
     class OutOfMemory(cause: Throwable?) : LlmError("Not enough memory to load the phone brain", cause)
+
+    /** The prompt plus the reply budget doesn't fit the model's context window (estimated or native). */
+    class ContextOverflow(val neededTokens: Int?, val limit: Int?, cause: Throwable? = null) :
+        LlmError("Conversation too long for the phone brain (needs ~$neededTokens of $limit tokens)", cause)
+
+    /** The runtime failed while generating (native error mid-stream or conversation setup). */
+    class GenerationFailed(cause: Throwable) : LlmError("Phone brain failed while answering: ${cause.message}", cause)
 }
+
+/**
+ * Rough prompt size in tokens: ~3 characters per token (Qwen3's tokenizer averages 3–4 for English; less
+ * for Devanagari, so this leans high) plus a few template tokens per message.
+ */
+fun LlmRequest.estimatedPromptTokens(): Int {
+    val chars = (system?.length ?: 0) + history.sumOf { it.text.length } + user.length
+    val messages = history.size + 1 + if (system != null) 1 else 0
+    return (chars + CHARS_PER_TOKEN - 1) / CHARS_PER_TOKEN + messages * TEMPLATE_TOKENS_PER_MESSAGE
+}
+
+private const val CHARS_PER_TOKEN = 3
+private const val TEMPLATE_TOKENS_PER_MESSAGE = 4
+
+/** Maps a runtime throwable to a typed [LlmError]; LiteRT-LM reports a full context window by message. */
+internal fun Throwable.toGenerationError(): LlmError {
+    if (this is LlmError) return this
+    val msg = message.orEmpty()
+    return if (CONTEXT_FULL_MARKERS.any { msg.contains(it, ignoreCase = true) }) {
+        LlmError.ContextOverflow(neededTokens = null, limit = null, cause = this)
+    } else {
+        LlmError.GenerationFailed(this)
+    }
+}
+
+/** Substrings of LiteRT-LM 0.20.1's native context errors (from liblitertlm_jni.so). */
+private val CONTEXT_FULL_MARKERS = listOf("context window", "exceeds cache capacity")
 
 /**
  * Ends the stream at the earliest of [stop] (the stop string itself is dropped). Text that could be the

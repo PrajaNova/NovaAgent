@@ -2,9 +2,11 @@
 
 package dev.draco.launcher.brain.llm
 
+import android.util.Log
 import com.google.ai.edge.litertlm.Backend
 import com.google.ai.edge.litertlm.Content
 import com.google.ai.edge.litertlm.Contents
+import com.google.ai.edge.litertlm.Conversation
 import com.google.ai.edge.litertlm.ConversationConfig
 import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
@@ -15,6 +17,7 @@ import com.google.ai.edge.litertlm.SamplerConfig
 import com.google.ai.edge.litertlm.ThinkingConfig
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -23,9 +26,10 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
@@ -41,20 +45,31 @@ interface LlmEngine : AutoCloseable {
     fun generate(request: LlmRequest): Flow<String>
 }
 
-/** Creates and initialises an engine; blocking, throws when the backend can't run the model. */
+/**
+ * Creates and initialises an engine with a [contextTokens] window (prompt + reply); blocking, throws when
+ * the backend can't run the model.
+ */
 fun interface LlmEngineFactory {
-    fun create(file: File, backend: LlmBackend): LlmEngine
+    fun create(file: File, backend: LlmBackend, contextTokens: Int): LlmEngine
 }
 
 /**
  * [LocalLlm] on LiteRT-LM: tries [backends] in order (GPU, then CPU if GPU init throws). Thinking is off.
- * All native calls (init, conversation setup, close) run on [native]; use a single-thread dispatcher so
- * a close always finishes before the next load starts. Generations are serialised (one at a time).
- * An OutOfMemoryError aborts without trying CPU (CPU needs at least as much RAM).
+ *
+ * Use it only through [ModelSlot]: it doesn't guard [unload] against an in-flight generation (closing
+ * the native engine mid-stream is unsafe); the slot never unloads while a generation is collected.
+ *
+ * - All native calls (init, conversation setup, close) run on [native]; use a single-thread dispatcher
+ *   so a close always finishes before the next load starts. Generations are serialised.
+ * - [contextTokens] is the engine's window (prompt + reply). Requests whose estimated prompt plus
+ *   `maxTokens` exceed it fail fast with [LlmError.ContextOverflow] before touching the engine.
+ * - Errors from a generation are typed ([LlmError.GenerationFailed] / [LlmError.ContextOverflow]).
+ * - An OutOfMemoryError at load aborts without trying CPU (CPU needs at least as much RAM).
  */
 class LiteRtLlm(
     private val factory: LlmEngineFactory,
     private val native: CoroutineDispatcher,
+    private val contextTokens: Int = DEFAULT_CONTEXT_TOKENS,
     private val backends: List<LlmBackend> = listOf(LlmBackend.GPU, LlmBackend.CPU),
 ) : LocalLlm {
     @Volatile private var engine: LlmEngine? = null
@@ -72,7 +87,7 @@ class LiteRtLlm(
         var failedOn = backends.first()
         for (b in backends) {
             try {
-                val created = factory.create(file, b)
+                val created = factory.create(file, b, contextTokens)
                 active = b
                 engine = created
                 return@withContext
@@ -88,9 +103,12 @@ class LiteRtLlm(
     }
 
     override fun generate(request: LlmRequest): Flow<String> = flow<String> {
+        val needed = request.estimatedPromptTokens() + request.maxTokens
+        if (needed > contextTokens) throw LlmError.ContextOverflow(needed, contextTokens)
         genLock.withLock {
             val e = engine ?: throw IllegalStateException("LiteRtLlm is not loaded")
-            emitAll(e.generate(request).flowOn(native))
+            // catch{} only sees upstream (engine) errors, so collector exceptions pass through unwrapped.
+            emitAll(e.generate(request).flowOn(native).catch { throw it.toGenerationError() })
         }
     }.stopAt(request.stop)
 
@@ -100,21 +118,31 @@ class LiteRtLlm(
         active = null
         closer.launch { closeQuietly(e) }
     }
+
+    companion object {
+        /**
+         * The window measured in the speed test. LiteRT-LM takes any `maxNumTokens` (an Int in
+         * EngineConfig); the dynamic Qwen3 file isn't fixed to one size. 4096 doubles the KV cache, which
+         * is roughly 28 layers × 8 KV heads × 128 dims × 2 (K and V) ≈ 57k values per token, or ≈ 0.45 GB
+         * (fp32) / 0.23 GB (fp16) extra at 4096. Re-measure load time and RAM on the device before raising it.
+         */
+        const val DEFAULT_CONTEXT_TOKENS = 2048
+    }
 }
 
 /** The real factory: a LiteRT-LM [Engine] per backend, with GPU program caching in [cacheDir]. */
 class LiteRtEngineFactory(
     private val cacheDir: File,
-    private val maxNumTokens: Int = MAX_NUM_TOKENS,
+    private val log: (String) -> Unit = { Log.w(TAG, it) },
 ) : LlmEngineFactory {
-    override fun create(file: File, backend: LlmBackend): LlmEngine {
+    override fun create(file: File, backend: LlmBackend, contextTokens: Int): LlmEngine {
         val be = when (backend) {
             LlmBackend.GPU -> Backend.GPU()
             LlmBackend.CPU -> Backend.CPU()
         }
         cacheDir.mkdirs()
         val engine = Engine(
-            EngineConfig(modelPath = file.path, backend = be, maxNumTokens = maxNumTokens, cacheDir = cacheDir.path),
+            EngineConfig(modelPath = file.path, backend = be, maxNumTokens = contextTokens, cacheDir = cacheDir.path),
         )
         try {
             engine.initialize()
@@ -122,68 +150,113 @@ class LiteRtEngineFactory(
             closeQuietly(engine)
             throw t
         }
-        return LiteRtEngine(engine)
+        return LiteRtEngine(engine, log)
     }
 
-    companion object {
-        /** Context window (prompt + reply), as measured in the speed test. */
-        const val MAX_NUM_TOKENS = 2048
+    private companion object {
+        const val TAG = "PhoneBrain"
     }
 }
 
-/** One [Engine]; each generation is a fresh Conversation seeded with the system prompt and history. */
-private class LiteRtEngine(private val engine: Engine) : LlmEngine {
-    override fun generate(request: LlmRequest): Flow<String> = callbackFlow {
-        val conversation = engine.createConversation(
-            ConversationConfig(
-                systemInstruction = request.system?.let { Contents.of(it) },
-                initialMessages = request.history.map {
-                    when (it.role) {
-                        LlmRole.USER -> Message.user(it.text)
-                        LlmRole.MODEL -> Message.model(it.text)
+/** The slice of a native conversation that [conversationFlow] drives (adapted from LiteRT-LM's Conversation). */
+interface NativeConversation : AutoCloseable {
+    /** Starts generating a reply to [user]; [listener] is called on native threads. May throw. */
+    fun send(user: String, listener: Listener)
+
+    /** Asks native generation to stop; it then reports [Listener.onDone] or [Listener.onError]. */
+    fun cancel()
+
+    interface Listener {
+        fun onText(text: String)
+        fun onDone()
+        fun onError(error: Throwable)
+    }
+}
+
+/** How long to wait for native generation to stop after a cancel before closing anyway. */
+internal const val CANCEL_GRACE_MS = 2_000L
+
+/**
+ * Streams one reply from the conversation that [open] creates. The conversation is always closed: right
+ * away if setup or send throws, after native reports done/error otherwise, or after [graceMs] if a
+ * cancelled generation never reports back (logged). Errors are typed via [toGenerationError].
+ */
+internal fun conversationFlow(
+    open: () -> NativeConversation,
+    user: String,
+    graceMs: Long = CANCEL_GRACE_MS,
+    log: (String) -> Unit,
+): Flow<String> = callbackFlow {
+    val conversation = try {
+        open()
+    } catch (e: Throwable) {
+        throw e.toGenerationError()
+    }
+    val finished = AtomicBoolean(false)
+    val done = CompletableDeferred<Unit>()
+    try {
+        try {
+            conversation.send(
+                user,
+                object : NativeConversation.Listener {
+                    override fun onText(text: String) {
+                        if (text.isNotEmpty()) trySend(text)
+                    }
+
+                    override fun onDone() {
+                        finished.set(true)
+                        done.complete(Unit)
+                        channel.close()
+                    }
+
+                    override fun onError(error: Throwable) {
+                        finished.set(true)
+                        done.complete(Unit)
+                        channel.close(error.toGenerationError())
                     }
                 },
-                samplerConfig = sampler(request.temperature),
-                maxOutputToken = request.maxTokens,
-                thinkingConfig = ThinkingConfig(false),
-            ),
-        )
-        val finished = AtomicBoolean(false)
-        val done = CompletableDeferred<Unit>()
-        conversation.sendMessageAsync(
-            request.user,
-            object : MessageCallback {
-                override fun onMessage(message: Message) {
-                    val text = message.contents.contents.filterIsInstance<Content.Text>().joinToString("") { it.text }
-                    if (text.isNotEmpty()) trySend(text)
-                }
-
-                override fun onDone() {
-                    finished.set(true)
-                    done.complete(Unit)
-                    channel.close()
-                }
-
-                override fun onError(throwable: Throwable) {
-                    finished.set(true)
-                    done.complete(Unit)
-                    channel.close(throwable)
-                }
-            },
-        )
-        try {
-            awaitClose { if (!finished.get()) conversation.cancelProcess() }
-        } finally {
-            // Close only after native generation has actually stopped.
-            withContext(NonCancellable) {
-                withTimeoutOrNull(CANCEL_GRACE_MS) { done.await() }
-                closeQuietly(conversation)
-            }
+            )
+        } catch (e: Throwable) {
+            finished.set(true)
+            done.complete(Unit)
+            if (e is CancellationException) throw e
+            throw e.toGenerationError()
         }
-        // Native callbacks must never block or drop text: buffer everything for a slow collector.
-    }.buffer(Channel.UNLIMITED)
+        awaitClose { if (!finished.get()) conversation.cancel() }
+    } finally {
+        // Close only after native generation has actually stopped (or the grace period ran out).
+        withContext(NonCancellable) {
+            if (withTimeoutOrNull(graceMs) { done.await() } == null) {
+                log("Phone brain: generation did not stop within $graceMs ms of cancel; closing anyway")
+            }
+            closeQuietly(conversation)
+        }
+    }
+    // Native callbacks must never block or drop text: buffer everything for a slow collector.
+}.buffer(Channel.UNLIMITED)
+
+/** One [Engine]; each generation is a fresh Conversation seeded with the system prompt and history. */
+private class LiteRtEngine(private val engine: Engine, private val log: (String) -> Unit) : LlmEngine {
+    override fun generate(request: LlmRequest): Flow<String> = conversationFlow(
+        open = { LiteRtConversation(engine.createConversation(config(request))) },
+        user = request.user,
+        log = log,
+    )
 
     override fun close() = engine.close()
+
+    private fun config(request: LlmRequest) = ConversationConfig(
+        systemInstruction = request.system?.let { Contents.of(it) },
+        initialMessages = request.history.map {
+            when (it.role) {
+                LlmRole.USER -> Message.user(it.text)
+                LlmRole.MODEL -> Message.model(it.text)
+            }
+        },
+        samplerConfig = sampler(request.temperature),
+        maxOutputToken = request.maxTokens,
+        thinkingConfig = ThinkingConfig(false),
+    )
 
     private fun sampler(temperature: Double) =
         if (temperature <= 0.0) {
@@ -191,10 +264,27 @@ private class LiteRtEngine(private val engine: Engine) : LlmEngine {
         } else {
             SamplerConfig(topK = 20, topP = 0.8, temperature = temperature, seed = 0)
         }
+}
 
-    private companion object {
-        const val CANCEL_GRACE_MS = 2_000L
+private class LiteRtConversation(private val conversation: Conversation) : NativeConversation {
+    override fun send(user: String, listener: NativeConversation.Listener) {
+        conversation.sendMessageAsync(
+            user,
+            object : MessageCallback {
+                override fun onMessage(message: Message) {
+                    listener.onText(message.contents.contents.filterIsInstance<Content.Text>().joinToString("") { it.text })
+                }
+
+                override fun onDone() = listener.onDone()
+
+                override fun onError(throwable: Throwable) = listener.onError(throwable)
+            },
+        )
     }
+
+    override fun cancel() = conversation.cancelProcess()
+
+    override fun close() = conversation.close()
 }
 
 private fun closeQuietly(c: AutoCloseable) {
