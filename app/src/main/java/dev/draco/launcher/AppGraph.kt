@@ -348,6 +348,7 @@ object AppGraph {
             system = systemActions,
             shizuku = shizuku,
             notices = notices,
+            screen = dev.draco.launcher.agent.DracoAccessibilityService.Bridge,
             notes = notesRepository,
             reminders = { reminderScheduler },
             lookAtImage = { path, question ->

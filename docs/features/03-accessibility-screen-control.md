@@ -1,6 +1,6 @@
 # Feature 3: Screen control through Accessibility (later stage)
 
-Status: idea for a later stage (2026-12-15), not in the current plan. Matches the original Stage 3
+Status: foundation built (2026-12-16); task loop, plan card and Maps skill still to do. Originally an idea for a later stage (2026-12-15). Matches the original Stage 3
 ("accessibility automation, optional"). Reference: PokeClaw (`agents-io/PokeClaw`, Apache-2.0), which runs a
 phone agent over Android Accessibility.
 
@@ -66,3 +66,20 @@ Higher-level skills (written as short step lists the model follows, as PokeClaw 
 - Which 3–5 tasks would the owner actually use? (Decides the first skills.)
 - Acceptable time per task on the phone (seconds vs minutes)?
 - Local only, or allow a cloud model just for screen tasks? (The phone-only decision says local only.)
+
+## Built so far (2026-12-16)
+
+Re-scoped after listing what the owner actually wants to say: most of it needs no screen control, so the direct tools came first (all with tests):
+
+- `delete_files`: moves matching files to the system trash after a tap-only card with the exact count and size; needs a kind or words.
+- `send_email`: opens the mail composer with the draft; the owner taps send.
+- `read_notifications` / `reply_notification`: `DracoNotificationListener` keeps the last 50 notifications in memory only; replies go through the notification's own Reply action after a tap-only card showing the exact words. Needs Settings → Notification access.
+- Screen control foundation: `DracoAccessibilityService`, `ScreenOutline` (numbered, at most 40 lines of 60 chars; password fields marked, payment/security apps denied) and tools `read_screen`, `screen_tap`, `screen_type`, `screen_scroll`, `screen_press`. Tap and type need a tap on a card; `read_screen` taints the turn like other untrusted text, so later steps in that turn also need a card.
+
+Still to do:
+
+1. Task loop with its own step budget (today `PhoneBrain.MAX_TOOL_ROUNDS` is 3), a plan card ("Open Maps → …") approved once, and a persistent Stop notification.
+2. Hand-back card for logins, OTPs and payments (feature 18), and the shared action gate (feature 11).
+3. First skill: compare routes in Maps and report the fastest. Test on the phone first; the 2,048-token window is the main risk.
+4. Proactive WhatsApp monitoring (alert when a message arrives) needs scheduled/triggered tasks (feature 09).
+5. Tool count is 29: feature 06 (capability groups) is due soon.

@@ -27,6 +27,8 @@ import dev.draco.launcher.agent.tools.RealShizuku
 import dev.draco.launcher.agent.tools.ReadFile
 import dev.draco.launcher.agent.tools.ReadResult
 import dev.draco.launcher.agent.tools.NoNotices
+import dev.draco.launcher.agent.tools.NoScreen
+import dev.draco.launcher.agent.tools.ScreenControl
 import dev.draco.launcher.agent.tools.NoticeBoard
 import dev.draco.launcher.agent.tools.NoticeView
 import dev.draco.launcher.agent.tools.TrashFiles
@@ -104,6 +106,21 @@ object ToolTexts {
     fun replyDesc(n: NoticeView, text: String) = "Reply to ${n.title} on ${n.app}: $text"
     fun replied(n: NoticeView) = "Replied to ${n.title} on ${n.app}"
     fun replyFailed(app: String) = "Couldn't send the reply through $app"
+    const val NEED_ACCESSIBILITY = "Turn on Draco in Settings → Accessibility so I can use other apps for you"
+    const val READ_SCREEN = "Read the screen"
+    const val SCREEN_DENIED = "That screen is private (payments, passwords or security), so I won't read or touch it. You do it, then tell me."
+    const val SCREEN_EMPTY = "I can't see anything on the screen"
+    const val SCREEN_STALE = "The screen changed. Read the screen again."
+    const val NO_PASSWORDS = "I never type passwords. You type it, then tell me to continue."
+    const val NOTHING_TO_SCROLL = "Nothing more to scroll"
+    fun tapDesc(what: String) = "Tap $what"
+    fun tapped(what: String) = "Tapped $what"
+    fun typeDesc(text: String, what: String) = "Type \"$text\" into $what"
+    fun typed(text: String) = "Typed \"$text\""
+    fun scrollDesc(down: Boolean) = "Scroll ${if (down) "down" else "up"}"
+    fun scrolled(down: Boolean) = "Scrolled ${if (down) "down" else "up"}"
+    fun pressDesc(button: String) = "Press $button"
+    fun pressed(button: String) = "Pressed $button"
     fun findDesc(q: String) = if (q.isBlank()) "Find files" else "Find files: $q"
     fun openDesc(path: String) = "Open ${path.substringAfterLast('/')}"
     fun opened(path: String) = "Opened ${path.substringAfterLast('/')}"
@@ -204,6 +221,7 @@ class ToolExecutor(
     /** Moves files to the system trash (recoverable); returns how many were moved. */
     private val trash: (files: List<File>) -> Int = TrashFiles.create(context),
     private val notices: NoticeBoard = NoNotices,
+    private val screen: ScreenControl = NoScreen,
     private val openFile: (file: File, mime: String) -> Boolean = { file, mime ->
         val intent = openFileIntent(context.applicationContext, file.path, mime)
         intent != null && runCatching { context.applicationContext.startActivity(intent) }.isSuccess
@@ -212,7 +230,7 @@ class ToolExecutor(
     private val tools: Map<String, AgentTool> = allTools.associateBy { it.spec.name }
     private val env = ToolEnv(
         context.applicationContext, io, apps, appActions, contacts, system, notes, reminders,
-        findFiles, readFile, device, shizuku, sharedRoot, openFile, lookAtImage, trash, notices,
+        findFiles, readFile, device, shizuku, sharedRoot, openFile, lookAtImage, trash, notices, screen,
     )
 
     override suspend fun prepare(calls: List<ToolCall>, now: LocalDateTime): List<PreparedStep> =

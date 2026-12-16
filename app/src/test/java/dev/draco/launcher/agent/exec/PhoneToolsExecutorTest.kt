@@ -259,6 +259,81 @@ class PhoneToolsExecutorTest {
         assertTrue(cant.message, cant.message.contains("Gmail doesn't let me reply"))
     }
 
+    // --- screen control: reading is free, acting needs a tap, passwords are never typed ---
+
+    private class FakeScreen(var on: Boolean = true) : dev.draco.launcher.agent.tools.ScreenControl {
+        val log = mutableListOf<String>()
+        private val labels = mapOf(1 to "input \"Search\"", 2 to "button \"Fastest\"", 3 to "password field")
+        override fun enabled() = on
+        override fun read(): dev.draco.launcher.agent.tools.ScreenReading = dev.draco.launcher.agent.tools.ScreenReading.Outline(
+            "1. input \"Search\"\n2. button \"Fastest\"", emptyList(),
+        )
+        override fun describe(id: Int) = labels[id]
+        override fun tap(id: Int): Boolean { log += "tap$id"; return true }
+        override fun type(id: Int, text: String): Boolean { log += "type$id:$text"; return true }
+        override fun scroll(forward: Boolean): Boolean { log += "scroll$forward"; return true }
+        override fun press(button: String): Boolean { log += "press$button"; return true }
+    }
+
+    private fun execScreen(screen: FakeScreen) = ToolExecutor(
+        context = app, registry = ToolRegistry(), apps = AppRepository(FakeAppSource(emptyList()), CoroutineScope(Dispatchers.Unconfined), Dispatchers.Unconfined),
+        appActions = noActions, contacts = ContactResolver(app), system = SystemActions(app),
+        notes = NotesRepository(db.dao()) { 1L }, reminders = { error("unused") }, io = Dispatchers.Unconfined,
+        findFiles = FindFiles(root = { root }, hasAccess = { true }, query = { _, _ -> null }),
+        readFile = ReadFile(root = { root }, hasAccess = { true }, pdfText = { _, _ -> null }),
+        device = { DeviceSnapshot(50, false, null, null, null, "16", "Pixel") },
+        shizuku = shizuku, sharedRoot = { root }, openFile = { _, _ -> true }, screen = screen,
+    )
+
+    @Test fun readScreenNeedsNoTapAndReturnsTheOutline() = runTest {
+        val e = execScreen(FakeScreen())
+        val s = e.prepare(listOf(ToolCall("read_screen", emptyMap())), now).single() as Ready
+        assertFalse(s.needsConfirm)
+        assertTrue(e.runAll(listOf(s)).single().contains("2. button \"Fastest\""))
+    }
+
+    @Test fun screenToolsAskForAccessibilityWhenItIsOff() = runTest {
+        val e = execScreen(FakeScreen(on = false))
+        for (c in listOf(ToolCall("read_screen", emptyMap()), ToolCall("screen_tap", mapOf("id" to "1")), ToolCall("screen_scroll", mapOf("direction" to "down")))) {
+            val u = e.prepare(listOf(c), now).single() as Unavailable
+            assertEquals(dev.draco.launcher.agent.tools.ACCESSIBILITY_PERMISSION, u.permission)
+        }
+    }
+
+    @Test fun tapAndTypeNeedATapAndActOnlyWhenRun() = runTest {
+        val screen = FakeScreen()
+        val e = execScreen(screen)
+        val tap = e.prepare(listOf(ToolCall("screen_tap", mapOf("id" to "2"))), now).single() as Ready
+        val type = e.prepare(listOf(ToolCall("screen_type", mapOf("id" to "1", "text" to "lofi"))), now).single() as Ready
+        assertTrue(tap.needsConfirm && type.needsConfirm)
+        assertEquals("Tap button \"Fastest\"", tap.description)
+        assertEquals("Type \"lofi\" into input \"Search\"", type.description)
+        assertTrue(screen.log.isEmpty())
+        e.runAll(listOf(tap, type))
+        assertEquals(listOf("tap2", "type1:lofi"), screen.log)
+    }
+
+    @Test fun typingIntoAPasswordFieldIsRefused() = runTest {
+        val screen = FakeScreen()
+        val u = execScreen(screen).prepare(listOf(ToolCall("screen_type", mapOf("id" to "3", "text" to "x"))), now).single() as Unavailable
+        assertTrue(u.message, u.message.contains("never type passwords"))
+        assertTrue(screen.log.isEmpty())
+    }
+
+    @Test fun anIdFromAnOldScreenIsRejected() = runTest {
+        val u = execScreen(FakeScreen()).prepare(listOf(ToolCall("screen_tap", mapOf("id" to "9"))), now).single() as Unavailable
+        assertTrue(u.message, u.message.contains("Read the screen again"))
+    }
+
+    @Test fun scrollAndPressNeedNoTap() = runTest {
+        val screen = FakeScreen()
+        val e = execScreen(screen)
+        val steps = e.prepare(listOf(ToolCall("screen_scroll", mapOf("direction" to "down")), ToolCall("screen_press", mapOf("button" to "back"))), now)
+        assertTrue(steps.all { it is Ready && !it.needsConfirm })
+        e.runAll(steps.filterIsInstance<Ready>())
+        assertEquals(listOf("scrolltrue", "pressback"), screen.log)
+    }
+
     @Test fun findFilesWithoutQueryListsByKind() = runTest {
         val s = one("find_files", "kind" to "image") as Ready
         assertFalse(s.needsConfirm)

@@ -2,6 +2,7 @@ package dev.draco.launcher
 
 import android.Manifest
 import android.content.Intent
+import dev.draco.launcher.agent.tools.ACCESSIBILITY_PERMISSION
 import dev.draco.launcher.agent.tools.NOTIFICATION_ACCESS_PERMISSION
 import dev.draco.launcher.agent.tools.SHIZUKU_PERMISSION
 import dev.draco.launcher.ui.chat.openManageAllFiles
@@ -113,6 +114,12 @@ class MainActivity : ComponentActivity() {
                                     openManageAllFiles(this@MainActivity)
                                     vm.onPermissionResult(turnId, false)
                                 }
+                                ACCESSIBILITY_PERMISSION -> {
+                                    startActivity(
+                                        Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                    )
+                                    vm.onPermissionResult(turnId, false)
+                                }
                                 NOTIFICATION_ACCESS_PERMISSION -> {
                                     startActivity(
                                         Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
@@ -179,7 +186,7 @@ internal fun autoPromptKey(item: ThreadItem.AgentItem?): Triple<Long, String, Lo
         ?: return null
     // Shizuku and all-files access are never asked for automatically: only from the card's Allow tap.
     if (perm.permission == SHIZUKU_PERMISSION || perm.permission == Manifest.permission.MANAGE_EXTERNAL_STORAGE ||
-        perm.permission == NOTIFICATION_ACCESS_PERMISSION
+        perm.permission == NOTIFICATION_ACCESS_PERMISSION || perm.permission == ACCESSIBILITY_PERMISSION
     ) return null
     return Triple(item.turnId, perm.permission, perm.requestSeq)
 }

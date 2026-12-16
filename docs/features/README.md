@@ -6,7 +6,7 @@ Each file is one feature: why, how Mika (or another reference) does it, our desi
 |---|---|---|---|
 | 01 | [LiteRT-LM native tool calling](01-litertlm-native-tool-calling.md) | **done** | one tool path for every model |
 | 02 | [Model memory requirements](02-model-memory-requirements.md) | done | model registry |
-| 03 | [Accessibility screen control](03-accessibility-screen-control.md) | next | operate any app on the visible screen |
+| 03 | [Accessibility screen control](03-accessibility-screen-control.md) | foundation built; loop and Maps skill next | operate any app on the visible screen |
 | 04 | [Skills as text files](04-skills-as-text-files.md) | **first** | unlocks 05, 08 and the morning briefing |
 | 05 | [App knowledge files](05-app-knowledge-files.md) | with 04 | shortcuts and flows per app |
 | 18 | [Hand back to the user](18-hand-back-to-user.md) | with 03 | safety for logins, OTPs, payments |

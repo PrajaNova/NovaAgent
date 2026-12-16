@@ -469,10 +469,10 @@ class PhoneBrain(
         private const val HEX = "0123456789abcdef"
 
         /** Card-free whatever came before: they only read, or show a photo, video, audio file or PDF. */
-        private val READ_ONLY_TOOLS = setOf("find_files", "read_file", "open_file", "list_notes", "device_info", "read_notifications")
+        private val READ_ONLY_TOOLS = setOf("find_files", "read_file", "open_file", "list_notes", "device_info", "read_notifications", "read_screen")
 
         /** Their output is user data the model could be steered by; later actions in the turn need a card. */
-        private val TAINTING_TOOLS = setOf("find_files", "read_file", "list_notes", "read_notifications")
+        private val TAINTING_TOOLS = setOf("find_files", "read_file", "list_notes", "read_notifications", "read_screen")
 
         /** They send data off the phone, so a phone-brain call always needs a card. */
         private val OUTWARD_TOOLS = setOf("web_search", "navigate")

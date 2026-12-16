@@ -80,6 +80,7 @@ class ToolEnv(
     /** Moves [files] to the system trash (recoverable); returns how many were moved. */
     val trash: (files: List<File>) -> Int = { 0 },
     val notices: NoticeBoard = NoNotices,
+    val screen: ScreenControl = NoScreen,
 ) {
     fun resolves(intent: Intent) = intent.resolveActivity(ctx.packageManager) != null
 
