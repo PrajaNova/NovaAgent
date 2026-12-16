@@ -1,6 +1,6 @@
 # Feature 3: Screen control through Accessibility (later stage)
 
-Status: foundation built (2026-12-16); task loop, plan card and Maps skill still to do. Originally an idea for a later stage (2026-12-15). Matches the original Stage 3
+Status: done (2026-12-16): service, screen tools and the Maps skill are built and tested on the phone. The items under "Still to do" are deferred to later features. Originally an idea for a later stage (2026-12-15). Matches the original Stage 3
 ("accessibility automation, optional"). Reference: PokeClaw (`agents-io/PokeClaw`, Apache-2.0), which runs a
 phone agent over Android Accessibility.
 
