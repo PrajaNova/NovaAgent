@@ -95,6 +95,7 @@ class MainActivity : ComponentActivity() {
                         scrollToPhoneBrain = phoneBrainScrollRequest,
                         onClose = { showSettings = false },
                         voiceModels = AppGraph.modelManager,
+                        onPreviewVoice = { AppGraph.voiceController.previewVoice() },
                     )
                 } else {
                     HomeScreen(

@@ -5,6 +5,8 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.emptyPreferences
 import dev.draco.launcher.settings.LauncherSettings
 import dev.draco.launcher.settings.SettingsRepository
+import dev.draco.launcher.voice.ListenSensitivity
+import dev.draco.launcher.voice.VoicePacing
 import dev.draco.launcher.voice.models.ModelState
 import dev.draco.launcher.voice.models.VoiceModelActions
 import dev.draco.launcher.voice.models.VoiceModelId
@@ -25,6 +27,16 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class VoiceSettingsTest {
+
+    @org.junit.Test
+    fun pacingAndSensitivityLabels() {
+        org.junit.Assert.assertEquals("Tight", pacingLabel(VoicePacing.TIGHT))
+        org.junit.Assert.assertEquals("Natural", pacingLabel(VoicePacing.NATURAL))
+        org.junit.Assert.assertEquals("Relaxed", pacingLabel(VoicePacing.RELAXED))
+        org.junit.Assert.assertEquals("Quick", sensitivityLabel(ListenSensitivity.QUICK))
+        org.junit.Assert.assertEquals("Normal", sensitivityLabel(ListenSensitivity.NORMAL))
+        org.junit.Assert.assertEquals("Patient", sensitivityLabel(ListenSensitivity.PATIENT))
+    }
 
     private class InMemoryPrefs : DataStore<Preferences> {
         private val state = MutableStateFlow(emptyPreferences())
