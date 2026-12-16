@@ -101,7 +101,7 @@ class WhisperStt internal constructor(
                     throw SttUnavailableException("Could not load Whisper model: ${e.message}", e)
                 }
                 val r = dec.decode(audio, sampleRate)
-                Transcript(r.text.trim(), normalizeLanguage(r.lang))
+                Transcript(dropNoiseLabel(r.text.trim()), normalizeLanguage(r.lang))
             }
         }
     }
@@ -117,6 +117,11 @@ class WhisperStt internal constructor(
     }
 
     internal companion object {
+        private val NOISE_LABELS = Regex("""(?:\[[^\]]*]|\([^)]*\)|[♪*.\s])+""")
+
+        /** Whisper describes sound without speech as "[Bell]" or "(music)"; a transcript of only that is empty. */
+        fun dropNoiseLabel(text: String): String = if (NOISE_LABELS.matches(text)) "" else text
+
         /** "<|hi|>" -> "hi". */
         fun normalizeLanguage(raw: String): String =
             raw.trim().removePrefix("<|").removeSuffix("|>").trim()

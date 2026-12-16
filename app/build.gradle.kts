@@ -118,6 +118,7 @@ dependencies {
     implementation(libs.okhttp)
     implementation(libs.commons.compress)
     implementation(libs.litertlm.android)
+    implementation(libs.mediapipe.tasks.audio)
     implementation(libs.shizuku.api)
     implementation(libs.shizuku.provider)
     // BouncyCastle is only for encrypted PDFs (~8 MB); without it those fail and read_file says it can't read them.

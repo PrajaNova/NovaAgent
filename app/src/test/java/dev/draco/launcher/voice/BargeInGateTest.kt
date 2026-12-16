@@ -69,4 +69,13 @@ class BargeInGateTest {
         g.feed(n = 40, startMs = 0, vad = false, mic = 0f, out = 0.086f)
         assertTrue(g.feed(n = BargeInGate.HOLD_FRAMES + 10, startMs = 1300, vad = true, mic = 0.1f, out = 0.0f))
     }
+
+    // Measured on the S22 Ultra at full assistant volume: the mic hears about 3x the output level.
+    @Test
+    fun theEchoIsLearntFromTheStartOfPlayback() {
+        val g = gate()
+        g.feed(n = 30, startMs = 0, vad = true, mic = 0.28f, out = 0.1f) // echo at 2.8x
+        assertFalse(g.feed(n = 50, startMs = 1000, vad = true, mic = 0.30f, out = 0.1f))
+        assertTrue(g.feed(n = 5, startMs = 2700, vad = true, mic = 0.50f, out = 0.1f))
+    }
 }

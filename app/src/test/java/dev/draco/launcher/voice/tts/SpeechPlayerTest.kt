@@ -93,6 +93,43 @@ class SpeechPlayerTest {
     }
 
     @Test
+    fun outputPeakCoversTheWholeChunkNotJustItsStart() {
+        val seen = CopyOnWriteArrayList<Float>()
+        lateinit var p: SpeechPlayer
+        val sink = object : AudioSink by sink {
+            override fun write(epoch: Int, samples: FloatArray, sampleRate: Int) { seen += p.outputPeak }
+        }
+        val en = object : TtsEngine {
+            override val sampleRate = 1000
+            override suspend fun synth(text: String, onChunk: (FloatArray) -> Boolean) {
+                onChunk(FloatArray(300) { if (it >= 200) 0.5f else 0f }) // silent start, loud end
+            }
+        }
+        p = SpeechPlayer(engines = { en }, sink = sink, gapMs = 0).also { player = it }
+        run { p.speakStreaming(text("One.")) }
+        assertEquals(listOf(0.5f), seen.toList())
+        assertEquals(0f, p.outputPeak)
+    }
+
+    @Test
+    fun aShortWaitForTheNextChunkDoesNotPausePlayback() {
+        val drains = AtomicLong(0)
+        val sink = object : AudioSink by sink {
+            override fun drainKeepFocus(epoch: Int) { drains.incrementAndGet() }
+        }
+        val en = object : TtsEngine {
+            override val sampleRate = 1000
+            override suspend fun synth(text: String, onChunk: (FloatArray) -> Boolean) {
+                repeat(3) { onChunk(FloatArray(100) { 1f }); delay(40) }
+            }
+        }
+        val p = SpeechPlayer(engines = { en }, sink = sink, gapMs = 0).also { player = it }
+        run { p.speakStreaming(text("One.")) }
+        assertEquals(3, this.sink.writes.size)
+        assertTrue("paused ${drains.get()} times", drains.get() <= 1) // only the one at the end
+    }
+
+    @Test
     fun noGapWhenGapMsZero() {
         val en = FakeEngine(sampleRate = 1000, chunks = 1, chunkSize = 100)
         run { make(en, gapMs = 0).speakStreaming(text("One. Two.")) }

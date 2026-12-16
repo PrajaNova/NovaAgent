@@ -147,7 +147,7 @@ private class AndroidBackend(context: Context, speed: Float) : SystemTtsBackend 
  * Audio is streamed from the platform synthesizer's callbacks as PCM16 and converted to float chunks;
  * if the engine never calls them, the finished WAV file is read instead. A missing hi-IN voice raises
  * [TtsLanguageUnavailableException] so the caller can show the text only. Reports its own [sampleRate]
- * once synthesis begins; [AudioSink] handles the rate change against Kokoro.
+ * once synthesis begins; [AudioSink] handles the rate change against Pocket.
  */
 class SystemTts internal constructor(
     private val cacheDir: File,

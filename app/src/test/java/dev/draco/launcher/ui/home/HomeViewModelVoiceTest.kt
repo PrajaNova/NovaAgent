@@ -216,7 +216,7 @@ class HomeViewModelVoiceTest {
                     override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript(transcript(), "en")
                 }
             },
-            kokoroFactory = { _, _, _ -> tts },
+            pocketFactory = { _, _, _ -> tts },
             systemTtsFactory = { _ -> tts },
             audioSinkFactory = { sink },
             micFactory = { _, _ -> mic },

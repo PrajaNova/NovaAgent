@@ -42,7 +42,8 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
         val voiceHandsFree = booleanPreferencesKey("voice_hands_free")
         val voiceAlwaysSpeak = booleanPreferencesKey("voice_always_speak")
         val voiceHindi = booleanPreferencesKey("voice_hindi")
-        val voiceSpeakerId = intPreferencesKey("voice_speaker_id")
+        // Not "voice_speaker_id": that held Kokoro speaker numbers, which mean nothing for Pocket.
+        val voiceSpeakerId = intPreferencesKey("voice_pocket_speaker_id")
         val voiceSpeed = floatPreferencesKey("voice_speed")
         val voicePacing = stringPreferencesKey("voice_pacing")
         val voiceListenSensitivity = stringPreferencesKey("voice_listen_sensitivity")

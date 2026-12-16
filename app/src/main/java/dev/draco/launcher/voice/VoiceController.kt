@@ -21,8 +21,7 @@ import dev.draco.launcher.voice.models.VoiceModelId
 import dev.draco.launcher.voice.models.VoiceModelStore
 import dev.draco.launcher.voice.tts.AudioSink
 import dev.draco.launcher.voice.tts.AudioTrackSink
-import dev.draco.launcher.voice.tts.KokoroTts
-import dev.draco.launcher.voice.tts.SherpaTtsEngine
+import dev.draco.launcher.voice.tts.PocketTts
 import dev.draco.launcher.voice.tts.SpeechLang
 import dev.draco.launcher.voice.tts.SpeechPlayer
 import dev.draco.launcher.voice.tts.SpeechText
@@ -170,7 +169,7 @@ class VoiceController internal constructor(
     initialHost: VoiceChatHost? = null,
     private val vadFactory: (File) -> VadEngine,
     private val sttFactory: (File, englishOnly: Boolean) -> SpeechToText,
-    private val kokoroFactory: (File, Int, Float) -> TtsEngine,
+    private val pocketFactory: (File, Int, Float) -> TtsEngine,
     private val systemTtsFactory: (Float) -> TtsEngine,
     private val audioSinkFactory: () -> AudioSink,
     private val micFactory: (echoCancel: Boolean, noiseReduction: Boolean) -> MicStream,
@@ -210,7 +209,7 @@ class VoiceController internal constructor(
         initialHost = null,
         vadFactory = { dir -> SileroVad(dir) },
         sttFactory = { dir, englishOnly -> WhisperStt(dir, englishOnly = englishOnly) },
-        kokoroFactory = { dir, speakerId, speed -> KokoroTts(dir, speakerId = speakerId, speed = speed) },
+        pocketFactory = { dir, speakerId, speed -> PocketTts(dir, speakerId = speakerId, speed = speed) },
         systemTtsFactory = { speed -> SystemTts(context.applicationContext, speed = speed) },
         audioSinkFactory = { AudioTrackSink(context.applicationContext) },
         micFactory = { echoCancel, noiseReduction ->
@@ -280,10 +279,10 @@ class VoiceController internal constructor(
     private var stt: SpeechToText? = null
     private var sttDir: File? = null
     private var sttEnglishOnly = false
-    private var kokoro: TtsEngine? = null
-    private var kokoroDir: File? = null
-    private var kokoroSpeakerId: Int = 0
-    private var kokoroSpeed: Float = 1.0f
+    private var pocket: TtsEngine? = null
+    private var pocketDir: File? = null
+    private var pocketSpeakerId: Int = 0
+    private var pocketSpeed: Float = 1.0f
     private var playerGapMs: Int = -1
     private var systemTts: TtsEngine? = null
     private var systemTtsSpeed: Float = 1.0f
@@ -1147,10 +1146,10 @@ class VoiceController internal constructor(
                 val maxSeconds = if (isTalk) TALK_MAX_SECONDS else SINGLE_MAX_SECONDS
                 val settings = host?.currentSettings() ?: LauncherSettings()
 
-                val kokoroReadyDir = if (preferFallback) null else models.ready(VoiceModelId.TTS_KOKORO_EN)
-                if (kokoroReadyDir != null) {
+                val pocketReadyDir = if (preferFallback) null else models.ready(VoiceModelId.TTS_POCKET_EN)
+                if (pocketReadyDir != null) {
                     val speechPlayer = ensurePlayer(
-                        kokoroReadyDir,
+                        pocketReadyDir,
                         settings.voiceSpeakerId,
                         settings.voiceSpeed,
                         VoicePacing.fromName(settings.voicePacing).gapMs,
@@ -1191,7 +1190,7 @@ class VoiceController internal constructor(
                     if (sessionId != mySession) return@launch
                     if (result.moreOnScreen && turnId > 0L) host?.markMoreOnScreen(turnId)
                     if (result.error != null) {
-                        if (result.error is TtsModelException) releaseKokoro()
+                        if (result.error is TtsModelException) releasePocket()
                         _message.value = result.error.message
                     }
                     finishSpeaking(mySession, gotText, allowHandsFree)
@@ -1320,7 +1319,7 @@ class VoiceController internal constructor(
                         }
                         val elapsed = clockMs() - monitorStartedMs
                         val micRms = frameRms(frame)
-                        val outLevel = _outputLevel.value
+                        val outLevel = player?.outputPeak ?: 0f
                         val interrupt = gate.onFrame(elapsed, vad.accept(frame), micRms, outLevel)
                         if (interrupt) {
                             // One debug-build line per interruption, useful if the gate ever needs retuning.
@@ -1369,11 +1368,11 @@ class VoiceController internal constructor(
                 }
             }
             launch {
-                models.state(VoiceModelId.TTS_KOKORO_EN).drop(1).collect { st ->
+                models.state(VoiceModelId.TTS_POCKET_EN).drop(1).collect { st ->
                     val desired = (st as? ModelState.Ready)?.dir
-                    if (kokoroDir != null && desired != kokoroDir) {
+                    if (pocketDir != null && desired != pocketDir) {
                         if (_phase.value == VoicePhase.Speaking) stopSpeakingNow()
-                        releaseKokoro()
+                        releasePocket()
                     }
                 }
             }
@@ -1437,53 +1436,53 @@ class VoiceController internal constructor(
      * Speak a short fixed sample through the voice, speed and pacing in [settings] so Settings can audition a
      * choice without running a real turn. The caller passes the settings because no chat host is attached while
      * Settings is open (HomeScreen detaches it), so reading them through the host would play the defaults.
-     * No-op (returns) when the Kokoro model is not downloaded.
+     * No-op (returns) when the Pocket model is not downloaded.
      */
     suspend fun previewVoice(settings: LauncherSettings) {
-        val dir = models.ready(VoiceModelId.TTS_KOKORO_EN) ?: return
+        val dir = models.ready(VoiceModelId.TTS_POCKET_EN) ?: return
         val speechPlayer = ensurePlayer(dir, settings.voiceSpeakerId, settings.voiceSpeed, VoicePacing.fromName(settings.voicePacing).gapMs)
         speechPlayer.speakStreaming(flowOf(VOICE_PREVIEW_SAMPLE), maxSentences = 4, maxSeconds = 12f)
     }
 
     /**
-     * The English voice engine for [kokoroReadyDir]: reuses the loaded one and only switches voice or speed in
+     * The English voice engine for [pocketReadyDir]: reuses the loaded one and only switches voice or speed in
      * place; builds a new engine when the model directory changes or the old one failed for good.
      */
-    private fun ensureKokoro(kokoroReadyDir: File, speakerId: Int, speed: Float): TtsEngine {
-        val engine = kokoro
-        val modelChanged = kokoroDir != kokoroReadyDir || (engine as? SherpaTtsEngine)?.isUsable == false
-        val voiceChanged = kokoroSpeakerId != speakerId || kokoroSpeed != speed
-        if (modelChanged || (voiceChanged && engine !is SherpaTtsEngine)) {
-            val old = kokoro
-            kokoro = kokoroFactory(kokoroReadyDir, speakerId, speed)
-            kokoroDir = kokoroReadyDir
-            kokoroSpeakerId = speakerId
-            kokoroSpeed = speed
-            if (old is SherpaTtsEngine) scope.launch { old.release() }
-        } else if (voiceChanged && engine is SherpaTtsEngine) {
+    private fun ensurePocket(pocketReadyDir: File, speakerId: Int, speed: Float): TtsEngine {
+        val engine = pocket
+        val modelChanged = pocketDir != pocketReadyDir || (engine as? PocketTts)?.isUsable == false
+        val voiceChanged = pocketSpeakerId != speakerId || pocketSpeed != speed
+        if (modelChanged || (voiceChanged && engine !is PocketTts)) {
+            val old = pocket
+            pocket = pocketFactory(pocketReadyDir, speakerId, speed)
+            pocketDir = pocketReadyDir
+            pocketSpeakerId = speakerId
+            pocketSpeed = speed
+            if (old is PocketTts) scope.launch { old.release() }
+        } else if (voiceChanged && engine is PocketTts) {
             // Same model, different voice or speed: reuse the loaded model. Rebuilding the engine would reload
-            // 114 MB and delay the next reply by several seconds.
+            // the model and delay the next reply.
             engine.configure(speakerId, speed)
-            kokoroSpeakerId = speakerId
-            kokoroSpeed = speed
+            pocketSpeakerId = speakerId
+            pocketSpeed = speed
         }
-        return checkNotNull(kokoro)
+        return checkNotNull(pocket)
     }
 
     /**
      * Loads the voice model in the background while the user is still talking, so the first reply is not
-     * delayed by a multi-second model load. Best effort and idempotent.
+     * delayed by a model load. Best effort and idempotent.
      */
     private fun prewarmSpeech() {
         scope.launch {
-            val dir = models.ready(VoiceModelId.TTS_KOKORO_EN) ?: return@launch
+            val dir = models.ready(VoiceModelId.TTS_POCKET_EN) ?: return@launch
             val s = host?.currentSettings() ?: LauncherSettings()
-            (ensureKokoro(dir, s.voiceSpeakerId, s.voiceSpeed) as? SherpaTtsEngine)?.warmUp()
+            (ensurePocket(dir, s.voiceSpeakerId, s.voiceSpeed) as? PocketTts)?.warmUp()
         }
     }
 
-    private fun ensurePlayer(kokoroReadyDir: File, speakerId: Int, speed: Float, gapMs: Int): SpeechPlayer {
-        ensureKokoro(kokoroReadyDir, speakerId, speed)
+    private fun ensurePlayer(pocketReadyDir: File, speakerId: Int, speed: Float, gapMs: Int): SpeechPlayer {
+        ensurePocket(pocketReadyDir, speakerId, speed)
         if (systemTtsSpeed != speed) {
             val oldSys = systemTts
             systemTts = null
@@ -1499,9 +1498,9 @@ class VoiceController internal constructor(
         return SpeechPlayer(
             engines = { lang ->
                 when (lang) {
-                    SpeechLang.EN -> kokoro ?: kokoroFactory(kokoroReadyDir, kokoroSpeakerId, kokoroSpeed).also {
-                        kokoro = it
-                        kokoroDir = kokoroReadyDir
+                    SpeechLang.EN -> pocket ?: pocketFactory(pocketReadyDir, pocketSpeakerId, pocketSpeed).also {
+                        pocket = it
+                        pocketDir = pocketReadyDir
                     }
                     SpeechLang.HI -> systemTts ?: systemTtsFactory(systemTtsSpeed).also { systemTts = it }
                 }
@@ -1513,11 +1512,11 @@ class VoiceController internal constructor(
         ).also { player = it }
     }
 
-    private fun releaseKokoro() {
-        val old = kokoro
-        kokoro = null
-        kokoroDir = null
-        if (old is SherpaTtsEngine) scope.launch { old.release() }
+    private fun releasePocket() {
+        val old = pocket
+        pocket = null
+        pocketDir = null
+        if (old is PocketTts) scope.launch { old.release() }
     }
 
     private fun stopListeningNow() {
@@ -1598,12 +1597,12 @@ class VoiceController internal constructor(
         hostTurnsJob?.cancel()
         hostTurnsJob = null
         val oldStt = stt
-        val oldKokoro = kokoro
+        val oldPocket = pocket
         val oldSys = systemTts
         stt = null
         sttDir = null
-        kokoro = null
-        kokoroDir = null
+        pocket = null
+        pocketDir = null
         systemTts = null
         player?.release()
         player = null
@@ -1612,7 +1611,7 @@ class VoiceController internal constructor(
         scope.launch {
             releaseVad()
             (oldStt as? WhisperStt)?.release()
-            (oldKokoro as? SherpaTtsEngine)?.release()
+            (oldPocket as? PocketTts)?.release()
             (oldSys as? SystemTts)?.release()
         }
     }

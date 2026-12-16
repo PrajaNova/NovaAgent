@@ -6,6 +6,7 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.channels.Channel
@@ -18,6 +19,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.onTimeout
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -56,6 +59,13 @@ class SpeechPlayer(
     val playing: StateFlow<Boolean> = _playing
     private val _level = MutableStateFlow(0f)
     val level: StateFlow<Float> = _level
+
+    /**
+     * Loudest 50 ms of the chunk now being played, 0 when nothing is. Unlike [level], which animates the meter and
+     * skips parts of a chunk when writes return early, this never under-reports what the speaker is putting out.
+     */
+    @Volatile var outputPeak = 0f
+        private set
 
     private class Chunk(val samples: FloatArray, val rate: Int, val silent: Boolean = false)
     private class Done : RuntimeException(null, null, false, false)
@@ -176,6 +186,7 @@ class SpeechPlayer(
             }
         }
 
+        @OptIn(ExperimentalCoroutinesApi::class)
         private suspend fun play(audio: Channel<Chunk>) {
             // Runs on the audio thread; sink writes block there, never on the synthesis threads.
             var drained = false
@@ -189,6 +200,8 @@ class SpeechPlayer(
                         if (!c.silent) spoke.set(true)
                         val windowSamples = (c.rate / 20).coerceAtLeast(1)
                         val firstEnd = minOf(windowSamples, c.samples.size)
+                        outputPeak = (c.samples.indices step windowSamples)
+                            .maxOfOrNull { chunkRms(c.samples, it, minOf(it + windowSamples, c.samples.size)) } ?: 0f
                         _level.value = chunkRms(c.samples, 0, firstEnd)
                         coroutineScope {
                             val levelJob = if (firstEnd < c.samples.size) {
@@ -208,7 +221,11 @@ class SpeechPlayer(
                             sink.write(epoch, c.samples, c.rate)
                             levelJob?.cancel()
                         }
-                        val next = audio.tryReceive().getOrNull()
+                        // A streaming voice may be a moment behind; the track still holds audio, so wait before pausing.
+                        val next = select {
+                            audio.onReceiveCatching { it.getOrNull() }
+                            onTimeout(NEXT_CHUNK_WAIT_MS) { null }
+                        }
                         if (next != null) {
                             c = next
                             continue
@@ -232,6 +249,7 @@ class SpeechPlayer(
                                 decayJob?.cancel()
                             }
                             _level.value = 0f
+                            outputPeak = 0f
                             drained = true
                         }
                         val arrivedDuringDrain = audio.tryReceive().getOrNull()
@@ -249,6 +267,7 @@ class SpeechPlayer(
             } finally {
                 _playing.value = false
                 _level.value = 0f
+                outputPeak = 0f
             }
         }
     }
@@ -266,6 +285,7 @@ class SpeechPlayer(
 
     private companion object {
         const val LEVEL_WINDOW_MS = 50L
+        const val NEXT_CHUNK_WAIT_MS = 200L // under AudioSink's 250 ms track buffer
         const val DRAIN_DECAY_STEP_MS = 35L
         const val DRAIN_DECAY_FACTOR = 0.55f
         const val MIN_DECAY_LEVEL = 0.01f

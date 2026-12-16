@@ -18,3 +18,7 @@
 -keepclassmembers class rikka.shizuku.Shizuku { *** newProcess(...); }
 # PdfBox-Android: JPEG2000 decoder is optional; BouncyCastle is excluded (encrypted PDFs aren't read).
 -dontwarn com.gemalto.jp2.**
+
+# MediaPipe text to speech (Pocket voice): same JNI-by-name situation as LiteRT-LM.
+-keep class com.google.mediapipe.** { *; }
+-dontwarn com.google.mediapipe.**

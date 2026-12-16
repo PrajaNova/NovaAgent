@@ -59,6 +59,7 @@ import dev.draco.launcher.voice.models.ModelState
 import dev.draco.launcher.voice.models.VoiceModelActions
 import dev.draco.launcher.voice.models.VoiceModelId
 import dev.draco.launcher.voice.models.VoiceModels
+import dev.draco.launcher.voice.tts.PocketVoices
 import java.util.Locale
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
@@ -156,7 +157,7 @@ fun SettingsScreen(
 
                 Spacer(Modifier.height(14.dp))
                 var voicesExpanded by remember { mutableStateOf(false) }
-                val selectedVoice = remember(settings.voiceSpeakerId) { KokoroVoices.byId(settings.voiceSpeakerId) }
+                val selectedVoice = PocketVoices.byId(settings.voiceSpeakerId)
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -164,7 +165,7 @@ fun SettingsScreen(
                 ) {
                     Column(Modifier.weight(1f).padding(end = 12.dp)) {
                         Text("English voice", color = g.fg, fontSize = 14.sp)
-                        Text("${selectedVoice.label} · ${selectedVoice.accent}", color = g.fgMuted, fontSize = 12.sp)
+                        Text(PocketVoices.label(selectedVoice), color = g.fgMuted, fontSize = 12.sp)
                     }
                     PillButton(
                         text = if (voicesExpanded) "Hide" else "Change",
@@ -178,11 +179,11 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        for (voice in KokoroVoices.english) {
+                        PocketVoices.ids.forEachIndexed { index, voice ->
                             GlassChip(
-                                text = "${voice.label} (${voice.accent})",
-                                selected = voice.id == selectedVoice.id,
-                                onClick = { scope.launch { repo.setVoiceSpeakerId(voice.id) } },
+                                text = PocketVoices.label(voice),
+                                selected = voice == selectedVoice,
+                                onClick = { scope.launch { repo.setVoiceSpeakerId(index) } },
                             )
                         }
                     }
