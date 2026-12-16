@@ -14,7 +14,6 @@ Goal: Gemma 4 E2B operating the apps on the phone.
 | 21 | [Tool-loop limits](21-tool-loop-limits.md) | one item, with 03 | end with an answer |
 | 17 | [Run records](17-run-records-and-replay-viewer.md) | small | shows why a task failed |
 | 06 | [Capability groups](06-capability-groups.md) | due | 34 tools now |
-| 09 | [Scheduled tasks](09-scheduled-and-triggered-tasks.md) | medium | briefing every morning |
 | 24 | [Move memory between phones, refine it on the Mac](24-memory-transfer-and-mac-refine.md) | planned | after 07 has real memories in it |
 | 14 | [Check numbers and names](14-answer-evidence-sources.md) | small | fewer wrong answers |
 | 10 | ["What did I miss?"](10-notification-triage.md) | partly built | reading and replying work |
@@ -30,6 +29,7 @@ Goal: Gemma 4 E2B operating the apps on the phone.
 | 04 | [Skills as text files](04-skills-as-text-files.md) | the first skills |
 | 05 | [App knowledge files](05-app-knowledge-files.md) | WhatsApp |
 | 07 | [Memory](07-memory-from-user-words.md) | long everyday use |
+| 09 | [Scheduled tasks](09-scheduled-and-triggered-tasks.md) (times only) | an overnight run, a reboot |
 | 22 | [Create files](22-create-files.md) | `create_file` |
 | 23 | [Tool review vs AnythingLLM Mobile](23-tool-review-vs-anythingllm-mobile.md) | `fetch_page` |
 

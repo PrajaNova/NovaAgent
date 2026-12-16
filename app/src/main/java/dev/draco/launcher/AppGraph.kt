@@ -37,6 +37,8 @@ import dev.draco.launcher.memory.MemoryDb
 import dev.draco.launcher.notes.NotesDb
 import dev.draco.launcher.notes.NotesRepository
 import dev.draco.launcher.notes.ReminderScheduler
+import dev.draco.launcher.schedule.ScheduledTaskDb
+import dev.draco.launcher.schedule.TaskScheduler
 import dev.draco.launcher.settings.SettingsRepository
 import dev.draco.launcher.voice.VoiceController
 import dev.draco.launcher.voice.models.ModelManager
@@ -155,6 +157,24 @@ object AppGraph {
         )
     }
 
+    /**
+     * The same model for scheduled tasks, with no tools or skills and no local parser, so it can only write text:
+     * [dev.draco.launcher.schedule.runUnattended] reads what it needs.
+     */
+    val unattendedBrain: PhoneBrain by lazy {
+        PhoneBrain(
+            parser = LocalParser({ emptyList() }, ToolRegistry(emptyList())),
+            slot = modelSlot,
+            clock = { LocalDateTime.now() },
+            registry = ToolRegistry(emptyList()),
+            trace = { if (BuildConfig.DEBUG) Log.d("DracoBrain", it) },
+            modelId = { modelRegistry.active.first().id },
+            memory = memory,
+            options = ::brainOptions,
+            learns = false,
+        )
+    }
+
     /** Runs every chat turn (local parser, then the phone brain). */
     val agentEngine: AgentEngine by lazy {
         AgentEngine(
@@ -180,6 +200,14 @@ object AppGraph {
     /** Encrypted secrets (Hugging Face tokens). Built in [init] so retired entries are cleared. */
     lateinit var secretStore: SecretStore
         private set
+
+    lateinit var taskScheduler: TaskScheduler
+        private set
+
+    /** Sets every scheduled task's alarm again; at app start, after a reboot and when the clock changes. */
+    fun armTasks() {
+        agentScope.launch { taskScheduler.armAll() }
+    }
 
     private var schedulerFactory: Lazy<ReminderScheduler>? = null
 
@@ -371,6 +399,11 @@ object AppGraph {
             clock = System::currentTimeMillis,
             log = { if (BuildConfig.DEBUG) Log.d("DracoMemory", it) },
         )
+        taskScheduler = TaskScheduler(
+            app,
+            Room.databaseBuilder(app, ScheduledTaskDb::class.java, "tasks.db").build().dao(),
+            clock = { LocalDateTime.now() },
+        )
         schedulerFactory = lazy { ReminderScheduler(WorkManager.getInstance(app)) }
         modelManagerFactory = lazy { ModelManager(app, modelHttp, Dispatchers.IO, requireHttps = true) }
         modelRegistry = ModelRegistry(app.phoneBrainModelsDataStore, secretStore)
@@ -415,6 +448,7 @@ object AppGraph {
             screen = dev.draco.launcher.agent.DracoAccessibilityService.Bridge,
             skills = skills,
             memory = memory,
+            tasks = taskScheduler,
             notes = notesRepository,
             reminders = { reminderScheduler },
             lookAtImage = { path, question ->

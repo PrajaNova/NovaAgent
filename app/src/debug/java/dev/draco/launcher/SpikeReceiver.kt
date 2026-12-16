@@ -14,6 +14,7 @@ import dev.draco.launcher.brain.llm.LlmError
 import dev.draco.launcher.brain.llm.LlmOptions
 import dev.draco.launcher.brain.llm.LlmRequest
 import dev.draco.launcher.brain.llm.ModelSlot
+import dev.draco.launcher.schedule.ScheduledTask
 import java.io.File
 import java.time.LocalDateTime
 import kotlinx.coroutines.CoroutineScope
@@ -32,6 +33,16 @@ class SpikeReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         intent.getStringExtra("chat")?.let { mode ->
             CoroutineScope(Dispatchers.Default).launch { LongChatTest.run(mode, intent.getIntExtra("turns", 60)) }
+            return
+        }
+        // `--es task "give me my briefing"`: schedules it for the next minute, end to end; `--es task ""` deletes those again.
+        intent.getStringExtra("task")?.let { request ->
+            CoroutineScope(Dispatchers.Default).launch {
+                val s = AppGraph.taskScheduler
+                if (request.isEmpty()) return@launch s.tasks.first().filter { it.request.endsWith("[test]") }.forEach { s.delete(it.id) }
+                val at = LocalDateTime.now().plusMinutes(1)
+                s.add(ScheduledTask(request = "$request [test]", time = "%02d:%02d".format(at.hour, at.minute), days = "daily"))
+            }
             return
         }
         val ctx = intent.getIntExtra("ctx", 0)

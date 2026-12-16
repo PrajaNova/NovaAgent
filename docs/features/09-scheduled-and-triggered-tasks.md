@@ -1,6 +1,14 @@
 # Feature 9: Scheduled and condition-triggered tasks
 
-Status: idea, copied from Mika (2026-12-16).
+Status: time-based tasks built (2026-12-16) in `schedule/` and `agent/tools/ScheduleTask.kt`. Conditions ("when the battery drops below 15%") are not built. The code differs from the idea below:
+- "Every morning at 7 give me my briefing" calls `schedule_task`, always with a card. The request is kept in the user's own words, without the time. List, run now and delete in Settings > Scheduled tasks.
+- An exact alarm starts an expedited WorkManager job: WorkManager's own delay can be hours late on a phone left alone overnight.
+- A run is read-only by construction: the model gets **no tools**. Code reads the calendar, notes, notifications, battery or the web (by the words of the request) and the model only writes the answer. With tools, Gemma 4 E2B said "I will check your calendar..." and called none.
+- The answer is a notification. A failure (no memory, no model, over 150 s) is a notification too. A run missed while the phone is off is skipped.
+- On the S22 Ultra: alarm to briefing in 8 s; two tasks in the same minute with the screen off in 37 s. Debug hook: `SpikeReceiver --es task "..."`.
+- Not checked: deep Doze overnight, and alarms after a reboot.
+
+Original idea, copied from Mika (2026-12-16):
 Reference: Mika (`wangzan101/Mika`, Apache-2.0 per its README). Read from its README and `docs/dev/architecture.md` on 2026-12-16; **not verified against its source code**, so check the real code before copying anything. Mika is built for large cloud models and Chinese apps; Draco runs a 2B model with a 2,048-token window, so everything here is the lightweight version.
 
 ## Summary

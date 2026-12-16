@@ -1,5 +1,6 @@
 package dev.draco.launcher.ui.home
 
+import android.widget.Toast
 import android.content.Intent
 import android.provider.Settings
 import dev.draco.launcher.voice.ListenSensitivity
@@ -46,6 +47,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import dev.draco.launcher.brain.llm.LlmOptions
 import dev.draco.launcher.memory.ChatMemory
+import dev.draco.launcher.schedule.TaskScheduler
 import dev.draco.launcher.settings.FontScale
 import dev.draco.launcher.settings.LauncherSettings
 import dev.draco.launcher.settings.MAX_VOICE_SPEED
@@ -73,6 +75,7 @@ fun SettingsScreen(
     repo: SettingsRepository,
     phoneBrain: PhoneBrainSettings,
     memory: ChatMemory,
+    tasks: TaskScheduler,
     scrollToPhoneBrain: Int = 0,
     onClose: () -> Unit,
     onBrainOptions: suspend (LlmOptions) -> Unit,
@@ -129,6 +132,27 @@ fun SettingsScreen(
                     ) {
                         Text(m.text, color = g.fg, fontSize = 14.sp, modifier = Modifier.weight(1f).padding(end = 12.dp))
                         PillButton("Delete", onClick = { scope.launch { memory.forget(m.key) } }, primary = false)
+                    }
+                }
+            }
+
+            SectionCard("Scheduled tasks") {
+                val scheduled by remember { tasks.tasks }.collectAsState(emptyList())
+                Text(
+                    if (scheduled.isEmpty()) "Nothing yet. Try \"Every morning at 7 give me my briefing\" in the chat." else "Draco runs these by itself and sends the answer as a notification. They only read; they never send or change anything.",
+                    color = g.fgMuted,
+                    fontSize = 12.sp,
+                )
+                for (t in scheduled) {
+                    Spacer(Modifier.height(14.dp))
+                    Text("${t.whenText}: ${t.request}", color = g.fg, fontSize = 14.sp)
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        PillButton("Run now", onClick = {
+                            tasks.runNow(t.id)
+                            Toast.makeText(ctx, "Running. The answer will be a notification.", Toast.LENGTH_SHORT).show()
+                        }, primary = false)
+                        PillButton("Delete", onClick = { scope.launch { tasks.delete(t.id) } }, primary = false)
                     }
                 }
             }

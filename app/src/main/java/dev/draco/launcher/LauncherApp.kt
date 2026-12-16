@@ -9,5 +9,6 @@ class LauncherApp : Application() {
         super.onCreate()
         graph.init(this)
         graph.appRepository.start()
+        graph.armTasks()
     }
 }

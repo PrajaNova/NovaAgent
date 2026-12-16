@@ -94,6 +94,7 @@ class MainActivity : ComponentActivity() {
                         onBrainOptions = AppGraph::setBrainOptions,
                         phoneBrain = AppGraph.phoneBrainSettings,
                         memory = AppGraph.memory,
+                        tasks = AppGraph.taskScheduler,
                         scrollToPhoneBrain = phoneBrainScrollRequest,
                         onClose = { showSettings = false },
                         voiceModels = AppGraph.modelManager,

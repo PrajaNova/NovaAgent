@@ -11,6 +11,7 @@ import dev.draco.launcher.agent.ToolCall
 import dev.draco.launcher.agent.ToolRegistry
 import dev.draco.launcher.agent.ToolSpec
 import dev.draco.launcher.agent.TurnAction
+import dev.draco.launcher.agent.tools.ScheduleTask
 import dev.draco.launcher.agent.TurnEvent
 import dev.draco.launcher.agent.ToolResult
 import dev.draco.launcher.brain.models.BuiltInModels
@@ -85,6 +86,8 @@ class PhoneBrain(
     private val skills: SkillCatalog = SkillCatalog.EMPTY,
     private val screenTask: ScreenTask? = null,
     private val memory: ChatMemory? = null,
+    /** False when the input isn't something the user just said (a scheduled task). */
+    private val learns: Boolean = true,
 ) : PhoneTurns {
     /** Bounded LRU set of SHA-256 hashes of trimmed visible replies from tainted turns. */
     private val taintedReplies = object : LinkedHashMap<String, Unit>(MAX_TAINTED_REPLIES + 1, 0.75f, true) {
@@ -119,7 +122,8 @@ class PhoneBrain(
         var activeSkill: Skill? = null
         var skillReads = 0
         // The user named an app that has a skill (YouTube, Maps, ...): start it now, a small model rarely reads it by itself.
-        skills.forApp(input)?.let { auto ->
+        // Not when they want it repeated later: a skill would shut schedule_task out of this turn.
+        skills.forApp(input)?.takeUnless { offered.any { it.name == ScheduleTask.spec.name } && ScheduleTask.triggers.containsMatchIn(input) }?.let { auto ->
             activeSkill = auto
             offered = withSkillTools(offered, auto, now, window, known)
             trace("turn=$turnId auto-skill=${auto.id} tools=${offered.joinToString(",") { it.name }}")
@@ -212,6 +216,8 @@ class PhoneBrain(
                             // It also shortens the request; the user's own words are the task when they name the app.
                             c.tool == "use_app" && c.args["app"]?.let { it.isNotBlank() && input.contains(it, ignoreCase = true) } == true ->
                                 c.copy(args = c.args + ("task" to input))
+                            // Rewritten, it could read different things each morning.
+                            c.tool == ScheduleTask.spec.name -> ScheduleTask.withoutWhen(input)?.let { c.copy(args = c.args + ("request" to it)) } ?: c
                             else -> c
                         }
                     }
@@ -350,7 +356,7 @@ class PhoneBrain(
             }
         } finally {
             if (tainted && visibleReply.isNotBlank()) rememberTaintedReply(visibleReply.toString())
-            memory?.afterTurn(input, history, maxTurns) { it.trim() in NOT_MODEL_OUTPUT || isTaintedReply(it) }
+            if (learns) memory?.afterTurn(input, history, maxTurns) { it.trim() in NOT_MODEL_OUTPUT || isTaintedReply(it) }
         }
     }
 

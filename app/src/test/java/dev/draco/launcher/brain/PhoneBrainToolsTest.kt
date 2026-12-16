@@ -959,4 +959,16 @@ class PhoneBrainToolsTest {
         assertEquals("Still answers.", events.text())
         assertEquals(TurnEvent.Done, events.last())
     }
+
+    @Test
+    fun aRepeatingRequestIsScheduledEvenWhenItNamesAnAppWithASkill() = runTest {
+        val gmail = SkillCatalog(listOf(Skill("gmail", "Gmail", "Mail.", listOf("read_notifications"), "1. Go.", listOf("gmail"))))
+        val llm = llm(
+            call("""{"name": "schedule_task", "arguments": {"request": "a summary of mail", "time": "18:00", "days": "daily"}}"""),
+            listOf("Done."),
+        )
+        val events = runTurn(brain(llm, registry = ToolRegistry(), skills = gmail), "every evening at 6 check my gmail")
+        settle()
+        assertEquals(listOf("check my gmail"), events.requests().map { it.call.args["request"] })
+    }
 }
