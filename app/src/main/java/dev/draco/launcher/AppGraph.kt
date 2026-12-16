@@ -1,5 +1,7 @@
 package dev.draco.launcher
 
+import dev.draco.launcher.skills.SkillCatalog
+import dev.draco.launcher.skills.fromAssets
 import dev.draco.launcher.agent.tools.NoticeStore
 import dev.draco.launcher.agent.tools.RealShizuku
 import dev.draco.launcher.agent.tools.ShizukuAccess
@@ -111,6 +113,14 @@ object AppGraph {
 
     val toolRegistry = ToolRegistry()
 
+    /** The skills shipped in assets; a malformed one is skipped and logged. */
+    val skills: SkillCatalog by lazy {
+        SkillCatalog.fromAssets(
+            appContext.assets,
+            dev.draco.launcher.agent.tools.ALL_TOOLS.map { it.spec.name }.toSet(),
+        ) { Log.w("DracoSkills", it) }
+    }
+
     lateinit var toolExecutor: ToolExecutor
         private set
 
@@ -123,6 +133,7 @@ object AppGraph {
             registry = toolRegistry,
             trace = { if (BuildConfig.DEBUG) Log.d("DracoBrain", it) },
             modelId = { modelRegistry.active.first().id },
+            skills = skills,
         )
     }
 
@@ -349,6 +360,7 @@ object AppGraph {
             shizuku = shizuku,
             notices = notices,
             screen = dev.draco.launcher.agent.DracoAccessibilityService.Bridge,
+            skills = skills,
             notes = notesRepository,
             reminders = { reminderScheduler },
             lookAtImage = { path, question ->
