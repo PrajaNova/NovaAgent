@@ -158,7 +158,7 @@ class HomeViewModelVoiceTest {
         }
         fun speak(ch: Channel<FloatArray> = latest!!) {
             repeat(4) { ch.trySend(FloatArray(512) { 0.5f }) }
-            repeat(24) { ch.trySend(FloatArray(512) { 0f }) }
+            repeat(50) { ch.trySend(FloatArray(512) { 0f }) }
         }
     }
 
@@ -271,13 +271,14 @@ class HomeViewModelVoiceTest {
         mic.speak(); runCurrent()
         assertEquals(VoicePhase.Thinking, vc.phase.value)
 
-        script.send(TurnEvent.TextDelta("Sentence one. Sentence two. "))
+        script.send(TurnEvent.TextDelta("Sentence one. Sentence two. Sentence three. "))
         runCurrent()
-        script.send(TurnEvent.TextDelta("Sentence three."))
+        script.send(TurnEvent.TextDelta("Sentence four. Sentence five."))
         script.send(TurnEvent.Done)
         runCurrent()
 
-        assertEquals(listOf("Sentence one.", "Sentence two."), spoken)
+        // Single-question cap is 4 sentences; a fifth is left on screen.
+        assertEquals(listOf("Sentence one.", "Sentence two.", "Sentence three.", "Sentence four."), spoken)
         assertTrue((vm.state.value.card as AgentCard.Stream).moreOnScreen)
         assertEquals(VoicePhase.Idle, vc.phase.value)
     }
@@ -312,7 +313,7 @@ class HomeViewModelVoiceTest {
         runCurrent()
         advanceTimeBy(PERMISSION_ARM_MS)
 
-        repeat(24) { ch.trySend(FloatArray(512) { 0f }) }
+        repeat(50) { ch.trySend(FloatArray(512) { 0f }) }
         runCurrent()
 
         assertTrue(executor.ran.isEmpty())
