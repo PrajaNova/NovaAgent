@@ -75,6 +75,8 @@ class ToolEnv(
     val sharedRoot: () -> File?,
     /** Shows [file] (of MIME type) in its viewer; false if nothing can. */
     val openFile: (file: File, mime: String) -> Boolean,
+    /** Asks the vision model [question] about the image at [path]; null when the model can't look at images. */
+    val lookAtImage: suspend (path: String, question: String) -> String?,
 ) {
     fun resolves(intent: Intent) = intent.resolveActivity(ctx.packageManager) != null
 

@@ -384,6 +384,37 @@ class PhoneBrainToolsTest {
     // ---- Taint rule: after file / note contents are fed back, every action needs a card ----
 
     @Test
+    fun aFoundFilesReplyIsTheToolsOwnVerifiedSentenceNotTheModels() = runTest {
+        // The model would have said "3"; the tool knows there are 2. The user must see the tool's sentence.
+        val llm = llm(
+            call("""{"name": "find_files", "arguments": {"kind": "screenshot"}}"""),
+            listOf("Here are the 3 files I found."),
+        )
+        val found = "Here are the 2 files I found.\n• a.jpg — /storage/emulated/0/DCIM/Screenshots/a.jpg (1 KB, 1 Jan 2026, image/jpeg)\n" +
+            "• b.jpg — /storage/emulated/0/DCIM/Screenshots/b.jpg (1 KB, 1 Jan 2026, image/jpeg)"
+        val events = runTurn(brain(llm, registry = ToolRegistry()), "show my screenshots") { ToolResult(found) }
+        settle()
+
+        assertEquals("Here are the 2 files I found.", events.text())
+        assertEquals(TurnEvent.Done, events.last())
+        assertEquals("one model call: no second generation to get the count wrong", 1, llm.requests.size)
+    }
+
+    @Test
+    fun anEmptyFindStillGoesBackToTheModelSoItCanRetryOrSayNone() = runTest {
+        val llm = llm(
+            call("""{"name": "find_files", "arguments": {"kind": "screenshot", "period": "today"}}"""),
+            listOf("None matched."),
+        )
+        val events = runTurn(brain(llm, registry = ToolRegistry()), "today's screenshots") {
+            ToolResult("No files matching \"today\". Try again with fewer filters.")
+        }
+        settle()
+        assertEquals("None matched.", events.text())
+        assertEquals(2, llm.requests.size)
+    }
+
+    @Test
     fun aToolAfterReadFileRequiresAConfirmCard() = runTest {
         val llm = llm(
             call("""{"name": "read_file", "arguments": {"path": "/storage/emulated/0/Download/a.txt"}}"""),

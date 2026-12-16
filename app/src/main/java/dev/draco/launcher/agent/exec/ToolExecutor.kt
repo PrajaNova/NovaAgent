@@ -80,6 +80,7 @@ object ToolTexts {
     const val TRUNCATED = "\n[truncated]"
     const val PDF_TOO_LARGE = "That PDF is over 40 MB, too big to read on the phone"
     const val DEVICE_INFO = "Check battery and storage"
+    const val NO_VISION = "I can't look inside pictures with the current model, so I can only filter by name, date and kind"
     const val BAD_FIND_DATE = "Can't search that: period must be today, yesterday, last_7_days or last_30_days, and date must be yyyy-MM-dd"
 
     fun findDesc(q: String) = if (q.isBlank()) "Find files" else "Find files: $q"
@@ -176,6 +177,8 @@ class ToolExecutor(
     private val device: DeviceProbe = AndroidDeviceProbe(context),
     private val shizuku: ShizukuAccess = RealShizuku(),
     private val sharedRoot: () -> File? = ::sharedRoot,
+    /** Asks the vision model about an image; null when it can't look at images. */
+    private val lookAtImage: suspend (path: String, question: String) -> String? = { _, _ -> null },
     /** Shows [file] (of MIME type) in its viewer; false if nothing can. */
     private val openFile: (file: File, mime: String) -> Boolean = { file, mime ->
         val intent = openFileIntent(context.applicationContext, file.path, mime)
@@ -185,7 +188,7 @@ class ToolExecutor(
     private val tools: Map<String, AgentTool> = allTools.associateBy { it.spec.name }
     private val env = ToolEnv(
         context.applicationContext, io, apps, appActions, contacts, system, notes, reminders,
-        findFiles, readFile, device, shizuku, sharedRoot, openFile,
+        findFiles, readFile, device, shizuku, sharedRoot, openFile, lookAtImage,
     )
 
     override suspend fun prepare(calls: List<ToolCall>, now: LocalDateTime): List<PreparedStep> =

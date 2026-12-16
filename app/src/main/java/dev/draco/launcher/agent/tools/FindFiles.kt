@@ -149,11 +149,9 @@ fun describeFound(query: String, files: List<FoundFile>): String {
         return "No files matching $what. Try again with fewer filters (drop the date or a word), or tell the user nothing matched."
     }
     val day = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH).withZone(ZoneId.systemDefault())
-    val reply = if (files.size == 1) "Here is the file I found." else "Here are the ${files.size} files I found."
-    // The instruction comes first: a long result is cut at the end, and the model must not count or list files itself.
-    val head = (if (files.size == 1) "Found 1 file" else "Found ${files.size} files (newest first)") +
-        ". The user sees them as cards. Reply with exactly this sentence and nothing else: \"$reply\"\n"
-    return head + files.joinToString("\n") { f ->
+    // The first line is the reply the user sees (see ToolSpec.directReply): the code counts, the model doesn't.
+    val head = if (files.size == 1) "Here is the file I found." else "Here are the ${files.size} files I found."
+    return head + "\n" + files.joinToString("\n") { f ->
         "• ${f.name} — ${f.path} (${formatFileSize(f.size)}, ${day.format(Instant.ofEpochMilli(f.modifiedMs))}, ${f.mime})"
     }
 }

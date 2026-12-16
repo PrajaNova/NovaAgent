@@ -35,6 +35,8 @@ data class LlmRequest(
     val tools: List<dev.draco.launcher.agent.ToolSpec> = emptyList(),
     /** When set, [user] is the result of this tool, sent as a tool response rather than a user message. */
     val userTool: String? = null,
+    /** Image files shown to the model with [user] (needs a vision-capable model; see [LlmError.NoVision]). */
+    val images: List<String> = emptyList(),
 ) {
     companion object {
         const val DEFAULT_MAX_TOKENS = 512

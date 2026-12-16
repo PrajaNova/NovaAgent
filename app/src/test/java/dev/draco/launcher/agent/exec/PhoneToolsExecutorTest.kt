@@ -118,6 +118,50 @@ class PhoneToolsExecutorTest {
         assertTrue(exec.runAll(listOf(s)).single().contains("No files"))
     }
 
+    // --- find_files "showing": the pictures themselves are checked, not only their names and dates ---
+
+    private fun screenshotRows() = android.database.MatrixCursor(FindFiles.PROJECTION).apply {
+        listOf("Freeview_TV_Guide_Schedule_20251210_113417.jpg", "Home_Screen_Weather_20250314_121035.jpg", "Freeview_TV_Guide_Loading_20251210_113412.jpg")
+            .forEachIndexed { i, n -> addRow(arrayOf<Any?>(n, "DCIM/Screenshots/", 100L, 300L - i, "image/jpeg")) }
+    }
+
+    private fun execShowing(look: suspend (String, String) -> String?) = ToolExecutor(
+        context = app, registry = ToolRegistry(), apps = AppRepository(FakeAppSource(emptyList()), CoroutineScope(Dispatchers.Unconfined), Dispatchers.Unconfined),
+        appActions = noActions, contacts = ContactResolver(app), system = SystemActions(app),
+        notes = NotesRepository(db.dao()) { 1L }, reminders = { error("unused") }, io = Dispatchers.Unconfined,
+        findFiles = FindFiles(root = { root }, hasAccess = { true }, query = { _, _ -> screenshotRows() }),
+        readFile = ReadFile(root = { root }, hasAccess = { true }, pdfText = { _, _ -> null }),
+        device = { DeviceSnapshot(50, false, null, null, null, "16", "Pixel") },
+        shizuku = shizuku, sharedRoot = { root }, openFile = { _, _ -> true }, lookAtImage = look,
+    )
+
+    @Test fun showingKeepsOnlyThePicturesTheModelSaysMatch() = runTest {
+        val asked = mutableListOf<String>()
+        val e = execShowing { path, q -> asked += q; if ("TV_Guide" in path) "Yes, a schedule." else "No." }
+        val s = e.prepare(listOf(ToolCall("find_files", mapOf("kind" to "screenshot", "showing" to "a TV guide"))), now).single() as Ready
+        assertFalse(s.needsConfirm)
+        val text = e.runAll(listOf(s)).single()
+        assertTrue(text, text.contains("Freeview_TV_Guide_Schedule") && text.contains("Freeview_TV_Guide_Loading"))
+        assertFalse(text, text.contains("Weather"))
+        assertTrue(text, text.contains("Here are the 2 files I found"))
+        assertEquals(3, asked.size)
+        assertTrue(asked.all { it.contains("a TV guide") })
+    }
+
+    @Test fun showingWithNoMatchSaysSoAndNamesHowManyWereChecked() = runTest {
+        val e = execShowing { _, _ -> "No." }
+        val s = e.prepare(listOf(ToolCall("find_files", mapOf("kind" to "screenshot", "showing" to "a map"))), now).single() as Ready
+        val text = e.runAll(listOf(s)).single()
+        assertTrue(text, text.contains("No files matching") && text.contains("a map"))
+        assertTrue(text, text.contains("checked the 3 newest"))
+    }
+
+    @Test fun showingOnAModelWithoutVisionSaysSoInsteadOfGuessing() = runTest {
+        val e = execShowing { _, _ -> null }
+        val s = e.prepare(listOf(ToolCall("find_files", mapOf("kind" to "screenshot", "showing" to "a map"))), now).single() as Ready
+        assertTrue(e.runAll(listOf(s)).single().contains("can't look inside pictures"))
+    }
+
     @Test fun findFilesWithoutQueryListsByKind() = runTest {
         val s = one("find_files", "kind" to "image") as Ready
         assertFalse(s.needsConfirm)

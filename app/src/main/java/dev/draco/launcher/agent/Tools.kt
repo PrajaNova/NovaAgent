@@ -18,6 +18,8 @@ data class ToolSpec(
     val description: String,
     val params: List<ParamSpec>,
     val risk: Risk = Risk.SAFE,
+    /** When the tool finds something, its result's first line is the reply: the app shows that, not the model's words. */
+    val directReply: Boolean = false,
 )
 
 data class ToolCall(val tool: String, val args: Map<String, String>)

@@ -19,6 +19,32 @@ import kotlinx.coroutines.launch
 class SpikeReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val mode = "litert"
+        val image = intent.getStringExtra("image")
+        if (image != null) {
+            val pendingVision = goAsync()
+            CoroutineScope(Dispatchers.Default).launch {
+                try {
+                    val question = intent.getStringExtra("ask") ?: "Which app is this screenshot from and what does it show? One sentence."
+                    val t0 = System.nanoTime()
+                    var first = -1L
+                    val out = StringBuilder()
+                    try {
+                        AppGraph.modelSlot.generate(
+                            LlmRequest(user = question, images = listOf(image), temperature = 0.0),
+                        ).collect {
+                            if (first < 0) first = (System.nanoTime() - t0) / 1_000_000
+                            out.append(it)
+                        }
+                    } catch (e: Throwable) {
+                        out.append("ERROR ${e.javaClass.simpleName}: ${e.message?.take(200)}")
+                    }
+                    Log.i("DracoSpike", "vision ttft=${first}ms total=${(System.nanoTime() - t0) / 1_000_000}ms image=$image -> ${out.toString().replace("\n", " ")}")
+                } finally {
+                    pendingVision.finish()
+                }
+            }
+            return
+        }
         val pending = goAsync()
         CoroutineScope(Dispatchers.Default).launch {
             try {

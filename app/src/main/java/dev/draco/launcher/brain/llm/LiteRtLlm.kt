@@ -233,14 +233,36 @@ class LiteRtEngineFactory(
         cacheDir.mkdirs()
         // Multi-token prediction: the doc recommends it for all tasks on the GPU backend; set before initialize().
         ExperimentalFlags.enableSpeculativeDecoding = backend == LlmBackend.GPU
-        val engine = Engine(
-            EngineConfig(modelPath = file.path, backend = be, maxNumTokens = contextTokens, cacheDir = cacheDir.path),
-        )
-        try {
-            engine.initialize()
-        } catch (t: Throwable) {
-            closeQuietly(engine)
-            throw t
+        // Vision (images in a prompt) on the GPU backend; a model without it, or a vision init failure, loads text-only.
+        fun open(vision: Boolean): Engine {
+            val e = Engine(
+                EngineConfig(
+                    modelPath = file.path,
+                    backend = be,
+                    visionBackend = if (vision) Backend.GPU() else null,
+                    maxNumTokens = contextTokens,
+                    maxNumImages = if (vision) 1 else null,
+                    cacheDir = cacheDir.path,
+                ),
+            )
+            try {
+                e.initialize()
+            } catch (t: Throwable) {
+                closeQuietly(e)
+                throw t
+            }
+            return e
+        }
+        val engine = if (backend == LlmBackend.GPU) {
+            try {
+                open(vision = true).also { log("Phone brain: loaded with vision") }
+            } catch (t: Throwable) {
+                if (t is OutOfMemoryError) throw t
+                log("Phone brain: vision init failed (${t.message?.take(100)}); loading text-only")
+                open(vision = false)
+            }
+        } else {
+            open(vision = false)
         }
         return LiteRtEngine(engine, CoroutineScope(SupervisorJob() + native), log)
     }
@@ -380,7 +402,7 @@ private class LiteRtEngine(
     override suspend fun awaitIdle(timeoutMs: Long): Boolean = tracker.awaitIdle(timeoutMs)
 
     override fun generate(request: LlmRequest): Flow<String> = conversationFlow(
-        open = { LiteRtConversation(engine.createConversation(config(request)), request.userTool) },
+        open = { LiteRtConversation(engine.createConversation(config(request)), request.userTool, request.images) },
         user = request.user,
         tracker = tracker,
         detached = detached,
@@ -427,9 +449,14 @@ private fun toolResponse(name: String, text: String): Message =
 private class LiteRtConversation(
     private val conversation: Conversation,
     private val userTool: String? = null,
+    private val images: List<String> = emptyList(),
 ) : NativeConversation {
     override fun send(user: String, listener: NativeConversation.Listener) {
-        val message = if (userTool != null) toolResponse(userTool, user) else Message.user(user)
+        val message = when {
+            userTool != null -> toolResponse(userTool, user)
+            images.isNotEmpty() -> Message.user(Contents.of(images.map { Content.ImageFile(it) } + Content.Text(user)))
+            else -> Message.user(user)
+        }
         conversation.sendMessageAsync(
             message,
             object : MessageCallback {

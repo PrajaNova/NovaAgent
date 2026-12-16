@@ -199,6 +199,14 @@ class PhoneBrain(
                             ranTool = true
                             if (call.tool in TAINTING_TOOLS) tainted = true
                             fallbackText = if (r.isError) COULDNT else cap(r.text, MAX_RESULT_CHARS)
+                            // A tool that knows its own answer (a counted list of files) speaks for itself: no second
+                            // model call that could miscount, and the user sees only what the code checked.
+                            val direct = r.text.lineSequence().firstOrNull()
+                                ?.takeIf { !r.isError && registry.spec(call.tool)?.directReply == true && r.text.contains('\n') }
+                            if (direct != null) {
+                                say(direct)
+                                return@flow emit(TurnEvent.Done)
+                            }
                             if (r.isError) "Error: ${r.text}" else r.text
                         }
                         trace("turn=$turnId result=${result.take(160).replace("\n", "\\n")}")

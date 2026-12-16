@@ -53,6 +53,9 @@ import kotlinx.coroutines.flow.onStart
 import dev.draco.launcher.brain.PhoneBrain
 import dev.draco.launcher.brain.llm.LiteRtEngineFactory
 import dev.draco.launcher.brain.llm.LiteRtLlm
+import dev.draco.launcher.brain.llm.LlmRequest
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.toList
 import dev.draco.launcher.brain.llm.MemoryGate
 import dev.draco.launcher.brain.llm.NpuSupport
 import dev.draco.launcher.brain.llm.ModelSlot
@@ -338,6 +341,16 @@ object AppGraph {
             shizuku = shizuku,
             notes = notesRepository,
             reminders = { reminderScheduler },
+            lookAtImage = { path, question ->
+                try {
+                    modelSlot.generate(LlmRequest(user = question, images = listOf(path), maxTokens = 16, temperature = 0.0))
+                        .toList().joinToString("")
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null // text-only model, or the picture can't be read
+                }
+            },
         )
     }
 }
