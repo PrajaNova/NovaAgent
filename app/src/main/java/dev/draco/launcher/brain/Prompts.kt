@@ -3,6 +3,7 @@ package dev.draco.launcher.brain
 import dev.draco.launcher.agent.ToolCall
 import dev.draco.launcher.agent.ToolSpec
 import dev.draco.launcher.agent.tools.ALL_TOOLS
+import dev.draco.launcher.skills.SkillCatalog
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -18,6 +19,7 @@ object Prompts {
     fun system(
         now: LocalDateTime,
         tools: List<ToolSpec> = emptyList(),
+        skills: SkillCatalog = SkillCatalog.EMPTY,
     ): String {
         val chat = """
             You are Draco, the assistant built into this Android phone's home screen. You run on the phone itself.
@@ -29,16 +31,23 @@ object Prompts {
         """.trimIndent()
         if (tools.isEmpty()) return chat
         val hints = if (tools.any { it.name == "find_files" }) "\n" + fileHints() else ""
-        return chat + hints
+        val index = if (skills.skills.isNotEmpty() && tools.any { it.name == "skill_read" }) {
+            "\nSkills (call skill_read with the id when one fits the task):\n" + skills.index()
+        } else {
+            ""
+        }
+        return chat + hints + index
     }
 
     /**
      * The tools offered for [text] (the user's words): [CORE_TOOLS] plus those its keywords point at, the
      * keyword-matched first (so a budget cap drops core tools before asked-for ones), in registry order.
+     * `skill_read` is offered only when [skills] has skills.
      */
-    fun toolsFor(specs: List<ToolSpec>, text: String): List<ToolSpec> {
+    fun toolsFor(specs: List<ToolSpec>, text: String, skills: SkillCatalog = SkillCatalog.EMPTY): List<ToolSpec> {
         val wanted = ALL_TOOLS.filter { it.triggers?.containsMatchIn(text) == true }.map { it.spec.name }.toSet()
-        return specs.filter { it.name in wanted } + specs.filter { it.name in CORE_TOOLS && it.name !in wanted }
+        val usable = if (skills.skills.isEmpty()) specs.filter { it.name != "skill_read" } else specs
+        return usable.filter { it.name in wanted } + usable.filter { it.name in CORE_TOOLS && it.name !in wanted }
     }
 
     // ponytail: English keyword prefixes only (each tool's `triggers`); a miss just means the tool isn't offered this turn.

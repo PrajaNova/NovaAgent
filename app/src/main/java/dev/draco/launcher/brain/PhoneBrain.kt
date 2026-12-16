@@ -21,6 +21,7 @@ import dev.draco.launcher.brain.llm.LlmTurn
 import dev.draco.launcher.brain.llm.ModelSlot
 import dev.draco.launcher.brain.llm.SlotState
 import dev.draco.launcher.brain.llm.estimatedPromptTokens
+import dev.draco.launcher.skills.SkillCatalog
 import java.security.MessageDigest
 import java.time.LocalDateTime
 import kotlinx.coroutines.CancellationException
@@ -77,6 +78,7 @@ class PhoneBrain(
     /** Debug builds: the offered tools, the model's raw output and the parsed call, per round. */
     private val trace: (String) -> Unit = {},
     private val modelId: suspend () -> String = { BuiltInModels.QWEN.id },
+    private val skills: SkillCatalog = SkillCatalog.EMPTY,
 ) : PhoneTurns {
     /** Bounded LRU set of SHA-256 hashes of trimmed visible replies from tainted turns. */
     private val taintedReplies = object : LinkedHashMap<String, Unit>(MAX_TAINTED_REPLIES + 1, 0.75f, true) {
@@ -98,7 +100,7 @@ class PhoneBrain(
         }
         val offered = offeredTools(now, input, history)
         trace("turn=$turnId model=${modelId()} tools=${offered.joinToString(",") { it.name }}")
-        val system = Prompts.system(now, offered)
+        val system = Prompts.system(now, offered, skills)
         // This turn's tool exchange after the user's message: the model's call, then the result.
         val exchange = ArrayList<LlmTurn>()
         fun request(h: List<LlmTurn>): LlmRequest =
@@ -339,8 +341,8 @@ class PhoneBrain(
         history: List<ChatTurn>,
     ): List<ToolSpec> {
         val previous = history.lastOrNull { it.fromUser }?.text.orEmpty()
-        var specs = Prompts.toolsFor(registry.specs, "$previous\n$input")
-        fun fits() = LlmRequest(system = Prompts.system(now, specs), tools = specs, user = "").estimatedPromptTokens() +
+        var specs = Prompts.toolsFor(registry.specs, "$previous\n$input", skills)
+        fun fits() = LlmRequest(system = Prompts.system(now, specs, skills), tools = specs, user = "").estimatedPromptTokens() +
             maxTokens + minFreeTokens <= contextTokens
         while (specs.isNotEmpty() && !fits()) specs = specs.dropLast(1)
         return specs

@@ -19,6 +19,7 @@ import dev.draco.launcher.brain.llm.LlmRole
 import dev.draco.launcher.brain.llm.ModelSlot
 import dev.draco.launcher.brain.llm.TokenScript
 import dev.draco.launcher.brain.llm.estimatedPromptTokens
+import dev.draco.launcher.skills.SkillCatalog
 import java.io.File
 import java.time.LocalDateTime
 import kotlinx.coroutines.CompletableDeferred
@@ -66,6 +67,7 @@ class PhoneBrainToolsTest {
         toolTimeoutMs: Long = 25_000,
         minFreeTokens: Int = PhoneBrain.MIN_FREE_TOKENS,
         acceptedTimeoutMs: Long = PhoneBrain.ACCEPTED_TIMEOUT_MS,
+        skills: SkillCatalog = SkillCatalog.EMPTY,
     ) =
         PhoneBrain(
             parser = LocalParser({ emptyList() }, ToolRegistry()),
@@ -82,6 +84,7 @@ class PhoneBrainToolsTest {
             toolTimeoutMs = toolTimeoutMs,
             minFreeTokens = minFreeTokens,
             acceptedTimeoutMs = acceptedTimeoutMs,
+            skills = skills,
         )
 
     private fun call(json: String) = listOf("<tool_call>\n", json, "\n</tool_call>")
@@ -766,5 +769,15 @@ class PhoneBrainToolsTest {
             assertFalse("raw < remained in $text", text.contains("<"))
             for (neutral in expected) assertTrue("missing $neutral in $text", text.contains(neutral))
         }
+    }
+
+    @Test
+    fun skillReadIsNotOfferedWithoutSkills() = runTest {
+        val withSkillRead = ToolRegistry(tools.specs + dev.draco.launcher.agent.tools.SkillRead.spec)
+        val llm = llm(listOf("Hi."))
+        runTurn(brain(llm, registry = withSkillRead), "hello")
+        settle()
+        assertTrue(llm.requests.first().tools.none { it.name == "skill_read" })
+        assertFalse(llm.requests.first().system.orEmpty().contains("Skills ("))
     }
 }
