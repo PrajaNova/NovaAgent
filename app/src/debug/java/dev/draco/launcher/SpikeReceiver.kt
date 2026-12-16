@@ -4,73 +4,104 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.util.Log
+import dev.draco.launcher.brain.Prompts
+import dev.draco.launcher.brain.dialect.GemmaDialect
+import dev.draco.launcher.brain.dialect.PromptDialect
 import dev.draco.launcher.brain.llm.LlmRequest
+import java.time.LocalDateTime
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 
+/** SPIKE dialect: the engine describes the tools itself, so the prompt carries no tool block. */
+private object NativeDialect : PromptDialect by GemmaDialect {
+    override fun toolBlock(tools: List<dev.draco.launcher.agent.ToolSpec>) = ""
+}
+
 /**
- * SPIKE (debug only): runs a fixed prompt set through the active model with the engine's native tool calling
- * and logs each raw result under `DracoSpike`. Never taps UI, never runs a tool.
- * `adb shell am broadcast -n dev.draco.launcher/.SpikeReceiver -a dev.draco.launcher.SPIKE [--ez native false]`
+ * Debug only: scores tool calling on a fixed prompt set with the real tool subsets and system prompt.
+ * `adb shell am broadcast -n dev.draco.launcher/.SpikeReceiver -a dev.draco.launcher.SPIKE --es mode text|native`
+ * Logs one line per prompt and a summary under `DracoSpike`. Never taps UI, never runs a tool.
  */
 class SpikeReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        val native = intent.getBooleanExtra("native", true)
+        val native = intent.getStringExtra("mode") != "text"
+        val mode = if (native) "native" else "text"
         val pending = goAsync()
         CoroutineScope(Dispatchers.Default).launch {
             try {
                 val slot = AppGraph.modelSlot
-                val system = "You are Draco, the assistant built into this Android phone. Keep answers short. " +
-                    "When the user asks for an action a tool can do, call the tool. Otherwise answer in plain text."
-                for ((i, prompt) in PROMPTS.withIndex()) {
+                var right = 0
+                val ttfts = ArrayList<Long>()
+                for ((i, case) in CASES.withIndex()) {
+                    val offered = Prompts.toolsFor(AppGraph.toolRegistry.specs, case.prompt)
+                    val dialect = if (native) NativeDialect else GemmaDialect
+                    val request = LlmRequest(
+                        system = Prompts.system(LocalDateTime.now(), offered, dialect),
+                        user = case.prompt,
+                        tools = offered,
+                        nativeTools = native,
+                        temperature = 0.0,
+                    )
                     val t0 = System.nanoTime()
-                    val out = try {
-                        slot.generate(
-                            LlmRequest(
-                                system = system,
-                                user = prompt,
-                                tools = AppGraph.toolRegistry.specs,
-                                nativeTools = native,
-                                temperature = 0.0,
-                            ),
-                        ).toList().joinToString("")
+                    var first = -1L
+                    val out = StringBuilder()
+                    try {
+                        slot.generate(request).collect {
+                            if (first < 0) first = (System.nanoTime() - t0) / 1_000_000
+                            out.append(it)
+                        }
                     } catch (e: Throwable) {
-                        "ERROR ${e.message}"
+                        out.append("ERROR ${e.message?.take(120)}")
                     }
-                    val ms = (System.nanoTime() - t0) / 1_000_000
-                    Log.i("DracoSpike", "native=$native #$i ${ms}ms prompt=\"$prompt\" -> ${out.replace("\n", "\\n")}")
+                    val text = out.toString().replace("\n", "\\n")
+                    val tool = CALL.find(text)?.let { it.groupValues[1].ifEmpty { it.groupValues[2] } }
+                    val ok = tool == case.expected
+                    if (ok) right++
+                    if (first >= 0) ttfts += first
+                    Log.i(
+                        "DracoSpike",
+                        "$mode #$i ${if (ok) "OK  " else "FAIL"} ttft=${first}ms tools=${offered.size} " +
+                            "\"${case.prompt}\" expected=${case.expected} got=${tool ?: "text"} -> ${text.take(160)}",
+                    )
                 }
-                Log.i("DracoSpike", "native=$native finished ${PROMPTS.size} prompts")
+                Log.i(
+                    "DracoSpike",
+                    "$mode SUMMARY correct=$right/${CASES.size} medianTtft=${ttfts.sorted().getOrNull(ttfts.size / 2)}ms",
+                )
             } finally {
                 pending.finish()
             }
         }
     }
 
+    private class Case(val prompt: String, val expected: String?)
+
     private companion object {
-        val PROMPTS = listOf(
-            "set a timer for 2 minutes",
-            "show my screenshots",
-            "what's the capital of France",
-            "wake me up at 6:30 tomorrow",
-            "turn on the flashlight",
-            "how much battery do I have",
-            "open Chrome",
-            "remind me to buy milk tomorrow at 5pm",
-            "call Mom",
-            "write a note: pick up the parcel",
-            "pause the music",
-            "find my latest invoice pdf",
-            "turn off wifi",
-            "who wrote Hamlet",
-            "take me to the nearest petrol pump",
-            "explain what a CPU does in one sentence",
-            "set a 10 minute timer for pasta",
-            "open display settings",
-            "text Raj that I'm running late",
-            "what is 15 percent of 240",
+        // `<|tool_call>call:name{` (Gemma text) or `<tool_call>{"name":"name"` (native bridge)
+        val CALL = Regex("""<\|tool_call>call:([A-Za-z0-9_.-]+)\{|<tool_call>\{"name":"([A-Za-z0-9_.-]+)"""")
+
+        val CASES = listOf(
+            Case("set a timer for 2 minutes", "set_timer"),
+            Case("show my screenshots", "find_files"),
+            Case("what's the capital of France", null),
+            Case("wake me up at 6:30 tomorrow", "set_alarm"),
+            Case("turn on the flashlight", "flashlight"),
+            Case("how much battery do I have", "device_info"),
+            Case("open Chrome", "open_app"),
+            Case("remind me to buy milk tomorrow at 5pm", "remind"),
+            Case("call Mom", "phone_call"),
+            Case("write a note: pick up the parcel", "note"),
+            Case("pause the music", "media"),
+            Case("find my latest invoice pdf", "find_files"),
+            Case("turn off wifi", "toggle"),
+            Case("who wrote Hamlet", null),
+            Case("take me to the nearest petrol pump", "navigate"),
+            Case("explain what a CPU does in one sentence", null),
+            Case("set a 10 minute timer for pasta", "set_timer"),
+            Case("open display settings", "open_settings"),
+            Case("text Raj that I'm running late", "message"),
+            Case("what is 15 percent of 240", null),
         )
     }
 }
