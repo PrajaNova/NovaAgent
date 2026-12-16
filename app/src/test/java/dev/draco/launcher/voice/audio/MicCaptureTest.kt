@@ -323,6 +323,45 @@ class MicCaptureTest {
     }
 
     @Test
+    fun noiseSuppressorAttachesOnlyWhenEnabledAndAvailable() {
+        var released = false
+        val fake = object : MicCapture.AecHandle {
+            override val active = true
+            override fun release() { released = true }
+        }
+        var sid = -1
+        val h = MicCapture.attachNoiseSuppressor(
+            audioSessionId = 7, enabled = true, isAvailable = { true }, create = { id -> sid = id; fake },
+        )
+        assertEquals(7, sid)
+        assertTrue(h?.active == true)
+        h?.release()
+        assertTrue(released)
+
+        assertEquals(null, MicCapture.attachNoiseSuppressor(7, enabled = false, isAvailable = { true }, create = { error("no") }))
+        assertEquals(null, MicCapture.attachNoiseSuppressor(7, enabled = true, isAvailable = { false }, create = { error("no") }))
+        assertEquals(null, MicCapture.attachNoiseSuppressor(7, enabled = true, isAvailable = { true }, create = { throw RuntimeException("boom") }))
+    }
+
+    @Test
+    fun automaticGainControlAttachesOnlyWhenEnabledAndAvailable() {
+        val fake = object : MicCapture.AecHandle {
+            override val active = true
+            override fun release() {}
+        }
+        var sid = -1
+        val h = MicCapture.attachAgc(
+            audioSessionId = 9, enabled = true, isAvailable = { true }, create = { id -> sid = id; fake },
+        )
+        assertEquals(9, sid)
+        assertTrue(h?.active == true)
+
+        assertEquals(null, MicCapture.attachAgc(9, enabled = false, isAvailable = { true }, create = { error("no") }))
+        assertEquals(null, MicCapture.attachAgc(9, enabled = true, isAvailable = { false }, create = { error("no") }))
+        assertEquals(null, MicCapture.attachAgc(9, enabled = true, isAvailable = { true }, create = { throw RuntimeException("boom") }))
+    }
+
+    @Test
     fun aecIsAttachedAndReleasedWithInputAndAecActiveMirrorsState() = runBlocking {
         var releasedAec = false
         val fakeAec = object : MicCapture.AecHandle {
