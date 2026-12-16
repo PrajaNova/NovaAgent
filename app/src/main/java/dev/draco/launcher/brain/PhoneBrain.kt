@@ -64,7 +64,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  *   [MAX_RESULT_CHARS]; read_file up to [MAX_READ_CHARS]).
  * - An empty final reply shows the last tool's result (capped at [MAX_RESULT_CHARS]). Once a tool has
  *   run, failures aren't retryable.
- * - At most [MAX_TOOL_ROUNDS] calls per turn; a further call ends the turn with [TOO_MANY_STEPS].
+ * - At most [MAX_TOOL_ROUNDS] calls per turn ([MAX_SKILL_ROUNDS] once a skill was read; skill_read itself is free twice); a further call ends the turn with [TOO_MANY_STEPS].
  */
 class PhoneBrain(
     private val parser: LocalParser,
@@ -103,6 +103,7 @@ class PhoneBrain(
         trace("turn=$turnId model=${modelId()} tools=${offered.joinToString(",") { it.name }}")
         // The skill read this turn (a second read replaces it): only its tools and skill_read may run.
         var activeSkill: Skill? = null
+        var skillReads = 0
         // This turn's tool exchange after the user's message: the model's call, then the result.
         val exchange = ArrayList<LlmTurn>()
         fun request(h: List<LlmTurn>): LlmRequest {
@@ -182,14 +183,18 @@ class PhoneBrain(
                 }
                 if (error == null) {
                     val body = calls.call
-                    val call = body?.let(ToolWire::parseCall)
+                    val call = body?.let(ToolWire::parseCall)?.let { c ->
+                        // A small model often calls the skill's id as if it were a tool: that means "read this skill".
+                        if (registry.spec(c.tool) == null && skills.get(c.tool) != null) ToolCall("skill_read", mapOf("id" to c.tool)) else c
+                    }
                     if (body != null) trace("turn=$turnId call=${call?.tool} args=${call?.args} body=${body.take(200)}")
                     if (body != null && call != null) {
-                        if (rounds == MAX_TOOL_ROUNDS) {
+                        if (rounds == (if (activeSkill != null) MAX_SKILL_ROUNDS else MAX_TOOL_ROUNDS)) {
                             if (!shown) say(TOO_MANY_STEPS)
                             return@flow emit(TurnEvent.Done)
                         }
-                        rounds++
+                        // Reading a skill is free (at most twice a turn); the skill's own calls get MAX_SKILL_ROUNDS.
+                        if (call.tool != "skill_read" || ++skillReads > MAX_SKILL_READS) rounds++
                         val invalid = registry.validate(call)
                         val result = if (invalid != null) {
                             if (refused) {
@@ -491,6 +496,8 @@ class PhoneBrain(
         const val COULDNT = "I couldn't do that."
         const val TOO_MANY_STEPS = "That needs more steps than I can take. Try a simpler request."
         const val MAX_TOOL_ROUNDS = 3
+        const val MAX_SKILL_ROUNDS = 6
+        const val MAX_SKILL_READS = 2
 
         /** Tool output fed back to the model is cut here (~240 tokens; the context is only 2048). */
         const val MAX_RESULT_CHARS = 600

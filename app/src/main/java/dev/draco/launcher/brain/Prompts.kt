@@ -32,7 +32,7 @@ object Prompts {
         if (tools.isEmpty()) return chat
         val hints = if (tools.any { it.name == "find_files" }) "\n" + fileHints() else ""
         val index = if (skills.skills.isNotEmpty() && tools.any { it.name == "skill_read" }) {
-            "\nSkills (call skill_read with the id when one fits the task):\n" + skills.index()
+            "\nSkills: for these tasks call the tool skill_read with id set to the skill id (not a tool of its own), then follow its steps:\n" + skills.index()
         } else {
             ""
         }
@@ -47,7 +47,9 @@ object Prompts {
     fun toolsFor(specs: List<ToolSpec>, text: String, skills: SkillCatalog = SkillCatalog.EMPTY): List<ToolSpec> {
         val wanted = ALL_TOOLS.filter { it.triggers?.containsMatchIn(text) == true }.map { it.spec.name }.toSet()
         val usable = if (skills.skills.isEmpty()) specs.filter { it.name != "skill_read" } else specs
-        return usable.filter { it.name in wanted } + usable.filter { it.name in CORE_TOOLS && it.name !in wanted }
+        // skill_read goes right after the asked-for tools: the budget trim drops from the end, and without it no skill can be read.
+        val core = usable.filter { it.name in CORE_TOOLS && it.name !in wanted }
+        return usable.filter { it.name in wanted } + core.filter { it.name == "skill_read" } + core.filter { it.name != "skill_read" }
     }
 
     // ponytail: English keyword prefixes only (each tool's `triggers`); a miss just means the tool isn't offered this turn.

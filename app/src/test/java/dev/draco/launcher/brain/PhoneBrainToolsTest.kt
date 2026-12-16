@@ -779,7 +779,7 @@ class PhoneBrainToolsTest {
         runTurn(brain(llm, registry = withSkillRead), "hello")
         settle()
         assertTrue(llm.requests.first().tools.none { it.name == "skill_read" })
-        assertFalse(llm.requests.first().system.orEmpty().contains("Skills ("))
+        assertFalse(llm.requests.first().system.orEmpty().contains("Skills:"))
     }
 
     // --- skills: declared tools join the turn; calls outside the active skill are refused ---
@@ -807,6 +807,31 @@ class PhoneBrainToolsTest {
         assertTrue(toolNames(llm.requests[1]).toString(), "device_info" in toolNames(llm.requests[1]))
         assertTrue(llm.requests[0].system.orEmpty().contains("- find_my_file: Find a file."))
         assertEquals("Done.", events.text())
+    }
+
+    @Test
+    fun callingASkillIdAsAToolIsTreatedAsSkillRead() = runTest {
+        val llm = llm(call("""{"name": "find_my_file", "arguments": {}}"""), listOf("Done."))
+        val events = runTurn(
+            brain(llm, registry = skillRegistry, skills = skillCatalog), "find my file",
+        ) { ToolResult("1. Check the phone.") }
+        settle()
+        assertEquals(listOf("skill_read"), events.requests().map { it.call.tool })
+        assertEquals(mapOf("id" to "find_my_file"), events.requests().single().call.args)
+        assertTrue(toolNames(llm.requests[1]).toString(), "device_info" in toolNames(llm.requests[1]))
+        assertEquals("Done.", events.text())
+    }
+
+    @Test
+    fun aSkillMayUseMoreRoundsThanAPlainTurnAndReadingItIsFree() = runTest {
+        val device = call("""{"name": "device_info", "arguments": {}}""")
+        val llm = llm(readSkill("find_my_file"), device, device, device, device, listOf("All done."))
+        val events = runTurn(
+            brain(llm, registry = skillRegistry, skills = skillCatalog), "find my file",
+        ) { ToolResult("ok") }
+        settle()
+        assertEquals(5, events.requests().size)
+        assertEquals("All done.", events.text())
     }
 
     @Test
