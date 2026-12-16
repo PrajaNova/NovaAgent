@@ -270,6 +270,7 @@ class VoiceControllerTest {
             }
         },
         tts: TtsEngine = FakeTtsEngine(),
+        kokoroFactory: (File, Int, Float) -> TtsEngine = { _, _, _ -> tts },
         sink: FakeSink = FakeSink(),
         fallback: FakeFallback = FakeFallback(),
         hasPerm: () -> Boolean = { true },
@@ -281,7 +282,7 @@ class VoiceControllerTest {
         initialHost = host,
         vadFactory = { FakeVad() },
         sttFactory = sttFactory,
-        kokoroFactory = { _, _, _ -> tts },
+        kokoroFactory = kokoroFactory,
         systemTtsFactory = { _ -> tts },
         audioSinkFactory = { sink },
         micFactory = { _, _ -> mic },
@@ -296,11 +297,18 @@ class VoiceControllerTest {
     )
 
     @Test
-    fun previewVoiceSpeaksASampleThroughTheCurrentVoice() = runTest(dispatcher) {
+    fun previewVoiceUsesTheSettingsItIsGivenWhileSettingsIsOpenAndNoHostIsAttached() = runTest(dispatcher) {
+        val host = FakeChatHost()
         val tts = FakeTtsEngine()
-        val vc = controller(tts = tts)
-        vc.previewVoice()
+        val created = mutableListOf<Pair<Int, Float>>()
+        val vc = controller(host = host, tts = tts, kokoroFactory = { _, id, speed -> created += id to speed; tts })
+        // Settings replaces the home screen, so HomeScreen detaches the host while the preview button is used.
+        vc.detach(host)
+
+        vc.previewVoice(LauncherSettings(voiceSpeakerId = 18, voiceSpeed = 1.2f))
         runCurrent()
+
+        assertEquals(listOf(18 to 1.2f), created)
         assertEquals(
             listOf("Here's how I'll sound.", "I'll pause between sentences, like this."),
             tts.spoken.toList(),

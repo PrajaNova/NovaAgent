@@ -72,7 +72,7 @@ fun SettingsScreen(
     scrollToPhoneBrain: Int = 0,
     onClose: () -> Unit,
     voiceModels: VoiceModelActions? = null,
-    onPreviewVoice: (suspend () -> Unit)? = null,
+    onPreviewVoice: (suspend (LauncherSettings) -> Unit)? = null,
 ) {
     val g = LocalGlass.current
     val ctx = LocalContext.current
@@ -224,7 +224,7 @@ fun SettingsScreen(
                     Spacer(Modifier.height(12.dp))
                     PillButton(
                         text = "Hear it",
-                        onClick = { scope.launch { onPreviewVoice() } },
+                        onClick = { scope.launch { onPreviewVoice(settings) } },
                         primary = false,
                     )
                 }

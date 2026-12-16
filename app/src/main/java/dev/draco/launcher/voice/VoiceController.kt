@@ -1411,13 +1411,14 @@ class VoiceController internal constructor(
     }
 
     /**
-     * Speak a short fixed sample through the current voice, speed and pacing so Settings can audition a
-     * choice without running a real turn. No-op (returns) when the Kokoro model is not downloaded.
+     * Speak a short fixed sample through the voice, speed and pacing in [settings] so Settings can audition a
+     * choice without running a real turn. The caller passes the settings because no chat host is attached while
+     * Settings is open (HomeScreen detaches it), so reading them through the host would play the defaults.
+     * No-op (returns) when the Kokoro model is not downloaded.
      */
-    suspend fun previewVoice() {
+    suspend fun previewVoice(settings: LauncherSettings) {
         val dir = models.ready(VoiceModelId.TTS_KOKORO_EN) ?: return
-        val s = host?.currentSettings() ?: LauncherSettings()
-        val speechPlayer = ensurePlayer(dir, s.voiceSpeakerId, s.voiceSpeed, VoicePacing.fromName(s.voicePacing).gapMs)
+        val speechPlayer = ensurePlayer(dir, settings.voiceSpeakerId, settings.voiceSpeed, VoicePacing.fromName(settings.voicePacing).gapMs)
         speechPlayer.speakStreaming(flowOf(VOICE_PREVIEW_SAMPLE), maxSentences = 4, maxSeconds = 12f)
     }
 
