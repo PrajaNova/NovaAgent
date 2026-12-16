@@ -1,6 +1,6 @@
 # Skills as plain text files: design
 
-Feature doc: `docs/features/04-skills-as-text-files.md`. Status: awaiting approval.
+Feature doc: `docs/features/04-skills-as-text-files.md`. Status: approved 2026-12-16; amended same day to add Mika's skills (see "Mika's skills").
 
 ## Intent
 Let Draco do multi-step jobs (morning briefing, bedtime routine, "where is my file") by reading a short Markdown plan, so a 2B model with a 2,048-token window follows steps instead of planning. A new skill is a new file, not new code.
@@ -22,6 +22,11 @@ Let Draco do multi-step jobs (morning briefing, bedtime routine, "where is my fi
 - Allow-list enforcement: while a skill is active, a call to a tool not in its `tools` list is refused with an error result. Confirm cards and taint rule are unchanged for every call.
 - Loading: `SkillRepository` reads assets once, parses front matter, malformed files are skipped and logged (my call).
 - First skills: `morning_briefing`, `bedtime`, `find_my_file` (uses `find_files` with `showing`).
+
+## Mika's skills (added by the user's request: "copy all the skills from Mika's repo")
+- All 8 Mika skills are copied unmodified into `docs/reference/mika-skills/` with Apache-2.0 `LICENSE`, `NOTICE` and a README (done, not shipped). Mika's skills are Chinese, 2-17 KB and use tools Draco lacks, so they cannot ship as they are.
+- Four are ported to short English Draco skills (`messaging`, `research`, `documents`, `summarize_content`) using only Draco's tools; the other four are parked in the README with the feature they belong to. My call; tell me if you want any parked one ported now.
+- The three first skills from the feature doc stay (`morning_briefing`, `bedtime`, `find_my_file`). Ids use underscores.
 
 ## Left to the builder
 Exact body wording of the first three skills; token caps; test fakes for the asset source.
