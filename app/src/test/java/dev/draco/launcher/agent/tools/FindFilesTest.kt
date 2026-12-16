@@ -49,6 +49,52 @@ class FindFilesTest {
         assertEquals("%INVOICE%", lastArgs.first())
     }
 
+    @Test fun everyQueryWordMustAppearInTheNameWhateverTheSeparator() {
+        val f = finder {
+            cursor(
+                row("Screenshot_20261216_095613_Sky Go.jpg", "DCIM/Screenshots/", 9, "image/jpeg"),
+                row("Screenshot_20261216_090000_Chrome.jpg", "DCIM/Screenshots/", 8, "image/jpeg"),
+                row("sky_go_guide.png", "Pictures/", 7, "image/png"),
+                row("Sky_News.png", "Pictures/", 6, "image/png"),
+            )
+        }
+        assertEquals(
+            listOf("Screenshot_20261216_095613_Sky Go.jpg", "sky_go_guide.png"),
+            found(f.find("sky go", null, null)).map { it.name },
+        )
+        // One LIKE per word, so the database narrows rows before the code checks them.
+        assertEquals(listOf("%sky%", "%go%"), lastArgs.take(2))
+    }
+
+    @Test fun sinceAndUntilKeepOnlyFilesModifiedInThatWindow() {
+        val rows = {
+            cursor(
+                row("c.jpg", "DCIM/Camera/", 300, "image/jpeg"),
+                row("b.jpg", "DCIM/Camera/", 200, "image/jpeg"),
+                row("a.jpg", "DCIM/Camera/", 100, "image/jpeg"),
+            )
+        }
+        assertEquals(listOf("c.jpg", "b.jpg"), found(finder(rows = rows).find("", null, null, sinceMs = 150_000)).map { it.name })
+        assertEquals(listOf("b.jpg"), found(finder(rows = rows).find("", null, null, sinceMs = 150_000, untilMs = 250_000)).map { it.name })
+        assertEquals(emptyList<String>(), found(finder(rows = rows).find("", null, null, sinceMs = 400_000)).map { it.name })
+        // The window also reaches the query (seconds), so older files can't crowd out the scan.
+        finder(rows = rows).find("", null, null, sinceMs = 150_000)
+        assertTrue(lastSelection!!.contains("date_modified >= ?", ignoreCase = true))
+        assertTrue(lastArgs.contains("150"))
+    }
+
+    @Test fun limitCapsTheResults() {
+        val rows = {
+            cursor(
+                row("c.jpg", "DCIM/Camera/", 3, "image/jpeg"),
+                row("b.jpg", "DCIM/Camera/", 2, "image/jpeg"),
+                row("a.jpg", "DCIM/Camera/", 1, "image/jpeg"),
+            )
+        }
+        assertEquals(listOf("c.jpg"), found(finder(rows = rows).find("", null, null, limit = 1)).map { it.name })
+        assertEquals(3, found(finder(rows = rows).find("", null, null, limit = 99)).size)
+    }
+
     @Test fun kindFilter() {
         val rows = {
             cursor(

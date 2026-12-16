@@ -55,8 +55,9 @@ object Prompts {
 
     /** Only when find_files is offered. Found files show as cards the user can tap. */
     private fun fileHints(): String = listOf(
-        "Files: for photos, images, screenshots, PDFs, documents, videos or music, call find_files with \"kind\" set. Leave out \"query\" unless the user gave words from the file name; file names look like IMG_1234.jpg or Screenshot_20261215.jpg, so words like \"photo\" or \"image\" are not names. Leave out \"folder\" unless the user named one.",
-        "The files found are shown to the user as cards, so never copy file names or paths into your reply: say in one short sentence how many you found.",
+        "Files: for photos, images, screenshots, PDFs, documents, videos or music, call find_files. Set \"kind\"; use \"query\" for words from the name or an app name (screenshots are named like Screenshot_20261216_095613_Sky Go.jpg, so \"Sky Go\" is a query); use \"period\" or \"date\" when the user says when (today, yesterday, a date); use \"limit\" 1 for \"the latest\" or \"the last one\". Words like \"photo\" or \"image\" are not names. Leave out \"folder\" unless the user named one.",
+        "Check the results before you answer: each shows its date and size. Mention only files that fit what the user asked. If nothing was found, call find_files once more with fewer filters (drop the date or a word); if it still finds nothing, say none matched.",
+        "The files found are shown to the user as cards, so never copy file names or paths into your reply: say in one short sentence that you found them, without a number: the cards show exactly what was found.",
         "To open or show a file, call find_files, then call open_file with the first path in its result (the newest).",
         "Example, user: show my screenshots -> call find_files with kind=screenshot.",
         "Example, user: open my latest photo -> call find_files with kind=image, then open_file with the first path from the result.",

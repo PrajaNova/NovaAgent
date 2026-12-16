@@ -201,6 +201,7 @@ class PhoneBrain(
                             fallbackText = if (r.isError) COULDNT else cap(r.text, MAX_RESULT_CHARS)
                             if (r.isError) "Error: ${r.text}" else r.text
                         }
+                        trace("turn=$turnId result=${result.take(160).replace("\n", "\\n")}")
                         exchange += LlmTurn(LlmRole.MODEL, replayCall(call))
                         val limit = if (call.tool == "read_file") readLimit(::request) else MAX_RESULT_CHARS
                         exchange += LlmTurn(LlmRole.USER, cap(result, limit), tool = sanitizeMarkup(call.tool))

@@ -80,6 +80,7 @@ object ToolTexts {
     const val TRUNCATED = "\n[truncated]"
     const val PDF_TOO_LARGE = "That PDF is over 40 MB, too big to read on the phone"
     const val DEVICE_INFO = "Check battery and storage"
+    const val BAD_FIND_DATE = "Can't search that: period must be today, yesterday, last_7_days or last_30_days, and date must be yyyy-MM-dd"
 
     fun findDesc(q: String) = if (q.isBlank()) "Find files" else "Find files: $q"
     fun openDesc(path: String) = "Open ${path.substringAfterLast('/')}"
