@@ -40,6 +40,7 @@ class SpeechPlayer(
     private val sink: AudioSink,
     private val maxSentences: Int = 2,
     private val maxSeconds: Float = 20f,
+    private val gapMs: Int = 0,
     private val synthDispatcher: CoroutineDispatcher = Dispatchers.Default,
     private val customAudioDispatcher: CoroutineDispatcher? = null,
 ) {
@@ -56,7 +57,7 @@ class SpeechPlayer(
     private val _level = MutableStateFlow(0f)
     val level: StateFlow<Float> = _level
 
-    private class Chunk(val samples: FloatArray, val rate: Int)
+    private class Chunk(val samples: FloatArray, val rate: Int, val silent: Boolean = false)
     private class Done : RuntimeException(null, null, false, false)
 
     private inner class Session(
@@ -123,6 +124,7 @@ class SpeechPlayer(
 
         private suspend fun synthesize(sentences: Channel<String>, audio: Channel<Chunk>) {
             var seconds = 0.0
+            var spokeAny = false
             try {
                 for (sentence in sentences) {
                     if (stopped) break
@@ -133,6 +135,13 @@ class SpeechPlayer(
                     val lang = if (SpeechText.isHindi(sentence)) SpeechLang.HI else SpeechLang.EN
                     try {
                         val engine = engines(lang)
+                        // Let the reply breathe: a silent gap between sentences. It is not counted toward the
+                        // time cap and (being marked silent) does not register as spoken audio or move the meter.
+                        if (spokeAny && gapMs > 0 && !stopped) {
+                            val gapSamples = (gapMs.toLong() * engine.sampleRate / 1000L).toInt()
+                            if (gapSamples > 0) audio.trySend(Chunk(FloatArray(gapSamples), engine.sampleRate, silent = true))
+                        }
+                        spokeAny = true
                         engine.synth(sentence) { chunk ->
                             if (stopped) return@synth false
                             val rate = engine.sampleRate
@@ -177,7 +186,7 @@ class SpeechPlayer(
                     _playing.value = true
                     while (!stopped) {
                         drained = false
-                        spoke.set(true)
+                        if (!c.silent) spoke.set(true)
                         val windowSamples = (c.rate / 20).coerceAtLeast(1)
                         val firstEnd = minOf(windowSamples, c.samples.size)
                         _level.value = chunkRms(c.samples, 0, firstEnd)

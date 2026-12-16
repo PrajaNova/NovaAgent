@@ -61,12 +61,14 @@ class SpeechPlayerTest {
         hi: TtsEngine = FakeEngine(),
         maxSentences: Int = 2,
         maxSeconds: Float = 20f,
+        gapMs: Int = 0,
         langs: MutableList<SpeechLang>? = null,
     ) = SpeechPlayer(
         engines = { l -> langs?.add(l); if (l == SpeechLang.HI) hi else en },
         sink = sink,
         maxSentences = maxSentences,
         maxSeconds = maxSeconds,
+        gapMs = gapMs,
     ).also { player = it }
 
     private fun <T> run(block: suspend kotlinx.coroutines.CoroutineScope.() -> T): T = runBlocking(Dispatchers.Default) { withTimeout(5000) { block() } }
@@ -79,6 +81,22 @@ class SpeechPlayerTest {
         run { p.speakStreaming(text("Hello there. नमस्ते दुनिया।")) }
         assertEquals(listOf("Hello there."), en.spoken)
         assertEquals(listOf("नमस्ते दुनिया।"), hi.spoken)
+    }
+
+    @Test
+    fun insertsSilenceBetweenSentences() {
+        val en = FakeEngine(sampleRate = 1000, chunks = 1, chunkSize = 100)
+        run { make(en, gapMs = 200).speakStreaming(text("One. Two.")) }
+        // sentence-1 chunk (tag 1f), 200-sample silent gap (0f), sentence-2 chunk (tag 2f)
+        assertEquals(listOf(1f, 0f, 2f), sink.writes.map { it.first })
+        assertEquals(listOf(100, 200, 100), sink.writes.map { it.second })
+    }
+
+    @Test
+    fun noGapWhenGapMsZero() {
+        val en = FakeEngine(sampleRate = 1000, chunks = 1, chunkSize = 100)
+        run { make(en, gapMs = 0).speakStreaming(text("One. Two.")) }
+        assertEquals(listOf(1f, 2f), sink.writes.map { it.first })
     }
 
     @Test
