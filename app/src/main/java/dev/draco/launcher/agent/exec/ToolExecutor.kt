@@ -15,6 +15,10 @@ import androidx.core.content.ContextCompat
 import dev.draco.launcher.agent.Risk
 import dev.draco.launcher.agent.ToolCall
 import dev.draco.launcher.agent.ToolRegistry
+import dev.draco.launcher.agent.tools.AgentTool
+import dev.draco.launcher.agent.tools.ALL_TOOLS
+import dev.draco.launcher.agent.tools.ContactTool
+import dev.draco.launcher.agent.tools.ToolEnv
 import dev.draco.launcher.agent.tools.AndroidDeviceProbe
 import dev.draco.launcher.agent.tools.DeviceProbe
 import dev.draco.launcher.agent.tools.FindFiles
@@ -165,6 +169,7 @@ class ToolExecutor(
     private val notes: NotesRepository,
     private val reminders: () -> ReminderScheduler,
     private val io: CoroutineDispatcher = Dispatchers.IO,
+    private val allTools: List<AgentTool> = ALL_TOOLS,
     private val findFiles: FindFiles = FindFiles.create(context),
     private val readFile: ReadFile = ReadFile.create(context),
     private val device: DeviceProbe = AndroidDeviceProbe(context),
@@ -176,7 +181,11 @@ class ToolExecutor(
         intent != null && runCatching { context.applicationContext.startActivity(intent) }.isSuccess
     },
 ) : StepExecutor {
-    private val ctx = context.applicationContext
+    private val tools: Map<String, AgentTool> = allTools.associateBy { it.spec.name }
+    private val env = ToolEnv(
+        context.applicationContext, io, apps, appActions, contacts, system, notes, reminders,
+        findFiles, readFile, device, shizuku, sharedRoot, openFile,
+    )
 
     override suspend fun prepare(calls: List<ToolCall>, now: LocalDateTime): List<PreparedStep> =
         calls.map { prepareOne(it, now) }
@@ -198,258 +207,13 @@ class ToolExecutor(
     private suspend fun prepareOne(raw: ToolCall, now: LocalDateTime): PreparedStep {
         registry.validate(raw)?.let { return PreparedStep.Unavailable(ToolTexts.invalid(it)) }
         val call = registry.normalize(raw)
-        val a = call.args
-        return when (call.tool) {
-            "open_app" -> openApp(a.getValue("name"))
-            "call", "message" -> contactLookup(call)
-            "set_alarm" -> {
-                val time = LocalTime.parse(a.getValue("time"))
-                val text = a.getValue("time")
-                val intent = Intent(AlarmClock.ACTION_SET_ALARM)
-                    .putExtra(AlarmClock.EXTRA_HOUR, time.hour)
-                    .putExtra(AlarmClock.EXTRA_MINUTES, time.minute)
-                    .putExtra(AlarmClock.EXTRA_SKIP_UI, true)
-                a["label"]?.let { intent.putExtra(AlarmClock.EXTRA_MESSAGE, it) }
-                intentStep(intent, ToolTexts.alarmDesc(text), ToolTexts.alarmDone(text))
-            }
-            "set_timer" -> {
-                val seconds = a.getValue("seconds").toInt()
-                if (seconds !in 1..MAX_TIMER_SECONDS) return PreparedStep.Unavailable(ToolTexts.TIMER_RANGE)
-                val intent = Intent(AlarmClock.ACTION_SET_TIMER)
-                    .putExtra(AlarmClock.EXTRA_LENGTH, seconds)
-                    .putExtra(AlarmClock.EXTRA_SKIP_UI, true)
-                a["label"]?.let { intent.putExtra(AlarmClock.EXTRA_MESSAGE, it) }
-                intentStep(intent, ToolTexts.timerDesc(seconds), ToolTexts.timerDone(seconds))
-            }
-            "add_event" -> {
-                val title = a.getValue("title")
-                val start = LocalDateTime.parse(a.getValue("start"))
-                val end = a["end"]?.let { LocalDateTime.parse(it) }?.takeIf { it.isAfter(start) }
-                    ?: start.plusHours(1)
-                val intent = Intent(Intent.ACTION_INSERT, CalendarContract.Events.CONTENT_URI)
-                    .putExtra(CalendarContract.Events.TITLE, title)
-                    .putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, millis(start))
-                    .putExtra(CalendarContract.EXTRA_EVENT_END_TIME, millis(end))
-                a["location"]?.let { intent.putExtra(CalendarContract.Events.EVENT_LOCATION, it) }
-                intentStep(intent, ToolTexts.eventDesc(title), ToolTexts.eventDone(title))
-            }
-            "web_search" -> {
-                val q = a.getValue("query")
-                val intent = Intent(Intent.ACTION_WEB_SEARCH).putExtra(SearchManager.QUERY, q)
-                intentStep(intent, ToolTexts.searchDesc(q), ToolTexts.searching(q))
-            }
-            "navigate" -> navigate(a.getValue("destination"), a["mode"])
-            "media" -> {
-                val action = a.getValue("action")
-                PreparedStep.Ready(ToolTexts.media(action), needsConfirm = false) {
-                    system.mediaKey(action)
-                    ToolTexts.media(action)
-                }
-            }
-            "open_settings" -> openSettings(a.getValue("page"))
-            "flashlight" -> {
-                val on = a.getValue("state") == "on"
-                PreparedStep.Ready(ToolTexts.torch(on), needsConfirm = false) {
-                    if (system.setTorch(on)) ToolTexts.torch(on) else ToolTexts.TORCH_FAILED
-                }
-            }
-            "note" -> {
-                val text = a.getValue("text")
-                PreparedStep.Ready(ToolTexts.noteDesc(text), needsConfirm = false) {
-                    notes.add(text)
-                    ToolTexts.NOTE_SAVED
-                }
-            }
-            "list_notes" -> PreparedStep.Ready(ToolTexts.SHOW_NOTES, needsConfirm = false) {
-                val list = notes.list().take(MAX_LISTED_NOTES)
-                if (list.isEmpty()) ToolTexts.NO_NOTES
-                else list.joinToString("\n") { "#${it.id} ${it.text}" }
-            }
-            "delete_note" -> {
-                val id = a.getValue("id").toLong()
-                val note = notes.list().firstOrNull { it.id == id }
-                    ?: return PreparedStep.Unavailable(ToolTexts.noNote(id))
-                PreparedStep.Ready(ToolTexts.deleteNoteDesc(id, note.text), needsConfirm = confirm(call)) {
-                    if (notes.delete(id)) ToolTexts.NOTE_DELETED else ToolTexts.noNote(id)
-                }
-            }
-            "remind" -> remind(a.getValue("text"), LocalDateTime.parse(a.getValue("at")), now)
-            "find_files" -> findStep(a["query"].orEmpty().trim(), a["folder"], a["kind"])
-            "open_file" -> openStep(a.getValue("path"))
-            "read_file" -> readStep(a.getValue("path"))
-            "device_info" -> PreparedStep.Ready(ToolTexts.DEVICE_INFO, needsConfirm = false) {
-                withContext(io) { device.snapshot().describe() }
-            }
-            "toggle" -> toggleStep(a.getValue("setting"), a.getValue("on") == "true")
-            else -> PreparedStep.Unavailable(ToolTexts.invalid("unknown tool ${call.tool}"))
-        }
+        val tool = tools[call.tool] ?: return PreparedStep.Unavailable(ToolTexts.invalid("unknown tool ${call.tool}"))
+        return tool.prepare(call, env, now)
     }
 
-    private fun confirm(call: ToolCall) = registry.spec(call.tool)?.risk == Risk.CONFIRM
-
-    /** Top match must be exact, prefix or word-prefix; AppSearch already orders personal before work. */
-    private fun openApp(name: String): PreparedStep {
-        val match = AppSearch.filter(name, apps.apps.value).firstOrNull()?.takeIf { it.tier <= AppSearch.WORD_PREFIX }
-            ?: return PreparedStep.Unavailable(ToolTexts.noAppCalled(name))
-        val app = match.app
-        return PreparedStep.Ready(ToolTexts.openApp(app.label), needsConfirm = false) {
-            appActions.launch(app)
-            ToolTexts.opening(app.label)
-        }
-    }
-
-    private suspend fun contactLookup(call: ToolCall): PreparedStep {
-        val who = call.args.getValue("who")
-        return when (val r = withContext(io) { contacts.resolve(who) }) {
-            is ContactLookup.Found -> contactStep(call, r.option)
-            is ContactLookup.Ambiguous -> PreparedStep.ChooseContact(call, r.options)
-            ContactLookup.NotFound -> PreparedStep.Unavailable(ToolTexts.noContact(who))
-            ContactLookup.NoPermission ->
-                PreparedStep.Unavailable(ToolTexts.NEED_CONTACTS, Manifest.permission.READ_CONTACTS)
-        }
-    }
-
-    private fun contactStep(call: ToolCall, o: ContactOption): PreparedStep = when (call.tool) {
-        "call" -> intentStep(
-            Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", o.number, null)),
-            ToolTexts.callDesc(o), ToolTexts.calling(o), needsConfirm = confirm(call),
-        )
-        "message" -> {
-            val text = call.args["text"].orEmpty()
-            intentStep(
-                Intent(Intent.ACTION_SENDTO, Uri.fromParts("smsto", o.number, null)).putExtra("sms_body", text),
-                ToolTexts.textDesc(o, text), ToolTexts.texting(o), needsConfirm = confirm(call),
-            )
-        }
-        else -> PreparedStep.Unavailable(ToolTexts.invalid("${call.tool} has no contact"))
-    }
-
-    private fun navigate(dest: String, mode: String?): PreparedStep {
-        val m = when (mode) {
-            "walking" -> "w"
-            "bicycling" -> "b"
-            "transit" -> "r"
-            "driving" -> "d"
-            else -> null
-        }
-        val nav = Intent(
-            Intent.ACTION_VIEW,
-            Uri.parse("google.navigation:q=${Uri.encode(dest)}" + (m?.let { "&mode=$it" } ?: "")),
-        )
-        val intent = if (resolves(nav)) nav else Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=${Uri.encode(dest)}"))
-        return intentStep(intent, ToolTexts.navDesc(dest), ToolTexts.navigating(dest))
-    }
-
-    private fun openSettings(page: String): PreparedStep {
-        val action = when (page) {
-            "wifi" -> Settings.ACTION_WIFI_SETTINGS
-            "bluetooth" -> Settings.ACTION_BLUETOOTH_SETTINGS
-            "display" -> Settings.ACTION_DISPLAY_SETTINGS
-            "battery" -> Settings.ACTION_BATTERY_SAVER_SETTINGS
-            "sound" -> Settings.ACTION_SOUND_SETTINGS
-            "apps" -> Settings.ACTION_APPLICATION_SETTINGS
-            "notifications" -> Settings.ACTION_APP_NOTIFICATION_SETTINGS
-            "location" -> Settings.ACTION_LOCATION_SOURCE_SETTINGS
-            "data" -> Settings.ACTION_DATA_USAGE_SETTINGS
-            else -> Settings.ACTION_SETTINGS
-        }
-        var intent = Intent(action)
-        if (page == "notifications") {
-            intent.putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName)
-            if (!resolves(intent)) intent = Intent(Settings.ACTION_SETTINGS)
-        }
-        return intentStep(intent, ToolTexts.settingsDesc(page), ToolTexts.settingsDone(page))
-    }
-
-    private fun remind(text: String, at: LocalDateTime, now: LocalDateTime): PreparedStep {
-        if (!at.isAfter(now)) return PreparedStep.Unavailable(ToolTexts.TIME_PASSED)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) !=
-            PackageManager.PERMISSION_GRANTED
-        ) {
-            return PreparedStep.Unavailable(ToolTexts.NEED_NOTIFICATIONS, Manifest.permission.POST_NOTIFICATIONS)
-        }
-        return PreparedStep.Ready(ToolTexts.remindDesc(text, at), needsConfirm = false) {
-            if (reminders().schedule(text, at, now)) ToolTexts.remindDone(at) else ToolTexts.TIME_PASSED
-        }
-    }
-
-    private suspend fun findStep(query: String, folder: String?, kind: String?): PreparedStep =
-        when (val r = withContext(io) { findFiles.find(query, folder, kind) }) {
-            FindResult.NeedsPermission ->
-                PreparedStep.Unavailable(ToolTexts.NEED_ALL_FILES, Manifest.permission.MANAGE_EXTERNAL_STORAGE)
-            is FindResult.Found -> PreparedStep.Ready(ToolTexts.findDesc(query), needsConfirm = false) {
-                describeFound(query, r.files)
-            }
-        }
-
-    /** open_file: a photo, video, audio file or PDF in shared storage, shown in its viewer. */
-    private fun openStep(path: String): PreparedStep {
-        val file = gateSharedFile(path, sharedRoot()) ?: return PreparedStep.Unavailable(ToolTexts.NOT_SHARED)
-        if (!file.isFile) return PreparedStep.Unavailable(ToolTexts.FILE_NOT_FOUND)
-        val mime = viewableMime(file.name) ?: return PreparedStep.Unavailable(ToolTexts.CANT_OPEN_KIND)
-        return PreparedStep.Ready(ToolTexts.openDesc(file.path), needsConfirm = false) {
-            if (openFile(file, mime)) ToolTexts.opened(file.path) else ToolTexts.NO_APP_FOR_INTENT
-        }
-    }
-
-    private suspend fun readStep(path: String): PreparedStep =
-        when (val r = withContext(io) { readFile.read(path) }) {
-            is ReadResult.Text -> PreparedStep.Ready(ToolTexts.readDesc(path), needsConfirm = false) {
-                if (r.truncated) r.text + ToolTexts.TRUNCATED else r.text
-            }
-            ReadResult.Blocked -> PreparedStep.Unavailable(ToolTexts.NOT_SHARED)
-            ReadResult.NotFound -> PreparedStep.Unavailable(ToolTexts.FILE_NOT_FOUND)
-            ReadResult.TooLarge -> PreparedStep.Unavailable(ToolTexts.PDF_TOO_LARGE)
-            ReadResult.NeedsPermission ->
-                PreparedStep.Unavailable(ToolTexts.NEED_ALL_FILES, Manifest.permission.MANAGE_EXTERNAL_STORAGE)
-            is ReadResult.Unsupported -> PreparedStep.Unavailable(
-                if (path.endsWith(".pdf", ignoreCase = true)) ToolTexts.NO_PDF_TEXT else ToolTexts.unsupportedFile(r.reason),
-            )
-        }
-
-    /** Always a confirm card; Shizuku if granted, else the settings page. Never asks Shizuku without a tap. */
-    private fun toggleStep(setting: String, on: Boolean): PreparedStep {
-        val label = toggleLabel(setting)
-        return when (shizuku.state()) {
-            ShizukuState.READY -> PreparedStep.Ready(ToolTexts.toggleDesc(label, on), needsConfirm = true) {
-                val ok = withContext(io) { shizuku.run(toggleCommand(setting, on)) }
-                if (ok) ToolTexts.toggleDone(label, on) else ToolTexts.toggleFailed(label)
-            }
-            ShizukuState.NOT_GRANTED -> PreparedStep.Unavailable(ToolTexts.shizukuNotGranted(label), SHIZUKU_PERMISSION)
-            ShizukuState.UNAVAILABLE -> intentStep(
-                toggleSettingsIntent(setting),
-                ToolTexts.toggleSettingsDesc(label, on),
-                ToolTexts.toggleSettingsDone(label, on),
-                needsConfirm = true,
-            )
-        }
-    }
-
-    /** Unavailable if nothing handles [intent]; otherwise a step that starts it as a new task. */
-    private fun intentStep(intent: Intent, description: String, done: String, needsConfirm: Boolean = false): PreparedStep {
-        if (!resolves(intent)) return PreparedStep.Unavailable(ToolTexts.NO_APP_FOR_INTENT)
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        return PreparedStep.Ready(description, needsConfirm) {
-            try {
-                ctx.startActivity(intent)
-                done
-            } catch (_: ActivityNotFoundException) {
-                ToolTexts.NO_APP_FOR_INTENT
-            } catch (_: SecurityException) {
-                ToolTexts.NO_APP_FOR_INTENT
-            }
-        }
-    }
-
-    private fun resolves(intent: Intent) = intent.resolveActivity(ctx.packageManager) != null
-
-    private fun millis(t: LocalDateTime) = t.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
-
-    private companion object {
-        const val MAX_TIMER_SECONDS = 86_400
-        const val MAX_LISTED_NOTES = 10
-    }
+    private fun contactStep(call: ToolCall, o: ContactOption): PreparedStep =
+        (tools[call.tool] as? ContactTool)?.forContact(call, o, env)
+            ?: PreparedStep.Unavailable(ToolTexts.invalid("${call.tool} has no contact"))
 }
 
 /** MIME type of a file open_file may show; null for anything else (apps, scripts, web pages…). */

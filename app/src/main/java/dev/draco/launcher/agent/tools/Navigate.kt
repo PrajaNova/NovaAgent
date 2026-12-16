@@ -1,0 +1,37 @@
+package dev.draco.launcher.agent.tools
+
+import dev.draco.launcher.agent.ToolCall
+import dev.draco.launcher.agent.ToolSpec
+import dev.draco.launcher.agent.exec.PreparedStep
+import dev.draco.launcher.agent.exec.ToolTexts
+import java.time.LocalDateTime
+import android.content.Intent
+import android.net.Uri
+
+object Navigate : AgentTool {
+    override val spec = ToolSpec(
+        "navigate", "Start navigation to a destination.",
+        listOf(
+            str("destination", "Place name or address"),
+            enumP("mode", "Travel mode", listOf("driving", "walking", "bicycling", "transit"), false),
+        ),
+    )
+    override val triggers = words("navigat", "direction", "route", "drive", "walk", "map", "take me", "go to")
+
+    override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
+        val dest = call.args.getValue("destination")
+        val m = when (call.args["mode"]) {
+            "walking" -> "w"
+            "bicycling" -> "b"
+            "transit" -> "r"
+            "driving" -> "d"
+            else -> null
+        }
+        val nav = Intent(
+            Intent.ACTION_VIEW,
+            Uri.parse("google.navigation:q=${Uri.encode(dest)}" + (m?.let { "&mode=$it" } ?: "")),
+        )
+        val intent = if (env.resolves(nav)) nav else Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=${Uri.encode(dest)}"))
+        return env.intentStep(intent, ToolTexts.navDesc(dest), ToolTexts.navigating(dest))
+    }
+}
