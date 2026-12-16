@@ -219,7 +219,7 @@ class HomeViewModelVoiceTest {
             kokoroFactory = { _, _, _ -> tts },
             systemTtsFactory = { _ -> tts },
             audioSinkFactory = { sink },
-            micFactory = { mic },
+            micFactory = { _, _ -> mic },
             fallback = fallback,
             hasMicPermission = { true },
             requestMicPermission = {},

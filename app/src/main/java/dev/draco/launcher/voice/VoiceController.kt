@@ -173,7 +173,7 @@ class VoiceController internal constructor(
     private val kokoroFactory: (File, Int, Float) -> TtsEngine,
     private val systemTtsFactory: (Float) -> TtsEngine,
     private val audioSinkFactory: () -> AudioSink,
-    private val micFactory: (echoCancel: Boolean) -> MicStream,
+    private val micFactory: (echoCancel: Boolean, noiseReduction: Boolean) -> MicStream,
     private val fallback: VoiceFallback,
     private val hasMicPermission: () -> Boolean,
     private val requestMicPermission: () -> Unit,
@@ -207,7 +207,9 @@ class VoiceController internal constructor(
         kokoroFactory = { dir, speakerId, speed -> KokoroTts(dir, speakerId = speakerId, speed = speed) },
         systemTtsFactory = { speed -> SystemTts(context.applicationContext, speed = speed) },
         audioSinkFactory = { AudioTrackSink(context.applicationContext) },
-        micFactory = { echoCancel -> MicCapture(context.applicationContext, echoCancel = echoCancel) },
+        micFactory = { echoCancel, noiseReduction ->
+            MicCapture(context.applicationContext, echoCancel = echoCancel, noiseReduction = noiseReduction)
+        },
         fallback = SystemVoiceFallback(context.applicationContext),
         hasMicPermission = hasMicPermission,
         requestMicPermission = requestMicPermission,
@@ -275,6 +277,7 @@ class VoiceController internal constructor(
     private var kokoroDir: File? = null
     private var kokoroSpeakerId: Int = 0
     private var kokoroSpeed: Float = 1.0f
+    private var playerGapMs: Int = -1
     private var systemTts: TtsEngine? = null
     private var systemTtsSpeed: Float = 1.0f
     private var sink: AudioSink? = null
@@ -603,7 +606,9 @@ class VoiceController internal constructor(
         timeoutMs: Long?,
     ) {
         val echoCancel = shouldUseEchoCancel()
-        val mic = micFactory(echoCancel)
+        val captureSettings = host?.currentSettings() ?: LauncherSettings()
+        val endSilenceMs = ListenSensitivity.fromName(captureSettings.voiceListenSensitivity).endSilenceMs
+        val mic = micFactory(echoCancel, captureSettings.voiceNoiseReduction)
         val transcriber = LiveTranscriber(currentStt, scope, clockMs = clockMs)
         var speechStarted = false
         var inHangover = false
@@ -626,7 +631,7 @@ class VoiceController internal constructor(
 
         val detectorFlow = flow {
             vadMutex.withLock {
-                val detector = SpeechDetector(vad)
+                val detector = SpeechDetector(vad, endSilenceMs = endSilenceMs, maxUtteranceMs = VoiceTuning.MAX_UTTERANCE_MS)
                 detector.reset()
                 var localSpeechStarted = false
                 var localInHangover = false
@@ -1135,7 +1140,12 @@ class VoiceController internal constructor(
 
                 val kokoroReadyDir = if (preferFallback) null else models.ready(VoiceModelId.TTS_KOKORO_EN)
                 if (kokoroReadyDir != null) {
-                    val speechPlayer = ensurePlayer(kokoroReadyDir, settings.voiceSpeakerId, settings.voiceSpeed)
+                    val speechPlayer = ensurePlayer(
+                        kokoroReadyDir,
+                        settings.voiceSpeakerId,
+                        settings.voiceSpeed,
+                        VoicePacing.fromName(settings.voicePacing).gapMs,
+                    )
                     levelWatcherJob = launch {
                         speechPlayer.level.collect { _outputLevel.value = it }
                     }
@@ -1281,7 +1291,7 @@ class VoiceController internal constructor(
             } catch (_: Throwable) {
                 return@launch
             }
-            val mic = micFactory(true)
+            val mic = micFactory(true, host?.currentSettings()?.voiceNoiseReduction ?: true)
             val monitorFlow = flow {
                 vadMutex.withLock {
                     val detector = SpeechDetector(vad)
@@ -1400,7 +1410,18 @@ class VoiceController internal constructor(
         (old as? WhisperStt)?.release()
     }
 
-    private fun ensurePlayer(kokoroReadyDir: File, speakerId: Int, speed: Float): SpeechPlayer {
+    /**
+     * Speak a short fixed sample through the current voice, speed and pacing so Settings can audition a
+     * choice without running a real turn. No-op (returns) when the Kokoro model is not downloaded.
+     */
+    suspend fun previewVoice() {
+        val dir = models.ready(VoiceModelId.TTS_KOKORO_EN) ?: return
+        val s = host?.currentSettings() ?: LauncherSettings()
+        val speechPlayer = ensurePlayer(dir, s.voiceSpeakerId, s.voiceSpeed, VoicePacing.fromName(s.voicePacing).gapMs)
+        speechPlayer.speakStreaming(flowOf(VOICE_PREVIEW_SAMPLE), maxSentences = 4, maxSeconds = 12f)
+    }
+
+    private fun ensurePlayer(kokoroReadyDir: File, speakerId: Int, speed: Float, gapMs: Int): SpeechPlayer {
         if (kokoroDir != kokoroReadyDir ||
             kokoroSpeakerId != speakerId ||
             kokoroSpeed != speed ||
@@ -1420,8 +1441,11 @@ class VoiceController internal constructor(
             if (oldSys is SystemTts) scope.launch { oldSys.release() }
         }
         val existing = player
-        if (existing != null) return existing
+        // The gap is a SpeechPlayer construction param, so a pacing change rebuilds the player (the shared
+        // sink and the injected audio dispatcher are kept, so nothing native leaks).
+        if (existing != null && playerGapMs == gapMs) return existing
         val audioSink = sink ?: audioSinkFactory().also { sink = it }
+        playerGapMs = gapMs
         return SpeechPlayer(
             engines = { lang ->
                 when (lang) {
@@ -1433,6 +1457,7 @@ class VoiceController internal constructor(
                 }
             },
             sink = audioSink,
+            gapMs = gapMs,
             synthDispatcher = synthDispatcher,
             customAudioDispatcher = audioDispatcher,
         ).also { player = it }
@@ -1548,6 +1573,7 @@ class VoiceController internal constructor(
         const val TALK_SILENCE_TIMEOUT_MS = 20_000L
         const val THINKING_TIMEOUT_MS = 120_000L
         const val MAX_EMPTY_TALK_TRANSCRIPTS = 3
+        const val VOICE_PREVIEW_SAMPLE = "Here's how I'll sound. I'll pause between sentences, like this."
         const val SINGLE_MAX_SENTENCES = 4
         const val SINGLE_MAX_SECONDS = 30f
         const val TALK_MAX_SENTENCES = 6

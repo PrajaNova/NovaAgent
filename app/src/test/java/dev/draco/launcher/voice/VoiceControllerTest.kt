@@ -144,7 +144,8 @@ class VoiceControllerTest {
         fun emitSpeechAndSilence(
             ch: Channel<FloatArray> = latestChannel!!,
             speechFrames: Int = 4,
-            silenceFrames: Int = 24,
+            // Enough trailing silence to end a turn at the longest listening sensitivity (PATIENT, 1600 ms).
+            silenceFrames: Int = 50,
         ) {
             repeat(speechFrames) { ch.trySend(FloatArray(512) { 0.5f }) }
             repeat(silenceFrames) { ch.trySend(FloatArray(512) { 0f }) }
@@ -283,7 +284,7 @@ class VoiceControllerTest {
         kokoroFactory = { _, _, _ -> tts },
         systemTtsFactory = { _ -> tts },
         audioSinkFactory = { sink },
-        micFactory = { mic },
+        micFactory = { _, _ -> mic },
         fallback = fallback,
         hasMicPermission = hasPerm,
         requestMicPermission = onRequestPerm,
@@ -293,6 +294,18 @@ class VoiceControllerTest {
         vadDispatcher = dispatcher,
         clockMs = { testScheduler.currentTime },
     )
+
+    @Test
+    fun previewVoiceSpeaksASampleThroughTheCurrentVoice() = runTest(dispatcher) {
+        val tts = FakeTtsEngine()
+        val vc = controller(tts = tts)
+        vc.previewVoice()
+        runCurrent()
+        assertEquals(
+            listOf("Here's how I'll sound.", "I'll pause between sentences, like this."),
+            tts.spoken.toList(),
+        )
+    }
 
     @Test
     fun tapToListeningToSpeechToThinkingToSpeakingToIdle() = runTest(dispatcher) {
@@ -339,9 +352,9 @@ class VoiceControllerTest {
         vc.tapMic()
         runCurrent()
 
-        // 3 speech frames -> SpeechStart & partial decode #1, then 22 silence frames -> SpeechEnding + SpeechEnd.
+        // 3 speech frames -> SpeechStart & partial decode #1, then 50 silence frames -> SpeechEnding + SpeechEnd.
         // Because nothing new was spoken after the partial, finish() must reuse it without a 2nd decode.
-        mic.emitSpeechAndSilence(ch, speechFrames = 3, silenceFrames = 22)
+        mic.emitSpeechAndSilence(ch, speechFrames = 3, silenceFrames = 50)
         runCurrent()
 
         assertEquals(listOf("yes"), host.submitted)
@@ -519,7 +532,7 @@ class VoiceControllerTest {
             kokoroFactory = { _, _, _ -> tts },
             systemTtsFactory = { _ -> tts },
             audioSinkFactory = { sink },
-            micFactory = { mic },
+            micFactory = { _, _ -> mic },
             fallback = FakeFallback(),
             hasMicPermission = { true },
             requestMicPermission = {},
@@ -565,7 +578,7 @@ class VoiceControllerTest {
         val chTooSoon = mic.queueChannel()
         vc.tapMic(); runCurrent()
         advanceTimeBy(100)
-        mic.emitSpeechAndSilence(chTooSoon, speechFrames = 3, silenceFrames = 22)
+        mic.emitSpeechAndSilence(chTooSoon, speechFrames = 3, silenceFrames = 50)
         runCurrent()
         assertTrue(host.confirmed.isEmpty())
 
@@ -677,7 +690,7 @@ class VoiceControllerTest {
         runCurrent()
         // Card changes mid-utterance to "card-B"!
         host.visibleCard = VisibleVoiceCard.Confirm(turnId = 2L, cardId = "card-B", shownAtMs = 0L, voiceConfirmable = true)
-        repeat(24) { ch.trySend(FloatArray(512) { 0f }) }
+        repeat(50) { ch.trySend(FloatArray(512) { 0f }) }
         runCurrent()
 
         assertTrue(host.confirmed.isEmpty())
@@ -1039,7 +1052,7 @@ class VoiceControllerTest {
             kokoroFactory = { _, _, _ -> FakeTtsEngine() },
             systemTtsFactory = { _ -> FakeTtsEngine() },
             audioSinkFactory = { FakeSink() },
-            micFactory = { mic },
+            micFactory = { _, _ -> mic },
             fallback = FakeFallback(),
             hasMicPermission = { true },
             requestMicPermission = {},
@@ -1094,7 +1107,7 @@ class VoiceControllerTest {
             kokoroFactory = { _, _, _ -> throw AssertionError("boom speak") },
             systemTtsFactory = { _ -> FakeTtsEngine() },
             audioSinkFactory = { FakeSink() },
-            micFactory = { mic },
+            micFactory = { _, _ -> mic },
             fallback = FakeFallback(),
             hasMicPermission = { true },
             requestMicPermission = {},
@@ -1229,7 +1242,7 @@ class VoiceControllerTest {
         repeat(4) { ch2.trySend(FloatArray(512) { 0.5f }) }
         runCurrent()
         host.visibleCard = VisibleVoiceCard.Confirm(turnId = 2L, cardId = "c2", shownAtMs = 0L, voiceConfirmable = true)
-        repeat(24) { ch2.trySend(FloatArray(512) { 0f }) }
+        repeat(50) { ch2.trySend(FloatArray(512) { 0f }) }
         runCurrent()
         assertEquals("Tap the card", vc.message.value)
     }
@@ -1332,7 +1345,7 @@ class VoiceControllerTest {
             kokoroFactory = { _, _, _ -> FakeTtsEngine() },
             systemTtsFactory = { _ -> FakeTtsEngine() },
             audioSinkFactory = { gatingSink },
-            micFactory = { mic },
+            micFactory = { _, _ -> mic },
             fallback = FakeFallback(),
             hasMicPermission = { true },
             requestMicPermission = {},
@@ -1469,7 +1482,7 @@ class VoiceControllerTest {
             kokoroFactory = { _, _, _ -> FakeTtsEngine() },
             systemTtsFactory = { _ -> FakeTtsEngine() },
             audioSinkFactory = { FakeSink() },
-            micFactory = { mic },
+            micFactory = { _, _ -> mic },
             fallback = FakeFallback(),
             hasMicPermission = { true },
             requestMicPermission = {},
@@ -1742,7 +1755,7 @@ class VoiceControllerTest {
             },
             systemTtsFactory = { _ -> tts },
             audioSinkFactory = { FakeSink() },
-            micFactory = { FakeMic() },
+            micFactory = { _, _ -> FakeMic() },
             fallback = FakeFallback(),
             hasMicPermission = { true },
             requestMicPermission = {},
@@ -1809,7 +1822,7 @@ class VoiceControllerTest {
             kokoroFactory = { _, _, _ -> tts },
             systemTtsFactory = { _ -> tts },
             audioSinkFactory = { gatingSink },
-            micFactory = { mic },
+            micFactory = { _, _ -> mic },
             fallback = FakeFallback(),
             hasMicPermission = { true },
             requestMicPermission = {},
