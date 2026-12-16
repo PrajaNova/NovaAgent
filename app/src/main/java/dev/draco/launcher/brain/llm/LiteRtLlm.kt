@@ -11,6 +11,8 @@ import com.google.ai.edge.litertlm.ConversationConfig
 import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
 import com.google.ai.edge.litertlm.ExperimentalApi
+import com.google.ai.edge.litertlm.ExperimentalFlags
+import com.google.ai.edge.litertlm.LogSeverity
 import com.google.ai.edge.litertlm.Message
 import com.google.ai.edge.litertlm.MessageCallback
 import com.google.ai.edge.litertlm.SamplerConfig
@@ -43,7 +45,19 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
-enum class LlmBackend { GPU, CPU }
+enum class LlmBackend { NPU, GPU, CPU }
+
+/**
+ * SoCs the LiteRT-LM NPU page lists with NPU model builds (Qualcomm SM8750/SM8650/SM8550, MediaTek MT6989/MT6991).
+ * NPU models are per-SoC files whose name carries the SoC (`..._sm8750.litertlm`); a generic model is never
+ * tried on the NPU. ponytail: Google Tensor files are named differently and not covered yet.
+ */
+object NpuSupport {
+    private val SOCS = setOf("sm8750", "sm8650", "sm8550", "mt6989", "mt6991")
+
+    /** [socModel] (`Build.SOC_MODEL`) lowercased when it has an NPU path, else null. */
+    fun socFor(socModel: String): String? = socModel.lowercase().takeIf { it in SOCS }
+}
 
 /** A loaded native model on one backend. [generate] is cold and cancellable; [close] frees it. */
 interface LlmEngine : AutoCloseable {
@@ -85,6 +99,8 @@ class LiteRtLlm(
     private val log: (String) -> Unit = { Log.w(TAG, it) },
     private val timingLog: (String) -> Unit = { Log.i(TIMING_TAG, it) },
     private val clock: () -> Long = System::nanoTime,
+    /** From [NpuSupport.socFor]; null (the default) means this device never tries the NPU. */
+    private val npuSoc: String? = null,
 ) : LocalLlm {
     @Volatile private var engine: LlmEngine? = null
     @Volatile private var active: LlmBackend? = null
@@ -99,8 +115,9 @@ class LiteRtLlm(
         if (engine != null) return@withContext
         if (!file.isFile) throw LlmError.NotDownloaded()
         var failure: Throwable? = null
-        var failedOn = backends.first()
-        for (b in backends) {
+        val order = if (npuSoc != null && npuSoc in file.name.lowercase()) listOf(LlmBackend.NPU) + backends else backends
+        var failedOn = order.first()
+        for (b in order) {
             try {
                 val created = factory.create(file, b, contextTokens)
                 active = b
@@ -200,15 +217,20 @@ private const val TIMING_TAG = "DracoTiming"
 /** The real factory: a LiteRT-LM [Engine] per backend, with GPU program caching in [cacheDir]. */
 class LiteRtEngineFactory(
     private val cacheDir: File,
+    private val nativeLibraryDir: String? = null,
     private val native: CoroutineDispatcher,
     private val log: (String) -> Unit = { Log.w(TAG, it) },
 ) : LlmEngineFactory {
     override fun create(file: File, backend: LlmBackend, contextTokens: Int): LlmEngine {
         val be = when (backend) {
+            LlmBackend.NPU -> if (nativeLibraryDir != null) Backend.NPU(nativeLibraryDir) else Backend.NPU()
             LlmBackend.GPU -> Backend.GPU()
             LlmBackend.CPU -> Backend.CPU()
         }
+        Engine.setNativeMinLogSeverity(LogSeverity.ERROR) // hides the per-tensor kv_cache warnings
         cacheDir.mkdirs()
+        // Multi-token prediction: the doc recommends it for all tasks on the GPU backend; set before initialize().
+        ExperimentalFlags.enableSpeculativeDecoding = backend == LlmBackend.GPU
         val engine = Engine(
             EngineConfig(modelPath = file.path, backend = be, maxNumTokens = contextTokens, cacheDir = cacheDir.path),
         )

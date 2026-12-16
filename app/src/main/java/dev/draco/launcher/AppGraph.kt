@@ -4,6 +4,7 @@ import dev.draco.launcher.agent.tools.RealShizuku
 import dev.draco.launcher.agent.tools.ShizukuAccess
 import android.app.ActivityManager
 import android.app.Application
+import android.os.Build
 import android.os.Debug
 import android.util.Log
 import androidx.datastore.preferences.preferencesDataStore
@@ -54,6 +55,7 @@ import dev.draco.launcher.brain.dialect.dialect
 import dev.draco.launcher.brain.llm.LiteRtEngineFactory
 import dev.draco.launcher.brain.llm.LiteRtLlm
 import dev.draco.launcher.brain.llm.MemoryGate
+import dev.draco.launcher.brain.llm.NpuSupport
 import dev.draco.launcher.brain.llm.ModelSlot
 import java.io.File
 import java.util.concurrent.Executors
@@ -312,7 +314,11 @@ object AppGraph {
             slotFactory = {
                 ModelSlot(
                     modelFile = { llmModels.readyFile(modelRegistry.active.first().id) },
-                    llm = LiteRtLlm(LiteRtEngineFactory(File(app.cacheDir, "litertlm"), llmNative), llmNative),
+                    llm = LiteRtLlm(
+                        LiteRtEngineFactory(File(app.cacheDir, "litertlm"), app.applicationInfo.nativeLibraryDir, llmNative),
+                        llmNative,
+                        npuSoc = NpuSupport.socFor(Build.SOC_MODEL),
+                    ),
                     scope = agentScope,
                     foreground = appForeground, // read under slotLock (the getter holds it)
                     gate = { file ->

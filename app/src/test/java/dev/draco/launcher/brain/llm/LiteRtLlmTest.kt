@@ -37,13 +37,18 @@ class LiteRtLlmTest {
 
     private val logs = mutableListOf<String>()
 
-    private fun TestScope.llm(factory: LlmEngineFactory, contextTokens: Int = LiteRtLlm.DEFAULT_CONTEXT_TOKENS) =
+    private fun TestScope.llm(
+        factory: LlmEngineFactory,
+        contextTokens: Int = LiteRtLlm.DEFAULT_CONTEXT_TOKENS,
+        npuSoc: String? = null,
+    ) =
         LiteRtLlm(
             factory,
             native = StandardTestDispatcher(testScheduler),
             contextTokens = contextTokens,
             log = { logs += it },
             timingLog = { timings += it },
+            npuSoc = npuSoc,
         )
 
     private val timings = mutableListOf<String>()
@@ -58,6 +63,49 @@ class LiteRtLlmTest {
         assertEquals(1, timings.size)
         assertTrue(timings[0], timings[0].startsWith("gen backend=GPU "))
         assertTrue(timings[0], timings[0].endsWith("outcome=done"))
+    }
+
+    @Test
+    fun npuIsTriedFirstOnlyWhenTheSocIsSupportedAndTheFileIsBuiltForIt() = runTest {
+        val npuModel = File.createTempFile("gemma_sm8750_", ".litertlm").apply { writeText("model") }
+        try {
+            val factory = FakeEngineFactory()
+            val llm = llm(factory, npuSoc = "sm8750")
+            llm.load(npuModel)
+            assertEquals("NPU", llm.backend)
+            assertEquals(listOf(LlmBackend.NPU), factory.attempts)
+        } finally {
+            npuModel.delete()
+        }
+    }
+
+    @Test
+    fun aGenericModelNeverTriesNpuEvenOnASupportedSoc() = runTest {
+        val factory = FakeEngineFactory()
+        llm(factory, npuSoc = "sm8750").load(model)
+        assertEquals(listOf(LlmBackend.GPU), factory.attempts)
+    }
+
+    @Test
+    fun npuFailureFallsBackToGpu() = runTest {
+        val npuModel = File.createTempFile("gemma_sm8750_", ".litertlm").apply { writeText("model") }
+        try {
+            val factory = FakeEngineFactory(failures = mapOf(LlmBackend.NPU to RuntimeException("no dispatch lib")))
+            val llm = llm(factory, npuSoc = "sm8750")
+            llm.load(npuModel)
+            assertEquals("GPU", llm.backend)
+            assertEquals(listOf(LlmBackend.NPU, LlmBackend.GPU), factory.attempts)
+        } finally {
+            npuModel.delete()
+        }
+    }
+
+    @Test
+    fun npuSocListHasTheDocumentedChipsOnly() {
+        assertEquals("sm8750", NpuSupport.socFor("SM8750"))
+        assertEquals("mt6991", NpuSupport.socFor("MT6991"))
+        assertEquals(null, NpuSupport.socFor("SM8450")) // Galaxy S22 Ultra: no NPU path
+        assertEquals(null, NpuSupport.socFor(""))
     }
 
     @Test
