@@ -88,6 +88,7 @@ object ToolTexts {
     const val DEVICE_INFO = "Check battery and storage"
     const val NO_VISION = "I can't look inside pictures with the current model, so I can only filter by name, date and kind"
     const val DELETE_NEEDS_FILTER = "Say which files to delete, for example screenshots or a file name"
+    const val ONLY_MEDIA_TRASH = "I can only move photos, videos and audio to the trash, not other kinds of files"
     const val NOTHING_TO_DELETE = "No files matched, so nothing to delete"
     const val BAD_FIND_DATE = "Can't search that: period must be today, yesterday, last_7_days or last_30_days, and date must be yyyy-MM-dd"
 

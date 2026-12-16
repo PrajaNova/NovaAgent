@@ -1491,7 +1491,10 @@ class HomeViewModel(
         private const val USER_CANCELLED = "User cancelled"
         private const val TOOL_FAILED_TEXT = "Something went wrong"
         private const val NO_REPLY_TEXT = "No reply"
-        private val AGENT_CONFIRM_TOOLS = setOf("phone_call", "message", "delete_note", "toggle")
+        private val AGENT_CONFIRM_TOOLS = setOf(
+            "phone_call", "message", "delete_note", "toggle",
+            "delete_files", "send_email", "reply_notification", "screen_tap", "screen_type",
+        )
 
         /** After cancel(), give the engine this long to end the flow before dropping the collector. */
         private const val STOP_BACKSTOP_MS = 5_000L

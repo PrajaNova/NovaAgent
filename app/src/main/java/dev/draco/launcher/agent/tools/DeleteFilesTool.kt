@@ -1,6 +1,7 @@
 package dev.draco.launcher.agent.tools
 
 import android.Manifest
+import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.provider.MediaStore
@@ -13,6 +14,7 @@ import dev.draco.launcher.agent.exec.PreparedStep
 import dev.draco.launcher.agent.exec.ToolTexts
 import dev.draco.launcher.ui.chat.formatFileSize
 import java.io.File
+import java.net.URLConnection
 import java.time.LocalDateTime
 import java.time.ZoneId
 import kotlinx.coroutines.withContext
@@ -49,12 +51,15 @@ object DeleteFilesTool : AgentTool {
         val found = withContext(env.io) {
             env.findFiles.find(query, call.args["folder"], kind, window.sinceMs, window.untilMs, MAX_DELETE, MAX_DELETE)
         }
-        val files = when (found) {
+        val all = when (found) {
             FindResult.NeedsPermission ->
                 return PreparedStep.Unavailable(ToolTexts.NEED_ALL_FILES, Manifest.permission.MANAGE_EXTERNAL_STORAGE)
             is FindResult.Found -> found.files
         }
-        if (files.isEmpty()) return PreparedStep.Unavailable(ToolTexts.NOTHING_TO_DELETE)
+        if (all.isEmpty()) return PreparedStep.Unavailable(ToolTexts.NOTHING_TO_DELETE)
+        // Android's trash only covers photos, videos and audio; other files can't be moved to it.
+        val files = all.filter { trashable(it.mime) }
+        if (files.isEmpty()) return PreparedStep.Unavailable(ToolTexts.ONLY_MEDIA_TRASH)
         val what = listOfNotNull(kind?.let { it + "s" }, query.ifEmpty { null }, call.args["date"] ?: call.args["period"]?.replace('_', ' '))
             .joinToString(" ").ifEmpty { "files" }
         return PreparedStep.Ready(
@@ -67,17 +72,32 @@ object DeleteFilesTool : AgentTool {
     }
 }
 
+internal fun trashable(mime: String) = mime.startsWith("image/") || mime.startsWith("video/") || mime.startsWith("audio/")
+
 /** Moves files to MediaStore's trash (kept about 30 days) rather than deleting them for good. */
 object TrashFiles {
     fun create(context: Context): (List<File>) -> Int {
         val resolver = context.applicationContext.contentResolver
         return { files ->
-            val uri = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            val vol = MediaStore.VOLUME_EXTERNAL_PRIMARY
             val values = ContentValues().apply { put(MediaStore.MediaColumns.IS_TRASHED, 1) }
             files.count { f ->
-                runCatching {
-                    resolver.update(uri, values, "${MediaStore.MediaColumns.DATA} = ?", arrayOf(f.path)) > 0
-                }.getOrDefault(false)
+                try {
+                    // Trashing only works through the specific collection, not the generic Files one.
+                    val uri = when (URLConnection.guessContentTypeFromName(f.name)?.substringBefore('/')) {
+                        "image" -> MediaStore.Images.Media.getContentUri(vol)
+                        "video" -> MediaStore.Video.Media.getContentUri(vol)
+                        "audio" -> MediaStore.Audio.Media.getContentUri(vol)
+                        else -> return@count false
+                    }
+                    // The move into the trash is only allowed on one item, so look its id up first.
+                    val id = resolver.query(uri, arrayOf(MediaStore.MediaColumns._ID), "${MediaStore.MediaColumns.DATA} = ?", arrayOf(f.path), null)
+                        ?.use { c -> if (c.moveToFirst()) c.getLong(0) else null } ?: return@count false
+                    resolver.update(ContentUris.withAppendedId(uri, id), values, null, null) > 0
+                } catch (e: Exception) {
+                    android.util.Log.w("DracoTrash", "trash failed for ${f.name}", e)
+                    false
+                }
             }
         }
     }

@@ -9,7 +9,8 @@ import dev.draco.launcher.agent.exec.PreparedStep
 import dev.draco.launcher.agent.exec.ToolTexts
 import java.time.LocalDateTime
 
-private val SCREEN_WORDS = arrayOf("screen", "tap", "click", "press", "scroll", "type in", "search for", "turn on", "turn off", "compare route", "best route", "fastest")
+/** "screen" but not "screenshot(s)": those mean files. Other tools own "turn on", "search" and "route". */
+private val SCREEN_TRIGGERS = Regex("\\b(screen(?!shot)|tap\\b|click|scroll|press|type in|compare route)", RegexOption.IGNORE_CASE)
 
 private fun needAccessibility() = PreparedStep.Unavailable(ToolTexts.NEED_ACCESSIBILITY, ACCESSIBILITY_PERMISSION)
 
@@ -20,7 +21,7 @@ object ReadScreen : AgentTool {
         "Read what is on the screen right now as a numbered list of buttons, inputs and text. Use the numbers with screen_tap and screen_type.",
         emptyList(),
     )
-    override val triggers = words(*SCREEN_WORDS)
+    override val triggers = SCREEN_TRIGGERS
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
         if (!env.screen.enabled()) return needAccessibility()
@@ -40,7 +41,7 @@ object ScreenTap : AgentTool {
         "screen_tap", "Tap item number N from the last read_screen.",
         listOf(ParamSpec("id", ParamType.INT, "Item number from read_screen")), Risk.CONFIRM,
     )
-    override val triggers = words(*SCREEN_WORDS)
+    override val triggers = SCREEN_TRIGGERS
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
         if (!env.screen.enabled()) return needAccessibility()
@@ -58,7 +59,7 @@ object ScreenType : AgentTool {
         "screen_type", "Type text into input number N from the last read_screen.",
         listOf(ParamSpec("id", ParamType.INT, "Input number from read_screen"), str("text", "What to type")), Risk.CONFIRM,
     )
-    override val triggers = words(*SCREEN_WORDS)
+    override val triggers = SCREEN_TRIGGERS
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
         if (!env.screen.enabled()) return needAccessibility()
@@ -77,7 +78,7 @@ object ScreenScroll : AgentTool {
         "screen_scroll", "Scroll the screen down (to see more) or up.",
         listOf(enumP("direction", "down or up", listOf("down", "up"))),
     )
-    override val triggers = words(*SCREEN_WORDS)
+    override val triggers = SCREEN_TRIGGERS
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
         if (!env.screen.enabled()) return needAccessibility()
@@ -93,7 +94,7 @@ object ScreenPress : AgentTool {
         "screen_press", "Press the Back or Home button.",
         listOf(enumP("button", "back or home", listOf("back", "home"))),
     )
-    override val triggers = words(*SCREEN_WORDS)
+    override val triggers = SCREEN_TRIGGERS
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
         if (!env.screen.enabled()) return needAccessibility()
