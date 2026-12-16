@@ -1,0 +1,56 @@
+package dev.draco.launcher.skills
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+class SkillCatalogTest {
+    private val known = setOf("find_files", "open_file", "device_info")
+
+    private fun md(description: String = "Find a file.", tools: String = "find_files, open_file", body: String = "1. Do it.") =
+        "---\nname: Find my file\ndescription: $description\ntools: $tools\n---\n\n$body\n\n"
+
+    @Test fun parsesFrontMatterAndBody() {
+        val s = parseSkill("find_my_file", md(), known)!!
+        assertEquals("find_my_file", s.id)
+        assertEquals("Find my file", s.name)
+        assertEquals("Find a file.", s.description)
+        assertEquals(listOf("find_files", "open_file"), s.tools)
+        assertEquals("1. Do it.", s.body)
+    }
+
+    @Test fun unknownToolIsDropped() {
+        val s = parseSkill("x", md(tools = "find_files, launch_missiles"), known)!!
+        assertEquals(listOf("find_files"), s.tools)
+    }
+
+    @Test fun missingDescriptionIsNull() {
+        assertNull(parseSkill("x", md(description = ""), known))
+    }
+
+    @Test fun bodyOver1200CharsIsNull() {
+        assertNull(parseSkill("x", md(body = "a".repeat(1201)), known))
+        assertNotNull(parseSkill("x", md(body = "a".repeat(1200)), known))
+    }
+
+    @Test fun badIdIsNull() {
+        assertNull(parseSkill("Bad Id", md(), known))
+    }
+
+    @Test fun noFrontMatterIsNull() {
+        assertNull(parseSkill("x", "just text", known))
+    }
+
+    @Test fun indexListsOneLinePerSkill() {
+        val c = SkillCatalog(listOf(parseSkill("find_my_file", md(), known)!!, parseSkill("b", md("Other."), known)!!))
+        assertEquals("- find_my_file: Find a file.\n- b: Other.", c.index())
+        assertEquals(listOf("find_my_file", "b"), c.ids)
+        assertEquals("b", c.get("b")!!.id)
+        assertNull(c.get("zzz"))
+    }
+
+    @Test fun emptyCatalogIndexIsEmpty() {
+        assertEquals("", SkillCatalog.EMPTY.index())
+    }
+}
