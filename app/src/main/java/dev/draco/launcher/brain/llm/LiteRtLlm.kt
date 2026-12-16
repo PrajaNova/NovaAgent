@@ -17,6 +17,9 @@ import com.google.ai.edge.litertlm.SamplerConfig
 import com.google.ai.edge.litertlm.ThinkingConfig
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
+import com.google.ai.edge.litertlm.OpenApiTool
+import com.google.ai.edge.litertlm.tool
+import dev.draco.launcher.agent.ToolSpec
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -370,7 +373,9 @@ private class LiteRtEngine(
                 LlmRole.MODEL -> Message.model(it.text)
             }
         },
+        tools = if (request.nativeTools) request.tools.map { tool(SpecTool(it)) } else emptyList(),
         samplerConfig = sampler(request.temperature),
+        automaticToolCalling = false,
         maxOutputToken = request.maxTokens,
         thinkingConfig = ThinkingConfig(false),
     )
@@ -389,6 +394,8 @@ private class LiteRtConversation(private val conversation: Conversation) : Nativ
             user,
             object : MessageCallback {
                 override fun onMessage(message: Message) {
+                    // SPIKE: a structured call becomes the `<tool_call>` text PhoneBrain already parses.
+                    for (c in message.toolCalls) listener.onText(nativeCallText(c.name, c.arguments))
                     listener.onText(message.contents.contents.filterIsInstance<Content.Text>().joinToString("") { it.text })
                 }
 
@@ -402,6 +409,13 @@ private class LiteRtConversation(private val conversation: Conversation) : Nativ
     override fun cancel() = conversation.cancelProcess()
 
     override fun close() = conversation.close()
+}
+
+/** SPIKE: describes one of our tools to the engine; never executed here (the app runs tools itself). */
+private class SpecTool(private val spec: ToolSpec) : OpenApiTool {
+    override fun getToolDescriptionJsonString(): String = spec.toOpenApiJson()
+
+    override fun execute(paramsJsonString: String): String = "{}"
 }
 
 private fun closeQuietly(c: AutoCloseable) {

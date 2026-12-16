@@ -30,6 +30,9 @@ data class LlmRequest(
     val maxTokens: Int = DEFAULT_MAX_TOKENS,
     val stop: List<String> = emptyList(),
     val temperature: Double = DEFAULT_TEMPERATURE,
+    /** SPIKE: when non-empty, the engine renders these with the model's own template and returns structured calls. */
+    val tools: List<dev.draco.launcher.agent.ToolSpec> = emptyList(),
+    val nativeTools: Boolean = false,
 ) {
     companion object {
         const val DEFAULT_MAX_TOKENS = 512
