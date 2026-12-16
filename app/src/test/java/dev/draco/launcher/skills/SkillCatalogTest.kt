@@ -3,6 +3,9 @@ package dev.draco.launcher.skills
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import dev.draco.launcher.agent.tools.ALL_TOOLS
+import java.io.File
 import org.junit.Test
 
 class SkillCatalogTest {
@@ -52,5 +55,22 @@ class SkillCatalogTest {
 
     @Test fun emptyCatalogIndexIsEmpty() {
         assertEquals("", SkillCatalog.EMPTY.index())
+    }
+
+    @Test fun shippedSkillsAllParse() {
+        val root = listOf(File("src/main/assets/skills"), File("app/src/main/assets/skills")).firstOrNull { it.isDirectory } ?: File("src/main/assets/skills")
+        val folders = root.listFiles { f -> f.isDirectory }.orEmpty().sortedBy { it.name }
+        assertTrue("no skill folders in ${root.absolutePath}", folders.isNotEmpty())
+        val names = ALL_TOOLS.map { it.spec.name }.toSet()
+        assertEquals(7, folders.size)
+        for (dir in folders) {
+            val file = File(dir, "SKILL.md")
+            assertTrue("${dir.name}: no SKILL.md", file.isFile)
+            val skill = parseSkill(dir.name, file.readText(), names)
+            assertNotNull("${dir.name} does not parse", skill)
+            // Every declared tool exists (parseSkill drops unknown names, so compare with the file's own list).
+            val declared = Regex("(?m)^tools:\\s*(.*)$").find(file.readText())!!.groupValues[1].split(',').map { it.trim() }.filter { it.isNotEmpty() }
+            assertEquals("${dir.name}: unknown tool names", declared, skill!!.tools)
+        }
     }
 }
