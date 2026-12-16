@@ -200,6 +200,14 @@ object AppGraph {
     val voiceController: VoiceController
         get() = voiceControllerFactory!!.value
 
+    /**
+     * Loads the reply model in the background while the user is still speaking; the first message after launch
+     * otherwise waits several seconds for it. Best effort: a failure shows up on the message itself, as before.
+     */
+    private fun warmPhoneBrain() {
+        agentScope.launch { runCatching { modelSlot.warmUp() } }
+    }
+
     fun voiceControllerIfCreated(): VoiceController? =
         voiceControllerFactory?.takeIf { it.isInitialized() }?.value
     /** All LiteRT-LM native calls run on this one thread, so an unload always finishes before a reload. */
@@ -328,7 +336,9 @@ object AppGraph {
             LlmModels(File(app.filesDir, "voice"), ResumableFetch(modelHttp, Dispatchers.IO), modelRegistry, Dispatchers.IO)
         }
         voiceControllerFactory?.takeIf { it.isInitialized() }?.value?.shutdown()
-        voiceControllerFactory = lazy { VoiceController(app, modelManager, scope) }
+        voiceControllerFactory = lazy {
+            VoiceController(app, modelManager, scope, onListeningStarted = ::warmPhoneBrain)
+        }
         synchronized(slotLock) {
             slot = null
             slotFactory = {

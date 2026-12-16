@@ -188,6 +188,11 @@ class VoiceController internal constructor(
     private val thinkingTimeoutMs: Long = THINKING_TIMEOUT_MS,
     /** Debug builds only: voice latency lines for the [AgentEngine.TIMING_LOG_TAG] log. */
     private val timingLog: ((String) -> Unit)? = null,
+    /**
+     * Called each time listening starts, so the owner can load the reply model while the user is still
+     * talking (loading it on the first message costs several seconds). Must return quickly.
+     */
+    private val onListeningStarted: () -> Unit = {},
 ) {
     constructor(
         context: Context,
@@ -198,6 +203,7 @@ class VoiceController internal constructor(
                 PackageManager.PERMISSION_GRANTED
         },
         requestMicPermission: () -> Unit = {},
+        onListeningStarted: () -> Unit = {},
     ) : this(
         models = models,
         scope = scope,
@@ -214,6 +220,7 @@ class VoiceController internal constructor(
         hasMicPermission = hasMicPermission,
         requestMicPermission = requestMicPermission,
         timingLog = if (BuildConfig.DEBUG) { msg -> Log.d(AgentEngine.TIMING_LOG_TAG, msg) } else null,
+        onListeningStarted = onListeningStarted,
     )
 
     private enum class ListenMode { TAP, HOLD, TALK }
@@ -492,6 +499,7 @@ class VoiceController internal constructor(
         if (clearMessage) _message.value = null
         _phase.value = VoicePhase.Listening
         prewarmSpeech()
+        onListeningStarted()
 
         listenJob = scope.launch {
             try {

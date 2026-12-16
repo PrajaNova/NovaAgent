@@ -273,6 +273,7 @@ class VoiceControllerTest {
         },
         tts: TtsEngine = FakeTtsEngine(),
         kokoroFactory: (File, Int, Float) -> TtsEngine = { _, _, _ -> tts },
+        onListeningStarted: () -> Unit = {},
         sink: FakeSink = FakeSink(),
         fallback: FakeFallback = FakeFallback(),
         hasPerm: () -> Boolean = { true },
@@ -296,6 +297,7 @@ class VoiceControllerTest {
         audioDispatcher = dispatcher,
         vadDispatcher = dispatcher,
         clockMs = { testScheduler.currentTime },
+        onListeningStarted = onListeningStarted,
     )
 
     @Test
@@ -339,6 +341,16 @@ class VoiceControllerTest {
         assertEquals("the 114 MB model must load once, not on every voice change", 1, modelLoads)
         // two sentences per preview: the first preview used speaker 1, the second speaker 18
         assertEquals(listOf(1, 1, 18, 18), speakersUsed)
+    }
+
+    @Test
+    fun startingToListenAsksForTheLanguageModelToLoadWhileTheUserIsStillTalking() = runTest(dispatcher) {
+        var asked = 0
+        val vc = controller(onListeningStarted = { asked++ })
+
+        vc.tapMic(); runCurrent()
+
+        assertEquals(1, asked)
     }
 
     @Test
