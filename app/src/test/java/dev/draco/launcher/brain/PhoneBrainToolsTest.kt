@@ -401,6 +401,19 @@ class PhoneBrainToolsTest {
     }
 
     @Test
+    fun aDirectTextToolsWholeResultIsTheReplyWithNoSecondModelCall() = runTest {
+        val llm = llm(
+            call("""{"name": "compare_routes", "arguments": {"destination": "Changi", "mode": "transit"}}"""),
+            listOf("Take bus 130."),
+        )
+        val routes = "Routes to Changi (Google Maps):\n• 1 hr 17 min: Bus 145\n• 1 hr 16 min: Bus 130"
+        val events = runTurn(brain(llm, registry = ToolRegistry()), "which bus goes to changi") { ToolResult(routes) }
+        settle()
+        assertEquals(routes, events.text())
+        assertEquals(1, llm.requests.size)
+    }
+
+    @Test
     fun anEmptyFindStillGoesBackToTheModelSoItCanRetryOrSayNone() = runTest {
         val llm = llm(
             call("""{"name": "find_files", "arguments": {"kind": "screenshot", "period": "today"}}"""),

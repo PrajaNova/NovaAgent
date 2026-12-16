@@ -201,8 +201,10 @@ class PhoneBrain(
                             fallbackText = if (r.isError) COULDNT else cap(r.text, MAX_RESULT_CHARS)
                             // A tool that knows its own answer (a counted list of files) speaks for itself: no second
                             // model call that could miscount, and the user sees only what the code checked.
-                            val direct = r.text.lineSequence().firstOrNull()
-                                ?.takeIf { !r.isError && registry.spec(call.tool)?.directReply == true && r.text.contains('\n') }
+                            val spec = registry.spec(call.tool)
+                            val direct = if (!r.isError && spec?.directText == true) r.text.trim().ifEmpty { null }
+                            else r.text.lineSequence().firstOrNull()
+                                ?.takeIf { !r.isError && spec?.directReply == true && r.text.contains('\n') }
                             if (direct != null) {
                                 say(direct)
                                 return@flow emit(TurnEvent.Done)
@@ -469,10 +471,10 @@ class PhoneBrain(
         private const val HEX = "0123456789abcdef"
 
         /** Card-free whatever came before: they only read, or show a photo, video, audio file or PDF. */
-        private val READ_ONLY_TOOLS = setOf("find_files", "read_file", "open_file", "list_notes", "device_info", "read_notifications", "read_screen")
+        private val READ_ONLY_TOOLS = setOf("find_files", "read_file", "open_file", "list_notes", "device_info", "read_notifications", "read_screen", "compare_routes")
 
         /** Their output is user data the model could be steered by; later actions in the turn need a card. */
-        private val TAINTING_TOOLS = setOf("find_files", "read_file", "list_notes", "read_notifications", "read_screen")
+        private val TAINTING_TOOLS = setOf("find_files", "read_file", "list_notes", "read_notifications", "read_screen", "compare_routes")
 
         /** They send data off the phone, so a phone-brain call always needs a card. */
         private val OUTWARD_TOOLS = setOf("web_search", "navigate")

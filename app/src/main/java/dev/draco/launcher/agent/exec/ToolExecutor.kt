@@ -108,6 +108,13 @@ object ToolTexts {
     fun replyDesc(n: NoticeView, text: String) = "Reply to ${n.title} on ${n.app}: $text"
     fun replied(n: NoticeView) = "Replied to ${n.title} on ${n.app}"
     fun replyFailed(app: String) = "Couldn't send the reply through $app"
+    fun chooseDestination(dest: String, places: List<String>) =
+        "Which one do you mean by \"$dest\": ${places.joinToString(", ")}?"
+    const val NO_MAPS = "Google Maps isn't available on this phone"
+    const val ROUTES_UNREADABLE = "I opened Google Maps but couldn't read the routes. Have a look at Maps."
+    fun routesDesc(dest: String) = "Check the routes to $dest in Maps"
+    fun routesFound(dest: String, options: List<String>) =
+        "Routes to $dest (Google Maps):\n" + options.joinToString("\n") { "• $it" }
     const val NEED_ACCESSIBILITY = "Turn on Draco in Settings → Accessibility so I can use other apps for you"
     const val READ_SCREEN = "Read the screen"
     const val SCREEN_DENIED = "That screen is private (payments, passwords or security), so I won't read or touch it. You do it, then tell me."

@@ -20,6 +20,8 @@ data class ToolSpec(
     val risk: Risk = Risk.SAFE,
     /** When the tool finds something, its result's first line is the reply: the app shows that, not the model's words. */
     val directReply: Boolean = false,
+    /** The whole result is written for the user and shown as the reply, with no model call to garble it (routes, times). */
+    val directText: Boolean = false,
 )
 
 data class ToolCall(val tool: String, val args: Map<String, String>)

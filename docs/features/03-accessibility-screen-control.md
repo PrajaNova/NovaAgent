@@ -76,10 +76,12 @@ Re-scoped after listing what the owner actually wants to say: most of it needs n
 - `read_notifications` / `reply_notification`: `DracoNotificationListener` keeps the last 50 notifications in memory only; replies go through the notification's own Reply action after a tap-only card showing the exact words. Needs Settings → Notification access.
 - Screen control foundation: `DracoAccessibilityService`, `ScreenOutline` (numbered, at most 40 lines of 60 chars; password fields marked, payment/security apps denied) and tools `read_screen`, `screen_tap`, `screen_type`, `screen_scroll`, `screen_press`. Tap and type need a tap on a card; `read_screen` taints the turn like other untrusted text, so later steps in that turn also need a card.
 
+- `compare_routes` (first skill, tested on the S22 Ultra): opens Google Maps directions, reads the route cards through the service and returns the options as the reply itself (`ToolSpec.directText`, so the 2B model can't garble bus numbers). Driving gives "Selected: 14 minutes via ... has tolls (6.1 km)" plus alternatives; transit gives duration, times, the bus and MRT line numbers, and when the next one leaves from which stop. If Maps asks "Choose destination" (several terminals), Draco asks the user which one and runs again with the answer. Draco returns to the front with the Home action (it is the home screen; a background app can't start its own activity).
+
 Still to do:
 
 1. Task loop with its own step budget (today `PhoneBrain.MAX_TOOL_ROUNDS` is 3), a plan card ("Open Maps → …") approved once, and a persistent Stop notification.
 2. Hand-back card for logins, OTPs and payments (feature 18), and the shared action gate (feature 11).
-3. First skill: compare routes in Maps and report the fastest. Test on the phone first; the 2,048-token window is the main risk.
+3. More skills in the same style (one tool call that drives an app and returns a ready reply). A general multi-step loop is only needed if skills can't cover what the owner asks for.
 4. Proactive WhatsApp monitoring (alert when a message arrives) needs scheduled/triggered tasks (feature 09).
 5. Tool count is 29: feature 06 (capability groups) is due soon.

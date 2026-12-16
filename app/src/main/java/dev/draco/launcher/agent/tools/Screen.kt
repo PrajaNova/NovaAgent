@@ -20,7 +20,7 @@ class OutlineLine(val id: Int, val label: String, val node: ScreenNode)
 
 sealed interface ScreenReading {
     /** [text] is the numbered outline the model reads; [lines] are what its ids refer to. */
-    class Outline(val text: String, val lines: List<OutlineLine>) : ScreenReading
+    class Outline(val text: String, val lines: List<OutlineLine>, val pkg: String = "") : ScreenReading
     class Denied(val pkg: String) : ScreenReading
     data object Empty : ScreenReading
 }
@@ -28,7 +28,7 @@ sealed interface ScreenReading {
 /** What the screen tools touch: injected so tests can fake it. */
 interface ScreenControl {
     fun enabled(): Boolean
-    fun read(): ScreenReading
+    fun read(maxLines: Int = ScreenOutline.MAX_LINES): ScreenReading
 
     /** What line [id] of the last read is (e.g. `button "Send"`), or null if it no longer exists. */
     fun describe(id: Int): String?
@@ -40,7 +40,7 @@ interface ScreenControl {
 
 object NoScreen : ScreenControl {
     override fun enabled() = false
-    override fun read(): ScreenReading = ScreenReading.Empty
+    override fun read(maxLines: Int): ScreenReading = ScreenReading.Empty
     override fun describe(id: Int): String? = null
     override fun tap(id: Int) = false
     override fun type(id: Int, text: String) = false
@@ -55,7 +55,7 @@ object NoScreen : ScreenControl {
  */
 object ScreenOutline {
     const val MAX_LINES = 40
-    const val MAX_LABEL = 60
+    const val MAX_LABEL = 160
     const val PASSWORD_MARK = "password field (the user types this)"
 
     /** Payment, wallet, banking-UPI, password-manager and security screens: never read or touched. */
@@ -67,19 +67,20 @@ object ScreenOutline {
         "com.google.android.permissioncontroller", "com.android.systemui",
     )
 
-    fun build(pkg: String, root: ScreenNode): ScreenReading {
+    fun build(pkg: String, root: ScreenNode, maxLines: Int = MAX_LINES): ScreenReading {
         if (pkg in DENIED_PACKAGES) return ScreenReading.Denied(pkg)
         val lines = ArrayList<OutlineLine>()
         fun walk(n: ScreenNode) {
-            if (lines.size >= MAX_LINES) return
+            if (lines.size >= maxLines) return
             val label = labelOf(n)
             val worthIt = n.clickable || n.editable || n.scrollable || n.password || !label.isNullOrBlank()
-            if (worthIt) lines += OutlineLine(lines.size + 1, label.orEmpty().ifBlank { kindOf(n) }, n)
+            // Apps often expose the same label twice (text and description): keep one.
+            if (worthIt && !(label != null && lines.lastOrNull()?.label == label)) lines += OutlineLine(lines.size + 1, label.orEmpty().ifBlank { kindOf(n) }, n)
             n.children.forEach(::walk)
         }
         walk(root)
         if (lines.isEmpty()) return ScreenReading.Empty
-        return ScreenReading.Outline(lines.joinToString("\n") { "${it.id}. ${kindOf(it.node)} ${quote(it)}".trimEnd() }, lines)
+        return ScreenReading.Outline(lines.joinToString("\n") { "${it.id}. ${kindOf(it.node)} ${quote(it)}".trimEnd() }, lines, pkg)
     }
 
     private fun labelOf(n: ScreenNode): String? =

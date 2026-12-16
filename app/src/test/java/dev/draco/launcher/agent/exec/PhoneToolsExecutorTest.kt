@@ -265,7 +265,7 @@ class PhoneToolsExecutorTest {
         val log = mutableListOf<String>()
         private val labels = mapOf(1 to "input \"Search\"", 2 to "button \"Fastest\"", 3 to "password field")
         override fun enabled() = on
-        override fun read(): dev.draco.launcher.agent.tools.ScreenReading = dev.draco.launcher.agent.tools.ScreenReading.Outline(
+        override fun read(maxLines: Int): dev.draco.launcher.agent.tools.ScreenReading = dev.draco.launcher.agent.tools.ScreenReading.Outline(
             "1. input \"Search\"\n2. button \"Fastest\"", emptyList(),
         )
         override fun describe(id: Int) = labels[id]

@@ -11,7 +11,7 @@ import android.net.Uri
 object Navigate : AgentTool {
     override val spec = ToolSpec(
         "navigate",
-        "Show a place on the map, find nearby places (petrol pump, ATM, cafe, hospital, pharmacy) or start directions to a destination.",
+        "Show a place on the map, find nearby places (petrol pump, ATM, cafe, hospital, pharmacy) or start turn-by-turn directions. Does not report times or which bus to take.",
         listOf(
             str("destination", "Place name or address"),
             enumP("mode", "Travel mode", listOf("driving", "walking", "bicycling", "transit"), false),

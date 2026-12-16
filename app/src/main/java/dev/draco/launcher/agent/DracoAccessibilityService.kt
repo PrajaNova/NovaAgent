@@ -35,10 +35,10 @@ class DracoAccessibilityService : AccessibilityService() {
 
         override fun enabled() = service != null
 
-        override fun read(): ScreenReading {
+        override fun read(maxLines: Int): ScreenReading {
             val s = service ?: return ScreenReading.Empty
             val root = s.rootInActiveWindow ?: return ScreenReading.Empty
-            val reading = ScreenOutline.build(root.packageName?.toString().orEmpty(), toNode(root, 0, intArrayOf(0)))
+            val reading = ScreenOutline.build(root.packageName?.toString().orEmpty(), toNode(root, 0, intArrayOf(0)), maxLines)
             lines = (reading as? ScreenReading.Outline)?.lines.orEmpty()
             return reading
         }
