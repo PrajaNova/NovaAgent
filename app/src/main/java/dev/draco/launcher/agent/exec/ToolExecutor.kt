@@ -97,7 +97,8 @@ object ToolTexts {
         if (moved == of) "Moved $moved to the trash; you can restore them from the Gallery trash" else "Moved $moved of $of to the trash; the rest couldn't be moved"
     fun emailDesc(to: String?, subject: String?) =
         "Email ${to ?: "(no recipient yet)"}" + (subject?.let { ": $it" } ?: "")
-    fun emailing(to: String?) = "Opening an email${to?.let { " to $it" } ?: ""}"
+    fun emailing(to: String?) =
+        "Opened an email draft${to?.let { " to $it" } ?: ""} in the mail app. It is NOT sent yet: the user must tap Send there."
     fun noEmailFor(who: String) = "I don't have an email address for $who. Give me the address."
     const val NEED_NOTIFICATION_ACCESS = "Allow notification access so Draco can read and answer your messages"
     fun readNoticesDesc(app: String?) = if (app == null) "Read notifications" else "Read $app notifications"
