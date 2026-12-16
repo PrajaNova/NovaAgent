@@ -19,6 +19,7 @@ import dev.draco.launcher.brain.llm.LlmRole
 import dev.draco.launcher.brain.llm.ModelSlot
 import dev.draco.launcher.brain.llm.TokenScript
 import dev.draco.launcher.brain.llm.estimatedPromptTokens
+import dev.draco.launcher.skills.Skill
 import dev.draco.launcher.skills.SkillCatalog
 import java.io.File
 import java.time.LocalDateTime
@@ -779,5 +780,82 @@ class PhoneBrainToolsTest {
         settle()
         assertTrue(llm.requests.first().tools.none { it.name == "skill_read" })
         assertFalse(llm.requests.first().system.orEmpty().contains("Skills ("))
+    }
+
+    // --- skills: declared tools join the turn; calls outside the active skill are refused ---
+
+    private val skillRegistry = ToolRegistry(tools.specs + dev.draco.launcher.agent.tools.SkillRead.spec)
+    private val skillCatalog = SkillCatalog(
+        listOf(
+            Skill("find_my_file", "Find my file", "Find a file.", listOf("device_info"), "1. Check the phone."),
+            Skill("other", "Other", "Another skill.", listOf("toggle"), "1. Toggle."),
+        ),
+    )
+    private fun readSkill(id: String) = call("""{"name": "skill_read", "arguments": {"id": "$id"}}""")
+    private fun toolNames(r: LlmRequest) = r.tools.map { it.name }
+
+    @Test
+    fun skillReadAddsDeclaredToolsToTheNextRequest() = runTest {
+        val llm = llm(readSkill("find_my_file"), listOf("Done."))
+        val events = runTurn(
+            brain(llm, registry = skillRegistry, skills = skillCatalog), "find my file",
+        ) { ToolResult("1. Check the phone.") }
+        settle()
+        assertEquals(2, llm.requests.size)
+        assertTrue(toolNames(llm.requests[0]).toString(), "skill_read" in toolNames(llm.requests[0]))
+        assertFalse(toolNames(llm.requests[0]).toString(), "device_info" in toolNames(llm.requests[0]))
+        assertTrue(toolNames(llm.requests[1]).toString(), "device_info" in toolNames(llm.requests[1]))
+        assertTrue(llm.requests[0].system.orEmpty().contains("- find_my_file: Find a file."))
+        assertEquals("Done.", events.text())
+    }
+
+    @Test
+    fun callOutsideTheActiveSkillIsRefusedAndNotRun() = runTest {
+        val llm = llm(
+            readSkill("find_my_file"),
+            call("""{"name": "toggle", "arguments": {"setting": "wifi", "state": "off"}}"""),
+            listOf("Sorry."),
+        )
+        val events = runTurn(brain(llm, registry = skillRegistry, skills = skillCatalog), "find my file")
+        settle()
+        assertEquals(listOf("skill_read"), events.requests().map { it.call.tool })
+        assertEquals(3, llm.requests.size)
+        assertTrue(llm.requests[2].user, llm.requests[2].user.contains("toggle is not part of skill find_my_file"))
+        assertEquals("Sorry.", events.text())
+    }
+
+    @Test
+    fun secondSkillReadReplacesTheActiveSkill() = runTest {
+        val llm = llm(
+            readSkill("find_my_file"),
+            readSkill("other"),
+            call("""{"name": "toggle", "arguments": {"setting": "wifi", "state": "off"}}"""),
+            call("""{"name": "device_info", "arguments": {}}"""),
+            listOf("End."),
+        )
+        val events = runTurn(brain(llm, registry = skillRegistry, skills = skillCatalog), "find my file")
+        settle()
+        // toggle (declared by the second skill) runs; device_info (the first skill's) is refused now.
+        assertEquals(listOf("skill_read", "skill_read", "toggle"), events.requests().map { it.call.tool })
+    }
+
+    @Test
+    fun declaredToolsAreSkippedWhenTheyDoNotFit() = runTest {
+        val input = "find my file"
+        val base = Prompts.toolsFor(skillRegistry.specs, input, skillCatalog)
+        val withDevice = base + skillRegistry.spec("device_info")!!
+        fun tokens(specs: List<ToolSpec>, user: String) =
+            LlmRequest(system = Prompts.system(now, specs, skillCatalog), tools = specs, user = user).estimatedPromptTokens()
+        val userDelta = tokens(base, input) - tokens(base, "")
+        assertTrue(tokens(withDevice, "") - tokens(base, "") > userDelta)
+        val ctx = tokens(base, input) + PhoneBrain.MAX_REPLY_TOKENS
+        val llm = llm(readSkill("find_my_file"), listOf("Still answers."))
+        val events = runTurn(
+            brain(llm, registry = skillRegistry, skills = skillCatalog, contextTokens = ctx, minFreeTokens = 0), input,
+        )
+        settle()
+        assertFalse(toolNames(llm.requests[1]).toString(), "device_info" in toolNames(llm.requests[1]))
+        assertEquals("Still answers.", events.text())
+        assertEquals(TurnEvent.Done, events.last())
     }
 }

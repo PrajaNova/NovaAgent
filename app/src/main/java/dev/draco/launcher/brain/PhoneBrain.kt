@@ -21,6 +21,7 @@ import dev.draco.launcher.brain.llm.LlmTurn
 import dev.draco.launcher.brain.llm.ModelSlot
 import dev.draco.launcher.brain.llm.SlotState
 import dev.draco.launcher.brain.llm.estimatedPromptTokens
+import dev.draco.launcher.skills.Skill
 import dev.draco.launcher.skills.SkillCatalog
 import java.security.MessageDigest
 import java.time.LocalDateTime
@@ -98,13 +99,15 @@ class PhoneBrain(
             emit(unavailable(LlmError.NotDownloaded()))
             return@flow
         }
-        val offered = offeredTools(now, input, history)
+        var offered = offeredTools(now, input, history)
         trace("turn=$turnId model=${modelId()} tools=${offered.joinToString(",") { it.name }}")
-        val system = Prompts.system(now, offered, skills)
+        // The skill read this turn (a second read replaces it): only its tools and skill_read may run.
+        var activeSkill: Skill? = null
         // This turn's tool exchange after the user's message: the model's call, then the result.
         val exchange = ArrayList<LlmTurn>()
-        fun request(h: List<LlmTurn>): LlmRequest =
-            if (exchange.isEmpty()) {
+        fun request(h: List<LlmTurn>): LlmRequest {
+            val system = Prompts.system(now, offered, skills)
+            return if (exchange.isEmpty()) {
                 LlmRequest(system = system, history = h, user = input, maxTokens = maxTokens, tools = offered)
             } else {
                 LlmRequest(
@@ -116,6 +119,7 @@ class PhoneBrain(
                     tools = offered,
                 )
             }
+        }
         var turns = fit(window(history), ::request) ?: run {
             emit(TurnEvent.Failed(TOO_LONG, retryable = false))
             return@flow
@@ -195,11 +199,26 @@ class PhoneBrain(
                             refused = true
                             fallbackText = COULDNT
                             "Error: $invalid"
+                        } else if (activeSkill != null && call.tool != "skill_read" && call.tool !in activeSkill.tools) {
+                            if (refused) {
+                                if (!emitted) say(COULDNT)
+                                return@flow emit(TurnEvent.Done)
+                            }
+                            refused = true
+                            fallbackText = COULDNT
+                            "Error: ${call.tool} is not part of skill ${activeSkill.id}"
                         } else {
                             val confirm = call.tool in OUTWARD_TOOLS || (tainted && call.tool !in READ_ONLY_TOOLS)
                             val r = runTool(turnId, registry.normalize(call), confirm)
                             ranTool = true
                             if (call.tool in TAINTING_TOOLS) tainted = true
+                            if (call.tool == "skill_read" && !r.isError) {
+                                skills.get(call.args["id"].orEmpty().trim())?.let { skill ->
+                                    activeSkill = skill
+                                    offered = withSkillTools(offered, skill, now)
+                                    trace("turn=$turnId skill=${skill.id} tools=${offered.joinToString(",") { it.name }}")
+                                }
+                            }
                             fallbackText = if (r.isError) COULDNT else cap(r.text, MAX_RESULT_CHARS)
                             // A tool that knows its own answer (a counted list of files) speaks for itself: no second
                             // model call that could miscount, and the user sees only what the code checked.
@@ -215,7 +234,11 @@ class PhoneBrain(
                         }
                         trace("turn=$turnId result=${result.take(160).replace("\n", "\\n")}")
                         exchange += LlmTurn(LlmRole.MODEL, replayCall(call))
-                        val limit = if (call.tool == "read_file") readLimit(::request) else MAX_RESULT_CHARS
+                        val limit = when (call.tool) {
+                            "read_file" -> readLimit(::request)
+                            "skill_read" -> SkillCatalog.MAX_BODY_CHARS
+                            else -> MAX_RESULT_CHARS
+                        }
                         exchange += LlmTurn(LlmRole.USER, cap(result, limit), tool = sanitizeMarkup(call.tool))
                         // The exchange grows: drop older chat to keep it in the window (overflow is handled below).
                         turns = fit(turns, ::request) ?: emptyList()
@@ -342,9 +365,24 @@ class PhoneBrain(
     ): List<ToolSpec> {
         val previous = history.lastOrNull { it.fromUser }?.text.orEmpty()
         var specs = Prompts.toolsFor(registry.specs, "$previous\n$input", skills)
-        fun fits() = LlmRequest(system = Prompts.system(now, specs, skills), tools = specs, user = "").estimatedPromptTokens() +
+        while (specs.isNotEmpty() && !fitsWith(now, specs)) specs = specs.dropLast(1)
+        return specs
+    }
+
+    /** True when the system prompt with [specs] leaves [minFreeTokens] for input and history after the reply. */
+    private fun fitsWith(now: LocalDateTime, specs: List<ToolSpec>) =
+        LlmRequest(system = Prompts.system(now, specs, skills), tools = specs, user = "").estimatedPromptTokens() +
             maxTokens + minFreeTokens <= contextTokens
-        while (specs.isNotEmpty() && !fits()) specs = specs.dropLast(1)
+
+    /** [offered] plus the tools [skill] declares, one at a time, only while they still fit. */
+    private fun withSkillTools(offered: List<ToolSpec>, skill: Skill, now: LocalDateTime): List<ToolSpec> {
+        var specs = offered
+        for (name in skill.tools) {
+            if (specs.any { it.name == name }) continue
+            val spec = registry.spec(name) ?: continue
+            if (!fitsWith(now, specs + spec)) break
+            specs = specs + spec
+        }
         return specs
     }
 
@@ -473,7 +511,7 @@ class PhoneBrain(
         private const val HEX = "0123456789abcdef"
 
         /** Card-free whatever came before: they only read, or show a photo, video, audio file or PDF. */
-        private val READ_ONLY_TOOLS = setOf("find_files", "read_file", "open_file", "list_notes", "device_info", "read_notifications", "read_screen", "compare_routes")
+        private val READ_ONLY_TOOLS = setOf("find_files", "read_file", "open_file", "list_notes", "device_info", "read_notifications", "read_screen", "compare_routes", "skill_read")
 
         /** Their output is user data the model could be steered by; later actions in the turn need a card. */
         private val TAINTING_TOOLS = setOf("find_files", "read_file", "list_notes", "read_notifications", "read_screen", "compare_routes")
