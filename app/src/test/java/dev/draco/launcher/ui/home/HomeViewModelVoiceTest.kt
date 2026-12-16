@@ -365,12 +365,12 @@ class HomeViewModelVoiceTest {
         val vm = vm()
         // 1. ChooseContact never approved by voice "yes"
         router.nextRoute = { _, _, _ ->
-            AgentOutcome.Actions(listOf(ToolCall("call", mapOf("who" to "Alex"))), Source.LOCAL)
+            AgentOutcome.Actions(listOf(ToolCall("phone_call", mapOf("who" to "Alex"))), Source.LOCAL)
         }
         executor.nextPrepare = {
             listOf(
                 PreparedStep.ChooseContact(
-                    ToolCall("call", mapOf("who" to "Alex")),
+                    ToolCall("phone_call", mapOf("who" to "Alex")),
                     listOf(ContactOption("Alex", "123", "mobile")),
                 ),
             )
@@ -447,7 +447,7 @@ class HomeViewModelVoiceTest {
 
         vm.submitFromVoice("agent tools"); runCurrent()
 
-        for (tool in listOf("call", "message", "delete_note")) {
+        for (tool in listOf("phone_call", "message", "delete_note")) {
             executor.nextPrepare = {
                 listOf(PreparedStep.Ready("Confirm $tool", needsConfirm = true) { "Ran $tool" })
             }
@@ -568,7 +568,7 @@ class HomeViewModelVoiceTest {
         val confirmItem = ThreadItem.AgentItem(2L, AgentCard.Confirm(listOf("Send"), emptyList(), id = 1L))
         val contactItem = ThreadItem.AgentItem(
             3L,
-            AgentCard.ChooseContact(ToolCall("call", emptyMap()), emptyList()),
+            AgentCard.ChooseContact(ToolCall("phone_call", emptyMap()), emptyList()),
         )
         val permItem = ThreadItem.AgentItem(4L, AgentCard.NeedsPermission("p", "msg", "in", 1L))
         val answerItem = ThreadItem.AgentItem(

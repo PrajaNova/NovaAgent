@@ -971,11 +971,11 @@ class HomeViewModelAgentTest {
         val vm = vm()
         val turn = send(vm, "call mom and delete note")
 
-        val callReq = ToolCall("call", mapOf("who" to "Mom"))
+        val callReq = ToolCall("phone_call", mapOf("who" to "Mom"))
         val deleteReq = ToolCall("delete_note", mapOf("id" to "1"))
         executor.nextPrepare = { calls ->
             when (calls.single().tool) {
-                "call" -> listOf(PreparedStep.Ready("Call Mom", needsConfirm = false) { "Calling Mom" })
+                "phone_call" -> listOf(PreparedStep.Ready("Call Mom", needsConfirm = false) { "Calling Mom" })
                 else -> listOf(PreparedStep.Ready("Delete note #1", needsConfirm = false) { "Note deleted" })
             }
         }
@@ -1029,7 +1029,7 @@ class HomeViewModelAgentTest {
         val r1 = CompletableDeferred<ToolResult>()
         val r2 = CompletableDeferred<ToolResult>()
         script.send(TurnEvent.ToolRequest(turn, ToolCall("message", mapOf("who" to "Mom", "text" to "hi")), r1))
-        script.send(TurnEvent.ToolRequest(turn, ToolCall("call", mapOf("who" to "Dad")), r2))
+        script.send(TurnEvent.ToolRequest(turn, ToolCall("phone_call", mapOf("who" to "Dad")), r2))
         runCurrent()
 
         vm.closeThread(); runCurrent()
@@ -1056,7 +1056,7 @@ class HomeViewModelAgentTest {
         val script = engine.script("call mom")
         val vm = vm()
         val turn = send(vm, "call mom")
-        val call = ToolCall("call", mapOf("who" to "Mom"))
+        val call = ToolCall("phone_call", mapOf("who" to "Mom"))
         val momHome = ContactOption("Mom", "555-0100", "Home")
         val momWork = ContactOption("Mom", "555-0199", "Work")
         executor.nextPrepare = { listOf(PreparedStep.ChooseContact(call, listOf(momHome, momWork))) }
@@ -1081,7 +1081,7 @@ class HomeViewModelAgentTest {
         val script = engine.script("call mom")
         val vm = vm()
         val turn = send(vm, "call mom")
-        val call = ToolCall("call", mapOf("who" to "Mom"))
+        val call = ToolCall("phone_call", mapOf("who" to "Mom"))
         var granted = false
         executor.nextPrepare = {
             if (!granted) listOf(PreparedStep.Unavailable("Allow contacts access to find people", Manifest.permission.READ_CONTACTS))
@@ -1100,7 +1100,7 @@ class HomeViewModelAgentTest {
 
         executor.nextPrepare = { listOf(PreparedStep.Unavailable("No contact called Nobody")) }
         val r2 = CompletableDeferred<ToolResult>()
-        script.send(TurnEvent.ToolRequest(turn, ToolCall("call", mapOf("who" to "Nobody")), r2)); runCurrent()
+        script.send(TurnEvent.ToolRequest(turn, ToolCall("phone_call", mapOf("who" to "Nobody")), r2)); runCurrent()
         assertEquals(ToolResult("No contact called Nobody", isError = true), r2.await())
         assertNull((vm.cardOf(turn) as AgentCard.Stream).toolCard)
     }
@@ -1109,7 +1109,7 @@ class HomeViewModelAgentTest {
         val script = engine.script("guarded tools")
         val vm = vm()
         val turn = send(vm, "guarded tools")
-        val call = ToolCall("call", mapOf("who" to "Mom"))
+        val call = ToolCall("phone_call", mapOf("who" to "Mom"))
         val momHome = ContactOption("Mom", "555-0100", "Home")
         val momWork = ContactOption("Mom", "555-0199", "Work")
         var granted = false
@@ -1205,7 +1205,7 @@ class HomeViewModelAgentTest {
         var callPhoneGranted = false
         executor.nextPrepare = { calls ->
             when (calls.single().tool) {
-                "call" -> when {
+                "phone_call" -> when {
                     !contactsGranted -> listOf(PreparedStep.Unavailable("Need contacts", Manifest.permission.READ_CONTACTS))
                     !callPhoneGranted -> listOf(PreparedStep.Unavailable("Need phone", Manifest.permission.CALL_PHONE))
                     else -> listOf(PreparedStep.Ready("Call Mom", needsConfirm = true) { "Calling Mom" })
@@ -1215,7 +1215,7 @@ class HomeViewModelAgentTest {
         }
 
         val r1 = CompletableDeferred<ToolResult>()
-        script.send(TurnEvent.ToolRequest(turn, ToolCall("call", mapOf("who" to "Mom")), r1))
+        script.send(TurnEvent.ToolRequest(turn, ToolCall("phone_call", mapOf("who" to "Mom")), r1))
         val firstPerm = (vm.cardOf(turn) as AgentCard.Stream).toolCard as AgentCard.NeedsPermission
         assertEquals(Manifest.permission.READ_CONTACTS, firstPerm.permission)
         val firstKey = autoPromptKey(vm.state.value.thread.lastOrNull { it is ThreadItem.AgentItem && it.turnId == vm.state.value.actionableTurnId } as? ThreadItem.AgentItem)
@@ -1548,7 +1548,7 @@ class HomeViewModelAgentTest {
         val r1 = CompletableDeferred<ToolResult>()
         val r2 = CompletableDeferred<ToolResult>()
         script.send(TurnEvent.ToolRequest(turn, ToolCall("message", mapOf("who" to "Mom", "text" to "hi")), r1))
-        script.send(TurnEvent.ToolRequest(turn, ToolCall("call", mapOf("who" to "Dad")), r2))
+        script.send(TurnEvent.ToolRequest(turn, ToolCall("phone_call", mapOf("who" to "Dad")), r2))
         runCurrent()
 
         val firstStream = vm.cardOf(turn) as AgentCard.Stream

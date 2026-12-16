@@ -14,7 +14,7 @@ class AllToolsTest {
     fun callAndMessageAreContactTools() {
         assertTrue(Call is ContactTool)
         assertTrue(Message is ContactTool)
-        assertEquals(setOf("call", "message"), ALL_TOOLS.filterIsInstance<ContactTool>().map { it.spec.name }.toSet())
+        assertEquals(setOf("phone_call", "message"), ALL_TOOLS.filterIsInstance<ContactTool>().map { it.spec.name }.toSet())
     }
 
     @Test

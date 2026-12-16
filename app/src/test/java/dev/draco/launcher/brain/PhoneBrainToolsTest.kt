@@ -390,7 +390,7 @@ class PhoneBrainToolsTest {
         val alarm = Prompts.schema(ToolRegistry().spec("set_alarm")!!)
         assertFalse(alarm, alarm.contains("Alarm label"))
         assertTrue("formats stay", alarm.contains("HH:mm"))
-        val call = Prompts.schema(ToolRegistry().spec("call")!!)
+        val call = Prompts.schema(ToolRegistry().spec("phone_call")!!)
         assertTrue("a non-obvious name keeps its description", call.contains("phone number"))
     }
 

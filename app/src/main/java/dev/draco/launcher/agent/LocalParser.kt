@@ -61,7 +61,7 @@ class LocalParser(
         Rule(TIMER_B) { it, _ -> duration(it.groupValues[1]) },
         Rule(ALARM_A) { it, now -> alarm(it, now, false) },
         Rule(ALARM_B) { it, now -> alarm(it, now, true) },
-        Rule(CALL) { it, _ -> one("call", "who" to it.groupValues[1].trim()) },
+        Rule(CALL) { it, _ -> one("phone_call", "who" to it.groupValues[1].trim()) },
         Rule(MESSAGE) { it, _ -> one("message", "who" to it.groupValues[1], "text" to it.groupValues[2].trim()) },
         Rule(NOTE) { it, _ -> one("note", "text" to it.groupValues[1].trim()) },
         Rule(SEARCH) { it, _ -> one("web_search", "query" to it.groupValues[1].trim()) },

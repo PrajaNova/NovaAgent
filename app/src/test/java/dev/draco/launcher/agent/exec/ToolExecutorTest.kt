@@ -156,7 +156,7 @@ class ToolExecutorTest {
         shadowOf(app).grantPermissions(Manifest.permission.READ_CONTACTS)
         FakeContactsProvider.rows = listOf("Mom" to "+911")
         handles(Intent.ACTION_DIAL, "tel")
-        val s = one("call", "who" to "Mom") as Ready
+        val s = one("phone_call", "who" to "Mom") as Ready
         assertFalse(s.needsConfirm)
         assertEquals(listOf("Calling Mom"), exec.runAll(listOf(s)))
         val i = nextStarted()
@@ -168,22 +168,22 @@ class ToolExecutorTest {
         shadowOf(app).grantPermissions(Manifest.permission.READ_CONTACTS)
         FakeContactsProvider.rows = listOf("Mom" to "555 0100", "Mom" to "555 0199")
         handles(Intent.ACTION_DIAL, "tel")
-        val s = one("call", "who" to "Mom") as ChooseContact
+        val s = one("phone_call", "who" to "Mom") as ChooseContact
         assertEquals(2, s.options.size)
-        assertEquals("call", s.call.tool)
+        assertEquals("phone_call", s.call.tool)
         val chosen = exec.prepareChosen(s.call, s.options[1]) as Ready
         exec.runAll(listOf(chosen))
         assertEquals("555 0199", nextStarted().data!!.schemeSpecificPart)
     }
 
     @Test fun contactsPermissionMissing() = runTest {
-        val s = one("call", "who" to "Mom") as Unavailable
+        val s = one("phone_call", "who" to "Mom") as Unavailable
         assertEquals(Manifest.permission.READ_CONTACTS, s.permission)
     }
 
     @Test fun contactNotFound() = runTest {
         shadowOf(app).grantPermissions(Manifest.permission.READ_CONTACTS)
-        val s = one("call", "who" to "Nobody") as Unavailable
+        val s = one("phone_call", "who" to "Nobody") as Unavailable
         assertNull(s.permission)
     }
 

@@ -27,7 +27,7 @@ class LocalParserTest {
             "Spotify" to c("open_app", "name" to "Spotify"),
             "launch spot" to c("open_app", "name" to "Spotify"),
             "open gmail" to c("open_app", "name" to "Gmail"),
-            "call mom" to c("call", "who" to "mom"),
+            "call mom" to c("phone_call", "who" to "mom"),
             "text riya i'm late and sorry" to c("message", "who" to "riya", "text" to "i'm late and sorry"),
             "message +919876543210 hi" to c("message", "who" to "+919876543210", "text" to "hi"),
             "timer 10 min" to c("set_timer", "seconds" to "600"),
