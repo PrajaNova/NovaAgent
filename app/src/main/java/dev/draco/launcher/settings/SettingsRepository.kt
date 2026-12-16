@@ -9,6 +9,8 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.stringSetPreferencesKey
+import dev.draco.launcher.voice.ListenSensitivity
+import dev.draco.launcher.voice.VoicePacing
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -42,6 +44,9 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
         val voiceHindi = booleanPreferencesKey("voice_hindi")
         val voiceSpeakerId = intPreferencesKey("voice_speaker_id")
         val voiceSpeed = floatPreferencesKey("voice_speed")
+        val voicePacing = stringPreferencesKey("voice_pacing")
+        val voiceListenSensitivity = stringPreferencesKey("voice_listen_sensitivity")
+        val voiceNoiseReduction = booleanPreferencesKey("voice_noise_reduction")
         val talkHintShown = booleanPreferencesKey("talk_hint_shown")
     }
 
@@ -58,6 +63,9 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
             voiceHindi = p[Keys.voiceHindi] ?: false,
             voiceSpeakerId = (p[Keys.voiceSpeakerId] ?: 0).coerceAtLeast(0),
             voiceSpeed = (p[Keys.voiceSpeed] ?: 1.0f).coerceIn(MIN_VOICE_SPEED, MAX_VOICE_SPEED),
+            voicePacing = p[Keys.voicePacing] ?: "NATURAL",
+            voiceListenSensitivity = p[Keys.voiceListenSensitivity] ?: "NORMAL",
+            voiceNoiseReduction = p[Keys.voiceNoiseReduction] ?: true,
             talkHintShown = p[Keys.talkHintShown] ?: false,
         )
     }
@@ -106,6 +114,9 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
     suspend fun setVoiceSpeed(speed: Float) {
         edit { it[Keys.voiceSpeed] = speed.coerceIn(MIN_VOICE_SPEED, MAX_VOICE_SPEED) }
     }
+    suspend fun setVoicePacing(pacing: VoicePacing) { edit { it[Keys.voicePacing] = pacing.name } }
+    suspend fun setVoiceListenSensitivity(s: ListenSensitivity) { edit { it[Keys.voiceListenSensitivity] = s.name } }
+    suspend fun setVoiceNoiseReduction(enabled: Boolean) { edit { it[Keys.voiceNoiseReduction] = enabled } }
     suspend fun setTalkHintShown(shown: Boolean) { edit { it[Keys.talkHintShown] = shown } }
 
     /** null returns to the built-in backdrop. */
