@@ -107,7 +107,13 @@ private fun ModelRowView(
                     fontSize = 12.sp,
                 )
                 memoryLabel(row)?.let { Text(it, color = g.fgMuted, fontSize = 12.sp) }
-                if (row.maybeTooBig) Text(MAY_NOT_FIT, color = ErrorRed, fontSize = 12.sp)
+                if (row.maybeTooBig) {
+                    val min = model.minTotalRamGb
+                    Text(
+                        if (min != null) "$MAY_NOT_FIT (made for phones with $min GB RAM or more)" else MAY_NOT_FIT,
+                        color = ErrorRed, fontSize = 12.sp,
+                    )
+                }
             }
             when (row.row) {
                 ModelRow.NotDownloaded -> PillButton("Download", onClick = onDownload)
@@ -181,6 +187,7 @@ private fun AddModelDialog(phoneBrain: PhoneBrainSettings, onDone: () -> Unit) {
     var link by remember { mutableStateOf("") }
     var name by remember { mutableStateOf("") }
     var token by remember { mutableStateOf("") }
+    var minRam by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     // While saving, the dialog stays: closing it would cancel the save between the model and its token.
@@ -190,6 +197,7 @@ private fun AddModelDialog(phoneBrain: PhoneBrainSettings, onDone: () -> Unit) {
             placeholder = "https://…/model.litertlm", keyboardType = KeyboardType.Uri,
         )
         LabeledField("Name (optional)", name, { name = it })
+        LabeledField("Min phone RAM in GB (optional)", minRam, { minRam = it.filter(Char::isDigit).take(2) }, keyboardType = KeyboardType.Number)
         LabeledField("Hugging Face token (optional)", token, { token = it }, secret = true)
         error?.let { Text(it, color = ErrorRed, fontSize = 13.sp) }
     }) {
@@ -201,7 +209,7 @@ private fun AddModelDialog(phoneBrain: PhoneBrainSettings, onDone: () -> Unit) {
                 busy = true
                 scope.launch {
                     try {
-                        when (val r = phoneBrain.onAdd(link, name.ifBlank { null }, token.ifBlank { null })) {
+                        when (val r = phoneBrain.onAdd(link, name.ifBlank { null }, token.ifBlank { null }, minRam.toIntOrNull())) {
                             is AddResult.Added -> onDone()
                             is AddResult.Invalid -> error = r.reason
                         }

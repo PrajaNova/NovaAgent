@@ -1,6 +1,6 @@
 # Feature 2: Memory requirements per model
 
-Status: proposed (2026-12-15). Source of the idea: PokeClaw `LocalModelManager.kt` (`minRamGb` per model,
+Status: done (2026-12-16), see "Done" at the end. Source of the idea: PokeClaw `LocalModelManager.kt` (`minRamGb` per model,
 `recommendedModel(context)`), Apache-2.0.
 
 ## Summary
@@ -77,3 +77,24 @@ Gemma rows are suggestions for when the owner adds them; only Qwen is built in.
 
 - Is PSS the right number on this phone? Qwen's 3.0 GB was mostly `GL mtrack` (GPU). Check in Task 1 that
   PSS tracks what actually causes the low-memory killer to act.
+
+## Done (2026-12-16)
+
+Most of this was already built with the phone-brain work; the rest was finished now.
+
+Already in the app:
+- `LlmModel.memoryBytes` (pinned estimate; Qwen 3.3 GB) and `measuredPeakBytes`.
+- `MemoryGate.need`: measured peak, else pinned estimate, else file size x 1.5; load needs that plus a 512 MB reserve.
+- `ModelRegistry.recordPeak` keeps the higher of old and new PSS, recorded after a load (`AppGraph`).
+- Settings row: "Needs about X GB free", "Used X GB last time", and the "may not fit" warning with Download still allowed.
+
+Added now:
+- `LlmModel.minTotalRamGb: Int?` (Qwen = 6).
+- `MemoryGate.belowMinRam`: total RAM is rounded up to marketed GB (an 8 GB phone reports about 7.4), so it isn't wrongly flagged. `likelyTooBig` is now true when below the minimum or when need is over half of RAM, so a small-file model like Gemma gets the warning.
+- "Min phone RAM in GB (optional)" in the Add a model dialog (`ModelRegistry.add(..., minRamGb)`; 0 or empty means unknown).
+- The row's warning names the minimum: "made for phones with N GB RAM or more".
+- Tests: `MemoryGateTest.belowMinRamWarnsEvenWhenSmall`, `ModelRegistryTest.addKeepsMinRamOnlyWhenPositive`.
+
+Not done:
+- Open question: whether PSS tracks what the low-memory killer acts on (Qwen's 3.0 GB was mostly GPU memory). Needs a measurement on the phone.
+- No Gemma built-in entry; add it by link with the minimums above.

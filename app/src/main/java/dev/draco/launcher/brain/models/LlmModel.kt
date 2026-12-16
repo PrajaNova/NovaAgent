@@ -17,6 +17,8 @@ data class LlmModel(
     val builtIn: Boolean = false,
     val memoryBytes: Long? = null,
     val measuredPeakBytes: Long? = null,
+    /** Phone RAM (marketed GB) below which the model is unlikely to fit; null when unknown. */
+    val minTotalRamGb: Int? = null,
 )
 
 /** Folder under `files/voice/`. Qwen keeps the folder existing installs already have. */
@@ -34,6 +36,7 @@ object BuiltInModels {
         sha256 = "2a72330b504a6596d53a2c00923c57173b10f1b83e6a541213ffec08d1fc5de8",
         sizeBytes = 977_184_032L,
         builtIn = true,
+        minTotalRamGb = 6,
         memoryBytes = 3_300_000_000L, // ~3.0 GB PSS measured on the S22 Ultra, plus margin
 
     )

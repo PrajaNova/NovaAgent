@@ -2,6 +2,7 @@ package dev.draco.launcher.brain.llm
 
 import dev.draco.launcher.brain.models.LlmModel
 import java.io.File
+import kotlin.math.ceil
 
 /**
  * Refuses a model load when free memory is short, so Android doesn't kill the launcher with the model.
@@ -23,8 +24,15 @@ class MemoryGate(
         return if (free >= wanted) null else LlmError.NotEnoughMemory(model.name, wanted, free)
     }
 
-    /** For the pre-download warning: the model would take more than half the phone's RAM. */
-    fun likelyTooBig(model: LlmModel, sizeBytes: Long): Boolean = need(model, sizeBytes) > totalBytes() * 0.5
+    /** The phone has less RAM than the model's stated minimum. Total RAM is rounded up to the marketed GB (a 8 GB phone reports ~7.4). */
+    fun belowMinRam(model: LlmModel): Boolean {
+        val min = model.minTotalRamGb ?: return false
+        return ceil(totalBytes() / 1_000_000_000.0) < min
+    }
+
+    /** For the pre-download warning: below the model's minimum RAM, or it would take more than half the phone's RAM. */
+    fun likelyTooBig(model: LlmModel, sizeBytes: Long): Boolean =
+        belowMinRam(model) || need(model, sizeBytes) > totalBytes() * 0.5
 
     companion object {
         // ponytail: a guess until plan Task 1 measures models on the phone; measured peaks replace it per model.

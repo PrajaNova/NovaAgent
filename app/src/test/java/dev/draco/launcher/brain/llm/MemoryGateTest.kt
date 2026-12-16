@@ -48,4 +48,12 @@ class MemoryGateTest {
         assertTrue(gate.likelyTooBig(gemma.copy(memoryBytes = 6 * gb + 1), 1))
         assertTrue(gate.likelyTooBig(gemma, 5 * gb)) // 7.5 GB estimated from the file
     }
+
+    @Test fun belowMinRamWarnsEvenWhenSmall() {
+        val small = gemma.copy(minTotalRamGb = 8)
+        assertTrue(MemoryGate(availBytes = { 0 }, totalBytes = { 5_400_000_000L }).likelyTooBig(small, 1))
+        // an 8 GB phone reports about 7.4 GB: still counts as 8
+        assertFalse(MemoryGate(availBytes = { 0 }, totalBytes = { 7_400_000_000L }).belowMinRam(small))
+        assertFalse(MemoryGate(availBytes = { 0 }, totalBytes = { 1 }).belowMinRam(gemma)) // unknown minimum
+    }
 }

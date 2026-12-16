@@ -126,7 +126,7 @@ class PhoneBrainSettings(
                 model = model,
                 row = row,
                 active = model.id == active.id,
-                maybeTooBig = knownSize != null && likelyTooBig(model, knownSize),
+                maybeTooBig = (knownSize != null || model.minTotalRamGb != null) && likelyTooBig(model, knownSize ?: 0L),
                 hasToken = hasTokens[model.id] == true,
                 memoryNeedBytes = need,
             )
@@ -154,7 +154,7 @@ class PhoneBrainSettings(
         val model = registry.models.first().firstOrNull { it.id == id } ?: return@launchAction
         // An added model's size is only known once the server says, so ask before warning (and space check).
         val size = model.sizeBytes ?: probeSize(id)
-        val tooBig = size?.let { likelyTooBig(model, it) } == true
+        val tooBig = (size != null || model.minTotalRamGb != null) && likelyTooBig(model, size ?: 0L)
         _prompt.value = when {
             !freeSpaceOk(id) -> PhoneBrainPrompt.LowSpace
             tooBig -> PhoneBrainPrompt.MaybeTooBig(id)
@@ -198,9 +198,9 @@ class PhoneBrainSettings(
     }
 
     /** Never throws (a failed save comes back as [AddResult.Invalid]); cancellation still propagates. */
-    suspend fun onAdd(url: String, name: String?, token: String?): AddResult {
+    suspend fun onAdd(url: String, name: String?, token: String?, minRamGb: Int? = null): AddResult {
         val result = try {
-            registry.add(url, name, token)
+            registry.add(url, name, token, minRamGb)
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {

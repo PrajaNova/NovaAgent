@@ -51,7 +51,7 @@ class ModelRegistry(
         all.firstOrNull { it.id == id } ?: all.first()
     }
 
-    suspend fun add(url: String, name: String?, token: String?): AddResult {
+    suspend fun add(url: String, name: String?, token: String?, minRamGb: Int? = null): AddResult {
         val link = url.trim()
         val fileName = litertlmFileName(link)
             ?: return AddResult.Invalid("Use an https link to a .litertlm file")
@@ -65,6 +65,7 @@ class ModelRegistry(
                 id = newId(),
                 name = displayName,
                 url = link,
+                minTotalRamGb = minRamGb?.takeIf { it > 0 },
             )
             prefs.save(saved, current + model)
             result = AddResult.Added(model)

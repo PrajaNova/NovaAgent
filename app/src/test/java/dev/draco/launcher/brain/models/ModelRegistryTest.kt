@@ -52,6 +52,13 @@ class ModelRegistryTest {
         assertEquals(977_184_032L, BuiltInModels.QWEN.sizeBytes)
     }
 
+    @Test fun addKeepsMinRamOnlyWhenPositive() = runTest {
+        val m = (registry.add(gemmaUrl, null, null, minRamGb = 8) as AddResult.Added).model
+        assertEquals(8, registry.models.first().first { it.id == m.id }.minTotalRamGb)
+        val n = (registry.add("https://x/b.litertlm", null, null, minRamGb = 0) as AddResult.Added).model
+        assertEquals(null, registry.models.first().first { it.id == n.id }.minTotalRamGb)
+    }
+
     @Test fun addValidatesLinks() = runTest {
         assertTrue(registry.add("http://x/a.litertlm", null, null) is AddResult.Invalid)
         assertTrue(registry.add("https://x/page", null, null) is AddResult.Invalid)
