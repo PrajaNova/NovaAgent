@@ -20,6 +20,7 @@ object Prompts {
         now: LocalDateTime,
         tools: List<ToolSpec> = emptyList(),
         skills: SkillCatalog = SkillCatalog.EMPTY,
+        active: dev.draco.launcher.skills.Skill? = null,
     ): String {
         val chat = """
             You are Draco, the assistant built into this Android phone's home screen. You run on the phone itself.
@@ -36,7 +37,8 @@ object Prompts {
         } else {
             ""
         }
-        return chat + hints + index
+        val steps = if (active != null) "\nFollow these steps for this request (skill ${active.id}):\n${active.body}" else ""
+        return chat + hints + index + steps
     }
 
     /**

@@ -53,6 +53,16 @@ class SkillCatalogTest {
         assertNull(c.get("zzz"))
     }
 
+    @Test fun appsKeyIsParsedAndMatchesWholeWordsOnly() {
+        val yt = parseSkill("youtube", md().replace("tools: ", "apps: YouTube, you tube\ntools: "), known)!!
+        assertEquals(listOf("youtube", "you tube"), yt.apps)
+        val c = SkillCatalog(listOf(yt, parseSkill("other", md(), known)!!))
+        assertEquals("youtube", c.forApp("Play lofi on YouTube")!!.id)
+        assertEquals("youtube", c.forApp("open you tube please")!!.id)
+        assertNull(c.forApp("my youtubers list"))
+        assertNull(c.forApp("set an alarm"))
+    }
+
     @Test fun emptyCatalogIndexIsEmpty() {
         assertEquals("", SkillCatalog.EMPTY.index())
     }
@@ -62,7 +72,7 @@ class SkillCatalogTest {
         val folders = root.listFiles { f -> f.isDirectory }.orEmpty().sortedBy { it.name }
         assertTrue("no skill folders in ${root.absolutePath}", folders.isNotEmpty())
         val names = ALL_TOOLS.map { it.spec.name }.toSet()
-        assertEquals(7, folders.size)
+        assertEquals(11, folders.size)
         for (dir in folders) {
             val file = File(dir, "SKILL.md")
             assertTrue("${dir.name}: no SKILL.md", file.isFile)
@@ -72,5 +82,16 @@ class SkillCatalogTest {
             val declared = Regex("(?m)^tools:\\s*(.*)$").find(file.readText())!!.groupValues[1].split(',').map { it.trim() }.filter { it.isNotEmpty() }
             assertEquals("${dir.name}: unknown tool names", declared, skill!!.tools)
         }
+    }
+
+    @Test fun appSkillsStartFromTheAppName() {
+        val root = listOf(File("src/main/assets/skills"), File("app/src/main/assets/skills")).first { it.isDirectory }
+        val names = ALL_TOOLS.map { it.spec.name }.toSet()
+        val c = SkillCatalog(root.listFiles { f -> f.isDirectory }!!.sortedBy { it.name }.mapNotNull { parseSkill(it.name, File(it, "SKILL.md").readText(), names) })
+        assertEquals("youtube", c.forApp("play lofi beats on youtube")!!.id)
+        assertEquals("maps", c.forApp("show cafes in Google Maps")!!.id)
+        assertEquals("gmail", c.forApp("any new mail in gmail")!!.id)
+        assertEquals("whatsapp", c.forApp("whatsapp my sister hi")!!.id)
+        assertNull(c.forApp("what is the weather"))
     }
 }

@@ -1,6 +1,6 @@
 # Feature 5: App knowledge files (how to use each app)
 
-Status: idea, copied from Mika (2026-12-16).
+Status: done (2026-12-16), built as option C (one skill per app) instead of the `knowledge/apps/APP.md` design below. Skills: youtube, maps, gmail, whatsapp, each with an `apps:` front-matter key. When the message names one of those apps, the skill starts by itself (its steps go into the prompt and its tools are offered) because the 2B model never picked it from the index. New tool `open_link` opens https links on an allow-list of hosts (YouTube, WhatsApp, Google Maps). Phone-tested 2026-12-16: YouTube search opens in the app, Gmail reads new-mail notifications, Maps calls `navigate` (its confirm card was not approved). **Not verified:** WhatsApp (not installed on the test phone; the model called `open_app` instead of `open_link`). Amazon dropped from the first list. The design below is the original idea.
 Reference: Mika (`wangzan101/Mika`, Apache-2.0 per its README). Read from its README and `docs/dev/architecture.md` on 2026-12-16; **not verified against its source code**, so check the real code before copying anything. Mika is built for large cloud models and Chinese apps; Draco runs a 2B model with a 2,048-token window, so everything here is the lightweight version.
 
 ## Summary

@@ -104,10 +104,16 @@ class PhoneBrain(
         // The skill read this turn (a second read replaces it): only its tools and skill_read may run.
         var activeSkill: Skill? = null
         var skillReads = 0
+        // The user named an app that has a skill (YouTube, Maps, ...): start it now, a small model rarely reads it by itself.
+        skills.forApp(input)?.let { auto ->
+            activeSkill = auto
+            offered = withSkillTools(offered, auto, now)
+            trace("turn=$turnId auto-skill=${auto.id} tools=${offered.joinToString(",") { it.name }}")
+        }
         // This turn's tool exchange after the user's message: the model's call, then the result.
         val exchange = ArrayList<LlmTurn>()
         fun request(h: List<LlmTurn>): LlmRequest {
-            val system = Prompts.system(now, offered, skills)
+            val system = Prompts.system(now, offered, skills, activeSkill)
             return if (exchange.isEmpty()) {
                 LlmRequest(system = system, history = h, user = input, maxTokens = maxTokens, tools = offered)
             } else {
