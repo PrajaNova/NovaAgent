@@ -4,8 +4,13 @@ import dev.draco.launcher.agent.ToolCall
 import dev.draco.launcher.agent.ToolSpec
 import dev.draco.launcher.agent.exec.PreparedStep
 import dev.draco.launcher.agent.exec.ToolTexts
-import java.time.LocalDateTime
+import dev.draco.launcher.apps.AppEntry
 import dev.draco.launcher.apps.AppSearch
+import java.time.LocalDateTime
+
+/** The installed app [name] means: an exact, prefix or word-prefix match. */
+fun findApp(name: String, apps: List<AppEntry>): AppEntry? =
+    AppSearch.filter(name, apps).firstOrNull()?.takeIf { it.tier <= AppSearch.WORD_PREFIX }?.app
 
 /** Opens an installed app by name. Top match must be exact, prefix or word-prefix. */
 object OpenApp : AgentTool {
@@ -15,9 +20,7 @@ object OpenApp : AgentTool {
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
         val name = call.args.getValue("name")
-        val match = AppSearch.filter(name, env.apps.apps.value).firstOrNull()?.takeIf { it.tier <= AppSearch.WORD_PREFIX }
-            ?: return PreparedStep.Unavailable(ToolTexts.noAppCalled(name))
-        val app = match.app
+        val app = findApp(name, env.apps.apps.value) ?: return PreparedStep.Unavailable(ToolTexts.noAppCalled(name))
         return PreparedStep.Ready(ToolTexts.openApp(app.label), needsConfirm = false) {
             env.appActions.launch(app)
             ToolTexts.opening(app.label)

@@ -1,19 +1,14 @@
-# Feature 12: Talk while it works (steer a running task)
+# Feature 12: Correct a running task
 
-Status: idea, copied from Mika (2026-12-16).
-Reference: Mika (`wangzan101/Mika`, Apache-2.0 per its README). Read from its README and `docs/dev/architecture.md` on 2026-12-16; **not verified against its source code**, so check the real code before copying anything. Mika is built for large cloud models and Chinese apps; Draco runs a 2B model with a 2,048-token window, so everything here is the lightweight version.
+Status: idea, after the task loop in [03](03-accessibility-screen-control.md); narrowed 2026-12-16. Idea from Mika.
 
 ## Summary
-While a multi-step task runs, the user can say "stop", "no, the other one", "also add milk" and the task adapts instead of restarting.
-
-## Mika reference
-`RunInbox` carries Steer / Redirect / Answer / Confirm / HandBack / Cancel messages into a running task; "Talk while it works" in the README.
+While a screen task runs, the user can say "no, the other one" and the task adapts. Stop already exists.
 
 ## Design
-- `TurnInbox` per running turn (a Channel the `PhoneBrain` loop reads between rounds).
-- Messages: `Cancel` (exists as Stop), `Steer(text)` appended as a user turn before the next model round, `Answer(text)` when the agent asked a question.
-- Voice (Talk mode) routes new utterances to the inbox when a task is running.
-- Only meaningful for long tasks (feature 03, picture search); short turns finish before anyone can interject.
+- The task loop checks for a new user message between steps and adds it as a user turn before the next model call.
+- In Talk mode, speech goes to the running task instead of starting a new turn.
+- A correction never approves a confirm card.
 
-## Prerequisites
-Feature 03 (long-running screen tasks) makes it worth building.
+## Dropped
+Mika's other message types (Redirect, Answer, HandBack). Handing back is [18](18-hand-back-to-user.md).

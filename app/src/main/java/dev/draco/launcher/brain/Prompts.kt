@@ -49,7 +49,10 @@ object Prompts {
      */
     fun toolsFor(specs: List<ToolSpec>, text: String, skills: SkillCatalog = SkillCatalog.EMPTY): List<ToolSpec> {
         val wanted = ALL_TOOLS.filter { it.triggers?.containsMatchIn(text) == true }.map { it.spec.name }.toSet()
-        val usable = if (skills.skills.isEmpty()) specs.filter { it.name != "skill_read" } else specs
+        val usable = specs.filter {
+            // use_app opens the app itself; with these on offer the model opens it first, hiding the approval card.
+            !(it.name == "skill_read" && skills.skills.isEmpty()) && !(it.name in OPENERS && "use_app" in wanted)
+        }
         // skill_read goes right after the asked-for tools: the budget trim drops from the end, and without it no skill can be read.
         val core = usable.filter { it.name in CORE_TOOLS && it.name !in wanted }
         return usable.filter { it.name in wanted } + core.filter { it.name == "skill_read" } + core.filter { it.name != "skill_read" }
@@ -57,6 +60,8 @@ object Prompts {
 
     // ponytail: English keyword prefixes only (each tool's `triggers`); a miss just means the tool isn't offered this turn.
     private val CORE_TOOLS = ALL_TOOLS.filter { it.core }.map { it.spec.name }.toSet()
+
+    private val OPENERS = setOf("open_app", "open_settings")
 
     private const val NO_TOOLS =
         "You can't change settings or use apps yet; if asked, say so in one line and suggest how the user can do it."

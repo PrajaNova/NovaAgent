@@ -1493,7 +1493,7 @@ class HomeViewModel(
         private const val NO_REPLY_TEXT = "No reply"
         private val AGENT_CONFIRM_TOOLS = setOf(
             "phone_call", "message", "delete_note", "toggle",
-            "delete_files", "send_email", "reply_notification", "screen_tap", "screen_type",
+            "delete_files", "send_email", "reply_notification", "use_app", "screen_confirm",
         )
 
         /** After cancel(), give the engine this long to end the flow before dropping the collector. */

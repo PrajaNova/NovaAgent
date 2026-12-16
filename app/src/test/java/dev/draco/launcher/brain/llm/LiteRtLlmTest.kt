@@ -39,13 +39,14 @@ class LiteRtLlmTest {
 
     private fun TestScope.llm(
         factory: LlmEngineFactory,
-        contextTokens: Int = LiteRtLlm.DEFAULT_CONTEXT_TOKENS,
+        contextTokens: Int = LlmOptions.DEFAULT_CONTEXT_TOKENS,
+        cpu: Boolean = false,
         npuSoc: String? = null,
     ) =
         LiteRtLlm(
             factory,
             native = StandardTestDispatcher(testScheduler),
-            contextTokens = contextTokens,
+            options = { LlmOptions(contextTokens = contextTokens, cpu = cpu) },
             log = { logs += it },
             timingLog = { timings += it },
             npuSoc = npuSoc,
@@ -281,10 +282,24 @@ class LiteRtLlmTest {
     }
 
     @Test
-    fun defaultContextIs2048() = runTest {
+    fun cpuOptionNeverTriesTheGpuAndThinkingCountsTowardTheWindow() = runTest {
         val factory = FakeEngineFactory()
-        llm(factory).load(model)
-        assertEquals(listOf(2048), factory.contexts)
+        val llm = llm(factory, contextTokens = 1_000, cpu = true)
+        llm.load(model)
+        assertEquals("CPU", llm.backend)
+        assertEquals(1, factory.contexts.size)
+        llm.generate(LlmRequest(user = "hi", maxTokens = 512)).toList()
+        try {
+            llm.generate(LlmRequest(user = "hi", maxTokens = 512, thinkingTokens = 512)).toList()
+            fail("expected ContextOverflow")
+        } catch (_: LlmError.ContextOverflow) {
+        }
+    }
+
+    @Test
+    fun theEnginesTooLongMessageIsAContextOverflow() {
+        val e = RuntimeException("Status Code: 3. Message: Input token ids are too long. Exceeding the maximum number of tokens")
+        assertTrue(e.toGenerationError() is LlmError.ContextOverflow)
     }
 
     @Test

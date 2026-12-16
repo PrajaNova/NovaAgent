@@ -1,5 +1,7 @@
 package dev.draco.launcher.settings
 
+import dev.draco.launcher.brain.llm.LlmOptions
+
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
@@ -66,6 +68,22 @@ class SettingsRepositoryTest {
     @Test fun unknownThemeFallsBackToGlass() = runTest {
         store.edit { it[stringPreferencesKey("theme")] = "PURPLE" }
         assertEquals(Theme.GLASS, repo.settings.first().theme)
+    }
+
+    @Test fun brainOptionsRoundTripAndBadValuesFallBack() = runTest {
+        assertEquals(LlmOptions(), repo.settings.first().brain)
+        val o = LlmOptions(contextTokens = 16_384, cpu = true, temperature = 0.3, thinkingTokens = 256)
+        repo.setBrain(o)
+        assertEquals(o, repo.settings.first().brain)
+        repo.setBrain(o.copy(contextTokens = 5, temperature = 99.0, thinkingTokens = -4))
+        assertEquals(LlmOptions(cpu = true, temperature = LlmOptions.MAX_TEMPERATURE), repo.settings.first().brain)
+    }
+
+    @Test fun brainOptionsStayWithinTheModelAndWindow() {
+        val o = LlmOptions(contextTokens = 32_768, thinkingTokens = 512)
+        assertEquals(o, o.fitting(null))
+        assertEquals(4_096, o.fitting(4_096).contextTokens)
+        assertEquals(256, o.copy(contextTokens = 2_048).fitting(null).thinkingTokens)
     }
 
     @Test fun backgroundUriRoundTrip() = runTest {

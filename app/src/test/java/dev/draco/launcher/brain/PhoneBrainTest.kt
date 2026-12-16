@@ -57,7 +57,7 @@ class PhoneBrainTest {
             parser = parser,
             slot = slot,
             clock = { now },
-            contextTokens = contextTokens,
+            options = { dev.draco.launcher.brain.llm.LlmOptions(contextTokens = contextTokens) },
             maxTokens = maxTokens,
             // Chat-only: tool schema budgets are covered in PhoneBrainToolsTest.
             registry = ToolRegistry(emptyList()),

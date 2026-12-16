@@ -13,7 +13,7 @@ import dev.draco.launcher.agent.TurnAction
 import dev.draco.launcher.agent.TurnEvent
 import dev.draco.launcher.agent.ToolResult
 import dev.draco.launcher.brain.models.BuiltInModels
-import dev.draco.launcher.brain.llm.LiteRtLlm
+import dev.draco.launcher.brain.llm.LlmOptions
 import dev.draco.launcher.brain.llm.LlmError
 import dev.draco.launcher.brain.llm.LlmRequest
 import dev.draco.launcher.brain.llm.LlmRole
@@ -39,7 +39,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  * through [slot]. Streams [TurnEvent.TextDelta]s and ends with [TurnEvent.Done] or [TurnEvent.Failed].
  *
  * - Context: the last [HISTORY_TURNS] chat turns, then the oldest are dropped until system + history +
- *   input fit in [contextTokens] minus [maxTokens] (by [estimatedPromptTokens]).
+ *   input fit in the context window minus thinking and [maxTokens] (by [estimatedPromptTokens]).
  * - "Loading the phone brain…" ([LOADING]) is shown while the model isn't loaded yet.
  * - A reply with no visible text is retried once, then answered with [NO_ANSWER].
  * - Errors before any text: ContextOverflow → retry once with the older half of history dropped;
@@ -61,7 +61,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  *   back this turn or in a remembered tainted history turn (they could steer the model). The reply (or
  *   [AgentEngine.TOOL_TIMED_OUT] after [toolTimeoutMs], or [acceptedTimeoutMs] once a Confirm tap was
  *   accepted) goes back as Qwen's tool turn (`<tool_response>`, markup neutralised, capped at
- *   [MAX_RESULT_CHARS]; read_file up to [MAX_READ_CHARS]).
+ *   [resultLimit]). Only the newest screen stays in the prompt.
  * - An empty final reply shows the last tool's result (capped at [MAX_RESULT_CHARS]). Once a tool has
  *   run, failures aren't retryable.
  * - At most [MAX_TOOL_ROUNDS] calls per turn ([MAX_SKILL_ROUNDS] once a skill was read; skill_read itself is free twice); a further call ends the turn with [TOO_MANY_STEPS].
@@ -70,7 +70,8 @@ class PhoneBrain(
     private val parser: LocalParser,
     private val slot: ModelSlot,
     private val clock: () -> LocalDateTime,
-    private val contextTokens: Int = LiteRtLlm.DEFAULT_CONTEXT_TOKENS,
+    /** Read once per turn. */
+    private val options: suspend () -> LlmOptions = { LlmOptions() },
     private val maxTokens: Int = MAX_REPLY_TOKENS,
     private val registry: ToolRegistry = ToolRegistry(),
     private val toolTimeoutMs: Long = AgentEngine.TOOL_APPROVAL_TIMEOUT_MS,
@@ -80,6 +81,7 @@ class PhoneBrain(
     private val trace: (String) -> Unit = {},
     private val modelId: suspend () -> String = { BuiltInModels.QWEN.id },
     private val skills: SkillCatalog = SkillCatalog.EMPTY,
+    private val screenTask: ScreenTask? = null,
 ) : PhoneTurns {
     /** Bounded LRU set of SHA-256 hashes of trimmed visible replies from tainted turns. */
     private val taintedReplies = object : LinkedHashMap<String, Unit>(MAX_TAINTED_REPLIES + 1, 0.75f, true) {
@@ -99,7 +101,10 @@ class PhoneBrain(
             emit(unavailable(LlmError.NotDownloaded()))
             return@flow
         }
-        var offered = offeredTools(now, input, history)
+        val opts = options()
+        // What prompt and reply share once the thinking budget is set aside.
+        val window = opts.contextTokens - opts.thinkingTokens
+        var offered = offeredTools(now, input, history, window)
         trace("turn=$turnId model=${modelId()} tools=${offered.joinToString(",") { it.name }}")
         // The skill read this turn (a second read replaces it): only its tools and skill_read may run.
         var activeSkill: Skill? = null
@@ -107,7 +112,7 @@ class PhoneBrain(
         // The user named an app that has a skill (YouTube, Maps, ...): start it now, a small model rarely reads it by itself.
         skills.forApp(input)?.let { auto ->
             activeSkill = auto
-            offered = withSkillTools(offered, auto, now)
+            offered = withSkillTools(offered, auto, now, window)
             trace("turn=$turnId auto-skill=${auto.id} tools=${offered.joinToString(",") { it.name }}")
         }
         // This turn's tool exchange after the user's message: the model's call, then the result.
@@ -115,7 +120,7 @@ class PhoneBrain(
         fun request(h: List<LlmTurn>): LlmRequest {
             val system = Prompts.system(now, offered, skills, activeSkill)
             return if (exchange.isEmpty()) {
-                LlmRequest(system = system, history = h, user = input, maxTokens = maxTokens, tools = offered)
+                LlmRequest(system = system, history = h, user = input, maxTokens = maxTokens, tools = offered, temperature = opts.temperature, thinkingTokens = opts.thinkingTokens)
             } else {
                 LlmRequest(
                     system = system,
@@ -124,10 +129,12 @@ class PhoneBrain(
                     userTool = exchange.last().tool,
                     maxTokens = maxTokens,
                     tools = offered,
+                    temperature = opts.temperature,
+                    thinkingTokens = opts.thinkingTokens,
                 )
             }
         }
-        var turns = fit(window(history), ::request) ?: run {
+        var turns = fit(recent(history, if (opts.contextTokens > SMALL_CONTEXT) 2 * HISTORY_TURNS else HISTORY_TURNS), window, ::request) ?: run {
             emit(TurnEvent.Failed(TOO_LONG, retryable = false))
             return@flow
         }
@@ -191,7 +198,13 @@ class PhoneBrain(
                     val body = calls.call
                     val call = body?.let(ToolWire::parseCall)?.let { c ->
                         // A small model often calls the skill's id as if it were a tool: that means "read this skill".
-                        if (registry.spec(c.tool) == null && skills.get(c.tool) != null) ToolCall("skill_read", mapOf("id" to c.tool)) else c
+                        when {
+                            registry.spec(c.tool) == null && skills.get(c.tool) != null -> ToolCall("skill_read", mapOf("id" to c.tool))
+                            // It also shortens the request; the user's own words are the task when they name the app.
+                            c.tool == "use_app" && c.args["app"]?.let { it.isNotBlank() && input.contains(it, ignoreCase = true) } == true ->
+                                c.copy(args = c.args + ("task" to input))
+                            else -> c
+                        }
                     }
                     if (body != null) trace("turn=$turnId call=${call?.tool} args=${call?.args} body=${body.take(200)}")
                     if (body != null && call != null) {
@@ -210,7 +223,7 @@ class PhoneBrain(
                             refused = true
                             fallbackText = COULDNT
                             "Error: $invalid"
-                        } else if (activeSkill != null && call.tool != "skill_read" && call.tool !in activeSkill.tools) {
+                        } else if (activeSkill != null && call.tool != "skill_read" && call.tool != "use_app" && call.tool !in activeSkill.tools) {
                             if (refused) {
                                 if (!emitted) say(COULDNT)
                                 return@flow emit(TurnEvent.Done)
@@ -222,11 +235,23 @@ class PhoneBrain(
                             val confirm = call.tool in OUTWARD_TOOLS || (tainted && call.tool !in READ_ONLY_TOOLS)
                             val r = runTool(turnId, registry.normalize(call), confirm)
                             ranTool = true
+                            if (call.tool == "use_app" && !r.isError && screenTask != null) {
+                                tainted = true // the reply quotes the app's screen
+                                say(
+                                    screenTask.run(
+                                        app = call.args.getValue("app"),
+                                        goal = call.args.getValue("task"),
+                                        status = { emit(TurnEvent.Status(it)) },
+                                        approve = { !runTool(turnId, ToolCall("screen_confirm", mapOf("what" to it)), true).isError },
+                                    ),
+                                )
+                                return@flow emit(TurnEvent.Done)
+                            }
                             if (call.tool in TAINTING_TOOLS) tainted = true
                             if (call.tool == "skill_read" && !r.isError) {
                                 skills.get(call.args["id"].orEmpty().trim())?.let { skill ->
                                     activeSkill = skill
-                                    offered = withSkillTools(offered, skill, now)
+                                    offered = withSkillTools(offered, skill, now, window)
                                     trace("turn=$turnId skill=${skill.id} tools=${offered.joinToString(",") { it.name }}")
                                 }
                             }
@@ -244,15 +269,25 @@ class PhoneBrain(
                             if (r.isError) "Error: ${r.text}" else r.text
                         }
                         trace("turn=$turnId result=${result.take(160).replace("\n", "\\n")}")
-                        exchange += LlmTurn(LlmRole.MODEL, replayCall(call))
-                        val limit = when (call.tool) {
-                            "read_file" -> readLimit(::request)
-                            "skill_read" -> SkillCatalog.MAX_BODY_CHARS
-                            else -> MAX_RESULT_CHARS
+                        if (call.tool == "read_screen") {
+                            // Item numbers refer to the last read only, so older screens would mislead and cost room.
+                            exchange.replaceAll { if (it.tool == "read_screen") it.copy(text = OLD_SCREEN) else it }
                         }
-                        exchange += LlmTurn(LlmRole.USER, cap(result, limit), tool = sanitizeMarkup(call.tool))
+                        exchange += LlmTurn(LlmRole.MODEL, replayCall(call))
+                        fun fed(limit: Int) = LlmTurn(
+                            LlmRole.USER,
+                            if (call.tool == "read_screen") capLines(result, limit) else cap(result, limit),
+                            tool = sanitizeMarkup(call.tool),
+                        )
+                        var limit = resultLimit(call.tool, opts.contextTokens)
+                        exchange += fed(limit)
+                        // Dense text (digits, Hindi) takes more tokens per character: cut more until it fits.
+                        while (limit > MAX_RESULT_CHARS && request(emptyList()).estimatedPromptTokens() + maxTokens > window) {
+                            limit = (limit * 3 / 4).coerceAtLeast(MAX_RESULT_CHARS)
+                            exchange[exchange.lastIndex] = fed(limit)
+                        }
                         // The exchange grows: drop older chat to keep it in the window (overflow is handled below).
-                        turns = fit(turns, ::request) ?: emptyList()
+                        turns = fit(turns, window, ::request) ?: emptyList()
                         retriedEmpty = false
                         continue
                     }
@@ -310,15 +345,15 @@ class PhoneBrain(
     }
 
     /**
-     * The newest [HISTORY_TURNS] real turns as model turns: status and error texts (never the model's own
+     * The newest [max] real turns as model turns: status and error texts (never the model's own
      * words) are dropped, adjacent same-role turns merged, and a leading model turn dropped, so the
      * history alternates and starts with the user.
      */
-    private fun window(history: List<ChatTurn>): List<LlmTurn> =
+    private fun recent(history: List<ChatTurn>, max: Int): List<LlmTurn> =
         clean(
             history
                 .filter { it.text.isNotBlank() && (it.fromUser || it.text.trim() !in NOT_MODEL_OUTPUT) }
-                .takeLast(HISTORY_TURNS)
+                .takeLast(max)
                 .map { LlmTurn(if (it.fromUser) LlmRole.USER else LlmRole.MODEL, sanitizeMarkup(it.text)) },
         )
 
@@ -373,36 +408,29 @@ class PhoneBrain(
         now: LocalDateTime,
         input: String,
         history: List<ChatTurn>,
+        window: Int,
     ): List<ToolSpec> {
         val previous = history.lastOrNull { it.fromUser }?.text.orEmpty()
         var specs = Prompts.toolsFor(registry.specs, "$previous\n$input", skills)
-        while (specs.isNotEmpty() && !fitsWith(now, specs)) specs = specs.dropLast(1)
+        while (specs.isNotEmpty() && !fitsWith(now, specs, window)) specs = specs.dropLast(1)
         return specs
     }
 
     /** True when the system prompt with [specs] leaves [minFreeTokens] for input and history after the reply. */
-    private fun fitsWith(now: LocalDateTime, specs: List<ToolSpec>) =
+    private fun fitsWith(now: LocalDateTime, specs: List<ToolSpec>, window: Int) =
         LlmRequest(system = Prompts.system(now, specs, skills), tools = specs, user = "").estimatedPromptTokens() +
-            maxTokens + minFreeTokens <= contextTokens
+            maxTokens + minFreeTokens <= window
 
     /** [offered] plus the tools [skill] declares, one at a time, only while they still fit. */
-    private fun withSkillTools(offered: List<ToolSpec>, skill: Skill, now: LocalDateTime): List<ToolSpec> {
+    private fun withSkillTools(offered: List<ToolSpec>, skill: Skill, now: LocalDateTime, window: Int): List<ToolSpec> {
         var specs = offered
         for (name in skill.tools) {
             if (specs.any { it.name == name }) continue
             val spec = registry.spec(name) ?: continue
-            if (!fitsWith(now, specs + spec)) break
+            if (!fitsWith(now, specs + spec, window)) break
             specs = specs + spec
         }
         return specs
-    }
-
-    /** read_file may use what the window has left with no chat history (dropped later by [fit]), within bounds. */
-    private fun readLimit(request: (List<LlmTurn>) -> LlmRequest): Int {
-        val wrapperTokens = RESPONSE_WRAPPER_TOKENS
-        val free = contextTokens - maxTokens - request(emptyList()).estimatedPromptTokens() - wrapperTokens
-        // 2.5 chars/token: the estimator's densest (JSON) rate, so any file content fits.
-        return (free * 5 / 2).coerceIn(MAX_RESULT_CHARS, MAX_READ_CHARS)
     }
 
     /** Formats [call] with markup neutralised and args trimmed to stay within [MAX_CALL_REPLAY_CHARS]. */
@@ -426,10 +454,6 @@ class PhoneBrain(
         }
         return out
     }
-
-    /** Neutralises chat-template and tool markup: "<" in those sequences becomes "‹". */
-    private fun sanitizeMarkup(text: String): String =
-        MARKUP.replace(text) { "‹" + it.value.substring(1) }
 
     /** Neutralises markup and caps at [max] chars (with trailing "…" when cut). */
     private fun cap(text: String, max: Int): String {
@@ -459,8 +483,8 @@ class PhoneBrain(
     }
 
     /** Drops the oldest turns until [request] fits; null when it doesn't fit even with no chat history. */
-    private fun fit(turns: List<LlmTurn>, request: (List<LlmTurn>) -> LlmRequest): List<LlmTurn>? {
-        fun fits(h: List<LlmTurn>) = request(h).estimatedPromptTokens() + maxTokens <= contextTokens
+    private fun fit(turns: List<LlmTurn>, window: Int, request: (List<LlmTurn>) -> LlmRequest): List<LlmTurn>? {
+        fun fits(h: List<LlmTurn>) = request(h).estimatedPromptTokens() + maxTokens <= window
         var h = turns
         while (h.isNotEmpty() && !fits(h)) h = clean(h.drop(1))
         return h.takeIf { fits(it) }
@@ -487,7 +511,7 @@ class PhoneBrain(
         const val HISTORY_TURNS = 6
         /**
          * Reply budget (~190 words). The tool subset keeps the system prompt small enough to leave at least
-         * [MIN_FREE_TOKENS] of the 2048 window for input, history and tool exchanges.
+         * [MIN_FREE_TOKENS] of the smallest (2,048) window for input, history and tool exchanges.
          */
         const val MAX_REPLY_TOKENS = 256
         const val LOADING = "Loading the phone brain…"
@@ -505,11 +529,29 @@ class PhoneBrain(
         const val MAX_SKILL_ROUNDS = 6
         const val MAX_SKILL_READS = 2
 
-        /** Tool output fed back to the model is cut here (~240 tokens; the context is only 2048). */
+        /** Tool output fed back to the model at a 2,048 window (~240 tokens); see [resultLimit]. */
         const val MAX_RESULT_CHARS = 600
 
-        /** read_file output may use the window's remaining room, up to this. */
+        /** The same for read_file, read_screen and fetch_page. */
         const val MAX_READ_CHARS = 2_000
+        private const val SMALL_CONTEXT = 2_048
+
+        /** Above 4 times the small window, more text mostly means a longer wait (about 1 s per 1,000 tokens). */
+        private const val MAX_RESULT_SCALE = 4
+
+        /** How much of [tool]'s output the model is given: grows with the window. */
+        internal fun resultLimit(tool: String, contextTokens: Int): Int {
+            val scale = (contextTokens / SMALL_CONTEXT).coerceIn(1, MAX_RESULT_SCALE)
+            return when {
+                tool == "skill_read" -> SkillCatalog.MAX_BODY_CHARS
+                tool in LONG_TOOLS -> MAX_READ_CHARS * scale
+                else -> MAX_RESULT_CHARS * scale
+            }
+        }
+        private val LONG_TOOLS = setOf("read_file", "read_screen", "fetch_page")
+
+        /** Replaces an earlier read_screen result once a newer one is in the prompt. */
+        const val OLD_SCREEN = "(old screen, replaced by a newer read_screen)"
 
         /** The model's own call is replayed to it cut to this (the parser accepts longer bodies). */
         const val MAX_CALL_REPLAY_CHARS = 600
@@ -519,7 +561,6 @@ class PhoneBrain(
 
         /** Tools are dropped from the prompt until this much is left for input and history after the reply. */
         const val MIN_FREE_TOKENS = 400
-        private const val RESPONSE_WRAPPER_TOKENS = 16
         private const val MAX_TAINTED_REPLIES = 32
         private const val HEX = "0123456789abcdef"
 
@@ -529,10 +570,8 @@ class PhoneBrain(
         /** Their output is user data the model could be steered by; later actions in the turn need a card. */
         private val TAINTING_TOOLS = setOf("find_files", "read_file", "list_notes", "read_notifications", "read_screen", "compare_routes", "web_search", "read_calendar", "fetch_page")
 
-        /** They send data off the phone, so a phone-brain call always needs a card. */
-        private val OUTWARD_TOOLS = setOf("navigate")
-
-        private val MARKUP = Regex("<(\\||/?tool_call|/?tool_response|(?:turn|channel|tool)\\|)")
+        /** They send data off the phone or act in other apps, so a phone-brain call always needs a card. */
+        private val OUTWARD_TOOLS = setOf("navigate", "use_app", "screen_confirm")
 
         /** Status and error texts that can end up in chat history but were never the model's answer. */
         private val NOT_MODEL_OUTPUT = setOf(
@@ -540,4 +579,18 @@ class PhoneBrain(
             AgentEngine.PHONE_FAILED, AgentEngine.STOPPED,
         )
     }
+}
+
+private val MARKUP = Regex("<(\\||/?tool_call|/?tool_response|/?untrusted|(?:turn|channel|tool)\\|)")
+
+/** Neutralises chat-template and tool markup: "<" in those sequences becomes "‹". */
+internal fun sanitizeMarkup(text: String): String = MARKUP.replace(text) { "‹" + it.value.substring(1) }
+
+internal const val SCREEN_CUT = "(more items not shown)"
+
+/** A screen outline made safe and cut to [max] chars at a whole item, telling the model there is more. */
+internal fun capLines(text: String, max: Int): String {
+    val safe = sanitizeMarkup(text)
+    if (safe.length <= max) return safe
+    return safe.take(max - SCREEN_CUT.length).substringBeforeLast('\n') + "\n" + SCREEN_CUT
 }

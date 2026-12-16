@@ -81,22 +81,22 @@ fun interface LlmEngineFactory {
 }
 
 /**
- * [LocalLlm] on LiteRT-LM: tries [backends] in order (GPU, then CPU if GPU init throws). Thinking is off.
+ * [LocalLlm] on LiteRT-LM: tries [backends] in order (GPU, then CPU if GPU init throws).
  *
  * Use it only through [ModelSlot]: it doesn't guard [unload] against an in-flight generation (closing
  * the native engine mid-stream is unsafe); the slot never unloads while a generation is collected.
  *
  * - All native calls (init, conversation setup, close) run on [native]; use a single-thread dispatcher
  *   so a close always finishes before the next load starts. Generations are serialised.
- * - [contextTokens] is the engine's window (prompt + reply). Requests whose estimated prompt plus
- *   `maxTokens` exceed it fail fast with [LlmError.ContextOverflow] before touching the engine.
+ * - [options] is read at each load: the engine's window (prompt + thinking + reply) and whether to use only the CPU.
+ *   Requests whose estimated prompt plus thinking and `maxTokens` exceed the window fail fast with [LlmError.ContextOverflow] before touching the engine.
  * - Errors from a generation are typed ([LlmError.GenerationFailed] / [LlmError.ContextOverflow]).
  * - An OutOfMemoryError at load aborts without trying CPU (CPU needs at least as much RAM).
  */
 class LiteRtLlm(
     private val factory: LlmEngineFactory,
     private val native: CoroutineDispatcher,
-    private val contextTokens: Int = DEFAULT_CONTEXT_TOKENS,
+    private val options: suspend () -> LlmOptions = { LlmOptions() },
     private val backends: List<LlmBackend> = listOf(LlmBackend.GPU, LlmBackend.CPU),
     private val log: (String) -> Unit = { Log.w(TAG, it) },
     private val timingLog: (String) -> Unit = { Log.i(TIMING_TAG, it) },
@@ -106,6 +106,7 @@ class LiteRtLlm(
 ) : LocalLlm {
     @Volatile private var engine: LlmEngine? = null
     @Volatile private var active: LlmBackend? = null
+    @Volatile private var contextTokens = LlmOptions.DEFAULT_CONTEXT_TOKENS
     private val genLock = Mutex()
     private val closer = CoroutineScope(SupervisorJob() + native)
 
@@ -117,7 +118,9 @@ class LiteRtLlm(
         if (engine != null) return@withContext
         if (!file.isFile) throw LlmError.NotDownloaded()
         var failure: Throwable? = null
-        val order = if (npuSoc != null && npuSoc in file.name.lowercase()) listOf(LlmBackend.NPU) + backends else backends
+        val opts = options()
+        contextTokens = opts.contextTokens
+        val order = if (opts.cpu) listOf(LlmBackend.CPU) else if (npuSoc != null && npuSoc in file.name.lowercase()) listOf(LlmBackend.NPU) + backends else backends
         var failedOn = order.first()
         for (b in order) {
             try {
@@ -137,7 +140,7 @@ class LiteRtLlm(
     }
 
     override fun generate(request: LlmRequest): Flow<String> = flow<String> {
-        val needed = request.estimatedPromptTokens() + request.maxTokens
+        val needed = request.estimatedPromptTokens() + request.maxTokens + request.thinkingTokens
         if (needed > contextTokens) throw LlmError.ContextOverflow(needed, contextTokens)
         genLock.withLock {
             val e = engine ?: throw IllegalStateException("LiteRtLlm is not loaded")
@@ -200,14 +203,6 @@ class LiteRtLlm(
     }
 
     companion object {
-        /**
-         * The window measured in the speed test. LiteRT-LM takes any `maxNumTokens` (an Int in
-         * EngineConfig); the dynamic Qwen3 file isn't fixed to one size. 4096 doubles the KV cache, which
-         * is roughly 28 layers × 8 KV heads × 128 dims × 2 (K and V) ≈ 57k values per token, or ≈ 0.45 GB
-         * (fp32) / 0.23 GB (fp16) extra at 4096. Re-measure load time and RAM on the device before raising it.
-         */
-        const val DEFAULT_CONTEXT_TOKENS = 2048
-
         /** How long an unload waits for a running generation before logging (it keeps waiting after). */
         const val UNLOAD_IDLE_TIMEOUT_MS = 30_000L
     }
@@ -417,8 +412,8 @@ private class LiteRtEngine(
         tools = request.tools.map { tool(SpecTool(it)) },
         samplerConfig = sampler(request.temperature),
         automaticToolCalling = false,
-        maxOutputToken = request.maxTokens,
-        thinkingConfig = ThinkingConfig(false),
+        maxOutputToken = request.maxTokens + request.thinkingTokens, // the engine counts thinking as output
+        thinkingConfig = if (request.thinkingTokens > 0) ThinkingConfig(true, request.thinkingTokens) else ThinkingConfig(false),
     )
 
     private fun sampler(temperature: Double) =

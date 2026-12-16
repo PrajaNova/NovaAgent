@@ -1,6 +1,6 @@
 # Feature 6: Capability groups with entry tools
 
-Status: idea, copied from Mika (2026-12-16).
+Status: due (2026-12-16): there are now 33 tools, past the ~25 this was waiting for. Idea from Mika.
 Reference: Mika (`wangzan101/Mika`, Apache-2.0 per its README). Read from its README and `docs/dev/architecture.md` on 2026-12-16; **not verified against its source code**, so check the real code before copying anything. Mika is built for large cloud models and Chinese apps; Draco runs a 2B model with a 2,048-token window, so everything here is the lightweight version.
 
 ## Summary

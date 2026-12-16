@@ -56,4 +56,12 @@ class MemoryGateTest {
         assertFalse(MemoryGate(availBytes = { 0 }, totalBytes = { 7_400_000_000L }).belowMinRam(small))
         assertFalse(MemoryGate(availBytes = { 0 }, totalBytes = { 1 }).belowMinRam(gemma)) // unknown minimum
     }
+
+    @Test
+    fun aLongerContextAddsToEstimatesButNotToMeasuredPeaks() {
+        val gate = MemoryGate(availBytes = { 0 }, totalBytes = { 0 })
+        val m = dev.draco.launcher.brain.models.LlmModel(id = "m", name = "M", url = "u", memoryBytes = 3_000_000_000L)
+        assertEquals(3_000_000_000L + 6_144 * LlmOptions.BYTES_PER_CONTEXT_TOKEN, gate.need(m, 1, 8_192))
+        assertEquals(5L, gate.need(m.copy(measuredPeakBytes = 5L), 1, 8_192))
+    }
 }

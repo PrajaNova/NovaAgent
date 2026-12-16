@@ -19,6 +19,8 @@ data class LlmModel(
     val measuredPeakBytes: Long? = null,
     /** Phone RAM (marketed GB) below which the model is unlikely to fit; null when unknown. */
     val minTotalRamGb: Int? = null,
+    /** The longest context the model file takes; null when unknown (LiteRT-LM reports 4,096 even for files that run at 32k). */
+    val maxContextTokens: Int? = null,
 )
 
 /** Folder under `files/voice/`. Qwen keeps the folder existing installs already have. */
@@ -37,6 +39,7 @@ object BuiltInModels {
         sizeBytes = 977_184_032L,
         builtIn = true,
         minTotalRamGb = 6,
+        maxContextTokens = 4_096,
         memoryBytes = 3_300_000_000L, // ~3.0 GB PSS measured on the S22 Ultra, plus margin
 
     )

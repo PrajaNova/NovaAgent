@@ -1,6 +1,6 @@
 # Feature 3: Screen control through Accessibility (later stage)
 
-Status: done (2026-12-16): service, screen tools and the Maps skill are built and tested on the phone. The items under "Still to do" are deferred to later features. Originally an idea for a later stage (2026-12-15). Matches the original Stage 3
+Status: **in progress** (2026-12-16). The service, the screen tools and the Maps skill are built and tested on the phone. The task loop is built and works for short tasks; see "Still to do". Originally an idea for a later stage (2026-12-15). Matches the original Stage 3
 ("accessibility automation, optional"). Reference: PokeClaw (`agents-io/PokeClaw`, Apache-2.0), which runs a
 phone agent over Android Accessibility.
 
@@ -78,10 +78,22 @@ Re-scoped after listing what the owner actually wants to say: most of it needs n
 
 - `compare_routes` (first skill, tested on the S22 Ultra): opens Google Maps directions, reads the route cards through the service and returns the options as the reply itself (`ToolSpec.directText`, so the 2B model can't garble bus numbers). Driving gives "Selected: 14 minutes via ... has tolls (6.1 km)" plus alternatives; transit gives duration, times, the bus and MRT line numbers, and when the next one leaves from which stop. If Maps asks "Choose destination" (several terminals), Draco asks the user which one and runs again with the answer. Draco returns to the front with the Home action (it is the home screen; a background app can't start its own activity).
 
-Still to do:
+Still to do, in order (model: Gemma 4 E2B, decided 2026-12-16):
 
-1. Task loop with its own step budget (today `PhoneBrain.MAX_TOOL_ROUNDS` is 3), a plan card ("Open Maps → …") approved once, and a persistent Stop notification.
-2. Hand-back card for logins, OTPs and payments (feature 18), and the shared action gate (feature 11).
-3. More skills in the same style (one tool call that drives an app and returns a ready reply). A general multi-step loop is only needed if skills can't cover what the owner asks for.
-4. Proactive WhatsApp monitoring (alert when a message arrives) needs scheduled/triggered tasks (feature 09).
-5. Tool count is 29: feature 06 (capability groups) is due soon.
+1. ~~Let the model see the whole screen.~~ **Built 2026-12-16** (unit-tested, tried on the phone): `read_screen` gets up to 2,000 characters instead of 600, cut at a whole line; labels are shortened to 60 for the model; only the newest screen stays in the prompt.
+2. ~~Try E2B on screen tasks.~~ **Tried 2026-12-16 on the S22 Ultra:** 3.0 GB PSS, 19/20 on the tool prompts (the miss was the harness prompt exceeding 2,048 tokens, not a wrong choice). Open an app, read it and describe it: worked, 7 s. Tapping inside another app: failed. Why:
+   - The confirm card is in Draco, hidden behind the app being controlled, so it times out; going back to Draco changes the screen.
+   - Words like "read" also offer the file tools, which fill the prompt and push out the screen tools.
+   - After reading a screen, later requests in that chat need a card even to open an app.
+   - E2B once said it had tapped something when the tap had failed, so code must check each step.
+3. ~~Task loop.~~ **Built 2026-12-16** as `use_app` + `brain/ScreenTask.kt` ([design](../superpowers/specs/2026-12-16-screen-task-mode-design.md)): one approval per task, own short prompt, 15-step limit, risky taps ask again. On the phone with Gemma 4 E2B:
+   - Works: open Calculator and tap 5 (one approval, one tap, then it finishes).
+   - Not reliable: tasks that need several right choices. "12 plus 7" never pressed +, and "open Settings, tap Display" tapped the wrong item.
+   - Not tried on the phone: the second approval for send, pay or delete.
+   - **Next (owner's idea):** a skill that opens the exact Settings page directly with the [`android.provider.Settings`](https://developer.android.com/reference/android/provider/Settings) actions, so settings need no tapping. `open_settings` (`agent/tools/OpenSettings.kt`) already does this for a few pages; extend it.
+4. **Hand back** for logins, OTPs and payments ([18](18-hand-back-to-user.md)) and the shared action gate ([11](11-risk-gate-and-untrusted-tags.md)). Both are needed before the loop is used for real.
+5. **Ready-made skills** for the most-used apps, in the style of `compare_routes`: faster and more reliable than the loop.
+
+Open: which app task the loop should handle first.
+
+Not planned: FunctionGemma as a separate tool-calling model. E2B already picked the right tool in 20 of 20 prompts, and FunctionGemma would need training on our tools and more memory.

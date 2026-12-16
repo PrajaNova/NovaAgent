@@ -9,6 +9,38 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.transformWhile
 
+/**
+ * The owner's model settings (Settings → Phone brain). [contextTokens] and [cpu] apply when the model loads;
+ * [temperature] and [thinkingTokens] per reply. Thinking is hidden and costs about 1 s per 27 tokens on the S22 Ultra.
+ */
+data class LlmOptions(
+    val contextTokens: Int = DEFAULT_CONTEXT_TOKENS,
+    val cpu: Boolean = false,
+    val temperature: Double = LlmRequest.DEFAULT_TEMPERATURE,
+    val thinkingTokens: Int = 0,
+) {
+    /** These options within what the model ([maxContext], null when unknown) and the window can take. */
+    fun fitting(maxContext: Int?): LlmOptions {
+        val context = minOf(contextTokens, maxContext ?: Int.MAX_VALUE)
+        return copy(contextTokens = context, thinkingTokens = minOf(thinkingTokens, maxThinking(context)))
+    }
+
+    companion object {
+        /** Measured 2026-12-16 on the S22 Ultra with Gemma 4 E2B: 3.6 GB PSS, against 2.9 GB at 2,048. */
+        const val DEFAULT_CONTEXT_TOKENS = 8_192
+        // Not 32,768: it runs (6.7 GB), but MemoryGate refuses it on a 12 GB phone, which rarely has that much free.
+        val CONTEXT_CHOICES = listOf(2_048, 4_096, 8_192, 16_384)
+        val THINKING_CHOICES = listOf(0, 128, 256, 512)
+        const val MAX_TEMPERATURE = 1.5
+
+        /** Extra memory per context token, from the same measurement (linear from 2,048 to 32,768). */
+        const val BYTES_PER_CONTEXT_TOKEN = 132_000L
+
+        /** Leaves most of a small window for the prompt. */
+        fun maxThinking(contextTokens: Int): Int = contextTokens / 8
+    }
+}
+
 /** Who said a turn in [LlmRequest.history]. */
 enum class LlmRole { USER, MODEL }
 
@@ -37,6 +69,8 @@ data class LlmRequest(
     val userTool: String? = null,
     /** Image files shown to the model with [user] (needs a vision-capable model; see [LlmError.NoVision]). */
     val images: List<String> = emptyList(),
+    /** Hidden reasoning allowed before the reply, on top of [maxTokens]; 0 turns thinking off. */
+    val thinkingTokens: Int = 0,
 ) {
     companion object {
         const val DEFAULT_MAX_TOKENS = 512
@@ -104,7 +138,7 @@ sealed class LlmError(message: String, cause: Throwable? = null) :
 /**
  * Rough prompt size in tokens, per script: Latin text (≤ U+024F: English, Hinglish, digits, ASCII
  * punctuation) averages ~3.5 characters per token in Qwen3's tokenizer, while Devanagari and other
- * non-Latin scripts get close to one token per code point. Plus a few template tokens per message.
+ * non-Latin scripts get close to one token per code point, and so does every digit. Plus a few template tokens per message.
  * A line containing JSON (`{"`: tool schema lines, tool calls) counts its Latin text at ~2.5 characters
  * per token, since quotes, braces and short keys tokenize densely.
  * ponytail: 2.5 is a planning figure, not measured (no Qwen3 tokenizer off-device; LiteRT-LM 0.20.1 only
@@ -120,7 +154,7 @@ fun LlmRequest.estimatedPromptTokens(): Int {
             var i = 0
             while (i < line.length) {
                 val cp = line.codePointAt(i)
-                if (cp <= LATIN_MAX_CODE_POINT) l++ else other++
+                if (cp <= LATIN_MAX_CODE_POINT && cp !in DIGITS) l++ else other++
                 i += Character.charCount(cp)
             }
             if (line.contains("{\"")) json += l else latin += l
@@ -137,6 +171,7 @@ fun LlmRequest.estimatedPromptTokens(): Int {
 
 /** End of Latin Extended-B; anything above (Devanagari U+0900…, CJK, emoji) counts ~1 token per code point. */
 private const val LATIN_MAX_CODE_POINT = 0x024F
+private val DIGITS = '0'.code..'9'.code
 private const val TEMPLATE_TOKENS_PER_MESSAGE = 4
 
 /** Maps a runtime throwable to a typed [LlmError]; LiteRT-LM reports a full context window by message. */
@@ -154,7 +189,7 @@ internal fun Throwable.toGenerationError(): LlmError {
 }
 
 /** Substrings of LiteRT-LM 0.20.1's native context errors (from liblitertlm_jni.so). */
-private val CONTEXT_FULL_MARKERS = listOf("context window", "exceeds cache capacity")
+private val CONTEXT_FULL_MARKERS = listOf("context window", "exceeds cache capacity", "input token ids are too long")
 
 private fun notEnoughMemoryMessage(modelName: String, needBytes: Long, freeBytes: Long): String {
     fun gb(bytes: Long) = String.format(Locale.US, "%.1f", bytes / 1_000_000_000.0)

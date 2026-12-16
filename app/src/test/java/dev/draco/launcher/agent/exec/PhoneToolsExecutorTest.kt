@@ -263,20 +263,19 @@ class PhoneToolsExecutorTest {
 
     private class FakeScreen(var on: Boolean = true) : dev.draco.launcher.agent.tools.ScreenControl {
         val log = mutableListOf<String>()
-        private val labels = mapOf(1 to "input \"Search\"", 2 to "button \"Fastest\"", 3 to "password field")
         override fun enabled() = on
         override fun read(maxLines: Int): dev.draco.launcher.agent.tools.ScreenReading = dev.draco.launcher.agent.tools.ScreenReading.Outline(
             "1. input \"Search\"\n2. button \"Fastest\"", emptyList(),
         )
-        override fun describe(id: Int) = labels[id]
         override fun tap(id: Int): Boolean { log += "tap$id"; return true }
         override fun type(id: Int, text: String): Boolean { log += "type$id:$text"; return true }
         override fun scroll(forward: Boolean): Boolean { log += "scroll$forward"; return true }
         override fun press(button: String): Boolean { log += "press$button"; return true }
     }
 
-    private fun execScreen(screen: FakeScreen) = ToolExecutor(
-        context = app, registry = ToolRegistry(), apps = AppRepository(FakeAppSource(emptyList()), CoroutineScope(Dispatchers.Unconfined), Dispatchers.Unconfined),
+    private fun execScreen(screen: FakeScreen, installed: List<Pair<String, String>> = emptyList()) = ToolExecutor(
+        context = app, registry = ToolRegistry(),
+        apps = AppRepository(FakeAppSource(installed.map { (label, pkg) -> dev.draco.launcher.apps.AppEntry("$pkg/M#0", label, pkg, "M", 0, false) }), CoroutineScope(Dispatchers.Unconfined), Dispatchers.Unconfined).apply { start() },
         appActions = noActions, contacts = ContactResolver(app), system = SystemActions(app),
         notes = NotesRepository(db.dao()) { 1L }, reminders = { error("unused") }, io = Dispatchers.Unconfined,
         findFiles = FindFiles(root = { root }, hasAccess = { true }, query = { _, _ -> null }),
@@ -294,44 +293,19 @@ class PhoneToolsExecutorTest {
 
     @Test fun screenToolsAskForAccessibilityWhenItIsOff() = runTest {
         val e = execScreen(FakeScreen(on = false))
-        for (c in listOf(ToolCall("read_screen", emptyMap()), ToolCall("screen_tap", mapOf("id" to "1")), ToolCall("screen_scroll", mapOf("direction" to "down")))) {
+        for (c in listOf(ToolCall("read_screen", emptyMap()), ToolCall("use_app", mapOf("app" to "Clock", "task" to "look")))) {
             val u = e.prepare(listOf(c), now).single() as Unavailable
             assertEquals(dev.draco.launcher.agent.tools.ACCESSIBILITY_PERMISSION, u.permission)
         }
     }
 
-    @Test fun tapAndTypeNeedATapAndActOnlyWhenRun() = runTest {
-        val screen = FakeScreen()
-        val e = execScreen(screen)
-        val tap = e.prepare(listOf(ToolCall("screen_tap", mapOf("id" to "2"))), now).single() as Ready
-        val type = e.prepare(listOf(ToolCall("screen_type", mapOf("id" to "1", "text" to "lofi"))), now).single() as Ready
-        assertTrue(tap.needsConfirm && type.needsConfirm)
-        assertEquals("Tap button \"Fastest\"", tap.description)
-        assertEquals("Type \"lofi\" into input \"Search\"", type.description)
-        assertTrue(screen.log.isEmpty())
-        e.runAll(listOf(tap, type))
-        assertEquals(listOf("tap2", "type1:lofi"), screen.log)
-    }
-
-    @Test fun typingIntoAPasswordFieldIsRefused() = runTest {
-        val screen = FakeScreen()
-        val u = execScreen(screen).prepare(listOf(ToolCall("screen_type", mapOf("id" to "3", "text" to "x"))), now).single() as Unavailable
-        assertTrue(u.message, u.message.contains("never type passwords"))
-        assertTrue(screen.log.isEmpty())
-    }
-
-    @Test fun anIdFromAnOldScreenIsRejected() = runTest {
-        val u = execScreen(FakeScreen()).prepare(listOf(ToolCall("screen_tap", mapOf("id" to "9"))), now).single() as Unavailable
-        assertTrue(u.message, u.message.contains("Read the screen again"))
-    }
-
-    @Test fun scrollAndPressNeedNoTap() = runTest {
-        val screen = FakeScreen()
-        val e = execScreen(screen)
-        val steps = e.prepare(listOf(ToolCall("screen_scroll", mapOf("direction" to "down")), ToolCall("screen_press", mapOf("button" to "back"))), now)
-        assertTrue(steps.all { it is Ready && !it.needsConfirm })
-        e.runAll(steps.filterIsInstance<Ready>())
-        assertEquals(listOf("scrolltrue", "pressback"), screen.log)
+    @Test fun useAppNamesTheAppAndTaskOnItsCardAndRefusesPrivateApps() = runTest {
+        val e = execScreen(FakeScreen(), listOf("Clock" to "com.clock", "MyBank" to "com.mybank.app"))
+        val s = e.prepare(listOf(ToolCall("use_app", mapOf("app" to "clock", "task" to "start a 5 minute timer"))), now).single() as Ready
+        assertTrue(s.needsConfirm)
+        assertEquals("Use Clock to: start a 5 minute timer", s.description)
+        assertTrue(e.prepare(listOf(ToolCall("use_app", mapOf("app" to "MyBank", "task" to "pay"))), now).single() is Unavailable)
+        assertTrue(e.prepare(listOf(ToolCall("use_app", mapOf("app" to "Nope", "task" to "x"))), now).single() is Unavailable)
     }
 
     @Test fun findFilesWithoutQueryListsByKind() = runTest {
