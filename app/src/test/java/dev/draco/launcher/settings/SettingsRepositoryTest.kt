@@ -7,6 +7,8 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
+import dev.draco.launcher.voice.ListenSensitivity
+import dev.draco.launcher.voice.VoicePacing
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -128,6 +130,23 @@ class SettingsRepositoryTest {
             ),
             repo.settings.first(),
         )
+    }
+
+    @Test fun voiceTuningDefaultsAndRoundTrip() = runTest {
+        val d = repo.settings.first()
+        assertEquals("NATURAL", d.voicePacing)
+        assertEquals("NORMAL", d.voiceListenSensitivity)
+        assertTrue(d.voiceNoiseReduction)
+
+        repo.setVoicePacing(VoicePacing.RELAXED)
+        repo.setVoiceListenSensitivity(ListenSensitivity.PATIENT)
+        repo.setVoiceNoiseReduction(false)
+        val s = repo.settings.first()
+        assertEquals("RELAXED", s.voicePacing)
+        assertEquals("PATIENT", s.voiceListenSensitivity)
+        assertFalse(s.voiceNoiseReduction)
+        // An unknown stored preset still resolves to a usable value.
+        assertEquals(VoicePacing.NATURAL, VoicePacing.fromName("gone"))
     }
 
     @Test fun voiceSpeedClampsToAllowedRangeAndSpeakerNonNegative() = runTest {

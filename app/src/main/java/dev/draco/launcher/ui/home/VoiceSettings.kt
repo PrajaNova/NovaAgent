@@ -5,9 +5,25 @@ import dev.draco.launcher.voice.models.VoiceModelActions
 import dev.draco.launcher.voice.models.VoiceModelId
 import dev.draco.launcher.voice.models.VoiceModelSpec
 import dev.draco.launcher.voice.models.VoiceModels
+import dev.draco.launcher.voice.ListenSensitivity
+import dev.draco.launcher.voice.VoicePacing
 import java.util.Locale
 
 enum class ModelAction { DOWNLOAD, CANCEL, DELETE, RETRY, NONE }
+
+/** Display label for a pacing preset shown in Settings → Voice. */
+fun pacingLabel(p: VoicePacing): String = when (p) {
+    VoicePacing.TIGHT -> "Tight"
+    VoicePacing.NATURAL -> "Natural"
+    VoicePacing.RELAXED -> "Relaxed"
+}
+
+/** Display label for a listening-sensitivity preset shown in Settings → Voice. */
+fun sensitivityLabel(s: ListenSensitivity): String = when (s) {
+    ListenSensitivity.QUICK -> "Quick"
+    ListenSensitivity.NORMAL -> "Normal"
+    ListenSensitivity.PATIENT -> "Patient"
+}
 
 data class VoiceModelRow(
     val id: VoiceModelId,

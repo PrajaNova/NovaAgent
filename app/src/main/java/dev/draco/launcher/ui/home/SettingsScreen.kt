@@ -2,6 +2,8 @@ package dev.draco.launcher.ui.home
 
 import android.content.Intent
 import android.provider.Settings
+import dev.draco.launcher.voice.ListenSensitivity
+import dev.draco.launcher.voice.VoicePacing
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -70,6 +72,7 @@ fun SettingsScreen(
     scrollToPhoneBrain: Int = 0,
     onClose: () -> Unit,
     voiceModels: VoiceModelActions? = null,
+    onPreviewVoice: (suspend (LauncherSettings) -> Unit)? = null,
 ) {
     val g = LocalGlass.current
     val ctx = LocalContext.current
@@ -215,6 +218,54 @@ fun SettingsScreen(
                         activeTrackColor = g.accent,
                         inactiveTrackColor = g.circle,
                     ),
+                )
+
+                if (onPreviewVoice != null) {
+                    Spacer(Modifier.height(12.dp))
+                    PillButton(
+                        text = "Hear it",
+                        onClick = { scope.launch { onPreviewVoice(settings) } },
+                        primary = false,
+                    )
+                }
+
+                Spacer(Modifier.height(14.dp))
+                Text("Pacing", color = g.fg, fontSize = 14.sp)
+                Text("Pause between sentences", color = g.fgMuted, fontSize = 12.sp)
+                Spacer(Modifier.height(8.dp))
+                val pacing = remember(settings.voicePacing) { VoicePacing.fromName(settings.voicePacing) }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (option in VoicePacing.entries) {
+                        GlassChip(
+                            text = pacingLabel(option),
+                            selected = option == pacing,
+                            onClick = { scope.launch { repo.setVoicePacing(option) } },
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(14.dp))
+                Text("Listening sensitivity", color = g.fg, fontSize = 14.sp)
+                Text("How long a pause ends your turn", color = g.fgMuted, fontSize = 12.sp)
+                Spacer(Modifier.height(8.dp))
+                val sensitivity = remember(settings.voiceListenSensitivity) {
+                    ListenSensitivity.fromName(settings.voiceListenSensitivity)
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (option in ListenSensitivity.entries) {
+                        GlassChip(
+                            text = sensitivityLabel(option),
+                            selected = option == sensitivity,
+                            onClick = { scope.launch { repo.setVoiceListenSensitivity(option) } },
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+                ToggleRow(
+                    label = "Reduce background noise",
+                    checked = settings.voiceNoiseReduction,
+                    onCheckedChange = { v -> scope.launch { repo.setVoiceNoiseReduction(v) } },
                 )
 
                 if (voiceModels != null) {

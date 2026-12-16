@@ -23,5 +23,11 @@ data class LauncherSettings(
     val voiceHindi: Boolean = false,
     val voiceSpeakerId: Int = 0,
     val voiceSpeed: Float = 1.0f,
+    /** [dev.draco.launcher.voice.VoicePacing] name: silence between spoken sentences. Unknown -> NATURAL. */
+    val voicePacing: String = "NATURAL",
+    /** [dev.draco.launcher.voice.ListenSensitivity] name: how long a pause ends the turn. Unknown -> NORMAL. */
+    val voiceListenSensitivity: String = "NORMAL",
+    /** Apply NoiseSuppressor + AutomaticGainControl to the mic while listening. */
+    val voiceNoiseReduction: Boolean = true,
     val talkHintShown: Boolean = false,
 )

@@ -11,6 +11,8 @@ import android.media.AudioRecordingConfiguration
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.AudioEffect
+import android.media.audiofx.AutomaticGainControl
+import android.media.audiofx.NoiseSuppressor
 import android.os.Process
 import androidx.core.content.ContextCompat
 import java.util.concurrent.Executor
@@ -63,7 +65,8 @@ interface MicStream {
 class MicCapture(
     context: Context,
     private val echoCancel: Boolean = false,
-    private val audioInputFactory: () -> AudioInput = { createAudioRecordInput(echoCancel) },
+    private val noiseReduction: Boolean = true,
+    private val audioInputFactory: () -> AudioInput = { createAudioRecordInput(echoCancel, noiseReduction) },
     private val queueCapacity: Int = DEFAULT_QUEUE_CAPACITY,
 ) : MicStream {
     init {
@@ -266,8 +269,54 @@ class MicCapture(
             }
         }
 
+        /** Attach a [NoiseSuppressor] when [enabled] and available; null otherwise. Never throws. */
+        internal fun attachNoiseSuppressor(
+            audioSessionId: Int,
+            enabled: Boolean,
+            isAvailable: () -> Boolean = { NoiseSuppressor.isAvailable() },
+            create: (Int) -> AecHandle? = { id -> createPlatformEffect(NoiseSuppressor.create(id)) },
+        ): AecHandle? = attachEffect(audioSessionId, enabled, isAvailable, create)
+
+        /** Attach an [AutomaticGainControl] when [enabled] and available; null otherwise. Never throws. */
+        internal fun attachAgc(
+            audioSessionId: Int,
+            enabled: Boolean,
+            isAvailable: () -> Boolean = { AutomaticGainControl.isAvailable() },
+            create: (Int) -> AecHandle? = { id -> createPlatformEffect(AutomaticGainControl.create(id)) },
+        ): AecHandle? = attachEffect(audioSessionId, enabled, isAvailable, create)
+
+        private fun attachEffect(
+            audioSessionId: Int,
+            enabled: Boolean,
+            isAvailable: () -> Boolean,
+            create: (Int) -> AecHandle?,
+        ): AecHandle? {
+            if (!enabled || !isAvailable()) return null
+            val handle = runCatching { create(audioSessionId) }.getOrNull() ?: return null
+            if (!handle.active) {
+                ignoreError { handle.release() }
+                return null
+            }
+            return handle
+        }
+
+        private fun createPlatformEffect(effect: AudioEffect?): AecHandle? {
+            if (effect == null) return null
+            val enabled = runCatching {
+                effect.setEnabled(true) == AudioEffect.SUCCESS && effect.enabled
+            }.getOrDefault(false)
+            if (!enabled) {
+                ignoreError { effect.release() }
+                return null
+            }
+            return object : AecHandle {
+                override val active: Boolean = true
+                override fun release() = effect.release()
+            }
+        }
+
         @SuppressLint("MissingPermission")
-        private fun createAudioRecordInput(echoCancel: Boolean): AudioInput {
+        private fun createAudioRecordInput(echoCancel: Boolean, noiseReduction: Boolean): AudioInput {
             val minBuffer = AudioRecord.getMinBufferSize(SAMPLE_RATE, CHANNEL_CONFIG, AUDIO_FORMAT)
             if (minBuffer <= 0) {
                 throw mapMinBufferError(minBuffer)
@@ -286,6 +335,8 @@ class MicCapture(
             }
 
             val aec = attachAec(record.audioSessionId, echoCancel)
+            val noiseSuppressor = attachNoiseSuppressor(record.audioSessionId, noiseReduction)
+            val agc = attachAgc(record.audioSessionId, noiseReduction)
             val silenced = AtomicBoolean(false)
             val callback = object : AudioManager.AudioRecordingCallback() {
                 override fun onRecordingConfigChanged(configs: List<AudioRecordingConfiguration>) {
@@ -298,6 +349,8 @@ class MicCapture(
             val releaseRecord = {
                 ignoreError { record.unregisterAudioRecordingCallback(callback) }
                 ignoreError { aec?.release() }
+                ignoreError { noiseSuppressor?.release() }
+                ignoreError { agc?.release() }
                 record.release()
             }
 

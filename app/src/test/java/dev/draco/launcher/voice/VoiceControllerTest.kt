@@ -13,6 +13,8 @@ import dev.draco.launcher.voice.models.ModelState
 import dev.draco.launcher.voice.models.VoiceModelId
 import dev.draco.launcher.voice.models.VoiceModelStore
 import dev.draco.launcher.voice.tts.AudioSink
+import dev.draco.launcher.voice.tts.KokoroTts
+import dev.draco.launcher.voice.tts.TtsGenerator
 import dev.draco.launcher.voice.tts.TtsEngine
 import dev.draco.launcher.voice.vad.VadEngine
 import java.io.File
@@ -144,7 +146,8 @@ class VoiceControllerTest {
         fun emitSpeechAndSilence(
             ch: Channel<FloatArray> = latestChannel!!,
             speechFrames: Int = 4,
-            silenceFrames: Int = 24,
+            // Enough trailing silence to end a turn at the longest listening sensitivity (PATIENT, 1600 ms).
+            silenceFrames: Int = 50,
         ) {
             repeat(speechFrames) { ch.trySend(FloatArray(512) { 0.5f }) }
             repeat(silenceFrames) { ch.trySend(FloatArray(512) { 0f }) }
@@ -269,6 +272,7 @@ class VoiceControllerTest {
             }
         },
         tts: TtsEngine = FakeTtsEngine(),
+        kokoroFactory: (File, Int, Float) -> TtsEngine = { _, _, _ -> tts },
         sink: FakeSink = FakeSink(),
         fallback: FakeFallback = FakeFallback(),
         hasPerm: () -> Boolean = { true },
@@ -280,10 +284,10 @@ class VoiceControllerTest {
         initialHost = host,
         vadFactory = { FakeVad() },
         sttFactory = sttFactory,
-        kokoroFactory = { _, _, _ -> tts },
+        kokoroFactory = kokoroFactory,
         systemTtsFactory = { _ -> tts },
         audioSinkFactory = { sink },
-        micFactory = { mic },
+        micFactory = { _, _ -> mic },
         fallback = fallback,
         hasMicPermission = hasPerm,
         requestMicPermission = onRequestPerm,
@@ -293,6 +297,70 @@ class VoiceControllerTest {
         vadDispatcher = dispatcher,
         clockMs = { testScheduler.currentTime },
     )
+
+    @Test
+    fun previewVoiceUsesTheSettingsItIsGivenWhileSettingsIsOpenAndNoHostIsAttached() = runTest(dispatcher) {
+        val host = FakeChatHost()
+        val tts = FakeTtsEngine()
+        val created = mutableListOf<Pair<Int, Float>>()
+        val vc = controller(host = host, tts = tts, kokoroFactory = { _, id, speed -> created += id to speed; tts })
+        // Settings replaces the home screen, so HomeScreen detaches the host while the preview button is used.
+        vc.detach(host)
+
+        vc.previewVoice(LauncherSettings(voiceSpeakerId = 18, voiceSpeed = 1.2f))
+        runCurrent()
+
+        assertEquals(listOf(18 to 1.2f), created)
+        assertEquals(
+            listOf("Here's how I'll sound.", "I'll pause between sentences, like this."),
+            tts.spoken.toList(),
+        )
+    }
+
+    @Test
+    fun changingVoiceBetweenPreviewsDoesNotReloadTheKokoroModel() = runTest(dispatcher) {
+        var modelLoads = 0
+        val speakersUsed = mutableListOf<Int>()
+        val gen = object : TtsGenerator {
+            override val sampleRate = 24000
+            override fun generate(text: String, speakerId: Int, speed: Float, onChunk: (FloatArray) -> Boolean) {
+                speakersUsed += speakerId
+                onChunk(FloatArray(240) { 0.1f })
+            }
+            override fun release() {}
+        }
+        val vc = controller(kokoroFactory = { dir, id, speed ->
+            KokoroTts(dir, id, speed, dispatcher) { _, _ -> modelLoads++; gen }
+        })
+
+        vc.previewVoice(LauncherSettings(voiceSpeakerId = 1)); runCurrent()
+        vc.previewVoice(LauncherSettings(voiceSpeakerId = 18, voiceSpeed = 1.2f)); runCurrent()
+
+        assertEquals("the 114 MB model must load once, not on every voice change", 1, modelLoads)
+        // two sentences per preview: the first preview used speaker 1, the second speaker 18
+        assertEquals(listOf(1, 1, 18, 18), speakersUsed)
+    }
+
+    @Test
+    fun startingToListenLoadsKokoroInTheBackgroundBeforeAnyReplyExists() = runTest(dispatcher) {
+        var modelLoads = 0
+        val gen = object : TtsGenerator {
+            override val sampleRate = 24000
+            override fun generate(text: String, speakerId: Int, speed: Float, onChunk: (FloatArray) -> Boolean) {
+                onChunk(FloatArray(240) { 0.1f })
+            }
+            override fun release() {}
+        }
+        val vc = controller(kokoroFactory = { dir, id, speed ->
+            KokoroTts(dir, id, speed, dispatcher) { _, _ -> modelLoads++; gen }
+        })
+
+        vc.tapMic(); runCurrent()
+
+        assertEquals("the voice model should be loaded while the user is still talking", 1, modelLoads)
+        vc.tapMic(); runCurrent()
+        assertEquals(1, modelLoads)
+    }
 
     @Test
     fun tapToListeningToSpeechToThinkingToSpeakingToIdle() = runTest(dispatcher) {
@@ -339,9 +407,9 @@ class VoiceControllerTest {
         vc.tapMic()
         runCurrent()
 
-        // 3 speech frames -> SpeechStart & partial decode #1, then 22 silence frames -> SpeechEnding + SpeechEnd.
+        // 3 speech frames -> SpeechStart & partial decode #1, then 50 silence frames -> SpeechEnding + SpeechEnd.
         // Because nothing new was spoken after the partial, finish() must reuse it without a 2nd decode.
-        mic.emitSpeechAndSilence(ch, speechFrames = 3, silenceFrames = 22)
+        mic.emitSpeechAndSilence(ch, speechFrames = 3, silenceFrames = 50)
         runCurrent()
 
         assertEquals(listOf("yes"), host.submitted)
@@ -477,8 +545,11 @@ class VoiceControllerTest {
         runCurrent()
     }
 
-    @Test
-    fun vadSpeechDuringSpeakingTriggersBargeIn() = runTest(dispatcher) {
+    /**
+     * The assistant is mid-reply with its audio still playing; [micLevel] is what the mic then hears, as speech,
+     * for [frames] frames after the opening moments of playback. Returns whether the assistant was interrupted.
+     */
+    private suspend fun TestScope.interruptedBy(micLevel: Float, frames: Int): Boolean {
         val host = FakeChatHost()
         val mic = FakeMic()
         val gate = CompletableDeferred<Unit>()
@@ -519,7 +590,7 @@ class VoiceControllerTest {
             kokoroFactory = { _, _, _ -> tts },
             systemTtsFactory = { _ -> tts },
             audioSinkFactory = { sink },
-            micFactory = { mic },
+            micFactory = { _, _ -> mic },
             fallback = FakeFallback(),
             hasMicPermission = { true },
             requestMicPermission = {},
@@ -539,14 +610,30 @@ class VoiceControllerTest {
         runCurrent()
         assertEquals(VoicePhase.Speaking, vc.phase.value)
 
-        // Emit VAD speech frames during Speaking -> triggers barge-in
+        // Real frames flow from the moment playback starts, so the gate sees the assistant's output level.
         val speakingMic = mic.latestChannel!!
-        repeat(4) { speakingMic.trySend(FloatArray(512) { 0.6f }) }
+        repeat(8) { speakingMic.trySend(FloatArray(512) { 0f }) }
         runCurrent()
-        assertTrue(sink.stopped)
-        assertEquals(VoicePhase.Listening, vc.phase.value)
+        advanceTimeBy(BargeInGate.GRACE_MS + 100)
+        repeat(frames) { speakingMic.trySend(FloatArray(512) { micLevel }) }
+        runCurrent()
+        val interrupted = sink.stopped
+        if (interrupted) assertEquals(VoicePhase.Listening, vc.phase.value) else assertEquals(VoicePhase.Speaking, vc.phase.value)
         gate.complete(Unit)
         runCurrent()
+        return interrupted
+    }
+
+    @Test
+    fun speechClearlyLouderThanTheAssistantInterruptsIt() = runTest(dispatcher) {
+        assertTrue(interruptedBy(micLevel = 0.6f, frames = BargeInGate.FRAMES_NEEDED + 1))
+    }
+
+    @Test
+    fun theAssistantHearingItselfDoesNotInterruptIt() = runTest(dispatcher) {
+        // The voice detector hears speech, but the mic is only about as loud as the assistant's own output (0.1),
+        // for as long as the gate's memory of that output lasts.
+        assertFalse(interruptedBy(micLevel = 0.12f, frames = 10))
     }
 
     @Test
@@ -565,7 +652,7 @@ class VoiceControllerTest {
         val chTooSoon = mic.queueChannel()
         vc.tapMic(); runCurrent()
         advanceTimeBy(100)
-        mic.emitSpeechAndSilence(chTooSoon, speechFrames = 3, silenceFrames = 22)
+        mic.emitSpeechAndSilence(chTooSoon, speechFrames = 3, silenceFrames = 50)
         runCurrent()
         assertTrue(host.confirmed.isEmpty())
 
@@ -677,7 +764,7 @@ class VoiceControllerTest {
         runCurrent()
         // Card changes mid-utterance to "card-B"!
         host.visibleCard = VisibleVoiceCard.Confirm(turnId = 2L, cardId = "card-B", shownAtMs = 0L, voiceConfirmable = true)
-        repeat(24) { ch.trySend(FloatArray(512) { 0f }) }
+        repeat(50) { ch.trySend(FloatArray(512) { 0f }) }
         runCurrent()
 
         assertTrue(host.confirmed.isEmpty())
@@ -1039,7 +1126,7 @@ class VoiceControllerTest {
             kokoroFactory = { _, _, _ -> FakeTtsEngine() },
             systemTtsFactory = { _ -> FakeTtsEngine() },
             audioSinkFactory = { FakeSink() },
-            micFactory = { mic },
+            micFactory = { _, _ -> mic },
             fallback = FakeFallback(),
             hasMicPermission = { true },
             requestMicPermission = {},
@@ -1094,7 +1181,7 @@ class VoiceControllerTest {
             kokoroFactory = { _, _, _ -> throw AssertionError("boom speak") },
             systemTtsFactory = { _ -> FakeTtsEngine() },
             audioSinkFactory = { FakeSink() },
-            micFactory = { mic },
+            micFactory = { _, _ -> mic },
             fallback = FakeFallback(),
             hasMicPermission = { true },
             requestMicPermission = {},
@@ -1229,7 +1316,7 @@ class VoiceControllerTest {
         repeat(4) { ch2.trySend(FloatArray(512) { 0.5f }) }
         runCurrent()
         host.visibleCard = VisibleVoiceCard.Confirm(turnId = 2L, cardId = "c2", shownAtMs = 0L, voiceConfirmable = true)
-        repeat(24) { ch2.trySend(FloatArray(512) { 0f }) }
+        repeat(50) { ch2.trySend(FloatArray(512) { 0f }) }
         runCurrent()
         assertEquals("Tap the card", vc.message.value)
     }
@@ -1332,7 +1419,7 @@ class VoiceControllerTest {
             kokoroFactory = { _, _, _ -> FakeTtsEngine() },
             systemTtsFactory = { _ -> FakeTtsEngine() },
             audioSinkFactory = { gatingSink },
-            micFactory = { mic },
+            micFactory = { _, _ -> mic },
             fallback = FakeFallback(),
             hasMicPermission = { true },
             requestMicPermission = {},
@@ -1469,7 +1556,7 @@ class VoiceControllerTest {
             kokoroFactory = { _, _, _ -> FakeTtsEngine() },
             systemTtsFactory = { _ -> FakeTtsEngine() },
             audioSinkFactory = { FakeSink() },
-            micFactory = { mic },
+            micFactory = { _, _ -> mic },
             fallback = FakeFallback(),
             hasMicPermission = { true },
             requestMicPermission = {},
@@ -1672,7 +1759,7 @@ class VoiceControllerTest {
     }
 
     @Test
-    fun talkModeUses6SentenceCapWhileSingleQuestionUses2SentenceCap() = runTest(dispatcher) {
+    fun talkModeUses6SentenceCapWhileSingleQuestionUses4SentenceCap() = runTest(dispatcher) {
         val host = FakeChatHost()
         val mic = FakeMic()
         val tts = FakeTtsEngine()
@@ -1680,12 +1767,12 @@ class VoiceControllerTest {
 
         val sevenSentences = "One. Two. Three. Four. Five. Six. Seven."
 
-        // Single-question mode: 2 sentences spoken
+        // Single-question mode: 4 sentences spoken
         vc.tapMic(); runCurrent()
         mic.emitSpeechAndSilence(); runCurrent()
         host.sendReply(1L, sevenSentences)
         runCurrent()
-        assertEquals(listOf("One.", "Two."), tts.spoken.toList())
+        assertEquals(listOf("One.", "Two.", "Three.", "Four."), tts.spoken.toList())
         tts.spoken.clear()
 
         // Talk mode: 6 sentences spoken
@@ -1742,7 +1829,7 @@ class VoiceControllerTest {
             },
             systemTtsFactory = { _ -> tts },
             audioSinkFactory = { FakeSink() },
-            micFactory = { FakeMic() },
+            micFactory = { _, _ -> FakeMic() },
             fallback = FakeFallback(),
             hasMicPermission = { true },
             requestMicPermission = {},
@@ -1809,7 +1896,7 @@ class VoiceControllerTest {
             kokoroFactory = { _, _, _ -> tts },
             systemTtsFactory = { _ -> tts },
             audioSinkFactory = { gatingSink },
-            micFactory = { mic },
+            micFactory = { _, _ -> mic },
             fallback = FakeFallback(),
             hasMicPermission = { true },
             requestMicPermission = {},
@@ -1837,8 +1924,9 @@ class VoiceControllerTest {
         runCurrent()
         assertEquals(VoicePhase.Speaking, vc.phase.value)
 
+        advanceTimeBy(BargeInGate.GRACE_MS + 100)
         val speakingMic = mic.latestChannel!!
-        repeat(4) { speakingMic.trySend(FloatArray(512) { 0.6f }) }
+        repeat(BargeInGate.FRAMES_NEEDED + 1) { speakingMic.trySend(FloatArray(512) { 0.6f }) }
         runCurrent()
         assertTrue(gatingSink.stopped)
         assertTrue(vc.talkMode.value)
@@ -1894,13 +1982,13 @@ class VoiceControllerTest {
         val vc = controller(models = models, host = host, fallback = fallback)
         val seven = "One. Two. Three. Four. Five. Six. Seven."
 
-        // Single mode caps at 2 sentences
+        // Single mode caps at 4 sentences
         vc.tapMic(); runCurrent()
         fallback.deliverResult("one")
         runCurrent()
         host.sendReply(1L, seven)
         runCurrent()
-        assertEquals(listOf("One. Two."), fallback.spoken)
+        assertEquals(listOf("One. Two. Three. Four."), fallback.spoken)
         assertTrue(1L in host.moreOnScreenTurns)
         fallback.spoken.clear()
 
