@@ -18,8 +18,8 @@ class AllToolsTest {
     }
 
     @Test
-    fun theThreeAlwaysOfferedToolsAreCore() {
-        assertEquals(setOf("open_app", "set_alarm", "set_timer"), ALL_TOOLS.filter { it.core }.map { it.spec.name }.toSet())
+    fun theAlwaysOfferedToolsAreCore() {
+        assertEquals(setOf("open_app", "set_alarm", "set_timer", "skill_read"), ALL_TOOLS.filter { it.core }.map { it.spec.name }.toSet())
     }
 
     private fun offeredFor(text: String) = dev.draco.launcher.brain.Prompts.toolsFor(ALL_TOOLS.map { it.spec }, text).map { it.name }

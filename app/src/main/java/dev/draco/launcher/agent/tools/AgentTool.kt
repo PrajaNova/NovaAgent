@@ -18,6 +18,7 @@ import dev.draco.launcher.apps.AppActions
 import dev.draco.launcher.apps.AppRepository
 import dev.draco.launcher.notes.NotesRepository
 import dev.draco.launcher.notes.ReminderScheduler
+import dev.draco.launcher.skills.SkillCatalog
 import java.io.File
 import java.time.LocalDateTime
 import kotlinx.coroutines.CoroutineDispatcher
@@ -81,6 +82,7 @@ class ToolEnv(
     val trash: (files: List<File>) -> Int = { 0 },
     val notices: NoticeBoard = NoNotices,
     val screen: ScreenControl = NoScreen,
+    val skills: SkillCatalog = SkillCatalog.EMPTY,
 ) {
     fun resolves(intent: Intent) = intent.resolveActivity(ctx.packageManager) != null
 

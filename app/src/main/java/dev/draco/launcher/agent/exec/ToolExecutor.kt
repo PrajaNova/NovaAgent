@@ -48,6 +48,7 @@ import dev.draco.launcher.apps.AppRepository
 import dev.draco.launcher.apps.AppSearch
 import dev.draco.launcher.notes.NotesRepository
 import dev.draco.launcher.notes.ReminderScheduler
+import dev.draco.launcher.skills.SkillCatalog
 import java.io.File
 import java.time.LocalDateTime
 import java.time.LocalTime
@@ -231,6 +232,7 @@ class ToolExecutor(
     private val trash: (files: List<File>) -> Int = TrashFiles.create(context),
     private val notices: NoticeBoard = NoNotices,
     private val screen: ScreenControl = NoScreen,
+    skills: SkillCatalog = SkillCatalog.EMPTY,
     private val openFile: (file: File, mime: String) -> Boolean = { file, mime ->
         val intent = openFileIntent(context.applicationContext, file.path, mime)
         intent != null && runCatching { context.applicationContext.startActivity(intent) }.isSuccess
@@ -239,7 +241,7 @@ class ToolExecutor(
     private val tools: Map<String, AgentTool> = allTools.associateBy { it.spec.name }
     private val env = ToolEnv(
         context.applicationContext, io, apps, appActions, contacts, system, notes, reminders,
-        findFiles, readFile, device, shizuku, sharedRoot, openFile, lookAtImage, trash, notices, screen,
+        findFiles, readFile, device, shizuku, sharedRoot, openFile, lookAtImage, trash, notices, screen, skills,
     )
 
     override suspend fun prepare(calls: List<ToolCall>, now: LocalDateTime): List<PreparedStep> =
