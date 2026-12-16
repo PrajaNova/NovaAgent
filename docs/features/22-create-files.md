@@ -1,6 +1,6 @@
 # Feature 22: Create files and documents
 
-Status: idea, copied from AnythingLLM Mobile (2026-12-16).
+Status: done (2026-12-16), unit-tested; phone check pending. `create_file` writes txt, md or pdf. Idea from AnythingLLM Mobile; the design below is the original.
 Reference: `Mintplex-Labs/anythingllm-mobile`, GPL-3.0, idea only. Their registry names `createTextFile`, `createPdfFile`, `createDocxFile`, `createPptxPresentation`. **Their implementations were not read.**
 
 ## Summary

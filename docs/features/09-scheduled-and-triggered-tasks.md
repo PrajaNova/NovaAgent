@@ -24,3 +24,6 @@ Morning briefing skill (04) as the first user.
 
 ## Open questions
 Exact alarms vs WorkManager flex windows; battery cost of condition polling (use broadcast receivers, not polling).
+
+## Update (2026-12-16): AnythingLLM Mobile
+They have a `createScheduledJob` tool (implementation not read). One thing is confirmed from their `openInApp`: tools that need a person to tap a card **return early and are hidden when a job runs unattended**. Same rule as ours: unattended turns get no outward tools. See [23](23-tool-review-vs-anythingllm-mobile.md).

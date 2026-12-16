@@ -12,5 +12,5 @@ They are Chinese, 2 to 17 KB each, and call Mika's tools (`web_read_page`, `run_
 | content-transcribe | ported (`summarize_content`): read_file on a transcript or saved text; no web page reader or audio transcription yet |
 | app-functions | parked: needs a shell (`cmd app_function`), which Draco does not have |
 | configure-mika | parked: Draco has no settings-edit tool |
-| miniapp-authoring | parked: belongs to feature 15 (mini apps) |
+| miniapp-authoring | dropped with feature 15 (mini apps), 2026-12-16 |
 | skill-authoring | parked: belongs to the user-added-skills step of feature 04 |

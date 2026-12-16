@@ -8,7 +8,7 @@ import org.junit.Test
 class ToolRegistryTest {
     private val reg = ToolRegistry()
 
-    @Test fun has35Tools() { assertEquals(35, ToolRegistry().specs.size) }
+    @Test fun has34Tools() { assertEquals(34, ToolRegistry().specs.size) }
 
     @Test fun findFilesNeedsNoQueryAndKnowsScreenshots() {
         val reg = ToolRegistry()
@@ -54,11 +54,11 @@ class ToolRegistryTest {
         assertEquals(Risk.CONFIRM, reg.spec("delete_files")!!.risk)
         assertEquals(Risk.CONFIRM, reg.spec("send_email")!!.risk)
         assertEquals(Risk.CONFIRM, reg.spec("reply_notification")!!.risk)
-        assertEquals(Risk.CONFIRM, reg.spec("screen_tap")!!.risk)
-        assertEquals(Risk.CONFIRM, reg.spec("screen_type")!!.risk)
+        assertEquals(Risk.CONFIRM, reg.spec("use_app")!!.risk)
+        assertEquals(Risk.CONFIRM, reg.spec("screen_confirm")!!.risk)
     }
     @Test fun deleteNoteIsConfirm() { assertEquals(Risk.CONFIRM, reg.spec("delete_note")!!.risk) }
-    @Test fun uniqueToolNames() { assertEquals(35, reg.specs.map { it.name }.toSet().size) }
+    @Test fun uniqueToolNames() { assertEquals(34, reg.specs.map { it.name }.toSet().size) }
 
     @Test fun phoneToolSchemas() {
         assertNull(reg.validate(ToolCall("find_files", mapOf("query" to "invoice"))))

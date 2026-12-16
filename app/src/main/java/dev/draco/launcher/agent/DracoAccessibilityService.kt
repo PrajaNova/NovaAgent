@@ -1,6 +1,7 @@
 package dev.draco.launcher.agent
 
 import android.accessibilityservice.AccessibilityService
+import android.graphics.Rect
 import android.os.Bundle
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -43,16 +44,6 @@ class DracoAccessibilityService : AccessibilityService() {
             return reading
         }
 
-        override fun describe(id: Int): String? = lines.firstOrNull { it.id == id }?.let { l ->
-            val kind = when {
-                l.node.password -> "password field"
-                l.node.editable -> "input"
-                l.node.clickable -> "button"
-                else -> "item"
-            }
-            if (l.node.password) kind else "$kind \"${l.label}\""
-        }
-
         override fun tap(id: Int): Boolean {
             var n = (lines.firstOrNull { it.id == id }?.node?.ref as? AccessibilityNodeInfo) ?: return false
             // The labelled text is often inside the clickable row: climb to the nearest tappable parent.
@@ -70,21 +61,21 @@ class DracoAccessibilityService : AccessibilityService() {
 
         override fun scroll(forward: Boolean): Boolean {
             val root = service?.rootInActiveWindow ?: return false
-            val target = firstScrollable(root) ?: return false
-            return target.performAction(
-                if (forward) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD,
-            )
+            val action = if (forward) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+            // An outer scroll area often only hides the header: the biggest innermost list is the content.
+            return innerScrollables(root).sortedByDescending(::area).any { it.performAction(action) }
         }
 
         override fun press(button: String): Boolean = service?.performGlobalAction(
             if (button == "home") GLOBAL_ACTION_HOME else GLOBAL_ACTION_BACK,
         ) ?: false
 
-        private fun firstScrollable(n: AccessibilityNodeInfo): AccessibilityNodeInfo? {
-            if (n.isScrollable) return n
-            for (i in 0 until n.childCount) n.getChild(i)?.let { c -> firstScrollable(c)?.let { return it } }
-            return null
+        private fun innerScrollables(n: AccessibilityNodeInfo): List<AccessibilityNodeInfo> {
+            val inside = (0 until n.childCount).mapNotNull { n.getChild(it) }.filter { it.isVisibleToUser }.flatMap(::innerScrollables)
+            return if (inside.isEmpty() && n.isScrollable) listOf(n) else inside
         }
+
+        private fun area(n: AccessibilityNodeInfo): Int = Rect().also(n::getBoundsInScreen).let { it.width() * it.height() }
 
         private fun toNode(n: AccessibilityNodeInfo, depth: Int, count: IntArray): ScreenNode {
             count[0]++
@@ -94,6 +85,9 @@ class DracoAccessibilityService : AccessibilityService() {
             return ScreenNode(
                 text = n.text?.toString(), desc = n.contentDescription?.toString(), clickable = n.isClickable,
                 editable = n.isEditable, scrollable = n.isScrollable, password = n.isPassword, children = kids, ref = n,
+                checked = if (n.isCheckable) n.isChecked else null, hint = n.hintText?.toString(),
+                moreAbove = if (n.isScrollable) AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD in n.actionList else null,
+                moreBelow = if (n.isScrollable) AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD in n.actionList else null,
             )
         }
 

@@ -9,8 +9,11 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.stringSetPreferencesKey
+import dev.draco.launcher.brain.llm.LlmOptions
+import dev.draco.launcher.brain.llm.LlmRequest
 import dev.draco.launcher.voice.ListenSensitivity
 import dev.draco.launcher.voice.VoicePacing
+import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -42,12 +45,17 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
         val voiceHandsFree = booleanPreferencesKey("voice_hands_free")
         val voiceAlwaysSpeak = booleanPreferencesKey("voice_always_speak")
         val voiceHindi = booleanPreferencesKey("voice_hindi")
-        val voiceSpeakerId = intPreferencesKey("voice_speaker_id")
+        // Not "voice_speaker_id": that held Kokoro speaker numbers, which mean nothing for Pocket.
+        val voiceSpeakerId = intPreferencesKey("voice_pocket_speaker_id")
         val voiceSpeed = floatPreferencesKey("voice_speed")
         val voicePacing = stringPreferencesKey("voice_pacing")
         val voiceListenSensitivity = stringPreferencesKey("voice_listen_sensitivity")
         val voiceNoiseReduction = booleanPreferencesKey("voice_noise_reduction")
         val talkHintShown = booleanPreferencesKey("talk_hint_shown")
+        val brainContext = intPreferencesKey("brain_context_tokens")
+        val brainCpu = booleanPreferencesKey("brain_cpu")
+        val brainTemperature = floatPreferencesKey("brain_temperature")
+        val brainThinking = intPreferencesKey("brain_thinking_tokens")
     }
 
     val settings: Flow<LauncherSettings> = dataStore.data.map { p ->
@@ -67,6 +75,14 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
             voiceListenSensitivity = p[Keys.voiceListenSensitivity] ?: "NORMAL",
             voiceNoiseReduction = p[Keys.voiceNoiseReduction] ?: true,
             talkHintShown = p[Keys.talkHintShown] ?: false,
+            brain = LlmOptions(
+                contextTokens = p[Keys.brainContext]?.takeIf { it in LlmOptions.CONTEXT_CHOICES } ?: LlmOptions.DEFAULT_CONTEXT_TOKENS,
+                cpu = p[Keys.brainCpu] ?: false,
+                // Stored in tenths' precision: rounding drops the float noise (0.7f reads as 0.699999988).
+                temperature = p[Keys.brainTemperature]?.let { (it * 10).roundToInt() / 10.0 }?.coerceIn(0.0, LlmOptions.MAX_TEMPERATURE)
+                    ?: LlmRequest.DEFAULT_TEMPERATURE,
+                thinkingTokens = p[Keys.brainThinking]?.takeIf { it in LlmOptions.THINKING_CHOICES } ?: 0,
+            ),
         )
     }
 
@@ -117,6 +133,15 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
     suspend fun setVoicePacing(pacing: VoicePacing) { edit { it[Keys.voicePacing] = pacing.name } }
     suspend fun setVoiceListenSensitivity(s: ListenSensitivity) { edit { it[Keys.voiceListenSensitivity] = s.name } }
     suspend fun setVoiceNoiseReduction(enabled: Boolean) { edit { it[Keys.voiceNoiseReduction] = enabled } }
+    /** Use [dev.draco.launcher.AppGraph.setBrainOptions]: a new context length or processor also needs a model reload. */
+    suspend fun setBrain(o: LlmOptions) {
+        edit {
+            it[Keys.brainContext] = o.contextTokens
+            it[Keys.brainCpu] = o.cpu
+            it[Keys.brainTemperature] = o.temperature.toFloat()
+            it[Keys.brainThinking] = o.thinkingTokens
+        }
+    }
     suspend fun setTalkHintShown(shown: Boolean) { edit { it[Keys.talkHintShown] = shown } }
 
     /** null returns to the built-in backdrop. */

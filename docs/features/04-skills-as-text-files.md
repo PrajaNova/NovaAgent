@@ -28,7 +28,7 @@ Skill text is code-like instructions: built-in skills ship with the app; user sk
 Tool calling on LiteRT-LM (done), one-file tools (done).
 
 ## Effort and order
-Small to medium. First in the list: it unlocks features 05, 08 and the morning briefing.
+Done.
 
 ## Open questions
 Does the index fit when 30+ skills exist (see 06)? Should a skill be able to pin a model (Qwen for speed, Gemma for vision)?

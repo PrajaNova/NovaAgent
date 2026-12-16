@@ -70,7 +70,7 @@ class VoiceSettingsTest {
         assertTrue(rows.any { it.id == VoiceModelId.ASR_WHISPER_SMALL && it.title.contains("Better Hindi", ignoreCase = true) })
         assertTrue(rows.any { it.id == VoiceModelId.VAD })
         assertTrue(rows.any { it.id == VoiceModelId.ASR_WHISPER_BASE })
-        assertTrue(rows.any { it.id == VoiceModelId.TTS_KOKORO_EN })
+        assertTrue(rows.any { it.id == VoiceModelId.TTS_POCKET_EN })
         assertTrue(rows.all { it.sizeLabel.isNotBlank() })
 
         // If Whisper small is absent from catalog, its row is omitted
@@ -128,15 +128,10 @@ class VoiceSettingsTest {
     }
 
     @Test
-    fun kokoroEnglishSpeakersAndLicensesAreValid() {
-        val voices = KokoroVoices.english
-        assertTrue(voices.size >= 20)
-        assertEquals(0, voices.first().id)
-        assertEquals(voices.size, voices.map { it.id }.toSet().size)
-
+    fun licensesAreValid() {
         val licenses = VoiceSettings.licenses(VoiceModels.all)
         assertTrue(licenses.any { it.name.contains("Whisper", ignoreCase = true) && it.license == "MIT" })
-        assertTrue(licenses.any { it.name.contains("Kokoro", ignoreCase = true) && it.license == "Apache-2.0" })
+        assertTrue(licenses.any { it.name.contains("Pocket", ignoreCase = true) && it.license == "CC-BY-4.0" })
         assertTrue(licenses.any { it.name.contains("sherpa-onnx", ignoreCase = true) && it.license == "Apache-2.0" })
         assertFalse(licenses.any { it.name.contains("Piper", ignoreCase = true) })
         assertTrue(licenses.any { it.name.contains("Qwen3", ignoreCase = true) && it.license == "Apache-2.0" })

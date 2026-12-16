@@ -1,13 +1,19 @@
 package dev.draco.launcher.voice.tts
 
-import com.k2fsa.sherpa.onnx.OfflineTts
-import com.k2fsa.sherpa.onnx.OfflineTtsConfig
-import com.k2fsa.sherpa.onnx.OfflineTtsKokoroModelConfig
-import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
+import com.google.mediapipe.tasks.audio.texttospeech.SynthesisOptions
+import com.google.mediapipe.tasks.audio.texttospeech.TextToSpeech
+import com.google.mediapipe.tasks.audio.texttospeech.TextToSpeechOptions
+import com.google.mediapipe.tasks.core.BaseOptions
+import com.google.mediapipe.tasks.core.Delegate
+import dev.draco.launcher.voice.models.VoiceModelId
+import dev.draco.launcher.voice.models.VoiceModels
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.takeWhile
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -40,37 +46,88 @@ interface TtsEngine {
     suspend fun synth(text: String, onChunk: (FloatArray) -> Boolean)
 }
 
-/** Seam over the native synthesizer so [SherpaTtsEngine] logic is testable without JNI. */
+/** Seam over the native synthesizer so [PocketTts] logic is testable without JNI. */
 internal interface TtsGenerator {
     val sampleRate: Int
     fun generate(text: String, speakerId: Int, speed: Float, onChunk: (FloatArray) -> Boolean)
     fun release()
 }
 
-private class SherpaGenerator(private val tts: OfflineTts) : TtsGenerator {
-    override val sampleRate: Int = tts.sampleRate()
+/** English voices packed in the Pocket TTS bundle. The index is the stored speaker id; the first is the default. */
+object PocketVoices {
+    val ids = listOf("alba", "marius", "javert", "jean", "fantine", "cosette", "eponine", "azelma")
 
-    override fun generate(text: String, speakerId: Int, speed: Float, onChunk: (FloatArray) -> Boolean) {
-        // The callback returns 1 to continue and 0 to stop generation.
-        tts.generateWithCallback(text, speakerId, speed) { samples -> if (onChunk(samples)) 1 else 0 }
-    }
+    fun byId(id: Int): String = ids.getOrElse(id) { ids.first() }
 
-    override fun release() = tts.release()
+    fun label(voice: String): String = voice.replaceFirstChar { it.uppercase() }
 }
 
 /**
- * Lazily created sherpa-onnx synthesizer. Creation and use are serialized; a missing-file/config failure is
+ * Joins the first chunks until [minSamples] are ready, then passes chunks straight through. Pocket's first chunk is
+ * 80 ms, and AudioTrack does not start until its 250 ms buffer is full. Call [flush] at the end.
+ */
+internal class StartBuffer(private val minSamples: Int, private val onChunk: (FloatArray) -> Boolean) {
+    private var held: FloatArray? = FloatArray(0)
+
+    fun add(samples: FloatArray): Boolean {
+        val joined = (held ?: return onChunk(samples)) + samples
+        held = joined
+        return joined.size < minSamples || flush()
+    }
+
+    fun flush(): Boolean {
+        val rest = held ?: return true
+        held = null
+        return rest.isEmpty() || onChunk(rest)
+    }
+}
+
+private class PocketGenerator(private val model: File) : TtsGenerator {
+    private var speed = 1.0f
+    private var tts = create(speed)
+    override val sampleRate: Int = tts.listVoices().first().sampleRateHz
+
+    // CPU: Pocket is built for XNNPACK. The weight cache sits beside the model so deleting the model removes it.
+    private fun create(speed: Float) = TextToSpeech.create(
+        TextToSpeechOptions(
+            baseOptions = BaseOptions.builder().setModelAssetPath(model.absolutePath).setDelegate(Delegate.CPU).build(),
+            speakingRate = speed,
+            cacheDir = model.absoluteFile.parentFile!!.path,
+        ),
+    )
+
+    override fun generate(text: String, speakerId: Int, speed: Float, onChunk: (FloatArray) -> Boolean) {
+        if (speed != this.speed) {
+            // The rate is fixed when the engine is created; a reload is about 0.2 s.
+            val next = create(speed)
+            tts.close()
+            tts = next
+            this.speed = speed
+        }
+        val options = SynthesisOptions(voiceId = PocketVoices.byId(speakerId))
+        val out = StartBuffer(sampleRate * 3 / 10, onChunk)
+        runBlocking { tts.synthesizeStream(text, options).takeWhile { out.add(it.samples) }.collect() }
+        out.flush()
+    }
+
+    override fun release() = tts.close()
+}
+
+/**
+ * English voice: Pocket TTS (int8, CPU), created lazily. Creation and use are serialized; a missing-file/config failure is
  * cached as [TtsModelException] (see [failure], [isUsable]) while transient failures are not. The owner
  * recreates the engine when the model changes. Call [release] to free native memory.
  */
-abstract class SherpaTtsEngine internal constructor(
+class PocketTts internal constructor(
     private val dir: File,
     speakerId: Int,
     speed: Float,
     private val dispatcher: CoroutineDispatcher,
-    private val factory: (File, Int) -> TtsGenerator,
-    defaultRate: Int,
+    private val factory: (File) -> TtsGenerator,
 ) : TtsEngine {
+    constructor(dir: File, speakerId: Int = 0, speed: Float = 1.0f) :
+        this(dir, speakerId, speed, Dispatchers.Default, { PocketGenerator(resolveModel(it)) })
+
     private val lock = Mutex()
     private var generator: TtsGenerator? = null
     // Voice and speed are passed to the synthesizer on every call, so changing them never needs a model reload.
@@ -78,15 +135,15 @@ abstract class SherpaTtsEngine internal constructor(
     @Volatile private var speed = speed
     @Volatile private var cachedFailure: TtsModelException? = null
     @Volatile private var closed = false
-    @Volatile private var rate = defaultRate
+    @Volatile private var rate = 24_000
 
     override val sampleRate: Int get() = rate
 
     val failure: TtsException? get() = cachedFailure
 
     /**
-     * Switches voice and speed for later [synth] calls without reloading the model (a reload is several
-     * seconds for Kokoro). A synthesis already running keeps the values it started with.
+     * Switches voice and speed for later [synth] calls without reloading the model (a speed
+     * change reopens the engine, about 0.2 s). A synthesis already running keeps the values it started with.
      */
     fun configure(speakerId: Int, speed: Float) {
         this.speakerId = speakerId
@@ -114,7 +171,7 @@ abstract class SherpaTtsEngine internal constructor(
 
     /** Loads the native model. Call with [lock] held, on [dispatcher]. */
     private fun loadGenerator(): TtsGenerator = try {
-        factory(dir, THREADS).also { generator = it; rate = it.sampleRate }
+        factory(dir).also { generator = it; rate = it.sampleRate }
     } catch (e: CancellationException) {
         throw e
     } catch (e: TtsModelException) {
@@ -125,7 +182,7 @@ abstract class SherpaTtsEngine internal constructor(
     }
 
     /**
-     * Loads the model now, so the first [synth] does not pay for it (several seconds for Kokoro). Best effort:
+     * Loads the model now, so the first [synth] does not pay for it (about a second). Best effort:
      * a failure is not thrown (a permanent one is cached and shows up in [isUsable] and on the next [synth]).
      */
     suspend fun warmUp() {
@@ -151,57 +208,7 @@ abstract class SherpaTtsEngine internal constructor(
     }
 
     internal companion object {
-        const val THREADS = 4
-
-        fun missing(what: String, dir: File): Nothing =
-            throw TtsModelException("Voice file $what not found in ${dir.path}", null)
-    }
-}
-
-internal data class KokoroFiles(val model: File, val voices: File, val tokens: File, val lexicon: File)
-
-/**
- * English voice: Kokoro int8 multi-lang v1_0, lexicon-based (sherpa-onnx 2.0.x ignores dataDir/lang, so they are
- * left unset). [speakerId] 0 is the first American-female (af_*) voice.
- */
-class KokoroTts internal constructor(
-    dir: File,
-    speakerId: Int,
-    speed: Float,
-    dispatcher: CoroutineDispatcher,
-    factory: (File, Int) -> TtsGenerator,
-) : SherpaTtsEngine(dir, speakerId, speed, dispatcher, factory, 24000) {
-    constructor(
-        dir: File,
-        speakerId: Int = 0,
-        speed: Float = 1.0f,
-        dispatcher: CoroutineDispatcher = Dispatchers.Default,
-    ) : this(dir, speakerId, speed, dispatcher, { d, n ->
-        SherpaGenerator(OfflineTts(assetManager = null, config = buildConfig(d, n)))
-    })
-
-    internal companion object {
-        fun resolveFiles(dir: File): KokoroFiles {
-            fun need(name: String) = File(dir, name).takeIf { it.isFile } ?: missing(name, dir)
-            val model = File(dir, "model.int8.onnx").takeIf { it.isFile } ?: need("model.onnx")
-            return KokoroFiles(model, need("voices.bin"), need("tokens.txt"), need("lexicon-us-en.txt"))
-        }
-
-        fun buildConfig(dir: File, threads: Int): OfflineTtsConfig {
-            val f = resolveFiles(dir)
-            return OfflineTtsConfig(
-                model = OfflineTtsModelConfig(
-                    kokoro = OfflineTtsKokoroModelConfig(
-                        model = f.model.absolutePath,
-                        voices = f.voices.absolutePath,
-                        tokens = f.tokens.absolutePath,
-                        lexicon = f.lexicon.absolutePath,
-                    ),
-                    numThreads = threads,
-                    provider = "cpu",
-                    debug = false,
-                ),
-            )
-        }
+        fun resolveModel(dir: File): File = File(dir, VoiceModels[VoiceModelId.TTS_POCKET_EN].fileName).takeIf { it.isFile }
+            ?: throw TtsModelException("Voice model not found in ${dir.path}", null)
     }
 }

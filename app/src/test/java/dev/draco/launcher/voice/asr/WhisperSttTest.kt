@@ -119,4 +119,12 @@ class WhisperSttTest {
         assertEquals("en", WhisperStt.normalizeLanguage(" en "))
         assertEquals("", WhisperStt.normalizeLanguage(""))
     }
+
+    @Test
+    fun transcriptsThatOnlyDescribeNoiseAreEmpty() {
+        for (t in listOf("[Bell]", "[no audio]", "(music)", "[BLANK_AUDIO] [Bell].")) {
+            assertEquals("", WhisperStt.dropNoiseLabel(t))
+        }
+        for (t in listOf("Call mum (home)", "yes", "नमस्ते")) assertEquals(t, WhisperStt.dropNoiseLabel(t))
+    }
 }

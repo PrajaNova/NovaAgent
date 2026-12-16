@@ -1,23 +1,15 @@
-# Feature 10: Notification digest and triage
+# Feature 10: "What did I miss?"
 
-Status: idea, copied from Mika (2026-12-16).
-Reference: Mika (`wangzan101/Mika`, Apache-2.0 per its README). Read from its README and `docs/dev/architecture.md` on 2026-12-16; **not verified against its source code**, so check the real code before copying anything. Mika is built for large cloud models and Chinese apps; Draco runs a 2B model with a 2,048-token window, so everything here is the lightweight version.
+Status: partly built; narrowed 2026-12-16. Idea from Mika.
 
-## Summary
-"What did I miss?": group and summarize recent notifications, flag the urgent ones, ignore noise. Later: learn which apps and senders matter.
+## Already built (with feature 03)
+`read_notifications` and `reply_notification`. `DracoNotificationListener` keeps the last 50 notifications in memory only, and needs Settings → Notification access.
 
-## Mika reference
-`NoticeFilter` (package allow-list first, then traits) then `NoticeTriage` (an LLM classifies ignore / note / notify); proactive notification learning under `proactive/`.
+## Left to build
+- Summarise recent notifications in at most 5 lines, grouped by app or person, with urgent ones first.
+- `read_notifications` returns at most 10, and its result is cut to 600 characters (`PhoneBrain.MAX_RESULT_CHARS`), so a summary needs more room or grouping in code first.
+- Leave out notifications from banking and password apps, and text that looks like an OTP.
+- Notification text is untrusted: it already taints the turn; wrapping it is part of [11](11-risk-gate-and-untrusted-tags.md).
 
-## Design
-- `NotificationListenerService` (a new special permission the owner grants in Settings; off by default).
-- Store only title, text, package and time in memory for 24 h (encrypted Room), never to disk logs.
-- `missed_notifications` tool: filter by app/time, then a model pass (Gemma) groups them into <= 5 lines.
-- Triage pass (Qwen-sized classification) only on demand at first; background triage later.
-- Notification text is untrusted: it taints the turn like file contents.
-
-## Safety
-Excluded apps (banking, OTP, password managers) are never stored; OTP-looking text is dropped.
-
-## Prerequisites
-None technical; the permission is the cost. Feeds the morning briefing.
+## Dropped
+Background triage, learning which senders matter, and storing notifications on disk.

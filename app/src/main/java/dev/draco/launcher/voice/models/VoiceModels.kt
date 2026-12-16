@@ -5,7 +5,7 @@ enum class VoiceModelId {
     VAD,
     ASR_WHISPER_BASE,
     ASR_WHISPER_SMALL,
-    TTS_KOKORO_EN,
+    TTS_POCKET_EN,
 }
 
 /**
@@ -26,12 +26,12 @@ data class VoiceModelSpec(
         get() = url.substringBefore('?').substringAfterLast('/').ifEmpty { "model.bin" }
 }
 
-/** Pinned catalog: voice models hosted under k2-fsa/sherpa-onnx releases (SHA-256 verified after download). */
+/** Pinned catalog: voice models from k2-fsa/sherpa-onnx releases and Hugging Face (SHA-256 verified after download). */
 object VoiceModels {
     val defaults: Set<VoiceModelId> = setOf(
         VoiceModelId.VAD,
         VoiceModelId.ASR_WHISPER_BASE,
-        VoiceModelId.TTS_KOKORO_EN,
+        VoiceModelId.TTS_POCKET_EN,
     )
 
     val all: List<VoiceModelSpec> = listOf(
@@ -69,18 +69,13 @@ object VoiceModels {
             license = "MIT",
         ),
         VoiceModelSpec(
-            id = VoiceModelId.TTS_KOKORO_EN,
-            url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-int8-multi-lang-v1_0.tar.bz2",
-            sha256 = "72c347230107ef8a31098ec4d468a605244beef5f1ed00db97efa13518800653",
-            archive = true,
-            keep = listOf(
-                Regex("""(?:^|/)model\.int8\.onnx$"""),
-                Regex("""(?:^|/)voices\.bin$"""),
-                Regex("""(?:^|/)tokens\.txt$"""),
-                Regex("""(?:^|/)lexicon.*\.txt$"""),
-            ),
-            approxBytes = 132_353_410L,
-            license = "Apache-2.0",
+            id = VoiceModelId.TTS_POCKET_EN,
+            url = "https://huggingface.co/litert-community/pocket-tts/resolve/03f949ec418ccd4d153008f7ef9c58c754cc0616/pocket_tts_en_int8.litertlm",
+            sha256 = "465e0083cd61188772aed76160b07af0dcf59057497d7659f43f3f2b13a174a1",
+            archive = false,
+            keep = listOf(Regex("""pocket_tts_en_int8\.litertlm$""")),
+            approxBytes = 162_766_856L,
+            license = "CC-BY-4.0",
         ),
     )
 

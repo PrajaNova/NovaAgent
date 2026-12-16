@@ -12,15 +12,10 @@ class VoiceModelsCatalogTest {
     }
 
     @Test
-    fun defaultsAreVadWhisperBaseAndKokoro() {
+    fun defaultsAreVadWhisperBaseAndPocket() {
         assertEquals(
-            setOf(VoiceModelId.VAD, VoiceModelId.ASR_WHISPER_BASE, VoiceModelId.TTS_KOKORO_EN),
+            setOf(VoiceModelId.VAD, VoiceModelId.ASR_WHISPER_BASE, VoiceModelId.TTS_POCKET_EN),
             VoiceModels.defaults,
         )
-    }
-
-    @Test
-    fun kokoroKeepsNoEspeakData() {
-        assertFalse(VoiceModels[VoiceModelId.TTS_KOKORO_EN].keep.any { it.pattern.contains("espeak") })
     }
 }

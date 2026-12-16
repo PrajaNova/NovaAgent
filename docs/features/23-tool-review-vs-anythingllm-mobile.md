@@ -1,6 +1,6 @@
 # Feature 23: Built-in tool review against AnythingLLM Mobile
 
-Status: review (2026-12-16). Decide each row, then build or drop.
+Status: done (2026-12-16): all four new tools are built. Phone checks pending for `create_file` and `fetch_page`.
 Reference: `Mintplex-Labs/anythingllm-mobile`, **GPL-3.0 and TypeScript/React Native**, so nothing here can be pasted into our Kotlin app; we copy the idea and write our own. Their registry (`ToolsManager/tools/index.ts`) lists 14 tools. **I read only 2 of the 14 implementations** (`webSearch`, `openInApp`); the rest are judged from their names and the README, so check before building.
 
 ## Verdict

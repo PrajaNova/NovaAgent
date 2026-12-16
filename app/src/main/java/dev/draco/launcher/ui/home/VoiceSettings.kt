@@ -34,54 +34,11 @@ data class VoiceModelRow(
     val state: ModelState,
 )
 
-data class KokoroVoice(
-    val id: Int,
-    val code: String,
-    val label: String,
-    val accent: String,
-)
-
 data class VoiceLicenseItem(
     val name: String,
     val license: String,
     val detail: String,
 )
-
-/** Kokoro v1.0 English speaker IDs (0–27 in voices.bin). */
-object KokoroVoices {
-    val english: List<KokoroVoice> = listOf(
-        KokoroVoice(0, "af_alloy", "Alloy", "US F"),
-        KokoroVoice(1, "af_aoede", "Aoede", "US F"),
-        KokoroVoice(2, "af_bella", "Bella", "US F"),
-        KokoroVoice(3, "af_heart", "Heart", "US F"),
-        KokoroVoice(4, "af_jessica", "Jessica", "US F"),
-        KokoroVoice(5, "af_kore", "Kore", "US F"),
-        KokoroVoice(6, "af_nicole", "Nicole", "US F"),
-        KokoroVoice(7, "af_nova", "Nova", "US F"),
-        KokoroVoice(8, "af_river", "River", "US F"),
-        KokoroVoice(9, "af_sarah", "Sarah", "US F"),
-        KokoroVoice(10, "af_sky", "Sky", "US F"),
-        KokoroVoice(11, "am_adam", "Adam", "US M"),
-        KokoroVoice(12, "am_echo", "Echo", "US M"),
-        KokoroVoice(13, "am_eric", "Eric", "US M"),
-        KokoroVoice(14, "am_fenrir", "Fenrir", "US M"),
-        KokoroVoice(15, "am_liam", "Liam", "US M"),
-        KokoroVoice(16, "am_michael", "Michael", "US M"),
-        KokoroVoice(17, "am_onyx", "Onyx", "US M"),
-        KokoroVoice(18, "am_puck", "Puck", "US M"),
-        KokoroVoice(19, "am_santa", "Santa", "US M"),
-        KokoroVoice(20, "bf_alice", "Alice", "UK F"),
-        KokoroVoice(21, "bf_emma", "Emma", "UK F"),
-        KokoroVoice(22, "bf_isabella", "Isabella", "UK F"),
-        KokoroVoice(23, "bf_lily", "Lily", "UK F"),
-        KokoroVoice(24, "bm_daniel", "Daniel", "UK M"),
-        KokoroVoice(25, "bm_fable", "Fable", "UK M"),
-        KokoroVoice(26, "bm_george", "George", "UK M"),
-        KokoroVoice(27, "bm_lewis", "Lewis", "UK M"),
-    )
-
-    fun byId(id: Int): KokoroVoice = english.firstOrNull { it.id == id } ?: english.first()
-}
 
 /** Pure state and action helpers for the Settings → Voice section. */
 object VoiceSettings {
@@ -93,7 +50,7 @@ object VoiceSettings {
             VoiceModelId.VAD -> "Voice activity detection" to "Silero VAD · Default"
             VoiceModelId.ASR_WHISPER_BASE -> "Speech recognition" to "Whisper base · Default"
             VoiceModelId.ASR_WHISPER_SMALL -> "Better Hindi recognition" to "Whisper small · Optional"
-            VoiceModelId.TTS_KOKORO_EN -> "English voice" to "Kokoro v1.0 · Default"
+            VoiceModelId.TTS_POCKET_EN -> "English voice" to "Pocket TTS · Default"
         }
         VoiceModelRow(
             id = spec.id,
@@ -142,12 +99,13 @@ object VoiceSettings {
     fun licenses(catalog: List<VoiceModelSpec>): List<VoiceLicenseItem> = buildList {
         add(VoiceLicenseItem("sherpa-onnx", "Apache-2.0", "On-device speech runtime (k2-fsa)"))
         add(VoiceLicenseItem("ONNX Runtime", "MIT", "Neural network inference engine"))
+        add(VoiceLicenseItem("MediaPipe Tasks", "Apache-2.0", "Text-to-speech runtime (Google)"))
         for (spec in catalog) {
             val (name, detail) = when (spec.id) {
                 VoiceModelId.VAD -> "Silero VAD" to "Voice activity detection model"
                 VoiceModelId.ASR_WHISPER_BASE -> "OpenAI Whisper (base)" to "Multilingual speech recognition"
                 VoiceModelId.ASR_WHISPER_SMALL -> "OpenAI Whisper (small)" to "Optional larger speech recognition"
-                VoiceModelId.TTS_KOKORO_EN -> "Kokoro-82M (v1.0)" to "English text-to-speech model & lexicon"
+                VoiceModelId.TTS_POCKET_EN -> "Pocket TTS (Kyutai)" to "English text-to-speech model, converted to LiteRT"
             }
             add(VoiceLicenseItem(name, spec.license, detail))
         }

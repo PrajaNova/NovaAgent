@@ -3,12 +3,24 @@ package dev.draco.launcher
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.app.ActivityManager
+import android.os.Debug
 import android.util.Log
 import dev.draco.launcher.brain.Prompts
+import dev.draco.launcher.brain.llm.LiteRtEngineFactory
+import dev.draco.launcher.brain.llm.LiteRtLlm
+import dev.draco.launcher.brain.llm.LlmBackend
+import dev.draco.launcher.brain.llm.LlmError
+import dev.draco.launcher.brain.llm.LlmOptions
 import dev.draco.launcher.brain.llm.LlmRequest
+import dev.draco.launcher.brain.llm.ModelSlot
+import java.io.File
 import java.time.LocalDateTime
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import java.util.concurrent.Executors
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /**
@@ -18,6 +30,15 @@ import kotlinx.coroutines.launch
  */
 class SpikeReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        intent.getStringExtra("chat")?.let { mode ->
+            CoroutineScope(Dispatchers.Default).launch { LongChatTest.run(mode, intent.getIntExtra("turns", 60)) }
+            return
+        }
+        val ctx = intent.getIntExtra("ctx", 0)
+        if (ctx > 0) {
+            CoroutineScope(Dispatchers.Default).launch { contextTest(context.applicationContext, ctx) }
+            return
+        }
         val mode = "litert"
         val image = intent.getStringExtra("image")
         if (image != null) {
@@ -91,6 +112,54 @@ class SpikeReceiver : BroadcastReceiver() {
                 )
             } finally {
                 pending.finish()
+            }
+        }
+    }
+
+    /**
+     * `--ei ctx 32768`: loads the active model with that window in place of the app's own, then asks for a fact at the
+     * start of ever longer texts. Logs load time, first-token time, the answer and memory per length.
+     */
+    private suspend fun contextTest(app: Context, ctx: Int) {
+        fun log(s: String) { Log.i("DracoSpike", "ctx=$ctx $s") }
+        fun mem(): String {
+            val info = ActivityManager.MemoryInfo().also { app.getSystemService(ActivityManager::class.java).getMemoryInfo(it) }
+            return "pss=${Debug.getPss() / 1024}MB free=${info.availMem / 1_048_576}MB low=${info.lowMemory}"
+        }
+        val file = AppGraph.llmModels.readyFile(AppGraph.modelRegistry.active.first().id) ?: return log("FAIL no model")
+        AppGraph.modelSlot.evict(ModelSlot.EvictReason.SWITCH) {
+            val thread = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+            val cache = File(app.cacheDir, "litertlm-ctx")
+            val llm = LiteRtLlm(LiteRtEngineFactory(cache, app.applicationInfo.nativeLibraryDir, thread), thread, { LlmOptions(contextTokens = ctx) }, listOf(LlmBackend.GPU))
+            try {
+                log("before ${mem()}")
+                var t0 = System.nanoTime()
+                fun ms() = (System.nanoTime() - t0) / 1_000_000
+                llm.load(file)
+                log("loaded backend=${llm.backend} ${ms()}ms ${mem()}")
+                for (tokens in listOf(200, 1_500, 3_500, 7_000, 14_000, 28_000).filter { it + 300 < ctx }) {
+                    val text = StringBuilder("The secret code word is PINEAPPLE.\n")
+                    var n = 0
+                    while (text.length < tokens * 3.4) text.append("Note ${++n}: the shop on street ${n * 7 % 90} opened at ${n % 12 + 1} and sold ${n * 13 % 100} items.\n")
+                    t0 = System.nanoTime()
+                    var first = -1L
+                    val out = StringBuilder()
+                    try {
+                        llm.generate(LlmRequest(user = "$text\nWhat is the secret code word? Answer with the word only.", maxTokens = 32, temperature = 0.0)).collect {
+                            if (first < 0) first = ms()
+                            out.append(it)
+                        }
+                    } catch (e: LlmError) {
+                        out.append("ERROR ${e.message?.take(200)}")
+                    }
+                    log("chars=${text.length} ttft=${first}ms total=${ms()}ms ${mem()} -> ${out.toString().trim().take(120)}")
+                }
+            } catch (e: Throwable) {
+                log("FAIL ${e.javaClass.simpleName}: ${e.message?.take(300)} ${mem()}")
+            } finally {
+                llm.unload()
+                cache.deleteRecursively()
+                log("END ${mem()}")
             }
         }
     }

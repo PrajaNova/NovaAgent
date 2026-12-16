@@ -161,6 +161,18 @@ class ModelRegistry(
         }
     }
 
+    /** Rewrites every measured peak (null forgets it): they belong to the context length and processor they were measured with. */
+    suspend fun adjustPeaks(change: (Long) -> Long?) {
+        store.edit { prefs ->
+            peaksOrNull(prefs)?.let { peaks ->
+                prefs[PEAKS] = json.encodeToString(peaks.mapNotNull { (id, v) -> change(v)?.let { id to it } }.toMap())
+            }
+            saved(prefs)?.let { saved ->
+                prefs.save(saved, saved.models.map { it.copy(measuredPeakBytes = it.measuredPeakBytes?.let(change)) })
+            }
+        }
+    }
+
     /** Blocking (Keystore): call off the main thread. */
     fun token(id: String): String? = secrets.get(tokenName(id))
 

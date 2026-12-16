@@ -1,7 +1,5 @@
 package dev.draco.launcher.agent.tools
 
-import dev.draco.launcher.agent.ParamSpec
-import dev.draco.launcher.agent.ParamType
 import dev.draco.launcher.agent.Risk
 import dev.draco.launcher.agent.ToolCall
 import dev.draco.launcher.agent.ToolSpec
@@ -9,8 +7,8 @@ import dev.draco.launcher.agent.exec.PreparedStep
 import dev.draco.launcher.agent.exec.ToolTexts
 import java.time.LocalDateTime
 
-/** "screen" but not "screenshot(s)": those mean files. Other tools own "turn on", "search" and "route". */
-private val SCREEN_TRIGGERS = Regex("\\b(screen(?!shot)|tap\\b|click|scroll|press|type in|compare route)", RegexOption.IGNORE_CASE)
+/** "screen" but not "screenshot(s)": those mean files. */
+private val SCREEN_TRIGGERS = Regex("\\bscreen(?!shot)", RegexOption.IGNORE_CASE)
 
 private fun needAccessibility() = PreparedStep.Unavailable(ToolTexts.NEED_ACCESSIBILITY, ACCESSIBILITY_PERMISSION)
 
@@ -18,7 +16,7 @@ private fun needAccessibility() = PreparedStep.Unavailable(ToolTexts.NEED_ACCESS
 object ReadScreen : AgentTool {
     override val spec = ToolSpec(
         "read_screen",
-        "Read what is on the screen right now as a numbered list of buttons, inputs and text. Use the numbers with screen_tap and screen_type.",
+        "Read what is on the screen right now as a numbered list of buttons, inputs and text.",
         emptyList(),
     )
     override val triggers = SCREEN_TRIGGERS
@@ -35,72 +33,38 @@ object ReadScreen : AgentTool {
     }
 }
 
-/** Taps a numbered item from the last read_screen, after a tap-only card naming it. */
-object ScreenTap : AgentTool {
+/**
+ * Opens an app and lets Draco work in it until [task] is done (`ScreenTask` runs the steps after this card). One
+ * tap-only card covers ordinary taps, typing and scrolling in that app; risky taps still ask ([ScreenConfirm]).
+ */
+object UseApp : AgentTool {
     override val spec = ToolSpec(
-        "screen_tap", "Tap item number N from the last read_screen.",
-        listOf(ParamSpec("id", ParamType.INT, "Item number from read_screen")), Risk.CONFIRM,
+        "use_app",
+        "Do something inside an app by tapping, typing and scrolling in it, or look something up in it. Use this instead of open_app when " +
+            "the user wants more than just opening the app.",
+        listOf(str("app", "App name"), str("task", "What to do in the app, in the user's words")), Risk.CONFIRM,
     )
-    override val triggers = SCREEN_TRIGGERS
+    override val triggers = Regex(
+        "\\b(tap\\b|click|scroll|swipe|press\\b|type in|(open|use|launch|start|go to)\\b.+\\b(and|then|to)\\b|in (the )?\\w+ app\\b)",
+        RegexOption.IGNORE_CASE,
+    )
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
         if (!env.screen.enabled()) return needAccessibility()
-        val id = call.args.getValue("id").toInt()
-        val what = env.screen.describe(id) ?: return PreparedStep.Unavailable(ToolTexts.SCREEN_STALE)
-        return PreparedStep.Ready(ToolTexts.tapDesc(what), needsConfirm = true) {
-            if (env.screen.tap(id)) ToolTexts.tapped(what) else ToolTexts.SCREEN_STALE
+        val name = call.args.getValue("app")
+        val app = findApp(name, env.apps.apps.value) ?: return PreparedStep.Unavailable(ToolTexts.noAppCalled(name))
+        if (ScreenOutline.denied(app.packageName)) return PreparedStep.Unavailable(ToolTexts.SCREEN_DENIED)
+        return PreparedStep.Ready(ToolTexts.useAppDesc(app.label, call.args.getValue("task")), needsConfirm = true) {
+            env.appActions.launch(app)
+            ToolTexts.opening(app.label)
         }
     }
 }
 
-/** Types into a numbered input from the last read_screen, after a tap-only card showing the exact words. Never into passwords. */
-object ScreenType : AgentTool {
-    override val spec = ToolSpec(
-        "screen_type", "Type text into input number N from the last read_screen.",
-        listOf(ParamSpec("id", ParamType.INT, "Input number from read_screen"), str("text", "What to type")), Risk.CONFIRM,
-    )
-    override val triggers = SCREEN_TRIGGERS
+/** The card for one risky tap during a [UseApp] task. It does nothing itself: the task taps after a yes. Never offered to the model. */
+object ScreenConfirm : AgentTool {
+    override val spec = ToolSpec("screen_confirm", "Ask the user to approve one tap.", listOf(str("what", "The tap")), Risk.CONFIRM)
 
-    override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
-        if (!env.screen.enabled()) return needAccessibility()
-        val id = call.args.getValue("id").toInt()
-        val text = call.args.getValue("text")
-        val what = env.screen.describe(id) ?: return PreparedStep.Unavailable(ToolTexts.SCREEN_STALE)
-        if (what.startsWith("password")) return PreparedStep.Unavailable(ToolTexts.NO_PASSWORDS)
-        return PreparedStep.Ready(ToolTexts.typeDesc(text, what), needsConfirm = true) {
-            if (env.screen.type(id, text)) ToolTexts.typed(text) else ToolTexts.SCREEN_STALE
-        }
-    }
-}
-
-object ScreenScroll : AgentTool {
-    override val spec = ToolSpec(
-        "screen_scroll", "Scroll the screen down (to see more) or up.",
-        listOf(enumP("direction", "down or up", listOf("down", "up"))),
-    )
-    override val triggers = SCREEN_TRIGGERS
-
-    override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
-        if (!env.screen.enabled()) return needAccessibility()
-        val down = call.args["direction"] == "down"
-        return PreparedStep.Ready(ToolTexts.scrollDesc(down), needsConfirm = false) {
-            if (env.screen.scroll(down)) ToolTexts.scrolled(down) else ToolTexts.NOTHING_TO_SCROLL
-        }
-    }
-}
-
-object ScreenPress : AgentTool {
-    override val spec = ToolSpec(
-        "screen_press", "Press the Back or Home button.",
-        listOf(enumP("button", "back or home", listOf("back", "home"))),
-    )
-    override val triggers = SCREEN_TRIGGERS
-
-    override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
-        if (!env.screen.enabled()) return needAccessibility()
-        val button = call.args.getValue("button")
-        return PreparedStep.Ready(ToolTexts.pressDesc(button), needsConfirm = false) {
-            if (env.screen.press(button)) ToolTexts.pressed(button) else ToolTexts.FAILED
-        }
-    }
+    override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep =
+        PreparedStep.Ready(call.args.getValue("what"), needsConfirm = true) { ToolTexts.APPROVED }
 }

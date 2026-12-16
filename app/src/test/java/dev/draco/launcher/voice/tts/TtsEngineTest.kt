@@ -18,25 +18,28 @@ class TtsEngineTest {
         }
 
     @Test
-    fun kokoroResolvesFilesAndPrefersInt8() {
-        val d = dir("model.int8.onnx", "model.onnx", "voices.bin", "tokens.txt", "lexicon-us-en.txt", "lexicon-zh.txt")
-        val f = KokoroTts.resolveFiles(d)
-        assertEquals("model.int8.onnx", f.model.name)
-        assertEquals("lexicon-us-en.txt", f.lexicon.name)
+    fun resolvesTheModelFileAndFailsWhenMissing() {
+        assertEquals("pocket_tts_en_int8.litertlm", PocketTts.resolveModel(dir("pocket_tts_en_int8.litertlm")).name)
+        assertThrows(TtsModelException::class.java) { PocketTts.resolveModel(dir("model.int8.onnx")) }
     }
 
     @Test
-    fun kokoroConfigUsesLexiconOnly() {
-        val d = dir("model.int8.onnx", "voices.bin", "tokens.txt", "lexicon-us-en.txt")
-        val k = KokoroTts.buildConfig(d, 2).model.kokoro
-        assertEquals(File(d, "lexicon-us-en.txt").absolutePath, k.lexicon)
-        assertEquals("", k.dataDir)
-        assertEquals("", k.lang)
+    fun unknownVoiceIdFallsBackToTheDefault() {
+        assertEquals("marius", PocketVoices.byId(1))
+        assertEquals("alba", PocketVoices.byId(27))
     }
 
     @Test
-    fun kokoroMissingFileFails() {
-        assertThrows(TtsModelException::class.java) { KokoroTts.resolveFiles(dir("model.int8.onnx", "tokens.txt")) }
+    fun startBufferHoldsTheFirstChunksAndFlushesShortSpeech() {
+        val sizes = mutableListOf<Int>()
+        val long = StartBuffer(300) { sizes += it.size; true }
+        listOf(80, 80, 160, 50).forEach { long.add(FloatArray(it)) }
+        long.flush()
+        assertEquals(listOf(320, 50), sizes)
+
+        sizes.clear()
+        StartBuffer(300) { sizes += it.size; true }.run { add(FloatArray(80)); flush() }
+        assertEquals(listOf(80), sizes)
     }
 
     private class FakeGen : TtsGenerator {
@@ -60,7 +63,7 @@ class TtsEngineTest {
             }
             override fun release() {}
         }
-        val tts = KokoroTts(dir(), 3, 1.0f, Dispatchers.Default) { _, _ -> loads++; gen }
+        val tts = PocketTts(dir(), 3, 1.0f, Dispatchers.Default) { _ -> loads++; gen }
 
         tts.synth("one") { true }
         tts.configure(speakerId = 18, speed = 1.2f)
@@ -74,7 +77,7 @@ class TtsEngineTest {
     fun warmUpLoadsTheModelOnceSoTheFirstSynthDoesNotPayForIt() = runBlocking<Unit> {
         var loads = 0
         val gen = FakeGen()
-        val tts = KokoroTts(dir(), 0, 1f, Dispatchers.Default) { _, _ -> loads++; gen }
+        val tts = PocketTts(dir(), 0, 1f, Dispatchers.Default) { _ -> loads++; gen }
 
         tts.warmUp()
         tts.warmUp()
@@ -87,7 +90,7 @@ class TtsEngineTest {
 
     @Test
     fun warmUpFailureIsSwallowedAndSynthReportsIt() = runBlocking<Unit> {
-        val tts = KokoroTts(dir(), 0, 1f, Dispatchers.Default) { _, _ -> throw TtsModelException("nope", null) }
+        val tts = PocketTts(dir(), 0, 1f, Dispatchers.Default) { _ -> throw TtsModelException("nope", null) }
         tts.warmUp() // must not throw: warming is best-effort
         assertFalse(tts.isUsable)
         assertThrows(TtsModelException::class.java) { runBlocking { tts.synth("hi") { true } } }
@@ -96,12 +99,12 @@ class TtsEngineTest {
     @Test
     fun missingModelIsCachedButTransientFailureIsNot() = runBlocking<Unit> {
         var calls = 0
-        val tts = KokoroTts(dir(), 0, 1f, Dispatchers.Default) { _, _ -> calls++; throw OutOfMemoryError("x") }
+        val tts = PocketTts(dir(), 0, 1f, Dispatchers.Default) { _ -> calls++; throw OutOfMemoryError("x") }
         repeat(2) { assertThrows(TtsUnavailableException::class.java) { runBlocking { tts.synth("hi") { true } } } }
         assertEquals(2, calls)
         assertTrue(tts.isUsable)
 
-        val missing = KokoroTts(dir(), 0, 1f, Dispatchers.Default) { _, _ -> throw TtsModelException("nope", null) }
+        val missing = PocketTts(dir(), 0, 1f, Dispatchers.Default) { _ -> throw TtsModelException("nope", null) }
         repeat(2) { assertThrows(TtsModelException::class.java) { runBlocking { missing.synth("hi") { true } } } }
         assertFalse(missing.isUsable)
     }
@@ -109,7 +112,7 @@ class TtsEngineTest {
     @Test
     fun synthStreamsChunksAndReleaseClosesIt() = runBlocking<Unit> {
         val gen = FakeGen()
-        val tts = KokoroTts(dir(), 0, 1f, Dispatchers.Default) { _, _ -> gen }
+        val tts = PocketTts(dir(), 0, 1f, Dispatchers.Default) { _ -> gen }
         var n = 0
         tts.synth("hi") { n++; true }
         assertEquals(1, n)

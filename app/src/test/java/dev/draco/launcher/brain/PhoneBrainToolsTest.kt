@@ -13,6 +13,7 @@ import dev.draco.launcher.agent.TurnEvent
 import dev.draco.launcher.agent.ToolResult
 import dev.draco.launcher.brain.llm.FakeLlm
 import dev.draco.launcher.brain.llm.LlmError
+import dev.draco.launcher.brain.llm.LlmOptions
 import dev.draco.launcher.brain.llm.LlmRequest
 import dev.draco.launcher.brain.llm.toOpenApiJson
 import dev.draco.launcher.brain.llm.LlmRole
@@ -65,10 +66,12 @@ class PhoneBrainToolsTest {
         llm: FakeLlm,
         registry: ToolRegistry = tools,
         contextTokens: Int = 8_192,
+        options: LlmOptions = LlmOptions(contextTokens = contextTokens),
         toolTimeoutMs: Long = 25_000,
         minFreeTokens: Int = PhoneBrain.MIN_FREE_TOKENS,
         acceptedTimeoutMs: Long = PhoneBrain.ACCEPTED_TIMEOUT_MS,
         skills: SkillCatalog = SkillCatalog.EMPTY,
+        screenTask: ScreenTask? = null,
     ) =
         PhoneBrain(
             parser = LocalParser({ emptyList() }, ToolRegistry()),
@@ -80,12 +83,13 @@ class PhoneBrainToolsTest {
                 io = StandardTestDispatcher(testScheduler),
             ),
             clock = { now },
-            contextTokens = contextTokens,
+            options = { options },
             registry = registry,
             toolTimeoutMs = toolTimeoutMs,
             minFreeTokens = minFreeTokens,
             acceptedTimeoutMs = acceptedTimeoutMs,
             skills = skills,
+            screenTask = screenTask,
         )
 
     private fun call(json: String) = listOf("<tool_call>\n", json, "\n</tool_call>")
@@ -521,7 +525,7 @@ class PhoneBrainToolsTest {
         val big = llm(call(read), listOf("Ok."))
         runTurn(brain(big, registry = ToolRegistry()), "read a.txt") { ToolResult(file) }
         settle()
-        assertTrue(big.requests[1].user.length in PhoneBrain.MAX_READ_CHARS..PhoneBrain.MAX_READ_CHARS + 40)
+        assertTrue(big.requests[1].user.length in 8_000..8_040)
 
         val small = llm(call(read), listOf("Ok."))
         runTurn(brain(small, registry = ToolRegistry(), contextTokens = 2048), "read a.txt") { ToolResult(file) }
@@ -529,6 +533,68 @@ class PhoneBrainToolsTest {
         val fed = small.requests[1].user.length
         assertTrue("fed $fed", fed in PhoneBrain.MAX_RESULT_CHARS..PhoneBrain.MAX_READ_CHARS + 40)
         assertTrue(small.requests[1].estimatedPromptTokens() + PhoneBrain.MAX_REPLY_TOKENS <= 2048)
+    }
+
+    @Test
+    fun denseTextIsCutUntilItFits() = runTest {
+        val read = """{"name": "read_file", "arguments": {"path": "/storage/emulated/0/a.txt"}}"""
+        val llm = llm(call(read), listOf("Ok."))
+        runTurn(brain(llm, registry = ToolRegistry()), "read a.txt") { ToolResult("7".repeat(10_000)) }
+        settle()
+        assertTrue(llm.requests[1].user.length > 4_000)
+        assertTrue(llm.requests[1].estimatedPromptTokens() + PhoneBrain.MAX_REPLY_TOKENS <= 8_192)
+    }
+
+    @Test
+    fun modelSettingsReachEveryRequestOfATurn() = runTest {
+        val llm = llm(call("""{"name": "device_info", "arguments": {}}"""), listOf("Ok."))
+        runTurn(brain(llm, registry = ToolRegistry(), options = LlmOptions(temperature = 0.2, thinkingTokens = 256)), "how much battery") { ToolResult("80%") }
+        settle()
+        assertEquals(List(2) { 0.2 to 256 }, llm.requests.map { it.temperature to it.thinkingTokens })
+    }
+
+    @Test
+    fun aScreenIsCutAtAWholeLineAndOnlyTheNewestStaysInThePrompt() = runTest {
+        val read = call("""{"name": "read_screen", "arguments": {}}""")
+        val llm = llm(read, read, listOf("Ok."))
+        var n = 0
+        runTurn(brain(llm, registry = ToolRegistry(), contextTokens = 2048), "what is on the screen") {
+            n++
+            ToolResult((1..40).joinToString("\n") { "$it. button \"screen$n item number $it with a rather longer label than before\"" })
+        }
+        settle()
+
+        val first = llm.requests[1].user
+        assertTrue("fed ${first.length}", first.length > PhoneBrain.MAX_RESULT_CHARS)
+        assertTrue(first, first.lines().dropLast(1).all { it.endsWith("\"") })
+        assertEquals(SCREEN_CUT, first.lines().last())
+
+        val last = llm.requests[2]
+        assertTrue(last.user.contains("screen2 item"))
+        assertFalse(last.history.any { it.text.contains("screen1 item") })
+        assertTrue(last.history.any { it.text == PhoneBrain.OLD_SCREEN && it.tool == "read_screen" })
+        assertTrue(last.user.length > PhoneBrain.MAX_RESULT_CHARS)
+        assertTrue(last.estimatedPromptTokens() + PhoneBrain.MAX_REPLY_TOKENS <= 2048)
+    }
+
+    @Test
+    fun anApprovedUseAppRunsTheTaskAndItsReplyEndsTheTurn() = runTest {
+        val use = call("""{"name": "use_app", "arguments": {"app": "Nope", "task": "tap 5"}}""")
+        fun task() = ScreenTask({ error("unused") }, dev.draco.launcher.agent.tools.NoScreen, { emptyList() }, {}, { LlmOptions(contextTokens = 2048) })
+        val llm = llm(use, listOf("Model text."))
+        val events = runTurn(brain(llm, registry = ToolRegistry(), screenTask = task()), "open Nope and tap 5")
+        settle()
+        assertTrue(events.requests().single().requireConfirm)
+        // The user's own words, so no part of the request gets lost.
+        assertEquals("open Nope and tap 5", events.requests().single().call.args["task"])
+        assertEquals("No app called Nope", events.text())
+        assertEquals(TurnEvent.Done, events.last())
+        assertEquals(1, llm.requests.size)
+
+        val refused = llm(use, listOf("Okay, I won't."))
+        val after = runTurn(brain(refused, registry = ToolRegistry(), screenTask = task()), "open Nope and tap 5") { ToolResult("User cancelled", isError = true) }
+        settle()
+        assertEquals("Okay, I won't.", after.text())
     }
 
     // ---- Minor fixes ----
@@ -754,7 +820,7 @@ class PhoneBrainToolsTest {
         val llm = llm(call("""{"name": "device_info", "arguments": {}}"""), listOf("Ok."))
         runTurn(brain(llm), "info") { ToolResult("y".repeat(10_000)) }
         settle()
-        assertTrue(llm.requests[1].user.length <= PhoneBrain.MAX_RESULT_CHARS + 40)
+        assertTrue(llm.requests[1].user.length in 2_400..2_440) // 4 times the 2,048-token window's 600
     }
 
     @Test

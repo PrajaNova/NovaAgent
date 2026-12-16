@@ -13,7 +13,7 @@ Keep a short log of what each task did (the model's call, the tool, the result, 
 - Room table `run_step(turnId, round, toolCall, resultHead, ms)`; 7-day retention, 100 turns max.
 - Debug builds already log `DracoBrain` and `DracoTiming`; this brings a trimmed version into a Settings viewer.
 - Never stores screen text of password fields or file contents, only the first 160 characters of a result.
-- Doubles as the data for route replay (08) and as the eval corpus.
+- Doubles as the data for named routines (08) and as the eval corpus.
 
 ## Prerequisites
 None. Useful before features 03 and 08.

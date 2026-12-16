@@ -1,6 +1,6 @@
 # Feature 6: Capability groups with entry tools
 
-Status: idea, copied from Mika (2026-12-16).
+Status: due (2026-12-16): there are now 33 tools, past the ~25 this was waiting for. Idea from Mika.
 Reference: Mika (`wangzan101/Mika`, Apache-2.0 per its README). Read from its README and `docs/dev/architecture.md` on 2026-12-16; **not verified against its source code**, so check the real code before copying anything. Mika is built for large cloud models and Chinese apps; Draco runs a 2B model with a 2,048-token window, so everything here is the lightweight version.
 
 ## Summary
@@ -23,3 +23,6 @@ None. Do this when the tool count passes ~25 or when a keyword miss is seen in r
 
 ## Open questions
 Does an extra round cost too much latency (~1.2 s)? Measure with the DracoTiming log.
+
+## Update (2026-12-16): AnythingLLM Mobile's way
+For small models they cap tools at **4 on device** and, when more apply, rank tools by relevance with a ~20 MB reranker model (`ms-marco-MiniLM-L6-v2`), then unload it. Reranker needs a second model in RAM and a download, so it does not suit our 4 GB budget. Our keyword triggers plus entry tools stay the plan. The 4-tool cap is worth testing: try offering at most 4 tools per turn and see if Qwen3 1.7B picks the right one more often. Loop limits are in [21](21-tool-loop-limits.md).

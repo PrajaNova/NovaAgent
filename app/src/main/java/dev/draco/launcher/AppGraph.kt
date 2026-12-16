@@ -32,6 +32,8 @@ import dev.draco.launcher.apps.AppRepository
 import dev.draco.launcher.apps.LauncherAppsSource
 import androidx.room.Room
 import androidx.work.WorkManager
+import dev.draco.launcher.memory.ChatMemory
+import dev.draco.launcher.memory.MemoryDb
 import dev.draco.launcher.notes.NotesDb
 import dev.draco.launcher.notes.NotesRepository
 import dev.draco.launcher.notes.ReminderScheduler
@@ -54,8 +56,10 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import dev.draco.launcher.brain.PhoneBrain
+import dev.draco.launcher.brain.ScreenTask
 import dev.draco.launcher.brain.llm.LiteRtEngineFactory
 import dev.draco.launcher.brain.llm.LiteRtLlm
+import dev.draco.launcher.brain.llm.LlmOptions
 import dev.draco.launcher.brain.llm.LlmRequest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.toList
@@ -104,6 +108,10 @@ object AppGraph {
     lateinit var notesRepository: NotesRepository
         private set
 
+    /** What Draco remembers about the user, and the summary of a long chat. */
+    lateinit var memory: ChatMemory
+        private set
+
     /** Recent notifications, in memory; fed by [dev.draco.launcher.agent.DracoNotificationListener]. */
     val notices: NoticeStore by lazy {
         NoticeStore(enabled = {
@@ -134,6 +142,16 @@ object AppGraph {
             trace = { if (BuildConfig.DEBUG) Log.d("DracoBrain", it) },
             modelId = { modelRegistry.active.first().id },
             skills = skills,
+            memory = memory,
+            options = ::brainOptions,
+            screenTask = ScreenTask(
+                generate = { modelSlot.generate(it) },
+                screen = dev.draco.launcher.agent.DracoAccessibilityService.Bridge,
+                apps = { appRepository.apps.value },
+                launch = appLauncher::launch,
+                options = ::brainOptions,
+                trace = { if (BuildConfig.DEBUG) Log.d("DracoBrain", it) },
+            ),
         )
     }
 
@@ -287,6 +305,23 @@ object AppGraph {
         modelSlot.evict(ModelSlot.EvictReason.SWITCH) { modelRegistry.setActive(id) }
     }
 
+    /** The owner's model settings, within what the active model can take. */
+    private suspend fun brainOptions(): LlmOptions =
+        settingsRepository.settings.first().brain.fitting(modelRegistry.active.first().maxContextTokens)
+
+    /** Saves the model settings; a new context length or processor unloads the model, so its next use loads with them. */
+    suspend fun setBrainOptions(new: LlmOptions) {
+        val old = settingsRepository.settings.first().brain
+        if (new.contextTokens == old.contextTokens && new.cpu == old.cpu) return settingsRepository.setBrain(new)
+        modelSlot.evict(ModelSlot.EvictReason.SWITCH) {
+            modelRegistry.adjustPeaks { peak ->
+                val moved = peak + (new.contextTokens - old.contextTokens) * LlmOptions.BYTES_PER_CONTEXT_TOKEN
+                moved.takeIf { new.cpu == old.cpu && it > 0 }
+            }
+            settingsRepository.setBrain(new)
+        }
+    }
+
     private suspend fun recordPssPeak(file: File) {
         val pssBytes = Debug.getPss() * 1024L
         if (pssBytes <= 0L) return
@@ -329,6 +364,13 @@ object AppGraph {
             Room.databaseBuilder(app, NotesDb::class.java, "notes.db").build().dao(),
             System::currentTimeMillis,
         )
+        memory = ChatMemory(
+            Room.databaseBuilder(app, MemoryDb::class.java, "memory.db").build().dao(),
+            generate = { modelSlot.generate(it) },
+            scope = agentScope,
+            clock = System::currentTimeMillis,
+            log = { if (BuildConfig.DEBUG) Log.d("DracoMemory", it) },
+        )
         schedulerFactory = lazy { ReminderScheduler(WorkManager.getInstance(app)) }
         modelManagerFactory = lazy { ModelManager(app, modelHttp, Dispatchers.IO, requireHttps = true) }
         modelRegistry = ModelRegistry(app.phoneBrainModelsDataStore, secretStore)
@@ -347,6 +389,7 @@ object AppGraph {
                     llm = LiteRtLlm(
                         LiteRtEngineFactory(File(app.cacheDir, "litertlm"), app.applicationInfo.nativeLibraryDir, llmNative),
                         llmNative,
+                        options = ::brainOptions,
                         npuSoc = NpuSupport.socFor(Build.SOC_MODEL),
                     ),
                     scope = agentScope,
@@ -354,7 +397,7 @@ object AppGraph {
                     gate = { file ->
                         val model = modelRegistry.models.first().firstOrNull { it.folder == file.parentFile?.name }
                             ?: modelRegistry.active.first()
-                        memoryGate.check(model, file)
+                        memoryGate.check(model, file, brainOptions().contextTokens)
                     },
                     afterFirstReply = { file -> recordPssPeak(file) },
                 )
@@ -371,6 +414,7 @@ object AppGraph {
             notices = notices,
             screen = dev.draco.launcher.agent.DracoAccessibilityService.Bridge,
             skills = skills,
+            memory = memory,
             notes = notesRepository,
             reminders = { reminderScheduler },
             lookAtImage = { path, question ->

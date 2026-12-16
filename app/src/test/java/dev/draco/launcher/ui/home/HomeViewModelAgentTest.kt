@@ -438,7 +438,7 @@ class HomeViewModelAgentTest {
         )
     }
 
-    @Test fun historyPassedToRouterIsLastSixTurns() = runTest(dispatcher) {
+    @Test fun theWholeChatIsPassedToTheBrain() = runTest(dispatcher) {
         var count = 0
         router.nextRoute = { _, _, _ ->
             count++
@@ -451,9 +451,11 @@ class HomeViewModelAgentTest {
         }
         // Before Q5, thread had Q1, Reply 1, Q2, Reply 2, Q3, Reply 3, Q4, Reply 4 (8 turns).
         val lastHistory = router.routeCalls.last().second
-        assertEquals(6, lastHistory.size)
+        // The brain decides how much of it to send (and needs the rest for its summary).
         assertEquals(
             listOf(
+                ChatTurn(true, "Q1"),
+                ChatTurn(false, "Reply 1"),
                 ChatTurn(true, "Q2"),
                 ChatTurn(false, "Reply 2"),
                 ChatTurn(true, "Q3"),

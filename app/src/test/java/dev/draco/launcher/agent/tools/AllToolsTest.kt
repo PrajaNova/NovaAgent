@@ -34,7 +34,18 @@ class AllToolsTest {
     @Test
     fun screenWordsOfferScreenTools() {
         assertTrue("read_screen" in offeredFor("what is on my screen"))
-        assertTrue("screen_tap" in offeredFor("tap the fastest route"))
+        assertTrue("use_app" in offeredFor("tap the fastest route"))
+    }
+
+    @Test
+    fun askingForMoreThanOpeningAnAppOffersUseApp() {
+        assertTrue("use_app" in offeredFor("open the Calculator app then read the screen and tap 5"))
+        // Opening the app first would hide the approval card behind it.
+        assertTrue("open_app" !in offeredFor("open the Calculator app then read the screen and tap 5"))
+        assertTrue("open_settings" !in offeredFor("open Settings and scroll to the bottom"))
+        assertTrue("open_app" in offeredFor("open Chrome"))
+        assertTrue("use_app" !in offeredFor("open Chrome"))
+        assertTrue("screen_confirm" !in offeredFor("tap confirm on the screen"))
     }
 
     @Test

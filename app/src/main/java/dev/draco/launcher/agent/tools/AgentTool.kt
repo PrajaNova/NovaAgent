@@ -16,6 +16,7 @@ import dev.draco.launcher.agent.exec.SystemActions
 import dev.draco.launcher.agent.exec.ToolTexts
 import dev.draco.launcher.apps.AppActions
 import dev.draco.launcher.apps.AppRepository
+import dev.draco.launcher.memory.ChatMemory
 import dev.draco.launcher.notes.NotesRepository
 import dev.draco.launcher.notes.ReminderScheduler
 import dev.draco.launcher.skills.SkillCatalog
@@ -87,6 +88,7 @@ class ToolEnv(
     val notices: NoticeBoard = NoNotices,
     val screen: ScreenControl = NoScreen,
     val skills: SkillCatalog = SkillCatalog.EMPTY,
+    val memory: ChatMemory? = null,
 ) {
     fun resolves(intent: Intent) = intent.resolveActivity(ctx.packageManager) != null
 

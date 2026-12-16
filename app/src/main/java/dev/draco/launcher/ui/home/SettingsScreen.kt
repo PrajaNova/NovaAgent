@@ -44,6 +44,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import dev.draco.launcher.brain.llm.LlmOptions
+import dev.draco.launcher.memory.ChatMemory
 import dev.draco.launcher.settings.FontScale
 import dev.draco.launcher.settings.LauncherSettings
 import dev.draco.launcher.settings.MAX_VOICE_SPEED
@@ -59,6 +61,7 @@ import dev.draco.launcher.voice.models.ModelState
 import dev.draco.launcher.voice.models.VoiceModelActions
 import dev.draco.launcher.voice.models.VoiceModelId
 import dev.draco.launcher.voice.models.VoiceModels
+import dev.draco.launcher.voice.tts.PocketVoices
 import java.util.Locale
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
@@ -69,8 +72,10 @@ fun SettingsScreen(
     settings: LauncherSettings,
     repo: SettingsRepository,
     phoneBrain: PhoneBrainSettings,
+    memory: ChatMemory,
     scrollToPhoneBrain: Int = 0,
     onClose: () -> Unit,
+    onBrainOptions: suspend (LlmOptions) -> Unit,
     voiceModels: VoiceModelActions? = null,
     onPreviewVoice: (suspend (LauncherSettings) -> Unit)? = null,
 ) {
@@ -102,6 +107,31 @@ fun SettingsScreen(
             }
 
             PhoneBrainSection(phoneBrain, Modifier.bringIntoViewRequester(phoneBrainRequester))
+
+            val rows by phoneBrain.rows.collectAsState()
+            SectionCard("Model settings") {
+                BrainOptionsView(settings.brain, rows.firstOrNull { it.active }?.model?.maxContextTokens) { o -> scope.launch { onBrainOptions(o) } }
+            }
+
+            SectionCard("Memory") {
+                val memories by remember { memory.memories }.collectAsState(emptyList())
+                Text(
+                    if (memories.isEmpty()) "Nothing yet. Tell Draco about yourself in the chat." else "What Draco has learned from what you said. Kept on this phone.",
+                    color = g.fgMuted,
+                    fontSize = 12.sp,
+                )
+                for (m in memories) {
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(m.text, color = g.fg, fontSize = 14.sp, modifier = Modifier.weight(1f).padding(end = 12.dp))
+                        PillButton("Delete", onClick = { scope.launch { memory.forget(m.key) } }, primary = false)
+                    }
+                }
+            }
 
             SectionCard("Appearance") {
                 Text("Theme", color = g.fgMuted, fontSize = 12.sp)
@@ -156,7 +186,7 @@ fun SettingsScreen(
 
                 Spacer(Modifier.height(14.dp))
                 var voicesExpanded by remember { mutableStateOf(false) }
-                val selectedVoice = remember(settings.voiceSpeakerId) { KokoroVoices.byId(settings.voiceSpeakerId) }
+                val selectedVoice = PocketVoices.byId(settings.voiceSpeakerId)
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -164,7 +194,7 @@ fun SettingsScreen(
                 ) {
                     Column(Modifier.weight(1f).padding(end = 12.dp)) {
                         Text("English voice", color = g.fg, fontSize = 14.sp)
-                        Text("${selectedVoice.label} · ${selectedVoice.accent}", color = g.fgMuted, fontSize = 12.sp)
+                        Text(PocketVoices.label(selectedVoice), color = g.fgMuted, fontSize = 12.sp)
                     }
                     PillButton(
                         text = if (voicesExpanded) "Hide" else "Change",
@@ -178,11 +208,11 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        for (voice in KokoroVoices.english) {
+                        PocketVoices.ids.forEachIndexed { index, voice ->
                             GlassChip(
-                                text = "${voice.label} (${voice.accent})",
-                                selected = voice.id == selectedVoice.id,
-                                onClick = { scope.launch { repo.setVoiceSpeakerId(voice.id) } },
+                                text = PocketVoices.label(voice),
+                                selected = voice == selectedVoice,
+                                onClick = { scope.launch { repo.setVoiceSpeakerId(index) } },
                             )
                         }
                     }
@@ -339,6 +369,58 @@ private fun PhoneBrainSection(phoneBrain: PhoneBrainSettings, modifier: Modifier
     SectionCard("Phone brain", modifier) {
         PhoneBrainModelList(phoneBrain)
     }
+}
+
+/** [saved] is what the owner picked; the chips show what the active model ([maxContext]) actually gets. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun BrainOptionsView(saved: LlmOptions, maxContext: Int?, onChange: (LlmOptions) -> Unit) {
+    val g = LocalGlass.current
+    val o = saved.fitting(maxContext)
+
+    @Composable
+    fun <T> choices(title: String, note: String, options: List<T>, selected: T, label: (T) -> String, pick: (T) -> Unit) {
+        Text(title, color = g.fg, fontSize = 14.sp)
+        Text(note, color = g.fgMuted, fontSize = 12.sp)
+        Spacer(Modifier.height(8.dp))
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            options.forEach { GlassChip(text = label(it), selected = it == selected, onClick = { if (it != selected) pick(it) }) }
+        }
+        Spacer(Modifier.height(14.dp))
+    }
+
+    choices(
+        "Context length", "How much the model can read at once. " + if (o.contextTokens == 16_384) "Uses about 1 GB more memory than 8k and may close other apps."
+        else "Longer uses more memory.",
+        LlmOptions.CONTEXT_CHOICES.filter { it <= (maxContext ?: Int.MAX_VALUE) }, o.contextTokens, { "${it / 1024}k" },
+    ) { onChange(saved.copy(contextTokens = it)) }
+    choices(
+        "Run on", if (o.cpu) "Less memory, but slower. Can't look at pictures." else "Fastest. Falls back to the CPU if the GPU can't run the model.",
+        listOf(false, true), o.cpu, { if (it) "CPU" else "GPU" },
+    ) { onChange(saved.copy(cpu = it)) }
+    choices(
+        "Thinking", "Lets the model reason before it answers in chat. " +
+            if (o.thinkingTokens == 0) "Off is fastest." else "Adds up to ${o.thinkingTokens / 25} seconds to each answer or tool step, more on the CPU.",
+        LlmOptions.THINKING_CHOICES.filter { it <= LlmOptions.maxThinking(o.contextTokens) }, o.thinkingTokens,
+        { if (it == 0) "Off" else "$it tokens" },
+    ) { onChange(saved.copy(thinkingTokens = it)) }
+
+    var draft by remember(saved.temperature) { mutableStateOf(saved.temperature.toFloat()) }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+        Text("Temperature", color = g.fg, fontSize = 14.sp)
+        Text(String.format(Locale.US, "%.1f", draft), color = g.fgMuted, fontSize = 13.sp, fontFamily = FontFamily.Monospace)
+    }
+    Text("Low is steadier and better for phone actions. High is more varied.", color = g.fgMuted, fontSize = 12.sp)
+    val max = LlmOptions.MAX_TEMPERATURE.toFloat()
+    Slider(
+        value = draft,
+        onValueChange = { draft = ((it * 10f).roundToInt() / 10f).coerceIn(0f, max) },
+        onValueChangeFinished = { onChange(saved.copy(temperature = draft.toDouble())) },
+        valueRange = 0f..max,
+        steps = 14,
+        colors = SliderDefaults.colors(thumbColor = g.accent, activeTrackColor = g.accent, inactiveTrackColor = g.circle),
+    )
+    if (saved != LlmOptions()) PillButton("Reset to defaults", onClick = { onChange(LlmOptions()) }, primary = false)
 }
 
 @Composable

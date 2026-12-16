@@ -197,27 +197,28 @@ class ModelManagerTest {
     fun extractionKeepsOnlyAllowedFiles() = runBlocking {
         val archive = buildTarBz2(
             mapOf(
-                "kokoro-int8-multi-lang-v1_0/model.int8.onnx" to "int8".toByteArray(),
-                "kokoro-int8-multi-lang-v1_0/model.onnx" to "fp32-should-skip".toByteArray(),
-                "kokoro-int8-multi-lang-v1_0/voices.bin" to "voices".toByteArray(),
-                "kokoro-int8-multi-lang-v1_0/tokens.txt" to "tokens".toByteArray(),
-                "kokoro-int8-multi-lang-v1_0/lexicon-us-en.txt" to "lex".toByteArray(),
-                "kokoro-int8-multi-lang-v1_0/espeak-ng-data/phontab" to "espeak".toByteArray(),
-                "kokoro-int8-multi-lang-v1_0/test_wavs/0.wav" to "wav-should-skip".toByteArray(),
-                "kokoro-int8-multi-lang-v1_0/README.md" to "readme-should-skip".toByteArray(),
+                "bundle/model.int8.onnx" to "int8".toByteArray(),
+                "bundle/model.onnx" to "fp32-should-skip".toByteArray(),
+                "bundle/voices.bin" to "voices".toByteArray(),
+                "bundle/tokens.txt" to "tokens".toByteArray(),
+                "bundle/lexicon-us-en.txt" to "lex".toByteArray(),
+                "bundle/espeak-ng-data/phontab" to "espeak".toByteArray(),
+                "bundle/test_wavs/0.wav" to "wav-should-skip".toByteArray(),
+                "bundle/README.md" to "readme-should-skip".toByteArray(),
             ),
         )
-        val spec = VoiceModels[VoiceModelId.TTS_KOKORO_EN].copy(
-            url = server.url("/kokoro.tar.bz2").toString(),
+        val spec = VoiceModels[VoiceModelId.ASR_WHISPER_BASE].copy(
+            url = server.url("/bundle.tar.bz2").toString(),
             sha256 = sha256Hex(archive),
             approxBytes = archive.size.toLong(),
+            keep = listOf("""model\.int8\.onnx$""", """voices\.bin$""", """tokens\.txt$""", """lexicon.*\.txt$""").map { Regex("(?:^|/)$it") },
         )
         server.enqueue(MockResponse().setBody(Buffer().write(archive)))
 
-        val mgr = ModelManager(context, http, Dispatchers.IO, catalog = mapOf(VoiceModelId.TTS_KOKORO_EN to spec))
-        mgr.download(VoiceModelId.TTS_KOKORO_EN)
+        val mgr = ModelManager(context, http, Dispatchers.IO, catalog = mapOf(VoiceModelId.ASR_WHISPER_BASE to spec))
+        mgr.download(VoiceModelId.ASR_WHISPER_BASE)
 
-        val dir = mgr.ready(VoiceModelId.TTS_KOKORO_EN)
+        val dir = mgr.ready(VoiceModelId.ASR_WHISPER_BASE)
         assertNotNull(dir)
         assertTrue(File(dir!!, "model.int8.onnx").exists())
         assertTrue(File(dir, "voices.bin").exists())
@@ -288,10 +289,7 @@ class ModelManagerTest {
                 buildTarBz2(mapOf("base/base-encoder.int8.onnx" to "e".toByteArray())),
                 true,
             ),
-            VoiceModelId.TTS_KOKORO_EN to Pair(
-                buildTarBz2(mapOf("kokoro/model.int8.onnx" to "k".toByteArray())),
-                true,
-            ),
+            VoiceModelId.TTS_POCKET_EN to Pair("pocket".toByteArray(), false),
         )
         val catalog = VoiceModels.byId.mapValues { (id, spec) ->
             val payload = files[id]?.first ?: ByteArray(0)

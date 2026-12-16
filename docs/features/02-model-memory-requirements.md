@@ -98,3 +98,27 @@ Added now:
 Not done:
 - Open question: whether PSS tracks what the low-memory killer acts on (Qwen's 3.0 GB was mostly GPU memory). Needs a measurement on the phone.
 - No Gemma built-in entry; add it by link with the minimums above.
+
+## Update (2026-12-16): ideas from AnythingLLM Mobile
+Their `memoryFit.ts` shows three states (ok, tight, impossible) against `total RAM - 2.5 GB` and recommends the largest model that is ok. Ours has two states and no recommendation. The follow-up (a model browser with a fit badge) was dropped on 2026-12-16: the plan is Gemma 4 E2B, and adding a model by link works. We keep our measured-peak numbers instead of their fixed reserve.
+
+## Update (2026-12-16): context length and model settings
+The window was 2,048 tokens, an old choice made for Qwen. It is now 8,192 by default and the owner can change it in Settings → Model settings, with GPU/CPU, thinking and temperature (`LlmOptions`).
+
+Gemma 4 E2B on the S22 Ultra, GPU, one run each:
+
+| Context | App memory (PSS) | Free RAM left | First token, ~5,000 characters |
+|---|---|---|---|
+| 2k | 2.9 GB | 4.8 GB | 1.5 s |
+| 4k | 3.2 GB | 4.6 GB | 1.6 s |
+| 8k | 3.6 GB | 4.2 GB | 1.9 s |
+| 16k | 4.8 GB | 3.3 GB | 2.6 s |
+| 32k | 6.7 GB | 1.9 GB | 3.9 s |
+
+- 32k runs but isn't offered: `MemoryGate` wants more free memory than the phone usually has.
+- Built-in Qwen is capped at 4k (its model card). LiteRT-LM reports 4,096 for Gemma too, though it runs at 32k, so its figure isn't used.
+- Memory need grows by about 132 KB per token. Changing the context moves the stored peaks by that much; changing GPU/CPU forgets them.
+- CPU at 8k: 2.3 GB instead of 3.8 GB, but a tool question took 18 s.
+- Thinking (chat only): 256 tokens fixed a word problem the model got wrong, for about 9 s more. In app tasks it added 10 s per step and did not tap better.
+- Tool results grow with the window: 2,400 characters at 8k (was 600); files, pages and screens 8,000 (was 2,000).
+- LiteRT-LM has no setting to split one model between GPU and CPU.

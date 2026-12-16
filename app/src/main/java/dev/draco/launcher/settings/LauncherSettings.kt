@@ -1,5 +1,7 @@
 package dev.draco.launcher.settings
 
+import dev.draco.launcher.brain.llm.LlmOptions
+
 /** GLASS is the default (spec §6A). DARK was removed; a stored "DARK" or unknown value reads as GLASS. */
 enum class Theme { GLASS, BLACK, LIGHT }
 
@@ -30,4 +32,5 @@ data class LauncherSettings(
     /** Apply NoiseSuppressor + AutomaticGainControl to the mic while listening. */
     val voiceNoiseReduction: Boolean = true,
     val talkHintShown: Boolean = false,
+    val brain: LlmOptions = LlmOptions(),
 )

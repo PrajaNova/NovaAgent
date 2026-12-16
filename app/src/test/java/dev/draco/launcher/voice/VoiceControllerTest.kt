@@ -13,7 +13,7 @@ import dev.draco.launcher.voice.models.ModelState
 import dev.draco.launcher.voice.models.VoiceModelId
 import dev.draco.launcher.voice.models.VoiceModelStore
 import dev.draco.launcher.voice.tts.AudioSink
-import dev.draco.launcher.voice.tts.KokoroTts
+import dev.draco.launcher.voice.tts.PocketTts
 import dev.draco.launcher.voice.tts.TtsGenerator
 import dev.draco.launcher.voice.tts.TtsEngine
 import dev.draco.launcher.voice.vad.VadEngine
@@ -258,7 +258,7 @@ class VoiceControllerTest {
         mapOf(
             VoiceModelId.VAD to ModelState.Ready(File(tempDir, "vad").apply { mkdirs() }),
             VoiceModelId.ASR_WHISPER_BASE to ModelState.Ready(File(tempDir, "whisper-base").apply { mkdirs() }),
-            VoiceModelId.TTS_KOKORO_EN to ModelState.Ready(File(tempDir, "kokoro").apply { mkdirs() }),
+            VoiceModelId.TTS_POCKET_EN to ModelState.Ready(File(tempDir, "pocket").apply { mkdirs() }),
         ),
     )
 
@@ -272,7 +272,7 @@ class VoiceControllerTest {
             }
         },
         tts: TtsEngine = FakeTtsEngine(),
-        kokoroFactory: (File, Int, Float) -> TtsEngine = { _, _, _ -> tts },
+        pocketFactory: (File, Int, Float) -> TtsEngine = { _, _, _ -> tts },
         onListeningStarted: () -> Unit = {},
         sink: FakeSink = FakeSink(),
         fallback: FakeFallback = FakeFallback(),
@@ -285,7 +285,7 @@ class VoiceControllerTest {
         initialHost = host,
         vadFactory = { FakeVad() },
         sttFactory = sttFactory,
-        kokoroFactory = kokoroFactory,
+        pocketFactory = pocketFactory,
         systemTtsFactory = { _ -> tts },
         audioSinkFactory = { sink },
         micFactory = { _, _ -> mic },
@@ -305,7 +305,7 @@ class VoiceControllerTest {
         val host = FakeChatHost()
         val tts = FakeTtsEngine()
         val created = mutableListOf<Pair<Int, Float>>()
-        val vc = controller(host = host, tts = tts, kokoroFactory = { _, id, speed -> created += id to speed; tts })
+        val vc = controller(host = host, tts = tts, pocketFactory = { _, id, speed -> created += id to speed; tts })
         // Settings replaces the home screen, so HomeScreen detaches the host while the preview button is used.
         vc.detach(host)
 
@@ -320,7 +320,7 @@ class VoiceControllerTest {
     }
 
     @Test
-    fun changingVoiceBetweenPreviewsDoesNotReloadTheKokoroModel() = runTest(dispatcher) {
+    fun changingVoiceBetweenPreviewsDoesNotReloadThePocketModel() = runTest(dispatcher) {
         var modelLoads = 0
         val speakersUsed = mutableListOf<Int>()
         val gen = object : TtsGenerator {
@@ -331,8 +331,8 @@ class VoiceControllerTest {
             }
             override fun release() {}
         }
-        val vc = controller(kokoroFactory = { dir, id, speed ->
-            KokoroTts(dir, id, speed, dispatcher) { _, _ -> modelLoads++; gen }
+        val vc = controller(pocketFactory = { dir, id, speed ->
+            PocketTts(dir, id, speed, dispatcher) { _ -> modelLoads++; gen }
         })
 
         vc.previewVoice(LauncherSettings(voiceSpeakerId = 1)); runCurrent()
@@ -354,7 +354,7 @@ class VoiceControllerTest {
     }
 
     @Test
-    fun startingToListenLoadsKokoroInTheBackgroundBeforeAnyReplyExists() = runTest(dispatcher) {
+    fun startingToListenLoadsPocketInTheBackgroundBeforeAnyReplyExists() = runTest(dispatcher) {
         var modelLoads = 0
         val gen = object : TtsGenerator {
             override val sampleRate = 24000
@@ -363,8 +363,8 @@ class VoiceControllerTest {
             }
             override fun release() {}
         }
-        val vc = controller(kokoroFactory = { dir, id, speed ->
-            KokoroTts(dir, id, speed, dispatcher) { _, _ -> modelLoads++; gen }
+        val vc = controller(pocketFactory = { dir, id, speed ->
+            PocketTts(dir, id, speed, dispatcher) { _ -> modelLoads++; gen }
         })
 
         vc.tapMic(); runCurrent()
@@ -599,7 +599,7 @@ class VoiceControllerTest {
                     override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript("hello", "en")
                 }
             },
-            kokoroFactory = { _, _, _ -> tts },
+            pocketFactory = { _, _, _ -> tts },
             systemTtsFactory = { _ -> tts },
             audioSinkFactory = { sink },
             micFactory = { _, _ -> mic },
@@ -616,9 +616,9 @@ class VoiceControllerTest {
         vc.tapMic(); runCurrent()
         mic.emitSpeechAndSilence(); runCurrent()
         host.sendReply(1L, "Long reply.")
-        kotlinx.coroutines.withContext(Dispatchers.Default) {
-            assertTrue(drainStarted.await(2, java.util.concurrent.TimeUnit.SECONDS))
-        }
+        runCurrent()
+        // Block rather than suspend: suspending lets runTest skip virtual time, which fades the output level to 0.
+        assertTrue(drainStarted.await(2, java.util.concurrent.TimeUnit.SECONDS))
         runCurrent()
         assertEquals(VoicePhase.Speaking, vc.phase.value)
 
@@ -1135,7 +1135,7 @@ class VoiceControllerTest {
                     override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript("ok", "en")
                 }
             },
-            kokoroFactory = { _, _, _ -> FakeTtsEngine() },
+            pocketFactory = { _, _, _ -> FakeTtsEngine() },
             systemTtsFactory = { _ -> FakeTtsEngine() },
             audioSinkFactory = { FakeSink() },
             micFactory = { _, _ -> mic },
@@ -1178,7 +1178,7 @@ class VoiceControllerTest {
         assertEquals(VoicePhase.Idle, vc.phase.value)
         assertEquals("boom listen", vc.message.value)
 
-        // Throwable in speakJob (e.g. kokoroFactory throws Error)
+        // Throwable in speakJob (e.g. pocketFactory throws Error)
         val host2 = FakeChatHost(LauncherSettings(voiceReply = true, voiceAlwaysSpeak = true))
         val vc2 = VoiceController(
             models = readyAllModels(),
@@ -1190,7 +1190,7 @@ class VoiceControllerTest {
                     override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript("hi", "en")
                 }
             },
-            kokoroFactory = { _, _, _ -> throw AssertionError("boom speak") },
+            pocketFactory = { _, _, _ -> throw AssertionError("boom speak") },
             systemTtsFactory = { _ -> FakeTtsEngine() },
             audioSinkFactory = { FakeSink() },
             micFactory = { _, _ -> mic },
@@ -1428,7 +1428,7 @@ class VoiceControllerTest {
                     override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript("hello", "en")
                 }
             },
-            kokoroFactory = { _, _, _ -> FakeTtsEngine() },
+            pocketFactory = { _, _, _ -> FakeTtsEngine() },
             systemTtsFactory = { _ -> FakeTtsEngine() },
             audioSinkFactory = { gatingSink },
             micFactory = { _, _ -> mic },
@@ -1565,7 +1565,7 @@ class VoiceControllerTest {
                     override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript("open camera", "en")
                 }
             },
-            kokoroFactory = { _, _, _ -> FakeTtsEngine() },
+            pocketFactory = { _, _, _ -> FakeTtsEngine() },
             systemTtsFactory = { _ -> FakeTtsEngine() },
             audioSinkFactory = { FakeSink() },
             micFactory = { _, _ -> mic },
@@ -1821,7 +1821,7 @@ class VoiceControllerTest {
     }
 
     @Test
-    fun kokoroEngineRecreatedWhenSpeakerOrSpeedSettingChanges() = runTest(dispatcher) {
+    fun pocketEngineRecreatedWhenSpeakerOrSpeedSettingChanges() = runTest(dispatcher) {
         val host = FakeChatHost(LauncherSettings(voiceReply = true, voiceAlwaysSpeak = true, voiceSpeakerId = 0, voiceSpeed = 1.0f))
         val created = mutableListOf<Pair<Int, Float>>()
         val tts = FakeTtsEngine()
@@ -1835,7 +1835,7 @@ class VoiceControllerTest {
                     override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript("hi", "en")
                 }
             },
-            kokoroFactory = { _, speakerId, speed ->
+            pocketFactory = { _, speakerId, speed ->
                 created += speakerId to speed
                 tts
             },
@@ -1905,7 +1905,7 @@ class VoiceControllerTest {
                     override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript(replyText, "en")
                 }
             },
-            kokoroFactory = { _, _, _ -> tts },
+            pocketFactory = { _, _, _ -> tts },
             systemTtsFactory = { _ -> tts },
             audioSinkFactory = { gatingSink },
             micFactory = { _, _ -> mic },
