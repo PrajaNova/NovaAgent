@@ -26,6 +26,9 @@ import dev.draco.launcher.agent.tools.FindResult
 import dev.draco.launcher.agent.tools.RealShizuku
 import dev.draco.launcher.agent.tools.ReadFile
 import dev.draco.launcher.agent.tools.ReadResult
+import dev.draco.launcher.agent.tools.NoNotices
+import dev.draco.launcher.agent.tools.NoticeBoard
+import dev.draco.launcher.agent.tools.NoticeView
 import dev.draco.launcher.agent.tools.TrashFiles
 import dev.draco.launcher.agent.tools.SHIZUKU_PERMISSION
 import dev.draco.launcher.agent.tools.ShizukuAccess
@@ -93,6 +96,14 @@ object ToolTexts {
         "Email ${to ?: "(no recipient yet)"}" + (subject?.let { ": $it" } ?: "")
     fun emailing(to: String?) = "Opening an email${to?.let { " to $it" } ?: ""}"
     fun noEmailFor(who: String) = "I don't have an email address for $who. Give me the address."
+    const val NEED_NOTIFICATION_ACCESS = "Allow notification access so Draco can read and answer your messages"
+    fun readNoticesDesc(app: String?) = if (app == null) "Read notifications" else "Read $app notifications"
+    fun noNotices(app: String?) = if (app == null) "No recent notifications" else "No recent $app notifications"
+    fun noNotice(id: Int) = "That message is gone (notification #$id). Ask me to read notifications again."
+    fun cantReply(app: String) = "$app doesn't let me reply from the notification"
+    fun replyDesc(n: NoticeView, text: String) = "Reply to ${n.title} on ${n.app}: $text"
+    fun replied(n: NoticeView) = "Replied to ${n.title} on ${n.app}"
+    fun replyFailed(app: String) = "Couldn't send the reply through $app"
     fun findDesc(q: String) = if (q.isBlank()) "Find files" else "Find files: $q"
     fun openDesc(path: String) = "Open ${path.substringAfterLast('/')}"
     fun opened(path: String) = "Opened ${path.substringAfterLast('/')}"
@@ -192,6 +203,7 @@ class ToolExecutor(
     /** Shows [file] (of MIME type) in its viewer; false if nothing can. */
     /** Moves files to the system trash (recoverable); returns how many were moved. */
     private val trash: (files: List<File>) -> Int = TrashFiles.create(context),
+    private val notices: NoticeBoard = NoNotices,
     private val openFile: (file: File, mime: String) -> Boolean = { file, mime ->
         val intent = openFileIntent(context.applicationContext, file.path, mime)
         intent != null && runCatching { context.applicationContext.startActivity(intent) }.isSuccess
@@ -200,7 +212,7 @@ class ToolExecutor(
     private val tools: Map<String, AgentTool> = allTools.associateBy { it.spec.name }
     private val env = ToolEnv(
         context.applicationContext, io, apps, appActions, contacts, system, notes, reminders,
-        findFiles, readFile, device, shizuku, sharedRoot, openFile, lookAtImage, trash,
+        findFiles, readFile, device, shizuku, sharedRoot, openFile, lookAtImage, trash, notices,
     )
 
     override suspend fun prepare(calls: List<ToolCall>, now: LocalDateTime): List<PreparedStep> =

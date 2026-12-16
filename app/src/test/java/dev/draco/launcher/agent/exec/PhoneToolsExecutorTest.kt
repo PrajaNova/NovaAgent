@@ -203,6 +203,62 @@ class PhoneToolsExecutorTest {
         assertEquals(Manifest.permission.MANAGE_EXTERNAL_STORAGE, s.permission)
     }
 
+    // --- notifications: read-only listing, and a tap-only reply that shows the exact words ---
+
+    private fun execNotices(board: dev.draco.launcher.agent.tools.NoticeBoard) = ToolExecutor(
+        context = app, registry = ToolRegistry(), apps = AppRepository(FakeAppSource(emptyList()), CoroutineScope(Dispatchers.Unconfined), Dispatchers.Unconfined),
+        appActions = noActions, contacts = ContactResolver(app), system = SystemActions(app),
+        notes = NotesRepository(db.dao()) { 1L }, reminders = { error("unused") }, io = Dispatchers.Unconfined,
+        findFiles = FindFiles(root = { root }, hasAccess = { true }, query = { _, _ -> null }),
+        readFile = ReadFile(root = { root }, hasAccess = { true }, pdfText = { _, _ -> null }),
+        device = { DeviceSnapshot(50, false, null, null, null, "16", "Pixel") },
+        shizuku = shizuku, sharedRoot = { root }, openFile = { _, _ -> true }, notices = board,
+    )
+
+    private fun board(enabled: Boolean = true, sent: MutableList<String> = mutableListOf()) =
+        dev.draco.launcher.agent.tools.NoticeStore(enabled = { enabled }).apply {
+            add("a", "com.whatsapp", "WhatsApp", "Mom", "call me", System.currentTimeMillis()) { sent += it; true }
+            add("b", "com.gmail", "Gmail", "Boss", "report", System.currentTimeMillis(), null)
+        }
+
+    @Test fun readNotificationsListsThemWithIdsWithoutConfirm() = runTest {
+        val e = execNotices(board())
+        val s = e.prepare(listOf(ToolCall("read_notifications", mapOf("app" to "whatsapp"))), now).single() as Ready
+        assertFalse(s.needsConfirm)
+        val text = e.runAll(listOf(s)).single()
+        assertTrue(text, text.contains("WhatsApp · Mom: call me") && !text.contains("Boss"))
+    }
+
+    @Test fun notificationToolsAskForNotificationAccessWhenItIsOff() = runTest {
+        val e = execNotices(board(enabled = false))
+        val read = e.prepare(listOf(ToolCall("read_notifications", emptyMap())), now).single() as Unavailable
+        assertEquals(dev.draco.launcher.agent.tools.NOTIFICATION_ACCESS_PERMISSION, read.permission)
+        val reply = e.prepare(listOf(ToolCall("reply_notification", mapOf("id" to "1", "text" to "hi"))), now).single() as Unavailable
+        assertEquals(dev.draco.launcher.agent.tools.NOTIFICATION_ACCESS_PERMISSION, reply.permission)
+    }
+
+    @Test fun replyNeedsATapShowsTheWordsAndSendsOnlyWhenRun() = runTest {
+        val sent = mutableListOf<String>()
+        val b = board(sent = sent)
+        val id = b.recent("WhatsApp", 1).single().id
+        val e = execNotices(b)
+        val s = e.prepare(listOf(ToolCall("reply_notification", mapOf("id" to "$id", "text" to "running late"))), now).single() as Ready
+        assertTrue(s.needsConfirm)
+        assertEquals("Reply to Mom on WhatsApp: running late", s.description)
+        assertTrue(sent.isEmpty())
+        assertEquals("Replied to Mom on WhatsApp", e.runAll(listOf(s)).single())
+        assertEquals(listOf("running late"), sent)
+    }
+
+    @Test fun replyRefusesAMissingNotificationOrOneWithoutAReplyAction() = runTest {
+        val b = board()
+        val boss = b.recent("Gmail", 1).single().id
+        val e = execNotices(b)
+        assertTrue(e.prepare(listOf(ToolCall("reply_notification", mapOf("id" to "999", "text" to "hi"))), now).single() is Unavailable)
+        val cant = e.prepare(listOf(ToolCall("reply_notification", mapOf("id" to "$boss", "text" to "hi"))), now).single() as Unavailable
+        assertTrue(cant.message, cant.message.contains("Gmail doesn't let me reply"))
+    }
+
     @Test fun findFilesWithoutQueryListsByKind() = runTest {
         val s = one("find_files", "kind" to "image") as Ready
         assertFalse(s.needsConfirm)

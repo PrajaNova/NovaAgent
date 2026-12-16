@@ -1,5 +1,6 @@
 package dev.draco.launcher
 
+import dev.draco.launcher.agent.tools.NoticeStore
 import dev.draco.launcher.agent.tools.RealShizuku
 import dev.draco.launcher.agent.tools.ShizukuAccess
 import android.app.ActivityManager
@@ -100,6 +101,13 @@ object AppGraph {
 
     lateinit var notesRepository: NotesRepository
         private set
+
+    /** Recent notifications, in memory; fed by [dev.draco.launcher.agent.DracoNotificationListener]. */
+    val notices: NoticeStore by lazy {
+        NoticeStore(enabled = {
+            androidx.core.app.NotificationManagerCompat.getEnabledListenerPackages(appContext).contains(appContext.packageName)
+        })
+    }
 
     val toolRegistry = ToolRegistry()
 
@@ -339,6 +347,7 @@ object AppGraph {
             contacts = contactResolver,
             system = systemActions,
             shizuku = shizuku,
+            notices = notices,
             notes = notesRepository,
             reminders = { reminderScheduler },
             lookAtImage = { path, question ->

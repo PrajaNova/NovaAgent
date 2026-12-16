@@ -79,6 +79,7 @@ class ToolEnv(
     val lookAtImage: suspend (path: String, question: String) -> String?,
     /** Moves [files] to the system trash (recoverable); returns how many were moved. */
     val trash: (files: List<File>) -> Int = { 0 },
+    val notices: NoticeBoard = NoNotices,
 ) {
     fun resolves(intent: Intent) = intent.resolveActivity(ctx.packageManager) != null
 
