@@ -545,8 +545,11 @@ class VoiceControllerTest {
         runCurrent()
     }
 
-    @Test
-    fun vadSpeechDuringSpeakingTriggersBargeIn() = runTest(dispatcher) {
+    /**
+     * The assistant is mid-reply with its audio still playing; [micLevel] is what the mic then hears, as speech,
+     * for [frames] frames after the opening moments of playback. Returns whether the assistant was interrupted.
+     */
+    private suspend fun TestScope.interruptedBy(micLevel: Float, frames: Int): Boolean {
         val host = FakeChatHost()
         val mic = FakeMic()
         val gate = CompletableDeferred<Unit>()
@@ -607,14 +610,30 @@ class VoiceControllerTest {
         runCurrent()
         assertEquals(VoicePhase.Speaking, vc.phase.value)
 
-        // Emit VAD speech frames during Speaking -> triggers barge-in
+        // Real frames flow from the moment playback starts, so the gate sees the assistant's output level.
         val speakingMic = mic.latestChannel!!
-        repeat(4) { speakingMic.trySend(FloatArray(512) { 0.6f }) }
+        repeat(8) { speakingMic.trySend(FloatArray(512) { 0f }) }
         runCurrent()
-        assertTrue(sink.stopped)
-        assertEquals(VoicePhase.Listening, vc.phase.value)
+        advanceTimeBy(BargeInGate.GRACE_MS + 100)
+        repeat(frames) { speakingMic.trySend(FloatArray(512) { micLevel }) }
+        runCurrent()
+        val interrupted = sink.stopped
+        if (interrupted) assertEquals(VoicePhase.Listening, vc.phase.value) else assertEquals(VoicePhase.Speaking, vc.phase.value)
         gate.complete(Unit)
         runCurrent()
+        return interrupted
+    }
+
+    @Test
+    fun speechClearlyLouderThanTheAssistantInterruptsIt() = runTest(dispatcher) {
+        assertTrue(interruptedBy(micLevel = 0.6f, frames = BargeInGate.FRAMES_NEEDED + 1))
+    }
+
+    @Test
+    fun theAssistantHearingItselfDoesNotInterruptIt() = runTest(dispatcher) {
+        // The voice detector hears speech, but the mic is only about as loud as the assistant's own output (0.1),
+        // for as long as the gate's memory of that output lasts.
+        assertFalse(interruptedBy(micLevel = 0.12f, frames = 10))
     }
 
     @Test
@@ -1905,8 +1924,9 @@ class VoiceControllerTest {
         runCurrent()
         assertEquals(VoicePhase.Speaking, vc.phase.value)
 
+        advanceTimeBy(BargeInGate.GRACE_MS + 100)
         val speakingMic = mic.latestChannel!!
-        repeat(4) { speakingMic.trySend(FloatArray(512) { 0.6f }) }
+        repeat(BargeInGate.FRAMES_NEEDED + 1) { speakingMic.trySend(FloatArray(512) { 0.6f }) }
         runCurrent()
         assertTrue(gatingSink.stopped)
         assertTrue(vc.talkMode.value)

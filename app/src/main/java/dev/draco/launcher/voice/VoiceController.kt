@@ -1299,26 +1299,32 @@ class VoiceController internal constructor(
             } catch (_: Throwable) {
                 return@launch
             }
-            val noiseReduction = host?.currentSettings()?.voiceNoiseReduction ?: true
-            val mic = micFactory(true, noiseReduction)
+            // No volume boost or noise suppression here: the gate compares the mic level with the assistant's own
+            // output level, and automatic gain would change it underneath the comparison.
+            val mic = micFactory(true, false)
             val monitorStartedMs = clockMs()
-            timingLog?.invoke("barge monitor start noiseReduction=$noiseReduction")
+            val gate = BargeInGate()
+            var frames = 0
+            timingLog?.invoke("barge monitor start")
             val monitorFlow = flow {
                 vadMutex.withLock {
-                    val detector = SpeechDetector(vad)
-                    detector.reset()
                     mic.frames().collect { frame ->
                         if (sessionId != mySession || !inForeground || _phase.value != VoicePhase.Speaking) {
                             throw StopCapture()
                         }
-                        val events = detector.feed(frame)
-                        if (events.any { it is DetectorEvent.SpeechStart }) {
-                            // Diagnostics (debug builds): was this the assistant hearing itself?
+                        val elapsed = clockMs() - monitorStartedMs
+                        val micRms = frameRms(frame)
+                        val outLevel = _outputLevel.value
+                        val interrupt = gate.onFrame(elapsed, vad.accept(frame), micRms, outLevel)
+                        // Diagnostics (debug builds): mic vs assistant output level, to tune the gate.
+                        if (frames++ % 8 == 0) {
                             timingLog?.invoke(
-                                "barge trigger after=${clockMs() - monitorStartedMs}ms aec=${mic.aecActive} " +
-                                    "noiseReduction=$noiseReduction micRms=${"%.3f".format(frameRms(frame))} " +
-                                    "ttsOutputLevel=${"%.3f".format(_outputLevel.value)}",
+                                "barge level t=${elapsed}ms aec=${mic.aecActive} micRms=${"%.3f".format(micRms)} " +
+                                    "ttsOutputLevel=${"%.3f".format(outLevel)}",
                             )
+                        }
+                        if (interrupt) {
+                            timingLog?.invoke("barge trigger t=${elapsed}ms micRms=${"%.3f".format(micRms)} ttsOutputLevel=${"%.3f".format(outLevel)}")
                             emit(Unit)
                             throw StopCapture()
                         }
