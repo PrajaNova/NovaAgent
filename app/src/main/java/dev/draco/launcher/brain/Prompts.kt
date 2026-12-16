@@ -56,7 +56,8 @@ object Prompts {
     private const val WITH_TOOLS =
         "When a tool below can do what the user asks, call it right away. Don't ask what they mean, don't " +
             "describe what you would do, and never say \"let me\" without calling the tool. If no tool fits, " +
-            "just answer. One tool at a time. Never say an action is done until its tool result says so."
+            "just answer. Answer facts you know and do arithmetic yourself, with no tool. For places or directions use " +
+            "navigate, not web_search. One tool at a time. Never say an action is done until its tool result says so."
 
     /** Only when find_files is offered. Found files show as cards the user can tap. */
     private fun fileHints(dialect: PromptDialect): String = listOf(

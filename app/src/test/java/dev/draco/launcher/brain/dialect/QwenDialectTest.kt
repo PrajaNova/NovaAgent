@@ -56,7 +56,7 @@ class QwenDialectTest {
             You are Draco, the assistant built into this Android phone's home screen. You run on the phone itself.
             Keep answers short: one to three sentences unless the user asks for more. Use plain text.
             Always reply in English, even if the user writes in another language.
-            When a tool below can do what the user asks, call it right away. Don't ask what they mean, don't describe what you would do, and never say "let me" without calling the tool. If no tool fits, just answer. One tool at a time. Never say an action is done until its tool result says so.
+            When a tool below can do what the user asks, call it right away. Don't ask what they mean, don't describe what you would do, and never say "let me" without calling the tool. If no tool fits, just answer. Answer facts you know and do arithmetic yourself, with no tool. For places or directions use navigate, not web_search. One tool at a time. Never say an action is done until its tool result says so.
             If you don't know something, say so. Don't make up facts about the user or their phone.
             Now: Tuesday 15 December 2026, 10:00.
 
@@ -67,7 +67,6 @@ class QwenDialectTest {
             {"name":"set_alarm","description":"Set an alarm at a time of day.","parameters":{"properties":{"time":{"description":"Time as 24h HH:mm"},"label":{}},"required":["time"]}}
             {"name":"open_app","description":"Open an installed app by name.","parameters":{"properties":{"name":{}},"required":["name"]}}
             {"name":"set_timer","description":"Start a countdown timer.","parameters":{"properties":{"seconds":{"type":"integer"},"label":{}},"required":["seconds"]}}
-            {"name":"web_search","description":"Search the web.","parameters":{"properties":{"query":{"description":"Search query"}},"required":["query"]}}
             </tools>
 
             To call a function, return a json object with the function name and arguments within <tool_call></tool_call> XML tags:
@@ -80,7 +79,7 @@ class QwenDialectTest {
             You are Draco, the assistant built into this Android phone's home screen. You run on the phone itself.
             Keep answers short: one to three sentences unless the user asks for more. Use plain text.
             Always reply in English, even if the user writes in another language.
-            When a tool below can do what the user asks, call it right away. Don't ask what they mean, don't describe what you would do, and never say "let me" without calling the tool. If no tool fits, just answer. One tool at a time. Never say an action is done until its tool result says so.
+            When a tool below can do what the user asks, call it right away. Don't ask what they mean, don't describe what you would do, and never say "let me" without calling the tool. If no tool fits, just answer. Answer facts you know and do arithmetic yourself, with no tool. For places or directions use navigate, not web_search. One tool at a time. Never say an action is done until its tool result says so.
             If you don't know something, say so. Don't make up facts about the user or their phone.
             Now: Tuesday 15 December 2026, 10:00.
             Files: for photos, images, screenshots, PDFs, documents, videos or music, call find_files with "kind" set. Leave out "query" unless the user gave words from the file name; file names look like IMG_1234.jpg or Screenshot_20261215.jpg, so words like "photo" or "image" are not names. Leave out "folder" unless the user named one.
@@ -109,7 +108,6 @@ class QwenDialectTest {
             {"name":"open_app","description":"Open an installed app by name.","parameters":{"properties":{"name":{}},"required":["name"]}}
             {"name":"set_alarm","description":"Set an alarm at a time of day.","parameters":{"properties":{"time":{"description":"Time as 24h HH:mm"},"label":{}},"required":["time"]}}
             {"name":"set_timer","description":"Start a countdown timer.","parameters":{"properties":{"seconds":{"type":"integer"},"label":{}},"required":["seconds"]}}
-            {"name":"web_search","description":"Search the web.","parameters":{"properties":{"query":{"description":"Search query"}},"required":["query"]}}
             </tools>
 
             To call a function, return a json object with the function name and arguments within <tool_call></tool_call> XML tags:

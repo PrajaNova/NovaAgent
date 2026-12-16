@@ -10,13 +10,14 @@ import android.net.Uri
 
 object Navigate : AgentTool {
     override val spec = ToolSpec(
-        "navigate", "Start navigation to a destination.",
+        "navigate",
+        "Show a place on the map, find nearby places (petrol pump, ATM, cafe, hospital, pharmacy) or start directions to a destination.",
         listOf(
             str("destination", "Place name or address"),
             enumP("mode", "Travel mode", listOf("driving", "walking", "bicycling", "transit"), false),
         ),
     )
-    override val triggers = words("navigat", "direction", "route", "drive", "walk", "map", "take me", "go to")
+    override val triggers = words("navigat", "direction", "route", "drive", "walk", "map", "take me", "go to", "near", "nearest", "nearby", "petrol", "atm", "restaurant", "hospital", "pharmacy", "cafe")
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
         val dest = call.args.getValue("destination")

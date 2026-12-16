@@ -9,9 +9,13 @@ import android.app.SearchManager
 import android.content.Intent
 
 object WebSearch : AgentTool {
-    override val spec = ToolSpec("web_search", "Search the web.", listOf(str("query", "Search query")))
-    override val triggers = words("search", "google", "look up", "web")
-    override val core = true
+    override val spec = ToolSpec(
+        "web_search",
+        "Search the web in the browser. Only for live or recent information (news, weather, prices, scores) or " +
+            "when the user says search or google. Not for facts you know, maths, places or directions.",
+        listOf(str("query", "Search query")),
+    )
+    override val triggers = words("search", "google", "look up", "web", "news", "weather", "price", "latest", "score")
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
         val q = call.args.getValue("query")
