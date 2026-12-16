@@ -23,3 +23,6 @@ None. Do this when the tool count passes ~25 or when a keyword miss is seen in r
 
 ## Open questions
 Does an extra round cost too much latency (~1.2 s)? Measure with the DracoTiming log.
+
+## Update (2026-12-16): AnythingLLM Mobile's way
+For small models they cap tools at **4 on device** and, when more apply, rank tools by relevance with a ~20 MB reranker model (`ms-marco-MiniLM-L6-v2`), then unload it. Reranker needs a second model in RAM and a download, so it does not suit our 4 GB budget. Our keyword triggers plus entry tools stay the plan. The 4-tool cap is worth testing: try offering at most 4 tools per turn and see if Qwen3 1.7B picks the right one more often. Loop limits are in [21](21-tool-loop-limits.md).

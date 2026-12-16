@@ -98,3 +98,6 @@ Added now:
 Not done:
 - Open question: whether PSS tracks what the low-memory killer acts on (Qwen's 3.0 GB was mostly GPU memory). Needs a measurement on the phone.
 - No Gemma built-in entry; add it by link with the minimums above.
+
+## Update (2026-12-16): ideas from AnythingLLM Mobile
+Their `memoryFit.ts` shows three states (ok, tight, impossible) against `total RAM - 2.5 GB` and recommends the largest model that is ok. Ours has two states and no recommendation. The follow-up (three states, a "recommended" label, and a model browser) is in [20](20-model-browser-and-fit-badge.md). We keep our measured-peak numbers instead of their fixed reserve.
