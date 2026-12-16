@@ -1,6 +1,6 @@
 # Draco feature docs
 
-Each file is one feature: why, how Mika (or another reference) does it, our design, safety, prerequisites. We build them one at a time, in the order below. Mika's documents were read, not its code; verify before copying.
+Each file is one feature: why, how Mika (or another reference) does it, our design, safety, prerequisites. We build them one at a time, in the order below. Mika's documents were read, not its code; verify before copying. AnythingLLM Mobile (features 20 to 23) is GPL-3.0: copy ideas only, never code.
 
 | # | Feature | Status | Why this position |
 |---|---|---|---|
@@ -23,5 +23,9 @@ Each file is one feature: why, how Mika (or another reference) does it, our desi
 | 15 | [Mini apps](15-mini-apps.md) | low | notes-plus |
 | 16 | [Plugins and MCP](16-plugins-and-mcp.md) | later | skill packs first |
 | 19 | [Background virtual screen](19-background-virtual-screen.md) | deferred | not needed for v1 |
+| 20 | [Model browser and fit badge](20-model-browser-and-fit-badge.md) | small | extends 02, from AnythingLLM Mobile |
+| 21 | [Tool-loop limits](21-tool-loop-limits.md) | small, check first | mostly built |
+| 22 | [Create files](22-create-files.md) | **done** | txt, md, pdf via `create_file` |
+| 23 | [Tool review vs AnythingLLM Mobile](23-tool-review-vs-anythingllm-mobile.md) | **done** | web_search results, read_calendar, create_file, fetch_page all built |
 
 Rules for every feature: tools stay one file each (`agent/tools/`), outward actions keep their confirm card, text from outside the phone is untrusted, and each change is built test-first and checked on the phone with real, variable requests (not fixed prompts).

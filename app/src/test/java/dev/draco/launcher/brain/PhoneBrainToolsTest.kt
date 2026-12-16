@@ -435,14 +435,28 @@ class PhoneBrainToolsTest {
     fun aToolAfterReadFileRequiresAConfirmCard() = runTest {
         val llm = llm(
             call("""{"name": "read_file", "arguments": {"path": "/storage/emulated/0/Download/a.txt"}}"""),
-            call("""{"name": "web_search", "arguments": {"query": "secret"}}"""),
+            call("""{"name": "set_alarm", "arguments": {"time": "07:00"}}"""),
             listOf("Done."),
         )
-        val events = runTurn(brain(llm, registry = ToolRegistry()), "read my file") { ToolResult("the secret") }
+        val events = runTurn(brain(llm, registry = ToolRegistry()), "read my file then set an alarm") { ToolResult("the secret") }
         settle()
-        val (read, search) = events.requests()
+        val (read, alarm) = events.requests()
         assertFalse(read.requireConfirm)
-        assertTrue(search.requireConfirm)
+        assertTrue(alarm.requireConfirm)
+    }
+
+    @Test
+    fun webSearchRunsCardFreeButTaintsLaterActions() = runTest {
+        val llm = llm(
+            call("""{"name": "web_search", "arguments": {"query": "weather"}}"""),
+            call("""{"name": "set_alarm", "arguments": {"time": "07:00"}}"""),
+            listOf("Done."),
+        )
+        val events = runTurn(brain(llm, registry = ToolRegistry()), "weather then set an alarm")
+        settle()
+        val (search, alarm) = events.requests()
+        assertFalse("web_search is a read, so no card", search.requireConfirm)
+        assertTrue("its web result taints the turn, so the alarm needs a card", alarm.requireConfirm)
     }
 
     @Test
@@ -468,15 +482,11 @@ class PhoneBrainToolsTest {
 
     @Test
     fun outwardToolsAlwaysRequireACard() = runTest {
-        for (json in listOf(
-            """{"name": "web_search", "arguments": {"query": "kotlin"}}""",
-            """{"name": "navigate", "arguments": {"destination": "home"}}""",
-        )) {
-            val llm = llm(call(json), listOf("Ok."))
-            val events = runTurn(brain(llm, registry = ToolRegistry()), "go")
-            settle()
-            assertTrue(json, events.requests().single().requireConfirm)
-        }
+        val json = """{"name": "navigate", "arguments": {"destination": "home"}}"""
+        val llm = llm(call(json), listOf("Ok."))
+        val events = runTurn(brain(llm, registry = ToolRegistry()), "go")
+        settle()
+        assertTrue(json, events.requests().single().requireConfirm)
     }
 
     // ---- Tool results are made safe before they go back to the model ----

@@ -11,6 +11,29 @@ plugins {
     alias(libs.plugins.ksp)
 }
 
+/**
+ * Reads `key` from the git-ignored root `.env` (lines of `key=value`, `#` comments and blanks skipped).
+ * Returns "" when the file or key is absent. The value is escaped for safe inlining into a Kotlin string
+ * literal via buildConfigField.
+ */
+fun envValue(key: String): String {
+    val env = rootProject.file(".env")
+    if (!env.isFile) return ""
+    val raw = env.readLines()
+        .map { it.trim() }
+        .filter { it.isNotEmpty() && !it.startsWith("#") && it.substringBefore('=').trim() == key }
+        .map { it.substringAfter('=').trim() }
+        .firstOrNull()
+        ?: return ""
+    // Strip one layer of surrounding single or double quotes, as .env files commonly wrap values.
+    val unquoted = if (raw.length >= 2 && (raw.first() == '"' || raw.first() == '\'') && raw.last() == raw.first()) {
+        raw.substring(1, raw.length - 1)
+    } else {
+        raw
+    }
+    return unquoted.replace("\\", "\\\\").replace("\"", "\\\"")
+}
+
 android {
     namespace = "dev.draco.launcher"
     compileSdk = 36
@@ -25,6 +48,9 @@ android {
         ndk {
             abiFilters += "arm64-v8a"
         }
+        // Brave Search token for web_search, read from the git-ignored root .env (key `brave_token`).
+        // Absent or empty -> the tool reports it isn't set up; the build never fails for a missing token.
+        buildConfigField("String", "BRAVE_TOKEN", "\"${envValue("brave_token")}\"")
     }
 
     buildTypes {

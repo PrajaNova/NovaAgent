@@ -73,6 +73,10 @@ class ToolEnv(
     val readFile: ReadFile,
     val device: DeviceProbe,
     val shizuku: ShizukuAccess,
+    val search: BraveSearch,
+    val calendar: CalendarReader,
+    val fileCreator: FileCreator,
+    val pageFetcher: PageFetcher,
     val sharedRoot: () -> File?,
     /** Shows [file] (of MIME type) in its viewer; false if nothing can. */
     val openFile: (file: File, mime: String) -> Boolean,

@@ -20,7 +20,11 @@ import dev.draco.launcher.agent.tools.ALL_TOOLS
 import dev.draco.launcher.agent.tools.ContactTool
 import dev.draco.launcher.agent.tools.ToolEnv
 import dev.draco.launcher.agent.tools.AndroidDeviceProbe
+import dev.draco.launcher.agent.tools.BraveSearch
+import dev.draco.launcher.agent.tools.CalendarReader
 import dev.draco.launcher.agent.tools.DeviceProbe
+import dev.draco.launcher.agent.tools.FileCreator
+import dev.draco.launcher.agent.tools.PageFetcher
 import dev.draco.launcher.agent.tools.FindFiles
 import dev.draco.launcher.agent.tools.FindResult
 import dev.draco.launcher.agent.tools.RealShizuku
@@ -166,6 +170,24 @@ object ToolTexts {
     fun eventDone(title: String) = "Adding $title"
     fun searchDesc(q: String) = "Search for $q"
     fun searching(q: String) = "Searching for $q"
+    const val NO_RESULTS = "No results"
+    const val SEARCH_NOT_SET_UP = "Web search isn't set up"
+    const val NEED_CALENDAR = "Allow calendar access to read your events"
+    const val FILE_TOO_LONG = "That's too long to write to a file in one go"
+    const val FILE_FAILED = "Couldn't create the file"
+    fun createFileDesc(name: String, ext: String) = "Create file: $name.$ext"
+    fun fileSaved(displayName: String, location: String, path: String) =
+        "Saved $displayName to $location. To open it, use open_file with path $path"
+    const val FETCH_FAILED = "Couldn't load that page"
+    fun fetchDesc(url: String) = "Read $url"
+    fun calendarDesc(range: dev.draco.launcher.agent.tools.CalRange) = "Check ${calendarWhen(range).second} calendar"
+    fun noEvents(range: dev.draco.launcher.agent.tools.CalRange) = "Nothing on your calendar ${calendarWhen(range).first}"
+    /** (plain, possessive) forms, e.g. ("tomorrow", "tomorrow's"). */
+    private fun calendarWhen(range: dev.draco.launcher.agent.tools.CalRange) = when (range) {
+        dev.draco.launcher.agent.tools.CalRange.TODAY -> "today" to "today's"
+        dev.draco.launcher.agent.tools.CalRange.TOMORROW -> "tomorrow" to "tomorrow's"
+        dev.draco.launcher.agent.tools.CalRange.WEEK -> "this week" to "this week's"
+    }
     const val LINK_NOT_ALLOWED = "That link is not allowed. Only YouTube, WhatsApp and Google Maps links open."
     fun linkDesc(url: String) = "Open $url"
     fun linkOpening(url: String) = "Opening $url"
@@ -227,6 +249,10 @@ class ToolExecutor(
     private val readFile: ReadFile = ReadFile.create(context),
     private val device: DeviceProbe = AndroidDeviceProbe(context),
     private val shizuku: ShizukuAccess = RealShizuku(),
+    private val search: BraveSearch = BraveSearch.create(context),
+    private val calendar: CalendarReader = CalendarReader.create(context),
+    private val fileCreator: FileCreator = FileCreator.create(context),
+    private val pageFetcher: PageFetcher = PageFetcher.create(),
     private val sharedRoot: () -> File? = ::sharedRoot,
     /** Asks the vision model about an image; null when it can't look at images. */
     private val lookAtImage: suspend (path: String, question: String) -> String? = { _, _ -> null },
@@ -244,7 +270,7 @@ class ToolExecutor(
     private val tools: Map<String, AgentTool> = allTools.associateBy { it.spec.name }
     private val env = ToolEnv(
         context.applicationContext, io, apps, appActions, contacts, system, notes, reminders,
-        findFiles, readFile, device, shizuku, sharedRoot, openFile, lookAtImage, trash, notices, screen, skills,
+        findFiles, readFile, device, shizuku, search, calendar, fileCreator, pageFetcher, sharedRoot, openFile, lookAtImage, trash, notices, screen, skills,
     )
 
     override suspend fun prepare(calls: List<ToolCall>, now: LocalDateTime): List<PreparedStep> =

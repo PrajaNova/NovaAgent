@@ -524,13 +524,13 @@ class PhoneBrain(
         private const val HEX = "0123456789abcdef"
 
         /** Card-free whatever came before: they only read, or show a photo, video, audio file or PDF. */
-        private val READ_ONLY_TOOLS = setOf("find_files", "read_file", "open_file", "list_notes", "device_info", "read_notifications", "read_screen", "compare_routes", "skill_read")
+        private val READ_ONLY_TOOLS = setOf("find_files", "read_file", "open_file", "list_notes", "device_info", "read_notifications", "read_screen", "compare_routes", "web_search", "read_calendar", "fetch_page", "skill_read")
 
         /** Their output is user data the model could be steered by; later actions in the turn need a card. */
-        private val TAINTING_TOOLS = setOf("find_files", "read_file", "list_notes", "read_notifications", "read_screen", "compare_routes")
+        private val TAINTING_TOOLS = setOf("find_files", "read_file", "list_notes", "read_notifications", "read_screen", "compare_routes", "web_search", "read_calendar", "fetch_page")
 
         /** They send data off the phone, so a phone-brain call always needs a card. */
-        private val OUTWARD_TOOLS = setOf("web_search", "navigate")
+        private val OUTWARD_TOOLS = setOf("navigate")
 
         private val MARKUP = Regex("<(\\||/?tool_call|/?tool_response|(?:turn|channel|tool)\\|)")
 

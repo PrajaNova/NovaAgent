@@ -2,7 +2,6 @@ package dev.draco.launcher.agent.exec
 
 import android.Manifest
 import android.app.Application
-import android.app.SearchManager
 import android.content.ComponentName
 import android.content.Intent
 import android.content.IntentFilter
@@ -16,6 +15,7 @@ import androidx.work.WorkManager
 import androidx.work.testing.WorkManagerTestInitHelper
 import dev.draco.launcher.agent.ToolCall
 import dev.draco.launcher.agent.ToolRegistry
+import dev.draco.launcher.agent.tools.BraveSearch
 import dev.draco.launcher.agent.exec.PreparedStep.ChooseContact
 import dev.draco.launcher.agent.exec.PreparedStep.Ready
 import dev.draco.launcher.agent.exec.PreparedStep.Unavailable
@@ -31,6 +31,8 @@ import java.time.LocalDateTime
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.runTest
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -85,6 +87,8 @@ class ToolExecutorTest {
             notes = notes,
             reminders = { ReminderScheduler(WorkManager.getInstance(app)) },
             io = Dispatchers.Unconfined,
+            // Offline: a blank token means web_search never touches the network (it reports it isn't set up).
+            search = BraveSearch("", OkHttpClient(), "https://example.invalid/".toHttpUrl()),
         )
     }
 
@@ -281,11 +285,12 @@ class ToolExecutorTest {
         assertTrue(d, d.endsWith("&mode=w"))
     }
 
-    @Test fun webSearchCarriesQuery() = runTest {
-        handles(Intent.ACTION_WEB_SEARCH)
+    @Test fun webSearchReturnsTextWithoutAConfirmCard() = runTest {
+        // No token is built into tests, so BraveSearch reports it isn't set up; the point here is that
+        // web_search returns text (a read) and never needs a tap. Hits and parsing are covered by BraveSearchTest.
         val s = one("web_search", "query" to "kotlin") as Ready
-        exec.runAll(listOf(s))
-        assertEquals("kotlin", nextStarted().getStringExtra(SearchManager.QUERY))
+        assertFalse(s.needsConfirm)
+        assertEquals(ToolTexts.SEARCH_NOT_SET_UP, exec.runAll(listOf(s)).single())
     }
 
     @Test fun settingsWifi() = runTest {
