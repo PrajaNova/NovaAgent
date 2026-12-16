@@ -1279,6 +1279,13 @@ class VoiceController internal constructor(
         }
     }
 
+    private fun frameRms(frame: FloatArray): Float {
+        if (frame.isEmpty()) return 0f
+        var sum = 0.0
+        for (x in frame) sum += x * x
+        return kotlin.math.sqrt(sum / frame.size).toFloat()
+    }
+
     private fun startBargeInMonitor(mySession: Long) {
         if (!inForeground || !hasMicPermission()) return
         val prevBarge = bargeInMonitorJob
@@ -1292,7 +1299,10 @@ class VoiceController internal constructor(
             } catch (_: Throwable) {
                 return@launch
             }
-            val mic = micFactory(true, host?.currentSettings()?.voiceNoiseReduction ?: true)
+            val noiseReduction = host?.currentSettings()?.voiceNoiseReduction ?: true
+            val mic = micFactory(true, noiseReduction)
+            val monitorStartedMs = clockMs()
+            timingLog?.invoke("barge monitor start noiseReduction=$noiseReduction")
             val monitorFlow = flow {
                 vadMutex.withLock {
                     val detector = SpeechDetector(vad)
@@ -1303,6 +1313,12 @@ class VoiceController internal constructor(
                         }
                         val events = detector.feed(frame)
                         if (events.any { it is DetectorEvent.SpeechStart }) {
+                            // Diagnostics (debug builds): was this the assistant hearing itself?
+                            timingLog?.invoke(
+                                "barge trigger after=${clockMs() - monitorStartedMs}ms aec=${mic.aecActive} " +
+                                    "noiseReduction=$noiseReduction micRms=${"%.3f".format(frameRms(frame))} " +
+                                    "ttsOutputLevel=${"%.3f".format(_outputLevel.value)}",
+                            )
                             emit(Unit)
                             throw StopCapture()
                         }
