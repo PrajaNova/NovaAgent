@@ -1,6 +1,9 @@
 # Feature 1: LiteRT-LM built-in tool calling
 
-Status: proposed (2026-12-15). Source of the idea: PokeClaw (`agents-io/PokeClaw`, Apache-2.0),
+Status: DONE (2026-12-16). Adopted for every model: `LlmRequest.tools` goes to LiteRT-LM, calls come back structured and
+are normalised to one wire text (`brain/ToolWire.kt`); results go back as `ToolResponse`. Gemma/Qwen dialects, PromptStyle and the
+per-model setting are removed. Measured on the S22 Ultra: 20/20 correct on Gemma 4 E2B and Qwen3 1.7B, median first token ~0.9 s.
+Original proposal (2026-12-15): Source of the idea: PokeClaw (`agents-io/PokeClaw`, Apache-2.0),
 `app/src/main/java/io/agents/pokeclaw/agent/llm/LocalLlmClient.kt`.
 
 ## Summary

@@ -6,7 +6,6 @@ import dev.draco.launcher.brain.models.AddResult
 import dev.draco.launcher.brain.models.BuiltInModels
 import dev.draco.launcher.brain.models.LlmModel
 import dev.draco.launcher.brain.models.ModelRegistry
-import dev.draco.launcher.brain.models.PromptStyle
 import dev.draco.launcher.brain.models.TokenChange
 import dev.draco.launcher.voice.models.ModelState
 import java.util.Locale
@@ -199,9 +198,9 @@ class PhoneBrainSettings(
     }
 
     /** Never throws (a failed save comes back as [AddResult.Invalid]); cancellation still propagates. */
-    suspend fun onAdd(url: String, name: String?, style: PromptStyle?, token: String?): AddResult {
+    suspend fun onAdd(url: String, name: String?, token: String?): AddResult {
         val result = try {
-            registry.add(url, name, style, token)
+            registry.add(url, name, token)
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
@@ -211,8 +210,8 @@ class PhoneBrainSettings(
         return result
     }
 
-    fun onEdit(id: String, name: String, style: PromptStyle, token: TokenChange) = launchAction(id, asRowError = false) {
-        registry.update(id, name, style, token)
+    fun onEdit(id: String, name: String, token: TokenChange) = launchAction(id, asRowError = false) {
+        registry.update(id, name, token)
         tokenTick.value++
     }
 

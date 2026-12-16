@@ -36,7 +36,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import dev.draco.launcher.brain.models.AddResult
 import dev.draco.launcher.brain.models.LlmModel
-import dev.draco.launcher.brain.models.PromptStyle
 import dev.draco.launcher.brain.models.TokenChange
 import dev.draco.launcher.ui.glass.GlassCard
 import dev.draco.launcher.ui.glass.GlassChip
@@ -182,10 +181,8 @@ private fun AddModelDialog(phoneBrain: PhoneBrainSettings, onDone: () -> Unit) {
     var link by remember { mutableStateOf("") }
     var name by remember { mutableStateOf("") }
     var token by remember { mutableStateOf("") }
-    var picked by remember { mutableStateOf<PromptStyle?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
-    val style = picked ?: PromptStyle.guess("$link $name")
     // While saving, the dialog stays: closing it would cancel the save between the model and its token.
     GlassDialog("Add a model", "A download link to a .litertlm file.", onDismiss = { if (!busy) onDone() }, body = {
         LabeledField(
@@ -194,7 +191,6 @@ private fun AddModelDialog(phoneBrain: PhoneBrainSettings, onDone: () -> Unit) {
         )
         LabeledField("Name (optional)", name, { name = it })
         LabeledField("Hugging Face token (optional)", token, { token = it }, secret = true)
-        StylePicker(style) { picked = it }
         error?.let { Text(it, color = ErrorRed, fontSize = 13.sp) }
     }) {
         PillButton("Cancel", onClick = { if (!busy) onDone() }, primary = false)
@@ -205,7 +201,7 @@ private fun AddModelDialog(phoneBrain: PhoneBrainSettings, onDone: () -> Unit) {
                 busy = true
                 scope.launch {
                     try {
-                        when (val r = phoneBrain.onAdd(link, name.ifBlank { null }, style, token.ifBlank { null })) {
+                        when (val r = phoneBrain.onAdd(link, name.ifBlank { null }, token.ifBlank { null })) {
                             is AddResult.Added -> onDone()
                             is AddResult.Invalid -> error = r.reason
                         }
@@ -223,12 +219,10 @@ private fun EditModelDialog(row: ModelRowUi, phoneBrain: PhoneBrainSettings, onD
     val g = LocalGlass.current
     val model: LlmModel = row.model
     var name by remember { mutableStateOf(model.name) }
-    var style by remember { mutableStateOf(model.style) }
     var newToken by remember { mutableStateOf("") }
     var clearToken by remember { mutableStateOf(false) }
     GlassDialog("Edit model", model.url, onDismiss = onDone, body = {
         LabeledField("Name", name, { name = it })
-        StylePicker(style) { style = it }
         if (row.hasToken && !clearToken) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Token saved", color = g.fgMuted, fontSize = 13.sp)
@@ -244,22 +238,9 @@ private fun EditModelDialog(row: ModelRowUi, phoneBrain: PhoneBrainSettings, onD
                 clearToken -> TokenChange.Clear
                 else -> TokenChange.Keep
             }
-            phoneBrain.onEdit(model.id, name, style, change)
+            phoneBrain.onEdit(model.id, name, change)
             onDone()
         })
-    }
-}
-
-@Composable
-private fun StylePicker(style: PromptStyle, onPick: (PromptStyle) -> Unit) {
-    val g = LocalGlass.current
-    Column {
-        Text("Prompt style", color = g.fgMuted, fontSize = 12.sp)
-        Spacer(Modifier.height(6.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            GlassChip("Qwen-style", selected = style == PromptStyle.QWEN, onClick = { onPick(PromptStyle.QWEN) })
-            GlassChip("Gemma-style", selected = style == PromptStyle.GEMMA, onClick = { onPick(PromptStyle.GEMMA) })
-        }
     }
 }
 

@@ -2,7 +2,6 @@ package dev.draco.launcher.brain.llm
 
 import dev.draco.launcher.brain.models.BuiltInModels
 import dev.draco.launcher.brain.models.LlmModel
-import dev.draco.launcher.brain.models.PromptStyle
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -15,7 +14,7 @@ import org.junit.rules.TemporaryFolder
 class MemoryGateTest {
     @get:Rule val tmp = TemporaryFolder()
 
-    private val gemma = LlmModel(id = "g", name = "Gemma 4 E4B", url = "https://x/g.litertlm", style = PromptStyle.GEMMA)
+    private val gemma = LlmModel(id = "g", name = "Gemma 4 E4B", url = "https://x/g.litertlm")
     private val gb = 1_000_000_000L
 
     private fun file(): File = tmp.newFile("m.litertlm").apply { writeBytes(ByteArray(10)) }

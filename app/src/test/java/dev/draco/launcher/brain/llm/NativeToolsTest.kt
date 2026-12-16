@@ -2,6 +2,7 @@ package dev.draco.launcher.brain.llm
 
 import dev.draco.launcher.agent.DEFAULT_TOOLS
 import dev.draco.launcher.brain.ToolCallParser
+import dev.draco.launcher.brain.ToolWire
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -22,9 +23,8 @@ class NativeToolsTest {
 
     @Test
     fun structuredCallRoundTripsThroughOurParser() {
-        val text = nativeCallText("set_timer", mapOf("seconds" to 120.0, "label" to null))
-        val inner = text.removePrefix("<tool_call>").removeSuffix("</tool_call>")
-        val call = ToolCallParser.parse(inner)!!
+        val text = ToolWire.callText("set_timer", mapOf("seconds" to 120.0, "label" to null))
+        val call = ToolWire.parseCallTurn(text)!!
         assertEquals("set_timer", call.tool)
         assertEquals(mapOf("seconds" to "120"), call.args)
     }

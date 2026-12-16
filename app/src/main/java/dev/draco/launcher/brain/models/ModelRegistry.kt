@@ -51,7 +51,7 @@ class ModelRegistry(
         all.firstOrNull { it.id == id } ?: all.first()
     }
 
-    suspend fun add(url: String, name: String?, style: PromptStyle?, token: String?): AddResult {
+    suspend fun add(url: String, name: String?, token: String?): AddResult {
         val link = url.trim()
         val fileName = litertlmFileName(link)
             ?: return AddResult.Invalid("Use an https link to a .litertlm file")
@@ -65,7 +65,6 @@ class ModelRegistry(
                 id = newId(),
                 name = displayName,
                 url = link,
-                style = style ?: PromptStyle.guess("$link $displayName"),
             )
             prefs.save(saved, current + model)
             result = AddResult.Added(model)
@@ -85,7 +84,7 @@ class ModelRegistry(
     }
 
     /** No-op for built-ins and unknown ids. A blank [name] keeps the old one. */
-    suspend fun update(id: String, name: String, style: PromptStyle, token: TokenChange) {
+    suspend fun update(id: String, name: String, token: TokenChange) {
         var found = false
         store.edit { prefs ->
             val saved = saved(prefs) ?: return@edit
@@ -94,7 +93,7 @@ class ModelRegistry(
             found = true
             prefs.save(
                 saved,
-                current.map { if (it.id == id) it.copy(name = name.trim().ifEmpty { it.name }, style = style) else it },
+                current.map { if (it.id == id) it.copy(name = name.trim().ifEmpty { it.name }) else it },
             )
         }
         if (!found) return

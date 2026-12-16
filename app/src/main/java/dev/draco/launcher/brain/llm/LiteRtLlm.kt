@@ -20,6 +20,8 @@ import com.google.ai.edge.litertlm.ThinkingConfig
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import com.google.ai.edge.litertlm.OpenApiTool
+import com.google.ai.edge.litertlm.ToolCall
+import dev.draco.launcher.brain.ToolWire
 import com.google.ai.edge.litertlm.tool
 import dev.draco.launcher.agent.ToolSpec
 import kotlinx.coroutines.CancellationException
@@ -378,7 +380,7 @@ private class LiteRtEngine(
     override suspend fun awaitIdle(timeoutMs: Long): Boolean = tracker.awaitIdle(timeoutMs)
 
     override fun generate(request: LlmRequest): Flow<String> = conversationFlow(
-        open = { LiteRtConversation(engine.createConversation(config(request))) },
+        open = { LiteRtConversation(engine.createConversation(config(request)), request.userTool) },
         user = request.user,
         tracker = tracker,
         detached = detached,
@@ -389,13 +391,8 @@ private class LiteRtEngine(
 
     private fun config(request: LlmRequest) = ConversationConfig(
         systemInstruction = request.system?.let { Contents.of(it) },
-        initialMessages = request.history.map {
-            when (it.role) {
-                LlmRole.USER -> Message.user(it.text)
-                LlmRole.MODEL -> Message.model(it.text)
-            }
-        },
-        tools = if (request.nativeTools) request.tools.map { tool(SpecTool(it)) } else emptyList(),
+        initialMessages = request.history.map(::historyMessage),
+        tools = request.tools.map { tool(SpecTool(it)) },
         samplerConfig = sampler(request.temperature),
         automaticToolCalling = false,
         maxOutputToken = request.maxTokens,
@@ -410,14 +407,35 @@ private class LiteRtEngine(
         }
 }
 
-private class LiteRtConversation(private val conversation: Conversation) : NativeConversation {
+/** A past turn as the engine's message: a replayed tool call or result keeps its structure. */
+private fun historyMessage(turn: LlmTurn): Message = when (turn.role) {
+    LlmRole.USER ->
+        if (turn.tool != null) toolResponse(turn.tool, turn.text) else Message.user(turn.text)
+    LlmRole.MODEL -> {
+        val call = ToolWire.parseCallTurn(turn.text)
+        if (call != null) {
+            Message.model(Contents.of(""), listOf(ToolCall(call.tool, call.args)), emptyMap())
+        } else {
+            Message.model(turn.text)
+        }
+    }
+}
+
+private fun toolResponse(name: String, text: String): Message =
+    Message.tool(Contents.of(Content.ToolResponse(name, text)))
+
+private class LiteRtConversation(
+    private val conversation: Conversation,
+    private val userTool: String? = null,
+) : NativeConversation {
     override fun send(user: String, listener: NativeConversation.Listener) {
+        val message = if (userTool != null) toolResponse(userTool, user) else Message.user(user)
         conversation.sendMessageAsync(
-            user,
+            message,
             object : MessageCallback {
                 override fun onMessage(message: Message) {
-                    // SPIKE: a structured call becomes the `<tool_call>` text PhoneBrain already parses.
-                    for (c in message.toolCalls) listener.onText(nativeCallText(c.name, c.arguments))
+                    // The engine's structured call becomes the app's one wire text (see ToolWire).
+                    for (c in message.toolCalls) listener.onText(ToolWire.callText(c.name, c.arguments))
                     listener.onText(message.contents.contents.filterIsInstance<Content.Text>().joinToString("") { it.text })
                 }
 
@@ -433,7 +451,7 @@ private class LiteRtConversation(private val conversation: Conversation) : Nativ
     override fun close() = conversation.close()
 }
 
-/** SPIKE: describes one of our tools to the engine; never executed here (the app runs tools itself). */
+/** Describes one of our tools to the engine; never executed here (the app runs tools itself). */
 private class SpecTool(private val spec: ToolSpec) : OpenApiTool {
     override fun getToolDescriptionJsonString(): String = spec.toOpenApiJson()
 

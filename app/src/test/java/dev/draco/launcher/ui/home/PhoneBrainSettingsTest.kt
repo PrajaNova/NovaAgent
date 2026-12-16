@@ -9,7 +9,6 @@ import dev.draco.launcher.brain.llm.SlotState
 import dev.draco.launcher.brain.models.AddResult
 import dev.draco.launcher.brain.models.BuiltInModels
 import dev.draco.launcher.brain.models.ModelRegistry
-import dev.draco.launcher.brain.models.PromptStyle
 import dev.draco.launcher.brain.models.TokenChange
 import dev.draco.launcher.security.SecretStore
 import dev.draco.launcher.voice.models.ModelState
@@ -264,8 +263,8 @@ class PhoneBrainSettingsTest {
     @Test
     fun rowsListQwenFirstThenAdded() = runTest {
         val s = settings()
-        val first = (s.onAdd(gemmaUrl, "E4B", PromptStyle.GEMMA, null) as AddResult.Added).model
-        val second = (s.onAdd(e2bUrl, "E2B", PromptStyle.GEMMA, null) as AddResult.Added).model
+        val first = (s.onAdd(gemmaUrl, "E4B", null) as AddResult.Added).model
+        val second = (s.onAdd(e2bUrl, "E2B", null) as AddResult.Added).model
         runCurrent()
 
         assertEquals(listOf(qwenId, first.id, second.id), s.rows.value.map { it.model.id })
@@ -274,7 +273,7 @@ class PhoneBrainSettingsTest {
     @Test
     fun exactlyOneActive() = runTest {
         val s = settings()
-        val added = (s.onAdd(e2bUrl, "E2B", PromptStyle.GEMMA, null) as AddResult.Added).model
+        val added = (s.onAdd(e2bUrl, "E2B", null) as AddResult.Added).model
         runCurrent()
 
         assertEquals(listOf(true, false), s.rows.value.map { it.active })
@@ -286,7 +285,7 @@ class PhoneBrainSettingsTest {
     @Test
     fun useSwitchesViaEvict() = runTest {
         val s = settings()
-        val added = (s.onAdd(e2bUrl, "E2B", PromptStyle.GEMMA, null) as AddResult.Added).model
+        val added = (s.onAdd(e2bUrl, "E2B", null) as AddResult.Added).model
         runCurrent()
 
         s.onUse(added.id); runCurrent()
@@ -301,7 +300,7 @@ class PhoneBrainSettingsTest {
         spaceOk = false
         metered = true
         val s = settings()
-        val added = (s.onAdd(gemmaUrl, "E4B", PromptStyle.GEMMA, null) as AddResult.Added).model
+        val added = (s.onAdd(gemmaUrl, "E4B", null) as AddResult.Added).model
         registry.recordSize(added.id, 3_500_000_000L)
         runCurrent()
 
@@ -334,7 +333,7 @@ class PhoneBrainSettingsTest {
     fun unknownSizeIsAskedForBeforeTheTooBigCheck() = runTest {
         totalRamBytes = 8_000_000_000L
         val s = settings()
-        val added = (s.onAdd(gemmaUrl, "E4B", PromptStyle.GEMMA, null) as AddResult.Added).model
+        val added = (s.onAdd(gemmaUrl, "E4B", null) as AddResult.Added).model
         probedSizes[added.id] = 3_486_040_064L
         runCurrent()
 
@@ -348,14 +347,14 @@ class PhoneBrainSettingsTest {
     fun addFailureIsShownNotThrown() = runTest {
         registry = ModelRegistry(FailingPrefs(), secrets) { "m${nextId++}" }
         val s = settings()
-        val r = s.onAdd(gemmaUrl, null, null, null)
+        val r = s.onAdd(gemmaUrl, null, null)
         assertEquals(AddResult.Invalid("disk full"), r)
     }
 
     @Test
     fun useFailureKeepsTheRowAndShowsANotice() = runTest {
         val s = settings(useModel = { error("switch broke") })
-        val added = (s.onAdd(gemmaUrl, "E4B", PromptStyle.GEMMA, null) as AddResult.Added).model
+        val added = (s.onAdd(gemmaUrl, "E4B", null) as AddResult.Added).model
         stateOf(added.id).value = ModelState.Ready(java.io.File("/x"))
         runCurrent()
         s.onUse(added.id); runCurrent()
@@ -366,7 +365,7 @@ class PhoneBrainSettingsTest {
     @Test
     fun tokensAreNotReReadWhenOnlyTheActiveModelChanges() = runTest {
         val s = settings()
-        val added = (s.onAdd(gemmaUrl, "E4B", PromptStyle.GEMMA, "hf_abc") as AddResult.Added).model
+        val added = (s.onAdd(gemmaUrl, "E4B", "hf_abc") as AddResult.Added).model
         runCurrent()
         val before = secrets.reads
         registry.setActive(added.id); runCurrent()
@@ -385,7 +384,7 @@ class PhoneBrainSettingsTest {
     @Test
     fun removeAsksFirstAndDeletesFile() = runTest {
         val s = settings()
-        val added = (s.onAdd(e2bUrl, "E2B", PromptStyle.GEMMA, "hf_secret") as AddResult.Added).model
+        val added = (s.onAdd(e2bUrl, "E2B", "hf_secret") as AddResult.Added).model
         runCurrent()
         assertTrue(s.rows.value.first { it.model.id == added.id }.hasToken)
 
@@ -404,7 +403,7 @@ class PhoneBrainSettingsTest {
     @Test
     fun removingActiveModelSwitchesToQwenBeforeDeleting() = runTest {
         val s = settings()
-        val added = (s.onAdd(e2bUrl, "E2B", PromptStyle.GEMMA, null) as AddResult.Added).model
+        val added = (s.onAdd(e2bUrl, "E2B", null) as AddResult.Added).model
         s.onUse(added.id); runCurrent()
         calls.clear()
 
@@ -427,7 +426,7 @@ class PhoneBrainSettingsTest {
     @Test
     fun addInvalidShowsReason() = runTest {
         val s = settings()
-        val result = s.onAdd("http://example.com/model.litertlm", null, null, null)
+        val result = s.onAdd("http://example.com/model.litertlm", null, null)
         runCurrent()
 
         assertTrue(result is AddResult.Invalid)
@@ -445,7 +444,7 @@ class PhoneBrainSettingsTest {
         registry.recordPeak(qwenId, 3_050_000_000L); runCurrent()
         assertEquals(3_050_000_000L + MemoryGate.RESERVE_BYTES, s.rows.value.single().memoryNeedBytes)
 
-        val added = (s.onAdd(e2bUrl, "E2B", PromptStyle.GEMMA, "hf_tok") as AddResult.Added).model
+        val added = (s.onAdd(e2bUrl, "E2B", "hf_tok") as AddResult.Added).model
         runCurrent()
         val addedRow = s.rows.value.first { it.model.id == added.id }
         assertTrue(addedRow.hasToken)
@@ -454,10 +453,9 @@ class PhoneBrainSettingsTest {
         registry.recordSize(added.id, 2_400_000_000L); runCurrent()
         assertEquals(3_600_000_000L + MemoryGate.RESERVE_BYTES, s.rows.value.first { it.model.id == added.id }.memoryNeedBytes)
 
-        s.onEdit(added.id, "E2B Updated", PromptStyle.QWEN, TokenChange.Clear); runCurrent()
+        s.onEdit(added.id, "E2B Updated", TokenChange.Clear); runCurrent()
         val edited = s.rows.value.first { it.model.id == added.id }
         assertEquals("E2B Updated", edited.model.name)
-        assertEquals(PromptStyle.QWEN, edited.model.style)
         assertFalse(edited.hasToken)
     }
 }

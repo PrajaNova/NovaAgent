@@ -74,7 +74,7 @@ class LlmModelsTest {
     }
 
     private suspend fun add(url: String, token: String? = null): LlmModel =
-        (registry.add(url, null, null, token) as AddResult.Added).model
+        (registry.add(url, null, token) as AddResult.Added).model
 
     private val qwen = BuiltInModels.QWEN
     private val qwenFile get() = File(root, "llm_qwen3_1_7b/Qwen3-1.7B_dynamic_wi4b32_afp32.litertlm")

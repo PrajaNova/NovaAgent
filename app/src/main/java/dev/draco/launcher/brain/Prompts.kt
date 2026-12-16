@@ -3,8 +3,6 @@ package dev.draco.launcher.brain
 import dev.draco.launcher.agent.ToolCall
 import dev.draco.launcher.agent.ToolSpec
 import dev.draco.launcher.agent.tools.ALL_TOOLS
-import dev.draco.launcher.brain.dialect.PromptDialect
-import dev.draco.launcher.brain.dialect.QwenDialect
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -16,11 +14,10 @@ import java.util.Locale
 object Prompts {
     private val WHEN = DateTimeFormatter.ofPattern("EEEE d MMMM yyyy, HH:mm", Locale.ENGLISH)
 
-    /** Chat system prompt, plus [dialect]'s tool block for [tools] (omitted when there are none). */
+    /** Chat system prompt. The tools themselves are described by the engine; [tools] only picks the wording. */
     fun system(
         now: LocalDateTime,
         tools: List<ToolSpec> = emptyList(),
-        dialect: PromptDialect = QwenDialect,
     ): String {
         val chat = """
             You are Draco, the assistant built into this Android phone's home screen. You run on the phone itself.
@@ -31,8 +28,8 @@ object Prompts {
             Now: ${WHEN.format(now)}.
         """.trimIndent()
         if (tools.isEmpty()) return chat
-        val hints = if (tools.any { it.name == "find_files" }) "\n" + fileHints(dialect) else ""
-        return chat + hints + "\n\n" + dialect.toolBlock(tools)
+        val hints = if (tools.any { it.name == "find_files" }) "\n" + fileHints() else ""
+        return chat + hints
     }
 
     /**
@@ -43,9 +40,6 @@ object Prompts {
         val wanted = ALL_TOOLS.filter { it.triggers?.containsMatchIn(text) == true }.map { it.spec.name }.toSet()
         return specs.filter { it.name in wanted } + specs.filter { it.name in CORE_TOOLS && it.name !in wanted }
     }
-
-    /** One Qwen tool as compact JSON schema. */
-    fun schema(spec: ToolSpec): String = QwenDialect.schema(spec)
 
     // ponytail: English keyword prefixes only (each tool's `triggers`); a miss just means the tool isn't offered this turn.
     private val CORE_TOOLS = ALL_TOOLS.filter { it.core }.map { it.spec.name }.toSet()
@@ -60,15 +54,11 @@ object Prompts {
             "navigate, not web_search. One tool at a time. Never say an action is done until its tool result says so."
 
     /** Only when find_files is offered. Found files show as cards the user can tap. */
-    private fun fileHints(dialect: PromptDialect): String = listOf(
+    private fun fileHints(): String = listOf(
         "Files: for photos, images, screenshots, PDFs, documents, videos or music, call find_files with \"kind\" set. Leave out \"query\" unless the user gave words from the file name; file names look like IMG_1234.jpg or Screenshot_20261215.jpg, so words like \"photo\" or \"image\" are not names. Leave out \"folder\" unless the user named one.",
         "The files found are shown to the user as cards, so never copy file names or paths into your reply: say in one short sentence how many you found.",
         "To open or show a file, call find_files, then call open_file with the first path in its result (the newest).",
-        "Example, user: show my screenshots",
-        dialect.formatCall(ToolCall("find_files", mapOf("kind" to "screenshot"))),
-        "Example, user: open my latest photo",
-        dialect.formatCall(ToolCall("find_files", mapOf("kind" to "image"))),
-        "and after the result:",
-        dialect.formatCall(ToolCall("open_file", mapOf("path" to "/storage/emulated/0/DCIM/Camera/IMG_1234.jpg"))),
+        "Example, user: show my screenshots -> call find_files with kind=screenshot.",
+        "Example, user: open my latest photo -> call find_files with kind=image, then open_file with the first path from the result.",
     ).joinToString("\n")
 }

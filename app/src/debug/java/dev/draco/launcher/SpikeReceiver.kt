@@ -5,42 +5,36 @@ import android.content.Context
 import android.content.Intent
 import android.util.Log
 import dev.draco.launcher.brain.Prompts
-import dev.draco.launcher.brain.dialect.GemmaDialect
-import dev.draco.launcher.brain.dialect.PromptDialect
 import dev.draco.launcher.brain.llm.LlmRequest
 import java.time.LocalDateTime
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
-/** SPIKE dialect: the engine describes the tools itself, so the prompt carries no tool block. */
-private object NativeDialect : PromptDialect by GemmaDialect {
-    override fun toolBlock(tools: List<dev.draco.launcher.agent.ToolSpec>) = ""
-}
-
 /**
- * Debug only: scores tool calling on a fixed prompt set with the real tool subsets and system prompt.
- * `adb shell am broadcast -n dev.draco.launcher/.SpikeReceiver -a dev.draco.launcher.SPIKE --es mode text|native`
+ * Debug only: scores LiteRT-LM tool calling on a fixed prompt set with the real tool subsets and system prompt.
+ * `adb shell am broadcast -n dev.draco.launcher/.SpikeReceiver -a dev.draco.launcher.SPIKE [--es model <id>]`
  * Logs one line per prompt and a summary under `DracoSpike`. Never taps UI, never runs a tool.
  */
 class SpikeReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        val native = intent.getStringExtra("mode") != "text"
-        val mode = if (native) "native" else "text"
+        val mode = "litert"
         val pending = goAsync()
         CoroutineScope(Dispatchers.Default).launch {
             try {
                 val slot = AppGraph.modelSlot
+                intent.getStringExtra("model")?.let {
+                    AppGraph.modelRegistry.setActive(it)
+                    slot.awaitSwitch()
+                }
                 var right = 0
                 val ttfts = ArrayList<Long>()
                 for ((i, case) in CASES.withIndex()) {
                     val offered = Prompts.toolsFor(AppGraph.toolRegistry.specs, case.prompt)
-                    val dialect = if (native) NativeDialect else GemmaDialect
                     val request = LlmRequest(
-                        system = Prompts.system(LocalDateTime.now(), offered, dialect),
+                        system = Prompts.system(LocalDateTime.now(), offered),
                         user = case.prompt,
                         tools = offered,
-                        nativeTools = native,
                         temperature = 0.0,
                     )
                     val t0 = System.nanoTime()
@@ -55,7 +49,7 @@ class SpikeReceiver : BroadcastReceiver() {
                         out.append("ERROR ${e.message?.take(120)}")
                     }
                     val text = out.toString().replace("\n", "\\n")
-                    val tool = CALL.find(text)?.let { it.groupValues[1].ifEmpty { it.groupValues[2] } }
+                    val tool = CALL.find(text)?.let { it.groupValues[1] }
                     val ok = tool == case.expected
                     if (ok) right++
                     if (first >= 0) ttfts += first
@@ -78,8 +72,8 @@ class SpikeReceiver : BroadcastReceiver() {
     private class Case(val prompt: String, val expected: String?)
 
     private companion object {
-        // `<|tool_call>call:name{` (Gemma text) or `<tool_call>{"name":"name"` (native bridge)
-        val CALL = Regex("""<\|tool_call>call:([A-Za-z0-9_.-]+)\{|<tool_call>\{"name":"([A-Za-z0-9_.-]+)"""")
+        // The app's wire text for a call: `<tool_call>{"name": "x", ...}</tool_call>`
+        val CALL = Regex("""<tool_call>(?:\\n|\s)*\{\s*"name"\s*:\s*"([A-Za-z0-9_.-]+)"""")
 
         val CASES = listOf(
             Case("set a timer for 2 minutes", "set_timer"),

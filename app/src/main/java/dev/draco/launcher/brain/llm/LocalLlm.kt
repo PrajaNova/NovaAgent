@@ -12,7 +12,8 @@ import kotlinx.coroutines.flow.transformWhile
 /** Who said a turn in [LlmRequest.history]. */
 enum class LlmRole { USER, MODEL }
 
-data class LlmTurn(val role: LlmRole, val text: String)
+/** [tool] is set on a USER turn that carries the result of that tool (sent to the engine as a tool response). */
+data class LlmTurn(val role: LlmRole, val text: String, val tool: String? = null)
 
 /**
  * One generation, shaped like LiteRT-LM's Conversation API: the runtime renders the model's own chat
@@ -30,9 +31,10 @@ data class LlmRequest(
     val maxTokens: Int = DEFAULT_MAX_TOKENS,
     val stop: List<String> = emptyList(),
     val temperature: Double = DEFAULT_TEMPERATURE,
-    /** SPIKE: when non-empty, the engine renders these with the model's own template and returns structured calls. */
+    /** Offered to the model through the engine, which renders them with the model's own chat template. */
     val tools: List<dev.draco.launcher.agent.ToolSpec> = emptyList(),
-    val nativeTools: Boolean = false,
+    /** When set, [user] is the result of this tool, sent as a tool response rather than a user message. */
+    val userTool: String? = null,
 ) {
     companion object {
         const val DEFAULT_MAX_TOKENS = 512
@@ -91,6 +93,9 @@ sealed class LlmError(message: String, cause: Throwable? = null) :
         LlmError("Conversation too long for the phone brain (needs ~$neededTokens of $limit tokens)", cause)
 
     /** The runtime failed while generating (native error mid-stream or conversation setup). */
+    /** The engine couldn't parse the model's tool call; [raw] is the model's own text. */
+    class ToolCallParse(val raw: String, cause: Throwable) : LlmError("Phone brain wrote a tool call it could not read", cause)
+
     class GenerationFailed(cause: Throwable) : LlmError("Phone brain failed while answering: ${cause.message}", cause)
 }
 
@@ -122,6 +127,7 @@ fun LlmRequest.estimatedPromptTokens(): Int {
     system?.let(::count)
     history.forEach { count(it.text) }
     count(user)
+    tools.forEach { count(it.toOpenApiJson()) }
     val messages = history.size + 1 + if (system != null) 1 else 0
     // ceil(latin / 3.5) and ceil(json / 2.5) in integers.
     return (latin * 2 + 6) / 7 + (json * 2 + 4) / 5 + other + messages * TEMPLATE_TOKENS_PER_MESSAGE
@@ -135,6 +141,9 @@ private const val TEMPLATE_TOKENS_PER_MESSAGE = 4
 internal fun Throwable.toGenerationError(): LlmError {
     if (this is LlmError) return this
     val msg = message.orEmpty()
+    if (msg.contains("Failed to parse tool calls", ignoreCase = true)) {
+        return LlmError.ToolCallParse(msg.substringAfter("full response:", msg).substringBefore("\nerror:").trim(), this)
+    }
     return if (CONTEXT_FULL_MARKERS.any { msg.contains(it, ignoreCase = true) }) {
         LlmError.ContextOverflow(neededTokens = null, limit = null, cause = this)
     } else {

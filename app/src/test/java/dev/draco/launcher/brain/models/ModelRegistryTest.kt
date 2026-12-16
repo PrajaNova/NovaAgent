@@ -42,7 +42,7 @@ class ModelRegistryTest {
     @After fun tearDown() { scope.cancel() }
 
     private suspend fun addGemma(token: String? = null): LlmModel =
-        (registry.add(gemmaUrl, null, null, token) as AddResult.Added).model
+        (registry.add(gemmaUrl, null, token) as AddResult.Added).model
 
     @Test fun qwenIsBuiltInAndDefaultActive() = runTest {
         assertEquals(listOf(BuiltInModels.QWEN), registry.models.first())
@@ -53,39 +53,27 @@ class ModelRegistryTest {
     }
 
     @Test fun addValidatesLinks() = runTest {
-        assertTrue(registry.add("http://x/a.litertlm", null, null, null) is AddResult.Invalid)
-        assertTrue(registry.add("https://x/page", null, null, null) is AddResult.Invalid)
-        assertTrue(registry.add("not a url", null, null, null) is AddResult.Invalid)
+        assertTrue(registry.add("http://x/a.litertlm", null, null) is AddResult.Invalid)
+        assertTrue(registry.add("https://x/page", null, null) is AddResult.Invalid)
+        assertTrue(registry.add("not a url", null, null) is AddResult.Invalid)
 
-        val added = registry.add("  https://h/m/gemma-4-E2B-it.litertlm?download=true  ", null, null, null)
+        val added = registry.add("  https://h/m/gemma-4-E2B-it.litertlm?download=true  ", null, null)
         added as AddResult.Added
         assertEquals("https://h/m/gemma-4-E2B-it.litertlm?download=true", added.model.url)
         assertEquals("gemma-4-E2B-it", added.model.name)
-        assertEquals(PromptStyle.GEMMA, added.model.style)
         assertEquals("llm_id0", added.model.folder)
         assertFalse(added.model.builtIn)
 
         assertEquals(
             AddResult.Invalid("Already added"),
-            registry.add("https://h/m/gemma-4-E2B-it.litertlm?download=true", null, null, null),
+            registry.add("https://h/m/gemma-4-E2B-it.litertlm?download=true", null, null),
         )
         assertEquals(
             AddResult.Invalid("Already added"),
-            registry.add("  https://h/m/gemma-4-E2B-it.litertlm?download=true  ", null, null, null),
+            registry.add("  https://h/m/gemma-4-E2B-it.litertlm?download=true  ", null, null),
         )
-        assertEquals(AddResult.Invalid("Already added"), registry.add(BuiltInModels.QWEN.url, null, null, null))
+        assertEquals(AddResult.Invalid("Already added"), registry.add(BuiltInModels.QWEN.url, null, null))
         assertEquals(listOf(BuiltInModels.QWEN, added.model), registry.models.first())
-    }
-
-    @Test fun styleIsGuessedFromLinkOrName() {
-        assertEquals(PromptStyle.GEMMA, PromptStyle.guess("My GEMMA model"))
-        assertEquals(PromptStyle.QWEN, PromptStyle.guess("https://h/phi.litertlm"))
-    }
-
-    @Test fun styleCanBeOverridden() = runTest {
-        val added = registry.add(gemmaUrl, "Mine", PromptStyle.QWEN, null) as AddResult.Added
-        assertEquals(PromptStyle.QWEN, added.model.style)
-        assertEquals("Mine", added.model.name)
     }
 
     @Test fun tokenStoredEncryptedNotInJson() = runTest {
@@ -123,20 +111,19 @@ class ModelRegistryTest {
     @Test fun updateChangesNameStyleAndToken() = runTest {
         val model = addGemma(token = "hf_abc")
 
-        registry.update(model.id, "Renamed", PromptStyle.QWEN, TokenChange.Keep)
+        registry.update(model.id, "Renamed", TokenChange.Keep)
         val updated = registry.models.first().last()
         assertEquals("Renamed", updated.name)
-        assertEquals(PromptStyle.QWEN, updated.style)
         assertEquals(gemmaUrl, updated.url)
         assertEquals("hf_abc", registry.token(model.id))
 
-        registry.update(model.id, "Renamed", PromptStyle.QWEN, TokenChange.Set("hf_new"))
+        registry.update(model.id, "Renamed", TokenChange.Set("hf_new"))
         assertEquals("hf_new", registry.token(model.id))
 
-        registry.update(model.id, "Renamed", PromptStyle.QWEN, TokenChange.Clear)
+        registry.update(model.id, "Renamed", TokenChange.Clear)
         assertNull(registry.token(model.id))
 
-        registry.update(BuiltInModels.QWEN.id, "Nope", PromptStyle.GEMMA, TokenChange.Set("x"))
+        registry.update(BuiltInModels.QWEN.id, "Nope", TokenChange.Set("x"))
         assertEquals(BuiltInModels.QWEN, registry.models.first().first())
         assertNull(registry.token(BuiltInModels.QWEN.id))
     }
@@ -148,14 +135,14 @@ class ModelRegistryTest {
     }
 
     @Test fun unreadableEntryIsKeptOnWrite() = runTest {
-        val unreadable = """{"id":"x1","name":"Old","url":"https://h/old.litertlm","style":"FUTURE"}"""
-        val readable = """{"id":"x2","name":"Ok","url":"https://h/ok.litertlm","style":"QWEN"}"""
+        val unreadable = """{"id":"x1","name":"Old"}"""
+        val readable = """{"id":"x2","name":"Ok","url":"https://h/ok.litertlm"}"""
         store.edit { it[MODELS] = "[$unreadable,$readable]" }
         assertEquals(listOf("qwen3_1_7b", "x2"), registry.models.first().map { it.id })
 
         val model = addGemma()
         val raw = store.data.first()[MODELS]!!
-        assertTrue(raw, raw.contains("\"FUTURE\"") && raw.contains("\"x1\""))
+        assertTrue(raw, raw.contains("\"Old\"") && raw.contains("\"x1\""))
         assertTrue(raw, raw.contains("\"x2\"") && raw.contains(model.id))
         assertEquals(listOf("qwen3_1_7b", "x2", model.id), registry.models.first().map { it.id })
     }
@@ -164,8 +151,8 @@ class ModelRegistryTest {
         store.edit { it[MODELS] = "{not json" }
         assertEquals(listOf(BuiltInModels.QWEN), registry.models.first())
 
-        assertEquals(AddResult.Invalid("Saved models can't be read"), registry.add(gemmaUrl, null, null, "hf_abc"))
-        registry.update("x", "Name", PromptStyle.QWEN, TokenChange.Set("hf_x"))
+        assertEquals(AddResult.Invalid("Saved models can't be read"), registry.add(gemmaUrl, null, "hf_abc"))
+        registry.update("x", "Name", TokenChange.Set("hf_x"))
         registry.remove("x")
         registry.recordSize("x", 1L)
         assertEquals("{not json", store.data.first()[MODELS])
@@ -180,7 +167,7 @@ class ModelRegistryTest {
             }
         }) { "id${nextId++}" }
 
-        assertEquals(AddResult.Invalid("Couldn't save the token"), failing.add(gemmaUrl, null, null, "hf_abc"))
+        assertEquals(AddResult.Invalid("Couldn't save the token"), failing.add(gemmaUrl, null, "hf_abc"))
         assertEquals(listOf(BuiltInModels.QWEN), failing.models.first())
     }
 
