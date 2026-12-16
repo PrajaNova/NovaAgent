@@ -32,6 +32,8 @@ import dev.draco.launcher.apps.AppRepository
 import dev.draco.launcher.apps.LauncherAppsSource
 import androidx.room.Room
 import androidx.work.WorkManager
+import dev.draco.launcher.memory.ChatMemory
+import dev.draco.launcher.memory.MemoryDb
 import dev.draco.launcher.notes.NotesDb
 import dev.draco.launcher.notes.NotesRepository
 import dev.draco.launcher.notes.ReminderScheduler
@@ -106,6 +108,10 @@ object AppGraph {
     lateinit var notesRepository: NotesRepository
         private set
 
+    /** What Draco remembers about the user, and the summary of a long chat. */
+    lateinit var memory: ChatMemory
+        private set
+
     /** Recent notifications, in memory; fed by [dev.draco.launcher.agent.DracoNotificationListener]. */
     val notices: NoticeStore by lazy {
         NoticeStore(enabled = {
@@ -136,6 +142,7 @@ object AppGraph {
             trace = { if (BuildConfig.DEBUG) Log.d("DracoBrain", it) },
             modelId = { modelRegistry.active.first().id },
             skills = skills,
+            memory = memory,
             options = ::brainOptions,
             screenTask = ScreenTask(
                 generate = { modelSlot.generate(it) },
@@ -357,6 +364,13 @@ object AppGraph {
             Room.databaseBuilder(app, NotesDb::class.java, "notes.db").build().dao(),
             System::currentTimeMillis,
         )
+        memory = ChatMemory(
+            Room.databaseBuilder(app, MemoryDb::class.java, "memory.db").build().dao(),
+            generate = { modelSlot.generate(it) },
+            scope = agentScope,
+            clock = System::currentTimeMillis,
+            log = { if (BuildConfig.DEBUG) Log.d("DracoMemory", it) },
+        )
         schedulerFactory = lazy { ReminderScheduler(WorkManager.getInstance(app)) }
         modelManagerFactory = lazy { ModelManager(app, modelHttp, Dispatchers.IO, requireHttps = true) }
         modelRegistry = ModelRegistry(app.phoneBrainModelsDataStore, secretStore)
@@ -400,6 +414,7 @@ object AppGraph {
             notices = notices,
             screen = dev.draco.launcher.agent.DracoAccessibilityService.Bridge,
             skills = skills,
+            memory = memory,
             notes = notesRepository,
             reminders = { reminderScheduler },
             lookAtImage = { path, question ->

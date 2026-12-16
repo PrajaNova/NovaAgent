@@ -21,15 +21,23 @@ object Prompts {
         tools: List<ToolSpec> = emptyList(),
         skills: SkillCatalog = SkillCatalog.EMPTY,
         active: dev.draco.launcher.skills.Skill? = null,
+        /** What the user has told Draco about themselves, one fact per line; "" for none. */
+        facts: String = "",
+        /** Notes on the part of this chat that is no longer sent; "" for none. */
+        summary: String = "",
     ): String {
         val chat = """
             You are Draco, the assistant built into this Android phone's home screen. You run on the phone itself.
             Keep answers short: one to three sentences unless the user asks for more. Use plain text.
             Always reply in English, even if the user writes in another language.
             ${if (tools.isEmpty()) NO_TOOLS else WITH_TOOLS}
-            If you don't know something, say so. Don't make up facts about the user or their phone.
+            When the user only tells you something about themselves or their things, say in one short sentence that you'll remember it. Don't call a tool or say you can't access it.
+            You know science, history, nature and how things work: answer such questions directly, and never say you lack information about them. Name a source only if a tool gave it to you for this question.
+            If you weren't told something about the user or their phone, say you don't know it. Don't make it up.
             Now: ${WHEN.format(now)}.
-        """.trimIndent()
+        """.trimIndent() +
+            (if (facts.isEmpty()) "" else "\nThe user told you these facts about themselves. You know them: answer from them, and respect them in what you suggest:\n$facts") +
+            if (summary.isEmpty()) "" else "\nNotes on the older part of this chat, before the messages below (not what the user just said): $summary"
         if (tools.isEmpty()) return chat
         val hints = if (tools.any { it.name == "find_files" }) "\n" + fileHints() else ""
         val search = if (tools.any { it.name == "web_search" || it.name == "fetch_page" }) "\n" + SEARCH_HINT else ""

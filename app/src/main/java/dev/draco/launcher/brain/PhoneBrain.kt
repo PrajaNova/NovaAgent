@@ -3,6 +3,7 @@ package dev.draco.launcher.brain
 import dev.draco.launcher.agent.AgentEngine
 import dev.draco.launcher.agent.AgentOutcome
 import dev.draco.launcher.agent.ChatTurn
+import dev.draco.launcher.memory.ChatMemory
 import dev.draco.launcher.agent.LocalParser
 import dev.draco.launcher.agent.PhoneTurns
 import dev.draco.launcher.agent.Source
@@ -38,7 +39,8 @@ import kotlinx.coroutines.withTimeoutOrNull
  * The phone brain: the local command parser first (instant, no AI), otherwise Qwen3 1.7B on the phone
  * through [slot]. Streams [TurnEvent.TextDelta]s and ends with [TurnEvent.Done] or [TurnEvent.Failed].
  *
- * - Context: the last [HISTORY_TURNS] chat turns, then the oldest are dropped until system + history +
+ * - Context: facts about the user and a summary of the older chat ([ChatMemory]), then the last [HISTORY_TURNS]
+ *   (twice that above a 2,048 window) chat turns; the oldest are dropped until system + history +
  *   input fit in the context window minus thinking and [maxTokens] (by [estimatedPromptTokens]).
  * - "Loading the phone brain…" ([LOADING]) is shown while the model isn't loaded yet.
  * - A reply with no visible text is retried once, then answered with [NO_ANSWER].
@@ -82,6 +84,7 @@ class PhoneBrain(
     private val modelId: suspend () -> String = { BuiltInModels.QWEN.id },
     private val skills: SkillCatalog = SkillCatalog.EMPTY,
     private val screenTask: ScreenTask? = null,
+    private val memory: ChatMemory? = null,
 ) : PhoneTurns {
     /** Bounded LRU set of SHA-256 hashes of trimmed visible replies from tainted turns. */
     private val taintedReplies = object : LinkedHashMap<String, Unit>(MAX_TAINTED_REPLIES + 1, 0.75f, true) {
@@ -104,7 +107,13 @@ class PhoneBrain(
         val opts = options()
         // What prompt and reply share once the thinking budget is set aside.
         val window = opts.contextTokens - opts.thinkingTokens
-        var offered = offeredTools(now, input, history, window)
+        val maxTurns = if (opts.contextTokens > SMALL_CONTEXT) 2 * HISTORY_TURNS else HISTORY_TURNS
+        val (notes, unsummarised) = memory?.split(history) ?: ("" to history)
+        val known = Known(
+            facts = sanitizeMarkup(memory?.facts(input, if (opts.contextTokens > SMALL_CONTEXT) MAX_FACTS_CHARS else MAX_FACTS_CHARS / 3).orEmpty()),
+            summary = sanitizeMarkup(notes),
+        )
+        var offered = offeredTools(now, input, history, window, known)
         trace("turn=$turnId model=${modelId()} tools=${offered.joinToString(",") { it.name }}")
         // The skill read this turn (a second read replaces it): only its tools and skill_read may run.
         var activeSkill: Skill? = null
@@ -112,13 +121,13 @@ class PhoneBrain(
         // The user named an app that has a skill (YouTube, Maps, ...): start it now, a small model rarely reads it by itself.
         skills.forApp(input)?.let { auto ->
             activeSkill = auto
-            offered = withSkillTools(offered, auto, now, window)
+            offered = withSkillTools(offered, auto, now, window, known)
             trace("turn=$turnId auto-skill=${auto.id} tools=${offered.joinToString(",") { it.name }}")
         }
         // This turn's tool exchange after the user's message: the model's call, then the result.
         val exchange = ArrayList<LlmTurn>()
         fun request(h: List<LlmTurn>): LlmRequest {
-            val system = Prompts.system(now, offered, skills, activeSkill)
+            val system = Prompts.system(now, offered, skills, activeSkill, known.facts, known.summary)
             return if (exchange.isEmpty()) {
                 LlmRequest(system = system, history = h, user = input, maxTokens = maxTokens, tools = offered, temperature = opts.temperature, thinkingTokens = opts.thinkingTokens)
             } else {
@@ -134,7 +143,7 @@ class PhoneBrain(
                 )
             }
         }
-        var turns = fit(recent(history, if (opts.contextTokens > SMALL_CONTEXT) 2 * HISTORY_TURNS else HISTORY_TURNS), window, ::request) ?: run {
+        var turns = fit(recent(unsummarised, maxTurns), window, ::request) ?: run {
             emit(TurnEvent.Failed(TOO_LONG, retryable = false))
             return@flow
         }
@@ -148,7 +157,7 @@ class PhoneBrain(
         // A tool has run this turn: a retry could repeat it, so failures are no longer retryable.
         var ranTool = false
         // File or note contents are in the context (this turn or a remembered history reply): later actions need a card.
-        var tainted = history.any { !it.fromUser && isTaintedReply(it.text) }
+        var tainted = unsummarised.any { !it.fromUser && isTaintedReply(it.text) }
         // Shown if the model's last reply is empty: the last tool's result, or COULDNT after a refused call.
         var fallbackText: String? = null
         val visibleReply = StringBuilder()
@@ -251,7 +260,7 @@ class PhoneBrain(
                             if (call.tool == "skill_read" && !r.isError) {
                                 skills.get(call.args["id"].orEmpty().trim())?.let { skill ->
                                     activeSkill = skill
-                                    offered = withSkillTools(offered, skill, now, window)
+                                    offered = withSkillTools(offered, skill, now, window, known)
                                     trace("turn=$turnId skill=${skill.id} tools=${offered.joinToString(",") { it.name }}")
                                 }
                             }
@@ -341,8 +350,12 @@ class PhoneBrain(
             }
         } finally {
             if (tainted && visibleReply.isNotBlank()) rememberTaintedReply(visibleReply.toString())
+            memory?.afterTurn(input, history, maxTurns) { it.trim() in NOT_MODEL_OUTPUT || isTaintedReply(it) }
         }
     }
+
+    /** What the prompt says about the user and the older part of the chat; see [ChatMemory]. */
+    private class Known(val facts: String, val summary: String)
 
     /**
      * The newest [max] real turns as model turns: status and error texts (never the model's own
@@ -409,25 +422,26 @@ class PhoneBrain(
         input: String,
         history: List<ChatTurn>,
         window: Int,
+        known: Known,
     ): List<ToolSpec> {
         val previous = history.lastOrNull { it.fromUser }?.text.orEmpty()
         var specs = Prompts.toolsFor(registry.specs, "$previous\n$input", skills)
-        while (specs.isNotEmpty() && !fitsWith(now, specs, window)) specs = specs.dropLast(1)
+        while (specs.isNotEmpty() && !fitsWith(now, specs, window, known)) specs = specs.dropLast(1)
         return specs
     }
 
     /** True when the system prompt with [specs] leaves [minFreeTokens] for input and history after the reply. */
-    private fun fitsWith(now: LocalDateTime, specs: List<ToolSpec>, window: Int) =
-        LlmRequest(system = Prompts.system(now, specs, skills), tools = specs, user = "").estimatedPromptTokens() +
+    private fun fitsWith(now: LocalDateTime, specs: List<ToolSpec>, window: Int, known: Known) =
+        LlmRequest(system = Prompts.system(now, specs, skills, facts = known.facts, summary = known.summary), tools = specs, user = "").estimatedPromptTokens() +
             maxTokens + minFreeTokens <= window
 
     /** [offered] plus the tools [skill] declares, one at a time, only while they still fit. */
-    private fun withSkillTools(offered: List<ToolSpec>, skill: Skill, now: LocalDateTime, window: Int): List<ToolSpec> {
+    private fun withSkillTools(offered: List<ToolSpec>, skill: Skill, now: LocalDateTime, window: Int, known: Known): List<ToolSpec> {
         var specs = offered
         for (name in skill.tools) {
             if (specs.any { it.name == name }) continue
             val spec = registry.spec(name) ?: continue
-            if (!fitsWith(now, specs + spec, window)) break
+            if (!fitsWith(now, specs + spec, window, known)) break
             specs = specs + spec
         }
         return specs
@@ -535,6 +549,9 @@ class PhoneBrain(
         /** The same for read_file, read_screen and fetch_page. */
         const val MAX_READ_CHARS = 2_000
         private const val SMALL_CONTEXT = 2_048
+
+        /** Facts about the user in the prompt (~430 tokens); a third of it at a 2,048 window. */
+        private const val MAX_FACTS_CHARS = 1_500
 
         /** Above 4 times the small window, more text mostly means a longer wait (about 1 s per 1,000 tokens). */
         private const val MAX_RESULT_SCALE = 4

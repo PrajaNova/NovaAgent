@@ -340,7 +340,7 @@ class HomeViewModel(
         val text = raw.trim()
         if (text.isEmpty()) return null
 
-        val history = historyFrom(local.value.thread).takeLast(HISTORY_LIMIT)
+        val history = historyFrom(local.value.thread)
         val turnId = nextTurnId++
         supersedeInFlight()
         speechChannels[turnId] = Channel(Channel.UNLIMITED)
@@ -570,7 +570,7 @@ class HomeViewModel(
             return
         }
         val historyEnd = if (idx > 0 && thread[idx - 1] is ThreadItem.UserMsg) idx - 1 else idx
-        val history = historyFrom(thread.subList(0, historyEnd)).takeLast(HISTORY_LIMIT)
+        val history = historyFrom(thread.subList(0, historyEnd))
         supersedeInFlight()
         setAgentCard(turnId, AgentCard.Working(THINKING_TEXT), actionable = turnId)
         runTurn(turnId, perm.input, history)
@@ -622,7 +622,7 @@ class HomeViewModel(
         val thread = local.value.thread
         val idx = findAgentIndex(thread, turnId)
         val historyEnd = if (idx > 0 && thread[idx - 1] is ThreadItem.UserMsg) idx - 1 else idx
-        val history = historyFrom(thread.subList(0, historyEnd)).takeLast(HISTORY_LIMIT)
+        val history = historyFrom(thread.subList(0, historyEnd))
         supersedeInFlight()
         setAgentCard(turnId, AgentCard.Working(THINKING_TEXT), actionable = turnId)
         runTurn(turnId, stream.input, history)
@@ -1481,7 +1481,6 @@ class HomeViewModel(
     }
 
     companion object {
-        private const val HISTORY_LIMIT = 6
         private const val SPEECH_CHANNEL_LIMIT = 8
         private const val DONE_DISMISS_MS = 3_000L
         private const val THINKING_TEXT = "Thinking…"

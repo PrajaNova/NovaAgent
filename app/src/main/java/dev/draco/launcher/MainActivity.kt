@@ -93,6 +93,7 @@ class MainActivity : ComponentActivity() {
                         repo = AppGraph.settingsRepository,
                         onBrainOptions = AppGraph::setBrainOptions,
                         phoneBrain = AppGraph.phoneBrainSettings,
+                        memory = AppGraph.memory,
                         scrollToPhoneBrain = phoneBrainScrollRequest,
                         onClose = { showSettings = false },
                         voiceModels = AppGraph.modelManager,

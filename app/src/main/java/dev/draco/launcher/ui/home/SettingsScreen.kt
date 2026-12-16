@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import dev.draco.launcher.brain.llm.LlmOptions
+import dev.draco.launcher.memory.ChatMemory
 import dev.draco.launcher.settings.FontScale
 import dev.draco.launcher.settings.LauncherSettings
 import dev.draco.launcher.settings.MAX_VOICE_SPEED
@@ -71,6 +72,7 @@ fun SettingsScreen(
     settings: LauncherSettings,
     repo: SettingsRepository,
     phoneBrain: PhoneBrainSettings,
+    memory: ChatMemory,
     scrollToPhoneBrain: Int = 0,
     onClose: () -> Unit,
     onBrainOptions: suspend (LlmOptions) -> Unit,
@@ -109,6 +111,26 @@ fun SettingsScreen(
             val rows by phoneBrain.rows.collectAsState()
             SectionCard("Model settings") {
                 BrainOptionsView(settings.brain, rows.firstOrNull { it.active }?.model?.maxContextTokens) { o -> scope.launch { onBrainOptions(o) } }
+            }
+
+            SectionCard("Memory") {
+                val memories by remember { memory.memories }.collectAsState(emptyList())
+                Text(
+                    if (memories.isEmpty()) "Nothing yet. Tell Draco about yourself in the chat." else "What Draco has learned from what you said. Kept on this phone.",
+                    color = g.fgMuted,
+                    fontSize = 12.sp,
+                )
+                for (m in memories) {
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(m.text, color = g.fg, fontSize = 14.sp, modifier = Modifier.weight(1f).padding(end = 12.dp))
+                        PillButton("Delete", onClick = { scope.launch { memory.forget(m.key) } }, primary = false)
+                    }
+                }
             }
 
             SectionCard("Appearance") {

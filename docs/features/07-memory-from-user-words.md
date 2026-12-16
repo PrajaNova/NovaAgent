@@ -1,6 +1,14 @@
 # Feature 7: Memory from the user's own words
 
-Status: idea, copied from Mika (2026-12-16).
+Status: built (2026-12-16) in `app/src/main/java/dev/draco/launcher/memory/`. The code differs from the idea below:
+- `FactFinder` asks the model for `key: fact` lines after a turn, from the user's message only, and drops any fact with words the user didn't say.
+- A fact replaces an older one only when both are about the same subject; facts that merely share a key are both kept.
+- All facts go into the prompt while they fit (1,500 characters), else health facts first, then word overlap, then newest. No BM25, kinds or pins.
+- Long chats: the newest 6 to 12 messages are sent, and older ones become short notes (the latest 4 are kept, in RAM only).
+- View and delete in Settings > Memory; "forget ..." in the chat asks first. Passwords, PINs and card numbers are never stored.
+- Measured on the S22 Ultra with Gemma 4 E2B: see `LongChatTest` (debug builds).
+
+Original idea, copied from Mika (2026-12-16):
 Reference: Mika (`wangzan101/Mika`, Apache-2.0 per its README). Read from its README and `docs/dev/architecture.md` on 2026-12-16; **not verified against its source code**, so check the real code before copying anything. Mika is built for large cloud models and Chinese apps; Draco runs a 2B model with a 2,048-token window, so everything here is the lightweight version.
 
 ## Summary

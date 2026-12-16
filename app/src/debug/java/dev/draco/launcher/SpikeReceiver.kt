@@ -30,6 +30,10 @@ import kotlinx.coroutines.launch
  */
 class SpikeReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        intent.getStringExtra("chat")?.let { mode ->
+            CoroutineScope(Dispatchers.Default).launch { LongChatTest.run(mode, intent.getIntExtra("turns", 60)) }
+            return
+        }
         val ctx = intent.getIntExtra("ctx", 0)
         if (ctx > 0) {
             CoroutineScope(Dispatchers.Default).launch { contextTest(context.applicationContext, ctx) }

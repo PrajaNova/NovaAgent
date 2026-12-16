@@ -50,6 +50,7 @@ import dev.draco.launcher.agent.tools.toggleSettingsIntent
 import dev.draco.launcher.apps.AppActions
 import dev.draco.launcher.apps.AppRepository
 import dev.draco.launcher.apps.AppSearch
+import dev.draco.launcher.memory.ChatMemory
 import dev.draco.launcher.notes.NotesRepository
 import dev.draco.launcher.notes.ReminderScheduler
 import dev.draco.launcher.skills.SkillCatalog
@@ -81,6 +82,7 @@ object ToolTexts {
     const val FAILED = "Something went wrong"
     const val NOTE_SAVED = "Note saved"
     const val NOTE_DELETED = "Note deleted"
+    const val FORGOTTEN = "Forgotten"
     const val NO_NOTES = "No notes yet"
     const val SHOW_NOTES = "Show notes"
     const val TORCH_FAILED = "Couldn't switch the flashlight"
@@ -145,6 +147,8 @@ object ToolTexts {
     fun noAppCalled(name: String) = "No app called $name"
     fun noContact(who: String) = "No contact called $who"
     fun noNote(id: Long) = "No note #$id"
+    fun noMemory(what: String) = "Nothing saved about $what"
+    fun forgetDesc(text: String) = "Forget: $text"
     fun invalid(reason: String) = "Can't do that: $reason"
 
     fun openApp(label: String) = "Open $label"
@@ -253,6 +257,7 @@ class ToolExecutor(
     private val notices: NoticeBoard = NoNotices,
     private val screen: ScreenControl = NoScreen,
     skills: SkillCatalog = SkillCatalog.EMPTY,
+    memory: ChatMemory? = null,
     private val openFile: (file: File, mime: String) -> Boolean = { file, mime ->
         val intent = openFileIntent(context.applicationContext, file.path, mime)
         intent != null && runCatching { context.applicationContext.startActivity(intent) }.isSuccess
@@ -261,7 +266,7 @@ class ToolExecutor(
     private val tools: Map<String, AgentTool> = allTools.associateBy { it.spec.name }
     private val env = ToolEnv(
         context.applicationContext, io, apps, appActions, contacts, system, notes, reminders,
-        findFiles, readFile, device, shizuku, search, calendar, fileCreator, pageFetcher, sharedRoot, openFile, lookAtImage, trash, notices, screen, skills,
+        findFiles, readFile, device, shizuku, search, calendar, fileCreator, pageFetcher, sharedRoot, openFile, lookAtImage, trash, notices, screen, skills, memory,
     )
 
     override suspend fun prepare(calls: List<ToolCall>, now: LocalDateTime): List<PreparedStep> =
