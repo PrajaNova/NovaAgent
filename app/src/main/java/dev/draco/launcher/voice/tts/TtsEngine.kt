@@ -65,14 +65,17 @@ private class SherpaGenerator(private val tts: OfflineTts) : TtsGenerator {
  */
 abstract class SherpaTtsEngine internal constructor(
     private val dir: File,
-    private val speakerId: Int,
-    private val speed: Float,
+    speakerId: Int,
+    speed: Float,
     private val dispatcher: CoroutineDispatcher,
     private val factory: (File, Int) -> TtsGenerator,
     defaultRate: Int,
 ) : TtsEngine {
     private val lock = Mutex()
     private var generator: TtsGenerator? = null
+    // Voice and speed are passed to the synthesizer on every call, so changing them never needs a model reload.
+    @Volatile private var speakerId = speakerId
+    @Volatile private var speed = speed
     @Volatile private var cachedFailure: TtsModelException? = null
     @Volatile private var closed = false
     @Volatile private var rate = defaultRate
@@ -80,6 +83,19 @@ abstract class SherpaTtsEngine internal constructor(
     override val sampleRate: Int get() = rate
 
     val failure: TtsException? get() = cachedFailure
+
+    /**
+     * Switches voice and speed for later [synth] calls without reloading the model (a reload is several
+     * seconds for Kokoro). A synthesis already running keeps the values it started with.
+     */
+    fun configure(speakerId: Int, speed: Float) {
+        this.speakerId = speakerId
+        this.speed = speed
+    }
+
+    /** The speaker and speed new [synth] calls will use. */
+    val currentSpeakerId: Int get() = speakerId
+    val currentSpeed: Float get() = speed
 
     /** False once released or after a permanent model failure; the owner should rebuild the instance. */
     val isUsable: Boolean get() = !closed && cachedFailure == null

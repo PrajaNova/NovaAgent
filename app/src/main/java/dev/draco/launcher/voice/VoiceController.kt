@@ -1423,17 +1423,22 @@ class VoiceController internal constructor(
     }
 
     private fun ensurePlayer(kokoroReadyDir: File, speakerId: Int, speed: Float, gapMs: Int): SpeechPlayer {
-        if (kokoroDir != kokoroReadyDir ||
-            kokoroSpeakerId != speakerId ||
-            kokoroSpeed != speed ||
-            (kokoro as? SherpaTtsEngine)?.isUsable == false
-        ) {
+        val engine = kokoro
+        val modelChanged = kokoroDir != kokoroReadyDir || (engine as? SherpaTtsEngine)?.isUsable == false
+        val voiceChanged = kokoroSpeakerId != speakerId || kokoroSpeed != speed
+        if (modelChanged || (voiceChanged && engine !is SherpaTtsEngine)) {
             val old = kokoro
             kokoro = kokoroFactory(kokoroReadyDir, speakerId, speed)
             kokoroDir = kokoroReadyDir
             kokoroSpeakerId = speakerId
             kokoroSpeed = speed
             if (old is SherpaTtsEngine) scope.launch { old.release() }
+        } else if (voiceChanged && engine is SherpaTtsEngine) {
+            // Same model, different voice or speed: reuse the loaded model. Rebuilding the engine would reload
+            // 114 MB and delay the next reply by several seconds.
+            engine.configure(speakerId, speed)
+            kokoroSpeakerId = speakerId
+            kokoroSpeed = speed
         }
         if (systemTtsSpeed != speed) {
             val oldSys = systemTts

@@ -49,6 +49,28 @@ class TtsEngineTest {
     }
 
     @Test
+    fun changingVoiceAndSpeedReusesTheLoadedModelInsteadOfReloadingIt() = runBlocking<Unit> {
+        val used = mutableListOf<Pair<Int, Float>>()
+        var loads = 0
+        val gen = object : TtsGenerator {
+            override val sampleRate = 24000
+            override fun generate(text: String, speakerId: Int, speed: Float, onChunk: (FloatArray) -> Boolean) {
+                used += speakerId to speed
+                onChunk(floatArrayOf(1f))
+            }
+            override fun release() {}
+        }
+        val tts = KokoroTts(dir(), 3, 1.0f, Dispatchers.Default) { _, _ -> loads++; gen }
+
+        tts.synth("one") { true }
+        tts.configure(speakerId = 18, speed = 1.2f)
+        tts.synth("two") { true }
+
+        assertEquals(1, loads)
+        assertEquals(listOf(3 to 1.0f, 18 to 1.2f), used)
+    }
+
+    @Test
     fun missingModelIsCachedButTransientFailureIsNot() = runBlocking<Unit> {
         var calls = 0
         val tts = KokoroTts(dir(), 0, 1f, Dispatchers.Default) { _, _ -> calls++; throw OutOfMemoryError("x") }

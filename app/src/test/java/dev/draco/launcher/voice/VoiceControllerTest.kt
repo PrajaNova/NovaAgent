@@ -13,6 +13,8 @@ import dev.draco.launcher.voice.models.ModelState
 import dev.draco.launcher.voice.models.VoiceModelId
 import dev.draco.launcher.voice.models.VoiceModelStore
 import dev.draco.launcher.voice.tts.AudioSink
+import dev.draco.launcher.voice.tts.KokoroTts
+import dev.draco.launcher.voice.tts.TtsGenerator
 import dev.draco.launcher.voice.tts.TtsEngine
 import dev.draco.launcher.voice.vad.VadEngine
 import java.io.File
@@ -313,6 +315,30 @@ class VoiceControllerTest {
             listOf("Here's how I'll sound.", "I'll pause between sentences, like this."),
             tts.spoken.toList(),
         )
+    }
+
+    @Test
+    fun changingVoiceBetweenPreviewsDoesNotReloadTheKokoroModel() = runTest(dispatcher) {
+        var modelLoads = 0
+        val speakersUsed = mutableListOf<Int>()
+        val gen = object : TtsGenerator {
+            override val sampleRate = 24000
+            override fun generate(text: String, speakerId: Int, speed: Float, onChunk: (FloatArray) -> Boolean) {
+                speakersUsed += speakerId
+                onChunk(FloatArray(240) { 0.1f })
+            }
+            override fun release() {}
+        }
+        val vc = controller(kokoroFactory = { dir, id, speed ->
+            KokoroTts(dir, id, speed, dispatcher) { _, _ -> modelLoads++; gen }
+        })
+
+        vc.previewVoice(LauncherSettings(voiceSpeakerId = 1)); runCurrent()
+        vc.previewVoice(LauncherSettings(voiceSpeakerId = 18, voiceSpeed = 1.2f)); runCurrent()
+
+        assertEquals("the 114 MB model must load once, not on every voice change", 1, modelLoads)
+        // two sentences per preview: the first preview used speaker 1, the second speaker 18
+        assertEquals(listOf(1, 1, 18, 18), speakersUsed)
     }
 
     @Test
