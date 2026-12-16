@@ -26,6 +26,7 @@ import dev.draco.launcher.agent.tools.FindResult
 import dev.draco.launcher.agent.tools.RealShizuku
 import dev.draco.launcher.agent.tools.ReadFile
 import dev.draco.launcher.agent.tools.ReadResult
+import dev.draco.launcher.agent.tools.TrashFiles
 import dev.draco.launcher.agent.tools.SHIZUKU_PERMISSION
 import dev.draco.launcher.agent.tools.ShizukuAccess
 import dev.draco.launcher.agent.tools.ShizukuState
@@ -81,8 +82,17 @@ object ToolTexts {
     const val PDF_TOO_LARGE = "That PDF is over 40 MB, too big to read on the phone"
     const val DEVICE_INFO = "Check battery and storage"
     const val NO_VISION = "I can't look inside pictures with the current model, so I can only filter by name, date and kind"
+    const val DELETE_NEEDS_FILTER = "Say which files to delete, for example screenshots or a file name"
+    const val NOTHING_TO_DELETE = "No files matched, so nothing to delete"
     const val BAD_FIND_DATE = "Can't search that: period must be today, yesterday, last_7_days or last_30_days, and date must be yyyy-MM-dd"
 
+    fun deleteDesc(count: Int, size: String, what: String) = "Move $count $what to the trash ($size)"
+    fun deleted(moved: Int, of: Int) =
+        if (moved == of) "Moved $moved to the trash; you can restore them from the Gallery trash" else "Moved $moved of $of to the trash; the rest couldn't be moved"
+    fun emailDesc(to: String?, subject: String?) =
+        "Email ${to ?: "(no recipient yet)"}" + (subject?.let { ": $it" } ?: "")
+    fun emailing(to: String?) = "Opening an email${to?.let { " to $it" } ?: ""}"
+    fun noEmailFor(who: String) = "I don't have an email address for $who. Give me the address."
     fun findDesc(q: String) = if (q.isBlank()) "Find files" else "Find files: $q"
     fun openDesc(path: String) = "Open ${path.substringAfterLast('/')}"
     fun opened(path: String) = "Opened ${path.substringAfterLast('/')}"
@@ -180,6 +190,8 @@ class ToolExecutor(
     /** Asks the vision model about an image; null when it can't look at images. */
     private val lookAtImage: suspend (path: String, question: String) -> String? = { _, _ -> null },
     /** Shows [file] (of MIME type) in its viewer; false if nothing can. */
+    /** Moves files to the system trash (recoverable); returns how many were moved. */
+    private val trash: (files: List<File>) -> Int = TrashFiles.create(context),
     private val openFile: (file: File, mime: String) -> Boolean = { file, mime ->
         val intent = openFileIntent(context.applicationContext, file.path, mime)
         intent != null && runCatching { context.applicationContext.startActivity(intent) }.isSuccess
@@ -188,7 +200,7 @@ class ToolExecutor(
     private val tools: Map<String, AgentTool> = allTools.associateBy { it.spec.name }
     private val env = ToolEnv(
         context.applicationContext, io, apps, appActions, contacts, system, notes, reminders,
-        findFiles, readFile, device, shizuku, sharedRoot, openFile, lookAtImage,
+        findFiles, readFile, device, shizuku, sharedRoot, openFile, lookAtImage, trash,
     )
 
     override suspend fun prepare(calls: List<ToolCall>, now: LocalDateTime): List<PreparedStep> =

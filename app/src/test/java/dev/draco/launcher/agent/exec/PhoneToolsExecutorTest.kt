@@ -162,6 +162,47 @@ class PhoneToolsExecutorTest {
         assertTrue(e.runAll(listOf(s)).single().contains("can't look inside pictures"))
     }
 
+    // --- delete_files: always a tap-only card with the exact count; files go to the trash ---
+
+    private fun execDeleting(trash: (List<File>) -> Int) = ToolExecutor(
+        context = app, registry = ToolRegistry(), apps = AppRepository(FakeAppSource(emptyList()), CoroutineScope(Dispatchers.Unconfined), Dispatchers.Unconfined),
+        appActions = noActions, contacts = ContactResolver(app), system = SystemActions(app),
+        notes = NotesRepository(db.dao()) { 1L }, reminders = { error("unused") }, io = Dispatchers.Unconfined,
+        findFiles = FindFiles(root = { root }, hasAccess = { access }, query = { _, _ -> screenshotRows() }),
+        readFile = ReadFile(root = { root }, hasAccess = { true }, pdfText = { _, _ -> null }),
+        device = { DeviceSnapshot(50, false, null, null, null, "16", "Pixel") },
+        shizuku = shizuku, sharedRoot = { root }, openFile = { _, _ -> true }, trash = trash,
+    )
+
+    @Test fun deleteFilesAsksWithTheExactCountThenMovesThemToTheTrash() = runTest {
+        File(root, "DCIM/Screenshots").mkdirs()
+        val trashed = mutableListOf<File>()
+        val e = execDeleting { trashed += it; it.size }
+        val s = e.prepare(listOf(ToolCall("delete_files", mapOf("kind" to "screenshot"))), now).single() as Ready
+        assertTrue(s.needsConfirm)
+        assertTrue(s.description, s.description.contains("3 screenshots"))
+        assertTrue(trashed.isEmpty())
+        assertTrue(e.runAll(listOf(s)).single().startsWith("Moved 3 to the trash"))
+        assertEquals(3, trashed.size)
+    }
+
+    @Test fun deleteFilesWithNoKindOrWordsRefusesInsteadOfMatchingEverything() = runTest {
+        val e = execDeleting { error("must not run") }
+        assertTrue(e.prepare(listOf(ToolCall("delete_files", emptyMap())), now).single() is Unavailable)
+    }
+
+    @Test fun deleteFilesSaysWhenOnlySomeCouldBeMoved() = runTest {
+        val e = execDeleting { 2 }
+        val s = e.prepare(listOf(ToolCall("delete_files", mapOf("kind" to "screenshot"))), now).single() as Ready
+        assertTrue(e.runAll(listOf(s)).single().startsWith("Moved 2 of 3"))
+    }
+
+    @Test fun deleteFilesWithoutAccessAsksForAllFiles() = runTest {
+        access = false
+        val s = execDeleting { 0 }.prepare(listOf(ToolCall("delete_files", mapOf("kind" to "screenshot"))), now).single() as Unavailable
+        assertEquals(Manifest.permission.MANAGE_EXTERNAL_STORAGE, s.permission)
+    }
+
     @Test fun findFilesWithoutQueryListsByKind() = runTest {
         val s = one("find_files", "kind" to "image") as Ready
         assertFalse(s.needsConfirm)

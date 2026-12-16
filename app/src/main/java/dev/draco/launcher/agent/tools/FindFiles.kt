@@ -43,6 +43,7 @@ class FindFiles(
         sinceMs: Long? = null,
         untilMs: Long? = null,
         limit: Int = MAX_RESULTS,
+        maxLimit: Int = MAX_RESULTS,
     ): FindResult {
         if (!hasAccess()) return FindResult.NeedsPermission
         val base = root() ?: return FindResult.Found(emptyList())
@@ -60,7 +61,7 @@ class FindFiles(
             (untilMs?.let { " AND ${MediaColumns.DATE_MODIFIED} < ?" } ?: "")
         val args = (likes.map { "%${escapeLike(it)}%" } + folders.map { "${escapeLike(it)}/%" } + (mime?.second ?: emptyList()) +
             listOfNotNull(sinceMs?.let { (it / 1000).toString() }, untilMs?.let { (it / 1000).toString() })).toTypedArray()
-        val cap = limit.coerceIn(1, MAX_RESULTS)
+        val cap = limit.coerceIn(1, maxLimit)
         val out = ArrayList<FoundFile>()
         // The gate checks below still run: the query narrows rows, it doesn't vouch for them.
         query(selection, args)?.use { c ->
@@ -92,7 +93,7 @@ class FindFiles(
         )
         const val MAX_RESULTS = 10
         /** Rows the query returns at most (and so rows scanned). */
-        private const val MAX_SCANNED = 200
+        const val MAX_SCANNED = 200
 
         private fun escapeLike(s: String) = s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 

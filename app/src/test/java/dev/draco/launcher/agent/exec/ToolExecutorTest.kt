@@ -152,6 +152,26 @@ class ToolExecutorTest {
         assertEquals("on my way", i.getStringExtra("sms_body"))
     }
 
+    @Test fun emailNeedsConfirmAndOpensTheMailComposerWithTheDraft() = runTest {
+        handles(Intent.ACTION_SENDTO, "mailto")
+        val s = one("send_email", "to" to "boss@example.com", "subject" to "Late", "body" to "Running 10 min late") as Ready
+        assertTrue(s.needsConfirm)
+        assertEquals("Email boss@example.com: Late", s.description)
+        exec.runAll(listOf(s))
+        val i = nextStarted()
+        assertEquals(Intent.ACTION_SENDTO, i.action)
+        assertEquals("mailto", i.data!!.scheme)
+        assertEquals("boss@example.com", i.getStringArrayExtra(Intent.EXTRA_EMAIL)!!.single())
+        assertEquals("Late", i.getStringExtra(Intent.EXTRA_SUBJECT))
+        assertEquals("Running 10 min late", i.getStringExtra(Intent.EXTRA_TEXT))
+    }
+
+    @Test fun emailToANameWithNoStoredAddressAsksForTheAddress() = runTest {
+        handles(Intent.ACTION_SENDTO, "mailto")
+        val s = one("send_email", "to" to "Nobody", "body" to "hi") as Unavailable
+        assertTrue(s.message, s.message.contains("email address for Nobody"))
+    }
+
     @Test fun callFoundDialsWithoutConfirm() = runTest {
         shadowOf(app).grantPermissions(Manifest.permission.READ_CONTACTS)
         FakeContactsProvider.rows = listOf("Mom" to "+911")

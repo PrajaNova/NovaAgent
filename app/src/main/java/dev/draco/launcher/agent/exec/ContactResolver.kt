@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.provider.ContactsContract
 import android.provider.ContactsContract.CommonDataKinds.Phone
 import androidx.core.content.ContextCompat
 
@@ -42,6 +43,22 @@ class ContactResolver(context: Context) {
         // Same number stored twice (e.g. linked accounts) is not ambiguous.
         val distinct = chosen.distinctBy { it.number.filter { c -> c.isDigit() || c == '+' } }
         return if (distinct.size == 1) ContactLookup.Found(distinct[0]) else ContactLookup.Ambiguous(distinct)
+    }
+
+    /** The first email address stored for the contact called [name], or null (no permission, no match, no email). */
+    fun emailOf(name: String): String? {
+        val q = name.trim()
+        if (q.isEmpty() || ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+            return null
+        }
+        val uri = Uri.withAppendedPath(ContactsContract.CommonDataKinds.Email.CONTENT_FILTER_URI, Uri.encode(q))
+        return try {
+            ctx.contentResolver.query(uri, arrayOf(ContactsContract.CommonDataKinds.Email.ADDRESS), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0)?.takeIf { it.isNotBlank() } else null
+            }
+        } catch (_: SecurityException) {
+            null
+        }
     }
 
     private fun queryRows(query: String): List<ContactOption> {
