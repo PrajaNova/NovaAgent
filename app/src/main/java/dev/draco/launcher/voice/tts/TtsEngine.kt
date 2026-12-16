@@ -106,18 +106,37 @@ abstract class SherpaTtsEngine internal constructor(
             if (closed) throw TtsClosedException()
             cachedFailure?.let { throw it }
             withContext(dispatcher) {
-                val gen = generator ?: try {
-                    factory(dir, THREADS).also { generator = it; rate = it.sampleRate }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: TtsModelException) {
-                    cachedFailure = e
-                    throw e
-                } catch (e: Throwable) {
-                    throw TtsUnavailableException("Could not load voice: ${e.message}", e)
-                }
+                val gen = generator ?: loadGenerator()
                 gen.generate(text, speakerId, speed, onChunk)
             }
+        }
+    }
+
+    /** Loads the native model. Call with [lock] held, on [dispatcher]. */
+    private fun loadGenerator(): TtsGenerator = try {
+        factory(dir, THREADS).also { generator = it; rate = it.sampleRate }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: TtsModelException) {
+        cachedFailure = e
+        throw e
+    } catch (e: Throwable) {
+        throw TtsUnavailableException("Could not load voice: ${e.message}", e)
+    }
+
+    /**
+     * Loads the model now, so the first [synth] does not pay for it (several seconds for Kokoro). Best effort:
+     * a failure is not thrown (a permanent one is cached and shows up in [isUsable] and on the next [synth]).
+     */
+    suspend fun warmUp() {
+        try {
+            lock.withLock {
+                if (closed || cachedFailure != null || generator != null) return
+                withContext(dispatcher) { loadGenerator() }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
         }
     }
 

@@ -71,6 +71,29 @@ class TtsEngineTest {
     }
 
     @Test
+    fun warmUpLoadsTheModelOnceSoTheFirstSynthDoesNotPayForIt() = runBlocking<Unit> {
+        var loads = 0
+        val gen = FakeGen()
+        val tts = KokoroTts(dir(), 0, 1f, Dispatchers.Default) { _, _ -> loads++; gen }
+
+        tts.warmUp()
+        tts.warmUp()
+        assertEquals(1, loads)
+        assertEquals(24000, tts.sampleRate)
+
+        tts.synth("hi") { true }
+        assertEquals(1, loads)
+    }
+
+    @Test
+    fun warmUpFailureIsSwallowedAndSynthReportsIt() = runBlocking<Unit> {
+        val tts = KokoroTts(dir(), 0, 1f, Dispatchers.Default) { _, _ -> throw TtsModelException("nope", null) }
+        tts.warmUp() // must not throw: warming is best-effort
+        assertFalse(tts.isUsable)
+        assertThrows(TtsModelException::class.java) { runBlocking { tts.synth("hi") { true } } }
+    }
+
+    @Test
     fun missingModelIsCachedButTransientFailureIsNot() = runBlocking<Unit> {
         var calls = 0
         val tts = KokoroTts(dir(), 0, 1f, Dispatchers.Default) { _, _ -> calls++; throw OutOfMemoryError("x") }

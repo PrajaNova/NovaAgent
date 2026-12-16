@@ -491,6 +491,7 @@ class VoiceController internal constructor(
         _level.value = 0f
         if (clearMessage) _message.value = null
         _phase.value = VoicePhase.Listening
+        prewarmSpeech()
 
         listenJob = scope.launch {
             try {
@@ -1422,7 +1423,11 @@ class VoiceController internal constructor(
         speechPlayer.speakStreaming(flowOf(VOICE_PREVIEW_SAMPLE), maxSentences = 4, maxSeconds = 12f)
     }
 
-    private fun ensurePlayer(kokoroReadyDir: File, speakerId: Int, speed: Float, gapMs: Int): SpeechPlayer {
+    /**
+     * The English voice engine for [kokoroReadyDir]: reuses the loaded one and only switches voice or speed in
+     * place; builds a new engine when the model directory changes or the old one failed for good.
+     */
+    private fun ensureKokoro(kokoroReadyDir: File, speakerId: Int, speed: Float): TtsEngine {
         val engine = kokoro
         val modelChanged = kokoroDir != kokoroReadyDir || (engine as? SherpaTtsEngine)?.isUsable == false
         val voiceChanged = kokoroSpeakerId != speakerId || kokoroSpeed != speed
@@ -1440,6 +1445,23 @@ class VoiceController internal constructor(
             kokoroSpeakerId = speakerId
             kokoroSpeed = speed
         }
+        return checkNotNull(kokoro)
+    }
+
+    /**
+     * Loads the voice model in the background while the user is still talking, so the first reply is not
+     * delayed by a multi-second model load. Best effort and idempotent.
+     */
+    private fun prewarmSpeech() {
+        scope.launch {
+            val dir = models.ready(VoiceModelId.TTS_KOKORO_EN) ?: return@launch
+            val s = host?.currentSettings() ?: LauncherSettings()
+            (ensureKokoro(dir, s.voiceSpeakerId, s.voiceSpeed) as? SherpaTtsEngine)?.warmUp()
+        }
+    }
+
+    private fun ensurePlayer(kokoroReadyDir: File, speakerId: Int, speed: Float, gapMs: Int): SpeechPlayer {
+        ensureKokoro(kokoroReadyDir, speakerId, speed)
         if (systemTtsSpeed != speed) {
             val oldSys = systemTts
             systemTts = null

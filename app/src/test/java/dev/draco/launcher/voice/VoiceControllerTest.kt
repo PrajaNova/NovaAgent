@@ -342,6 +342,27 @@ class VoiceControllerTest {
     }
 
     @Test
+    fun startingToListenLoadsKokoroInTheBackgroundBeforeAnyReplyExists() = runTest(dispatcher) {
+        var modelLoads = 0
+        val gen = object : TtsGenerator {
+            override val sampleRate = 24000
+            override fun generate(text: String, speakerId: Int, speed: Float, onChunk: (FloatArray) -> Boolean) {
+                onChunk(FloatArray(240) { 0.1f })
+            }
+            override fun release() {}
+        }
+        val vc = controller(kokoroFactory = { dir, id, speed ->
+            KokoroTts(dir, id, speed, dispatcher) { _, _ -> modelLoads++; gen }
+        })
+
+        vc.tapMic(); runCurrent()
+
+        assertEquals("the voice model should be loaded while the user is still talking", 1, modelLoads)
+        vc.tapMic(); runCurrent()
+        assertEquals(1, modelLoads)
+    }
+
+    @Test
     fun tapToListeningToSpeechToThinkingToSpeakingToIdle() = runTest(dispatcher) {
         val host = FakeChatHost()
         val mic = FakeMic()
