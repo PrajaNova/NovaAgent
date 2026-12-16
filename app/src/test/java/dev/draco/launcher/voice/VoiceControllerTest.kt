@@ -1672,7 +1672,7 @@ class VoiceControllerTest {
     }
 
     @Test
-    fun talkModeUses6SentenceCapWhileSingleQuestionUses2SentenceCap() = runTest(dispatcher) {
+    fun talkModeUses6SentenceCapWhileSingleQuestionUses4SentenceCap() = runTest(dispatcher) {
         val host = FakeChatHost()
         val mic = FakeMic()
         val tts = FakeTtsEngine()
@@ -1680,12 +1680,12 @@ class VoiceControllerTest {
 
         val sevenSentences = "One. Two. Three. Four. Five. Six. Seven."
 
-        // Single-question mode: 2 sentences spoken
+        // Single-question mode: 4 sentences spoken
         vc.tapMic(); runCurrent()
         mic.emitSpeechAndSilence(); runCurrent()
         host.sendReply(1L, sevenSentences)
         runCurrent()
-        assertEquals(listOf("One.", "Two."), tts.spoken.toList())
+        assertEquals(listOf("One.", "Two.", "Three.", "Four."), tts.spoken.toList())
         tts.spoken.clear()
 
         // Talk mode: 6 sentences spoken
@@ -1894,13 +1894,13 @@ class VoiceControllerTest {
         val vc = controller(models = models, host = host, fallback = fallback)
         val seven = "One. Two. Three. Four. Five. Six. Seven."
 
-        // Single mode caps at 2 sentences
+        // Single mode caps at 4 sentences
         vc.tapMic(); runCurrent()
         fallback.deliverResult("one")
         runCurrent()
         host.sendReply(1L, seven)
         runCurrent()
-        assertEquals(listOf("One. Two."), fallback.spoken)
+        assertEquals(listOf("One. Two. Three. Four."), fallback.spoken)
         assertTrue(1L in host.moreOnScreenTurns)
         fallback.spoken.clear()
 

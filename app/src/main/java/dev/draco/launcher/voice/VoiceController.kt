@@ -1548,8 +1548,8 @@ class VoiceController internal constructor(
         const val TALK_SILENCE_TIMEOUT_MS = 20_000L
         const val THINKING_TIMEOUT_MS = 120_000L
         const val MAX_EMPTY_TALK_TRANSCRIPTS = 3
-        const val SINGLE_MAX_SENTENCES = 2
-        const val SINGLE_MAX_SECONDS = 20f
+        const val SINGLE_MAX_SENTENCES = 4
+        const val SINGLE_MAX_SECONDS = 30f
         const val TALK_MAX_SENTENCES = 6
         const val TALK_MAX_SECONDS = 45f
         const val PENDING_PERM_TIMEOUT_MS = 10_000L
