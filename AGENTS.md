@@ -4,7 +4,7 @@ Draco is a standalone Android app (Kotlin, Compose), no longer a launcher. The d
 
 ## Building a screen
 1. **Always download the screen again right before building it.** The owner keeps changing the design, so never build from an older copy:
-   `python3 scripts/stitch-dl.py 5` (screen number; no number downloads all). Files go to `.superpowers/sdd/draco-app/stitch/`, with the design system in `design.md`.
+   `python3 scripts/stitch-dl.py 5` (screen number such as `5` or `7e`; no number downloads all). Files go to the `designs/` folder in this repo, with the design system in `designs/design.md`. Read designs only from there, and never edit them by hand: change them in Stitch and download again.
 2. If the new copy changes a screen that is already built, update that screen too.
 3. Work on one screen at a time, on the `draco-app` branch. No worktrees.
 4. `agy` writes the code. Claude writes the brief, reviews, builds, and tests on the phone.

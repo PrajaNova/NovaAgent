@@ -1,4 +1,4 @@
-"""Downloads Stitch screens and the design system to .superpowers/sdd/draco-app/stitch (git-ignored).
+"""Downloads Stitch screens and the design system to designs/.
 
     python3 scripts/stitch-dl.py        every screen
     python3 scripts/stitch-dl.py 5 10b  only these screens
@@ -6,7 +6,7 @@
 The key (sticth_key) is read from .env and never printed.
 """
 import json,re,subprocess,os,sys,concurrent.futures as c
-R=os.path.dirname(os.path.dirname(os.path.abspath(__file__))); O=R+'/.superpowers/sdd/draco-app/stitch'; P='5691860027293433438'
+R=os.path.dirname(os.path.dirname(os.path.abspath(__file__))); O=R+'/designs'; P='5691860027293433438'
 K=re.search(r'^\s*(?:export\s+)?sticth_key\s*=\s*(.*)$',open(R+'/.env').read(),re.M).group(1).strip().strip('"\'')
 def call(n,a):
     r=subprocess.run(['curl','-sS','-m','60','-K','-','-H','Content-Type: application/json','-H','Accept: application/json, text/event-stream','-d',json.dumps({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":n,"arguments":a}}),'https://stitch.googleapis.com/mcp'],input=f'header = "X-Goog-Api-Key: {K}"\n',capture_output=True,text=True)
