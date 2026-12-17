@@ -30,12 +30,21 @@ class TaskScheduler(private val context: Context, private val dao: ScheduledTask
 
     suspend fun get(id: Long): ScheduledTask? = dao.get(id)
 
-    suspend fun add(task: ScheduledTask) = arm(task.copy(id = dao.insert(task)))
+    suspend fun add(task: ScheduledTask): Long = withContext(NonCancellable) {
+        val id = dao.insert(task)
+        arm(task.copy(id = id))
+        id
+    }
 
     // Closing the caller's screen after the DB write must not cancel updating or cancelling the alarm.
     suspend fun update(task: ScheduledTask) = withContext(NonCancellable) {
         dao.update(task)
         arm(task)
+    }
+
+    suspend fun setEnabled(id: Long, enabled: Boolean) = withContext(NonCancellable) {
+        dao.setEnabled(id, enabled)
+        dao.get(id)?.let(::arm)
     }
 
     suspend fun delete(id: Long) = withContext(NonCancellable) {
@@ -60,6 +69,10 @@ class TaskScheduler(private val context: Context, private val dao: ScheduledTask
     suspend fun armAll() = tasks.first().forEach(::arm)
 
     private fun arm(task: ScheduledTask) {
+        if (!task.enabled) {
+            alarms.cancel(alarmIntent(task.id))
+            return
+        }
         val at = task.nextRun(clock()).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
         if (alarms.canScheduleExactAlarms()) {
             alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, alarmIntent(task.id))

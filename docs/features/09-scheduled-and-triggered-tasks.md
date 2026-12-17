@@ -1,10 +1,11 @@
 # Feature 9: Scheduled and condition-triggered tasks
 
 Status: time-based tasks built (2026-12-16) in `schedule/` and `agent/tools/ScheduleTask.kt`. Conditions ("when the battery drops below 15%") are not built. The code differs from the idea below:
-- "Every morning at 7 give me my briefing" calls `schedule_task`, always with a card. The request is kept in the user's own words, without the time. List, run now and delete in Settings > Scheduled tasks.
+- "Every morning at 7 give me my briefing" calls `schedule_task`, always with a card. The request is kept in the user's own words, without the time. The Scheduled screen lists tasks, adds suggested ones, and turns them on or off; a task's page edits, runs or deletes it.
 - An exact alarm starts an expedited WorkManager job: WorkManager's own delay can be hours late on a phone left alone overnight.
 - A run is read-only by construction: the model gets **no tools**. Code reads the calendar, notes, notifications, battery or the web (by the words of the request) and the model only writes the answer. With tools, Gemma 4 E2B said "I will check your calendar..." and called none.
-- The answer is a notification. A failure (no memory, no model, over 150 s) is a notification too. A run missed while the phone is off is skipped.
+- The answer is a notification. A failure (no memory, no model, over 150 s) is a notification too. A run missed while the phone is off is skipped. A web search that finds nothing is tried once more, then the notification says so.
+- Adding, turning on or running a task asks for the notification permission first: without it Android drops the answer silently (seen 2026-12-17).
 - On the S22 Ultra: alarm to briefing in 8 s; two tasks in the same minute with the screen off in 37 s. Debug hook: `SpikeReceiver --es task "..."`.
 - Not checked: deep Doze overnight, and alarms after a reboot.
 

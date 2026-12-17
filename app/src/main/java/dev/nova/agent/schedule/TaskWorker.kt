@@ -17,6 +17,7 @@ import dev.nova.agent.agent.ToolCall
 import dev.nova.agent.agent.TurnEvent
 import dev.nova.agent.agent.exec.PreparedStep
 import dev.nova.agent.agent.exec.StepExecutor
+import dev.nova.agent.agent.exec.ToolTexts
 import dev.nova.agent.agent.tools.AgentTool
 import dev.nova.agent.agent.tools.DeviceInfoTool
 import dev.nova.agent.agent.tools.ListNotes
@@ -26,6 +27,7 @@ import dev.nova.agent.agent.tools.WebSearch
 import dev.nova.agent.brain.sanitizeMarkup
 import java.time.LocalDateTime
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 
 /** Runs one due [ScheduledTask] and shows the answer, or why there is none, as a notification. */
@@ -75,6 +77,7 @@ class TaskWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         const val KEY_ID = "id"
         const val CHANNEL_ID = "scheduled_tasks"
         const val TOO_SLOW = "This took too long, so I stopped. Open NovaAgent and ask me again."
+        const val NO_SEARCH = "The web search found nothing this time. Check the internet connection, or ask me again in NovaAgent."
         const val FAILED = "I couldn't do this. Open NovaAgent and ask me again."
 
         /** Android gives an expedited job about 3 minutes. */
@@ -90,11 +93,19 @@ class TaskWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
 suspend fun runUnattended(brain: PhoneTurns, tools: StepExecutor, request: String, now: LocalDateTime): String {
     // Nothing to work out, and the model claimed to have set a reminder instead of giving it.
     REMINDER.find(request)?.let { return it.groupValues[1].replaceFirstChar(Char::uppercase) }
-    val found = readsFor(request).map { call ->
-        val text = when (val step = tools.prepare(listOf(call), now).single()) {
-            is PreparedStep.Ready -> if (step.needsConfirm) null else tools.runAll(listOf(step)).single()
-            is PreparedStep.Unavailable -> step.message
-            is PreparedStep.ChooseContact -> null
+    suspend fun read(call: ToolCall): String? = when (val step = tools.prepare(listOf(call), now).single()) {
+        is PreparedStep.Ready -> if (step.needsConfirm) null else tools.runAll(listOf(step)).single()
+        is PreparedStep.Unavailable -> step.message
+        is PreparedStep.ChooseContact -> null
+    }
+    val reads = readsFor(request)
+    val found = reads.map { call ->
+        var text = read(call)
+        // A failed search also reads as "no results", and nobody is there to ask again: try once more, then say so.
+        if (text == ToolTexts.NO_RESULTS) {
+            delay(SEARCH_RETRY_MS)
+            text = read(call)
+            if (text == ToolTexts.NO_RESULTS && reads.size == 1) return TaskWorker.NO_SEARCH
         }
         "${call.tool}:\n${sanitizeMarkup(text.orEmpty()).take(MAX_READ_CHARS)}"
     }
@@ -111,6 +122,7 @@ suspend fun runUnattended(brain: PhoneTurns, tools: StepExecutor, request: Strin
 }
 
 private const val MAX_READ_CHARS = 800
+private const val SEARCH_RETRY_MS = 5_000L
 private val REMINDER = Regex("^(?:please\\s+)?remind\\s+me\\s+(?:to\\s+|that\\s+)?(.+)", RegexOption.IGNORE_CASE)
 private val MAIL = Regex("\\b(e-?mails?|g?mail|inbox)\\b", RegexOption.IGNORE_CASE)
 private val BRIEFING = Regex("\\b(briefing|brief me)\\b", RegexOption.IGNORE_CASE)

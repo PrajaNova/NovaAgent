@@ -11,13 +11,19 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.lifecycle.lifecycleScope
 import dev.nova.agent.agent.tools.ACCESSIBILITY_PERMISSION
 import dev.nova.agent.agent.tools.NOTIFICATION_ACCESS_PERMISSION
 import dev.nova.agent.agent.tools.SHIZUKU_PERMISSION
@@ -35,6 +41,7 @@ import dev.nova.agent.ui.models.AddModelScreen
 import dev.nova.agent.ui.models.ModelSettingsScreen
 import dev.nova.agent.ui.models.ModelsScreen
 import dev.nova.agent.ui.models.ModelsTab
+import dev.nova.agent.ui.onboarding.OnboardingScreen
 import dev.nova.agent.ui.settings.CustomiseScreen
 import dev.nova.agent.ui.settings.CustomiseTab
 import dev.nova.agent.ui.settings.LicensesScreen
@@ -46,7 +53,10 @@ import dev.nova.agent.ui.settings.SettingsScreen
 import dev.nova.agent.ui.settings.VoiceSettingsScreen
 import dev.nova.agent.ui.settings.openAccessibilitySettings
 import dev.nova.agent.ui.settings.openNotificationListenerSettings
+import dev.nova.agent.ui.theme.NovaColors
 import dev.nova.agent.ui.theme.NovaTheme
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private val vm: HomeViewModel by viewModels { HomeViewModel.Factory }
@@ -119,133 +129,149 @@ class MainActivity : ComponentActivity() {
             }
 
             NovaTheme(theme = Theme.BLACK, fontScale = state.settings.fontScale) {
-                if (backStack.isNotEmpty()) {
-                    BackHandler { pop() }
-                }
-                when (val route = backStack.lastOrNull()) {
-                    AppRoute.Settings -> SettingsScreen(
-                        settings = state.settings,
-                        repo = AppGraph.settingsRepository,
-                        onBack = ::pop,
-                        onOpenModels = { push(AppRoute.Models) },
-                        onOpenMemory = { push(AppRoute.Memory) },
-                        onOpenVoice = { push(AppRoute.VoiceSettings) },
-                        onOpenPhoneControls = { push(AppRoute.PhoneControls) },
-                        onOpenLicenses = { push(AppRoute.Licenses) },
-                    )
-                    AppRoute.Models -> ModelsScreen(
-                        selectedTab = modelsTab,
-                        onSelectTab = { modelsTab = it },
+                val onboardingDone by remember {
+                    AppGraph.settingsRepository.settings.map { it.onboardingDone }
+                }.collectAsState(initial = null)
+                when (onboardingDone) {
+                    null -> Box(Modifier.fillMaxSize().background(NovaColors.surface))
+                    false -> OnboardingScreen(
                         phoneBrain = AppGraph.phoneBrainSettings,
-                        voiceModels = AppGraph.modelManager,
-                        onBack = ::pop,
-                        onModelClick = { id -> push(AppRoute.ModelSettings(id)) },
-                        onAddModel = { push(AppRoute.AddModel) },
-                    )
-                    is AppRoute.ModelSettings -> ModelSettingsScreen(
-                        modelId = route.modelId,
-                        settings = state.settings,
-                        phoneBrain = AppGraph.phoneBrainSettings,
-                        onBrainOptions = AppGraph::setBrainOptions,
-                        onBack = ::pop,
-                    )
-                    AppRoute.AddModel -> AddModelScreen(
-                        phoneBrain = AppGraph.phoneBrainSettings,
-                        onBack = ::pop,
-                        onAdded = ::pop,
-                    )
-                    AppRoute.VoiceSettings -> VoiceSettingsScreen(
-                        settings = state.settings,
-                        repo = AppGraph.settingsRepository,
-                        onPreviewVoice = { s -> AppGraph.voiceController.previewVoice(s) },
-                        onBack = ::pop,
-                    )
-                    AppRoute.Memory -> MemoryScreen(
-                        memory = AppGraph.memory,
-                        onBack = ::pop,
-                    )
-                    AppRoute.PhoneControls -> PhoneControlsScreen(
-                        onBack = ::pop,
-                    )
-                    AppRoute.Licenses -> LicensesScreen(
-                        onBack = ::pop,
-                    )
-                    AppRoute.Library -> LibraryScreen(
-                        content = LibraryContent(),
-                        onMenu = ::popToMenu,
-                        onCreateSomething = ::popToChat,
-                    )
-                    AppRoute.Assistants -> AssistantsScreen(
-                        onMenu = ::popToMenu,
-                    )
-                    AppRoute.Notebook -> NotebookScreen(
-                        title = "New notebook",
-                        onBack = ::pop,
-                    )
-                    AppRoute.Customise -> CustomiseScreen(
-                        selectedTab = customiseTab,
-                        onSelectTab = { customiseTab = it },
-                        skills = AppGraph.skills.skills,
-                        onMenu = ::popToMenu,
-                        onOpenPhoneControls = { push(AppRoute.PhoneControls) },
-                    )
-                    AppRoute.Scheduled -> ScheduledScreen(
-                        tasks = AppGraph.taskScheduler,
-                        onMenu = ::popToMenu,
-                        onTaskClick = { id -> push(AppRoute.ScheduledTask(id)) },
-                        onAskNova = ::popToChat,
-                    )
-                    is AppRoute.ScheduledTask -> ScheduledTaskScreen(
-                        taskId = route.taskId,
-                        tasks = AppGraph.taskScheduler,
-                        onBack = ::pop,
-                    )
-                    null -> HomeScreen(
-                        vm = vm,
-                        phoneBrain = AppGraph.phoneBrainSettings,
-                        voiceProvider = { AppGraph.voiceController },
-                        voiceIfCreated = AppGraph::voiceControllerIfCreated,
-                        onOpenSettings = { push(AppRoute.Settings) },
-                        onOpenModels = {
-                            modelsTab = ModelsTab.Chat
-                            push(AppRoute.Models)
-                        },
-                        onOpenModelSettings = { id -> push(AppRoute.ModelSettings(id)) },
-                        onOpenLibrary = { push(AppRoute.Library) },
-                        onOpenAssistants = { push(AppRoute.Assistants) },
-                        onOpenScheduled = { push(AppRoute.Scheduled) },
-                        onOpenCustomise = {
-                            customiseTab = CustomiseTab.Connectors
-                            push(AppRoute.Customise)
-                        },
-                        onOpenNotebook = { push(AppRoute.Notebook) },
-                        openSidebarInitially = openSidebarOnHome,
-                        newScan = AppGraph.attachments::newScan,
-                        onRequestPermission = { turnId, permission ->
-                            when (permission) {
-                                SHIZUKU_PERMISSION -> AppGraph.shizuku.requestPermission { granted ->
-                                    vm.onPermissionResult(turnId, granted)
-                                }
-                                // A Settings page, not a runtime dialog: the card ends with its message; ask again after.
-                                Manifest.permission.MANAGE_EXTERNAL_STORAGE -> {
-                                    openManageAllFiles(this@MainActivity)
-                                    vm.onPermissionResult(turnId, false)
-                                }
-                                ACCESSIBILITY_PERMISSION -> {
-                                    openAccessibilitySettings(this@MainActivity)
-                                    vm.onPermissionResult(turnId, false)
-                                }
-                                NOTIFICATION_ACCESS_PERMISSION -> {
-                                    openNotificationListenerSettings(this@MainActivity)
-                                    vm.onPermissionResult(turnId, false)
-                                }
-                                else -> {
-                                    pendingPermissionTurnId = turnId
-                                    permissionLauncher.launch(permission)
-                                }
+                        onFinish = {
+                            lifecycleScope.launch {
+                                AppGraph.settingsRepository.setOnboardingDone(true)
                             }
                         },
                     )
+                    true -> {
+                        if (backStack.isNotEmpty()) {
+                            BackHandler { pop() }
+                        }
+                        when (val route = backStack.lastOrNull()) {
+                            AppRoute.Settings -> SettingsScreen(
+                                settings = state.settings,
+                                repo = AppGraph.settingsRepository,
+                                onBack = ::pop,
+                                onOpenModels = { push(AppRoute.Models) },
+                                onOpenMemory = { push(AppRoute.Memory) },
+                                onOpenVoice = { push(AppRoute.VoiceSettings) },
+                                onOpenPhoneControls = { push(AppRoute.PhoneControls) },
+                                onOpenLicenses = { push(AppRoute.Licenses) },
+                            )
+                            AppRoute.Models -> ModelsScreen(
+                                selectedTab = modelsTab,
+                                onSelectTab = { modelsTab = it },
+                                phoneBrain = AppGraph.phoneBrainSettings,
+                                voiceModels = AppGraph.modelManager,
+                                onBack = ::pop,
+                                onModelClick = { id -> push(AppRoute.ModelSettings(id)) },
+                                onAddModel = { push(AppRoute.AddModel) },
+                            )
+                            is AppRoute.ModelSettings -> ModelSettingsScreen(
+                                modelId = route.modelId,
+                                settings = state.settings,
+                                phoneBrain = AppGraph.phoneBrainSettings,
+                                onBrainOptions = AppGraph::setBrainOptions,
+                                onBack = ::pop,
+                            )
+                            AppRoute.AddModel -> AddModelScreen(
+                                phoneBrain = AppGraph.phoneBrainSettings,
+                                onBack = ::pop,
+                                onAdded = ::pop,
+                            )
+                            AppRoute.VoiceSettings -> VoiceSettingsScreen(
+                                settings = state.settings,
+                                repo = AppGraph.settingsRepository,
+                                onPreviewVoice = { s -> AppGraph.voiceController.previewVoice(s) },
+                                onBack = ::pop,
+                            )
+                            AppRoute.Memory -> MemoryScreen(
+                                memory = AppGraph.memory,
+                                onBack = ::pop,
+                            )
+                            AppRoute.PhoneControls -> PhoneControlsScreen(
+                                onBack = ::pop,
+                            )
+                            AppRoute.Licenses -> LicensesScreen(
+                                onBack = ::pop,
+                            )
+                            AppRoute.Library -> LibraryScreen(
+                                content = LibraryContent(),
+                                onMenu = ::popToMenu,
+                                onCreateSomething = ::popToChat,
+                            )
+                            AppRoute.Assistants -> AssistantsScreen(
+                                onMenu = ::popToMenu,
+                            )
+                            AppRoute.Notebook -> NotebookScreen(
+                                title = "New notebook",
+                                onBack = ::pop,
+                            )
+                            AppRoute.Customise -> CustomiseScreen(
+                                selectedTab = customiseTab,
+                                onSelectTab = { customiseTab = it },
+                                skills = AppGraph.skills.skills,
+                                onMenu = ::popToMenu,
+                                onOpenPhoneControls = { push(AppRoute.PhoneControls) },
+                            )
+                            AppRoute.Scheduled -> ScheduledScreen(
+                                tasks = AppGraph.taskScheduler,
+                                onMenu = ::popToMenu,
+                                onTaskClick = { id -> push(AppRoute.ScheduledTask(id)) },
+                                onAskNova = ::popToChat,
+                            )
+                            is AppRoute.ScheduledTask -> ScheduledTaskScreen(
+                                taskId = route.taskId,
+                                tasks = AppGraph.taskScheduler,
+                                onBack = ::pop,
+                            )
+                            null -> HomeScreen(
+                                vm = vm,
+                                phoneBrain = AppGraph.phoneBrainSettings,
+                                voiceProvider = { AppGraph.voiceController },
+                                voiceIfCreated = AppGraph::voiceControllerIfCreated,
+                                onOpenSettings = { push(AppRoute.Settings) },
+                                onOpenModels = {
+                                    modelsTab = ModelsTab.Chat
+                                    push(AppRoute.Models)
+                                },
+                                onOpenModelSettings = { id -> push(AppRoute.ModelSettings(id)) },
+                                onOpenLibrary = { push(AppRoute.Library) },
+                                onOpenAssistants = { push(AppRoute.Assistants) },
+                                onOpenScheduled = { push(AppRoute.Scheduled) },
+                                onOpenCustomise = {
+                                    customiseTab = CustomiseTab.Connectors
+                                    push(AppRoute.Customise)
+                                },
+                                onOpenNotebook = { push(AppRoute.Notebook) },
+                                openSidebarInitially = openSidebarOnHome,
+                                newScan = AppGraph.attachments::newScan,
+                                onRequestPermission = { turnId, permission ->
+                                    when (permission) {
+                                        SHIZUKU_PERMISSION -> AppGraph.shizuku.requestPermission { granted ->
+                                            vm.onPermissionResult(turnId, granted)
+                                        }
+                                        // A Settings page, not a runtime dialog: the card ends with its message; ask again after.
+                                        Manifest.permission.MANAGE_EXTERNAL_STORAGE -> {
+                                            openManageAllFiles(this@MainActivity)
+                                            vm.onPermissionResult(turnId, false)
+                                        }
+                                        ACCESSIBILITY_PERMISSION -> {
+                                            openAccessibilitySettings(this@MainActivity)
+                                            vm.onPermissionResult(turnId, false)
+                                        }
+                                        NOTIFICATION_ACCESS_PERMISSION -> {
+                                            openNotificationListenerSettings(this@MainActivity)
+                                            vm.onPermissionResult(turnId, false)
+                                        }
+                                        else -> {
+                                            pendingPermissionTurnId = turnId
+                                            permissionLauncher.launch(permission)
+                                        }
+                                    }
+                                },
+                            )
+                        }
+                    }
                 }
             }
         }

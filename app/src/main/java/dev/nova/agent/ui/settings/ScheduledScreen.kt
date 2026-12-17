@@ -1,5 +1,12 @@
 package dev.nova.agent.ui.settings
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -16,33 +23,61 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import dev.nova.agent.schedule.ScheduledTask
 import dev.nova.agent.schedule.TaskScheduler
 import dev.nova.agent.ui.glass.GlassIcons
 import dev.nova.agent.ui.models.AskNovaBarButton
 import dev.nova.agent.ui.models.CardCornerShape
-import dev.nova.agent.ui.models.NovaSwitch
 import dev.nova.agent.ui.models.ModelsHeader
 import dev.nova.agent.ui.models.ModelsScaffold
+import dev.nova.agent.ui.models.NovaDialog
+import dev.nova.agent.ui.models.NovaSwitch
 import dev.nova.agent.ui.theme.NovaColors
 import dev.nova.agent.ui.theme.NovaType
+import kotlinx.coroutines.launch
 
 private data class SuggestedTask(
     val title: String,
     val description: String,
+    val request: String,
+    val time: String,
+    val days: String,
 )
 
 private val SUGGESTED_TASKS = listOf(
-    SuggestedTask("News digest", "Get a daily summary on topics you follow."),
-    SuggestedTask("Study quiz", "Test your knowledge with daily practice questions."),
-    SuggestedTask("Weekly meal plan", "Set up a weekly meal plan and shopping list."),
+    SuggestedTask(
+        title = "News digest",
+        description = "Get a daily summary of the top news.",
+        request = "Search the web for the top world news",
+        time = "08:00",
+        days = "daily",
+    ),
+    SuggestedTask(
+        title = "Study quiz",
+        description = "Test your knowledge with daily practice questions.",
+        request = "Quiz me with three general knowledge questions, and put the answers at the end",
+        time = "18:00",
+        days = "daily",
+    ),
+    SuggestedTask(
+        title = "Weekly meal plan",
+        description = "Set up a weekly meal plan and shopping list.",
+        request = "Plan dinners for the week and write a shopping list",
+        time = "10:00",
+        days = "sunday",
+    ),
 )
 
 @Composable
@@ -53,6 +88,9 @@ internal fun ScheduledScreen(
     onAskNova: () -> Unit,
 ) {
     val scheduled by remember(tasks) { tasks.tasks }.collectAsState(initial = null)
+    val scope = rememberCoroutineScope()
+    val gate = rememberNotificationGate()
+    var addingSuggestion by remember { mutableStateOf(false) }
 
     ModelsScaffold {
         ModelsHeader(
@@ -107,20 +145,54 @@ internal fun ScheduledScreen(
                         ScheduledTaskRow(
                             task = task,
                             onClick = { onTaskClick(task.id) },
+                            onToggle = { enabled ->
+                                if (enabled) {
+                                    gate { scope.launch { tasks.setEnabled(task.id, true) } }
+                                } else {
+                                    scope.launch { tasks.setEnabled(task.id, false) }
+                                }
+                            },
                         )
                     }
                 }
             }
 
-            item(key = "suggested_header") {
-                SettingsSectionLabel(
-                    title = "Suggested",
-                    modifier = Modifier.padding(top = 8.dp),
-                )
-            }
+            val existingRequests = loaded.orEmpty().map { it.request }.toSet()
+            val visibleSuggestions = SUGGESTED_TASKS.filter { it.request !in existingRequests }
+            if (visibleSuggestions.isNotEmpty()) {
+                item(key = "suggested_header") {
+                    SettingsSectionLabel(
+                        title = "Suggested",
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                }
 
-            items(SUGGESTED_TASKS, key = { it.title }) { suggested ->
-                SuggestedTaskCard(suggested)
+                items(visibleSuggestions, key = { it.title }) { suggested ->
+                    SuggestedTaskCard(
+                        suggested = suggested,
+                        enabled = !addingSuggestion,
+                        onAdd = {
+                            gate {
+                                if (addingSuggestion) return@gate
+                                addingSuggestion = true
+                                scope.launch {
+                                    try {
+                                        val newId = tasks.add(
+                                            ScheduledTask(
+                                                request = suggested.request,
+                                                time = suggested.time,
+                                                days = suggested.days,
+                                            ),
+                                        )
+                                        onTaskClick(newId)
+                                    } finally {
+                                        addingSuggestion = false
+                                    }
+                                }
+                            }
+                        },
+                    )
+                }
             }
         }
 
@@ -138,6 +210,7 @@ internal fun ScheduledScreen(
 private fun ScheduledTaskRow(
     task: ScheduledTask,
     onClick: () -> Unit,
+    onToggle: (Boolean) -> Unit,
 ) {
     Row(
         Modifier
@@ -165,16 +238,19 @@ private fun ScheduledTaskRow(
             )
         }
         NovaSwitch(
-            checked = true,
-            onCheckedChange = {},
+            checked = task.enabled,
+            onCheckedChange = onToggle,
             contentDescription = "Toggle ${task.request}",
-            enabled = false,
         )
     }
 }
 
 @Composable
-private fun SuggestedTaskCard(suggested: SuggestedTask) {
+private fun SuggestedTaskCard(
+    suggested: SuggestedTask,
+    enabled: Boolean,
+    onAdd: () -> Unit,
+) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -203,8 +279,52 @@ private fun SuggestedTaskCard(suggested: SuggestedTask) {
         HeaderIconButton(
             icon = GlassIcons.Plus,
             contentDescription = "Add ${suggested.title}",
-            enabled = false,
-            onClick = {},
+            enabled = enabled,
+            onClick = onAdd,
         )
+    }
+}
+
+@Composable
+internal fun rememberNotificationGate(): (action: () -> Unit) -> Unit {
+    val context = LocalContext.current
+    var pendingAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var showDialog by remember { mutableStateOf(false) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val action = pendingAction
+        pendingAction = null
+        if (granted) action?.invoke() else showDialog = true
+    }
+
+    if (showDialog) {
+        NovaDialog(
+            title = "Turn on notifications",
+            message = "Scheduled answers arrive as notifications.",
+            onDismiss = { showDialog = false },
+            dismissText = "Cancel",
+            confirmText = "Open settings",
+            onConfirm = {
+                showDialog = false
+                context.startActivity(
+                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+            },
+        )
+    }
+
+    return remember(context, launcher) {
+        { action ->
+            val granted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+            if (granted) {
+                action()
+            } else {
+                pendingAction = action
+                launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
     }
 }

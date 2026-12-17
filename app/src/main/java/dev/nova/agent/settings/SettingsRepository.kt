@@ -52,6 +52,7 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
         val voiceListenSensitivity = stringPreferencesKey("voice_listen_sensitivity")
         val voiceNoiseReduction = booleanPreferencesKey("voice_noise_reduction")
         val talkHintShown = booleanPreferencesKey("talk_hint_shown")
+        val onboardingDone = booleanPreferencesKey("onboarding_done")
         val brainContext = intPreferencesKey("brain_context_tokens")
         val brainCpu = booleanPreferencesKey("brain_cpu")
         val brainTemperature = floatPreferencesKey("brain_temperature")
@@ -75,6 +76,7 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
             voiceListenSensitivity = p[Keys.voiceListenSensitivity] ?: "NORMAL",
             voiceNoiseReduction = p[Keys.voiceNoiseReduction] ?: true,
             talkHintShown = p[Keys.talkHintShown] ?: false,
+            onboardingDone = p[Keys.onboardingDone] ?: false,
             brain = LlmOptions(
                 contextTokens = p[Keys.brainContext]?.takeIf { it in LlmOptions.CONTEXT_CHOICES } ?: LlmOptions.DEFAULT_CONTEXT_TOKENS,
                 cpu = p[Keys.brainCpu] ?: false,
@@ -143,6 +145,7 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
         }
     }
     suspend fun setTalkHintShown(shown: Boolean) { edit { it[Keys.talkHintShown] = shown } }
+    suspend fun setOnboardingDone(done: Boolean) { edit { it[Keys.onboardingDone] = done } }
 
     /** null returns to the built-in backdrop. */
     suspend fun setBackgroundUri(uri: String?) {

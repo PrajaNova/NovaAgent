@@ -455,7 +455,9 @@ object AppGraph {
         )
         taskScheduler = TaskScheduler(
             app,
-            Room.databaseBuilder(app, ScheduledTaskDb::class.java, "tasks.db").build().dao(),
+            Room.databaseBuilder(app, ScheduledTaskDb::class.java, "tasks.db")
+                .addMigrations(ScheduledTaskDb.MIGRATION_1_2)
+                .build().dao(),
             clock = { LocalDateTime.now() },
         )
         schedulerFactory = lazy { ReminderScheduler(WorkManager.getInstance(app)) }

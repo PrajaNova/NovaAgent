@@ -72,6 +72,7 @@ internal fun ScheduledTaskScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val gate = rememberNotificationGate()
     val allTasks by remember(tasks) { tasks.tasks }.collectAsState(initial = null)
     val task = allTasks?.firstOrNull { it.id == taskId }
 
@@ -219,12 +220,14 @@ internal fun ScheduledTaskScreen(
                     NovaPillButton(
                         text = "Run now",
                         onClick = {
-                            tasks.runNow(task.id)
-                            Toast.makeText(
-                                context,
-                                "Running. The answer will be a notification.",
-                                Toast.LENGTH_SHORT,
-                            ).show()
+                            gate {
+                                tasks.runNow(task.id)
+                                Toast.makeText(
+                                    context,
+                                    "Running. The answer will be a notification.",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
                         },
                         style = NovaButtonStyle.Outlined,
                         enabled = !hasChanges && !busy,

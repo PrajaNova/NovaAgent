@@ -1,5 +1,6 @@
 package dev.nova.agent.schedule
 
+import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
@@ -8,6 +9,8 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.RoomDatabase
 import androidx.room.Update
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import java.time.DayOfWeek
 import java.time.LocalDateTime
 import java.time.LocalTime
@@ -20,6 +23,7 @@ data class ScheduledTask(
     val request: String,
     val time: String,
     val days: String,
+    @ColumnInfo(defaultValue = "1") val enabled: Boolean = true,
 ) {
     /** The first run strictly after [now]. */
     fun nextRun(now: LocalDateTime): LocalDateTime {
@@ -49,7 +53,8 @@ data class ScheduledTask(
                     }
                 }
             }
-            return "$prefix at $time"
+            val base = "$prefix at $time"
+            return if (enabled) base else "$base · Off"
         }
 
     companion object {
@@ -105,9 +110,20 @@ interface ScheduledTaskDao {
 
     @Query("DELETE FROM tasks WHERE id = :id")
     suspend fun delete(id: Long)
+
+    @Query("UPDATE tasks SET enabled = :enabled WHERE id = :id")
+    suspend fun setEnabled(id: Long, enabled: Boolean)
 }
 
-@Database(entities = [ScheduledTask::class], version = 1, exportSchema = false)
+@Database(entities = [ScheduledTask::class], version = 2, exportSchema = false)
 abstract class ScheduledTaskDb : RoomDatabase() {
     abstract fun dao(): ScheduledTaskDao
+
+    companion object {
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE tasks ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1")
+            }
+        }
+    }
 }
