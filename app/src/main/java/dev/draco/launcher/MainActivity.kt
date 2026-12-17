@@ -93,6 +93,7 @@ class MainActivity : ComponentActivity() {
                 } else {
                     HomeScreen(
                         vm = vm,
+                        phoneBrain = AppGraph.phoneBrainSettings,
                         voiceProvider = { AppGraph.voiceController },
                         voiceIfCreated = AppGraph::voiceControllerIfCreated,
                         onOpenSettings = { showSettings = true },
