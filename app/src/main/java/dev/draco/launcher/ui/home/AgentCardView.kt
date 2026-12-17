@@ -56,6 +56,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -646,6 +647,7 @@ private fun AnswerActionsRow(
     val context = LocalContext.current
     var copyTick by remember(rawText) { mutableIntStateOf(0) }
     val copied = copyTick > 0
+    var redoMenuOpen by remember(rawText) { mutableStateOf(false) }
 
     LaunchedEffect(copyTick) {
         if (copyTick > 0) {
@@ -670,7 +672,20 @@ private fun AnswerActionsRow(
             ) {
                 ActionIconButton(GlassIcons.ThumbUp, "Good response", buttonWidth, enabled = false)
                 ActionIconButton(GlassIcons.ThumbDown, "Bad response", buttonWidth, enabled = false)
-                ActionIconButton(GlassIcons.Refresh, "Redo response", buttonWidth, enabled = false)
+                Box {
+                    ActionIconButton(
+                        icon = GlassIcons.Refresh,
+                        contentDescription = "Redo response",
+                        width = buttonWidth,
+                        onClickLabel = if (redoMenuOpen) "Close redo menu" else "Open redo menu",
+                        expanded = redoMenuOpen,
+                        onClick = { redoMenuOpen = !redoMenuOpen },
+                    )
+                    RedoMenu(
+                        expanded = redoMenuOpen,
+                        onDismiss = { redoMenuOpen = false },
+                    )
+                }
                 ActionIconButton(
                     icon = GlassIcons.Share,
                     contentDescription = "Share response",
@@ -706,16 +721,19 @@ private fun ActionIconButton(
     width: Dp,
     enabled: Boolean = true,
     announcePolite: Boolean = false,
+    onClickLabel: String? = null,
+    expanded: Boolean? = null,
     onClick: () -> Unit = {},
 ) {
     Box(
         modifier = Modifier
             .size(width = width, height = 48.dp)
             .clip(CircleShape)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .clickable(enabled = enabled, role = Role.Button, onClickLabel = onClickLabel, onClick = onClick)
             .semantics {
                 this.contentDescription = contentDescription
                 if (announcePolite) liveRegion = LiveRegionMode.Polite
+                if (expanded != null) stateDescription = if (expanded) "Expanded" else "Collapsed"
             },
         contentAlignment = Alignment.Center,
     ) {
@@ -733,7 +751,7 @@ private fun Context.copyPlainText(text: String) {
     cm.setPrimaryClip(ClipData.newPlainText("Response", text))
 }
 
-private fun Context.shareText(text: String) {
+internal fun Context.shareText(text: String) {
     val send = Intent(Intent.ACTION_SEND).apply {
         type = "text/plain"
         putExtra(Intent.EXTRA_TEXT, text)
