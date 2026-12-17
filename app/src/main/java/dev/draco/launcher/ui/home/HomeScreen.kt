@@ -30,11 +30,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -60,6 +63,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
@@ -209,7 +213,7 @@ fun HomeScreen(
     BackHandler(enabled = talkMode) { voice?.endTalkMode() }
 
     Box(Modifier.fillMaxSize().background(DracoColors.surface)) {
-        if (state.thread.isEmpty()) {
+        if (state.thread.isEmpty() && !state.composerOpen) {
             Box(
                 Modifier
                     .align(Alignment.BottomCenter)
@@ -304,6 +308,15 @@ private fun HomeContent(
     val closeComposer by rememberUpdatedState(onCloseComposer)
     val g = LocalGlass.current
     val listState = rememberLazyListState()
+    var attachMenu by remember { mutableStateOf(false) }
+    val showSuggestions = state.composerOpen &&
+        state.thread.isEmpty() &&
+        input.text.isBlank() &&
+        voicePhase == VoicePhase.Idle &&
+        !attachMenu &&
+        !state.attaching &&
+        state.attachment == null &&
+        state.attachError == null
 
     // Follow the bottom of the thread while a reply streams, unless the user dragged up to read.
     var followBottom by remember { mutableStateOf(true) }
@@ -387,15 +400,24 @@ private fun HomeContent(
                     .weight(1f)
                     .fillMaxWidth()
                     .padding(horizontal = 24.dp),
-                contentAlignment = Alignment.Center,
+                contentAlignment = if (showSuggestions) Alignment.BottomCenter else Alignment.Center,
             ) {
-                Text(
-                    "What can I help with?",
-                    style = DracoType.headlineLg,
-                    color = DracoColors.onSurface,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.semantics { heading() },
-                )
+                if (showSuggestions) {
+                    SuggestionList(
+                        onSelect = { prompt -> input.setTextAndPlaceCursorAtEnd(prompt) },
+                        modifier = Modifier
+                            .padding(bottom = 16.dp)
+                            .verticalScroll(rememberScrollState()),
+                    )
+                } else if (!state.composerOpen) {
+                    Text(
+                        "What can I help with?",
+                        style = DracoType.headlineLg,
+                        color = DracoColors.onSurface,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.semantics { heading() },
+                    )
+                }
             }
         }
 
@@ -415,7 +437,6 @@ private fun HomeContent(
                 modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 8.dp),
             )
         }
-        var attachMenu by remember { mutableStateOf(false) }
         AttachRow(
             state = state,
             menuOpen = attachMenu,
@@ -520,6 +541,55 @@ private fun TemporaryChatIcon(tint: Color, modifier: Modifier = Modifier) {
     Canvas(modifier) {
         scale(scaleX = size.width / 24f, scaleY = size.height / 24f, pivot = Offset.Zero) {
             drawPath(path = path, color = tint, style = TemporaryChatStroke)
+        }
+    }
+}
+
+private data class PromptSuggestion(
+    val icon: ImageVector,
+    val label: String,
+    val prompt: String,
+)
+
+private val PROMPT_SUGGESTIONS = listOf(
+    PromptSuggestion(GlassIcons.Widgets, "Make a widget", "Make a widget that "),
+    PromptSuggestion(GlassIcons.Image, "Create an image", "Create an image of "),
+    PromptSuggestion(GlassIcons.Search, "Research a topic", "Research "),
+    PromptSuggestion(GlassIcons.Calendar, "Plan my day", "Plan my day"),
+)
+
+@Composable
+private fun SuggestionList(
+    onSelect: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        for (item in PROMPT_SUGGESTIONS) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 48.dp)
+                    .clip(RoundedCornerShape(28.dp))
+                    .clickable(role = Role.Button) { onSelect(item.prompt) }
+                    .padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    item.icon,
+                    contentDescription = null,
+                    tint = DracoColors.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(16.dp))
+                Text(
+                    item.label,
+                    style = DracoType.bodyLg,
+                    color = DracoColors.onSurface,
+                )
+            }
         }
     }
 }

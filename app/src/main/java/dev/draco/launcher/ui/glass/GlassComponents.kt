@@ -139,6 +139,19 @@ object GlassIcons {
         "M9,16.17 L4.83,12 L3.41,13.41 L9,19 L21,7 L19.59,5.59 Z",
     )
     val Plus: ImageVector = strokeIcon("M12,5 V19 M5,12 H19")
+    val ArrowUp: ImageVector = strokeIcon("M12,19 V5 M6,11 L12,5 L18,11")
+    val Widgets: ImageVector = strokeIcon(
+        "M4,4 H10 V10 H4 Z M4,14 H10 V20 H4 Z M14,14 H20 V20 H14 Z M17,2.75 L21.25,7 L17,11.25 L12.75,7 Z",
+    )
+    val Image: ImageVector = strokeIcon(
+        "M5,3 H19 A2,2 0 0,1 21,5 V19 A2,2 0 0,1 19,21 H5 A2,2 0 0,1 3,19 V5 A2,2 0 0,1 5,3 Z " +
+            "M7,8.5 A1.5,1.5 0 1,1 10,8.5 A1.5,1.5 0 1,1 7,8.5 Z M21,16 L15.5,10.5 L6,21",
+    )
+    val Search: ImageVector = strokeIcon("M18,11 A7,7 0 1,1 4,11 A7,7 0 1,1 18,11 Z M16,16 L20.5,20.5")
+    val Calendar: ImageVector = strokeIcon(
+        "M5,5 H19 A2,2 0 0,1 21,7 V19 A2,2 0 0,1 19,21 H5 A2,2 0 0,1 3,19 V7 A2,2 0 0,1 5,5 Z " +
+            "M8,3 V7 M16,3 V7 M3,10 H21",
+    )
     val Close: ImageVector = icon(
         "M19,6.41 L17.59,5 L12,10.59 L6.41,5 L5,6.41 L10.59,12 L5,17.59 L6.41,19 L12,13.41 L17.59,19 L19,17.59 L13.41,12 Z",
     )
