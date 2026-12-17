@@ -11,3 +11,6 @@ build/
 __pycache__/
 app/libs/*.aar
 /designs/
+/app/reports/
+.avm.json
+.avm.json.lock

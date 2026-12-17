@@ -1,7 +1,0 @@
-{
-	"aliases": {
-		"claude-p": "CLAUDE_CONFIG_DIR=~/.claude-personal claude"
-	},
-	"env": {},
-	"tools": {}
-}
