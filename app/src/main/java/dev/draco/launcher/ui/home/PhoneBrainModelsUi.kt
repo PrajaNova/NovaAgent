@@ -40,6 +40,7 @@ import dev.draco.launcher.brain.models.TokenChange
 import dev.draco.launcher.ui.glass.GlassCard
 import dev.draco.launcher.ui.glass.GlassChip
 import dev.draco.launcher.ui.glass.PillButton
+import dev.draco.launcher.ui.models.PhoneBrainPromptDialog
 import dev.draco.launcher.ui.theme.LocalGlass
 import kotlinx.coroutines.launch
 
@@ -51,7 +52,6 @@ internal fun PhoneBrainModelList(phoneBrain: PhoneBrainSettings) {
     val g = LocalGlass.current
     val rows by phoneBrain.rows.collectAsState()
     val status by phoneBrain.status.collectAsState()
-    val prompt by phoneBrain.prompt.collectAsState()
     val notice by phoneBrain.notice.collectAsState()
     var adding by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<ModelRowUi?>(null) }
@@ -76,10 +76,7 @@ internal fun PhoneBrainModelList(phoneBrain: PhoneBrainSettings) {
         }
     }
 
-    prompt?.let { p ->
-        val name = rows.firstOrNull { it.model.id == p.modelId() }?.model?.name.orEmpty()
-        PhoneBrainPromptDialog(p, name, phoneBrain)
-    }
+    PhoneBrainPromptDialog(phoneBrain)
     if (adding) AddModelDialog(phoneBrain, onDone = { adding = false })
     editing?.let { row -> EditModelDialog(row, phoneBrain, onDone = { editing = null }) }
 }
@@ -148,37 +145,6 @@ private fun stateLabel(row: ModelRow): String = when (row) {
 private fun memoryLabel(row: ModelRowUi): String? {
     row.model.measuredPeakBytes?.let { return "Used ${formatGb(it)} GB last time" }
     return row.memoryNeedBytes?.let { "Needs about ${formatGb(it)} GB free" }
-}
-
-private fun PhoneBrainPrompt.modelId(): String? = when (this) {
-    PhoneBrainPrompt.LowSpace -> null
-    is PhoneBrainPrompt.MaybeTooBig -> id
-    is PhoneBrainPrompt.MeteredWarning -> id
-    is PhoneBrainPrompt.ConfirmRemove -> id
-}
-
-@Composable
-private fun PhoneBrainPromptDialog(p: PhoneBrainPrompt, name: String, phoneBrain: PhoneBrainSettings) {
-    val (title, message) = when (p) {
-        PhoneBrainPrompt.LowSpace -> "Not enough space" to "Free up storage for this model, then try again."
-        is PhoneBrainPrompt.MaybeTooBig -> "Large model" to "$MAY_NOT_FIT. You can still download it and try."
-        is PhoneBrainPrompt.MeteredWarning -> "Download on mobile data?" to "$name is a large download. Wi-Fi is better."
-        is PhoneBrainPrompt.ConfirmRemove -> "Remove $name?" to "Its downloaded file is deleted too."
-    }
-    GlassDialog(title, message, onDismiss = phoneBrain::onDismissPrompt) {
-        // Cancel is the safe default, so it's the primary button.
-        when (p) {
-            PhoneBrainPrompt.LowSpace -> PillButton("OK", onClick = phoneBrain::onDismissPrompt)
-            is PhoneBrainPrompt.MaybeTooBig, is PhoneBrainPrompt.MeteredWarning -> {
-                PillButton("Download anyway", onClick = phoneBrain::onConfirmDownload, primary = false)
-                PillButton("Cancel", onClick = phoneBrain::onDismissPrompt)
-            }
-            is PhoneBrainPrompt.ConfirmRemove -> {
-                PillButton("Remove", onClick = phoneBrain::onConfirmRemove, primary = false)
-                PillButton("Cancel", onClick = phoneBrain::onDismissPrompt)
-            }
-        }
-    }
 }
 
 @Composable

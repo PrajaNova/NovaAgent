@@ -28,6 +28,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
+import dev.draco.launcher.brain.models.BuiltInModels
 import dev.draco.launcher.ui.glass.GlassIcons
 import dev.draco.launcher.ui.theme.DracoColors
 import dev.draco.launcher.ui.theme.DracoType
@@ -39,7 +40,8 @@ internal fun ModelPickerMenu(
     onDismiss: () -> Unit,
     phoneBrain: PhoneBrainSettings,
     replyRunning: Boolean,
-    onOpenPhoneBrainSettings: () -> Unit,
+    onOpenModels: () -> Unit,
+    onOpenModelSettings: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     DropdownMenu(
@@ -89,7 +91,7 @@ internal fun ModelPickerMenu(
             label = "Get more models",
             onClick = {
                 onDismiss()
-                onOpenPhoneBrainSettings()
+                onOpenModels()
             },
         )
         ActionRow(
@@ -97,7 +99,7 @@ internal fun ModelPickerMenu(
             label = "Model settings",
             onClick = {
                 onDismiss()
-                onOpenPhoneBrainSettings()
+                onOpenModelSettings(rows.firstOrNull { it.active }?.model?.id ?: BuiltInModels.QWEN.id)
             },
         )
     }

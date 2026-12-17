@@ -17,8 +17,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.relocation.BringIntoViewRequester
-import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.LinearProgressIndicator
@@ -27,7 +25,6 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -73,7 +70,6 @@ fun SettingsScreen(
     phoneBrain: PhoneBrainSettings,
     memory: ChatMemory,
     tasks: TaskScheduler,
-    scrollToPhoneBrain: Int = 0,
     onClose: () -> Unit,
     onBrainOptions: suspend (LlmOptions) -> Unit,
     voiceModels: VoiceModelActions? = null,
@@ -82,10 +78,6 @@ fun SettingsScreen(
     val g = LocalGlass.current
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    val phoneBrainRequester = remember { BringIntoViewRequester() }
-    LaunchedEffect(scrollToPhoneBrain) {
-        if (scrollToPhoneBrain > 0) phoneBrainRequester.bringIntoView()
-    }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         Column(
@@ -105,7 +97,7 @@ fun SettingsScreen(
                 PillButton("Done", onClick = onClose, primary = false)
             }
 
-            PhoneBrainSection(phoneBrain, voiceModels, Modifier.bringIntoViewRequester(phoneBrainRequester))
+            PhoneBrainSection(phoneBrain, voiceModels)
 
             val rows by phoneBrain.rows.collectAsState()
             SectionCard("Model settings") {
@@ -361,8 +353,8 @@ fun SettingsScreen(
 
 /** Settings → Phone brain: the model registry (see [PhoneBrainModelList]). */
 @Composable
-private fun PhoneBrainSection(phoneBrain: PhoneBrainSettings, models: VoiceModelActions?, modifier: Modifier = Modifier) {
-    SectionCard("Phone brain", modifier) {
+private fun PhoneBrainSection(phoneBrain: PhoneBrainSettings, models: VoiceModelActions?) {
+    SectionCard("Phone brain") {
         PhoneBrainModelList(phoneBrain)
         if (models != null) {
             val scope = rememberCoroutineScope()
