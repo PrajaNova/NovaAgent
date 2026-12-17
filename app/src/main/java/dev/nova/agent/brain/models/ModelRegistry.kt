@@ -44,11 +44,11 @@ class ModelRegistry(
 ) {
     val models: Flow<List<LlmModel>> = store.data.map { builtIns(it) + added(it) }
 
-    /** A missing or unknown stored id reads as Qwen. */
+    /** A missing or unknown stored id reads as [BuiltInModels.DEFAULT]. */
     val active: Flow<LlmModel> = store.data.map { prefs ->
         val id = prefs[ACTIVE]
         val all = builtIns(prefs) + added(prefs)
-        all.firstOrNull { it.id == id } ?: all.first()
+        all.firstOrNull { it.id == id } ?: all.first { it.id == BuiltInModels.DEFAULT.id }
     }
 
     suspend fun add(url: String, name: String?, token: String?, minRamGb: Int? = null): AddResult {
@@ -105,7 +105,7 @@ class ModelRegistry(
         }
     }
 
-    /** Drops an added model and its token; the active model falls back to Qwen. Built-ins stay. */
+    /** Drops an added model and its token; the active model falls back to [BuiltInModels.DEFAULT]. Built-ins stay. */
     suspend fun remove(id: String) {
         var removed = false
         store.edit { prefs ->

@@ -54,6 +54,7 @@ internal fun ChatMenu(
     expanded: Boolean,
     onDismiss: () -> Unit,
     shareText: String?,
+    onDelete: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -84,7 +85,11 @@ internal fun ChatMenu(
             icon = GlassIcons.Delete,
             label = "Delete",
             color = NovaColors.destructive,
-            enabled = false,
+            enabled = true,
+            onClick = {
+                onDismiss()
+                onDelete()
+            },
         )
     }
 }

@@ -5,9 +5,9 @@ What the app does today, what is only a screen so far, and what comes next. Desi
 ## Built
 
 ### Chat and models
-- Chat with a model that runs on the phone. Replies are in English. Qwen3 1.7B is built in; other `.litertlm` models can be added by link.
+- Chat with a model that runs on the phone. Replies are in English. Gemma 4 E2B is the default, and Qwen3 1.7B is also listed. Nothing downloads until you tap Download. Other `.litertlm` models can be added by link.
 - Model settings, a model picker, and a memory check before a model loads.
-- Chat history with search, and sharing a chat.
+- Chats are saved on the phone: reopen, continue, search, share or delete them.
 - [Memory](docs/features/07-memory-from-user-words.md) of facts you tell it, which you can view and delete.
 - Attachments: ask about photos, files and scanned paper. Photos and scans need a model that can see, such as Gemma 4 E2B.
 

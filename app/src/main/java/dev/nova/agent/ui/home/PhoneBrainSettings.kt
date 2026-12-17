@@ -60,7 +60,7 @@ sealed interface PhoneBrainPrompt {
 }
 
 /**
- * Settings → Phone brain: the model registry (built-in Qwen plus models added by link), per-model
+ * Settings → Phone brain: the model registry (built-ins plus models added by link), per-model
  * downloads and deletions, active-model switching through [useModel], and the active slot status.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -225,7 +225,7 @@ class PhoneBrainSettings(
         val id = (_prompt.value as? PhoneBrainPrompt.ConfirmRemove)?.id ?: return
         _prompt.value = null
         launchAction(id) {
-            if (registry.active.first().id == id) useModel(BuiltInModels.QWEN.id)
+            if (registry.active.first().id == id) useModel(BuiltInModels.DEFAULT.id)
             deleteModel(id)
             registry.remove(id)
         }

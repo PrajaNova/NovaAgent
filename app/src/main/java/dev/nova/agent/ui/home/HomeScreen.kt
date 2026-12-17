@@ -86,15 +86,22 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.nova.agent.agent.TurnAction
 import dev.nova.agent.agent.exec.ContactOption
+import dev.nova.agent.chats.ChatEntity
 import dev.nova.agent.ui.glass.GlassChip
 import dev.nova.agent.ui.glass.GlassIcons
 import dev.nova.agent.ui.glass.GlassPill
+import dev.nova.agent.ui.models.NovaDialog
 import dev.nova.agent.ui.theme.NovaColors
 import dev.nova.agent.ui.theme.NovaGlow
 import dev.nova.agent.ui.theme.NovaType
 import dev.nova.agent.ui.theme.LocalGlass
 import dev.nova.agent.voice.VoiceController
 import dev.nova.agent.voice.VoicePhase
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -143,13 +150,10 @@ fun HomeScreen(
         mutableStateOf(if (openSidebarInitially) HomeOverlay.Sidebar else HomeOverlay.None)
     }
     var mode by rememberSaveable { mutableStateOf<ComposerMode?>(null) }
-    val chats = remember(state.thread) {
-        val firstTitle = state.thread
-            .firstNotNullOfOrNull { (it as? ThreadItem.UserMsg)?.text }
-            ?.replace(Regex("\\s+"), " ")
-            ?.trim()
-            ?.takeIf { it.isNotEmpty() }
-        if (firstTitle != null) listOf(ChatEntry(title = firstTitle, dateLabel = "Today")) else emptyList()
+    var confirmDeleteChat by remember { mutableStateOf(false) }
+    val savedChats by vm.chats.collectAsState()
+    val chats = remember(savedChats) {
+        savedChats.map { it.toChatEntry() }
     }
     val startNewChat: () -> Unit = {
         mode = null
@@ -171,6 +175,14 @@ fun HomeScreen(
         keyboard?.hide()
         focusManager.clearFocus()
         overlay = HomeOverlay.None
+    }
+    fun selectChat(id: String) {
+        closeOverlay()
+        if (id != state.chatId) {
+            mode = null
+            voice?.stop()
+        }
+        vm.openChat(id)
     }
     val zeroLevel = remember { MutableStateFlow(0f) }
     val voicePhase = voice?.let { it.phase.collectAsState().value } ?: VoicePhase.Idle
@@ -300,6 +312,7 @@ fun HomeScreen(
                 onOpenModels = onOpenModels,
                 onOpenModelSettings = onOpenModelSettings,
                 onNewChat = startNewChat,
+                onDeleteChat = { confirmDeleteChat = true },
                 onOpenComposer = vm::openComposer,
                 onCloseComposer = vm::closeComposer,
                 onSubmit = vm::onSubmit,
@@ -340,7 +353,7 @@ fun HomeScreen(
                 chats = chats,
                 onClose = ::closeOverlay,
                 onOpenSearch = { openOverlay(HomeOverlay.Search) },
-                onSelectChat = ::closeOverlay,
+                onSelectChat = ::selectChat,
                 onOpenLibrary = {
                     closeOverlay()
                     onOpenLibrary()
@@ -380,8 +393,26 @@ fun HomeScreen(
         if (overlay == HomeOverlay.Search) {
             SearchChats(
                 chats = chats,
+                onSearch = { q -> vm.searchChats(q).map { it.toChatEntry() } },
                 onBack = ::closeSearchToSidebar,
-                onSelectChat = ::closeOverlay,
+                onSelectChat = ::selectChat,
+            )
+        }
+
+        if (confirmDeleteChat) {
+            NovaDialog(
+                title = "Delete this chat?",
+                message = "It will be removed from this phone.",
+                onDismiss = { confirmDeleteChat = false },
+                dismissText = "Cancel",
+                confirmText = "Delete",
+                onConfirm = {
+                    confirmDeleteChat = false
+                    mode = null
+                    voice?.stop()
+                    vm.deleteChat()
+                },
+                destructiveConfirm = true,
             )
         }
 
@@ -427,6 +458,7 @@ private fun HomeContent(
     onOpenModels: () -> Unit = {},
     onOpenModelSettings: (String) -> Unit = {},
     onNewChat: () -> Unit,
+    onDeleteChat: () -> Unit = {},
     onOpenComposer: () -> Unit,
     onCloseComposer: () -> Unit,
     onSubmit: () -> Unit,
@@ -529,6 +561,7 @@ private fun HomeContent(
             phoneBrain = phoneBrain,
             onOpenMenu = onOpenMenu,
             onNewChat = onNewChat,
+            onDeleteChat = onDeleteChat,
             onOpenSettings = onOpenSettings,
             onOpenModels = onOpenModels,
             onOpenModelSettings = onOpenModelSettings,
@@ -701,6 +734,7 @@ private fun TopBar(
     phoneBrain: PhoneBrainSettings,
     onOpenMenu: () -> Unit,
     onNewChat: () -> Unit,
+    onDeleteChat: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenModels: () -> Unit,
     onOpenModelSettings: (String) -> Unit,
@@ -808,6 +842,7 @@ private fun TopBar(
                     expanded = chatMenuOpen,
                     onDismiss = { chatMenuOpen = false },
                     shareText = shareText,
+                    onDelete = onDeleteChat,
                 )
             }
         } else {
@@ -850,6 +885,25 @@ private fun TemporaryChatIcon(tint: Color, modifier: Modifier = Modifier) {
         scale(scaleX = size.width / 24f, scaleY = size.height / 24f, pivot = Offset.Zero) {
             drawPath(path = path, color = tint, style = TemporaryChatStroke)
         }
+    }
+}
+
+private val CHAT_DAY_MONTH = DateTimeFormatter.ofPattern("d MMM", Locale.ENGLISH)
+private val CHAT_DAY_MONTH_YEAR = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH)
+
+private fun ChatEntity.toChatEntry(): ChatEntry =
+    ChatEntry(id = id, title = title, dateLabel = formatChatDate(updatedAt))
+
+internal fun formatChatDate(
+    updatedAt: Long,
+    zone: ZoneId = ZoneId.systemDefault(),
+    today: LocalDate = LocalDate.now(zone),
+): String {
+    val date = Instant.ofEpochMilli(updatedAt).atZone(zone).toLocalDate()
+    return when (date) {
+        today -> "Today"
+        today.minusDays(1) -> "Yesterday"
+        else -> date.format(if (date.year == today.year) CHAT_DAY_MONTH else CHAT_DAY_MONTH_YEAR)
     }
 }
 

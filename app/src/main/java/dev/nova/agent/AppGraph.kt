@@ -32,6 +32,8 @@ import dev.nova.agent.apps.AppRepository
 import dev.nova.agent.apps.LauncherAppsSource
 import androidx.room.Room
 import androidx.work.WorkManager
+import dev.nova.agent.chats.ChatDb
+import dev.nova.agent.chats.ChatStore
 import dev.nova.agent.memory.ChatMemory
 import dev.nova.agent.memory.MemoryDb
 import dev.nova.agent.notes.NotesDb
@@ -121,6 +123,10 @@ object AppGraph {
     lateinit var memory: ChatMemory
         private set
 
+    /** Saved chat threads and messages. */
+    lateinit var chats: ChatStore
+        private set
+
     /** Recent notifications, in memory; fed by [dev.nova.agent.agent.NovaNotificationListener]. */
     val notices: NoticeStore by lazy {
         NoticeStore(enabled = {
@@ -192,6 +198,10 @@ object AppGraph {
             onTurnStarted = { TurnService.start(appContext) },
             debugLog = if (BuildConfig.DEBUG) { tag, msg -> Log.d(tag, msg) } else null,
             attachmentTurns = { attachmentTurn.about(it) },
+            onRememberReopened = { text, fromFile ->
+                if (fromFile) phoneBrain.rememberAttachmentReply(text)
+                else phoneBrain.rememberTaintedReply(text)
+            },
         )
     }
 
@@ -264,7 +274,7 @@ object AppGraph {
     val modelManager: ModelManager
         get() = modelManagerFactory!!.value
 
-    /** Phone-brain models: built-in Qwen plus the ones added by link. */
+    /** Phone-brain models: the built-ins plus the ones added by link. */
     lateinit var modelRegistry: ModelRegistry
         private set
 
@@ -302,7 +312,7 @@ object AppGraph {
     private var slotFactory: (() -> ModelSlot)? = null
 
     /**
-     * The phone brain's model (Qwen3 1.7B on LiteRT-LM). Created on first use; the model itself loads
+     * The phone brain's active model on LiteRT-LM. Created on first use; the model itself loads
      * lazily on the first generation. Used by [phoneBrain].
      */
     val modelSlot: ModelSlot
@@ -437,6 +447,11 @@ object AppGraph {
             scope = agentScope,
             clock = System::currentTimeMillis,
             log = { if (BuildConfig.DEBUG) Log.d("NovaMemory", it) },
+        )
+        chats = ChatStore(
+            Room.databaseBuilder(app, ChatDb::class.java, "chats.db").build().dao(),
+            clock = System::currentTimeMillis,
+            log = { if (BuildConfig.DEBUG) Log.d("NovaChats", it) },
         )
         taskScheduler = TaskScheduler(
             app,

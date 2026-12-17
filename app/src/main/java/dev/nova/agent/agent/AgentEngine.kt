@@ -73,6 +73,12 @@ interface TurnEngine {
 
     /** Reports whether [turnId] currently shows a tool card waiting for a user tap. */
     fun setToolAwaitingApproval(turnId: Long, awaiting: Boolean) {}
+
+    /**
+     * Marks a restored reply from a reopened chat as tainted (and from an attached file when [fromFile]),
+     * so later actions in that chat still ask first.
+     */
+    fun rememberReopened(text: String, fromFile: Boolean) {}
 }
 
 /** What the user's tap on a tool card returns to the phone brain. */
@@ -94,6 +100,8 @@ class AgentEngine(
     private val nanoTime: () -> Long = System::nanoTime,
     /** Turns that answer from an attachment; see [dev.nova.agent.attach.AttachmentTurn.about]. */
     private val attachmentTurns: (Attachment) -> PhoneTurns = { phoneBrain },
+    /** Marks a restored reply from a reopened chat as tainted (and from an attachment when `fromFile`). */
+    private val onRememberReopened: (text: String, fromFile: Boolean) -> Unit = { _, _ -> },
 ) : TurnEngine {
     private class TurnCtx(val turnId: Long) {
         @Volatile var work: Job? = null
@@ -178,6 +186,10 @@ class AgentEngine(
         val ctx = turns[turnId] ?: return
         ctx.awaitingToolCard.set(awaiting)
         refreshAwaitingApproval()
+    }
+
+    override fun rememberReopened(text: String, fromFile: Boolean) {
+        onRememberReopened(text, fromFile)
     }
 
     suspend fun cancelAll() {

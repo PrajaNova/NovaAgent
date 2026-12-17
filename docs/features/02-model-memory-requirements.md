@@ -59,7 +59,7 @@ registry for that model. Debug builds log it under `NovaBrain`.
 | Gemma 4 E2B | 2.48 GB | 8 GB | PokeClaw's figure; Google lists 676 MB CPU peak on GPU |
 | Gemma 4 E4B | 3.49 GB | 10 GB | PokeClaw's figure; to be measured in plan Task 1 |
 
-Gemma rows are suggestions for when the owner adds them; only Qwen is built in.
+Gemma 4 E2B (the default) and Qwen3 1.7B are built in; the other rows are suggestions.
 
 ## Plan impact
 

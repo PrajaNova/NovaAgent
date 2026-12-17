@@ -99,7 +99,7 @@ internal fun ModelPickerMenu(
             label = "Model settings",
             onClick = {
                 onDismiss()
-                onOpenModelSettings(rows.firstOrNull { it.active }?.model?.id ?: BuiltInModels.QWEN.id)
+                onOpenModelSettings(rows.firstOrNull { it.active }?.model?.id ?: BuiltInModels.DEFAULT.id)
             },
         )
     }

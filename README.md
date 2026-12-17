@@ -6,7 +6,7 @@ It is an early version (0.1.0), developed and tested on a Galaxy S22 Ultra. See 
 
 ## What you need
 
-- An arm64 phone with Android 12 or later. The built-in model, Qwen3 1.7B, is a 977 MB download and suits phones with 6 GB of RAM or more.
+- An arm64 phone with Android 12 or later. The default model, Gemma 4 E2B, is a 2.5 GB download and needs 8 GB of RAM. Qwen3 1.7B (977 MB) suits phones with 6 GB.
 - JDK 17 and the Android SDK (API 36) to build.
 
 ## Build and install

@@ -20,6 +20,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -37,6 +38,7 @@ import dev.nova.agent.ui.theme.NovaColors
 import dev.nova.agent.ui.theme.NovaType
 
 internal data class ChatEntry(
+    val id: String,
     val title: String,
     val dateLabel: String,
 )
@@ -49,14 +51,11 @@ private val SIDEBAR_DESTINATIONS = listOf(
     GlassIcons.Tune to "Customise",
 )
 
-/** Consumes unconsumed pointer events so full-screen overlays block touches behind them. */
-internal fun Modifier.consumeTouches(): Modifier = pointerInput(Unit) {
-    awaitPointerEventScope {
-        while (true) {
-            awaitPointerEvent().changes.forEach { it.consume() }
-        }
-    }
-}
+/**
+ * Makes a full-screen overlay hit-testable so touches do not reach the sibling behind it.
+ * Must not consume pointer changes, or child `clickable`s cancel taps with slight finger movement.
+ */
+internal fun Modifier.blockTouches(): Modifier = pointerInput(Unit) {}
 
 /** Full-screen navigation sidebar: destinations, open chat list, notebooks, and bottom controls. */
 @Composable
@@ -64,7 +63,7 @@ internal fun Sidebar(
     chats: List<ChatEntry>,
     onClose: () -> Unit,
     onOpenSearch: () -> Unit,
-    onSelectChat: () -> Unit,
+    onSelectChat: (String) -> Unit,
     onOpenLibrary: () -> Unit,
     onOpenAssistants: () -> Unit,
     onOpenScheduled: () -> Unit,
@@ -78,7 +77,7 @@ internal fun Sidebar(
         modifier
             .fillMaxSize()
             .background(NovaColors.surface)
-            .consumeTouches()
+            .blockTouches()
             .systemBarsPadding(),
     ) {
         Column(Modifier.fillMaxSize()) {
@@ -188,21 +187,23 @@ internal fun Sidebar(
                                 }
                             } else {
                                 for (chat in chats) {
-                                    Box(
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .defaultMinSize(minHeight = 48.dp)
-                                            .clip(RoundedCornerShape(28.dp))
-                                            .clickable(role = Role.Button, onClick = onSelectChat),
-                                        contentAlignment = Alignment.CenterStart,
-                                    ) {
-                                        Text(
-                                            chat.title,
-                                            style = NovaType.bodyMd,
-                                            color = NovaColors.onSurface,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
+                                    key(chat.id) {
+                                        Box(
+                                            Modifier
+                                                .fillMaxWidth()
+                                                .defaultMinSize(minHeight = 48.dp)
+                                                .clip(RoundedCornerShape(28.dp))
+                                                .clickable(role = Role.Button, onClick = { onSelectChat(chat.id) }),
+                                            contentAlignment = Alignment.CenterStart,
+                                        ) {
+                                            Text(
+                                                chat.title,
+                                                style = NovaType.bodyMd,
+                                                color = NovaColors.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
                                     }
                                 }
                             }

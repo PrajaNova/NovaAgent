@@ -29,6 +29,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -53,8 +55,9 @@ import dev.nova.agent.ui.theme.NovaType
 @Composable
 internal fun SearchChats(
     chats: List<ChatEntry>,
+    onSearch: suspend (String) -> List<ChatEntry>,
     onBack: () -> Unit,
-    onSelectChat: () -> Unit,
+    onSelectChat: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val queryState = rememberTextFieldState()
@@ -67,17 +70,16 @@ internal fun SearchChats(
     }
 
     val query = queryState.text.toString().trim()
-    val filtered = if (query.isEmpty()) {
-        chats
-    } else {
-        chats.filter { it.title.contains(query, ignoreCase = true) }
+    val searchResults by produceState<List<ChatEntry>?>(initialValue = null, key1 = query) {
+        value = if (query.isEmpty()) null else onSearch(query)
     }
+    val filtered = if (query.isEmpty()) chats else searchResults
 
     Box(
         modifier
             .fillMaxSize()
             .background(NovaColors.surface)
-            .consumeTouches(),
+            .blockTouches(),
     ) {
         NovaGlow(Modifier.align(Alignment.BottomCenter))
 
@@ -97,24 +99,26 @@ internal fun SearchChats(
                 )
                 Spacer(Modifier.height(8.dp))
 
-                if (filtered.isEmpty()) {
-                    Box(
-                        Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp),
-                        contentAlignment = Alignment.CenterStart,
-                    ) {
-                        Text(
-                            if (chats.isEmpty() && query.isEmpty()) "No chats yet" else "No chats found",
-                            style = NovaType.bodyMd,
-                            color = NovaColors.onSurfaceVariant,
-                        )
-                    }
-                } else {
-                    LazyColumn(
-                        Modifier.weight(1f).fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        items(filtered) { chat ->
-                            SearchResultRow(chat = chat, onClick = onSelectChat)
+                if (filtered != null) {
+                    if (filtered.isEmpty()) {
+                        Box(
+                            Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            Text(
+                                if (chats.isEmpty() && query.isEmpty()) "No chats yet" else "No chats found",
+                                style = NovaType.bodyMd,
+                                color = NovaColors.onSurfaceVariant,
+                            )
+                        }
+                    } else {
+                        LazyColumn(
+                            Modifier.weight(1f).fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            items(filtered, key = { it.id }) { chat ->
+                                SearchResultRow(chat = chat, onClick = { onSelectChat(chat.id) })
+                            }
                         }
                     }
                 }

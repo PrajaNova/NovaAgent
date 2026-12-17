@@ -37,7 +37,7 @@ import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * The phone brain: the local command parser first (instant, no AI), otherwise Qwen3 1.7B on the phone
+ * The phone brain: the local command parser first (instant, no AI), otherwise the active on-phone model
  * through [slot]. Streams [TurnEvent.TextDelta]s and ends with [TurnEvent.Done] or [TurnEvent.Failed].
  *
  * - Context: facts about the user and a summary of the older chat ([ChatMemory]), then the last [HISTORY_TURNS]
@@ -47,7 +47,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  * - A reply with no visible text is retried once, then answered with [NO_ANSWER].
  * - Errors before any text: ContextOverflow → retry once with the older half of history dropped;
  *   GenerationFailed → retry once after a reload. Errors after text keep the text.
- * - Qwen not downloaded: a card pointing at Settings → Phone brain ([TurnAction.OPEN_PHONE_BRAIN_SETTINGS]);
+ * - Model not downloaded: a card pointing at Settings → Phone brain ([TurnAction.OPEN_PHONE_BRAIN_SETTINGS]);
  *   failed to load: a retryable error. Nothing falls back to another brain.
  * - Cancelling the collector (Stop / Home) cancels generation, and any tool card it is waiting on.
  *
@@ -82,7 +82,7 @@ class PhoneBrain(
     private val acceptedTimeoutMs: Long = ACCEPTED_TIMEOUT_MS,
     /** Debug builds: the offered tools, the model's raw output and the parsed call, per round. */
     private val trace: (String) -> Unit = {},
-    private val modelId: suspend () -> String = { BuiltInModels.QWEN.id },
+    private val modelId: suspend () -> String = { BuiltInModels.DEFAULT.id },
     private val skills: SkillCatalog = SkillCatalog.EMPTY,
     private val screenTask: ScreenTask? = null,
     private val memory: ChatMemory? = null,
@@ -486,7 +486,7 @@ class PhoneBrain(
         return if (safe.length <= max) safe else safe.take(max) + "…"
     }
 
-    private fun rememberTaintedReply(text: String) {
+    internal fun rememberTaintedReply(text: String) {
         val hash = replyHash(text)
         synchronized(taintedReplies) { taintedReplies[hash] = Unit }
     }

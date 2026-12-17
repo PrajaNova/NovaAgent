@@ -29,6 +29,9 @@ import dev.nova.agent.attach.Attachment
 import dev.nova.agent.attach.AttachmentTurn
 import dev.nova.agent.attach.Attachments
 import dev.nova.agent.brain.models.BuiltInModels
+import dev.nova.agent.chats.ChatEntity
+import dev.nova.agent.chats.ChatMessage
+import dev.nova.agent.chats.ChatStore
 import dev.nova.agent.settings.LauncherSettings
 import dev.nova.agent.settings.MAX_FAVORITES
 import dev.nova.agent.settings.SettingsRepository
@@ -42,6 +45,7 @@ import dev.nova.agent.voice.SpeechTurnEvent
 import dev.nova.agent.voice.VisibleVoiceCard
 import dev.nova.agent.voice.VoiceChatHost
 import java.time.LocalDateTime
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -58,12 +62,15 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.consumeAsFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
@@ -171,6 +178,7 @@ data class HomeUiState(
     val drawerOpen: Boolean = false,
     /** The home agent bar has focus (keyboard up); the drawer stays closed. */
     val composerOpen: Boolean = false,
+    val chatId: String? = null,
     val thread: List<ThreadItem> = emptyList(),
     /** The latest agent item in [thread], if any. */
     val card: AgentCard? = null,
@@ -218,15 +226,17 @@ class HomeViewModel(
     private val parseMarkdown: (String) -> List<MdBlock> = Markdown::parse,
     /** True while the phone brain's model is neither downloaded nor downloading. */
     phoneBrainMissing: Flow<Boolean> = flowOf(false),
-    /** Switches back to the default built-in model from a memory-refusal failure card. */
+    /** Switches to the smallest built-in model from a memory-refusal failure card. */
     private val useDefaultModel: suspend () -> Unit = {},
     private val attachments: Attachments? = null,
+    private val chatStore: ChatStore? = null,
 ) : ViewModel(), VoiceChatHost {
 
     private data class Local(
         val query: String = "",
         val drawerOpen: Boolean = false,
         val composerOpen: Boolean = false,
+        val chatId: String? = null,
         val thread: List<ThreadItem> = emptyList(),
         val actionableTurnId: Long? = null,
         val actionableShownAtMs: Long = 0L,
@@ -242,7 +252,9 @@ class HomeViewModel(
     private class FromAttachment(val attachment: Attachment, val isNew: Boolean)
 
     private val attachmentTurns = mutableMapOf<Long, FromAttachment>()
+    private val reopenedFileTurns = mutableSetOf<Long>()
     private var attachJob: Job? = null
+    private var openChatJob: Job? = null
 
     private val local = MutableStateFlow(Local())
     private var nextTurnId = 1L
@@ -293,6 +305,27 @@ class HomeViewModel(
             derive(apps, settings, l, ranked).copy(phoneBrainNudge = missing)
         }.flowOn(compute).stateIn(viewModelScope, SharingStarted.Eagerly, HomeUiState())
 
+    val chats: StateFlow<List<ChatEntity>> = (chatStore?.chats ?: flowOf(emptyList()))
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    init {
+        if (chatStore != null) {
+            viewModelScope.launch {
+                local
+                    .map { it.chatId to saveableMessages(it.thread) }
+                    .distinctUntilChanged()
+                    .buffer(Channel.UNLIMITED)
+                    .collect { (id, messages) ->
+                        if (id != null && messages.isNotEmpty()) {
+                            chatStore.save(id, messages)
+                        }
+                    }
+            }
+        }
+    }
+
+    suspend fun searchChats(q: String): List<ChatEntity> = chatStore?.search(q) ?: emptyList()
+
     private fun derive(apps: List<AppEntry>, settings: LauncherSettings, l: Local, ranked: List<String>): HomeUiState {
         val byId = apps.associateBy { it.id }
         val hidden = settings.hidden
@@ -322,6 +355,7 @@ class HomeViewModel(
             matches = AppSearch.filter(l.query, apps),
             drawerOpen = l.drawerOpen,
             composerOpen = l.composerOpen,
+            chatId = l.chatId,
             thread = l.thread,
             card = (l.thread.lastOrNull() as? ThreadItem.AgentItem)?.card,
             toolCardPending = l.thread.any { ((it as? ThreadItem.AgentItem)?.card as? AgentCard.Stream)?.awaitingAnswer == true },
@@ -406,6 +440,8 @@ class HomeViewModel(
         val history = historyFrom(local.value.thread)
         val turnId = nextTurnId++
         if (attachment != null) attachmentTurns[turnId] = FromAttachment(attachment, isNew)
+        openChatJob?.cancel()
+        openChatJob = null
         supersedeInFlight()
         speechChannels[turnId] = Channel(Channel.UNLIMITED)
         while (speechChannels.size > SPEECH_CHANNEL_LIMIT) {
@@ -416,6 +452,7 @@ class HomeViewModel(
             it.copy(
                 query = "",
                 composerOpen = false,
+                chatId = it.chatId ?: UUID.randomUUID().toString(),
                 attachmentIsNew = false,
                 attachError = null,
                 thread = it.thread +
@@ -677,10 +714,102 @@ class HomeViewModel(
     }
 
     fun closeThread() {
+        openChatJob?.cancel()
+        openChatJob = null
         clearJobs()
         removeAttachment()
         attachmentTurns.clear()
-        local.update { it.copy(thread = emptyList(), actionableTurnId = null, composerOpen = false) }
+        reopenedFileTurns.clear()
+        local.update { it.copy(chatId = null, thread = emptyList(), actionableTurnId = null, composerOpen = false) }
+    }
+
+    fun openChat(id: String) {
+        val store = chatStore ?: return
+        if (local.value.chatId == id) return
+        openChatJob?.cancel()
+        val job = viewModelScope.launch {
+            val saved = store.messages(id)
+            if (saved.isEmpty()) return@launch
+            val parsedBlocks = withContext(compute) {
+                saved.map { m -> if (m.fromUser) null else MdBlockList(parseMarkdown(m.text)) }
+            }
+            var currentTurnId: Long? = null
+            var lastUserText = ""
+            val items = ArrayList<ThreadItem>(saved.size)
+            val fileTurns = HashSet<Long>()
+            for (i in saved.indices) {
+                val m = saved[i]
+                if (m.fromUser) {
+                    val tid = nextTurnId++
+                    currentTurnId = tid
+                    lastUserText = m.text
+                    items += ThreadItem.UserMsg(tid, m.text, m.attachment)
+                } else {
+                    val tid = currentTurnId ?: nextTurnId++.also { currentTurnId = it }
+                    if (m.fromFile) fileTurns += tid
+                    engine.rememberReopened(m.text, m.fromFile)
+                    items += ThreadItem.AgentItem(
+                        tid,
+                        AgentCard.Stream(
+                            input = lastUserText,
+                            text = m.text,
+                            blocks = parsedBlocks[i] ?: MdBlockList(),
+                            running = false,
+                        ),
+                    )
+                }
+            }
+            clearJobs()
+            removeAttachment()
+            attachmentTurns.clear()
+            reopenedFileTurns.clear()
+            reopenedFileTurns.addAll(fileTurns)
+            local.update {
+                it.copy(
+                    chatId = id,
+                    thread = items,
+                    actionableTurnId = null,
+                    composerOpen = false,
+                )
+            }
+        }
+        openChatJob = job
+        job.invokeOnCompletion { if (openChatJob === job) openChatJob = null }
+    }
+
+    fun deleteChat() {
+        val id = local.value.chatId
+        closeThread()
+        if (id != null && chatStore != null) {
+            viewModelScope.launch { chatStore.delete(id) }
+        }
+    }
+
+    private fun saveableMessages(thread: List<ThreadItem>): List<ChatMessage> = thread.mapNotNull { item ->
+        when (item) {
+            is ThreadItem.UserMsg -> ChatMessage(
+                fromUser = true,
+                text = item.text,
+                attachment = item.attachment,
+                fromFile = false,
+            )
+            is ThreadItem.AgentItem -> {
+                val text = when (val c = item.card) {
+                    is AgentCard.Answer -> c.text
+                    is AgentCard.Done -> c.text
+                    is AgentCard.Stream -> c.text.takeIf { !c.running && it.isNotBlank() }
+                    else -> null
+                }
+                text?.let {
+                    ChatMessage(
+                        fromUser = false,
+                        text = it,
+                        attachment = null,
+                        fromFile = item.turnId in reopenedFileTurns || attachmentTurns.containsKey(item.turnId),
+                    )
+                }
+            }
+        }
     }
 
     /** Re-runs a failed streamed turn with the same input, in the same card. */
@@ -1546,6 +1675,10 @@ class HomeViewModel(
 
     /** Clears query, drawer, chip and menu; optionally clears the chat thread. */
     private fun reset(clearThread: Boolean) {
+        if (clearThread) {
+            openChatJob?.cancel()
+            openChatJob = null
+        }
         // The attachment goes with its chat; one that wasn't sent yet has no chat to go with.
         if (clearThread && !local.value.attachmentIsNew) {
             dropAttachment()
@@ -1553,6 +1686,7 @@ class HomeViewModel(
         }
         local.update {
             Local(
+                chatId = if (clearThread) null else it.chatId,
                 attachment = it.attachment,
                 attachmentIsNew = it.attachmentIsNew,
                 attaching = it.attaching,
@@ -1560,6 +1694,7 @@ class HomeViewModel(
                 actionableTurnId = if (clearThread) null else it.actionableTurnId,
             )
         }
+        if (clearThread) reopenedFileTurns.clear()
         _inputResets.update { it + 1 }
     }
 
@@ -1597,6 +1732,7 @@ class HomeViewModel(
                     phoneBrainMissing = AppGraph.phoneBrainMissing,
                     useDefaultModel = { AppGraph.useModel(BuiltInModels.QWEN.id) },
                     attachments = AppGraph.attachments,
+                    chatStore = AppGraph.chats,
                 ) as T
         }
     }

@@ -44,9 +44,9 @@ class ModelRegistryTest {
     private suspend fun addGemma(token: String? = null): LlmModel =
         (registry.add(gemmaUrl, null, token) as AddResult.Added).model
 
-    @Test fun qwenIsBuiltInAndDefaultActive() = runTest {
-        assertEquals(listOf(BuiltInModels.QWEN), registry.models.first())
-        assertEquals("qwen3_1_7b", registry.active.first().id)
+    @Test fun gemmaIsDefaultActiveAndQwenKeepsItsFolder() = runTest {
+        assertEquals(BuiltInModels.all, registry.models.first())
+        assertEquals("gemma4_e2b", registry.active.first().id)
         assertEquals("llm_qwen3_1_7b", BuiltInModels.QWEN.folder)
         assertTrue(BuiltInModels.QWEN.builtIn)
         assertEquals(977_184_032L, BuiltInModels.QWEN.sizeBytes)
@@ -80,7 +80,7 @@ class ModelRegistryTest {
             registry.add("  https://h/m/gemma-4-E2B-it.litertlm?download=true  ", null, null),
         )
         assertEquals(AddResult.Invalid("Already added"), registry.add(BuiltInModels.QWEN.url, null, null))
-        assertEquals(listOf(BuiltInModels.QWEN, added.model), registry.models.first())
+        assertEquals(BuiltInModels.all + added.model, registry.models.first())
     }
 
     @Test fun tokenStoredEncryptedNotInJson() = runTest {
@@ -98,21 +98,21 @@ class ModelRegistryTest {
         assertEquals(model.id, registry.active.first().id)
 
         registry.remove(model.id)
-        assertEquals(BuiltInModels.QWEN, registry.active.first())
-        assertEquals(listOf(BuiltInModels.QWEN), registry.models.first())
+        assertEquals(BuiltInModels.DEFAULT, registry.active.first())
+        assertEquals(BuiltInModels.all, registry.models.first())
         assertNull(registry.token(model.id))
     }
 
     @Test fun unknownActiveIdReadsAsQwen() = runTest {
         store.edit { it[stringPreferencesKey("active_id")] = "gone" }
-        assertEquals(BuiltInModels.QWEN, registry.active.first())
+        assertEquals(BuiltInModels.DEFAULT, registry.active.first())
         registry.setActive("also-gone")
-        assertEquals(BuiltInModels.QWEN, registry.active.first())
+        assertEquals(BuiltInModels.DEFAULT, registry.active.first())
     }
 
     @Test fun builtInCannotBeRemoved() = runTest {
         registry.remove(BuiltInModels.QWEN.id)
-        assertEquals(listOf(BuiltInModels.QWEN), registry.models.first())
+        assertEquals(BuiltInModels.all, registry.models.first())
     }
 
     @Test fun updateChangesNameStyleAndToken() = runTest {
@@ -131,7 +131,7 @@ class ModelRegistryTest {
         assertNull(registry.token(model.id))
 
         registry.update(BuiltInModels.QWEN.id, "Nope", TokenChange.Set("x"))
-        assertEquals(BuiltInModels.QWEN, registry.models.first().first())
+        assertEquals(BuiltInModels.QWEN, registry.models.first().first { it.id == BuiltInModels.QWEN.id })
         assertNull(registry.token(BuiltInModels.QWEN.id))
     }
 
@@ -145,18 +145,18 @@ class ModelRegistryTest {
         val unreadable = """{"id":"x1","name":"Old"}"""
         val readable = """{"id":"x2","name":"Ok","url":"https://h/ok.litertlm"}"""
         store.edit { it[MODELS] = "[$unreadable,$readable]" }
-        assertEquals(listOf("qwen3_1_7b", "x2"), registry.models.first().map { it.id })
+        assertEquals(listOf("gemma4_e2b", "qwen3_1_7b", "x2"), registry.models.first().map { it.id })
 
         val model = addGemma()
         val raw = store.data.first()[MODELS]!!
         assertTrue(raw, raw.contains("\"Old\"") && raw.contains("\"x1\""))
         assertTrue(raw, raw.contains("\"x2\"") && raw.contains(model.id))
-        assertEquals(listOf("qwen3_1_7b", "x2", model.id), registry.models.first().map { it.id })
+        assertEquals(listOf("gemma4_e2b", "qwen3_1_7b", "x2", model.id), registry.models.first().map { it.id })
     }
 
     @Test fun corruptJsonRefusesWrites() = runTest {
         store.edit { it[MODELS] = "{not json" }
-        assertEquals(listOf(BuiltInModels.QWEN), registry.models.first())
+        assertEquals(BuiltInModels.all, registry.models.first())
 
         assertEquals(AddResult.Invalid("Saved models can't be read"), registry.add(gemmaUrl, null, "hf_abc"))
         registry.update("x", "Name", TokenChange.Set("hf_x"))
@@ -175,7 +175,7 @@ class ModelRegistryTest {
         }) { "id${nextId++}" }
 
         assertEquals(AddResult.Invalid("Couldn't save the token"), failing.add(gemmaUrl, null, "hf_abc"))
-        assertEquals(listOf(BuiltInModels.QWEN), failing.models.first())
+        assertEquals(BuiltInModels.all, failing.models.first())
     }
 
     private val MODELS = stringPreferencesKey("models")
@@ -206,11 +206,11 @@ class ModelRegistryTest {
     }
 
     @Test fun builtInPeakIsStoredToo() = runTest {
-        registry.recordPeak(BuiltInModels.QWEN.id, 3_100_000_000L)
-        registry.recordPeak(BuiltInModels.QWEN.id, 2_900_000_000L)
-        assertEquals(3_100_000_000L, registry.models.first().first().measuredPeakBytes)
-        assertEquals(3_100_000_000L, registry.active.first().measuredPeakBytes)
+        registry.recordPeak(BuiltInModels.DEFAULT.id, 4_100_000_000L)
+        registry.recordPeak(BuiltInModels.DEFAULT.id, 3_900_000_000L)
+        assertEquals(4_100_000_000L, registry.models.first().first().measuredPeakBytes)
+        assertEquals(4_100_000_000L, registry.active.first().measuredPeakBytes)
         registry.recordPeak("unknown", 1L) // ignored
-        assertEquals(1, registry.models.first().size)
+        assertEquals(BuiltInModels.all.size, registry.models.first().size)
     }
 }

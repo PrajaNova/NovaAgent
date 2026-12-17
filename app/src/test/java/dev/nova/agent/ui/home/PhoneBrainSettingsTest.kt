@@ -55,7 +55,9 @@ class PhoneBrainSettingsTest {
         }
     }
 
+    private val defaultId = BuiltInModels.DEFAULT.id
     private val qwenId = BuiltInModels.QWEN.id
+    private val builtInIds = BuiltInModels.all.map { it.id }
     private val gemmaUrl = "https://huggingface.co/litert-community/gemma-4-E4B-it-litert-lm/resolve/main/gemma-4-E4B-it.litertlm"
     private val e2bUrl = "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it.litertlm"
 
@@ -122,22 +124,22 @@ class PhoneBrainSettingsTest {
     fun modelRowFollowsTheDownload() = runTest {
         val s = settings()
         val qwen = stateOf(qwenId)
-        assertEquals(ModelRow.NotDownloaded, s.rows.value.single().row)
+        assertEquals(ModelRow.NotDownloaded, s.rows.value.first { it.model.id == qwenId }.row)
 
         qwen.value = ModelState.Downloading(bytes = 250, total = 1_000); runCurrent()
-        assertEquals(ModelRow.Downloading(25), s.rows.value.single().row)
+        assertEquals(ModelRow.Downloading(25), s.rows.value.first { it.model.id == qwenId }.row)
 
         qwen.value = ModelState.Downloading(bytes = 0, total = 0); runCurrent()
-        assertEquals(ModelRow.Downloading(0), s.rows.value.single().row)
+        assertEquals(ModelRow.Downloading(0), s.rows.value.first { it.model.id == qwenId }.row)
 
         qwen.value = ModelState.Extracting; runCurrent()
-        assertEquals(ModelRow.Downloading(100), s.rows.value.single().row)
+        assertEquals(ModelRow.Downloading(100), s.rows.value.first { it.model.id == qwenId }.row)
 
         qwen.value = ModelState.Ready(File("/m")); runCurrent()
-        assertEquals(ModelRow.Ready, s.rows.value.single().row)
+        assertEquals(ModelRow.Ready, s.rows.value.first { it.model.id == qwenId }.row)
 
         qwen.value = ModelState.Failed("SHA-256 mismatch", retryable = true); runCurrent()
-        assertEquals(ModelRow.Error("SHA-256 mismatch"), s.rows.value.single().row)
+        assertEquals(ModelRow.Error("SHA-256 mismatch"), s.rows.value.first { it.model.id == qwenId }.row)
     }
 
     @Test
@@ -192,14 +194,14 @@ class PhoneBrainSettingsTest {
         stateOf(qwenId).value = ModelState.Missing; runCurrent()
 
         assertEquals(listOf("download:$qwenId", "cancel:$qwenId"), calls)
-        assertEquals(ModelRow.NotDownloaded, s.rows.value.single().row)
+        assertEquals(ModelRow.NotDownloaded, s.rows.value.first { it.model.id == qwenId }.row)
     }
 
     @Test
     fun retryAfterAnErrorDownloadsAgain() = runTest {
         stateOf(qwenId).value = ModelState.Failed("HTTP 503", retryable = true)
         val s = settings()
-        assertEquals(ModelRow.Error("HTTP 503"), s.rows.value.single().row)
+        assertEquals(ModelRow.Error("HTTP 503"), s.rows.value.first { it.model.id == qwenId }.row)
 
         s.onDownload(qwenId); runCurrent()
         assertEquals(listOf("download:$qwenId"), calls)
@@ -207,11 +209,11 @@ class PhoneBrainSettingsTest {
 
     @Test
     fun deleteUnloadsTheModelBeforeDeletingIt() = runTest {
-        stateOf(qwenId).value = ModelState.Ready(File("/m"))
+        stateOf(defaultId).value = ModelState.Ready(File("/m"))
         slot.value = SlotState.Ready("GPU")
         val s = settings()
-        s.onDelete(qwenId); runCurrent()
-        assertEquals(listOf("unload", "delete:$qwenId", "unload done"), calls)
+        s.onDelete(defaultId); runCurrent()
+        assertEquals(listOf("unload", "delete:$defaultId", "unload done"), calls)
     }
 
     @Test
@@ -234,11 +236,11 @@ class PhoneBrainSettingsTest {
 
         s.onDownload(qwenId); runCurrent()
 
-        assertEquals(ModelRow.Error("storage check failed"), s.rows.value.single().row)
+        assertEquals(ModelRow.Error("storage check failed"), s.rows.value.first { it.model.id == qwenId }.row)
 
         // Subsequent modelState updates clear the transient action error.
         stateOf(qwenId).value = ModelState.Downloading(10, 100); runCurrent()
-        assertEquals(ModelRow.Downloading(10), s.rows.value.single().row)
+        assertEquals(ModelRow.Downloading(10), s.rows.value.first { it.model.id == qwenId }.row)
     }
 
     @Test
@@ -251,13 +253,13 @@ class PhoneBrainSettingsTest {
         )
 
         s.onDownload(qwenId); runCurrent()
-        assertEquals(ModelRow.Error("download failed"), s.rows.value.single().row)
+        assertEquals(ModelRow.Error("download failed"), s.rows.value.first { it.model.id == qwenId }.row)
 
         s.onCancel(qwenId); runCurrent()
-        assertEquals(ModelRow.Error("cancel failed"), s.rows.value.single().row)
+        assertEquals(ModelRow.Error("cancel failed"), s.rows.value.first { it.model.id == qwenId }.row)
 
         s.onDelete(qwenId); runCurrent()
-        assertEquals(ModelRow.Error("delete failed"), s.rows.value.single().row)
+        assertEquals(ModelRow.Error("delete failed"), s.rows.value.first { it.model.id == qwenId }.row)
     }
 
     @Test
@@ -267,7 +269,7 @@ class PhoneBrainSettingsTest {
         val second = (s.onAdd(e2bUrl, "E2B", null) as AddResult.Added).model
         runCurrent()
 
-        assertEquals(listOf(qwenId, first.id, second.id), s.rows.value.map { it.model.id })
+        assertEquals(builtInIds + listOf(first.id, second.id), s.rows.value.map { it.model.id })
     }
 
     @Test
@@ -276,10 +278,10 @@ class PhoneBrainSettingsTest {
         val added = (s.onAdd(e2bUrl, "E2B", null) as AddResult.Added).model
         runCurrent()
 
-        assertEquals(listOf(true, false), s.rows.value.map { it.active })
+        assertEquals(listOf(true, false, false), s.rows.value.map { it.active })
 
         s.onUse(added.id); runCurrent()
-        assertEquals(listOf(false, true), s.rows.value.map { it.active })
+        assertEquals(listOf(false, false, true), s.rows.value.map { it.active })
     }
 
     @Test
@@ -390,13 +392,13 @@ class PhoneBrainSettingsTest {
 
         s.onRemove(added.id); runCurrent()
         assertEquals(PhoneBrainPrompt.ConfirmRemove(added.id), s.prompt.value)
-        assertEquals(2, s.rows.value.size)
+        assertEquals(3, s.rows.value.size)
         assertEquals(emptyList<String>(), calls)
 
         s.onConfirmRemove(); runCurrent()
         assertNull(s.prompt.value)
         assertEquals(listOf("delete:${added.id}"), calls)
-        assertEquals(listOf(qwenId), s.rows.value.map { it.model.id })
+        assertEquals(builtInIds, s.rows.value.map { it.model.id })
         assertNull(registry.token(added.id))
     }
 
@@ -410,9 +412,9 @@ class PhoneBrainSettingsTest {
         s.onRemove(added.id); runCurrent()
         s.onConfirmRemove(); runCurrent()
 
-        assertEquals(listOf("use:$qwenId", "delete:${added.id}"), calls)
-        assertEquals(qwenId, registry.active.first().id)
-        assertEquals(listOf(qwenId), s.rows.value.map { it.model.id })
+        assertEquals(listOf("use:$defaultId", "delete:${added.id}"), calls)
+        assertEquals(defaultId, registry.active.first().id)
+        assertEquals(builtInIds, s.rows.value.map { it.model.id })
     }
 
     @Test
@@ -420,7 +422,7 @@ class PhoneBrainSettingsTest {
         val s = settings()
         s.onRemove(qwenId); runCurrent()
         assertNull(s.prompt.value)
-        assertEquals(listOf(qwenId), s.rows.value.map { it.model.id })
+        assertEquals(builtInIds, s.rows.value.map { it.model.id })
     }
 
     @Test
@@ -431,18 +433,18 @@ class PhoneBrainSettingsTest {
 
         assertTrue(result is AddResult.Invalid)
         assertTrue((result as AddResult.Invalid).reason.isNotBlank())
-        assertEquals(listOf(qwenId), s.rows.value.map { it.model.id })
+        assertEquals(builtInIds, s.rows.value.map { it.model.id })
     }
 
     @Test
     fun memoryNeedAndMeasuredPeakAndTokenSavedOnRows() = runTest {
         val s = settings()
-        val qwenRow = s.rows.value.single()
+        val qwenRow = s.rows.value.first { it.model.id == qwenId }
         assertEquals(3_300_000_000L + MemoryGate.RESERVE_BYTES, qwenRow.memoryNeedBytes)
         assertFalse(qwenRow.hasToken)
 
         registry.recordPeak(qwenId, 3_050_000_000L); runCurrent()
-        assertEquals(3_050_000_000L + MemoryGate.RESERVE_BYTES, s.rows.value.single().memoryNeedBytes)
+        assertEquals(3_050_000_000L + MemoryGate.RESERVE_BYTES, s.rows.value.first { it.model.id == qwenId }.memoryNeedBytes)
 
         val added = (s.onAdd(e2bUrl, "E2B", "hf_tok") as AddResult.Added).model
         runCurrent()

@@ -44,5 +44,18 @@ object BuiltInModels {
 
     )
 
-    val all: List<LlmModel> = listOf(QWEN)
+    val GEMMA_E2B = LlmModel(
+        id = "gemma4_e2b",
+        name = "Gemma 4 E2B",
+        url = "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/" +
+            "ee5aff3ceb300961612fa38b314dd4ff8dfabea0/gemma-4-E2B-it.litertlm",
+        sha256 = "3bbd6af6e175fec302cf1a0ebbbf13a0dd15a446215e20abec980042d9f27415",
+        sizeBytes = 2_481_831_936L,
+        builtIn = true,
+        minTotalRamGb = 8,
+        memoryBytes = 4_300_000_000L, // 4.0 GB PSS measured on the S22 Ultra with vision loaded, plus margin
+    )
+
+    val all: List<LlmModel> = listOf(GEMMA_E2B, QWEN)
+    val DEFAULT = GEMMA_E2B
 }
