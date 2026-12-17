@@ -231,6 +231,38 @@ object GlassIcons {
             "M11,3 A3.5,8 0 0,0 11,19 M11,3 A3.5,8 0 0,1 14.5,11 " +
             "M19.5,16.5 A3,3 0 1,1 13.5,16.5 A3,3 0 1,1 19.5,16.5 Z M18.6,18.6 L21,21",
     )
+    val WaterDrop: ImageVector = strokeIcon(
+        "M12,3 C12,3 6,10.2 6,14.5 A6,6 0 1,0 18,14.5 C18,10.2 12,3 12,3 Z",
+    )
+    val CheckCircle: ImageVector = strokeIcon(
+        "M21,12 A9,9 0 1,1 3,12 A9,9 0 1,1 21,12 M8.5,12.5 L11,15 L15.5,9.5",
+    )
+    val PartlyCloudyDay: ImageVector = strokeIcon(
+        "M6.5,19 H17 A3,3 0 0,0 17,13 H16.5 A4.5,4.5 0 0,0 8,11.5 A4,4 0 0,0 6.5,19 Z " +
+            "M13.2,8.8 A3,3 0 0,1 18.8,11.2 M16,4.5 V5.5 M20.5,6 L19.7,6.8 M21.5,10 H20.5",
+    )
+    val Landscape: ImageVector = strokeIcon(
+        "M2.5,18 L8,10 L11.5,14.5 L15.5,7 L21.5,18 Z",
+    )
+    val Rainy: ImageVector = strokeIcon(
+        "M6.5,14.5 H17 A3,3 0 0,0 17,8.5 H16.5 A4.5,4.5 0 0,0 8,7.5 A3.8,3.8 0 0,0 6.5,14.5 Z " +
+            "M8.5,17.5 L7.5,20.5 M12.5,17.5 L11.5,20.5 M16.5,17.5 L15.5,20.5",
+    )
+    val LocalCafe: ImageVector = strokeIcon(
+        "M5,5 H15 V12 A5,5 0 0,1 5,12 Z M15,6 H17.5 A2.5,2.5 0 0,1 17.5,11 H15 M4,20 H18",
+    )
+    val Headphones: ImageVector = strokeIcon(
+        "M4,15 V12 A8,8 0 0,1 20,12 V15 " +
+            "M4,13 H6.5 A1.5,1.5 0 0,1 8,14.5 V18.5 A1.5,1.5 0 0,1 6.5,20 H5.5 A1.5,1.5 0 0,1 4,18.5 Z " +
+            "M20,13 H17.5 A1.5,1.5 0 0,0 16,14.5 V18.5 A1.5,1.5 0 0,0 17.5,20 H18.5 A1.5,1.5 0 0,0 20,18.5 Z",
+    )
+    val Piano: ImageVector = strokeIcon(
+        "M5,4 H19 A2,2 0 0,1 21,6 V18 A2,2 0 0,1 19,20 H5 A2,2 0 0,1 3,18 V6 A2,2 0 0,1 5,4 Z " +
+            "M9,13 V20 M15,13 V20 M7.5,4 V13 H10.5 V4 M13.5,4 V13 H16.5 V4",
+    )
+    val NorthWest: ImageVector = strokeIcon(
+        "M17,17 L7,7 M7,14.5 V7 H14.5",
+    )
 
     private fun icon(path: String): ImageVector =
         ImageVector.Builder(defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f)

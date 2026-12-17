@@ -77,6 +77,8 @@ fun AttachRow(
     modifier: Modifier = Modifier,
     onMakeWidget: () -> Unit = {},
     onCreateImages: () -> Unit = {},
+    onCreateVideo: () -> Unit = {},
+    onCreateMusic: () -> Unit = {},
     onDeepResearch: () -> Unit = {},
 ) {
     val photo = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri -> uri?.let { actions.attach(it.toString()) } }
@@ -102,39 +104,44 @@ fun AttachRow(
             onScanPaper = ::launchCamera,
             onMakeWidget = onMakeWidget,
             onCreateImages = onCreateImages,
+            onCreateVideo = onCreateVideo,
+            onCreateMusic = onCreateMusic,
             onDeepResearch = onDeepResearch,
         )
     }
     val g = LocalGlass.current
-    val text = state.attachError ?: if (state.attaching) "Opening the file…" else state.attachment?.label
-    if (text != null) {
+    val pillText = state.attachError ?: state.attachment?.takeIf { !state.attachmentIsNew && !state.attaching }?.label
+    val showSummarise = state.attachment != null && state.attachmentIsNew && !state.attaching
+    if (pillText != null || showSummarise) {
         Row(
             modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            GlassPill(modifier = Modifier.weight(1f, fill = false), contentPadding = PaddingValues(start = 14.dp, end = 2.dp)) {
-                Text(
-                    text,
-                    color = g.fg,
-                    fontSize = 13.sp,
-                    maxLines = if (state.attachError != null) 2 else 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                Box(
-                    Modifier.size(40.dp).clickable(role = Role.Button, onClick = actions.remove),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        GlassIcons.Close,
-                        contentDescription = if (state.attachError != null) "Dismiss" else "Remove attachment",
-                        tint = g.fg,
-                        modifier = Modifier.size(14.dp),
+            if (pillText != null) {
+                GlassPill(modifier = Modifier.weight(1f, fill = false), contentPadding = PaddingValues(start = 14.dp, end = 2.dp)) {
+                    Text(
+                        pillText,
+                        color = g.fg,
+                        fontSize = 13.sp,
+                        maxLines = if (state.attachError != null) 2 else 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
                     )
+                    Box(
+                        Modifier.size(40.dp).clickable(role = Role.Button, onClick = actions.remove),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            GlassIcons.Close,
+                            contentDescription = if (state.attachError != null) "Dismiss" else "Remove attachment",
+                            tint = g.fg,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
                 }
             }
-            if (state.attachmentIsNew && !state.attaching) GlassChip("Summarise", selected = true, onClick = actions.summarise)
+            if (showSummarise) GlassChip("Summarise", selected = true, onClick = actions.summarise)
         }
     }
 }
@@ -149,6 +156,8 @@ private fun PlusMenuSheet(
     onScanPaper: () -> Unit,
     onMakeWidget: () -> Unit,
     onCreateImages: () -> Unit,
+    onCreateVideo: () -> Unit,
+    onCreateMusic: () -> Unit,
     onDeepResearch: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -222,13 +231,13 @@ private fun PlusMenuSheet(
                     icon = GlassIcons.Movie,
                     title = "Create video",
                     subtitle = "Short clips from words",
-                    enabled = false,
+                    onClick = { closeAndRun(onCreateVideo) },
                 )
                 PlusActionRow(
                     icon = GlassIcons.MusicNote,
                     title = "Create music",
                     subtitle = "Make audio tracks",
-                    enabled = false,
+                    onClick = { closeAndRun(onCreateMusic) },
                 )
                 PlusActionRow(
                     icon = GlassIcons.NoteAdd,
