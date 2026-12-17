@@ -65,3 +65,7 @@ Built with Kotlin, Jetpack Compose, LiteRT-LM, sherpa-onnx and Room.
 ## Contributing
 
 Read [AGENTS.md](AGENTS.md) first: it has the rules for designs, code and testing on the phone. The build order is in [docs/features](docs/features/README.md).
+
+## Third-party material
+
+Four skills (`documents`, `messaging`, `research`, `summarize_content`) are adapted from [Mika](https://github.com/wangzan101/Mika), Apache-2.0. Its licence and notice are in [docs/licenses/mika](docs/licenses/mika).

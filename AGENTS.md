@@ -14,8 +14,18 @@ The app was called Draco before. The designs still say "Draco": always write "No
 
 ## Code
 - Use `NovaColors`, `NovaType` and `NovaGlow` from `ui/theme/NovaDesign.kt`, and icons from `GlassIcons`. No new dependencies.
-- Never print or commit `.env`, keys, model files or `*.aar`.
+- Never print or commit `.env`, keys, model files, `*.aar` or `.avm.json`.
 
 ## On the phone
 - Check that NovaAgent is the app on screen before every tap.
-- Never tap Allow, Always or "Do it" in automated tests.
+- Never tap Allow, Always or "Do it" in automated tests. Tap Deny or Cancel only.
+- Don't change the default home app or device settings, uninstall apps, or type credentials.
+- Only one agent uses the phone (Galaxy S22 Ultra) at a time. Tell the owner before and after.
+
+## Owner decisions
+- **The brain runs on the phone only.** No cloud brain.
+- **Replies are in English only:** small on-device models are too weak in other languages.
+- **Hindi speech** uses Android's built-in voice, offline only.
+- **No location permission,** so no Wi-Fi name either.
+- **Always ask first** before sending a message, deleting a note, switching a system toggle, opening directions or acting in another app. Once a turn has read files, notes, notifications, the screen, the calendar or the web, every later action in it asks first too. The lists are in `brain/PhoneBrain.kt`.
+- **Harmless actions run without asking:** alarm, timer, open an app, save a note, flashlight.

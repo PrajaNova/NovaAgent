@@ -5,7 +5,7 @@ What the app does today, what is only a screen so far, and what comes next. Desi
 ## Built
 
 ### Chat and models
-- Chat with a model that runs on the phone. Qwen3 1.7B is built in; other `.litertlm` models can be added by link.
+- Chat with a model that runs on the phone. Replies are in English. Qwen3 1.7B is built in; other `.litertlm` models can be added by link.
 - Model settings, a model picker, and a memory check before a model loads.
 - Chat history with search, and sharing a chat.
 - [Memory](docs/features/07-memory-from-user-words.md) of facts you tell it, which you can view and delete.
@@ -33,7 +33,8 @@ What the app does today, what is only a screen so far, and what comes next. Desi
 | Notes | Delete a note; forget a remembered fact | Yes |
 | Files | Find, open, read and [create files](docs/features/22-create-files.md) | |
 | Files | Delete files | Yes |
-| Web and maps | Web search, read a page, directions, compare routes | |
+| Web and maps | Web search, read a page, compare routes | |
+| Web and maps | Open directions or a map search | Yes |
 | Device | Battery, storage and Android version; flashlight | |
 | Device | System toggles (needs [Shizuku](https://shizuku.rikka.app/)) | Yes |
 | Notifications | Read recent notifications | |
