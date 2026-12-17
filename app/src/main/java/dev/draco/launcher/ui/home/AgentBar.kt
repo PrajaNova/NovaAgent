@@ -1,5 +1,6 @@
 package dev.draco.launcher.ui.home
 
+import androidx.compose.foundation.clickable
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -62,7 +63,7 @@ import kotlinx.coroutines.flow.collectLatest
 private val WAVEFORM_WEIGHTS = floatArrayOf(0.55f, 1.0f, 0.75f, 0.45f)
 
 /**
- * The glass bar at the bottom of home: "✦ Ask Draco…" with a mic. Tapping the text field focuses in
+ * The glass bar at the bottom of home: "+ Ask Draco…" with a mic. Tapping the text field focuses in
  * place (chat composer mode, keyboard up); long-pressing the pill opens the bar menu.
  *
  * Mic gestures: tapping triggers single-question voice input (or barge-in while speaking); long-pressing
@@ -91,6 +92,7 @@ fun AgentBar(
     voiceLevel: StateFlow<Float>? = null,
     onTalkMode: () -> Unit = {},
     onBargeIn: () -> Unit = onMic,
+    onAttach: () -> Unit = {},
 ) {
     val g = LocalGlass.current
     val style = TextStyle(color = g.fg, fontSize = 15.sp)
@@ -105,10 +107,15 @@ fun AgentBar(
         modifier = modifier.fillMaxWidth(),
         style = PillStyle.Glass,
         onLongClick = onLongPress,
-        contentPadding = PaddingValues(start = 16.dp, end = 4.dp),
+        contentPadding = PaddingValues(start = 4.dp, end = 4.dp),
     ) {
-        Icon(GlassIcons.Spark, contentDescription = null, tint = g.fg, modifier = Modifier.size(18.dp))
-        Spacer(Modifier.width(10.dp))
+        Box(
+            Modifier.size(40.dp).clip(CircleShape).clickable(role = Role.Button, onClick = onAttach),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(GlassIcons.Plus, contentDescription = "Attach a photo or file", tint = g.fg, modifier = Modifier.size(20.dp))
+        }
+        Spacer(Modifier.width(4.dp))
         Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
             BasicTextField(
                 state = input,

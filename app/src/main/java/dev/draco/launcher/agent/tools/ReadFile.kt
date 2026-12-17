@@ -140,6 +140,8 @@ internal fun extractPdfText(
     limit: Int,
     maxPages: Int = MAX_PDF_PAGES,
     timeoutMs: Long = PDF_TIMEOUT_MS,
+    /** Starts every page with a form feed, its number and a newline. */
+    markPages: Boolean = false,
 ): PdfText? = try {
     PDFBoxResourceLoader.init(context)
     val deadlineNs = System.nanoTime() + timeoutMs * 1_000_000
@@ -147,12 +149,13 @@ internal fun extractPdfText(
         if (doc.isEncrypted) return null
         val out = StringWriter()
         val stopped = try {
-            BoundedStripper(limit, deadlineNs).apply { endPage = maxPages }.writeText(doc, out)
+            BoundedStripper(limit, deadlineNs, markPages).apply { endPage = maxPages }.writeText(doc, out)
             false
         } catch (_: StopStripping) {
             true
         }
-        val text = out.toString().trim().take(limit)
+        // A form feed counts as whitespace, so trimming would drop the first page's mark.
+        val text = (if (markPages) out.toString() else out.toString().trim()).take(limit)
         if (text.isEmpty()) null else PdfText(text, truncated = stopped || doc.numberOfPages > maxPages)
     }
 } catch (_: Throwable) {
@@ -162,7 +165,7 @@ internal fun extractPdfText(
 private class StopStripping : RuntimeException(null, null, false, false)
 
 /** Throws [StopStripping] once output passes [limit] or the deadline passes; checked per page and per glyph. */
-private class BoundedStripper(private val limit: Int, private val deadlineNs: Long) : PDFTextStripper() {
+private class BoundedStripper(private val limit: Int, private val deadlineNs: Long, private val markPages: Boolean) : PDFTextStripper() {
     private var written = 0
 
     private fun check() {
@@ -171,6 +174,7 @@ private class BoundedStripper(private val limit: Int, private val deadlineNs: Lo
 
     override fun startPage(page: PDPage?) {
         check()
+        if (markPages) output.write("\u000C$currentPageNo\n")
         super.startPage(page)
     }
 
@@ -191,6 +195,14 @@ private class BoundedStripper(private val limit: Int, private val deadlineNs: Lo
         check()
     }
 }
+
+/** Text of an attached PDF with its pages marked; more pages and time than read_file gets, since the user is waiting for it. */
+internal fun attachmentPdfText(context: Context, file: File, limit: Int, maxPages: Int): PdfText? =
+    boundedPdfText(PDF_WORKER, ATTACHED_PDF_TIMEOUT_MS + 5_000) {
+        extractPdfText(context, file, limit, maxPages, ATTACHED_PDF_TIMEOUT_MS, markPages = true)
+    }
+
+private const val ATTACHED_PDF_TIMEOUT_MS = 30_000L
 
 /** The shared-storage root, as the media cards use it. */
 internal fun sharedRoot(): File? = try {

@@ -291,6 +291,7 @@ object GlassIcons {
     val Check: ImageVector = icon(
         "M9,16.17 L4.83,12 L3.41,13.41 L9,19 L21,7 L19.59,5.59 Z",
     )
+    val Plus: ImageVector = icon("M19,13 L13,13 L13,19 L11,19 L11,13 L5,13 L5,11 L11,11 L11,5 L13,5 L13,11 L19,11 Z")
     val Close: ImageVector = icon(
         "M19,6.41 L17.59,5 L12,10.59 L6.41,5 L5,6.41 L10.59,12 L5,17.59 L6.41,19 L12,13.41 L17.59,19 L19,17.59 L13.41,12 Z",
     )

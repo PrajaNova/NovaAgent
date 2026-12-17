@@ -51,7 +51,7 @@ import kotlinx.coroutines.delay
 
 /** Light glass bubble echoing the user's message (Stitch agent-command reference). */
 @Composable
-fun UserBubble(text: String, modifier: Modifier = Modifier) {
+fun UserBubble(text: String, modifier: Modifier = Modifier, attachment: String? = null) {
     val g = LocalGlass.current
     GlassCard(
         light = true,
@@ -59,7 +59,7 @@ fun UserBubble(text: String, modifier: Modifier = Modifier) {
         modifier = modifier.widthIn(max = 320.dp),
     ) {
         Text(
-            text = text,
+            text = if (attachment == null) text else "[$attachment]\n$text",
             color = g.onLightCard,
             fontSize = 15.sp,
             lineHeight = 20.sp,
@@ -100,7 +100,8 @@ fun AgentCardView(
                             color = g.accent,
                         )
                         Spacer(Modifier.width(12.dp))
-                        Text(card.label, color = g.fg, fontSize = 15.sp)
+                        Text(card.label, color = g.fg, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                        if (card.canStop && actionable) StopPill(onCancel)
                     }
                 }
 
@@ -427,18 +428,24 @@ private fun StreamCardBody(
     // Stop while running; hidden while a tool card waits (Cancel is the answer there).
     if (card.running && card.toolCard == null) {
         Spacer(Modifier.height(10.dp))
-        Text(
-            "Stop",
-            color = g.fgMuted,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier
-                .clip(RoundedCornerShape(50))
-                .border(1.dp, g.fg.copy(alpha = 0.25f), RoundedCornerShape(50))
-                .clickable(role = Role.Button, onClick = onCancel)
-                .padding(horizontal = 12.dp, vertical = 5.dp),
-        )
+        StopPill(onCancel)
     }
+}
+
+@Composable
+private fun StopPill(onClick: () -> Unit) {
+    val g = LocalGlass.current
+    Text(
+        "Stop",
+        color = g.fgMuted,
+        fontSize = 12.sp,
+        fontWeight = FontWeight.Medium,
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .border(1.dp, g.fg.copy(alpha = 0.25f), RoundedCornerShape(50))
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 5.dp),
+    )
 }
 
 private fun actionLabel(action: TurnAction): String = when (action) {

@@ -24,6 +24,10 @@ import dev.draco.launcher.apps.AppMatch
 import dev.draco.launcher.apps.AppRepository
 import dev.draco.launcher.apps.AppSearch
 import dev.draco.launcher.apps.LaunchStats
+import dev.draco.launcher.attach.AttachResult
+import dev.draco.launcher.attach.Attachment
+import dev.draco.launcher.attach.AttachmentTurn
+import dev.draco.launcher.attach.Attachments
 import dev.draco.launcher.brain.models.BuiltInModels
 import dev.draco.launcher.settings.LauncherSettings
 import dev.draco.launcher.settings.MAX_FAVORITES
@@ -69,7 +73,8 @@ import kotlinx.coroutines.withContext
 
 /** Result card shown in the agent chat thread above the bar. */
 sealed interface AgentCard {
-    data class Working(val label: String) : AgentCard
+    /** [canStop]: the model is still at it; false while a phone action runs. */
+    data class Working(val label: String, val canStop: Boolean = false) : AgentCard
     data class Answer(
         val text: String,
         val source: Source,
@@ -145,7 +150,8 @@ fun permissionClockMs(): Long = System.nanoTime() / 1_000_000
 /** Item in the home agent chat thread. */
 sealed interface ThreadItem {
     val turnId: Long
-    data class UserMsg(override val turnId: Long, val text: String) : ThreadItem
+    /** [attachment]: the name of the file this message brought, if any. */
+    data class UserMsg(override val turnId: Long, val text: String, val attachment: String? = null) : ThreadItem
     data class AgentItem(override val turnId: Long, val card: AgentCard) : ThreadItem
 }
 
@@ -186,6 +192,14 @@ data class HomeUiState(
     val settingsLoaded: Boolean = false,
     /** The phone brain's model isn't downloaded: the "Download the phone brain" chip. */
     val phoneBrainNudge: Boolean = false,
+    /** The file questions are answered from, until it's removed or the chat ends. */
+    val attachment: Attachment? = null,
+    /** [attachment] hasn't been sent with a message yet. */
+    val attachmentIsNew: Boolean = false,
+    /** A picked file is being copied. */
+    val attaching: Boolean = false,
+    /** Why the last file couldn't be attached. */
+    val attachError: String? = null,
 )
 
 class HomeViewModel(
@@ -206,6 +220,7 @@ class HomeViewModel(
     phoneBrainMissing: Flow<Boolean> = flowOf(false),
     /** Switches back to the default built-in model from a memory-refusal failure card. */
     private val useDefaultModel: suspend () -> Unit = {},
+    private val attachments: Attachments? = null,
 ) : ViewModel(), VoiceChatHost {
 
     private data class Local(
@@ -217,7 +232,17 @@ class HomeViewModel(
         val actionableShownAtMs: Long = 0L,
         val chip: DrawerChip = DrawerChip.All,
         val menuFor: AppEntry? = null,
+        val attachment: Attachment? = null,
+        val attachmentIsNew: Boolean = false,
+        val attaching: Boolean = false,
+        val attachError: String? = null,
     )
+
+    /** What a turn answers from; kept so a retry reads the same file. */
+    private class FromAttachment(val attachment: Attachment, val isNew: Boolean)
+
+    private val attachmentTurns = mutableMapOf<Long, FromAttachment>()
+    private var attachJob: Job? = null
 
     private val local = MutableStateFlow(Local())
     private var nextTurnId = 1L
@@ -308,7 +333,44 @@ class HomeViewModel(
             gridApps = grid,
             menuFor = l.menuFor?.let { byId[it.id] },
             settingsLoaded = true,
+            attachment = l.attachment,
+            attachmentIsNew = l.attachmentIsNew,
+            attaching = l.attaching,
+            attachError = l.attachError,
         )
+    }
+
+    /** Attaches what [uri] points at, in place of the current attachment. */
+    fun attach(uri: String) {
+        val store = attachments ?: return
+        attachJob?.cancel()
+        local.update { it.copy(attaching = true, attachError = null) }
+        attachJob = viewModelScope.launch {
+            val result = store.open(uri)
+            if (result is AttachResult.Ok) {
+                dropAttachment()
+                local.update { it.copy(attachment = result.attachment, attachmentIsNew = true, attaching = false) }
+            } else {
+                local.update { it.copy(attaching = false, attachError = (result as AttachResult.Failed).message) }
+            }
+        }
+    }
+
+    fun removeAttachment() {
+        attachJob?.cancel()
+        dropAttachment()
+    }
+
+    /** Sends the new attachment with no words of the user's own. */
+    fun summariseAttachment() { submitHome("", fromVoice = false) }
+
+    /** Forgets the attachment and deletes its copy; a turn still reading it stops first. */
+    private fun dropAttachment() {
+        val old = local.value.attachment
+        local.update { it.copy(attachment = null, attachmentIsNew = false, attaching = false, attachError = null) }
+        if (old == null) return
+        stopTurns(engineTurns.filter { attachmentTurns[it]?.attachment == old })
+        attachments?.delete(old)
     }
 
     fun dismissTalkHint() {
@@ -337,11 +399,13 @@ class HomeViewModel(
     fun submitVoice(text: String): Long? = submitFromVoice(text)
 
     private fun submitHome(raw: String, fromVoice: Boolean): Long? {
-        val text = raw.trim()
-        if (text.isEmpty()) return null
+        val attachment = local.value.attachment
+        val isNew = attachment != null && local.value.attachmentIsNew
+        val text = raw.trim().ifEmpty { if (isNew) AttachmentTurn.DEFAULT_ASK else return null }
 
         val history = historyFrom(local.value.thread)
         val turnId = nextTurnId++
+        if (attachment != null) attachmentTurns[turnId] = FromAttachment(attachment, isNew)
         supersedeInFlight()
         speechChannels[turnId] = Channel(Channel.UNLIMITED)
         while (speechChannels.size > SPEECH_CHANNEL_LIMIT) {
@@ -352,8 +416,10 @@ class HomeViewModel(
             it.copy(
                 query = "",
                 composerOpen = false,
+                attachmentIsNew = false,
+                attachError = null,
                 thread = it.thread +
-                    ThreadItem.UserMsg(turnId, text) +
+                    ThreadItem.UserMsg(turnId, text, attachment?.name.takeIf { isNew }) +
                     ThreadItem.AgentItem(turnId, AgentCard.Working(THINKING_TEXT)),
                 actionableTurnId = turnId,
                 actionableShownAtMs = uptimeMs(),
@@ -612,6 +678,8 @@ class HomeViewModel(
 
     fun closeThread() {
         clearJobs()
+        removeAttachment()
+        attachmentTurns.clear()
         local.update { it.copy(thread = emptyList(), actionableTurnId = null, composerOpen = false) }
     }
 
@@ -684,7 +752,10 @@ class HomeViewModel(
         launchTurnJob(turnId) {
             try {
                 switchJob?.join()
-                engine.run(turnId, input, history).collect { ev -> onTurnEvent(turnId, input, ev) }
+                val from = attachmentTurns[turnId]
+                val events = if (from == null) engine.run(turnId, input, history)
+                else engine.runAttachment(turnId, input, historyAbout(from.attachment, turnId), from.attachment, from.isNew)
+                events.collect { ev -> onTurnEvent(turnId, input, ev) }
             } finally {
                 // Not if a retry already replaced this turn's job.
                 val current = turnJobs[turnId]
@@ -722,7 +793,7 @@ class HomeViewModel(
             is TurnEvent.Status -> when {
                 ev.text == STOPPED_TEXT -> markStopped(turnId)
                 card is AgentCard.Stream -> updateStream(turnId) { it.copy(status = ev.text) }
-                else -> setAgentCard(turnId, AgentCard.Working(ev.text))
+                else -> setAgentCard(turnId, AgentCard.Working(ev.text, canStop = true))
             }
             is TurnEvent.TextDelta -> {
                 if (ev.text.isNotEmpty()) {
@@ -1347,6 +1418,10 @@ class HomeViewModel(
     private fun AgentCard.isPending(): Boolean =
         this is AgentCard.Confirm || this is AgentCard.ChooseContact || this is AgentCard.NeedsPermission
 
+    /** The chat before [turnId] that was about [attachment]: answers about another file must not leak into this one's. */
+    private fun historyAbout(attachment: Attachment, turnId: Long): List<ChatTurn> =
+        historyFrom(local.value.thread.filter { it.turnId < turnId && attachmentTurns[it.turnId]?.attachment == attachment })
+
     private fun historyFrom(items: List<ThreadItem>): List<ChatTurn> = items.mapNotNull { item ->
         when (item) {
             is ThreadItem.UserMsg -> ChatTurn(fromUser = true, text = item.text)
@@ -1471,8 +1546,16 @@ class HomeViewModel(
 
     /** Clears query, drawer, chip and menu; optionally clears the chat thread. */
     private fun reset(clearThread: Boolean) {
+        // The attachment goes with its chat; one that wasn't sent yet has no chat to go with.
+        if (clearThread && !local.value.attachmentIsNew) {
+            dropAttachment()
+            attachmentTurns.clear()
+        }
         local.update {
             Local(
+                attachment = it.attachment,
+                attachmentIsNew = it.attachmentIsNew,
+                attaching = it.attaching,
                 thread = if (clearThread) emptyList() else it.thread,
                 actionableTurnId = if (clearThread) null else it.actionableTurnId,
             )
@@ -1513,6 +1596,7 @@ class HomeViewModel(
                     engine = AppGraph.turnEngine,
                     phoneBrainMissing = AppGraph.phoneBrainMissing,
                     useDefaultModel = { AppGraph.useModel(BuiltInModels.QWEN.id) },
+                    attachments = AppGraph.attachments,
                 ) as T
         }
     }

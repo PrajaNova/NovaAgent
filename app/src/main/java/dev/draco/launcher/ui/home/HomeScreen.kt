@@ -114,6 +114,7 @@ fun HomeScreen(
     iconLoader: AppIconLoader?,
     onOpenSettings: () -> Unit,
     onRequestPermission: (Long, String) -> Unit,
+    newScan: () -> android.net.Uri,
 ) {
     val state by vm.state.collectAsState()
     val resets by vm.inputResets.collectAsState()
@@ -289,6 +290,7 @@ fun HomeScreen(
                         onLongPress = onOpenSettings,
                         onFailureAction = vm::onFailureAction,
                         onOpenPhoneBrainSettings = vm::onOpenPhoneBrainSettings,
+                        attach = remember(vm) { AttachActions(newScan, vm::attach, vm::removeAttachment, vm::summariseAttachment) },
                     )
                 }
             }
@@ -360,6 +362,7 @@ private fun HomeContent(
     onLongPress: () -> Unit,
     onFailureAction: (TurnAction) -> Unit = {},
     onOpenPhoneBrainSettings: () -> Unit = {},
+    attach: AttachActions,
 ) {
     val up by rememberUpdatedState(onOpenDrawer)
     val down by rememberUpdatedState(onSwipeDown)
@@ -466,7 +469,7 @@ private fun HomeContent(
                 ) { item ->
                     when (item) {
                         is ThreadItem.UserMsg -> Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
-                            UserBubble(item.text)
+                            UserBubble(item.text, attachment = item.attachment)
                         }
                         is ThreadItem.AgentItem -> AgentCardView(
                             card = item.card,
@@ -518,7 +521,16 @@ private fun HomeContent(
                 modifier = Modifier.padding(start = 4.dp, bottom = 8.dp),
             )
         }
+        var attachMenu by remember { mutableStateOf(false) }
+        AttachRow(
+            state = state,
+            menuOpen = attachMenu,
+            onMenuClose = { attachMenu = false },
+            actions = attach,
+            modifier = Modifier.padding(start = 4.dp, bottom = 8.dp),
+        )
         AgentBar(
+            onAttach = { attachMenu = !attachMenu },
             input = input,
             focusRequester = focusRequester,
             composerOpen = state.composerOpen,

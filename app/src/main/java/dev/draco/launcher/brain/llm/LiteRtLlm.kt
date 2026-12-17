@@ -68,6 +68,9 @@ interface LlmEngine : AutoCloseable {
     /** True once a cancelled generation failed to stop; the engine should be replaced. */
     val wedged: Boolean get() = false
 
+    /** False when the model was loaded without its vision part. */
+    val sees: Boolean get() = true
+
     /** Suspends until no native generation is running; false if that takes longer than [timeoutMs]. */
     suspend fun awaitIdle(timeoutMs: Long): Boolean = true
 }
@@ -147,6 +150,7 @@ class LiteRtLlm(
             if (e.wedged) {
                 throw LlmError.GenerationFailed(IllegalStateException("A previous generation did not stop; reload needed"))
             }
+            if (request.images.isNotEmpty() && !e.sees) throw LlmError.NoVision()
             val timing = GenTiming(clock, active?.name ?: "none", request.estimatedPromptTokens()).also { it.start() }
             var outcome = "done"
             try {
@@ -248,9 +252,13 @@ class LiteRtEngineFactory(
             }
             return e
         }
+        var sees = false
         val engine = if (backend == LlmBackend.GPU) {
             try {
-                open(vision = true).also { log("Phone brain: loaded with vision") }
+                open(vision = true).also {
+                    sees = true
+                    log("Phone brain: loaded with vision")
+                }
             } catch (t: Throwable) {
                 if (t is OutOfMemoryError) throw t
                 log("Phone brain: vision init failed (${t.message?.take(100)}); loading text-only")
@@ -259,7 +267,7 @@ class LiteRtEngineFactory(
         } else {
             open(vision = false)
         }
-        return LiteRtEngine(engine, CoroutineScope(SupervisorJob() + native), log)
+        return LiteRtEngine(engine, CoroutineScope(SupervisorJob() + native), log, sees)
     }
 }
 
@@ -389,6 +397,7 @@ private class LiteRtEngine(
     private val engine: Engine,
     private val detached: CoroutineScope,
     private val log: (String) -> Unit,
+    override val sees: Boolean,
 ) : LlmEngine {
     private val tracker = GenerationTracker()
 

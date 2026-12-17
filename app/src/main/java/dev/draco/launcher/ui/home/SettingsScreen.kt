@@ -109,7 +109,7 @@ fun SettingsScreen(
                 PillButton("Done", onClick = onClose, primary = false)
             }
 
-            PhoneBrainSection(phoneBrain, Modifier.bringIntoViewRequester(phoneBrainRequester))
+            PhoneBrainSection(phoneBrain, voiceModels, Modifier.bringIntoViewRequester(phoneBrainRequester))
 
             val rows by phoneBrain.rows.collectAsState()
             SectionCard("Model settings") {
@@ -326,11 +326,12 @@ fun SettingsScreen(
                     Spacer(Modifier.height(10.dp))
                     Text("On-device models", color = g.fgMuted, fontSize = 12.sp)
                     Spacer(Modifier.height(8.dp))
-                    val statesById = VoiceModels.all.associate { spec ->
+                    val catalog = VoiceModels.all.filter { it.id != VoiceModelId.DOC_SEARCH }
+                    val statesById = catalog.associate { spec ->
                         val st by voiceModels.state(spec.id).collectAsState()
                         spec.id to st
                     }
-                    val rows = VoiceSettings.modelRows(VoiceModels.all, statesById)
+                    val rows = VoiceSettings.modelRows(catalog, statesById)
                     val anyDefaultMissing = VoiceModels.defaults.any { statesById[it] !is ModelState.Ready }
                     if (anyDefaultMissing) {
                         PillButton(
@@ -389,9 +390,16 @@ fun SettingsScreen(
 
 /** Settings → Phone brain: the model registry (see [PhoneBrainModelList]). */
 @Composable
-private fun PhoneBrainSection(phoneBrain: PhoneBrainSettings, modifier: Modifier = Modifier) {
+private fun PhoneBrainSection(phoneBrain: PhoneBrainSettings, models: VoiceModelActions?, modifier: Modifier = Modifier) {
     SectionCard("Phone brain", modifier) {
         PhoneBrainModelList(phoneBrain)
+        if (models != null) {
+            val scope = rememberCoroutineScope()
+            val state by models.state(VoiceModelId.DOC_SEARCH).collectAsState()
+            val row = VoiceSettings.modelRows(listOf(VoiceModels[VoiceModelId.DOC_SEARCH]), mapOf(VoiceModelId.DOC_SEARCH to state)).single()
+            Spacer(Modifier.height(14.dp))
+            VoiceModelRowView(row, onAction = { scope.launch { VoiceSettings.triggerModelAction(models, row.id, row.state) } })
+        }
     }
 }
 

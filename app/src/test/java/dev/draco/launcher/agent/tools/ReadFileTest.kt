@@ -159,6 +159,12 @@ class ReadFileTest {
         assertFalse(r.truncated)
     }
 
+    @Test fun markedPagesKeepTheirNumbersIncludingTheFirst() {
+        val r = extractPdfText(app, realPdf(3), limit = 1000, markPages = true)!!
+        val pages = dev.draco.launcher.attach.AttachmentStore.splitPages(r.text)
+        assertEquals(listOf(1 to "Hello page 0", 2 to "Hello page 1", 3 to "Hello page 2"), pages.map { it.number to it.text })
+    }
+
     @Test fun pdfPagesBeyondMaxAreFlaggedTruncated() {
         val r = extractPdfText(app, realPdf(3), limit = 1000, maxPages = 2)!!
         assertTrue(r.text, "Hello page 1" in r.text)

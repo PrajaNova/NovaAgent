@@ -6,6 +6,8 @@ enum class VoiceModelId {
     ASR_WHISPER_BASE,
     ASR_WHISPER_SMALL,
     TTS_POCKET_EN,
+    /** Not a voice model: finds the right part of a long attached file (Settings → Phone brain). */
+    DOC_SEARCH,
 }
 
 /**
@@ -76,6 +78,15 @@ object VoiceModels {
             keep = listOf(Regex("""pocket_tts_en_int8\.litertlm$""")),
             approxBytes = 162_766_856L,
             license = "CC-BY-4.0",
+        ),
+        VoiceModelSpec(
+            id = VoiceModelId.DOC_SEARCH,
+            url = "https://huggingface.co/litert-community/embeddinggemma-2-text-270m-litert-lm/resolve/9be6e8b90982095dc05c2bd162e4b954ee4dbac7/embeddinggemma-2-text-270m.litertlm",
+            sha256 = "2d079ee2f6f066b1f368e8d7c819f55214eaef1d0513b312321901f30ab286fb",
+            archive = false,
+            keep = listOf(Regex("""embeddinggemma-2-text-270m\.litertlm$""")),
+            approxBytes = 164_626_432L,
+            license = "Apache-2.0",
         ),
     )
 

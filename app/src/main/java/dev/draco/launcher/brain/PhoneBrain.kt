@@ -60,7 +60,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  *   model can fix the call. [COULDNT] is shown only if it doesn't recover; a second invalid call ends the turn.
  * - Valid calls are normalized and sent as [TurnEvent.ToolRequest]: the chat runs
  *   harmless tools directly and shows a tap-guarded Confirm card for the rest. `requireConfirm` forces a
- *   card for [OUTWARD_TOOLS], and for every non-read-only tool once file or note contents have been fed
+ *   card for [OUTWARD_TOOLS], for [WEB_TOOLS] once the chat quotes an attachment, and for every non-read-only tool once file or note contents have been fed
  *   back this turn or in a remembered tainted history turn (they could steer the model). The reply (or
  *   [AgentEngine.TOOL_TIMED_OUT] after [toolTimeoutMs], or [acceptedTimeoutMs] once a Confirm tap was
  *   accepted) goes back as Qwen's tool turn (`<tool_response>`, markup neutralised, capped at
@@ -94,6 +94,9 @@ class PhoneBrain(
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Unit>?): Boolean =
             size > MAX_TAINTED_REPLIES
     }
+    /** Those of [taintedReplies] that quote an attachment; guarded by it. */
+    private val attachmentReplies = HashSet<String>()
+
     override fun run(turnId: Long, input: String, history: List<ChatTurn>): Flow<TurnEvent> = flow {
         val now = clock()
         parser.parse(input, now)?.let { calls ->
@@ -162,6 +165,8 @@ class PhoneBrain(
         var ranTool = false
         // File or note contents are in the context (this turn or a remembered history reply): later actions need a card.
         var tainted = unsummarised.any { !it.fromUser && isTaintedReply(it.text) }
+        // The chat holds details from an attachment: a web request could carry them off the phone, so it needs a card.
+        val holdsAttachment = history.any { !it.fromUser && isAttachmentReply(it.text) }
         // Shown if the model's last reply is empty: the last tool's result, or COULDNT after a refused call.
         var fallbackText: String? = null
         val visibleReply = StringBuilder()
@@ -247,7 +252,7 @@ class PhoneBrain(
                             fallbackText = COULDNT
                             "Error: ${call.tool} is not part of skill ${activeSkill.id}"
                         } else {
-                            val confirm = call.tool in OUTWARD_TOOLS || (tainted && call.tool !in READ_ONLY_TOOLS)
+                            val confirm = call.tool in OUTWARD_TOOLS || (holdsAttachment && call.tool in WEB_TOOLS) || (tainted && call.tool !in READ_ONLY_TOOLS)
                             val r = runTool(turnId, registry.normalize(call), confirm)
                             ranTool = true
                             if (call.tool == "use_app" && !r.isError && screenTask != null) {
@@ -339,7 +344,7 @@ class PhoneBrain(
                         turns = clean(turns.takeLast(turns.size / 2))
                     }
                     // A turn may see up to two reloads: ModelSlot's own retry for a wedged engine, then this one.
-                    is LlmError.ToolCallParse -> return@flow emit(TurnEvent.Failed(GENERATION_FAILED, retryable = !ranTool))
+                    is LlmError.ToolCallParse, is LlmError.NoVision -> return@flow emit(TurnEvent.Failed(GENERATION_FAILED, retryable = !ranTool))
                     is LlmError.GenerationFailed -> {
                         if (reloading) return@flow emit(TurnEvent.Failed(GENERATION_FAILED, retryable = !ranTool))
                         reloading = true
@@ -486,6 +491,21 @@ class PhoneBrain(
         synchronized(taintedReplies) { taintedReplies[hash] = Unit }
     }
 
+    /** [text] was answered from an attachment ([dev.draco.launcher.attach.AttachmentTurn]): tainted, and not to leave the phone unasked. */
+    internal fun rememberAttachmentReply(text: String) {
+        rememberTaintedReply(text)
+        val hash = replyHash(text)
+        synchronized(taintedReplies) {
+            attachmentReplies += hash
+            attachmentReplies.retainAll(taintedReplies.keys)
+        }
+    }
+
+    private fun isAttachmentReply(text: String): Boolean {
+        val hash = replyHash(text)
+        synchronized(taintedReplies) { return hash in attachmentReplies }
+    }
+
     private fun isTaintedReply(text: String): Boolean {
         val hash = replyHash(text)
         synchronized(taintedReplies) { return taintedReplies[hash] != null }
@@ -511,7 +531,7 @@ class PhoneBrain(
     }
 
     /** The card for a model that can't run ([error] is NotDownloaded / LoadFailed / OutOfMemory / NotEnoughMemory). */
-    private suspend fun unavailable(error: LlmError): TurnEvent.Failed =
+    internal suspend fun unavailable(error: LlmError): TurnEvent.Failed =
         when (error) {
             is LlmError.NotDownloaded ->
                 TurnEvent.Failed(DOWNLOAD_MESSAGE, retryable = false, action = TurnAction.OPEN_PHONE_BRAIN_SETTINGS)
@@ -523,7 +543,7 @@ class PhoneBrain(
             is LlmError.OutOfMemory -> TurnEvent.Failed(OUT_OF_MEMORY, retryable = true)
             is LlmError.LoadFailed -> TurnEvent.Failed(LOAD_FAILED, retryable = true)
             // Not routed here by run(); listed so a new error type must be placed deliberately.
-            is LlmError.ContextOverflow, is LlmError.GenerationFailed, is LlmError.ToolCallParse ->
+            is LlmError.ContextOverflow, is LlmError.GenerationFailed, is LlmError.ToolCallParse, is LlmError.NoVision ->
                 TurnEvent.Failed(GENERATION_FAILED, retryable = true)
         }
 
@@ -595,6 +615,8 @@ class PhoneBrain(
 
         /** They send data off the phone or act in other apps, so a phone-brain call always needs a card. */
         private val OUTWARD_TOOLS = setOf("navigate", "use_app", "screen_confirm")
+
+        private val WEB_TOOLS = setOf("web_search", "fetch_page")
 
         /** Status and error texts that can end up in chat history but were never the model's answer. */
         private val NOT_MODEL_OUTPUT = setOf(

@@ -1,5 +1,6 @@
 package dev.draco.launcher.agent
 
+import dev.draco.launcher.attach.Attachment
 import java.time.LocalDateTime
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -60,6 +61,13 @@ interface TurnEngine {
     /** Streams one turn; ends with exactly one [TurnEvent.Done] or [TurnEvent.Failed]. */
     fun run(turnId: Long, input: String, history: List<ChatTurn>): Flow<TurnEvent>
 
+    /**
+     * Like [run], but answers from [attachment]. [isNew]: this message brought it, so it isn't a plain command;
+     * later ones still go through the local parser first.
+     */
+    fun runAttachment(turnId: Long, input: String, history: List<ChatTurn>, attachment: Attachment, isNew: Boolean): Flow<TurnEvent> =
+        run(turnId, input, history)
+
     /** Stops a running turn; its flow then ends with Status("Stopped") and Done. */
     suspend fun cancel(turnId: Long)
 
@@ -84,6 +92,8 @@ class AgentEngine(
     /** Debug builds only: `(tag, message)` sink for turn timings ([TIMING_LOG_TAG]). */
     private val debugLog: ((String, String) -> Unit)? = null,
     private val nanoTime: () -> Long = System::nanoTime,
+    /** Turns that answer from an attachment; see [dev.draco.launcher.attach.AttachmentTurn.about]. */
+    private val attachmentTurns: (Attachment) -> PhoneTurns = { phoneBrain },
 ) : TurnEngine {
     private class TurnCtx(val turnId: Long) {
         @Volatile var work: Job? = null
@@ -103,8 +113,14 @@ class AgentEngine(
     /** True while some running turn shows a tool card waiting for the owner's tap. */
     val awaitingApproval: StateFlow<Boolean> = _awaitingApproval.asStateFlow()
 
-    override fun run(turnId: Long, input: String, history: List<ChatTurn>): Flow<TurnEvent> {
-        val turn = runUntimed(turnId, input, history)
+    override fun run(turnId: Long, input: String, history: List<ChatTurn>): Flow<TurnEvent> =
+        timed(turnId, runUntimed(turnId, input, history, phoneBrain, parse = true))
+
+    override fun runAttachment(
+        turnId: Long, input: String, history: List<ChatTurn>, attachment: Attachment, isNew: Boolean,
+    ): Flow<TurnEvent> = timed(turnId, runUntimed(turnId, input, history, attachmentTurns(attachment), parse = !isNew))
+
+    private fun timed(turnId: Long, turn: Flow<TurnEvent>): Flow<TurnEvent> {
         val log = debugLog ?: return turn
         return flow {
             val start = nanoTime()
@@ -127,8 +143,10 @@ class AgentEngine(
         }
     }
 
-    private fun runUntimed(turnId: Long, input: String, history: List<ChatTurn>): Flow<TurnEvent> = channelFlow {
-        localParser.parse(input, clock())?.let { calls ->
+    private fun runUntimed(
+        turnId: Long, input: String, history: List<ChatTurn>, brain: PhoneTurns, parse: Boolean,
+    ): Flow<TurnEvent> = channelFlow {
+        if (parse) localParser.parse(input, clock())?.let { calls ->
             send(TurnEvent.LocalOutcome(AgentOutcome.Actions(calls, Source.LOCAL)))
             send(TurnEvent.Done)
             return@channelFlow
@@ -136,7 +154,7 @@ class AgentEngine(
         val ctx = TurnCtx(turnId)
         register(turnId, ctx)
         try {
-            val work = launch { runPhone(this@channelFlow, ctx, input, history) }
+            val work = launch { runPhone(this@channelFlow, ctx, input, history, brain) }
             ctx.work = work
             if (ctx.cancelled.get()) work.cancel()
             work.join()
@@ -172,9 +190,10 @@ class AgentEngine(
         ctx: TurnCtx,
         input: String,
         history: List<ChatTurn>,
+        brain: PhoneTurns,
     ) {
         try {
-            phoneBrain.run(ctx.turnId, input, history).collect { ev ->
+            brain.run(ctx.turnId, input, history).collect { ev ->
                 when (ev) {
                     is TurnEvent.Done, is TurnEvent.Failed -> sendTerminal(out, ctx, ev)
                     else -> if (!ctx.terminalSent.get()) out.send(ev)

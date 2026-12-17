@@ -60,6 +60,19 @@ class AgentEngineTest {
         assertEquals(TurnEvent.Done, events[1])
     }
 
+    @Test fun attachmentTurnsSkipTheLocalParserOnlyForTheMessageThatBringsTheFile() = runTest {
+        val router = FakeRouter()
+        val about = FakeRouter(events = listOf(TurnEvent.TextDelta("a bill"), TurnEvent.Done))
+        val file = dev.draco.launcher.attach.Attachment("a.pdf", dev.draco.launcher.attach.Attachment.Kind.PDF, java.io.File("a"))
+        val engine = AgentEngine(localParser, router, { now }, backgroundScope, attachmentTurns = { about })
+
+        assertEquals(TurnEvent.TextDelta("a bill"), engine.runAttachment(1L, "timer 5 min", emptyList(), file, isNew = true).toList().first())
+        assertTrue(engine.runAttachment(2L, "timer 5 min", emptyList(), file, isNew = false).toList().first() is TurnEvent.LocalOutcome)
+        engine.runAttachment(3L, "how much is it", emptyList(), file, isNew = false).toList()
+        assertEquals(listOf("timer 5 min", "how much is it"), about.routeCalls.map { it.first })
+        assertTrue(router.routeCalls.isEmpty())
+    }
+
     @Test fun phoneTurnStartsTheTurnService() = runTest {
         var started = 0
         val engine = newEngine(onTurnStarted = { started++ })

@@ -49,6 +49,7 @@ class FakeEngine(val backend: LlmBackend, private val script: () -> TokenScript)
         private set
 
     override var wedged = false
+    override var sees = true
 
     /** Completes when the "native" side has no generation running; complete by default. */
     var idle: CompletableDeferred<Unit> = CompletableDeferred(Unit)

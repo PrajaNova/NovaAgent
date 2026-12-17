@@ -57,7 +57,14 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
+import dev.draco.launcher.attach.AttachmentStore
+import dev.draco.launcher.attach.AttachmentTurn
+import dev.draco.launcher.attach.DocSearch
+import dev.draco.launcher.attach.LiteRtEmbedder
 import dev.draco.launcher.brain.PhoneBrain
+import dev.draco.launcher.brain.llm.SlotState
+import dev.draco.launcher.voice.models.VoiceModelId
+import dev.draco.launcher.voice.models.VoiceModels
 import dev.draco.launcher.brain.ScreenTask
 import dev.draco.launcher.brain.llm.LiteRtEngineFactory
 import dev.draco.launcher.brain.llm.LiteRtLlm
@@ -184,6 +191,33 @@ object AppGraph {
             scope = agentScope,
             onTurnStarted = { TurnService.start(appContext) },
             debugLog = if (BuildConfig.DEBUG) { tag, msg -> Log.d(tag, msg) } else null,
+            attachmentTurns = { attachmentTurn.about(it) },
+        )
+    }
+
+    /** Pictures and documents the user attached to the chat. */
+    lateinit var attachments: AttachmentStore
+        private set
+
+    private val docSearch: DocSearch by lazy {
+        DocSearch(
+            modelFile = { modelManager.ready(VoiceModelId.DOC_SEARCH)?.let { File(it, VoiceModels[VoiceModelId.DOC_SEARCH].fileName) } },
+            native = Dispatchers.IO.limitedParallelism(1),
+            open = { LiteRtEmbedder(it, File(appContext.cacheDir, "litertlm")) },
+        )
+    }
+
+    private val attachmentTurn: AttachmentTurn by lazy {
+        AttachmentTurn(
+            generate = { modelSlot.generate(it) },
+            options = ::brainOptions,
+            reader = attachments,
+            rank = docSearch::rank,
+            available = { modelSlot.awaitSwitch(); modelSlot.available() },
+            loading = { modelSlot.state.value !is SlotState.Ready },
+            failure = phoneBrain::unavailable,
+            reload = modelSlot::requestReload,
+            onReply = phoneBrain::rememberAttachmentReply,
         )
     }
 
@@ -384,6 +418,11 @@ object AppGraph {
         appLauncher = AppLauncher(app)
         settingsRepository = SettingsRepository(app.settingsDataStore)
         launchStats = LaunchStats(app.launchStatsDataStore)
+        attachments = AttachmentStore(app, Dispatchers.IO, onDelete = { attachmentTurn.forget(); docSearch.forget() })
+            .also { store ->
+                val startedAt = System.currentTimeMillis()
+                scope.launch(Dispatchers.IO) { store.clearOld(startedAt) }
+            }
         appIconLoader = AppIconLoader(app).also { it.startObserving() }
         secretStore = KeystoreSecretStore(app).also { store -> scope.launch(Dispatchers.IO) { store.clearRetired() } }
         systemActions = SystemActions(app)

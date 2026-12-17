@@ -2,4 +2,5 @@
 <paths>
     <external-path name="external" path="." />
     <cache-path name="shared_images" path="shared_images/" />
+    <cache-path name="attachments" path="attachments/" />
 </paths>

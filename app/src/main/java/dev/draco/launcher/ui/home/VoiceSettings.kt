@@ -51,6 +51,7 @@ object VoiceSettings {
             VoiceModelId.ASR_WHISPER_BASE -> "Speech recognition" to "Whisper base · Default"
             VoiceModelId.ASR_WHISPER_SMALL -> "Better Hindi recognition" to "Whisper small · Optional"
             VoiceModelId.TTS_POCKET_EN -> "English voice" to "Pocket TTS · Default"
+            VoiceModelId.DOC_SEARCH -> "Search in long files" to "EmbeddingGemma 2 · Optional"
         }
         VoiceModelRow(
             id = spec.id,
@@ -106,6 +107,7 @@ object VoiceSettings {
                 VoiceModelId.ASR_WHISPER_BASE -> "OpenAI Whisper (base)" to "Multilingual speech recognition"
                 VoiceModelId.ASR_WHISPER_SMALL -> "OpenAI Whisper (small)" to "Optional larger speech recognition"
                 VoiceModelId.TTS_POCKET_EN -> "Pocket TTS (Kyutai)" to "English text-to-speech model, converted to LiteRT"
+                VoiceModelId.DOC_SEARCH -> "EmbeddingGemma 2 Text 270M" to "Finds the right part of long attached files"
             }
             add(VoiceLicenseItem(name, spec.license, detail))
         }

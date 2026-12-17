@@ -732,6 +732,22 @@ class PhoneBrainToolsTest {
     }
 
     @Test
+    fun webSearchNeedsACardWhileTheChatQuotesAnAttachment() = runTest {
+        val search = call("""{"name": "web_search", "arguments": {"query": "acme invoice 4821"}}""")
+        val llm = llm(search, listOf("ok"), search, listOf("ok"))
+        val b = brain(llm, registry = ToolRegistry())
+        b.rememberAttachmentReply("Invoice 4821 from Acme.\n")
+        fun after(reply: String) = runTurn(b, "is that a known company?", history = listOf(ChatTurn(true, "Summarise this"), ChatTurn(false, reply)))
+
+        val quoting = after("Invoice 4821 from Acme.")
+        settle()
+        assertTrue(quoting.requests().single().requireConfirm)
+        val other = after("Paris is in France.")
+        settle()
+        assertFalse(other.requests().single().requireConfirm)
+    }
+
+    @Test
     fun untaintedHistoryDoesNotTaintNextTurn() = runTest {
         val llm = llm(
             call("""{"name": "device_info", "arguments": {}}"""),

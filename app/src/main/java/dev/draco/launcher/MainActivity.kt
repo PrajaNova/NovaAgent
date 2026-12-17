@@ -108,6 +108,7 @@ class MainActivity : ComponentActivity() {
                         systemActions = AppGraph.systemActions,
                         iconLoader = AppGraph.appIconLoader,
                         onOpenSettings = { showSettings = true },
+                        newScan = AppGraph.attachments::newScan,
                         onRequestPermission = { turnId, permission ->
                             when (permission) {
                                 SHIZUKU_PERMISSION -> AppGraph.shizuku.requestPermission { granted ->

@@ -128,6 +128,9 @@ sealed class LlmError(message: String, cause: Throwable? = null) :
     class ContextOverflow(val neededTokens: Int?, val limit: Int?, cause: Throwable? = null) :
         LlmError("Conversation too long for the phone brain (needs ~$neededTokens of $limit tokens)", cause)
 
+    /** The request has a picture, but the loaded model can't see: no vision part, or not on the GPU. */
+    class NoVision : LlmError("This model can't look at pictures")
+
     /** The runtime failed while generating (native error mid-stream or conversation setup). */
     /** The engine couldn't parse the model's tool call; [raw] is the model's own text. */
     class ToolCallParse(val raw: String, cause: Throwable) : LlmError("Phone brain wrote a tool call it could not read", cause)
@@ -166,13 +169,16 @@ fun LlmRequest.estimatedPromptTokens(): Int {
     tools.forEach { count(it.toOpenApiJson()) }
     val messages = history.size + 1 + if (system != null) 1 else 0
     // ceil(latin / 3.5) and ceil(json / 2.5) in integers.
-    return (latin * 2 + 6) / 7 + (json * 2 + 4) / 5 + other + messages * TEMPLATE_TOKENS_PER_MESSAGE
+    return (latin * 2 + 6) / 7 + (json * 2 + 4) / 5 + other + messages * TEMPLATE_TOKENS_PER_MESSAGE + images.size * TOKENS_PER_IMAGE
 }
 
 /** End of Latin Extended-B; anything above (Devanagari U+0900…, CJK, emoji) counts ~1 token per code point. */
 private const val LATIN_MAX_CODE_POINT = 0x024F
 private val DIGITS = '0'.code..'9'.code
 private const val TEMPLATE_TOKENS_PER_MESSAGE = 4
+
+/** What Gemma 4 spends on a picture by default. */
+private const val TOKENS_PER_IMAGE = 280
 
 /** Maps a runtime throwable to a typed [LlmError]; LiteRT-LM reports a full context window by message. */
 internal fun Throwable.toGenerationError(): LlmError {

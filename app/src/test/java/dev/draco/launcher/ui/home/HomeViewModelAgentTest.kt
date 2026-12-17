@@ -815,7 +815,7 @@ class HomeViewModelAgentTest {
         val vm = vm()
         val turn = send(vm, "hello")
         script.send(TurnEvent.Status("Loading the phone brain…")); runCurrent()
-        assertEquals(AgentCard.Working("Loading the phone brain…"), vm.cardOf(turn))
+        assertEquals(AgentCard.Working("Loading the phone brain…", canStop = true), vm.cardOf(turn))
         script.send(TurnEvent.TextDelta("Hi")); runCurrent()
         script.send(TurnEvent.Status("Still working…")); runCurrent()
         assertEquals("Still working…", (vm.cardOf(turn) as AgentCard.Stream).status)
@@ -1358,7 +1358,8 @@ class HomeViewModelAgentTest {
             parsedSignal.await()
             val streamDeadline = System.nanoTime() + 2_000_000_000L
             while (System.nanoTime() < streamDeadline) {
-                val c = vm.cardOf(turn) as? AgentCard.Stream
+                // The card may not be in the state yet: it is derived on the real background thread.
+                val c = vm.state.value.thread.filterIsInstance<ThreadItem.AgentItem>().lastOrNull { it.turnId == turn }?.card as? AgentCard.Stream
                 if (c != null && c.blocks.items.isNotEmpty()) break
                 Thread.sleep(5)
                 runCurrent()

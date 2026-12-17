@@ -67,6 +67,20 @@ class LiteRtLlmTest {
     }
 
     @Test
+    fun aPictureForAModelThatCannotSeeFailsAsNoVision() = runTest {
+        val factory = FakeEngineFactory()
+        val llm = llm(factory)
+        llm.load(model)
+        factory.engines.single().sees = false
+
+        val error = runCatching { llm.generate(LlmRequest(user = "what is this", images = listOf("/a.jpg"))).toList() }.exceptionOrNull()
+
+        assertTrue("$error", error is LlmError.NoVision)
+        assertTrue("the engine is not touched", factory.engines.single().requests.isEmpty())
+        assertEquals(listOf("Hello", " world"), llm.generate(LlmRequest(user = "hi")).toList())
+    }
+
+    @Test
     fun npuIsTriedFirstOnlyWhenTheSocIsSupportedAndTheFileIsBuiltForIt() = runTest {
         val npuModel = File.createTempFile("gemma_sm8750_", ".litertlm").apply { writeText("model") }
         try {
