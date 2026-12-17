@@ -395,7 +395,7 @@ private fun HomeContent(
         val streamRunning = (state.card as? AgentCard.Stream)?.let { it.running && it.toolCard == null } == true
         val replyRunning = state.card is AgentCard.Working || streamRunning
         TopBar(
-            hasThread = state.thread.isNotEmpty(),
+            thread = state.thread,
             replyRunning = replyRunning,
             phoneBrain = phoneBrain,
             onNewChat = {
@@ -568,13 +568,14 @@ private fun HomeContent(
 
 @Composable
 private fun TopBar(
-    hasThread: Boolean,
+    thread: List<ThreadItem>,
     replyRunning: Boolean,
     phoneBrain: PhoneBrainSettings,
     onNewChat: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenPhoneBrainSettings: () -> Unit,
 ) {
+    val hasThread = thread.isNotEmpty()
     var modelMenuOpen by remember { mutableStateOf(false) }
     Row(
         Modifier
@@ -648,18 +649,34 @@ private fun TopBar(
                 )
             }
             Spacer(Modifier.width(4.dp))
-            Box(
-                Modifier
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .clickable(enabled = false, role = Role.Button, onClick = {}),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    GlassIcons.MoreVert,
-                    contentDescription = "Chat options",
-                    tint = DracoColors.onSurface,
-                    modifier = Modifier.size(20.dp),
+            var chatMenuOpen by remember { mutableStateOf(false) }
+            val shareText = remember(thread) { formatThreadForShare(thread) }
+            Box {
+                Box(
+                    Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .clickable(
+                            role = Role.Button,
+                            onClickLabel = if (chatMenuOpen) "Close chat options" else "Open chat options",
+                            onClick = { chatMenuOpen = !chatMenuOpen },
+                        )
+                        .semantics {
+                            stateDescription = if (chatMenuOpen) "Expanded" else "Collapsed"
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        GlassIcons.MoreVert,
+                        contentDescription = "Chat options",
+                        tint = DracoColors.onSurface,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                ChatMenu(
+                    expanded = chatMenuOpen,
+                    onDismiss = { chatMenuOpen = false },
+                    shareText = shareText,
                 )
             }
         } else {

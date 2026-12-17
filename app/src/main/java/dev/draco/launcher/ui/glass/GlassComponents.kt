@@ -269,6 +269,22 @@ object GlassIcons {
     val NorthWest: ImageVector = strokeIcon(
         "M17,17 L7,7 M7,14.5 V7 H14.5",
     )
+    val UnfoldMore: ImageVector = strokeIcon(
+        "M7.5,9.5 L12,5 L16.5,9.5 M7.5,14.5 L12,19 L16.5,14.5",
+    )
+    val UnfoldLess: ImageVector = strokeIcon(
+        "M7.5,5.5 L12,10 L16.5,5.5 M7.5,18.5 L12,14 L16.5,18.5",
+    )
+    val PushPin: ImageVector = strokeIcon(
+        "M8,4 H16 M9.5,4 V11 L7,14.5 H17 L14.5,11 V4 M12,14.5 V21",
+    )
+    val Edit: ImageVector = strokeIcon(
+        "M4,20 L5.5,15.5 L16.5,4.5 A2.12,2.12 0 0,1 19.5,7.5 L8.5,18.5 Z M14,7 L17,10",
+    )
+    val Delete: ImageVector = strokeIcon(
+        "M4,6 H20 M9,6 V4 A1,1 0 0,1 10,3 H14 A1,1 0 0,1 15,4 V6 " +
+            "M6.5,6 V19 A2,2 0 0,0 8.5,21 H15.5 A2,2 0 0,0 17.5,19 V6 M10,10 V17 M14,10 V17",
+    )
 
     private fun icon(path: String): ImageVector =
         ImageVector.Builder(defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f)
