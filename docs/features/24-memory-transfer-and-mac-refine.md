@@ -1,9 +1,9 @@
 # Feature 24: Move memory between phones, and refine it on the Mac
 
-Status: planned (owner, 2026-12-16). Not built. Builds on the memory in `app/src/main/java/dev/draco/launcher/memory/`.
+Status: planned (owner, 2026-12-16). Not built. Builds on the memory in `app/src/main/java/dev/nova/agent/memory/`.
 
 ## Summary
-1. Export Draco's memories to one file and import it on another phone.
+1. Export NovaAgent's memories to one file and import it on another phone.
 2. Let a large model on the owner's Mac tidy the same file: merge duplicates, fix keys, spot contradictions. The owner approves the changes on the phone.
 
 One file format serves both, so the export comes first.

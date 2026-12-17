@@ -9,7 +9,7 @@ Status: time-based tasks built (2026-12-16) in `schedule/` and `agent/tools/Sche
 - Not checked: deep Doze overnight, and alarms after a reboot.
 
 Original idea, copied from Mika (2026-12-16):
-Reference: Mika (`wangzan101/Mika`, Apache-2.0 per its README). Read from its README and `docs/dev/architecture.md` on 2026-12-16; **not verified against its source code**, so check the real code before copying anything. Mika is built for large cloud models and Chinese apps; Draco runs a 2B model with a 2,048-token window, so everything here is the lightweight version.
+Reference: Mika (`wangzan101/Mika`, Apache-2.0 per its README). Read from its README and `docs/dev/architecture.md` on 2026-12-16; **not verified against its source code**, so check the real code before copying anything. Mika is built for large cloud models and Chinese apps; NovaAgent runs a 2B model with a 2,048-token window, so everything here is the lightweight version.
 
 ## Summary
 "Every morning at 7 give me my briefing", "when I get home turn Wi-Fi on", "tell me if the battery drops below 15%". A task runs at a time or when a condition holds.

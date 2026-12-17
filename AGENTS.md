@@ -1,6 +1,8 @@
-# Rules for agents working on Draco
+# Rules for agents working on NovaAgent
 
-Draco is a standalone Android app (Kotlin, Compose), no longer a launcher. The design is Stitch project `5691860027293433438`.
+NovaAgent is a standalone Android app (Kotlin, Compose), no longer a launcher. The design is Stitch project `5691860027293433438`.
+
+The app was called Draco before. The designs still say "Draco": always write "NovaAgent" in the app. The logo is `designs/logo.jpg` (Stitch file `node_16665601965545526378`; the download script doesn't fetch it).
 
 ## Building a screen
 1. **Always download the screen again right before building it.** The owner keeps changing the design, so never build from an older copy:
@@ -11,9 +13,9 @@ Draco is a standalone Android app (Kotlin, Compose), no longer a launcher. The d
 5. Test on the phone first. Unit tests come later, when the owner asks.
 
 ## Code
-- Use `DracoColors`, `DracoType` and `DracoGlow` from `ui/theme/DracoDesign.kt`, and icons from `GlassIcons`. No new dependencies.
+- Use `NovaColors`, `NovaType` and `NovaGlow` from `ui/theme/NovaDesign.kt`, and icons from `GlassIcons`. No new dependencies.
 - Never print or commit `.env`, keys, model files or `*.aar`.
 
 ## On the phone
-- Check that Draco is the app on screen before every tap.
+- Check that NovaAgent is the app on screen before every tap.
 - Never tap Allow, Always or "Do it" in automated tests.

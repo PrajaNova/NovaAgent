@@ -13,8 +13,8 @@ do not have.
 
 The owner initially asked to replace the whole voice system with Mika's. That was rejected
 (see Approaches): Mika's voice is welded to Mika's own brain, settings and Chinese cloud
-vendors, and Draco already runs the *same* on-device engine as Mika's offline path
-(sherpa-onnx + Whisper + Silero + Kokoro). Draco's on-device neural TTS (Kokoro) is in fact
+vendors, and NovaAgent already runs the *same* on-device engine as Mika's offline path
+(sherpa-onnx + Whisper + Silero + Kokoro). NovaAgent's on-device neural TTS (Kokoro) is in fact
 better than Mika's offline TTS (Android system voice). The owner also confirmed the project
 stays **fully on-device / no cloud** (consistent with the standing Qwen-only, phone-only,
 no-cloud decision). Truly GPT/Gemini-human timbre needs cloud TTS and is explicitly out.
@@ -62,7 +62,7 @@ and hardening it, and exposes the main levers in Settings so the owner can tune 
 
 1. **Rip-and-replace with Mika's voice stack.** Rejected: ~150 files coupled to Mika's brain,
    settings, `InCallService` and cloud vendors (Volc/Doubao, Bailian, FunAsr, OpenAI Realtime);
-   not liftable; its offline TTS is worse than Draco's Kokoro.
+   not liftable; its offline TTS is worse than NovaAgent's Kokoro.
 2. **Add a cloud voice (OpenAI/Gemini/ElevenLabs) for human timbre.** Rejected by the owner —
    breaks the phone-only/no-cloud rule; costs money; sends reply text off device.
 3. **Tune and harden the existing on-device pipeline, expose levers in Settings.** Chosen.

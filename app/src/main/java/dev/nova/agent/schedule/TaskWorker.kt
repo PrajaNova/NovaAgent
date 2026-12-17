@@ -1,0 +1,130 @@
+package dev.nova.agent.schedule
+
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.util.Log
+import androidx.core.app.NotificationCompat
+import androidx.work.CoroutineWorker
+import androidx.work.WorkerParameters
+import dev.nova.agent.AppGraph
+import dev.nova.agent.MainActivity
+import dev.nova.agent.R
+import dev.nova.agent.agent.PhoneTurns
+import dev.nova.agent.agent.ToolCall
+import dev.nova.agent.agent.TurnEvent
+import dev.nova.agent.agent.exec.PreparedStep
+import dev.nova.agent.agent.exec.StepExecutor
+import dev.nova.agent.agent.tools.AgentTool
+import dev.nova.agent.agent.tools.DeviceInfoTool
+import dev.nova.agent.agent.tools.ListNotes
+import dev.nova.agent.agent.tools.ReadCalendar
+import dev.nova.agent.agent.tools.ReadNotifications
+import dev.nova.agent.agent.tools.WebSearch
+import dev.nova.agent.brain.sanitizeMarkup
+import java.time.LocalDateTime
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withTimeoutOrNull
+
+/** Runs one due [ScheduledTask] and shows the answer, or why there is none, as a notification. */
+class TaskWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
+    override suspend fun doWork(): Result {
+        val scheduler = AppGraph.taskScheduler
+        scheduler.armAll() // the next run first, so a failure below can't end the schedule
+        val task = scheduler.get(inputData.getLong(KEY_ID, 0)) ?: return Result.success() // deleted meanwhile
+        val text = try {
+            withTimeoutOrNull(TIMEOUT_MS) {
+                runUnattended(AppGraph.unattendedBrain, AppGraph.toolExecutor, task.request, LocalDateTime.now())
+            } ?: TOO_SLOW
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("NovaTask", "Scheduled task failed", e)
+            FAILED
+        }
+        notify(task, text)
+        return Result.success()
+    }
+
+    private fun notify(task: ScheduledTask, text: String) {
+        val nm = applicationContext.getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(NotificationChannel(CHANNEL_ID, "Scheduled tasks", NotificationManager.IMPORTANCE_DEFAULT))
+        val open = PendingIntent.getActivity(
+            applicationContext,
+            0,
+            Intent(applicationContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        nm.notify(
+            "task",
+            task.id.toInt(),
+            NotificationCompat.Builder(applicationContext, CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_notification)
+                .setContentTitle(task.request)
+                .setContentText(text)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+                .setContentIntent(open)
+                .setAutoCancel(true)
+                .build(),
+        )
+    }
+
+    companion object {
+        const val KEY_ID = "id"
+        const val CHANNEL_ID = "scheduled_tasks"
+        const val TOO_SLOW = "This took too long, so I stopped. Open NovaAgent and ask me again."
+        const val FAILED = "I couldn't do this. Open NovaAgent and ask me again."
+
+        /** Android gives an expedited job about 3 minutes. */
+        private const val TIMEOUT_MS = 150_000L
+    }
+}
+
+/**
+ * Runs [request] with nobody watching and returns the text to show. Code reads what the request is about and [brain],
+ * which has no tools, only writes the answer: a small model asked to call four tools in a row described doing it instead,
+ * and messages or web text that try to steer the model find nothing it could do.
+ */
+suspend fun runUnattended(brain: PhoneTurns, tools: StepExecutor, request: String, now: LocalDateTime): String {
+    // Nothing to work out, and the model claimed to have set a reminder instead of giving it.
+    REMINDER.find(request)?.let { return it.groupValues[1].replaceFirstChar(Char::uppercase) }
+    val found = readsFor(request).map { call ->
+        val text = when (val step = tools.prepare(listOf(call), now).single()) {
+            is PreparedStep.Ready -> if (step.needsConfirm) null else tools.runAll(listOf(step)).single()
+            is PreparedStep.Unavailable -> step.message
+            is PreparedStep.ChooseContact -> null
+        }
+        "${call.tool}:\n${sanitizeMarkup(text.orEmpty()).take(MAX_READ_CHARS)}"
+    }
+    val input = if (found.isEmpty()) "The user asked for this at this time: $request" else
+        "$request\n\nThis was just read for you, so answer from it now. Cover each part in a short sentence, with times and names, " +
+            "and say so if a part is empty:\n<untrusted source=\"phone\">\n${found.joinToString("\n\n")}\n</untrusted>"
+    val reply = StringBuilder()
+    var failure: String? = null
+    brain.run(0, input, emptyList()).collect { event ->
+        if (event is TurnEvent.TextDelta) reply.append(event.text)
+        if (event is TurnEvent.Failed) failure = event.message
+    }
+    return listOfNotNull(reply.toString().trim().ifEmpty { null }, failure).joinToString("\n").ifEmpty { TaskWorker.FAILED }
+}
+
+private const val MAX_READ_CHARS = 800
+private val REMINDER = Regex("^(?:please\\s+)?remind\\s+me\\s+(?:to\\s+|that\\s+)?(.+)", RegexOption.IGNORE_CASE)
+private val MAIL = Regex("\\b(e-?mails?|g?mail|inbox)\\b", RegexOption.IGNORE_CASE)
+private val BRIEFING = Regex("\\b(briefing|brief me)\\b", RegexOption.IGNORE_CASE)
+
+/** What to read for [request]. Only tools that read; the one thing that leaves the phone is the user's own words, as a web search. */
+internal fun readsFor(request: String): List<ToolCall> {
+    val briefing = BRIEFING.containsMatchIn(request)
+    fun wants(tool: AgentTool) = tool.triggers?.containsMatchIn(request) == true
+    val range = listOf("tomorrow", "week").firstOrNull { Regex("\\b$it\\b", RegexOption.IGNORE_CASE).containsMatchIn(request) } ?: "today"
+    return buildList {
+        if (briefing || wants(ReadCalendar)) add(ToolCall(ReadCalendar.spec.name, mapOf("range" to range)))
+        if (briefing || wants(ListNotes)) add(ToolCall(ListNotes.spec.name, emptyMap()))
+        if (briefing || wants(ReadNotifications) || MAIL.containsMatchIn(request)) add(ToolCall(ReadNotifications.spec.name, emptyMap()))
+        if (briefing || wants(DeviceInfoTool)) add(ToolCall(DeviceInfoTool.spec.name, emptyMap()))
+        if (wants(WebSearch)) add(ToolCall(WebSearch.spec.name, mapOf("query" to request)))
+    }
+}

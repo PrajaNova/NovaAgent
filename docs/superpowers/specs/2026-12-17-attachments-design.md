@@ -2,7 +2,7 @@
 
 Status: approved by the owner in chat and built, 2026-12-17. Unit-tested and checked on the phone; see "Measured" for what is left.
 
-**Why:** the owner wants to give Draco a photo, a document or a sheet of paper and get a summary or answers, with everything read on the phone.
+**Why:** the owner wants to give NovaAgent a photo, a document or a sheet of paper and get a summary or answers, with everything read on the phone.
 
 ## What the owner decided
 - This comes before better settings and before operating any app.
@@ -13,11 +13,11 @@ Status: approved by the owner in chat and built, 2026-12-17. Unit-tested and che
 ## What you see
 ```
 [▣ invoice.pdf · 6 pages  ✕]
- +  Ask Draco…                 (mic)
+ +  Ask NovaAgent…                 (mic)
 
  + opens:  Photo · File · Scan paper
 ```
-- **Photo:** Android's photo picker. **File:** Android's file picker (pdf, txt, md, csv, json). **Scan paper:** the phone's own camera app takes the picture, so Draco needs no camera permission.
+- **Photo:** Android's photo picker. **File:** Android's file picker (pdf, txt, md, csv, json). **Scan paper:** the phone's own camera app takes the picture, so NovaAgent needs no camera permission.
 - One attachment at a time. Adding another replaces it.
 - Sending with no words means "Summarise this".
 - The chip stays after sending. While it is there, questions are answered from the attachment. ✕ or a new chat removes it.
@@ -40,7 +40,7 @@ Status: approved by the owner in chat and built, 2026-12-17. Unit-tested and che
 ## Search model
 EmbeddingGemma 2 Text 270M (`litert-community/embeddinggemma-2-text-270m-litert-lm`, Apache-2.0, not gated), 165 MB, the general CPU/GPU file. The LiteRT-LM 0.20.1 library already in the app has the `EmbeddingEngine` class for it, so there is no new library. PocketClaw's Gecko would need Google's separate RAG library.
 
-- Downloaded once from Settings through the existing model download code, with a pinned revision and SHA-256. It is only needed for questions about long files; without it, Draco says so and offers the download.
+- Downloaded once from Settings through the existing model download code, with a pinned revision and SHA-256. It is only needed for questions about long files; without it, NovaAgent says so and offers the download.
 - Runs on the CPU, loaded for the search and closed afterwards, so it doesn't stay in memory next to Gemma.
 - Use the prefixes from its model card: `task: search result | query: ` and `title: none | text: `.
 - Vectors are kept in memory for the current attachment only. No database.
@@ -54,11 +54,11 @@ EmbeddingGemma 2 Text 270M (`litert-community/embeddinggemma-2-text-270m-litert-
 ## Limits
 - 40 MB per file, 100 pages or 200,000 characters of text, 10 pages for scanned PDFs. When a limit cuts something, the reply says so.
 - Password-protected PDFs aren't supported.
-- Pictures need Gemma on the GPU. With Qwen or on the CPU, Draco says which model to choose.
-- Replies in English, as everywhere else in Draco.
+- Pictures need Gemma on the GPU. With Qwen or on the CPU, NovaAgent says which model to choose.
+- Replies in English, as everywhere else in NovaAgent.
 
 ## Not included
-Several attachments at once, Word or Excel files, sharing into Draco from other apps, straightening or cropping scans, keeping attachments across chats.
+Several attachments at once, Word or Excel files, sharing into NovaAgent from other apps, straightening or cropping scans, keeping attachments across chats.
 
 ## Approaches considered
 1. **Gemma reads everything, plus a search model (picked):** nothing from Google services and works offline. Slower on scanned pages, and may misread small print.
@@ -77,7 +77,7 @@ If step 1 shows Gemma misreads dense pages, try sending the page in two or three
 - Scanned PDF: about 7 s for one page, correct.
 - 30-page PDF, summary: about 60 s; it missed one of four planted facts and spent space on unimportant counts.
 - 30-page PDF, questions with the search model: 5 of 5 right, including "not in the text". First question 26 s (indexing), then about 2 s.
-- Draco used about 4 GB of memory.
+- NovaAgent used about 4 GB of memory.
 
 Not checked yet: Scan paper (the camera), photos of real paper and real handwriting, scans of several pages, password-protected PDFs, pictures with Qwen.
 

@@ -35,11 +35,11 @@ fun envValue(key: String): String {
 }
 
 android {
-    namespace = "dev.draco.launcher"
+    namespace = "dev.nova.agent"
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "dev.draco.launcher"
+        applicationId = "dev.nova.agent"
         minSdk = 31
         targetSdk = 36
         versionCode = 1

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application>
-        <!-- SPIKE: adb shell am broadcast -n dev.draco.launcher/.SpikeReceiver -a dev.draco.launcher.SPIKE -->
+        <!-- SPIKE: adb shell am broadcast -n dev.nova.agent/.SpikeReceiver -a dev.nova.agent.SPIKE -->
         <receiver android:name=".SpikeReceiver" android:exported="true" />
     </application>
 </manifest>

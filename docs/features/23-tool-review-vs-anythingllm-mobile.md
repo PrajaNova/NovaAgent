@@ -16,7 +16,7 @@ We already cover 8 of their 14. We should not copy their tools; we should add th
 | `getCurrentTime` (not read) | `now` is passed to every tool | Check the system prompt in `Prompts.kt` states date and time, so no tool is needed. |
 | `summarize` (not read) | skill `summarize_content` | Covered. |
 | `createScheduledJob` (not read) | none | Feature [09](09-scheduled-and-triggered-tasks.md). |
-| `createTextFile`, `createPdfFile`, `createDocxFile`, `createPptxPresentation` (not read) | `create_file` | **Built 2026-12-16** (Feature [22](22-create-files.md)): `create_file(name, kind: txt\|md\|pdf, content)` into `Documents/Draco/`. docx/pptx still skipped (library cost). |
+| `createTextFile`, `createPdfFile`, `createDocxFile`, `createPptxPresentation` (not read) | `create_file` | **Built 2026-12-16** (Feature [22](22-create-files.md)): `create_file(name, kind: txt\|md\|pdf, content)` into `Documents/NovaAgent/`. docx/pptx still skipped (library cost). |
 | `draftEmail` (not read) | `send_email` | Covered (opens mail app, owner taps send). |
 | `draftText` (not read) | `message` | Covered. |
 | `calendarEventCreation` (not read) | `add_event` | Covered. |
@@ -29,7 +29,7 @@ Notes (4), file find/read/open/delete, device info, toggles, notification read/r
 
 ## New tools to build, in order
 1. ~~`read_calendar`: smallest, unlocks the briefing.~~ **Done 2026-12-16, phone-verified.** `read_calendar(range: today|tomorrow|week)`; needs `READ_CALENDAR`; output capped at 20 events and wrapped `<untrusted source="calendar">`; read-only + tainting in `PhoneBrain`. (`CalendarRead.kt`, `ReadCalendarTool.kt`.)
-2. ~~`create_file` ([22](22-create-files.md)).~~ **Done 2026-12-16** (unit-tested; phone check pending). `create_file(name, kind: txt|md|pdf, content)` → MediaStore into `Documents/Draco/`, name sanitised, no overwrite (`-2` suffix), content capped, PDF via built-in `PdfDocument`. (`CreateFile.kt`, `CreateFileTool.kt`.)
+2. ~~`create_file` ([22](22-create-files.md)).~~ **Done 2026-12-16** (unit-tested; phone check pending). `create_file(name, kind: txt|md|pdf, content)` → MediaStore into `Documents/NovaAgent/`, name sanitised, no overwrite (`-2` suffix), content capped, PDF via built-in `PdfDocument`. (`CreateFile.kt`, `CreateFileTool.kt`.)
 3. ~~`fetch_page`: needs the untrusted-text rules first ([11](11-risk-gate-and-untrusted-tags.md)).~~ **Done 2026-12-16** (unit-tested; phone check pending). `fetch_page(url)` → okhttp GET, HTML→text, capped 8000 chars, wrapped `<untrusted source="url">`, read-only + tainting. SSRF: `urlBlockReason` refuses non-http(s), localhost, private/link-local IPs and bare/`.local` hosts; a redirect-hop interceptor re-blocks internal hosts. Interim untrusted handling (feature 11 still pending), as with web_search. (`PageFetch.kt`, `FetchPageTool.kt`.)
 4. ~~In-app web search results: only if the owner accepts a search service.~~ **Done 2026-12-16** (Brave). Since [11](11-risk-gate-and-untrusted-tags.md) is not built yet, the interim untrusted handling is: results are wrapped `<untrusted source="web">…</untrusted>` with a one-line prompt note, and `web_search` joined `READ_ONLY_TOOLS` (runs card-free, no tap) and `TAINTING_TOOLS` (its web text taints later outward actions in the turn) in `PhoneBrain`, leaving `OUTWARD_TOOLS` as just `navigate`. Feature 11 should fold this into the structural gate.
 

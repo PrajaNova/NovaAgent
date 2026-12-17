@@ -5,7 +5,7 @@ Status: done (2026-12-16), see "Done" at the end. Source of the idea: PokeClaw `
 
 ## Summary
 
-Each model in the registry carries how much memory it needs, so Draco can tell the owner before a 3.5 GB
+Each model in the registry carries how much memory it needs, so NovaAgent can tell the owner before a 3.5 GB
 download whether a model can run on this phone, and the pre-load memory check (plan Task 8, `MemoryGate`)
 uses a measured number instead of a guess.
 
@@ -49,7 +49,7 @@ uses a measured number instead of a guess.
 
 After a load reaches `SlotState.Ready` and the first reply finishes, read the app's PSS
 (`Debug.getPss()` or `ActivityManager.getProcessMemoryInfo`) and store the max of old and new in the
-registry for that model. Debug builds log it under `DracoBrain`.
+registry for that model. Debug builds log it under `NovaBrain`.
 
 ## Values to start with
 

@@ -1,4 +1,4 @@
-# Draco Launcher: handoff and next tasks (written 2026-12-15 ~18:45 SGT)
+# NovaAgent Launcher: handoff and next tasks (written 2026-12-15 ~18:45 SGT)
 
 All background builders and reviewers are **stopped**; nothing is running. Work from this file in a new chat.
 
@@ -81,16 +81,16 @@ Voice item:
   - Keep the brain-side `requireConfirm`, `accepted` and the taint rule.
   - ModelManager: keep both the voice catalog and the `LLM_QWEN3_1_7B` single-file entry.
   - The Brain enum is `{PHONE, AGY}`. Any voice-side code that uses `Brain.AUTO` or `Brain.ON_DEVICE` must switch to PHONE.
-- **Verify:** `./gradlew :app:testDebugUnitTest :app:assembleDebug`, checking the exit code directly. `DracoMcpServerTest.bindsLoopbackOnly` is a known environmental flake; rerun it alone if it fails.
+- **Verify:** `./gradlew :app:testDebugUnitTest :app:assembleDebug`, checking the exit code directly. `NovaMcpServerTest.bindsLoopbackOnly` is a known environmental flake; rerun it alone if it fails.
 - **Then:** do a whole-branch review with Claude opus.
 
 ### T4. On-phone test (voice Task 7 + Phone brain Task 7)
 - **Build and install:**
   - Install the integrated debug APK.
   - Update the Termux relay: copy `termux/draco_relay.py` to `~/.local/bin/draco-relay`, then run `termux-fix-shebang`.
-  - The Qwen model can be copied with `adb push` from the Mac at `/private/tmp/claude-501/-Users-dracorunner-persnoal-DracoRunner-Android-Launcher/2dbb1b99-ab4e-4766-b84e-76f93486492f/scratchpad/llm/Qwen3-1.7B_dynamic_wi4b32_afp32.litertlm` (SHA-256 `2a72330b…5de8`). Install it with `run-as dev.draco.launcher` into `files/voice/llm_qwen3_1_7b/`, adding a `.verified` file that contains the SHA. Better still, test the real download from the new Settings page.
+  - The Qwen model can be copied with `adb push` from the Mac at `/private/tmp/claude-501/-Users-dracorunner-persnoal-DracoRunner-Android-Launcher/2dbb1b99-ab4e-4766-b84e-76f93486492f/scratchpad/llm/Qwen3-1.7B_dynamic_wi4b32_afp32.litertlm` (SHA-256 `2a72330b…5de8`). Install it with `run-as dev.nova.agent` into `files/voice/llm_qwen3_1_7b/`, adding a `.verified` file that contains the SHA. Better still, test the real download from the new Settings page.
 - **Voice checks:** downloading the voice models from Settings; tap-to-ask; Talk mode (long-press); interrupting by voice and by tap; whether AEC works (do quick spoken confirms work?); "stop" / "bye" ending a session; Hindi TTS voice; background audio ducking.
-- **Phone brain checks** (read the DracoTiming log):
+- **Phone brain checks** (read the NovaTiming log):
   - "what's the capital of France"
   - "set a timer for 1 minute" (local parser)
   - "find my latest PDF" (find_files)

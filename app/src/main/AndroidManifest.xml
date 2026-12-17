@@ -33,9 +33,10 @@
 
     <application
         android:name=".LauncherApp"
+        android:icon="@mipmap/ic_launcher"
         android:allowBackup="false"
         android:label="@string/app_name"
-        android:theme="@style/Theme.Draco">
+        android:theme="@style/Theme.NovaAgent">
 
         <!-- Phone brain: LiteRT-LM's GPU backend uses the vendor OpenCL driver; optional so CPU still works. -->
         <uses-native-library android:name="libOpenCL.so" android:required="false" />
@@ -45,14 +46,14 @@
             android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTask"
-            android:theme="@style/Theme.Draco">
+            android:theme="@style/Theme.NovaAgent">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
 
-        <!-- toggle: Shizuku hands its binder to Draco through this provider. -->
+        <!-- toggle: Shizuku hands its binder to NovaAgent through this provider. -->
         <provider
             android:name="rikka.shizuku.ShizukuProvider"
             android:authorities="${applicationId}.shizuku"
@@ -77,11 +78,11 @@
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Keeps a user-started assistant reply running while Draco is in the background" />
+                android:value="Keeps a user-started assistant reply running while NovaAgent is in the background" />
         </service>
 
         <service
-            android:name=".agent.DracoNotificationListener"
+            android:name=".agent.NovaNotificationListener"
             android:exported="true"
             android:label="@string/app_name"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
@@ -91,7 +92,7 @@
         </service>
 
         <service
-            android:name=".agent.DracoAccessibilityService"
+            android:name=".agent.NovaAccessibilityService"
             android:exported="true"
             android:label="@string/app_name"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
@@ -105,7 +106,7 @@
 
         <provider
             android:name="androidx.core.content.FileProvider"
-            android:authorities="dev.draco.launcher.files"
+            android:authorities="dev.nova.agent.files"
             android:exported="false"
             android:grantUriPermissions="true">
             <meta-data

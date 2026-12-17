@@ -12,5 +12,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "Android-Launcher"
+rootProject.name = "NovaAgent"
 include(":app")

@@ -41,7 +41,7 @@ Gemma 4 E4B was in the original test plan and was not recorded.
 - No fallback to our own parser and no `toolCalling` registry field (`BUILT_IN | QWEN | GEMMA`). Built-in passed for
   every tested model, so the dialects were deleted instead of kept as a fallback.
 - Open questions answered: Qwen3's bundled template supports tools, and tool calling works with the 0.20.1 API
-  (Draco pins `litertlm-android:0.20.1`; PokeClaw uses 0.10.0).
+  (NovaAgent pins `litertlm-android:0.20.1`; PokeClaw uses 0.10.0).
 
 ## Still to watch
 

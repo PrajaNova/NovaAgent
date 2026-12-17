@@ -3,7 +3,7 @@
 Status: partly built; narrowed 2026-12-16. Idea from Mika.
 
 ## Already built (with feature 03)
-`read_notifications` and `reply_notification`. `DracoNotificationListener` keeps the last 50 notifications in memory only, and needs Settings → Notification access.
+`read_notifications` and `reply_notification`. `NovaNotificationListener` keeps the last 50 notifications in memory only, and needs Settings → Notification access.
 
 ## Left to build
 - Summarise recent notifications in at most 5 lines, grouped by app or person, with urgent ones first.

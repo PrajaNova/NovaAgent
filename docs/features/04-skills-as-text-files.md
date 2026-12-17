@@ -1,7 +1,7 @@
 # Feature 4: Skills as plain text files, read on demand
 
 Status: done (2026-12-16); phone check pending. Shipped skills: morning_briefing, bedtime, find_my_file, messaging, research, documents, summarize_content (the last four ported from Mika).
-Reference: Mika (`wangzan101/Mika`, Apache-2.0 per its README). Read from its README and `docs/dev/architecture.md` on 2026-12-16; **not verified against its source code**, so check the real code before copying anything. Mika is built for large cloud models and Chinese apps; Draco runs a 2B model with a 2,048-token window, so everything here is the lightweight version.
+Reference: Mika (`wangzan101/Mika`, Apache-2.0 per its README). Read from its README and `docs/dev/architecture.md` on 2026-12-16; **not verified against its source code**, so check the real code before copying anything. Mika is built for large cloud models and Chinese apps; NovaAgent runs a 2B model with a 2,048-token window, so everything here is the lightweight version.
 
 ## Summary
 A skill is a short Markdown file of steps ("morning briefing", "send a WhatsApp message", "free up space"). The model sees only a one-line index of skills and reads a skill's file when the task needs it. Adding a skill means adding a file, not code.
@@ -9,7 +9,7 @@ A skill is a short Markdown file of steps ("morning briefing", "send a WhatsApp 
 ## Mika reference
 `skills/<id>/SKILL.md`, with `skill_search` and `skill_read` tools. Skills are not pre-matched: the model sees the index and chooses. Teach-by-demonstration can also produce skills.
 
-## Why for Draco
+## Why for NovaAgent
 - Our request is "more agentic skills" without a new tool class each time.
 - A 2B model can follow a 5-step list far better than it can plan. The file carries the plan.
 - Text files are cheap on the 2,048-token window: index of ~15 tokens per skill, one body of 100-300 tokens loaded only when used.

@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Make Draco's existing on-device voice assistant sound natural (pauses, whole replies), hear the user without cutting off, suppress mic noise, and let the owner tune all of it in Settings → Voice.
+**Goal:** Make NovaAgent's existing on-device voice assistant sound natural (pauses, whole replies), hear the user without cutting off, suppress mic noise, and let the owner tune all of it in Settings → Voice.
 
 **Architecture:** No new engine. Tune and harden the current sherpa-onnx pipeline. A pure `VoiceTuning` mapper turns owner-facing presets into millisecond values; `SpeechPlayer` gains an inter-sentence silence gap; `SpeechDetector` is constructed with longer end-silence / max-utterance; `MicCapture` attaches `NoiseSuppressor` + `AutomaticGainControl` alongside the existing `AcousticEchoCanceler`; three new settings fields drive it; the Settings UI gains pacing/sensitivity/noise controls and a voice Preview button.
 
@@ -32,9 +32,9 @@
 ### Task 1: `VoiceTuning` preset→ms mapper and raised reply caps
 
 **Files:**
-- Create: `app/src/main/java/dev/draco/launcher/voice/VoiceTuning.kt`
-- Modify: `app/src/main/java/dev/draco/launcher/voice/VoiceController.kt` (cap constants only)
-- Test: `app/src/test/java/dev/draco/launcher/voice/VoiceTuningTest.kt`
+- Create: `app/src/main/java/dev/nova/agent/voice/VoiceTuning.kt`
+- Modify: `app/src/main/java/dev/nova/agent/voice/VoiceController.kt` (cap constants only)
+- Test: `app/src/test/java/dev/nova/agent/voice/VoiceTuningTest.kt`
 
 **Interfaces:**
 - Produces:
@@ -73,7 +73,7 @@ class VoiceTuningTest {
 - [ ] **Step 6: Commit**
 
 ```bash
-git add app/src/main/java/dev/draco/launcher/voice/VoiceTuning.kt app/src/test/java/dev/draco/launcher/voice/VoiceTuningTest.kt app/src/main/java/dev/draco/launcher/voice/VoiceController.kt
+git add app/src/main/java/dev/nova/agent/voice/VoiceTuning.kt app/src/test/java/dev/nova/agent/voice/VoiceTuningTest.kt app/src/main/java/dev/nova/agent/voice/VoiceController.kt
 git commit -m "Voice tuning presets and larger reply caps"
 ```
 
@@ -82,8 +82,8 @@ git commit -m "Voice tuning presets and larger reply caps"
 ### Task 2: Inter-sentence silence in `SpeechPlayer`
 
 **Files:**
-- Modify: `app/src/main/java/dev/draco/launcher/voice/tts/SpeechPlayer.kt`
-- Test: `app/src/test/java/dev/draco/launcher/voice/tts/SpeechPlayerTest.kt` (extend)
+- Modify: `app/src/main/java/dev/nova/agent/voice/tts/SpeechPlayer.kt`
+- Test: `app/src/test/java/dev/nova/agent/voice/tts/SpeechPlayerTest.kt` (extend)
 
 **Interfaces:**
 - Consumes: `VoicePacing.gapMs` (Task 1), but takes it as a plain constructor param to stay engine-agnostic.
@@ -106,9 +106,9 @@ git commit -m "Voice tuning presets and larger reply caps"
 ### Task 3: New settings fields
 
 **Files:**
-- Modify: `app/src/main/java/dev/draco/launcher/settings/LauncherSettings.kt`
-- Modify: `app/src/main/java/dev/draco/launcher/settings/SettingsRepository.kt`
-- Test: `app/src/test/java/dev/draco/launcher/settings/SettingsRepositoryTest.kt` (extend)
+- Modify: `app/src/main/java/dev/nova/agent/settings/LauncherSettings.kt`
+- Modify: `app/src/main/java/dev/nova/agent/settings/SettingsRepository.kt`
+- Test: `app/src/test/java/dev/nova/agent/settings/SettingsRepositoryTest.kt` (extend)
 
 **Interfaces:**
 - Produces on `LauncherSettings`: `voicePacing: String = "NATURAL"`, `voiceListenSensitivity: String = "NORMAL"`, `voiceNoiseReduction: Boolean = true`. (Stored as enum `name` strings for forward-compatibility; mapped via `VoicePacing.fromName` at the call site.)
@@ -125,8 +125,8 @@ git commit -m "Voice tuning presets and larger reply caps"
 ### Task 4: `MicCapture` noise suppression + AGC
 
 **Files:**
-- Modify: `app/src/main/java/dev/draco/launcher/voice/audio/MicCapture.kt`
-- Test: `app/src/test/java/dev/draco/launcher/voice/audio/MicCaptureTest.kt` (extend)
+- Modify: `app/src/main/java/dev/nova/agent/voice/audio/MicCapture.kt`
+- Test: `app/src/test/java/dev/nova/agent/voice/audio/MicCaptureTest.kt` (extend)
 
 **Interfaces:**
 - Produces: new constructor param `noiseReduction: Boolean = true` on `MicCapture`. New companion helpers mirroring `attachAec`: `attachNoiseSuppressor(sessionId, enabled, isAvailable, create)` and `attachAgc(sessionId, enabled, isAvailable, create)`, each returning an `AecHandle?`-style handle (reuse the `AecHandle` interface or a shared `EffectHandle`). When `noiseReduction` is true and the effect is available, it is created, enabled, verified, and released on teardown; unavailable → null, capture proceeds.
@@ -143,8 +143,8 @@ git commit -m "Voice tuning presets and larger reply caps"
 ### Task 5: Wire tuning into `VoiceController`
 
 **Files:**
-- Modify: `app/src/main/java/dev/draco/launcher/voice/VoiceController.kt`
-- Test: `app/src/test/java/dev/draco/launcher/voice/VoiceControllerTest.kt` (extend only if a seam allows; otherwise rely on Tasks 1–4 unit tests + phone verification)
+- Modify: `app/src/main/java/dev/nova/agent/voice/VoiceController.kt`
+- Test: `app/src/test/java/dev/nova/agent/voice/VoiceControllerTest.kt` (extend only if a seam allows; otherwise rely on Tasks 1–4 unit tests + phone verification)
 
 **Interfaces:**
 - Consumes: `VoicePacing`/`ListenSensitivity`/`VoiceTuning` (Task 1), new settings fields (Task 3), `SpeechPlayer(gapMs=…)` (Task 2), `MicCapture(noiseReduction=…)` (Task 4).
@@ -162,9 +162,9 @@ git commit -m "Voice tuning presets and larger reply caps"
 ### Task 6: Settings → Voice UI
 
 **Files:**
-- Modify: `app/src/main/java/dev/draco/launcher/ui/home/SettingsScreen.kt`
-- Modify (if pure helpers extracted): `app/src/main/java/dev/draco/launcher/ui/home/VoiceSettings.kt`
-- Test: `app/src/test/java/dev/draco/launcher/ui/home/VoiceSettingsTest.kt` (extend for any pure helper)
+- Modify: `app/src/main/java/dev/nova/agent/ui/home/SettingsScreen.kt`
+- Modify (if pure helpers extracted): `app/src/main/java/dev/nova/agent/ui/home/VoiceSettings.kt`
+- Test: `app/src/test/java/dev/nova/agent/ui/home/VoiceSettingsTest.kt` (extend for any pure helper)
 
 **Interfaces:**
 - Consumes: Task 3 setters, `previewVoice()` (Task 5), `KokoroVoices` (existing).

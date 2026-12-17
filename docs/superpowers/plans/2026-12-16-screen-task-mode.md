@@ -1,6 +1,6 @@
 # Screen Task Mode Implementation Plan
 
-**Goal:** Draco carries out a multi-step task in one app after one approval.
+**Goal:** NovaAgent carries out a multi-step task in one app after one approval.
 
 **Architecture:** `use_app` shows the card and opens the app. `PhoneBrain` then runs `ScreenTask`, a loop with its own prompt: read screen, ask the model for one action, check, act, reread. Risky taps go through the existing card as `screen_confirm`.
 
