@@ -122,8 +122,12 @@ fun HomeScreen(
     onOpenSettings: () -> Unit,
     onOpenModels: () -> Unit = {},
     onOpenModelSettings: (String) -> Unit = {},
+    onOpenLibrary: () -> Unit = {},
+    onOpenAssistants: () -> Unit = {},
     onOpenScheduled: () -> Unit = {},
-    onOpenSkills: () -> Unit = {},
+    onOpenCustomise: () -> Unit = {},
+    onOpenNotebook: () -> Unit = {},
+    openSidebarInitially: Boolean = false,
     onRequestPermission: (Long, String) -> Unit,
     newScan: () -> android.net.Uri,
 ) {
@@ -135,7 +139,9 @@ fun HomeScreen(
     val keyboard = LocalSoftwareKeyboardController.current
     var voice by remember { mutableStateOf(voiceIfCreated()) }
     var readingTurnId by remember { mutableStateOf<Long?>(null) }
-    var overlay by rememberSaveable { mutableStateOf(HomeOverlay.None) }
+    var overlay by rememberSaveable {
+        mutableStateOf(if (openSidebarInitially) HomeOverlay.Sidebar else HomeOverlay.None)
+    }
     var mode by rememberSaveable { mutableStateOf<ComposerMode?>(null) }
     val chats = remember(state.thread) {
         val firstTitle = state.thread
@@ -335,13 +341,25 @@ fun HomeScreen(
                 onClose = ::closeOverlay,
                 onOpenSearch = { openOverlay(HomeOverlay.Search) },
                 onSelectChat = ::closeOverlay,
+                onOpenLibrary = {
+                    closeOverlay()
+                    onOpenLibrary()
+                },
+                onOpenAssistants = {
+                    closeOverlay()
+                    onOpenAssistants()
+                },
                 onOpenScheduled = {
                     closeOverlay()
                     onOpenScheduled()
                 },
-                onOpenSkills = {
+                onOpenCustomise = {
                     closeOverlay()
-                    onOpenSkills()
+                    onOpenCustomise()
+                },
+                onOpenNotebook = {
+                    closeOverlay()
+                    onOpenNotebook()
                 },
                 onOpenSettings = {
                     closeOverlay()

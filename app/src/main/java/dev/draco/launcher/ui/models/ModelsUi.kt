@@ -149,6 +149,7 @@ internal fun DracoPillButton(
     modifier: Modifier = Modifier,
     style: DracoButtonStyle = DracoButtonStyle.Primary,
     enabled: Boolean = true,
+    dimWhenDisabled: Boolean = true,
     horizontalPadding: Dp = 16.dp,
     leadingIcon: ImageVector? = null,
 ) {
@@ -171,7 +172,7 @@ internal fun DracoPillButton(
     Row(
         modifier = modifier
             .defaultMinSize(minHeight = 48.dp)
-            .alpha(if (enabled) 1f else 0.4f)
+            .alpha(if (enabled || !dimWhenDisabled) 1f else 0.4f)
             .clip(CircleShape)
             .background(bg)
             .then(borderMod)
@@ -529,6 +530,64 @@ internal fun DracoFormField(
                     trailing()
                 }
             }
+        }
+    }
+}
+
+@Composable
+internal fun AskDracoBarButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    Row(
+        modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 80.dp)
+            .clip(CircleShape)
+            .background(DracoColors.surfaceContainer)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = text }
+            .padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+            Icon(
+                GlassIcons.Plus,
+                contentDescription = null,
+                tint = DracoColors.onSurface,
+                modifier = Modifier.size(26.dp),
+            )
+        }
+        Text(
+            text = text,
+            style = DracoType.bodyLg,
+            color = DracoColors.onSurfaceVariant,
+            modifier = Modifier.weight(1f).padding(start = 4.dp),
+        )
+        Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+            Icon(
+                GlassIcons.Mic,
+                contentDescription = null,
+                tint = DracoColors.onSurface,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+        Spacer(Modifier.width(4.dp))
+        Box(
+            Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .background(DracoColors.primary),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                GlassIcons.Waveform,
+                contentDescription = null,
+                tint = DracoColors.onPrimary,
+                modifier = Modifier.size(20.dp),
+            )
         }
     }
 }

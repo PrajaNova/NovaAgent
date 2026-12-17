@@ -1,9 +1,13 @@
 package dev.draco.launcher.ui.settings
 
+import android.Manifest
 import android.content.ActivityNotFoundException
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Environment
 import android.provider.Settings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -24,16 +28,27 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import dev.draco.launcher.agent.DracoAccessibilityService
+import dev.draco.launcher.agent.DracoNotificationListener
 import dev.draco.launcher.ui.glass.GlassIcons
 import dev.draco.launcher.ui.models.CardCornerShape
 import dev.draco.launcher.ui.models.DracoSwitch
@@ -276,4 +291,56 @@ internal fun openAppDetailsSettings(context: Context) {
     if (!context.safeStartActivity(appIntent)) {
         context.safeStartActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
+}
+
+internal data class PhoneControlsStatus(
+    val contacts: Boolean,
+    val calendar: Boolean,
+    val microphone: Boolean,
+    val files: Boolean,
+    val notifications: Boolean,
+    val screenControl: Boolean,
+)
+
+@Composable
+internal fun rememberPhoneControlsStatus(): MutableState<PhoneControlsStatus> {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val status = remember(context) { mutableStateOf(readPhoneControlsStatus(context)) }
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                status.value = readPhoneControlsStatus(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    return status
+}
+
+internal fun readPhoneControlsStatus(context: Context): PhoneControlsStatus = PhoneControlsStatus(
+    contacts = hasPermission(context, Manifest.permission.READ_CONTACTS),
+    calendar = hasPermission(context, Manifest.permission.READ_CALENDAR),
+    microphone = hasPermission(context, Manifest.permission.RECORD_AUDIO),
+    files = Environment.isExternalStorageManager(),
+    notifications = hasNotificationAccess(context),
+    screenControl = isAccessibilityServiceEnabled(context),
+)
+
+private fun hasPermission(context: Context, permission: String): Boolean =
+    ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+
+private fun hasNotificationAccess(context: Context): Boolean {
+    val target = ComponentName(context, DracoNotificationListener::class.java)
+    val enabled = Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners").orEmpty()
+    return enabled.split(':').any { ComponentName.unflattenFromString(it) == target }
+}
+
+private fun isAccessibilityServiceEnabled(context: Context): Boolean {
+    val enabled = Settings.Secure.getInt(context.contentResolver, Settings.Secure.ACCESSIBILITY_ENABLED, 0) == 1
+    if (!enabled) return false
+    val target = ComponentName(context, DracoAccessibilityService::class.java)
+    val services = Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty()
+    return services.split(':').any { ComponentName.unflattenFromString(it) == target }
 }

@@ -370,6 +370,29 @@ object GlassIcons {
     val Mail: ImageVector = strokeIcon(
         "M4,5 H20 A2,2 0 0,1 22,7 V17 A2,2 0 0,1 20,19 H4 A2,2 0 0,1 2,17 V7 A2,2 0 0,1 4,5 Z M3,7 L12,13 L21,7",
     )
+    val Home: ImageVector = strokeIcon(
+        "M4,10 L12,3.5 L20,10 V19 A2,2 0 0,1 18,21 H6 A2,2 0 0,1 4,19 Z M9.5,21 V14 H14.5 V21",
+    )
+    val School: ImageVector = strokeIcon(
+        "M12,4 L2,9.5 L12,15 L22,9.5 Z " +
+            "M6,11.7 V16.5 C6,18.5 8.7,20 12,20 C15.3,20 18,18.5 18,16.5 V11.7 " +
+            "M20,10.6 V17",
+    )
+    val Restaurant: ImageVector = strokeIcon(
+        "M5,4 V8.5 A2,2 0 0,0 9,8.5 V4 M7,4 V20 " +
+            "M17,20 V4 C14.5,4 13.5,7 13.5,11.5 V14 H17",
+    )
+    val EditNote: ImageVector = strokeIcon(
+        "M3,7 H14 M3,11.5 H14 M3,16 H9 " +
+            "M12.5,19.5 L13.5,16.5 L19,11 A1.4,1.4 0 0,1 21,13 L15.5,18.5 Z",
+    )
+    val PictureAsPdf: ImageVector = strokeIcon(
+        "M8,3 H17 L21,7 V16 A2,2 0 0,1 19,18 H8 A2,2 0 0,1 6,16 V5 A2,2 0 0,1 8,3 Z " +
+            "M17,3 V7 H21 M3,7 V19 A2,2 0 0,0 5,21 H17 M10,12 H17 M10,15 H14",
+    )
+    val Link: ImageVector = strokeIcon(
+        "M10,15 H7 A3,3 0 0,1 7,9 H10 M14,9 H17 A3,3 0 0,1 17,15 H14 M8.5,12 H15.5",
+    )
 
     private fun icon(path: String): ImageVector =
         ImageVector.Builder(defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f)

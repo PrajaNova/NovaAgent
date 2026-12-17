@@ -65,8 +65,11 @@ internal fun Sidebar(
     onClose: () -> Unit,
     onOpenSearch: () -> Unit,
     onSelectChat: () -> Unit,
+    onOpenLibrary: () -> Unit,
+    onOpenAssistants: () -> Unit,
     onOpenScheduled: () -> Unit,
-    onOpenSkills: () -> Unit,
+    onOpenCustomise: () -> Unit,
+    onOpenNotebook: () -> Unit,
     onOpenSettings: () -> Unit,
     onNewChat: () -> Unit,
     modifier: Modifier = Modifier,
@@ -132,8 +135,10 @@ internal fun Sidebar(
                     Column(Modifier.padding(horizontal = 24.dp)) {
                         for ((icon, label) in SIDEBAR_DESTINATIONS) {
                             when (label) {
+                                "Library" -> SidebarActionRow(icon = icon, label = label, enabled = true, onClick = onOpenLibrary)
+                                "Assistants" -> SidebarActionRow(icon = icon, label = label, enabled = true, onClick = onOpenAssistants)
                                 "Scheduled" -> SidebarActionRow(icon = icon, label = label, enabled = true, onClick = onOpenScheduled)
-                                "Customise" -> SidebarActionRow(icon = icon, label = label, enabled = true, onClick = onOpenSkills)
+                                "Customise" -> SidebarActionRow(icon = icon, label = label, enabled = true, onClick = onOpenCustomise)
                                 else -> SidebarActionRow(icon = icon, label = label)
                             }
                         }
@@ -213,7 +218,12 @@ internal fun Sidebar(
                                 .padding(bottom = 4.dp)
                                 .semantics { heading() },
                         )
-                        SidebarActionRow(icon = GlassIcons.Plus, label = "New notebook")
+                        SidebarActionRow(
+                            icon = GlassIcons.Plus,
+                            label = "New notebook",
+                            enabled = true,
+                            onClick = onOpenNotebook,
+                        )
                     }
                 }
 
