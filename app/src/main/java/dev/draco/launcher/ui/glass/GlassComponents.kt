@@ -164,6 +164,39 @@ object GlassIcons {
             "M10.5,12 A1.5,1.5 0 1,0 13.5,12 A1.5,1.5 0 1,0 10.5,12 Z " +
             "M10.5,18 A1.5,1.5 0 1,0 13.5,18 A1.5,1.5 0 1,0 10.5,18 Z",
     )
+    val MoreHoriz: ImageVector = icon(
+        "M4.5,12 A1.5,1.5 0 1,0 7.5,12 A1.5,1.5 0 1,0 4.5,12 Z " +
+            "M10.5,12 A1.5,1.5 0 1,0 13.5,12 A1.5,1.5 0 1,0 10.5,12 Z " +
+            "M16.5,12 A1.5,1.5 0 1,0 19.5,12 A1.5,1.5 0 1,0 16.5,12 Z",
+    )
+    val ThumbUp: ImageVector = strokeIcon(
+        "M7,22 H4 A2,2 0 0,1 2,20 V13 A2,2 0 0,1 4,11 H7 " +
+            "M14,9 V5 A3,3 0 0,0 11,2 L7,11 V22 H18.28 A2,2 0 0,0 20.28,20.3 L21.6,11.3 A2,2 0 0,0 19.6,9 Z",
+    )
+    val ThumbDown: ImageVector = strokeIcon(
+        "M7,2 H4 A2,2 0 0,0 2,4 V11 A2,2 0 0,0 4,13 H7 " +
+            "M14,15 V19 A3,3 0 0,1 11,22 L7,13 V2 H18.28 A2,2 0 0,1 20.28,3.7 L21.6,12.7 A2,2 0 0,1 19.6,15 Z",
+    )
+    val Refresh: ImageVector = strokeIcon(
+        "M20,12 A8,8 0 1,1 17.66,6.34 L19.5,8.5 M19.5,4 V8.5 H15",
+    )
+    val Share: ImageVector = strokeIcon(
+        "M9,12 A3,3 0 1,1 3,12 A3,3 0 1,1 9,12 " +
+            "M21,5 A3,3 0 1,1 15,5 A3,3 0 1,1 21,5 " +
+            "M21,19 A3,3 0 1,1 15,19 A3,3 0 1,1 21,19 " +
+            "M8.6,10.5 L15.4,6.5 M8.6,13.5 L15.4,17.5",
+    )
+    val Copy: ImageVector = strokeIcon(
+        "M6,15 A2,2 0 0,1 4,13 V6 A2,2 0 0,1 6,4 H13 A2,2 0 0,1 15,6 " +
+            "M11,9 H18 A2,2 0 0,1 20,11 V18 A2,2 0 0,1 18,20 H11 A2,2 0 0,1 9,18 V11 A2,2 0 0,1 11,9 Z",
+    )
+    val VolumeUp: ImageVector = strokeIcon(
+        "M11,5 L6,9 H3 A1,1 0 0,0 2,10 V14 A1,1 0 0,0 3,15 H6 L11,19 Z " +
+            "M15.5,8.5 A5,5 0 0,1 15.5,15.5 M18.5,5.5 A9,9 0 0,1 18.5,18.5",
+    )
+    val Stop: ImageVector = strokeIcon(
+        "M8,6 H16 A2,2 0 0,1 18,8 V16 A2,2 0 0,1 16,18 H8 A2,2 0 0,1 6,16 V8 A2,2 0 0,1 8,6 Z",
+    )
 
     private fun icon(path: String): ImageVector =
         ImageVector.Builder(defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f)

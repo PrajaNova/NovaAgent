@@ -19,7 +19,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -36,11 +38,13 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
@@ -48,90 +52,85 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
-import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import dev.draco.launcher.ui.theme.GlassTokens
-import dev.draco.launcher.ui.theme.LocalGlass
+import dev.draco.launcher.ui.theme.DracoColors
+import dev.draco.launcher.ui.theme.DracoType
 import kotlinx.coroutines.delay
 
 @Immutable
 private data class SpanList(val items: List<MdSpan>)
 
-/** Renders parsed [MdBlockList] elements using the launcher's glass colors and typography. */
+/** Renders parsed [MdBlockList] elements using Draco colors and typography. */
 @Composable
 fun MarkdownView(blocks: MdBlockList, modifier: Modifier = Modifier) {
-    val g = LocalGlass.current
-
     Column(
         modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         for (block in blocks.items) {
             when (block) {
                 is MdBlock.Paragraph -> RichSpansText(
                     spans = SpanList(block.spans),
-                    color = g.fg,
-                    fontSize = 15.sp,
-                    lineHeight = 21.sp,
-                    glass = g,
+                    style = DracoType.bodyMd,
+                    color = DracoColors.onSurface,
                 )
 
                 is MdBlock.Heading -> {
-                    val (size, lineHeight) = when (block.level) {
-                        1 -> 20.sp to 26.sp
-                        2 -> 18.sp to 24.sp
-                        3 -> 16.sp to 22.sp
-                        else -> 15.sp to 21.sp
+                    val style = when (block.level) {
+                        1 -> DracoType.titleLg
+                        2 -> DracoType.titleMd
+                        else -> DracoType.bodyMd.copy(fontWeight = FontWeight.Medium)
                     }
                     RichSpansText(
                         spans = SpanList(block.spans),
-                        color = g.fg,
-                        fontSize = size,
-                        lineHeight = lineHeight,
-                        fontWeight = if (block.level == 1) FontWeight.Bold else FontWeight.SemiBold,
-                        glass = g,
+                        style = style,
+                        color = DracoColors.onSurface,
                     )
                 }
 
-                is MdBlock.Bullet -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    for (item in block.items) {
-                        Row(verticalAlignment = Alignment.Top) {
-                            Text(
-                                "•",
-                                color = g.fgMuted,
-                                fontSize = 15.sp,
-                                lineHeight = 21.sp,
-                                modifier = Modifier.padding(end = 8.dp),
-                            )
-                            RichSpansText(
-                                spans = SpanList(item),
-                                color = g.fg,
-                                fontSize = 15.sp,
-                                lineHeight = 21.sp,
-                                glass = g,
-                                modifier = Modifier.weight(1f),
-                            )
+                is MdBlock.Bullet -> {
+                    val circleOffset = with(LocalDensity.current) {
+                        ((DracoType.bodyMd.lineHeight.toDp() - 6.dp) / 2f).coerceAtLeast(0.dp)
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for (item in block.items) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.Top,
+                            ) {
+                                Box(
+                                    Modifier
+                                        .padding(top = circleOffset)
+                                        .size(6.dp)
+                                        .border(1.dp, DracoColors.onSurface, CircleShape),
+                                )
+                                RichSpansText(
+                                    spans = SpanList(item),
+                                    style = DracoType.bodyMd,
+                                    color = DracoColors.onSurface,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
                         }
                     }
                 }
 
-                is MdBlock.Numbered -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                is MdBlock.Numbered -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     block.items.forEachIndexed { idx, item ->
-                        Row(verticalAlignment = Alignment.Top) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.Top,
+                        ) {
                             Text(
-                                "${block.start + idx}.",
-                                color = g.fgMuted,
-                                fontSize = 15.sp,
-                                lineHeight = 21.sp,
-                                modifier = Modifier.padding(end = 8.dp),
+                                text = "${block.start + idx}.",
+                                style = DracoType.bodyMd,
+                                color = DracoColors.onSurfaceVariant,
                             )
                             RichSpansText(
                                 spans = SpanList(item),
-                                color = g.fg,
-                                fontSize = 15.sp,
-                                lineHeight = 21.sp,
-                                glass = g,
+                                style = DracoType.bodyMd,
+                                color = DracoColors.onSurface,
                                 modifier = Modifier.weight(1f),
                             )
                         }
@@ -141,7 +140,6 @@ fun MarkdownView(blocks: MdBlockList, modifier: Modifier = Modifier) {
                 is MdBlock.Code -> CodeBlockView(
                     lang = block.lang,
                     text = block.text,
-                    glass = g,
                 )
 
                 is MdBlock.Quote -> Box(
@@ -150,7 +148,7 @@ fun MarkdownView(blocks: MdBlockList, modifier: Modifier = Modifier) {
                         .drawBehind {
                             val stroke = 3.dp.toPx()
                             drawLine(
-                                color = g.accent,
+                                color = DracoColors.accent,
                                 start = Offset(stroke / 2f, 0f),
                                 end = Offset(stroke / 2f, size.height),
                                 strokeWidth = stroke,
@@ -160,15 +158,15 @@ fun MarkdownView(blocks: MdBlockList, modifier: Modifier = Modifier) {
                 ) {
                     RichSpansText(
                         spans = SpanList(block.spans),
-                        color = g.fgMuted,
-                        fontSize = 15.sp,
-                        lineHeight = 21.sp,
-                        glass = g,
+                        style = DracoType.bodyMd,
+                        color = DracoColors.onSurfaceVariant,
                     )
                 }
 
+                is MdBlock.Table -> TableView(block)
+
                 MdBlock.Rule -> HorizontalDivider(
-                    color = g.cardBorder,
+                    color = DracoColors.surfaceContainerHigh,
                     thickness = 1.dp,
                 )
             }
@@ -177,10 +175,112 @@ fun MarkdownView(blocks: MdBlockList, modifier: Modifier = Modifier) {
 }
 
 @Composable
+private fun TableView(table: MdBlock.Table) {
+    val colCount = table.header.size
+    if (colCount == 0) return
+    val scrollColumns = colCount > 3
+    val colWeights = remember(table) {
+        if (scrollColumns) {
+            null
+        } else {
+            FloatArray(colCount) { col ->
+                var longest = longestWordLength(table.header[col])
+                for (row in table.rows) {
+                    val cell = row.getOrNull(col) ?: continue
+                    longest = maxOf(longest, longestWordLength(cell))
+                }
+                longest.coerceIn(6, 14).toFloat()
+            }
+        }
+    }
+
+    @Composable
+    fun TableRow(cells: List<List<MdSpan>>, isHeader: Boolean) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Top,
+        ) {
+            for (col in 0 until colCount) {
+                val cell = cells.getOrElse(col) { emptyList() }
+                val widthModifier = if (colWeights != null) {
+                    Modifier.weight(colWeights[col])
+                } else {
+                    Modifier.width(120.dp)
+                }
+                val cellModifier = widthModifier.padding(
+                    top = 8.dp,
+                    bottom = 8.dp,
+                    end = if (col < colCount - 1) 8.dp else 0.dp,
+                )
+                val style = if (isHeader || col == 0) DracoType.labelLg else DracoType.bodyMd
+                RichSpansText(
+                    spans = SpanList(cell),
+                    style = style,
+                    color = DracoColors.onSurface,
+                    modifier = cellModifier,
+                )
+            }
+        }
+    }
+
+    val body: @Composable () -> Unit = {
+        Column(
+            modifier = if (scrollColumns) Modifier.width(120.dp * colCount) else Modifier.fillMaxWidth(),
+        ) {
+            TableRow(cells = table.header, isHeader = true)
+            HorizontalDivider(color = DracoColors.surfaceContainerHigh, thickness = 1.dp)
+            for (row in table.rows) {
+                TableRow(cells = row, isHeader = false)
+                HorizontalDivider(color = DracoColors.surfaceContainerHigh, thickness = 1.dp)
+            }
+        }
+    }
+
+    if (scrollColumns) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+        ) {
+            body()
+        }
+    } else {
+        body()
+    }
+}
+
+private fun longestWordLength(spans: List<MdSpan>): Int {
+    val sb = StringBuilder()
+    appendPlainText(spans, sb)
+    var max = 0
+    var cur = 0
+    for (i in 0 until sb.length) {
+        if (sb[i].isWhitespace()) {
+            if (cur > max) max = cur
+            cur = 0
+        } else {
+            cur++
+        }
+    }
+    return maxOf(max, cur)
+}
+
+private fun appendPlainText(spans: List<MdSpan>, out: StringBuilder) {
+    for (span in spans) {
+        when (span) {
+            is MdSpan.Text -> out.append(span.s)
+            is MdSpan.Bold -> appendPlainText(span.children, out)
+            is MdSpan.Italic -> appendPlainText(span.children, out)
+            is MdSpan.InlineCode -> out.append(span.s)
+            is MdSpan.Link -> out.append(span.text)
+        }
+    }
+}
+
+@Composable
 private fun CodeBlockView(
     lang: String?,
     text: String,
-    glass: GlassTokens,
 ) {
     val context = LocalContext.current
     val shape = RoundedCornerShape(12.dp)
@@ -198,8 +298,7 @@ private fun CodeBlockView(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(glass.circle)
-            .border(1.dp, glass.circleBorder, shape),
+            .background(DracoColors.surfaceContainerHigh),
     ) {
         Row(
             modifier = Modifier
@@ -209,7 +308,7 @@ private fun CodeBlockView(
         ) {
             Text(
                 text = lang?.takeIf { it.isNotBlank() } ?: "code",
-                color = glass.fgMuted,
+                color = DracoColors.onSurfaceVariant,
                 fontSize = 11.sp,
                 fontFamily = FontFamily.Monospace,
                 modifier = Modifier.weight(1f),
@@ -217,7 +316,7 @@ private fun CodeBlockView(
             Spacer(Modifier.width(8.dp))
             Text(
                 text = if (copied) "Copied" else "Copy",
-                color = if (copied) glass.accent else glass.fgMuted,
+                color = if (copied) DracoColors.accent else DracoColors.onSurfaceVariant,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Medium,
                 modifier = Modifier
@@ -229,7 +328,7 @@ private fun CodeBlockView(
                     .padding(horizontal = 8.dp, vertical = 2.dp),
             )
         }
-        HorizontalDivider(color = glass.circleBorder, thickness = 1.dp)
+        HorizontalDivider(color = DracoColors.surfaceContainer, thickness = 1.dp)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -238,7 +337,7 @@ private fun CodeBlockView(
         ) {
             Text(
                 text = text,
-                color = glass.fg,
+                color = DracoColors.onSurface,
                 fontSize = 13.sp,
                 fontFamily = FontFamily.Monospace,
                 lineHeight = 18.sp,
@@ -251,47 +350,41 @@ private fun CodeBlockView(
 @Composable
 private fun RichSpansText(
     spans: SpanList,
+    style: TextStyle,
     color: Color,
-    fontSize: TextUnit,
-    lineHeight: TextUnit,
-    glass: GlassTokens,
     modifier: Modifier = Modifier,
-    fontWeight: FontWeight? = null,
 ) {
     val context = LocalContext.current
-    val annotated = remember(spans, glass, context) {
+    val annotated = remember(spans, context) {
         buildAnnotatedString {
-            appendSpans(spans.items, glass, context)
+            appendSpans(spans.items, context)
         }
     }
     Text(
         text = annotated,
+        style = style,
         color = color,
-        fontSize = fontSize,
-        lineHeight = lineHeight,
-        fontWeight = fontWeight,
         modifier = modifier,
     )
 }
 
 private fun AnnotatedString.Builder.appendSpans(
     spans: List<MdSpan>,
-    glass: GlassTokens,
     context: Context,
 ) {
     for (span in spans) {
         when (span) {
             is MdSpan.Text -> append(span.s)
-            is MdSpan.Bold -> withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
-                appendSpans(span.children, glass, context)
+            is MdSpan.Bold -> withStyle(SpanStyle(fontWeight = FontWeight.Medium)) {
+                appendSpans(span.children, context)
             }
             is MdSpan.Italic -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
-                appendSpans(span.children, glass, context)
+                appendSpans(span.children, context)
             }
             is MdSpan.InlineCode -> withStyle(
                 SpanStyle(
                     fontFamily = FontFamily.Monospace,
-                    background = glass.circle,
+                    background = DracoColors.surfaceContainerHigh,
                 ),
             ) {
                 append(span.s)
@@ -303,7 +396,7 @@ private fun AnnotatedString.Builder.appendSpans(
                             url = span.url,
                             styles = TextLinkStyles(
                                 style = SpanStyle(
-                                    color = glass.accent,
+                                    color = DracoColors.accent,
                                     textDecoration = TextDecoration.Underline,
                                 ),
                             ),

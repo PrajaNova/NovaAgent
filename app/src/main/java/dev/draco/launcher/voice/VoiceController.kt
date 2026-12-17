@@ -8,6 +8,7 @@ import androidx.core.content.ContextCompat
 import dev.draco.launcher.BuildConfig
 import dev.draco.launcher.agent.AgentEngine
 import dev.draco.launcher.settings.LauncherSettings
+import dev.draco.launcher.ui.chat.Markdown
 import dev.draco.launcher.ui.home.PERMISSION_ARM_MS
 import dev.draco.launcher.ui.home.permissionClockMs
 import dev.draco.launcher.voice.asr.LiveTranscriber
@@ -252,6 +253,9 @@ class VoiceController internal constructor(
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
 
+    private val _readingAloud = MutableStateFlow(false)
+    val readingAloud: StateFlow<Boolean> = _readingAloud.asStateFlow()
+
     private var host: VoiceChatHost? = initialHost
     private var hostTurnsJob: Job? = null
     private var permissionRequester: (() -> Unit)? = null
@@ -296,6 +300,7 @@ class VoiceController internal constructor(
 
     @Volatile private var ttsPlaying = false
     @Volatile private var lastTtsStoppedAtMs = Long.MIN_VALUE
+    @Volatile private var readingAloudSession = -1L
 
     init {
         initialHost?.let { startCollectingTurns(it) }
@@ -377,8 +382,10 @@ class VoiceController internal constructor(
 
     fun bargeIn() {
         if (_phase.value != VoicePhase.Speaking) return
+        val stopOnly = readingAloudSession == sessionId
         stopSpeakingNow()
         clearPendingVoiceTurn()
+        if (stopOnly) return
         val mode = if (_talkMode.value) ListenMode.TALK else ListenMode.TAP
         if (inForeground) startWithPermissionCheck(mode)
     }
@@ -429,6 +436,23 @@ class VoiceController internal constructor(
     /** Stops any active listening or speaking without leaving the foreground. */
     fun stop() {
         stopAll(clearPendingTurn = true, clearPendingPerm = true)
+    }
+
+    /** Reads [text] aloud in full without opening the microphone during or after playback. */
+    fun readAloud(text: String) {
+        if (!inForeground) return
+        val speakText = Markdown.speakable(text)
+        if (speakText.isBlank()) return
+        stopSpeakingNow(clearReadingAloud = false)
+        clearPendingVoiceTurn()
+        startSpeakTurn(
+            turnId = -1L,
+            textFlow = flowOf(speakText),
+            allowHandsFree = false,
+            maxSentences = Int.MAX_VALUE,
+            maxSeconds = Float.MAX_VALUE,
+            allowBargeIn = false,
+        )
     }
 
     private fun noSpeechTimeoutFor(mode: ListenMode): Long? = when (mode) {
@@ -1109,11 +1133,17 @@ class VoiceController internal constructor(
         textFlow: Flow<String>,
         allowHandsFree: Boolean,
         preferFallback: Boolean = false,
+        maxSentences: Int = if (_talkMode.value) TALK_MAX_SENTENCES else SINGLE_MAX_SENTENCES,
+        maxSeconds: Float = if (_talkMode.value) TALK_MAX_SECONDS else SINGLE_MAX_SECONDS,
+        allowBargeIn: Boolean = true,
     ): Job {
         stopListeningNow()
         val prevSpeak = speakJob
         val prevBarge = bargeInMonitorJob
         val mySession = ++sessionId
+        val isReadAloud = !allowBargeIn
+        readingAloudSession = if (isReadAloud) mySession else -1L
+        _readingAloud.value = isReadAloud
         val job = scope.launch {
             var playWatcherJob: Job? = null
             var levelWatcherJob: Job? = null
@@ -1141,9 +1171,6 @@ class VoiceController internal constructor(
                     }
                 }
 
-                val isTalk = _talkMode.value
-                val maxSentences = if (isTalk) TALK_MAX_SENTENCES else SINGLE_MAX_SENTENCES
-                val maxSeconds = if (isTalk) TALK_MAX_SECONDS else SINGLE_MAX_SECONDS
                 val settings = host?.currentSettings() ?: LauncherSettings()
 
                 val pocketReadyDir = if (preferFallback) null else models.ready(VoiceModelId.TTS_POCKET_EN)
@@ -1162,7 +1189,7 @@ class VoiceController internal constructor(
                             if (playing && sessionId == mySession && inForeground) {
                                 logFirstAudio()
                                 ttsPlaying = true
-                                startBargeInMonitor(mySession)
+                                if (allowBargeIn) startBargeInMonitor(mySession)
                             } else {
                                 if (ttsPlaying) {
                                     ttsPlaying = false
@@ -1215,7 +1242,7 @@ class VoiceController internal constructor(
                             if (playing && sessionId == mySession && inForeground) {
                                 logFirstAudio()
                                 ttsPlaying = true
-                                startBargeInMonitor(mySession)
+                                if (allowBargeIn) startBargeInMonitor(mySession)
                             } else {
                                 if (ttsPlaying) {
                                     ttsPlaying = false
@@ -1267,6 +1294,10 @@ class VoiceController internal constructor(
                     ttsPlaying = false
                     lastTtsStoppedAtMs = uptimeMs()
                 }
+                if (readingAloudSession == mySession) {
+                    readingAloudSession = -1L
+                    _readingAloud.value = false
+                }
             }
         }
         speakJob = job
@@ -1275,11 +1306,16 @@ class VoiceController internal constructor(
 
     private fun finishSpeaking(mySession: Long, gotText: Boolean, allowHandsFree: Boolean) {
         if (sessionId != mySession) return
+        val isReadingAloud = readingAloudSession == mySession
+        if (isReadingAloud) {
+            readingAloudSession = -1L
+            _readingAloud.value = false
+        }
         thinkingTimeoutJob?.cancel()
         thinkingTimeoutJob = null
-        if (_talkMode.value && inForeground) {
+        if (!isReadingAloud && _talkMode.value && inForeground) {
             launchListen(ListenMode.TALK, timeoutMs = talkSilenceTimeoutMs)
-        } else if (gotText && allowHandsFree && inForeground && host?.currentSettings()?.voiceHandsFree == true) {
+        } else if (!isReadingAloud && gotText && allowHandsFree && inForeground && host?.currentSettings()?.voiceHandsFree == true) {
             launchListen(ListenMode.TAP, timeoutMs = handsFreeTimeoutMs)
         } else {
             _phase.value = VoicePhase.Idle
@@ -1534,8 +1570,12 @@ class VoiceController internal constructor(
         if (_phase.value == VoicePhase.Listening) _phase.value = VoicePhase.Idle
     }
 
-    private fun stopSpeakingNow() {
+    private fun stopSpeakingNow(clearReadingAloud: Boolean = true) {
         sessionId++
+        if (clearReadingAloud) {
+            readingAloudSession = -1L
+            _readingAloud.value = false
+        }
         if (ttsPlaying) {
             ttsPlaying = false
             lastTtsStoppedAtMs = uptimeMs()
@@ -1556,6 +1596,8 @@ class VoiceController internal constructor(
         clearTalkMode: Boolean = true,
     ) {
         sessionId++
+        readingAloudSession = -1L
+        _readingAloud.value = false
         consecutiveEmptyTranscripts = 0
         thinkingTimeoutJob?.cancel()
         thinkingTimeoutJob = null

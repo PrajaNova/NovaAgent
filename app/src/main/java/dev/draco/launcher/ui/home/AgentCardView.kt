@@ -1,5 +1,10 @@
 package dev.draco.launcher.ui.home
 
+import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -12,7 +17,9 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -24,11 +31,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -39,7 +48,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -48,12 +59,14 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import dev.draco.launcher.agent.Source
 import dev.draco.launcher.agent.TurnAction
 import dev.draco.launcher.agent.exec.ContactOption
+import dev.draco.launcher.ui.chat.Markdown
 import dev.draco.launcher.ui.chat.MarkdownView
+import dev.draco.launcher.ui.chat.MdBlockList
 import dev.draco.launcher.ui.chat.MediaCardsList
 import dev.draco.launcher.ui.glass.GlassCard
 import dev.draco.launcher.ui.glass.GlassIcons
@@ -67,6 +80,7 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
 private val UserBubbleShape = RoundedCornerShape(28.dp)
+private val ReplyCardShape = RoundedCornerShape(28.dp)
 
 /** User message bubble in the thread. */
 @Composable
@@ -93,7 +107,7 @@ fun UserBubble(text: String, modifier: Modifier = Modifier, attachment: String? 
     ) {
         Text(
             text = if (attachment == null) text else "[$attachment]\n$text",
-            style = DracoType.bodyLg,
+            style = DracoType.bodyMd,
             color = DracoColors.onSurface,
         )
     }
@@ -111,7 +125,11 @@ fun AgentCardView(
     modifier: Modifier = Modifier,
     onRetry: () -> Unit = {},
     onFailureAction: (TurnAction) -> Unit = {},
-    showStop: Boolean = true,
+    inChat: Boolean = false,
+    isLatest: Boolean = false,
+    readingAloud: Boolean = false,
+    onReadAloud: (String) -> Unit = {},
+    onStopReading: () -> Unit = {},
 ) {
     val g = LocalGlass.current
     when (card) {
@@ -138,7 +156,7 @@ fun AgentCardView(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             WaitingRow(status = card.label, modifier = Modifier.weight(1f))
-            if (showStop && card.canStop && actionable) {
+            if (!inChat && card.canStop && actionable) {
                 Spacer(Modifier.width(12.dp))
                 StopPill(onCancel)
             }
@@ -206,18 +224,37 @@ fun AgentCardView(
             modifier = modifier.fillMaxWidth(),
         )
 
-        is AgentCard.Answer -> Column(modifier = modifier.fillMaxWidth()) {
-            Text(
-                sourceLabel(card.source),
-                color = g.fgMuted,
-                fontSize = 11.sp,
-                fontFamily = FontFamily.Monospace,
-            )
-            Spacer(Modifier.height(6.dp))
-            Text(card.text, color = g.fg, fontSize = 15.sp, lineHeight = 21.sp)
-            if (card.moreOnScreen) {
-                Spacer(Modifier.height(6.dp))
-                Text("More on screen", color = g.fgMuted, fontSize = 12.sp)
+        is AgentCard.Answer -> {
+            val blocks = remember(card.text) { MdBlockList(Markdown.parse(card.text)) }
+            val hasText = card.text.isNotBlank()
+            if (hasText || card.moreOnScreen) {
+                ReplyCard(
+                    rawText = card.text,
+                    showActions = inChat && hasText,
+                    showDisclaimer = inChat && isLatest && hasText,
+                    readingAloud = readingAloud,
+                    onReadAloud = onReadAloud,
+                    onStopReading = onStopReading,
+                    modifier = modifier,
+                ) {
+                    if (hasText) {
+                        SelectionContainer(Modifier.padding(horizontal = 16.dp)) {
+                            if (blocks.items.isNotEmpty()) {
+                                MarkdownView(blocks)
+                            } else {
+                                Text(card.text, style = DracoType.bodyMd, color = DracoColors.onSurface)
+                            }
+                        }
+                    }
+                    if (card.moreOnScreen) {
+                        Text(
+                            "More on screen",
+                            style = DracoType.labelSm,
+                            color = DracoColors.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                        )
+                    }
+                }
             }
         }
 
@@ -231,7 +268,11 @@ fun AgentCardView(
                 onRequestPermission = onRequestPermission,
                 onRetry = onRetry,
                 onFailureAction = onFailureAction,
-                showStop = showStop,
+                inChat = inChat,
+                isLatest = isLatest,
+                readingAloud = readingAloud,
+                onReadAloud = onReadAloud,
+                onStopReading = onStopReading,
             )
         }
 
@@ -329,10 +370,6 @@ private fun ContactRow(option: ContactOption, enabled: Boolean, onClick: () -> U
             Text(option.number, color = g.fgMuted, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
         }
     }
-}
-
-private fun sourceLabel(source: Source): String = when (source) {
-    Source.LOCAL -> "Draco"
 }
 
 private val RiskyRed = Color(0xFFE5484D)
@@ -444,18 +481,23 @@ private fun StreamCardBody(
     onRequestPermission: (String) -> Unit,
     onRetry: () -> Unit,
     onFailureAction: (TurnAction) -> Unit,
-    showStop: Boolean,
+    inChat: Boolean,
+    isLatest: Boolean,
+    readingAloud: Boolean,
+    onReadAloud: (String) -> Unit,
+    onStopReading: () -> Unit,
 ) {
     val g = LocalGlass.current
 
     val statusLine = card.status ?: if (card.running && card.blocks.items.isEmpty() && card.toolCard == null) "Working…" else null
     val hasVisibleText = card.blocks.items.isNotEmpty() || (!card.running && card.text.isNotBlank())
+    val hasText = card.text.isNotBlank()
     val hasBelowStatus = card.toolCard != null ||
         hasVisibleText ||
         card.moreOnScreen ||
         card.media.isNotEmpty() ||
         card.failed != null ||
-        (showStop && card.running && card.toolCard == null)
+        (!inChat && card.running && card.toolCard == null)
     if (statusLine != null) {
         if (card.running) {
             WaitingRow(status = statusLine)
@@ -495,26 +537,47 @@ private fun StreamCardBody(
         Spacer(Modifier.height(10.dp))
     }
 
-    if (card.blocks.items.isNotEmpty()) {
-        MarkdownView(card.blocks)
-    } else if (!card.running && card.text.isNotBlank()) {
-        Text(card.text, color = g.fg, fontSize = 15.sp, lineHeight = 21.sp)
-    }
-
-    if (card.moreOnScreen) {
-        Spacer(Modifier.height(6.dp))
-        Text("More on screen", color = g.fgMuted, fontSize = 12.sp)
-    }
-
-    if (card.media.isNotEmpty()) {
-        if (hasVisibleText || statusLine != null) {
-            Spacer(Modifier.height(10.dp))
+    if (hasVisibleText) {
+        val showActions = inChat && !card.running && card.failed == null && hasText
+        ReplyCard(
+            rawText = card.text,
+            showActions = showActions,
+            showDisclaimer = showActions && isLatest,
+            readingAloud = readingAloud,
+            onReadAloud = onReadAloud,
+            onStopReading = onStopReading,
+        ) {
+            SelectionContainer(Modifier.padding(horizontal = 16.dp)) {
+                if (card.blocks.items.isNotEmpty()) {
+                    MarkdownView(card.blocks)
+                } else {
+                    Text(card.text, style = DracoType.bodyMd, color = DracoColors.onSurface)
+                }
+            }
+            if (card.moreOnScreen) {
+                Text(
+                    "More on screen",
+                    style = DracoType.labelSm,
+                    color = DracoColors.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
+            }
+            if (card.media.isNotEmpty()) {
+                MediaCardsList(card.media, Modifier.padding(horizontal = 16.dp))
+            }
         }
-        MediaCardsList(card.media)
+    } else {
+        if (card.moreOnScreen) {
+            Text("More on screen", style = DracoType.labelSm, color = DracoColors.onSurfaceVariant)
+            if (card.media.isNotEmpty()) Spacer(Modifier.height(10.dp))
+        }
+        if (card.media.isNotEmpty()) {
+            MediaCardsList(card.media)
+        }
     }
 
     card.failed?.let { failure ->
-        if (hasVisibleText) Spacer(Modifier.height(10.dp))
+        if (hasVisibleText || card.media.isNotEmpty() || card.moreOnScreen) Spacer(Modifier.height(10.dp))
         Text(failure.message, color = g.fg, fontSize = 14.sp, fontWeight = FontWeight.Medium)
         failure.action?.let { action ->
             Spacer(Modifier.height(10.dp))
@@ -527,9 +590,161 @@ private fun StreamCardBody(
     }
 
     // Stop while running; hidden while a tool card waits (Cancel is the answer there).
-    if (showStop && card.running && card.toolCard == null) {
+    if (!inChat && card.running && card.toolCard == null) {
         Spacer(Modifier.height(10.dp))
         StopPill(onCancel)
+    }
+}
+
+@Composable
+private fun ReplyCard(
+    rawText: String,
+    showActions: Boolean,
+    showDisclaimer: Boolean,
+    readingAloud: Boolean,
+    onReadAloud: (String) -> Unit,
+    onStopReading: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(ReplyCardShape)
+            .background(DracoColors.surfaceContainer)
+            .border(1.dp, DracoColors.surfaceContainerHigh, ReplyCardShape)
+            .padding(vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        content()
+        if (showActions) {
+            AnswerActionsRow(
+                rawText = rawText,
+                readingAloud = readingAloud,
+                onReadAloud = onReadAloud,
+                onStopReading = onStopReading,
+            )
+            if (showDisclaimer) {
+                Text(
+                    text = "Draco can make mistakes.",
+                    style = DracoType.labelSm,
+                    color = DracoColors.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AnswerActionsRow(
+    rawText: String,
+    readingAloud: Boolean,
+    onReadAloud: (String) -> Unit,
+    onStopReading: () -> Unit,
+) {
+    val context = LocalContext.current
+    var copyTick by remember(rawText) { mutableIntStateOf(0) }
+    val copied = copyTick > 0
+
+    LaunchedEffect(copyTick) {
+        if (copyTick > 0) {
+            delay(1500L)
+            copyTick = 0
+        }
+    }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp),
+    ) {
+        val buttonWidth = minOf(48.dp, maxWidth / 7)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ActionIconButton(GlassIcons.ThumbUp, "Good response", buttonWidth, enabled = false)
+                ActionIconButton(GlassIcons.ThumbDown, "Bad response", buttonWidth, enabled = false)
+                ActionIconButton(GlassIcons.Refresh, "Redo response", buttonWidth, enabled = false)
+                ActionIconButton(
+                    icon = GlassIcons.Share,
+                    contentDescription = "Share response",
+                    width = buttonWidth,
+                    onClick = { context.shareText(rawText) },
+                )
+                ActionIconButton(
+                    icon = if (copied) GlassIcons.Check else GlassIcons.Copy,
+                    contentDescription = if (copied) "Copied" else "Copy response",
+                    width = buttonWidth,
+                    announcePolite = copied,
+                    onClick = {
+                        context.copyPlainText(rawText)
+                        copyTick++
+                    },
+                )
+                ActionIconButton(GlassIcons.MoreHoriz, "More actions", buttonWidth, enabled = false)
+            }
+            ActionIconButton(
+                icon = if (readingAloud) GlassIcons.Stop else GlassIcons.VolumeUp,
+                contentDescription = if (readingAloud) "Stop reading" else "Read aloud",
+                width = buttonWidth,
+                onClick = { if (readingAloud) onStopReading() else onReadAloud(rawText) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun ActionIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    width: Dp,
+    enabled: Boolean = true,
+    announcePolite: Boolean = false,
+    onClick: () -> Unit = {},
+) {
+    Box(
+        modifier = Modifier
+            .size(width = width, height = 48.dp)
+            .clip(CircleShape)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .semantics {
+                this.contentDescription = contentDescription
+                if (announcePolite) liveRegion = LiveRegionMode.Polite
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = DracoColors.onSurface,
+            modifier = Modifier.size(18.dp),
+        )
+    }
+}
+
+private fun Context.copyPlainText(text: String) {
+    val cm = getSystemService(ClipboardManager::class.java) ?: return
+    cm.setPrimaryClip(ClipData.newPlainText("Response", text))
+}
+
+private fun Context.shareText(text: String) {
+    val send = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_TEXT, text)
+    }
+    val chooser = Intent.createChooser(send, null).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    try {
+        startActivity(chooser)
+    } catch (_: ActivityNotFoundException) {
+    } catch (_: SecurityException) {
     }
 }
 

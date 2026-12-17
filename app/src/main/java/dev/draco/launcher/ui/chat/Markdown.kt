@@ -11,6 +11,7 @@ sealed interface MdBlock {
     @Immutable data class Numbered(val start: Int, val items: List<List<MdSpan>>) : MdBlock
     @Immutable data class Code(val lang: String?, val text: String) : MdBlock
     @Immutable data class Quote(val spans: List<MdSpan>) : MdBlock
+    @Immutable data class Table(val header: List<List<MdSpan>>, val rows: List<List<List<MdSpan>>>) : MdBlock
     data object Rule : MdBlock
 }
 
@@ -30,6 +31,68 @@ sealed interface MdSpan {
 
 /** Pure-Kotlin linear-time Markdown parser (line-based block pass, then inline span pass). */
 object Markdown {
+
+    /** Converts markdown into plain speakable lines (one per block, list item, or table row). */
+    fun speakable(text: String): String {
+        if (text.isBlank()) return ""
+        val blocks = parse(text)
+        val out = ArrayList<String>()
+        fun addLine(raw: String) {
+            val clean = raw.replace(SPEAKABLE_WS, " ").trim()
+            if (clean.isEmpty()) return
+            val beforeClosers = clean.trimEnd('"', '\'', ')', ']', '”', '’')
+            val hasEndPunct = beforeClosers.isNotEmpty() && beforeClosers.last() in ".!?।॥…。"
+            out.add(if (hasEndPunct) clean else "$clean.")
+        }
+        for (block in blocks) {
+            when (block) {
+                is MdBlock.Paragraph -> addLine(spansPlainText(block.spans))
+                is MdBlock.Heading -> addLine(spansPlainText(block.spans))
+                is MdBlock.Quote -> addLine(spansPlainText(block.spans))
+                is MdBlock.Bullet -> for (item in block.items) addLine(spansPlainText(item))
+                is MdBlock.Numbered -> for (item in block.items) addLine(spansPlainText(item))
+                is MdBlock.Table -> {
+                    val headers = block.header.map { spansPlainText(it).replace(SPEAKABLE_WS, " ").trim() }
+                    for (row in block.rows) {
+                        val parts = ArrayList<String>()
+                        for (col in row.indices) {
+                            val cell = spansPlainText(row[col]).replace(SPEAKABLE_WS, " ").trim()
+                            if (cell.isEmpty()) continue
+                            if (col == 0) {
+                                parts.add(cell)
+                            } else {
+                                val header = headers.getOrNull(col).orEmpty()
+                                parts.add(if (header.isNotEmpty()) "$header: $cell" else cell)
+                            }
+                        }
+                        if (parts.isNotEmpty()) addLine(parts.joinToString(", "))
+                    }
+                }
+                is MdBlock.Code, MdBlock.Rule -> Unit
+            }
+        }
+        return out.joinToString("\n")
+    }
+
+    private fun spansPlainText(spans: List<MdSpan>): String {
+        val sb = StringBuilder()
+        appendPlainSpans(spans, sb)
+        return sb.toString()
+    }
+
+    private fun appendPlainSpans(spans: List<MdSpan>, out: StringBuilder) {
+        for (span in spans) {
+            when (span) {
+                is MdSpan.Text -> out.append(span.s)
+                is MdSpan.Bold -> appendPlainSpans(span.children, out)
+                is MdSpan.Italic -> appendPlainSpans(span.children, out)
+                is MdSpan.InlineCode -> out.append(span.s)
+                is MdSpan.Link -> out.append(span.text)
+            }
+        }
+    }
+
+    private val SPEAKABLE_WS = Regex("""\s+""")
 
     fun parse(text: String): List<MdBlock> {
         if (text.isEmpty()) return emptyList()
@@ -96,8 +159,15 @@ object Markdown {
                 continue
             }
 
+            val table = parseTable(lines, i)
+            if (table != null) {
+                blocks.add(table.first)
+                i = table.second
+                continue
+            }
+
             val paraLines = ArrayList<String>()
-            while (i < lines.size && !lines[i].isBlank() && !startsSpecialBlock(lines[i])) {
+            while (i < lines.size && !lines[i].isBlank() && !startsSpecialBlock(lines, i)) {
                 paraLines.add(lines[i])
                 i++
             }
@@ -132,6 +202,9 @@ object Markdown {
         return items to i
     }
 
+    private fun startsSpecialBlock(lines: List<String>, index: Int): Boolean =
+        startsSpecialBlock(lines[index]) || parseTableHeader(lines, index) != null
+
     private fun startsSpecialBlock(line: String): Boolean =
         parseFenceOpen(line) != null ||
             isRule(line) ||
@@ -139,6 +212,80 @@ object Markdown {
             parseQuoteLine(line) != null ||
             parseBulletLine(line) != null ||
             parseNumberedLine(line) != null
+
+    private fun parseTable(lines: List<String>, startIndex: Int): Pair<MdBlock.Table, Int>? {
+        val headerCells = parseTableHeader(lines, startIndex) ?: return null
+        val colCount = headerCells.size
+        val header = headerCells.map { parseInline(it) }
+        val rows = ArrayList<List<List<MdSpan>>>()
+        var i = startIndex + 2
+        while (i < lines.size && !lines[i].isBlank()) {
+            val rowCells = splitTableCells(lines[i]) ?: break
+            rows.add(List(colCount) { col -> if (col < rowCells.size) parseInline(rowCells[col]) else emptyList() })
+            i++
+        }
+        return MdBlock.Table(header = header, rows = rows) to i
+    }
+
+    private fun parseTableHeader(lines: List<String>, index: Int): List<String>? {
+        if (index + 1 >= lines.size) return null
+        val headerCells = splitTableCells(lines[index]) ?: return null
+        val delimCells = splitTableCells(lines[index + 1]) ?: return null
+        if (delimCells.size != headerCells.size || !delimCells.all(::isDelimiterCell)) return null
+        return headerCells
+    }
+
+    private fun isDelimiterCell(cell: String): Boolean {
+        if (cell.isEmpty()) return false
+        var start = 0
+        var end = cell.length
+        if (cell[start] == ':') start++
+        if (end > start && cell[end - 1] == ':') end--
+        if (start >= end) return false
+        for (k in start until end) {
+            if (cell[k] != '-') return false
+        }
+        return true
+    }
+
+    private fun splitTableCells(line: String): List<String>? {
+        val t = line.trim()
+        if (t.isEmpty()) return null
+        val parts = ArrayList<String>()
+        val buf = StringBuilder()
+        var hasPipe = false
+        var i = 0
+        while (i < t.length) {
+            val ch = t[i]
+            if (ch == '\\' && i + 1 < t.length) {
+                if (t[i + 1] == '|') {
+                    buf.append('|')
+                } else {
+                    buf.append(ch).append(t[i + 1])
+                }
+                i += 2
+                continue
+            }
+            if (ch == '|') {
+                hasPipe = true
+                parts.add(buf.toString())
+                buf.setLength(0)
+                i++
+                continue
+            }
+            buf.append(ch)
+            i++
+        }
+        if (!hasPipe) return null
+        parts.add(buf.toString())
+        if (parts.isNotEmpty() && parts.first().isEmpty()) parts.removeAt(0)
+        if (parts.isNotEmpty() && parts.last().isEmpty()) parts.removeAt(parts.lastIndex)
+        if (parts.isEmpty()) return null
+        for (idx in parts.indices) {
+            parts[idx] = parts[idx].trim()
+        }
+        return parts
+    }
 
     private fun trimLeadingSpaces(line: String, maxSpaces: Int): String {
         var idx = 0
@@ -206,7 +353,7 @@ object Markdown {
         val marker = s[0]
         if (marker != '-' && marker != '*' && marker != '+') return null
         if (s[1] != ' ' && s[1] != '\t') return null
-        return s.substring(2)
+        return s.substring(2).trimStart(' ', '\t')
     }
 
     private fun parseNumberedLine(line: String): Pair<Int, String>? {
@@ -216,7 +363,7 @@ object Markdown {
         if (digitsEnd == 0 || digitsEnd + 1 >= s.length) return null
         if (s[digitsEnd] != '.' || (s[digitsEnd + 1] != ' ' && s[digitsEnd + 1] != '\t')) return null
         val num = s.substring(0, digitsEnd).toIntOrNull() ?: 1
-        return num to s.substring(digitsEnd + 2)
+        return num to s.substring(digitsEnd + 2).trimStart(' ', '\t')
     }
 
     private fun parseInline(s: String, start: Int = 0, end: Int = s.length): List<MdSpan> {

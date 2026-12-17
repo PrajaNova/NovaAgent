@@ -117,6 +117,7 @@ fun HomeScreen(
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     var voice by remember { mutableStateOf(voiceIfCreated()) }
+    var readingTurnId by remember { mutableStateOf<Long?>(null) }
     val zeroLevel = remember { MutableStateFlow(0f) }
     val voicePhase = voice?.let { it.phase.collectAsState().value } ?: VoicePhase.Idle
     val voicePartial = voice?.let { it.partial.collectAsState().value } ?: ""
@@ -124,6 +125,7 @@ fun HomeScreen(
     val voiceOutputLevelFlow = voice?.outputLevel ?: zeroLevel
     val talkMode = voice?.let { it.talkMode.collectAsState().value } ?: false
     val voiceMessage = voice?.let { it.message.collectAsState().value }
+    val readingAloud = voice?.let { it.readingAloud.collectAsState().value } ?: false
     val talkBaseLong = remember(talkMode) {
         if (talkMode) state.thread.lastOrNull()?.turnId ?: 0L else 0L
     }
@@ -242,6 +244,14 @@ fun HomeScreen(
                 onRequestPermission = onRequestPermission,
                 onFailureAction = vm::onFailureAction,
                 onOpenPhoneBrainSettings = vm::onOpenPhoneBrainSettings,
+                readingTurnId = if (readingAloud) readingTurnId else null,
+                onReadAloud = { turnId, text ->
+                    readingTurnId = turnId
+                    ensureVoice().readAloud(text)
+                },
+                onStopReading = {
+                    voice?.stop()
+                },
                 attach = remember(vm) { AttachActions(newScan, vm::attach, vm::removeAttachment, vm::summariseAttachment) },
             )
         }
@@ -293,6 +303,9 @@ private fun HomeContent(
     onRequestPermission: (Long, String) -> Unit,
     onFailureAction: (TurnAction) -> Unit = {},
     onOpenPhoneBrainSettings: () -> Unit = {},
+    readingTurnId: Long? = null,
+    onReadAloud: (Long, String) -> Unit = { _, _ -> },
+    onStopReading: () -> Unit = {},
     attach: AttachActions,
 ) {
     val composerOpen by rememberUpdatedState(state.composerOpen)
@@ -355,12 +368,13 @@ private fun HomeContent(
             onOpenSettings = onOpenSettings,
         )
 
+        val latestAgentTurnId = (state.thread.lastOrNull { it is ThreadItem.AgentItem } as? ThreadItem.AgentItem)?.turnId
         if (state.thread.isNotEmpty()) {
             LazyColumn(
                 state = listState,
                 modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(24.dp),
-                contentPadding = PaddingValues(top = 16.dp, bottom = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+                contentPadding = PaddingValues(top = 8.dp, bottom = 8.dp),
             ) {
                 items(
                     items = state.thread,
@@ -384,7 +398,11 @@ private fun HomeContent(
                             onRequestPermission = { perm -> onRequestPermission(item.turnId, perm) },
                             onRetry = { onRetry(item.turnId) },
                             onFailureAction = onFailureAction,
-                            showStop = false,
+                            inChat = true,
+                            isLatest = item.turnId == latestAgentTurnId,
+                            readingAloud = item.turnId == readingTurnId,
+                            onReadAloud = { text -> onReadAloud(item.turnId, text) },
+                            onStopReading = onStopReading,
                         )
                     }
                 }
@@ -443,7 +461,6 @@ private fun HomeContent(
         val streamRunning = (state.card as? AgentCard.Stream)?.let { it.running && it.toolCard == null } == true
         val replyRunning = state.card is AgentCard.Working || streamRunning
         val canStopReply = (state.card as? AgentCard.Working)?.canStop ?: streamRunning
-        val runningTurnId = (state.thread.lastOrNull { it is ThreadItem.AgentItem } as? ThreadItem.AgentItem)?.turnId
         AgentBar(
             onAttach = { attachMenu = !attachMenu },
             input = input,
@@ -459,7 +476,7 @@ private fun HomeContent(
             onBargeIn = onBargeIn,
             replyRunning = replyRunning,
             canStop = canStopReply,
-            onStop = { runningTurnId?.let(onCancelCard) },
+            onStop = { latestAgentTurnId?.let(onCancelCard) },
             modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 16.dp),
         )
     }

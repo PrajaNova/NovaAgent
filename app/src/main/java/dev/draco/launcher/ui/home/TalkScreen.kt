@@ -240,6 +240,7 @@ fun TalkScreen(
                             onRequestPermission = { perm -> onRequestPermission(latestItem.turnId, perm) },
                             onRetry = { onRetry(latestItem.turnId) },
                             onFailureAction = onFailureAction,
+                            inChat = false,
                         )
                     }
                 }

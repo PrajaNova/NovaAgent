@@ -28,8 +28,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -55,6 +57,7 @@ import dev.draco.launcher.ui.glass.GlassIcons
 import dev.draco.launcher.ui.theme.DracoColors
 import dev.draco.launcher.ui.theme.DracoType
 import dev.draco.launcher.voice.VoicePhase
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 
@@ -90,7 +93,24 @@ fun AgentBar(
     val currentOnMic by rememberUpdatedState(onMic)
     val currentOnBargeIn by rememberUpdatedState(onBargeIn)
     val currentOnFocused by rememberUpdatedState(onFocused)
+    val currentOnTalkMode by rememberUpdatedState(onTalkMode)
     val currentPhase by rememberUpdatedState(voicePhase)
+    var wasReplyRunning by remember { mutableStateOf(replyRunning) }
+    var talkCooldown by remember { mutableStateOf(false) }
+    if (replyRunning) {
+        wasReplyRunning = true
+        talkCooldown = false
+    } else if (wasReplyRunning) {
+        wasReplyRunning = false
+        talkCooldown = true
+    }
+    LaunchedEffect(talkCooldown) {
+        if (talkCooldown) {
+            delay(700L)
+            talkCooldown = false
+        }
+    }
+    val currentTalkCooldown by rememberUpdatedState(talkCooldown)
     val hasText = input.text.isNotBlank()
     val showMic = !replyRunning || isListening || isSpeaking
     val shape = if (hasText) RoundedCornerShape(28.dp) else CircleShape
@@ -265,7 +285,9 @@ fun AgentBar(
             val primaryClick = when {
                 hasText -> onSubmit
                 showStop -> onStop
-                else -> onTalkMode
+                else -> {
+                    { if (!currentTalkCooldown) currentOnTalkMode() }
+                }
             }
             val primaryDescription = when {
                 hasText -> "Send message"
