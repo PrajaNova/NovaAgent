@@ -1,0 +1,279 @@
+package dev.draco.launcher.ui.settings
+
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.unit.dp
+import dev.draco.launcher.ui.glass.GlassIcons
+import dev.draco.launcher.ui.models.CardCornerShape
+import dev.draco.launcher.ui.models.DracoSwitch
+import dev.draco.launcher.ui.theme.DracoColors
+import dev.draco.launcher.ui.theme.DracoType
+
+@Composable
+internal fun SettingsCard(
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(
+        modifier
+            .fillMaxWidth()
+            .clip(CardCornerShape)
+            .background(DracoColors.surfaceContainer),
+        content = content,
+    )
+}
+
+@Composable
+internal fun SettingsSectionLabel(
+    title: String,
+    modifier: Modifier = Modifier,
+) {
+    Text(
+        text = title,
+        style = DracoType.labelLg,
+        color = DracoColors.onSurfaceVariant,
+        modifier = modifier
+            .padding(horizontal = 4.dp)
+            .semantics { heading() },
+    )
+}
+
+@Composable
+internal fun SettingsRow(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    leadingIcon: ImageVector? = null,
+    trailingIcon: ImageVector? = GlassIcons.ChevronRight,
+    valueText: String? = null,
+    valueColor: Color = DracoColors.onSurfaceVariant,
+    destructive: Boolean = false,
+    enabled: Boolean = true,
+) {
+    val labelColor = if (destructive) DracoColors.destructive else DracoColors.onSurface
+    val leadingTint = if (destructive) DracoColors.destructive else DracoColors.onSurfaceVariant
+    val trailingTint = if (destructive) DracoColors.destructive else DracoColors.onSurfaceVariant
+    Row(
+        modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 48.dp)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 24.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            Modifier.weight(1f).padding(end = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            if (leadingIcon != null) {
+                Icon(
+                    leadingIcon,
+                    contentDescription = null,
+                    tint = leadingTint,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            Text(
+                text = label,
+                style = DracoType.bodyMd,
+                color = labelColor,
+            )
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            if (valueText != null) {
+                Text(
+                    text = valueText,
+                    style = DracoType.labelLg,
+                    color = valueColor,
+                )
+            }
+            if (trailingIcon != null) {
+                Icon(
+                    trailingIcon,
+                    contentDescription = null,
+                    tint = trailingTint,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun SettingsToggleRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    enabled: Boolean = true,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 48.dp)
+            .padding(horizontal = 24.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            style = DracoType.bodyMd,
+            color = DracoColors.onSurface,
+            modifier = Modifier.weight(1f).padding(end = 16.dp),
+        )
+        DracoSwitch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            contentDescription = label,
+            enabled = enabled,
+        )
+    }
+}
+
+@Composable
+internal fun <T> SettingsRadioMenu(
+    expanded: Boolean,
+    onDismiss: () -> Unit,
+    options: List<T>,
+    selected: T,
+    label: (T) -> String,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+        modifier = modifier.heightIn(max = 320.dp),
+        scrollState = rememberScrollState(),
+        offset = DpOffset(0.dp, 4.dp),
+        shape = CardCornerShape,
+        containerColor = DracoColors.surfaceContainerHigh,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        border = null,
+    ) {
+        for (option in options) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 48.dp)
+                    .selectable(
+                        selected = option == selected,
+                        role = Role.RadioButton,
+                        onClick = {
+                            onDismiss()
+                            if (option != selected) onSelect(option)
+                        },
+                    )
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(Modifier.size(18.dp), contentAlignment = Alignment.Center) {
+                    if (option == selected) {
+                        Icon(
+                            GlassIcons.Check,
+                            contentDescription = null,
+                            tint = DracoColors.onSurface,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+                Text(
+                    text = label(option),
+                    style = DracoType.bodyLg,
+                    color = DracoColors.onSurface,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun HeaderIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+) {
+    Box(
+        Modifier
+            .size(48.dp)
+            .clip(CircleShape)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            icon,
+            contentDescription = contentDescription,
+            tint = DracoColors.onSurface,
+            modifier = Modifier.size(20.dp),
+        )
+    }
+}
+
+internal fun Context.safeStartActivity(intent: Intent): Boolean = try {
+    startActivity(intent)
+    true
+} catch (_: ActivityNotFoundException) {
+    false
+} catch (_: SecurityException) {
+    false
+}
+
+internal fun openAccessibilitySettings(context: Context) {
+    context.safeStartActivity(
+        Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+    )
+}
+
+internal fun openNotificationListenerSettings(context: Context) {
+    context.safeStartActivity(
+        Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+    )
+}
+
+internal fun openAppDetailsSettings(context: Context) {
+    val appIntent = Intent(
+        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+        Uri.fromParts("package", context.packageName, null),
+    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    if (!context.safeStartActivity(appIntent)) {
+        context.safeStartActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+}

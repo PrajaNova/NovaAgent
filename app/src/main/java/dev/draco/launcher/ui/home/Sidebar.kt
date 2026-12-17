@@ -65,6 +65,8 @@ internal fun Sidebar(
     onClose: () -> Unit,
     onOpenSearch: () -> Unit,
     onSelectChat: () -> Unit,
+    onOpenScheduled: () -> Unit,
+    onOpenSkills: () -> Unit,
     onOpenSettings: () -> Unit,
     onNewChat: () -> Unit,
     modifier: Modifier = Modifier,
@@ -129,7 +131,11 @@ internal fun Sidebar(
                 ) {
                     Column(Modifier.padding(horizontal = 24.dp)) {
                         for ((icon, label) in SIDEBAR_DESTINATIONS) {
-                            SidebarActionRow(icon = icon, label = label)
+                            when (label) {
+                                "Scheduled" -> SidebarActionRow(icon = icon, label = label, enabled = true, onClick = onOpenScheduled)
+                                "Customise" -> SidebarActionRow(icon = icon, label = label, enabled = true, onClick = onOpenSkills)
+                                else -> SidebarActionRow(icon = icon, label = label)
+                            }
                         }
                     }
 

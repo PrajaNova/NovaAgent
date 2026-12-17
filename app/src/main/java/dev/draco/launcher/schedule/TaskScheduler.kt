@@ -14,8 +14,10 @@ import androidx.work.workDataOf
 import dev.draco.launcher.AppGraph
 import java.time.LocalDateTime
 import java.time.ZoneId
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 
 /**
  * Keeps one alarm per [ScheduledTask], always for its next run. An alarm rather than WorkManager's own delay: a phone
@@ -30,7 +32,13 @@ class TaskScheduler(private val context: Context, private val dao: ScheduledTask
 
     suspend fun add(task: ScheduledTask) = arm(task.copy(id = dao.insert(task)))
 
-    suspend fun delete(id: Long) {
+    // Closing the caller's screen after the DB write must not cancel updating or cancelling the alarm.
+    suspend fun update(task: ScheduledTask) = withContext(NonCancellable) {
+        dao.update(task)
+        arm(task)
+    }
+
+    suspend fun delete(id: Long) = withContext(NonCancellable) {
         dao.delete(id)
         alarms.cancel(alarmIntent(id))
     }

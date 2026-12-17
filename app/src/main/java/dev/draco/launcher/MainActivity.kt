@@ -1,13 +1,7 @@
 package dev.draco.launcher
 
 import android.Manifest
-import android.content.Intent
-import dev.draco.launcher.agent.tools.ACCESSIBILITY_PERMISSION
-import dev.draco.launcher.agent.tools.NOTIFICATION_ACCESS_PERMISSION
-import dev.draco.launcher.agent.tools.SHIZUKU_PERMISSION
-import dev.draco.launcher.ui.chat.openManageAllFiles
 import android.graphics.Color.TRANSPARENT
-import android.provider.Settings
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -24,22 +18,33 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import dev.draco.launcher.agent.tools.ACCESSIBILITY_PERMISSION
+import dev.draco.launcher.agent.tools.NOTIFICATION_ACCESS_PERMISSION
+import dev.draco.launcher.agent.tools.SHIZUKU_PERMISSION
 import dev.draco.launcher.settings.Theme
+import dev.draco.launcher.ui.chat.openManageAllFiles
 import dev.draco.launcher.ui.home.AgentCard
 import dev.draco.launcher.ui.home.HomeScreen
 import dev.draco.launcher.ui.home.HomeViewModel
-import dev.draco.launcher.ui.home.SettingsScreen
 import dev.draco.launcher.ui.home.ThreadItem
 import dev.draco.launcher.ui.models.AddModelScreen
 import dev.draco.launcher.ui.models.ModelSettingsScreen
 import dev.draco.launcher.ui.models.ModelsScreen
 import dev.draco.launcher.ui.models.ModelsTab
+import dev.draco.launcher.ui.settings.LicensesScreen
+import dev.draco.launcher.ui.settings.MemoryScreen
+import dev.draco.launcher.ui.settings.PhoneControlsScreen
+import dev.draco.launcher.ui.settings.ScheduledScreen
+import dev.draco.launcher.ui.settings.ScheduledTaskScreen
+import dev.draco.launcher.ui.settings.SettingsScreen
+import dev.draco.launcher.ui.settings.SkillsScreen
+import dev.draco.launcher.ui.settings.VoiceSettingsScreen
+import dev.draco.launcher.ui.settings.openAccessibilitySettings
+import dev.draco.launcher.ui.settings.openNotificationListenerSettings
 import dev.draco.launcher.ui.theme.DracoTheme
 
 class MainActivity : ComponentActivity() {
     private val vm: HomeViewModel by viewModels { HomeViewModel.Factory }
-
-    private var showSettings by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -71,104 +76,140 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
-            var modelRoute by rememberSaveable(stateSaver = ModelRouteSaver) { mutableStateOf(ModelRoute.None) }
+
+            var backStack by rememberSaveable(stateSaver = BackStackSaver) { mutableStateOf(emptyList<AppRoute>()) }
             var modelsTab by rememberSaveable { mutableStateOf(ModelsTab.Chat) }
-            // "Open Settings" on the download card and the agent bar chip now open Models.
+
+            fun push(route: AppRoute) {
+                if (backStack.lastOrNull() != route) {
+                    backStack = backStack + route
+                }
+            }
+
+            fun pop() {
+                if (backStack.isNotEmpty()) {
+                    backStack = backStack.dropLast(1)
+                }
+            }
+
+            fun popToChat() {
+                backStack = emptyList()
+            }
+
+            // "Open Settings" on the download card and the agent bar chip open Models on the Chat tab.
             LaunchedEffect(Unit) {
                 vm.openPhoneBrainSettings.collect {
                     modelsTab = ModelsTab.Chat
-                    modelRoute = ModelRoute.Models
+                    push(AppRoute.Models)
                 }
             }
+
             DracoTheme(theme = Theme.BLACK, fontScale = state.settings.fontScale) {
-                when (val route = modelRoute) {
-                    ModelRoute.Models -> {
-                        BackHandler { modelRoute = ModelRoute.None }
-                        ModelsScreen(
-                            selectedTab = modelsTab,
-                            onSelectTab = { modelsTab = it },
-                            phoneBrain = AppGraph.phoneBrainSettings,
-                            voiceModels = AppGraph.modelManager,
-                            onBack = { modelRoute = ModelRoute.None },
-                            onModelClick = { id -> modelRoute = ModelRoute.ModelSettings(id, fromModels = true) },
-                            onAddModel = { modelRoute = ModelRoute.AddModel },
-                        )
-                    }
-                    is ModelRoute.ModelSettings -> {
-                        val backTarget = if (route.fromModels) ModelRoute.Models else ModelRoute.None
-                        BackHandler { modelRoute = backTarget }
-                        ModelSettingsScreen(
-                            modelId = route.modelId,
-                            settings = state.settings,
-                            phoneBrain = AppGraph.phoneBrainSettings,
-                            onBrainOptions = AppGraph::setBrainOptions,
-                            onBack = { modelRoute = backTarget },
-                        )
-                    }
-                    ModelRoute.AddModel -> {
-                        BackHandler { modelRoute = ModelRoute.Models }
-                        AddModelScreen(
-                            phoneBrain = AppGraph.phoneBrainSettings,
-                            onBack = { modelRoute = ModelRoute.Models },
-                            onAdded = { modelRoute = ModelRoute.Models },
-                        )
-                    }
-                    ModelRoute.None -> if (showSettings) {
-                        BackHandler { showSettings = false }
-                        SettingsScreen(
-                            settings = state.settings,
-                            repo = AppGraph.settingsRepository,
-                            onBrainOptions = AppGraph::setBrainOptions,
-                            phoneBrain = AppGraph.phoneBrainSettings,
-                            memory = AppGraph.memory,
-                            tasks = AppGraph.taskScheduler,
-                            onClose = { showSettings = false },
-                            voiceModels = AppGraph.modelManager,
-                            onPreviewVoice = { s -> AppGraph.voiceController.previewVoice(s) },
-                        )
-                    } else {
-                        HomeScreen(
-                            vm = vm,
-                            phoneBrain = AppGraph.phoneBrainSettings,
-                            voiceProvider = { AppGraph.voiceController },
-                            voiceIfCreated = AppGraph::voiceControllerIfCreated,
-                            onOpenSettings = { showSettings = true },
-                            onOpenModels = {
-                                modelsTab = ModelsTab.Chat
-                                modelRoute = ModelRoute.Models
-                            },
-                            onOpenModelSettings = { id -> modelRoute = ModelRoute.ModelSettings(id, fromModels = false) },
-                            newScan = AppGraph.attachments::newScan,
-                            onRequestPermission = { turnId, permission ->
-                                when (permission) {
-                                    SHIZUKU_PERMISSION -> AppGraph.shizuku.requestPermission { granted ->
-                                        vm.onPermissionResult(turnId, granted)
-                                    }
-                                    // A Settings page, not a runtime dialog: the card ends with its message; ask again after.
-                                    Manifest.permission.MANAGE_EXTERNAL_STORAGE -> {
-                                        openManageAllFiles(this@MainActivity)
-                                        vm.onPermissionResult(turnId, false)
-                                    }
-                                    ACCESSIBILITY_PERMISSION -> {
-                                        startActivity(
-                                            Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                                        )
-                                        vm.onPermissionResult(turnId, false)
-                                    }
-                                    NOTIFICATION_ACCESS_PERMISSION -> {
-                                        startActivity(
-                                            Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                                        )
-                                        vm.onPermissionResult(turnId, false)
-                                    }
-                                    else -> {
-                                        pendingPermissionTurnId = turnId
-                                        permissionLauncher.launch(permission)
-                                    }
+                if (backStack.isNotEmpty()) {
+                    BackHandler { pop() }
+                }
+                when (val route = backStack.lastOrNull()) {
+                    AppRoute.Settings -> SettingsScreen(
+                        settings = state.settings,
+                        repo = AppGraph.settingsRepository,
+                        onBack = ::pop,
+                        onOpenModels = { push(AppRoute.Models) },
+                        onOpenMemory = { push(AppRoute.Memory) },
+                        onOpenVoice = { push(AppRoute.VoiceSettings) },
+                        onOpenPhoneControls = { push(AppRoute.PhoneControls) },
+                        onOpenLicenses = { push(AppRoute.Licenses) },
+                    )
+                    AppRoute.Models -> ModelsScreen(
+                        selectedTab = modelsTab,
+                        onSelectTab = { modelsTab = it },
+                        phoneBrain = AppGraph.phoneBrainSettings,
+                        voiceModels = AppGraph.modelManager,
+                        onBack = ::pop,
+                        onModelClick = { id -> push(AppRoute.ModelSettings(id)) },
+                        onAddModel = { push(AppRoute.AddModel) },
+                    )
+                    is AppRoute.ModelSettings -> ModelSettingsScreen(
+                        modelId = route.modelId,
+                        settings = state.settings,
+                        phoneBrain = AppGraph.phoneBrainSettings,
+                        onBrainOptions = AppGraph::setBrainOptions,
+                        onBack = ::pop,
+                    )
+                    AppRoute.AddModel -> AddModelScreen(
+                        phoneBrain = AppGraph.phoneBrainSettings,
+                        onBack = ::pop,
+                        onAdded = ::pop,
+                    )
+                    AppRoute.VoiceSettings -> VoiceSettingsScreen(
+                        settings = state.settings,
+                        repo = AppGraph.settingsRepository,
+                        onPreviewVoice = { s -> AppGraph.voiceController.previewVoice(s) },
+                        onBack = ::pop,
+                    )
+                    AppRoute.Memory -> MemoryScreen(
+                        memory = AppGraph.memory,
+                        onBack = ::pop,
+                    )
+                    AppRoute.PhoneControls -> PhoneControlsScreen(
+                        onBack = ::pop,
+                    )
+                    AppRoute.Licenses -> LicensesScreen(
+                        onBack = ::pop,
+                    )
+                    AppRoute.Skills -> SkillsScreen(
+                        skills = AppGraph.skills.skills,
+                        onBack = ::pop,
+                    )
+                    AppRoute.Scheduled -> ScheduledScreen(
+                        tasks = AppGraph.taskScheduler,
+                        onBack = ::pop,
+                        onTaskClick = { id -> push(AppRoute.ScheduledTask(id)) },
+                        onAskDraco = ::popToChat,
+                    )
+                    is AppRoute.ScheduledTask -> ScheduledTaskScreen(
+                        taskId = route.taskId,
+                        tasks = AppGraph.taskScheduler,
+                        onBack = ::pop,
+                    )
+                    null -> HomeScreen(
+                        vm = vm,
+                        phoneBrain = AppGraph.phoneBrainSettings,
+                        voiceProvider = { AppGraph.voiceController },
+                        voiceIfCreated = AppGraph::voiceControllerIfCreated,
+                        onOpenSettings = { push(AppRoute.Settings) },
+                        onOpenModels = {
+                            modelsTab = ModelsTab.Chat
+                            push(AppRoute.Models)
+                        },
+                        onOpenModelSettings = { id -> push(AppRoute.ModelSettings(id)) },
+                        onOpenScheduled = { push(AppRoute.Scheduled) },
+                        onOpenSkills = { push(AppRoute.Skills) },
+                        newScan = AppGraph.attachments::newScan,
+                        onRequestPermission = { turnId, permission ->
+                            when (permission) {
+                                SHIZUKU_PERMISSION -> AppGraph.shizuku.requestPermission { granted ->
+                                    vm.onPermissionResult(turnId, granted)
                                 }
-                            },
-                        )
-                    }
+                                // A Settings page, not a runtime dialog: the card ends with its message; ask again after.
+                                Manifest.permission.MANAGE_EXTERNAL_STORAGE -> {
+                                    openManageAllFiles(this@MainActivity)
+                                    vm.onPermissionResult(turnId, false)
+                                }
+                                ACCESSIBILITY_PERMISSION -> {
+                                    openAccessibilitySettings(this@MainActivity)
+                                    vm.onPermissionResult(turnId, false)
+                                }
+                                NOTIFICATION_ACCESS_PERMISSION -> {
+                                    openNotificationListenerSettings(this@MainActivity)
+                                    vm.onPermissionResult(turnId, false)
+                                }
+                                else -> {
+                                    pendingPermissionTurnId = turnId
+                                    permissionLauncher.launch(permission)
+                                }
+                            }
+                        },
+                    )
                 }
             }
         }
@@ -208,28 +249,54 @@ internal fun autoPromptKey(item: ThreadItem.AgentItem?): Triple<Long, String, Lo
     return Triple(item.turnId, perm.permission, perm.requestSeq)
 }
 
-private sealed interface ModelRoute {
-    data object None : ModelRoute
-    data object Models : ModelRoute
-    data class ModelSettings(val modelId: String, val fromModels: Boolean) : ModelRoute
-    data object AddModel : ModelRoute
+private sealed interface AppRoute {
+    data object Settings : AppRoute
+    data object Models : AppRoute
+    data class ModelSettings(val modelId: String) : AppRoute
+    data object AddModel : AppRoute
+    data object VoiceSettings : AppRoute
+    data object Memory : AppRoute
+    data object PhoneControls : AppRoute
+    data object Licenses : AppRoute
+    data object Skills : AppRoute
+    data object Scheduled : AppRoute
+    data class ScheduledTask(val taskId: Long) : AppRoute
 }
 
-private val ModelRouteSaver = listSaver<ModelRoute, Any>(
-    save = { route ->
-        when (route) {
-            ModelRoute.None -> listOf("none")
-            ModelRoute.Models -> listOf("models")
-            is ModelRoute.ModelSettings -> listOf("settings", route.modelId, route.fromModels)
-            ModelRoute.AddModel -> listOf("add")
+private val BackStackSaver = listSaver<List<AppRoute>, String>(
+    save = { stack ->
+        stack.map { route ->
+            when (route) {
+                AppRoute.Settings -> "settings"
+                AppRoute.Models -> "models"
+                is AppRoute.ModelSettings -> "model_settings:${route.modelId}"
+                AppRoute.AddModel -> "add_model"
+                AppRoute.VoiceSettings -> "voice"
+                AppRoute.Memory -> "memory"
+                AppRoute.PhoneControls -> "phone_controls"
+                AppRoute.Licenses -> "licenses"
+                AppRoute.Skills -> "skills"
+                AppRoute.Scheduled -> "scheduled"
+                is AppRoute.ScheduledTask -> "scheduled_task:${route.taskId}"
+            }
         }
     },
-    restore = { list ->
-        when (list.firstOrNull()) {
-            "models" -> ModelRoute.Models
-            "settings" -> ModelRoute.ModelSettings(list[1] as String, list[2] as Boolean)
-            "add" -> ModelRoute.AddModel
-            else -> ModelRoute.None
+    restore = { saved ->
+        saved.mapNotNull { entry ->
+            when {
+                entry == "settings" -> AppRoute.Settings
+                entry == "models" -> AppRoute.Models
+                entry.startsWith("model_settings:") -> AppRoute.ModelSettings(entry.substringAfter(':'))
+                entry == "add_model" -> AppRoute.AddModel
+                entry == "voice" -> AppRoute.VoiceSettings
+                entry == "memory" -> AppRoute.Memory
+                entry == "phone_controls" -> AppRoute.PhoneControls
+                entry == "licenses" -> AppRoute.Licenses
+                entry == "skills" -> AppRoute.Skills
+                entry == "scheduled" -> AppRoute.Scheduled
+                entry.startsWith("scheduled_task:") -> entry.substringAfter(':').toLongOrNull()?.let(AppRoute::ScheduledTask)
+                else -> null
+            }
         }
     },
 )

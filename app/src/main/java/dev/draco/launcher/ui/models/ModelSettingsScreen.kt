@@ -8,25 +8,19 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -46,14 +40,18 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import dev.draco.launcher.brain.llm.LlmOptions
+import dev.draco.launcher.brain.models.TokenChange
 import dev.draco.launcher.settings.LauncherSettings
 import dev.draco.launcher.ui.glass.GlassIcons
 import dev.draco.launcher.ui.home.ModelRow
+import dev.draco.launcher.ui.home.ModelRowUi
 import dev.draco.launcher.ui.home.PhoneBrainSettings
 import dev.draco.launcher.ui.home.formatGb
 import dev.draco.launcher.ui.theme.DracoColors
@@ -77,6 +75,7 @@ internal fun ModelSettingsScreen(
     val row = rows.firstOrNull { it.model.id == modelId }
     val scope = rememberCoroutineScope()
     var confirmDelete by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf(false) }
 
     LaunchedEffect(rows, modelId) {
         if (rows.isNotEmpty() && rows.none { it.model.id == modelId }) {
@@ -136,7 +135,7 @@ internal fun ModelSettingsScreen(
                             color = DracoColors.onSurface,
                         )
                     }
-                    CardDivider()
+                    DracoDivider()
                 }
 
                 ContextLengthRow(
@@ -146,7 +145,7 @@ internal fun ModelSettingsScreen(
                         scope.launch { onBrainOptions(settings.brain.copy(contextTokens = tokens)) }
                     },
                 )
-                CardDivider()
+                DracoDivider()
 
                 ProcessorRow(
                     cpu = o.cpu,
@@ -156,7 +155,7 @@ internal fun ModelSettingsScreen(
                         }
                     },
                 )
-                CardDivider()
+                DracoDivider()
 
                 ThinkingRow(
                     contextTokens = o.contextTokens,
@@ -166,7 +165,7 @@ internal fun ModelSettingsScreen(
                         scope.launch { onBrainOptions(settings.brain.copy(thinkingTokens = tokens)) }
                     },
                 )
-                CardDivider()
+                DracoDivider()
 
                 TemperatureRow(
                     temperature = o.temperature,
@@ -216,7 +215,38 @@ internal fun ModelSettingsScreen(
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
+            if (!row.model.builtIn) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    DracoPillButton(
+                        text = "Edit",
+                        onClick = { editing = true },
+                        style = DracoButtonStyle.Outlined,
+                        horizontalPadding = 16.dp,
+                        modifier = Modifier.weight(1f),
+                    )
+                    DracoPillButton(
+                        text = "Remove",
+                        onClick = { phoneBrain.onRemove(row.model.id) },
+                        style = DracoButtonStyle.Destructive,
+                        horizontalPadding = 16.dp,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
         }
+    }
+
+    PhoneBrainPromptDialog(phoneBrain)
+
+    if (editing) {
+        EditModelDialog(
+            row = row,
+            phoneBrain = phoneBrain,
+            onDone = { editing = false },
+        )
     }
 
     if (confirmDelete) {
@@ -236,8 +266,89 @@ internal fun ModelSettingsScreen(
 }
 
 @Composable
-private fun CardDivider() {
-    HorizontalDivider(thickness = 1.dp, color = DracoColors.surfaceContainerHigh)
+private fun EditModelDialog(
+    row: ModelRowUi,
+    phoneBrain: PhoneBrainSettings,
+    onDone: () -> Unit,
+) {
+    val model = row.model
+    var name by remember(model.id) { mutableStateOf(model.name) }
+    // Kept in memory only so a token is never written to saved state.
+    var newToken by remember(model.id) { mutableStateOf("") }
+    var showToken by remember(model.id) { mutableStateOf(false) }
+    var clearToken by remember(model.id) { mutableStateOf(false) }
+
+    DracoDialog(
+        title = "Edit model",
+        message = model.url,
+        onDismiss = onDone,
+        dismissText = "Cancel",
+        confirmText = "Save",
+        onConfirm = {
+            val change = when {
+                newToken.isNotBlank() -> TokenChange.Set(newToken.trim())
+                clearToken -> TokenChange.Clear
+                else -> TokenChange.Keep
+            }
+            phoneBrain.onEdit(model.id, name, change)
+            onDone()
+        },
+    ) {
+        DracoFormField(
+            label = "Name",
+            value = name,
+            onValueChange = { name = it },
+            containerColor = DracoColors.surfaceContainerHigh,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+        )
+        if (row.hasToken && !clearToken) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Token saved",
+                    style = DracoType.bodyMd,
+                    color = DracoColors.onSurfaceVariant,
+                )
+                DracoPillButton(
+                    text = "Clear",
+                    onClick = { clearToken = true },
+                    style = DracoButtonStyle.Tonal,
+                )
+            }
+        }
+        DracoFormField(
+            label = if (row.hasToken) "New token (optional)" else "Hugging Face token (optional)",
+            value = newToken,
+            onValueChange = { newToken = it },
+            containerColor = DracoColors.surfaceContainerHigh,
+            visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
+            // Never feed a token into keyboard suggestions or learned words.
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Password,
+                autoCorrectEnabled = false,
+                imeAction = ImeAction.Done,
+            ),
+            trailing = {
+                Box(
+                    Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button) { showToken = !showToken },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = if (showToken) GlassIcons.Visibility else GlassIcons.VisibilityOff,
+                        contentDescription = if (showToken) "Hide token" else "Show token",
+                        tint = DracoColors.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            },
+        )
+    }
 }
 
 @Composable
@@ -289,7 +400,7 @@ private fun ContextLengthRow(
                     onDismissRequest = { menuOpen = false },
                     offset = DpOffset(0.dp, 4.dp),
                     shape = RoundedCornerShape(28.dp),
-                    containerColor = DracoColors.surfaceContainer,
+                    containerColor = DracoColors.surfaceContainerHigh,
                     tonalElevation = 0.dp,
                     shadowElevation = 0.dp,
                     border = null,
@@ -450,37 +561,14 @@ private fun ThinkingRow(
                     color = DracoColors.onSurfaceVariant,
                 )
             }
-            Box(
-                Modifier
-                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                    .toggleable(
-                        value = enabled,
-                        role = Role.Switch,
-                        onValueChange = { on ->
-                            val next = if (on) minOf(if (savedThinking > 0) savedThinking else 256, maxThinking) else 0
-                            onChange(next)
-                        },
-                    )
-                    .semantics { contentDescription = "Thinking" },
-                contentAlignment = Alignment.Center,
-            ) {
-                Box(
-                    Modifier
-                        .width(48.dp)
-                        .height(28.dp)
-                        .clip(CircleShape)
-                        .background(if (enabled) DracoColors.primary else DracoColors.surfaceContainerHigh)
-                        .padding(4.dp),
-                    contentAlignment = if (enabled) Alignment.CenterEnd else Alignment.CenterStart,
-                ) {
-                    Box(
-                        Modifier
-                            .size(20.dp)
-                            .clip(CircleShape)
-                            .background(if (enabled) DracoColors.onPrimary else DracoColors.onSurfaceVariant),
-                    )
-                }
-            }
+            DracoSwitch(
+                checked = enabled,
+                onCheckedChange = { on ->
+                    val next = if (on) minOf(if (savedThinking > 0) savedThinking else 256, maxThinking) else 0
+                    onChange(next)
+                },
+                contentDescription = "Thinking",
+            )
         }
 
         if (enabled && choices.size > 1) {
@@ -553,19 +641,12 @@ private fun TemperatureRow(
                 color = DracoColors.onSurface,
             )
         }
-        Slider(
+        DracoSlider(
             value = draft,
             onValueChange = { raw -> draft = ((raw * 10f).roundToInt() / 10f).coerceIn(0f, max) },
             onValueChangeFinished = { onSave(draft.toDouble()) },
             valueRange = 0f..max,
             steps = 14,
-            colors = SliderDefaults.colors(
-                thumbColor = DracoColors.onSurface,
-                activeTrackColor = DracoColors.accent,
-                inactiveTrackColor = DracoColors.surfaceContainerHigh,
-                activeTickColor = Color.Transparent,
-                inactiveTickColor = Color.Transparent,
-            ),
         )
     }
 }

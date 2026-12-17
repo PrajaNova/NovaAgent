@@ -1,31 +1,27 @@
 package dev.draco.launcher.ui.models
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import dev.draco.launcher.ui.glass.GlassIcons
 import dev.draco.launcher.ui.home.ModelRow
@@ -63,6 +59,7 @@ internal fun ModelsScreen(
         spec.id to state
     }
     val voiceRows = VoiceSettings.modelRows(catalog, voiceStates)
+    var confirmDeleteVoice by remember { mutableStateOf<VoiceModelRow?>(null) }
 
     ModelsScaffold {
         ModelsHeader(title = "Models", onBack = onBack)
@@ -107,6 +104,11 @@ internal fun ModelsScreen(
                     items(voiceRows, key = { it.id.name }) { row ->
                         VoiceAndSearchModelRow(
                             row = row,
+                            onClick = if (row.state is ModelState.Ready) {
+                                { confirmDeleteVoice = row }
+                            } else {
+                                null
+                            },
                             onAction = {
                                 scope.launch {
                                     VoiceSettings.triggerModelAction(voiceModels, row.id, row.state)
@@ -135,6 +137,22 @@ internal fun ModelsScreen(
     }
 
     PhoneBrainPromptDialog(phoneBrain)
+
+    confirmDeleteVoice?.let { target ->
+        val modelName = target.subtitle.substringBefore(" · ")
+        DracoDialog(
+            title = "Delete $modelName?",
+            message = "You can download it again later.",
+            onDismiss = { confirmDeleteVoice = null },
+            dismissText = "Cancel",
+            confirmText = "Delete",
+            onConfirm = {
+                confirmDeleteVoice = null
+                scope.launch { voiceModels.delete(target.id) }
+            },
+            destructiveConfirm = true,
+        )
+    }
 }
 
 @Composable
@@ -149,38 +167,15 @@ private fun ModelsTabs(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        TabChip(
+        DracoTabChip(
             label = "Chat",
             selected = selected == ModelsTab.Chat,
             onClick = { onSelect(ModelsTab.Chat) },
         )
-        TabChip(
+        DracoTabChip(
             label = "Voice and search",
             selected = selected == ModelsTab.VoiceAndSearch,
             onClick = { onSelect(ModelsTab.VoiceAndSearch) },
-        )
-    }
-}
-
-@Composable
-private fun TabChip(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    Box(
-        Modifier
-            .defaultMinSize(minHeight = 48.dp)
-            .clip(CircleShape)
-            .background(if (selected) DracoColors.onSurface else Color.Transparent)
-            .selectable(selected = selected, role = Role.Tab, onClick = onClick)
-            .padding(horizontal = 16.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = label,
-            style = DracoType.labelLg,
-            color = if (selected) DracoColors.surface else DracoColors.onSurfaceVariant,
         )
     }
 }
@@ -267,10 +262,11 @@ private fun ChatModelRow(
 @Composable
 private fun VoiceAndSearchModelRow(
     row: VoiceModelRow,
+    onClick: (() -> Unit)?,
     onAction: () -> Unit,
 ) {
     val modelName = row.subtitle.substringBefore(" · ")
-    ModelRowCard {
+    ModelRowCard(onClick = onClick) {
         Row(
             Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,

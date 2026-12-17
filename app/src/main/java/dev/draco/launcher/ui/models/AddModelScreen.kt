@@ -1,14 +1,11 @@
 package dev.draco.launcher.ui.models
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
@@ -16,7 +13,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
@@ -31,8 +27,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -85,7 +79,7 @@ internal fun AddModelScreen(
                     .padding(start = 24.dp, end = 24.dp, top = 4.dp, bottom = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                ModelFormField(
+                DracoFormField(
                     label = "Link",
                     value = link,
                     onValueChange = {
@@ -99,7 +93,7 @@ internal fun AddModelScreen(
                     ),
                 )
 
-                ModelFormField(
+                DracoFormField(
                     label = "Name",
                     value = name,
                     onValueChange = { name = it },
@@ -107,7 +101,7 @@ internal fun AddModelScreen(
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                 )
 
-                ModelFormField(
+                DracoFormField(
                     label = "Minimum phone memory",
                     value = minRam,
                     onValueChange = { minRam = it.filter(Char::isDigit).take(2) },
@@ -126,7 +120,7 @@ internal fun AddModelScreen(
                     },
                 )
 
-                ModelFormField(
+                DracoFormField(
                     label = "Hugging Face token",
                     value = token,
                     onValueChange = { token = it },
@@ -207,84 +201,6 @@ internal fun AddModelScreen(
                     horizontalPadding = 24.dp,
                     modifier = Modifier.weight(1f),
                 )
-            }
-        }
-    }
-}
-
-@Composable
-private fun ModelFormField(
-    label: String,
-    value: String,
-    onValueChange: (String) -> Unit,
-    placeholder: String = "",
-    numeric: Boolean = false,
-    visualTransformation: VisualTransformation = VisualTransformation.None,
-    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
-    trailing: (@Composable () -> Unit)? = null,
-) {
-    var focused by remember { mutableStateOf(false) }
-    val borderColor = if (focused) DracoColors.accent else DracoColors.surfaceContainerHigh
-    val textStyle = if (numeric) {
-        DracoType.bodyMd.copy(color = DracoColors.onSurface, fontFeatureSettings = "tnum")
-    } else {
-        DracoType.bodyMd.copy(color = DracoColors.onSurface)
-    }
-
-    Column(
-        Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Text(
-            text = label,
-            style = DracoType.labelLg,
-            color = DracoColors.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 4.dp),
-        )
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .defaultMinSize(minHeight = 48.dp)
-                .clip(CardCornerShape)
-                .background(DracoColors.surfaceContainer)
-                .border(1.dp, borderColor, CardCornerShape)
-                .padding(start = 16.dp, end = if (trailing != null) 4.dp else 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Box(
-                Modifier
-                    .weight(1f)
-                    .padding(vertical = 12.dp),
-                contentAlignment = Alignment.CenterStart,
-            ) {
-                if (value.isEmpty() && placeholder.isNotEmpty()) {
-                    Text(
-                        text = placeholder,
-                        style = DracoType.bodyMd,
-                        color = DracoColors.onSurfaceVariant,
-                    )
-                }
-                BasicTextField(
-                    value = value,
-                    onValueChange = onValueChange,
-                    singleLine = true,
-                    textStyle = textStyle,
-                    cursorBrush = SolidColor(DracoColors.accent),
-                    visualTransformation = visualTransformation,
-                    keyboardOptions = keyboardOptions,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .onFocusChanged { focused = it.isFocused },
-                )
-            }
-            if (trailing != null) {
-                Box(
-                    Modifier.padding(end = if (numeric) 12.dp else 0.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    trailing()
-                }
             }
         }
     }
