@@ -7,16 +7,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -26,13 +21,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.draco.launcher.schedule.ScheduledTask
 import dev.draco.launcher.schedule.TaskScheduler
 import dev.draco.launcher.ui.glass.GlassIcons
+import dev.draco.launcher.ui.models.AskDracoBarButton
 import dev.draco.launcher.ui.models.CardCornerShape
 import dev.draco.launcher.ui.models.DracoSwitch
 import dev.draco.launcher.ui.models.ModelsHeader
@@ -54,7 +48,7 @@ private val SUGGESTED_TASKS = listOf(
 @Composable
 internal fun ScheduledScreen(
     tasks: TaskScheduler,
-    onBack: () -> Unit,
+    onMenu: () -> Unit,
     onTaskClick: (Long) -> Unit,
     onAskDraco: () -> Unit,
 ) {
@@ -63,7 +57,7 @@ internal fun ScheduledScreen(
     ModelsScaffold {
         ModelsHeader(
             title = "Scheduled",
-            onBack = onBack,
+            onBack = onMenu,
             navigationIcon = GlassIcons.Menu,
             navigationDescription = "Open menu",
             trailing = {
@@ -135,7 +129,7 @@ internal fun ScheduledScreen(
                 .fillMaxWidth()
                 .padding(start = 24.dp, end = 24.dp, top = 8.dp, bottom = 16.dp),
         ) {
-            AskDracoBarButton(onClick = onAskDraco)
+            AskDracoBarButton(text = "Ask Draco", onClick = onAskDraco)
         }
     }
 }
@@ -212,58 +206,5 @@ private fun SuggestedTaskCard(suggested: SuggestedTask) {
             enabled = false,
             onClick = {},
         )
-    }
-}
-
-@Composable
-private fun AskDracoBarButton(onClick: () -> Unit) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .defaultMinSize(minHeight = 80.dp)
-            .clip(CircleShape)
-            .background(DracoColors.surfaceContainer)
-            .clickable(role = Role.Button, onClick = onClick)
-            .semantics { contentDescription = "Ask Draco" }
-            .padding(horizontal = 16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
-            Icon(
-                GlassIcons.Plus,
-                contentDescription = null,
-                tint = DracoColors.onSurface,
-                modifier = Modifier.size(26.dp),
-            )
-        }
-        Text(
-            text = "Ask Draco",
-            style = DracoType.bodyLg,
-            color = DracoColors.onSurfaceVariant,
-            modifier = Modifier.weight(1f).padding(start = 4.dp),
-        )
-        Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
-            Icon(
-                GlassIcons.Mic,
-                contentDescription = null,
-                tint = DracoColors.onSurface,
-                modifier = Modifier.size(20.dp),
-            )
-        }
-        Spacer(Modifier.width(4.dp))
-        Box(
-            Modifier
-                .size(48.dp)
-                .clip(CircleShape)
-                .background(DracoColors.primary),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                GlassIcons.Waveform,
-                contentDescription = null,
-                tint = DracoColors.onPrimary,
-                modifier = Modifier.size(20.dp),
-            )
-        }
     }
 }

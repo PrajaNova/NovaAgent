@@ -28,6 +28,7 @@ object DracoColors {
     val outline = Color(0xFF6E6E6E)
     val destructive = Color(0xFFFF8A80)
     val endCall = Color(0xFFC5362F)
+    val widgetSand = Color(0xFF2B251D)
 }
 
 object DracoType {

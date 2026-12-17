@@ -27,17 +27,22 @@ import dev.draco.launcher.ui.home.AgentCard
 import dev.draco.launcher.ui.home.HomeScreen
 import dev.draco.launcher.ui.home.HomeViewModel
 import dev.draco.launcher.ui.home.ThreadItem
+import dev.draco.launcher.ui.library.AssistantsScreen
+import dev.draco.launcher.ui.library.LibraryContent
+import dev.draco.launcher.ui.library.LibraryScreen
+import dev.draco.launcher.ui.library.NotebookScreen
 import dev.draco.launcher.ui.models.AddModelScreen
 import dev.draco.launcher.ui.models.ModelSettingsScreen
 import dev.draco.launcher.ui.models.ModelsScreen
 import dev.draco.launcher.ui.models.ModelsTab
+import dev.draco.launcher.ui.settings.CustomiseScreen
+import dev.draco.launcher.ui.settings.CustomiseTab
 import dev.draco.launcher.ui.settings.LicensesScreen
 import dev.draco.launcher.ui.settings.MemoryScreen
 import dev.draco.launcher.ui.settings.PhoneControlsScreen
 import dev.draco.launcher.ui.settings.ScheduledScreen
 import dev.draco.launcher.ui.settings.ScheduledTaskScreen
 import dev.draco.launcher.ui.settings.SettingsScreen
-import dev.draco.launcher.ui.settings.SkillsScreen
 import dev.draco.launcher.ui.settings.VoiceSettingsScreen
 import dev.draco.launcher.ui.settings.openAccessibilitySettings
 import dev.draco.launcher.ui.settings.openNotificationListenerSettings
@@ -79,8 +84,11 @@ class MainActivity : ComponentActivity() {
 
             var backStack by rememberSaveable(stateSaver = BackStackSaver) { mutableStateOf(emptyList<AppRoute>()) }
             var modelsTab by rememberSaveable { mutableStateOf(ModelsTab.Chat) }
+            var customiseTab by rememberSaveable { mutableStateOf(CustomiseTab.Connectors) }
+            var openSidebarOnHome by rememberSaveable { mutableStateOf(false) }
 
             fun push(route: AppRoute) {
+                openSidebarOnHome = false
                 if (backStack.lastOrNull() != route) {
                     backStack = backStack + route
                 }
@@ -93,6 +101,12 @@ class MainActivity : ComponentActivity() {
             }
 
             fun popToChat() {
+                openSidebarOnHome = false
+                backStack = emptyList()
+            }
+
+            fun popToMenu() {
+                openSidebarOnHome = true
                 backStack = emptyList()
             }
 
@@ -156,13 +170,28 @@ class MainActivity : ComponentActivity() {
                     AppRoute.Licenses -> LicensesScreen(
                         onBack = ::pop,
                     )
-                    AppRoute.Skills -> SkillsScreen(
-                        skills = AppGraph.skills.skills,
+                    AppRoute.Library -> LibraryScreen(
+                        content = LibraryContent(),
+                        onMenu = ::popToMenu,
+                        onCreateSomething = ::popToChat,
+                    )
+                    AppRoute.Assistants -> AssistantsScreen(
+                        onMenu = ::popToMenu,
+                    )
+                    AppRoute.Notebook -> NotebookScreen(
+                        title = "New notebook",
                         onBack = ::pop,
+                    )
+                    AppRoute.Customise -> CustomiseScreen(
+                        selectedTab = customiseTab,
+                        onSelectTab = { customiseTab = it },
+                        skills = AppGraph.skills.skills,
+                        onMenu = ::popToMenu,
+                        onOpenPhoneControls = { push(AppRoute.PhoneControls) },
                     )
                     AppRoute.Scheduled -> ScheduledScreen(
                         tasks = AppGraph.taskScheduler,
-                        onBack = ::pop,
+                        onMenu = ::popToMenu,
                         onTaskClick = { id -> push(AppRoute.ScheduledTask(id)) },
                         onAskDraco = ::popToChat,
                     )
@@ -182,8 +211,15 @@ class MainActivity : ComponentActivity() {
                             push(AppRoute.Models)
                         },
                         onOpenModelSettings = { id -> push(AppRoute.ModelSettings(id)) },
+                        onOpenLibrary = { push(AppRoute.Library) },
+                        onOpenAssistants = { push(AppRoute.Assistants) },
                         onOpenScheduled = { push(AppRoute.Scheduled) },
-                        onOpenSkills = { push(AppRoute.Skills) },
+                        onOpenCustomise = {
+                            customiseTab = CustomiseTab.Connectors
+                            push(AppRoute.Customise)
+                        },
+                        onOpenNotebook = { push(AppRoute.Notebook) },
+                        openSidebarInitially = openSidebarOnHome,
                         newScan = AppGraph.attachments::newScan,
                         onRequestPermission = { turnId, permission ->
                             when (permission) {
@@ -258,7 +294,10 @@ private sealed interface AppRoute {
     data object Memory : AppRoute
     data object PhoneControls : AppRoute
     data object Licenses : AppRoute
-    data object Skills : AppRoute
+    data object Library : AppRoute
+    data object Assistants : AppRoute
+    data object Notebook : AppRoute
+    data object Customise : AppRoute
     data object Scheduled : AppRoute
     data class ScheduledTask(val taskId: Long) : AppRoute
 }
@@ -275,7 +314,10 @@ private val BackStackSaver = listSaver<List<AppRoute>, String>(
                 AppRoute.Memory -> "memory"
                 AppRoute.PhoneControls -> "phone_controls"
                 AppRoute.Licenses -> "licenses"
-                AppRoute.Skills -> "skills"
+                AppRoute.Library -> "library"
+                AppRoute.Assistants -> "assistants"
+                AppRoute.Notebook -> "notebook"
+                AppRoute.Customise -> "customise"
                 AppRoute.Scheduled -> "scheduled"
                 is AppRoute.ScheduledTask -> "scheduled_task:${route.taskId}"
             }
@@ -292,7 +334,10 @@ private val BackStackSaver = listSaver<List<AppRoute>, String>(
                 entry == "memory" -> AppRoute.Memory
                 entry == "phone_controls" -> AppRoute.PhoneControls
                 entry == "licenses" -> AppRoute.Licenses
-                entry == "skills" -> AppRoute.Skills
+                entry == "library" -> AppRoute.Library
+                entry == "assistants" -> AppRoute.Assistants
+                entry == "notebook" -> AppRoute.Notebook
+                entry == "customise" -> AppRoute.Customise
                 entry == "scheduled" -> AppRoute.Scheduled
                 entry.startsWith("scheduled_task:") -> entry.substringAfter(':').toLongOrNull()?.let(AppRoute::ScheduledTask)
                 else -> null
