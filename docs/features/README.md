@@ -19,6 +19,7 @@ Goal: Gemma 4 E2B operating the apps on the phone.
 | 10 | ["What did I miss?"](10-notification-triage.md) | partly built | reading and replying work |
 | 12 | [Correct a running task](12-steer-a-running-task.md) | after 03 | long tasks only |
 | 08 | [Named routines](08-route-replay-macros.md) | after 17 | "bedtime" |
+| 26 | [Widgets made by Claude](26-widgets-made-by-claude.md) | replaced | now a separate app, not part of Draco |
 
 ## Done
 
