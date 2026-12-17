@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -18,36 +19,52 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import dev.draco.launcher.ui.glass.GlassIcons
-import dev.draco.launcher.ui.home.MAY_NOT_FIT
 import dev.draco.launcher.ui.home.PhoneBrainPrompt
 import dev.draco.launcher.ui.home.PhoneBrainSettings
 import dev.draco.launcher.ui.home.formatModelSize
 import dev.draco.launcher.ui.theme.DracoColors
 import dev.draco.launcher.ui.theme.DracoGlow
 import dev.draco.launcher.ui.theme.DracoType
+
+/** Shown on a row and in the big-model warning before a download. */
+internal const val MAY_NOT_FIT = "This model may not fit in this phone's memory"
 
 internal val CardCornerShape = RoundedCornerShape(28.dp)
 
@@ -79,6 +96,9 @@ internal fun ModelsHeader(
     onBack: () -> Unit,
     subtitle: String? = null,
     backEnabled: Boolean = true,
+    navigationIcon: ImageVector = GlassIcons.ArrowBack,
+    navigationDescription: String = "Back",
+    trailing: (@Composable RowScope.() -> Unit)? = null,
 ) {
     Row(
         Modifier
@@ -95,13 +115,13 @@ internal fun ModelsHeader(
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                GlassIcons.ArrowBack,
-                contentDescription = "Back",
+                navigationIcon,
+                contentDescription = navigationDescription,
                 tint = DracoColors.onSurface,
                 modifier = Modifier.size(20.dp),
             )
         }
-        Column {
+        Column(Modifier.weight(1f)) {
             Text(
                 text = title,
                 style = DracoType.titleLg,
@@ -118,6 +138,7 @@ internal fun ModelsHeader(
                 )
             }
         }
+        if (trailing != null) trailing()
     }
 }
 
@@ -265,12 +286,14 @@ internal fun ModelInUseBadge() {
 @Composable
 internal fun DracoDialog(
     title: String,
-    message: String,
+    message: String? = null,
     onDismiss: () -> Unit,
     confirmText: String,
     onConfirm: () -> Unit,
     dismissText: String? = null,
     destructiveConfirm: Boolean = false,
+    confirmEnabled: Boolean = true,
+    body: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
     Dialog(
         onDismissRequest = onDismiss,
@@ -296,12 +319,15 @@ internal fun DracoDialog(
                         color = DracoColors.onSurface,
                         modifier = Modifier.semantics { heading() },
                     )
-                    Text(
-                        text = message,
-                        style = DracoType.bodyMd,
-                        color = DracoColors.onSurfaceVariant,
-                    )
+                    if (!message.isNullOrEmpty()) {
+                        Text(
+                            text = message,
+                            style = DracoType.bodyMd,
+                            color = DracoColors.onSurfaceVariant,
+                        )
+                    }
                 }
+                if (body != null) body()
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -321,9 +347,186 @@ internal fun DracoDialog(
                         text = confirmText,
                         onClick = onConfirm,
                         style = if (destructiveConfirm) DracoButtonStyle.DestructiveInCard else DracoButtonStyle.Primary,
+                        enabled = confirmEnabled,
                         horizontalPadding = 8.dp,
                         modifier = Modifier.weight(1f),
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun DracoDivider() {
+    HorizontalDivider(thickness = 1.dp, color = DracoColors.surfaceContainerHigh)
+}
+
+@Composable
+internal fun DracoSwitch(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    contentDescription: String,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    Box(
+        modifier
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            .toggleable(
+                value = checked,
+                enabled = enabled,
+                role = Role.Switch,
+                onValueChange = onCheckedChange,
+            )
+            .semantics { this.contentDescription = contentDescription },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier
+                .width(48.dp)
+                .height(28.dp)
+                .clip(CircleShape)
+                .background(if (checked) DracoColors.primary else DracoColors.surfaceContainerHigh)
+                .padding(4.dp),
+            contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
+        ) {
+            Box(
+                Modifier
+                    .size(20.dp)
+                    .clip(CircleShape)
+                    .background(if (checked) DracoColors.onPrimary else DracoColors.onSurfaceVariant),
+            )
+        }
+    }
+}
+
+@Composable
+internal fun DracoSlider(
+    value: Float,
+    onValueChange: (Float) -> Unit,
+    onValueChangeFinished: (() -> Unit)? = null,
+    valueRange: ClosedFloatingPointRange<Float> = 0f..1f,
+    steps: Int = 0,
+    modifier: Modifier = Modifier,
+) {
+    Slider(
+        value = value,
+        onValueChange = onValueChange,
+        onValueChangeFinished = onValueChangeFinished,
+        valueRange = valueRange,
+        steps = steps,
+        modifier = modifier,
+        colors = SliderDefaults.colors(
+            thumbColor = DracoColors.onSurface,
+            activeTrackColor = DracoColors.accent,
+            inactiveTrackColor = DracoColors.surfaceContainerHigh,
+            activeTickColor = Color.Transparent,
+            inactiveTickColor = Color.Transparent,
+        ),
+    )
+}
+
+@Composable
+internal fun DracoTabChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+) {
+    Box(
+        Modifier
+            .defaultMinSize(minHeight = 48.dp)
+            .clip(CircleShape)
+            .background(if (selected) DracoColors.onSurface else Color.Transparent)
+            .selectable(selected = selected, enabled = enabled, role = Role.Tab, onClick = onClick)
+            .padding(horizontal = 16.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            style = DracoType.labelLg,
+            color = if (selected) DracoColors.surface else DracoColors.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+internal fun DracoFormField(
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String = "",
+    numeric: Boolean = false,
+    singleLine: Boolean = true,
+    minLines: Int = 1,
+    containerColor: Color = DracoColors.surfaceContainer,
+    visualTransformation: VisualTransformation = VisualTransformation.None,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    trailing: (@Composable () -> Unit)? = null,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val borderColor = if (focused) DracoColors.accent else DracoColors.surfaceContainerHigh
+    val textStyle = if (numeric) {
+        DracoType.bodyMd.copy(color = DracoColors.onSurface, fontFeatureSettings = "tnum")
+    } else {
+        DracoType.bodyMd.copy(color = DracoColors.onSurface)
+    }
+
+    Column(
+        Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(
+            text = label,
+            style = DracoType.labelLg,
+            color = DracoColors.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 4.dp),
+        )
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 48.dp)
+                .clip(CardCornerShape)
+                .background(containerColor)
+                .border(1.dp, borderColor, CardCornerShape)
+                .padding(start = 16.dp, end = if (trailing != null) 4.dp else 16.dp),
+            verticalAlignment = if (singleLine) Alignment.CenterVertically else Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                Modifier
+                    .weight(1f)
+                    .padding(vertical = if (singleLine) 12.dp else 16.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                if (value.isEmpty() && placeholder.isNotEmpty()) {
+                    Text(
+                        text = placeholder,
+                        style = DracoType.bodyMd,
+                        color = DracoColors.onSurfaceVariant,
+                    )
+                }
+                BasicTextField(
+                    value = value,
+                    onValueChange = onValueChange,
+                    singleLine = singleLine,
+                    minLines = minLines,
+                    textStyle = textStyle,
+                    cursorBrush = SolidColor(DracoColors.accent),
+                    visualTransformation = visualTransformation,
+                    keyboardOptions = keyboardOptions,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onFocusChanged { focused = it.isFocused },
+                )
+            }
+            if (trailing != null) {
+                Box(
+                    Modifier.padding(end = if (numeric) 12.dp else 0.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    trailing()
                 }
             }
         }

@@ -7,12 +7,13 @@ import androidx.room.Insert
 import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.RoomDatabase
+import androidx.room.Update
 import java.time.DayOfWeek
 import java.time.LocalDateTime
 import java.time.LocalTime
 import kotlinx.coroutines.flow.Flow
 
-/** Something Draco does by itself at [time] ("HH:mm") on [days] (one of [DAYS]): it answers [request] in a notification. */
+/** Something Draco does by itself at [time] ("HH:mm") on [days] (one of [DAYS], or comma-joined day names): it answers [request] in a notification. */
 @Entity(tableName = "tasks")
 data class ScheduledTask(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -26,30 +27,75 @@ data class ScheduledTask(
         return (0L..7L).map { now.toLocalDate().plusDays(it).atTime(at) }.first { it.isAfter(now) && runsOn(it.dayOfWeek) }
     }
 
-    private fun runsOn(day: DayOfWeek) = when (days) {
-        "daily" -> true
-        "weekdays" -> day < DayOfWeek.SATURDAY
-        "weekends" -> day >= DayOfWeek.SATURDAY
-        else -> day.name.equals(days, ignoreCase = true)
-    }
+    /** The days of the week on which this task runs. */
+    fun selectedDays(): Set<DayOfWeek> = parseDays(days)
 
-    /** "Every day at 07:00". */
+    private fun runsOn(day: DayOfWeek) = day in selectedDays()
+
+    /** "Every day at 07:00", or "Monday, Wednesday at 07:00". */
     val whenText: String
-        get() = when (days) {
-            "daily" -> "Every day"
-            "weekdays" -> "Weekdays"
-            "weekends" -> "Weekends"
-            else -> "Every " + days.replaceFirstChar { it.uppercase() }
-        } + " at $time"
+        get() {
+            val prefix = when (days.trim().lowercase()) {
+                "daily" -> "Every day"
+                "weekdays" -> "Weekdays"
+                "weekends" -> "Weekends"
+                else -> {
+                    val list = DayOfWeek.entries.filter { it in selectedDays() }
+                    when (list.size) {
+                        0 -> days
+                        1 -> "Every " + list.single().displayName()
+                        DayOfWeek.entries.size -> "Every day"
+                        else -> list.joinToString(", ") { it.displayName() }
+                    }
+                }
+            }
+            return "$prefix at $time"
+        }
 
     companion object {
         val DAYS = listOf("daily", "weekdays", "weekends") + DayOfWeek.entries.map { it.name.lowercase() }
+        private val WEEKDAYS = setOf(
+            DayOfWeek.MONDAY,
+            DayOfWeek.TUESDAY,
+            DayOfWeek.WEDNESDAY,
+            DayOfWeek.THURSDAY,
+            DayOfWeek.FRIDAY,
+        )
+        private val WEEKENDS = setOf(DayOfWeek.SATURDAY, DayOfWeek.SUNDAY)
+
+        fun parseDays(days: String): Set<DayOfWeek> = when (days.trim().lowercase()) {
+            "daily" -> DayOfWeek.entries.toSet()
+            "weekdays" -> WEEKDAYS
+            "weekends" -> WEEKENDS
+            else -> days.split(',')
+                .mapNotNull { part ->
+                    val name = part.trim()
+                    DayOfWeek.entries.firstOrNull { it.name.equals(name, ignoreCase = true) }
+                }
+                .toSet()
+        }
+
+        fun formatDays(selected: Set<DayOfWeek>): String {
+            val ordered = DayOfWeek.entries.filter { it in selected }
+            val set = ordered.toSet()
+            return when (set) {
+                DayOfWeek.entries.toSet() -> "daily"
+                WEEKDAYS -> "weekdays"
+                WEEKENDS -> "weekends"
+                else -> ordered.joinToString(",") { it.name.lowercase() }
+            }
+        }
+
+        private fun DayOfWeek.displayName(): String =
+            name.lowercase().replaceFirstChar { it.uppercase() }
     }
 }
 
 @Dao
 interface ScheduledTaskDao {
     @Insert suspend fun insert(task: ScheduledTask): Long
+
+    @Update suspend fun update(task: ScheduledTask)
 
     @Query("SELECT * FROM tasks ORDER BY time, id")
     fun observe(): Flow<List<ScheduledTask>>

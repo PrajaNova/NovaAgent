@@ -320,6 +320,56 @@ object GlassIcons {
             "M16.3,17.5 C15.0,18.2 13.5,18.5 12,18.5 C8.2,18.5 4.8,16.8 2,12 C3.1,10.1 4.4,8.6 5.9,7.5 " +
             "M9.9,9.9 A3,3 0 0,0 14.1,14.1 M3,3 L21,21",
     )
+    val ChevronRight: ImageVector = strokeIcon("M9,6 L15,12 L9,18")
+    val Person: ImageVector = strokeIcon(
+        "M12,11 A3.5,3.5 0 1,1 12,4 A3.5,3.5 0 1,1 12,11 Z " +
+            "M5,20 C5,16.5 8,14.5 12,14.5 C16,14.5 19,16.5 19,20",
+    )
+    val Notifications: ImageVector = strokeIcon(
+        "M18,16 V11 A6,6 0 0,0 6,11 V16 L4,18 H20 Z M10,20 A2,2 0 0,0 14,20",
+    )
+    val Psychology: ImageVector = strokeIcon(
+        "M9,21 V18 H7 A2,2 0 0,1 5,16 V13 L3.5,12 L5,10 A6.5,6.5 0 0,1 18,10 C18,13.2 16.5,15.2 15,16.5 V21 " +
+            "M13.5,10.5 A2,2 0 1,1 9.5,10.5 A2,2 0 1,1 13.5,10.5",
+    )
+    val DarkMode: ImageVector = strokeIcon(
+        "M19.5,14.5 A7.5,7.5 0 0,1 9.5,4.5 A8,8 0 1,0 19.5,14.5 Z",
+    )
+    val FormatSize: ImageVector = strokeIcon("M9,5 H21 M15,5 V19 M3,11 H11 M7,11 V19")
+    val Smartphone: ImageVector = strokeIcon(
+        "M7,3 H17 A2,2 0 0,1 19,5 V19 A2,2 0 0,1 17,21 H7 A2,2 0 0,1 5,19 V5 A2,2 0 0,1 7,3 Z M11,18 H13",
+    )
+    val History: ImageVector = strokeIcon(
+        "M4,12 A8,8 0 1,0 6.3,6.3 L4,8.5 M4,4 V8.5 H8.5 M12,8 V12 L15,14",
+    )
+    val Description: ImageVector = strokeIcon(
+        "M6,3 H14 L19,8 V19 A2,2 0 0,1 17,21 H6 A2,2 0 0,1 4,19 V5 A2,2 0 0,1 6,3 Z " +
+            "M14,3 V8 H19 M8,12 H15 M8,16 H15",
+    )
+    val Contacts: ImageVector = strokeIcon(
+        "M5,4 H19 A2,2 0 0,1 21,6 V18 A2,2 0 0,1 19,20 H5 A2,2 0 0,1 3,18 V6 A2,2 0 0,1 5,4 Z " +
+            "M14.5,10 A2.5,2.5 0 1,1 9.5,10 A2.5,2.5 0 1,1 14.5,10 " +
+            "M7.5,17.5 C8,15.2 9.8,14.2 12,14.2 C14.2,14.2 16,15.2 16.5,17.5",
+    )
+    val TouchApp: ImageVector = strokeIcon(
+        "M9,11 V5 A2,2 0 0,1 13,5 V11 L17.5,12.5 A2,2 0 0,1 19,14.4 V18 A4,4 0 0,1 15,22 H10.5 " +
+            "A4,4 0 0,1 7,19.8 L4.5,15.5 A1.5,1.5 0 0,1 6.7,13.6 L9,15 V11 M6.5,7 A5.5,5.5 0 0,1 15.5,7",
+    )
+    val WbSunny: ImageVector = strokeIcon(
+        "M15.5,12 A3.5,3.5 0 1,1 8.5,12 A3.5,3.5 0 1,1 15.5,12 " +
+            "M12,3 V5 M12,19 V21 M3,12 H5 M19,12 H21 " +
+            "M5.6,5.6 L7,7 M17,17 L18.4,18.4 M18.4,5.6 L17,7 M7,17 L5.6,18.4",
+    )
+    val LocationOn: ImageVector = strokeIcon(
+        "M12,21 C12,21 18,14.5 18,9.5 A6,6 0 1,0 6,9.5 C6,14.5 12,21 12,21 Z " +
+            "M14.5,9.5 A2.5,2.5 0 1,1 9.5,9.5 A2.5,2.5 0 1,1 14.5,9.5",
+    )
+    val PlayCircle: ImageVector = strokeIcon(
+        "M21,12 A9,9 0 1,1 3,12 A9,9 0 1,1 21,12 M10,8.5 L16,12 L10,15.5 Z",
+    )
+    val Mail: ImageVector = strokeIcon(
+        "M4,5 H20 A2,2 0 0,1 22,7 V17 A2,2 0 0,1 20,19 H4 A2,2 0 0,1 2,17 V7 A2,2 0 0,1 4,5 Z M3,7 L12,13 L21,7",
+    )
 
     private fun icon(path: String): ImageVector =
         ImageVector.Builder(defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f)

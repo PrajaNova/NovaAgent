@@ -122,6 +122,8 @@ fun HomeScreen(
     onOpenSettings: () -> Unit,
     onOpenModels: () -> Unit = {},
     onOpenModelSettings: (String) -> Unit = {},
+    onOpenScheduled: () -> Unit = {},
+    onOpenSkills: () -> Unit = {},
     onRequestPermission: (Long, String) -> Unit,
     newScan: () -> android.net.Uri,
 ) {
@@ -333,6 +335,14 @@ fun HomeScreen(
                 onClose = ::closeOverlay,
                 onOpenSearch = { openOverlay(HomeOverlay.Search) },
                 onSelectChat = ::closeOverlay,
+                onOpenScheduled = {
+                    closeOverlay()
+                    onOpenScheduled()
+                },
+                onOpenSkills = {
+                    closeOverlay()
+                    onOpenSkills()
+                },
                 onOpenSettings = {
                     closeOverlay()
                     onOpenSettings()
