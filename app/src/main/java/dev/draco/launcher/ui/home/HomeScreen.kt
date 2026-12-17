@@ -312,6 +312,8 @@ private fun HomeContent(
     val closeComposer by rememberUpdatedState(onCloseComposer)
     val g = LocalGlass.current
     val listState = rememberLazyListState()
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
     var attachMenu by remember { mutableStateOf(false) }
     val showSuggestions = state.composerOpen &&
         state.thread.isEmpty() &&
@@ -451,18 +453,32 @@ private fun HomeContent(
                 modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 8.dp),
             )
         }
+        fun startPrompt(icon: ImageVector) {
+            if (input.text.isBlank()) input.setTextAndPlaceCursorAtEnd(PROMPT_SUGGESTIONS.first { it.icon == icon }.prompt)
+            onOpenComposer()
+        }
         AttachRow(
             state = state,
             menuOpen = attachMenu,
             onMenuClose = { attachMenu = false },
             actions = attach,
             modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 8.dp),
+            onMakeWidget = { startPrompt(GlassIcons.Widgets) },
+            onCreateImages = { startPrompt(GlassIcons.Image) },
+            onDeepResearch = { startPrompt(GlassIcons.Search) },
         )
         val streamRunning = (state.card as? AgentCard.Stream)?.let { it.running && it.toolCard == null } == true
         val replyRunning = state.card is AgentCard.Working || streamRunning
         val canStopReply = (state.card as? AgentCard.Working)?.canStop ?: streamRunning
         AgentBar(
-            onAttach = { attachMenu = !attachMenu },
+            onAttach = {
+                if (!attachMenu) {
+                    keyboard?.hide()
+                    focusManager.clearFocus()
+                    if (state.composerOpen) onCloseComposer()
+                    attachMenu = true
+                }
+            },
             input = input,
             focusRequester = focusRequester,
             composerOpen = state.composerOpen,
