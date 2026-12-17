@@ -1,0 +1,19 @@
+# Rules for agents working on Draco
+
+Draco is a standalone Android app (Kotlin, Compose), no longer a launcher. The design is Stitch project `5691860027293433438`.
+
+## Building a screen
+1. **Always download the screen again right before building it.** The owner keeps changing the design, so never build from an older copy:
+   `python3 scripts/stitch-dl.py 5` (screen number; no number downloads all). Files go to `.superpowers/sdd/draco-app/stitch/`, with the design system in `design.md`.
+2. If the new copy changes a screen that is already built, update that screen too.
+3. Work on one screen at a time, on the `draco-app` branch. No worktrees.
+4. `agy` writes the code. Claude writes the brief, reviews, builds, and tests on the phone.
+5. Test on the phone first. Unit tests come later, when the owner asks.
+
+## Code
+- Use `DracoColors`, `DracoType` and `DracoGlow` from `ui/theme/DracoDesign.kt`, and icons from `GlassIcons`. No new dependencies.
+- Never print or commit `.env`, keys, model files or `*.aar`.
+
+## On the phone
+- Check that Draco is the app on screen before every tap.
+- Never tap Allow, Always or "Do it" in automated tests.

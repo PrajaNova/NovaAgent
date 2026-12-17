@@ -155,6 +155,15 @@ object GlassIcons {
     val Close: ImageVector = icon(
         "M19,6.41 L17.59,5 L12,10.59 L6.41,5 L5,6.41 L10.59,12 L5,17.59 L6.41,19 L12,13.41 L17.59,19 L19,17.59 L13.41,12 Z",
     )
+    val EditSquare: ImageVector = strokeIcon(
+        "M11,4 H5 A2,2 0 0,0 3,6 V19 A2,2 0 0,0 5,21 H18 A2,2 0 0,0 20,19 V13 " +
+            "M18.5,2.5 A2.12,2.12 0 0,1 21.5,5.5 L12,15 L8,16 L9,12 Z",
+    )
+    val MoreVert: ImageVector = icon(
+        "M10.5,6 A1.5,1.5 0 1,0 13.5,6 A1.5,1.5 0 1,0 10.5,6 Z " +
+            "M10.5,12 A1.5,1.5 0 1,0 13.5,12 A1.5,1.5 0 1,0 10.5,12 Z " +
+            "M10.5,18 A1.5,1.5 0 1,0 13.5,18 A1.5,1.5 0 1,0 10.5,18 Z",
+    )
 
     private fun icon(path: String): ImageVector =
         ImageVector.Builder(defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f)

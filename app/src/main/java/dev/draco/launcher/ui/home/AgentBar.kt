@@ -79,6 +79,9 @@ fun AgentBar(
     onTalkMode: () -> Unit = {},
     onBargeIn: () -> Unit = onMic,
     onAttach: () -> Unit = {},
+    replyRunning: Boolean = false,
+    canStop: Boolean = false,
+    onStop: () -> Unit = {},
 ) {
     val textStyle = DracoType.bodyLg.copy(color = DracoColors.onSurface)
     val isListening = voicePhase == VoicePhase.Listening
@@ -89,6 +92,7 @@ fun AgentBar(
     val currentOnFocused by rememberUpdatedState(onFocused)
     val currentPhase by rememberUpdatedState(voicePhase)
     val hasText = input.text.isNotBlank()
+    val showMic = !replyRunning || isListening || isSpeaking
     val shape = if (hasText) RoundedCornerShape(28.dp) else CircleShape
 
     Box(
@@ -114,7 +118,7 @@ fun AgentBar(
                 .align(if (hasText) Alignment.TopStart else Alignment.CenterStart)
                 .padding(
                     start = if (hasText) 0.dp else 52.dp,
-                    end = if (hasText) 0.dp else 104.dp,
+                    end = if (hasText) 0.dp else if (showMic) 104.dp else 52.dp,
                     bottom = if (hasText) 56.dp else 0.dp,
                 ),
             contentAlignment = Alignment.CenterStart,
@@ -207,70 +211,98 @@ fun AgentBar(
 
             Spacer(Modifier.weight(1f))
 
-            Box(
-                Modifier
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .drawBehind {
-                        when {
-                            isListening -> drawRect(DracoColors.primary.copy(alpha = (0.7f + ringAlpha.floatValue * 0.6f).coerceAtMost(1f)))
-                            isSpeaking -> drawRect(DracoColors.primary)
+            if (showMic) {
+                Box(
+                    Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .drawBehind {
+                            when {
+                                isListening -> drawRect(DracoColors.primary.copy(alpha = (0.7f + ringAlpha.floatValue * 0.6f).coerceAtMost(1f)))
+                                isSpeaking -> drawRect(DracoColors.primary)
+                            }
                         }
-                    }
-                    .semantics {
-                        role = Role.Button
-                        contentDescription = when {
-                            isListening -> "Stop listening"
-                            isSpeaking -> "Stop speaking"
-                            else -> "Voice input"
+                        .semantics {
+                            role = Role.Button
+                            contentDescription = when {
+                                isListening -> "Stop listening"
+                                isSpeaking -> "Stop speaking"
+                                else -> "Voice input"
+                            }
                         }
+                        .clickable(role = Role.Button) {
+                            if (currentPhase == VoicePhase.Speaking) currentOnBargeIn() else currentOnMic()
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    when {
+                        isThinking -> CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.dp,
+                            color = DracoColors.onSurface,
+                        )
+                        isSpeaking -> Icon(
+                            GlassIcons.Close,
+                            contentDescription = null,
+                            tint = DracoColors.onPrimary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        isListening -> VoiceWaveform(levelFlow = voiceLevel, color = DracoColors.onPrimary)
+                        else -> Icon(
+                            GlassIcons.Mic,
+                            contentDescription = null,
+                            tint = DracoColors.onSurface,
+                            modifier = Modifier.size(20.dp),
+                        )
                     }
-                    .clickable(role = Role.Button) {
-                        if (currentPhase == VoicePhase.Speaking) currentOnBargeIn() else currentOnMic()
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                when {
-                    isThinking -> CircularProgressIndicator(
-                        modifier = Modifier.size(20.dp),
-                        strokeWidth = 2.dp,
-                        color = DracoColors.onSurface,
-                    )
-                    isSpeaking -> Icon(
-                        GlassIcons.Close,
-                        contentDescription = null,
-                        tint = DracoColors.onPrimary,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    isListening -> VoiceWaveform(levelFlow = voiceLevel, color = DracoColors.onPrimary)
-                    else -> Icon(
-                        GlassIcons.Mic,
-                        contentDescription = null,
-                        tint = DracoColors.onSurface,
-                        modifier = Modifier.size(20.dp),
-                    )
                 }
+
+                Spacer(Modifier.width(4.dp))
             }
 
-            Spacer(Modifier.width(4.dp))
-
+            val showStop = replyRunning && !hasText
+            val primaryEnabled = !showStop || canStop
+            val primaryClick = when {
+                hasText -> onSubmit
+                showStop -> onStop
+                else -> onTalkMode
+            }
+            val primaryDescription = when {
+                hasText -> "Send message"
+                showStop -> "Stop generating"
+                else -> "Start voice conversation"
+            }
             Box(
                 Modifier
                     .size(48.dp)
                     .clip(CircleShape)
                     .background(DracoColors.primary)
-                    .clickable(role = Role.Button, onClick = if (hasText) onSubmit else onTalkMode)
+                    .clickable(enabled = primaryEnabled, role = Role.Button, onClick = primaryClick)
                     .semantics {
-                        contentDescription = if (hasText) "Send message" else "Start voice conversation"
+                        contentDescription = primaryDescription
                     },
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    if (hasText) GlassIcons.ArrowUp else GlassIcons.Waveform,
-                    contentDescription = null,
-                    tint = DracoColors.onPrimary,
-                    modifier = Modifier.size(20.dp),
-                )
+                when {
+                    hasText -> Icon(
+                        GlassIcons.ArrowUp,
+                        contentDescription = null,
+                        tint = DracoColors.onPrimary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    showStop -> Box(
+                        Modifier
+                            .size(14.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(DracoColors.onPrimary),
+                    )
+                    else -> Icon(
+                        GlassIcons.Waveform,
+                        contentDescription = null,
+                        tint = DracoColors.onPrimary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
             }
         }
     }

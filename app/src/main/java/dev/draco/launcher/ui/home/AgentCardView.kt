@@ -1,5 +1,12 @@
 package dev.draco.launcher.ui.home
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -15,10 +22,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -31,8 +36,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -46,30 +58,48 @@ import dev.draco.launcher.ui.chat.MediaCardsList
 import dev.draco.launcher.ui.glass.GlassCard
 import dev.draco.launcher.ui.glass.GlassIcons
 import dev.draco.launcher.ui.glass.PillButton
+import dev.draco.launcher.ui.theme.DracoColors
+import dev.draco.launcher.ui.theme.DracoType
 import dev.draco.launcher.ui.theme.LocalGlass
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
-/** Light glass bubble echoing the user's message (Stitch agent-command reference). */
+private val UserBubbleShape = RoundedCornerShape(28.dp)
+
+/** User message bubble in the thread. */
 @Composable
 fun UserBubble(text: String, modifier: Modifier = Modifier, attachment: String? = null) {
-    val g = LocalGlass.current
-    GlassCard(
-        light = true,
-        shape = RoundedCornerShape(20.dp),
-        modifier = modifier.widthIn(max = 320.dp),
+    Box(
+        modifier = modifier
+            .layout { measurable, constraints ->
+                val maxW = if (constraints.hasBoundedWidth) {
+                    (constraints.maxWidth * 0.82f).roundToInt()
+                } else {
+                    constraints.maxWidth
+                }
+                val placeable = measurable.measure(
+                    constraints.copy(
+                        minWidth = minOf(constraints.minWidth, maxW),
+                        maxWidth = minOf(constraints.maxWidth, maxW),
+                    ),
+                )
+                layout(placeable.width, placeable.height) { placeable.placeRelative(0, 0) }
+            }
+            .clip(UserBubbleShape)
+            .background(DracoColors.surfaceContainerLow)
+            .padding(horizontal = 24.dp, vertical = 16.dp),
     ) {
         Text(
             text = if (attachment == null) text else "[$attachment]\n$text",
-            color = g.onLightCard,
-            fontSize = 15.sp,
-            lineHeight = 20.sp,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            style = DracoType.bodyLg,
+            color = DracoColors.onSurface,
         )
     }
 }
 
-/** Dark frosted glass result card for every [AgentCard] variant. */
-@OptIn(ExperimentalLayoutApi::class)
+/** Renders an [AgentCard] inline on the background or in a card for interactive prompts. */
 @Composable
 fun AgentCardView(
     card: AgentCard,
@@ -81,130 +111,197 @@ fun AgentCardView(
     modifier: Modifier = Modifier,
     onRetry: () -> Unit = {},
     onFailureAction: (TurnAction) -> Unit = {},
+    showStop: Boolean = true,
 ) {
     val g = LocalGlass.current
-    val compact = (card is AgentCard.Done && card.collapsed) || card is AgentCard.Status
-    GlassCard(modifier = modifier.fillMaxWidth()) {
-        Column(
-            Modifier.padding(
-                horizontal = if (compact) 14.dp else 16.dp,
-                vertical = if (compact) 10.dp else 16.dp,
-            ),
+    when (card) {
+        is AgentCard.Confirm -> GlassCard(modifier = modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp)) {
+                ConfirmBody(card, actionable, onConfirm, onCancel, armed = rememberTapArmed(card, card.shownAtMs))
+            }
+        }
+
+        is AgentCard.ChooseContact -> GlassCard(modifier = modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp)) {
+                ChooseContactBody(card, actionable, onPickContact, onCancel, armed = rememberTapArmed(card, card.shownAtMs))
+            }
+        }
+
+        is AgentCard.NeedsPermission -> GlassCard(modifier = modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp)) {
+                NeedsPermissionBody(card, actionable, onRequestPermission, onCancel, armed = rememberTapArmed(card, card.shownAtMs))
+            }
+        }
+
+        is AgentCard.Working -> Row(
+            modifier = modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            when (card) {
-                is AgentCard.Working -> {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                            color = g.accent,
+            WaitingRow(status = card.label, modifier = Modifier.weight(1f))
+            if (showStop && card.canStop && actionable) {
+                Spacer(Modifier.width(12.dp))
+                StopPill(onCancel)
+            }
+        }
+
+        is AgentCard.Done -> {
+            if (card.collapsed) {
+                Row(modifier = modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier
+                            .size(16.dp)
+                            .clip(CircleShape)
+                            .background(g.circle),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            GlassIcons.Check,
+                            contentDescription = null,
+                            tint = g.fgMuted,
+                            modifier = Modifier.size(10.dp),
                         )
-                        Spacer(Modifier.width(12.dp))
-                        Text(card.label, color = g.fg, fontSize = 15.sp, modifier = Modifier.weight(1f))
-                        if (card.canStop && actionable) StopPill(onCancel)
                     }
-                }
-
-                is AgentCard.Done -> {
-                    if (card.collapsed) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                Modifier
-                                    .size(16.dp)
-                                    .clip(CircleShape)
-                                    .background(g.circle),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    GlassIcons.Check,
-                                    contentDescription = null,
-                                    tint = g.fgMuted,
-                                    modifier = Modifier.size(10.dp),
-                                )
-                            }
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                card.text,
-                                color = g.fgMuted,
-                                fontSize = 13.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    } else {
-                        Row(verticalAlignment = Alignment.Top) {
-                            Box(
-                                Modifier
-                                    .padding(top = 2.dp)
-                                    .size(22.dp)
-                                    .clip(CircleShape)
-                                    .background(g.accent),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    GlassIcons.Check,
-                                    contentDescription = null,
-                                    tint = g.onAccent,
-                                    modifier = Modifier.size(14.dp),
-                                )
-                            }
-                            Spacer(Modifier.width(10.dp))
-                            Text(
-                                card.text,
-                                color = g.fg,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Medium,
-                                lineHeight = 21.sp,
-                            )
-                        }
-                    }
-                }
-
-                is AgentCard.Status -> {
-                    Text(card.text, color = g.fgMuted, fontSize = 13.sp)
-                }
-
-                is AgentCard.Answer -> {
+                    Spacer(Modifier.width(8.dp))
                     Text(
-                        sourceLabel(card.source),
+                        card.text,
                         color = g.fgMuted,
-                        fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
-                    Spacer(Modifier.height(6.dp))
-                    Text(card.text, color = g.fg, fontSize = 15.sp, lineHeight = 21.sp)
-                    if (card.moreOnScreen) {
-                        Spacer(Modifier.height(6.dp))
-                        Text("More on screen", color = g.fgMuted, fontSize = 12.sp)
-                    }
                 }
-
-                is AgentCard.Confirm ->
-                    ConfirmBody(card, actionable, onConfirm, onCancel, armed = rememberTapArmed(card, card.shownAtMs))
-
-                is AgentCard.ChooseContact -> ChooseContactBody(
-                    card, actionable, onPickContact, onCancel, armed = rememberTapArmed(card, card.shownAtMs),
-                )
-
-                is AgentCard.NeedsPermission -> NeedsPermissionBody(
-                    card, actionable, onRequestPermission, onCancel, armed = rememberTapArmed(card, card.shownAtMs),
-                )
-
-                is AgentCard.Stream -> StreamCardBody(
-                    card = card,
-                    actionable = actionable,
-                    onConfirm = onConfirm,
-                    onCancel = onCancel,
-                    onPickContact = onPickContact,
-                    onRequestPermission = onRequestPermission,
-                    onRetry = onRetry,
-                    onFailureAction = onFailureAction,
-                )
-
-                is AgentCard.Fallback -> {
-                    Text(card.message, color = g.fg, fontSize = 15.sp, lineHeight = 21.sp)
+            } else {
+                Row(modifier = modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+                    Box(
+                        Modifier
+                            .padding(top = 2.dp)
+                            .size(22.dp)
+                            .clip(CircleShape)
+                            .background(g.accent),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            GlassIcons.Check,
+                            contentDescription = null,
+                            tint = g.onAccent,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        card.text,
+                        color = g.fg,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        lineHeight = 21.sp,
+                    )
                 }
             }
+        }
+
+        is AgentCard.Status -> Text(
+            text = card.text,
+            style = DracoType.bodyMd,
+            color = DracoColors.onSurfaceVariant,
+            modifier = modifier.fillMaxWidth(),
+        )
+
+        is AgentCard.Answer -> Column(modifier = modifier.fillMaxWidth()) {
+            Text(
+                sourceLabel(card.source),
+                color = g.fgMuted,
+                fontSize = 11.sp,
+                fontFamily = FontFamily.Monospace,
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(card.text, color = g.fg, fontSize = 15.sp, lineHeight = 21.sp)
+            if (card.moreOnScreen) {
+                Spacer(Modifier.height(6.dp))
+                Text("More on screen", color = g.fgMuted, fontSize = 12.sp)
+            }
+        }
+
+        is AgentCard.Stream -> Column(modifier = modifier.fillMaxWidth()) {
+            StreamCardBody(
+                card = card,
+                actionable = actionable,
+                onConfirm = onConfirm,
+                onCancel = onCancel,
+                onPickContact = onPickContact,
+                onRequestPermission = onRequestPermission,
+                onRetry = onRetry,
+                onFailureAction = onFailureAction,
+                showStop = showStop,
+            )
+        }
+
+        is AgentCard.Fallback -> Text(
+            card.message,
+            color = g.fg,
+            fontSize = 15.sp,
+            lineHeight = 21.sp,
+            modifier = modifier.fillMaxWidth(),
+        )
+    }
+}
+
+private fun isUsefulStatus(text: String): Boolean =
+    text.isNotBlank() && text != "Thinking…" && text != "Working…"
+
+@Composable
+private fun WaitingRow(status: String, modifier: Modifier = Modifier) {
+    val useful = isUsefulStatus(status)
+    Row(
+        modifier = modifier
+            .padding(vertical = 8.dp)
+            .semantics(mergeDescendants = true) {
+                liveRegion = LiveRegionMode.Polite
+                if (!useful) contentDescription = "Draco is thinking"
+            },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        WaitingDots()
+        if (useful) {
+            Spacer(Modifier.width(12.dp))
+            Text(
+                text = status,
+                style = DracoType.bodyMd,
+                color = DracoColors.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun WaitingDots() {
+    val phase by rememberInfiniteTransition(label = "waitingDots").animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1200, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "waitingDotsPhase",
+    )
+    val dotCount = 3
+    val dotSize = 8.dp
+    val gap = 6.dp
+    val dim = DracoColors.onSurfaceVariant.copy(alpha = 0.6f)
+    Canvas(Modifier.size(width = dotSize * dotCount + gap * (dotCount - 1), height = dotSize)) {
+        val radius = dotSize.toPx() / 2f
+        val step = (dotSize + gap).toPx()
+        for (i in 0 until dotCount) {
+            val wave = 0.5f + 0.5f * cos(2f * PI.toFloat() * (phase - i / 3f))
+            val color = if (wave >= 0.5f) {
+                lerp(DracoColors.onSurfaceVariant, DracoColors.onSurface, (wave - 0.5f) * 2f)
+            } else {
+                lerp(dim, DracoColors.onSurfaceVariant, wave * 2f)
+            }
+            drawCircle(
+                color = color,
+                radius = radius,
+                center = Offset(radius + i * step, radius),
+            )
         }
     }
 }
@@ -337,7 +434,6 @@ private fun NeedsPermissionBody(
 }
 
 /** Body of a streamed turn: status, tool card, text, file cards, failure. */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun StreamCardBody(
     card: AgentCard.Stream,
@@ -348,19 +444,25 @@ private fun StreamCardBody(
     onRequestPermission: (String) -> Unit,
     onRetry: () -> Unit,
     onFailureAction: (TurnAction) -> Unit,
+    showStop: Boolean,
 ) {
     val g = LocalGlass.current
 
     val statusLine = card.status ?: if (card.running && card.blocks.items.isEmpty() && card.toolCard == null) "Working…" else null
+    val hasVisibleText = card.blocks.items.isNotEmpty() || (!card.running && card.text.isNotBlank())
+    val hasBelowStatus = card.toolCard != null ||
+        hasVisibleText ||
+        card.moreOnScreen ||
+        card.media.isNotEmpty() ||
+        card.failed != null ||
+        (showStop && card.running && card.toolCard == null)
     if (statusLine != null) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            if (card.running) {
-                CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 1.5.dp, color = g.accent)
-                Spacer(Modifier.width(8.dp))
-            }
-            Text(statusLine, color = g.fgMuted, fontSize = 13.sp)
+        if (card.running) {
+            WaitingRow(status = statusLine)
+        } else {
+            Text(statusLine, style = DracoType.bodyMd, color = DracoColors.onSurfaceVariant)
         }
-        Spacer(Modifier.height(8.dp))
+        if (hasBelowStatus) Spacer(Modifier.height(8.dp))
     }
 
     card.toolCard?.let { tool ->
@@ -393,7 +495,6 @@ private fun StreamCardBody(
         Spacer(Modifier.height(10.dp))
     }
 
-    val hasVisibleText = card.blocks.items.isNotEmpty() || (!card.running && card.text.isNotBlank())
     if (card.blocks.items.isNotEmpty()) {
         MarkdownView(card.blocks)
     } else if (!card.running && card.text.isNotBlank()) {
@@ -426,7 +527,7 @@ private fun StreamCardBody(
     }
 
     // Stop while running; hidden while a tool card waits (Cancel is the answer there).
-    if (card.running && card.toolCard == null) {
+    if (showStop && card.running && card.toolCard == null) {
         Spacer(Modifier.height(10.dp))
         StopPill(onCancel)
     }

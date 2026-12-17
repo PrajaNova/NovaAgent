@@ -1,9 +1,17 @@
 package dev.draco.launcher.ui.theme
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 object DracoColors {
@@ -85,5 +93,22 @@ object DracoType {
         lineHeight = 16.sp,
         fontWeight = FontWeight.Normal,
         letterSpacing = 0.25.sp,
+    )
+}
+
+/** Full-width 420dp bottom teal glow shared across Draco screens. */
+@Composable
+fun DracoGlow(modifier: Modifier = Modifier) {
+    Box(
+        modifier
+            .fillMaxWidth()
+            .height(420.dp)
+            .background(
+                Brush.verticalGradient(
+                    0f to Color.Transparent,
+                    0.5f to DracoColors.glowDeep.copy(alpha = 0.75f),
+                    1f to DracoColors.primary.copy(alpha = 0.35f),
+                ),
+            ),
     )
 }

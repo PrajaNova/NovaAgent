@@ -56,7 +56,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
@@ -81,6 +80,7 @@ import dev.draco.launcher.ui.glass.GlassChip
 import dev.draco.launcher.ui.glass.GlassIcons
 import dev.draco.launcher.ui.glass.GlassPill
 import dev.draco.launcher.ui.theme.DracoColors
+import dev.draco.launcher.ui.theme.DracoGlow
 import dev.draco.launcher.ui.theme.DracoType
 import dev.draco.launcher.ui.theme.LocalGlass
 import dev.draco.launcher.voice.VoiceController
@@ -213,21 +213,7 @@ fun HomeScreen(
     BackHandler(enabled = talkMode) { voice?.endTalkMode() }
 
     Box(Modifier.fillMaxSize().background(DracoColors.surface)) {
-        if (state.thread.isEmpty() && !state.composerOpen) {
-            Box(
-                Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .height(420.dp)
-                    .background(
-                        Brush.verticalGradient(
-                            0f to Color.Transparent,
-                            0.5f to DracoColors.glowDeep.copy(alpha = 0.75f),
-                            1f to DracoColors.primary.copy(alpha = 0.35f),
-                        ),
-                    ),
-            )
-        }
+        DracoGlow(Modifier.align(Alignment.BottomCenter))
 
         Box(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
             HomeContent(
@@ -239,6 +225,10 @@ fun HomeScreen(
                 voiceLevel = voiceLevelFlow,
                 voiceMessage = voiceMessage,
                 onOpenSettings = onOpenSettings,
+                onNewChat = {
+                    voice?.stop()
+                    vm.closeThread()
+                },
                 onOpenComposer = vm::openComposer,
                 onCloseComposer = vm::closeComposer,
                 onSubmit = vm::onSubmit,
@@ -289,6 +279,7 @@ private fun HomeContent(
     voiceLevel: StateFlow<Float>,
     voiceMessage: String?,
     onOpenSettings: () -> Unit,
+    onNewChat: () -> Unit,
     onOpenComposer: () -> Unit,
     onCloseComposer: () -> Unit,
     onSubmit: () -> Unit,
@@ -358,14 +349,18 @@ private fun HomeContent(
                 detectTapGestures(onTap = { if (composerOpen) closeComposer() })
             },
     ) {
-        TopBar(onOpenSettings = onOpenSettings)
+        TopBar(
+            hasThread = state.thread.isNotEmpty(),
+            onNewChat = onNewChat,
+            onOpenSettings = onOpenSettings,
+        )
 
         if (state.thread.isNotEmpty()) {
             LazyColumn(
                 state = listState,
-                modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                contentPadding = PaddingValues(vertical = 8.dp),
+                modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(24.dp),
+                contentPadding = PaddingValues(top = 16.dp, bottom = 8.dp),
             ) {
                 items(
                     items = state.thread,
@@ -389,6 +384,7 @@ private fun HomeContent(
                             onRequestPermission = { perm -> onRequestPermission(item.turnId, perm) },
                             onRetry = { onRetry(item.turnId) },
                             onFailureAction = onFailureAction,
+                            showStop = false,
                         )
                     }
                 }
@@ -444,6 +440,10 @@ private fun HomeContent(
             actions = attach,
             modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 8.dp),
         )
+        val streamRunning = (state.card as? AgentCard.Stream)?.let { it.running && it.toolCard == null } == true
+        val replyRunning = state.card is AgentCard.Working || streamRunning
+        val canStopReply = (state.card as? AgentCard.Working)?.canStop ?: streamRunning
+        val runningTurnId = (state.thread.lastOrNull { it is ThreadItem.AgentItem } as? ThreadItem.AgentItem)?.turnId
         AgentBar(
             onAttach = { attachMenu = !attachMenu },
             input = input,
@@ -457,13 +457,20 @@ private fun HomeContent(
             voiceLevel = voiceLevel,
             onTalkMode = onTalkMode,
             onBargeIn = onBargeIn,
+            replyRunning = replyRunning,
+            canStop = canStopReply,
+            onStop = { runningTurnId?.let(onCancelCard) },
             modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 16.dp),
         )
     }
 }
 
 @Composable
-private fun TopBar(onOpenSettings: () -> Unit) {
+private fun TopBar(
+    hasThread: Boolean,
+    onNewChat: () -> Unit,
+    onOpenSettings: () -> Unit,
+) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -504,32 +511,64 @@ private fun TopBar(onOpenSettings: () -> Unit) {
             )
         }
         Spacer(Modifier.weight(1f))
-        Box(
-            Modifier
-                .size(48.dp)
-                .clip(CircleShape)
-                .clickable(enabled = false, role = Role.Button, onClick = {})
-                .semantics { contentDescription = "Temporary chat" },
-            contentAlignment = Alignment.Center,
-        ) {
-            TemporaryChatIcon(tint = DracoColors.onSurface, modifier = Modifier.size(20.dp))
-        }
-        Box(
-            Modifier
-                .size(48.dp)
-                .clip(CircleShape)
-                .clickable(role = Role.Button, onClick = onOpenSettings)
-                .semantics { contentDescription = "Account and settings" },
-            contentAlignment = Alignment.Center,
-        ) {
+        if (hasThread) {
             Box(
                 Modifier
-                    .size(32.dp)
+                    .size(48.dp)
                     .clip(CircleShape)
-                    .background(DracoColors.primary),
+                    .clickable(role = Role.Button, onClick = onNewChat),
                 contentAlignment = Alignment.Center,
             ) {
-                Text("D", style = DracoType.labelLg, color = DracoColors.onPrimary)
+                Icon(
+                    GlassIcons.EditSquare,
+                    contentDescription = "New chat",
+                    tint = DracoColors.onSurface,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            Spacer(Modifier.width(4.dp))
+            Box(
+                Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .clickable(enabled = false, role = Role.Button, onClick = {}),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    GlassIcons.MoreVert,
+                    contentDescription = "Chat options",
+                    tint = DracoColors.onSurface,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        } else {
+            Box(
+                Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .clickable(enabled = false, role = Role.Button, onClick = {})
+                    .semantics { contentDescription = "Temporary chat" },
+                contentAlignment = Alignment.Center,
+            ) {
+                TemporaryChatIcon(tint = DracoColors.onSurface, modifier = Modifier.size(20.dp))
+            }
+            Box(
+                Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button, onClick = onOpenSettings)
+                    .semantics { contentDescription = "Account and settings" },
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(DracoColors.primary),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("D", style = DracoType.labelLg, color = DracoColors.onPrimary)
+                }
             }
         }
     }
