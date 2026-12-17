@@ -1,20 +1,28 @@
 package dev.draco.launcher.ui.home
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -29,6 +37,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -44,22 +53,32 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.draco.launcher.attach.Attachment
 import dev.draco.launcher.ui.glass.GlassIcons
 import dev.draco.launcher.ui.theme.DracoColors
 import dev.draco.launcher.ui.theme.DracoType
 import dev.draco.launcher.voice.VoicePhase
+import java.io.File
+import java.util.Locale
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.withContext
 
 private val WAVEFORM_WEIGHTS = floatArrayOf(0.55f, 1.0f, 0.75f, 0.45f)
 
@@ -85,6 +104,12 @@ fun AgentBar(
     replyRunning: Boolean = false,
     canStop: Boolean = false,
     onStop: () -> Unit = {},
+    placeholderText: String = "Ask Draco",
+    attachContentDescription: String = "Add attachment",
+    attachment: Attachment? = null,
+    attachmentIsNew: Boolean = false,
+    attaching: Boolean = false,
+    onRemoveAttachment: () -> Unit = {},
 ) {
     val textStyle = DracoType.bodyLg.copy(color = DracoColors.onSurface)
     val isListening = voicePhase == VoicePhase.Listening
@@ -112,8 +137,10 @@ fun AgentBar(
     }
     val currentTalkCooldown by rememberUpdatedState(talkCooldown)
     val hasText = input.text.isNotBlank()
+    val showAttachments = attaching || (attachment != null && attachmentIsNew)
+    val expanded = hasText || showAttachments
     val showMic = !replyRunning || isListening || isSpeaking
-    val shape = if (hasText) RoundedCornerShape(28.dp) else CircleShape
+    val shape = if (expanded) RoundedCornerShape(28.dp) else CircleShape
 
     Box(
         modifier = modifier
@@ -128,205 +155,411 @@ fun AgentBar(
                 onClick = onFocused,
             )
             .padding(
-                horizontal = if (hasText) 24.dp else 16.dp,
-                vertical = if (hasText) 16.dp else 0.dp,
+                horizontal = 16.dp,
+                vertical = if (expanded) 16.dp else 0.dp,
             ),
+    ) {
+        Column(Modifier.fillMaxWidth()) {
+            Box(Modifier.fillMaxWidth()) {
+                if (showAttachments) {
+                    val tiles = listOfNotNull(
+                        when {
+                            attaching -> ComposerTile.Opening
+                            attachment != null && attachmentIsNew -> ComposerTile.Ready(attachment)
+                            else -> null
+                        },
+                    )
+                    ComposerAttachmentRow(
+                        tiles = tiles,
+                        onRemove = onRemoveAttachment,
+                        modifier = Modifier.padding(bottom = 16.dp),
+                    )
+                }
+            }
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = if (expanded) 0.dp else 80.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(if (expanded) Alignment.TopStart else Alignment.CenterStart)
+                        .padding(
+                            start = if (expanded) 0.dp else 52.dp,
+                            end = if (expanded) 0.dp else if (showMic) 104.dp else 52.dp,
+                            bottom = if (expanded) 64.dp else 0.dp,
+                        ),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    BasicTextField(
+                        state = input,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(focusRequester)
+                            .onFocusChanged { if (it.isFocused) onFocused() },
+                        textStyle = textStyle,
+                        cursorBrush = SolidColor(if (expanded) DracoColors.accent else DracoColors.onSurface),
+                        lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 6),
+                        keyboardOptions = KeyboardOptions(
+                            capitalization = KeyboardCapitalization.Sentences,
+                            autoCorrectEnabled = true,
+                            imeAction = ImeAction.Send,
+                        ),
+                        onKeyboardAction = { onSubmit() },
+                        decorator = { inner ->
+                            Box {
+                                if (input.text.isEmpty()) {
+                                    val placeholder = when {
+                                        isListening && voicePartial.isNotBlank() -> voicePartial
+                                        isListening -> "Listening…"
+                                        isThinking -> "Thinking…"
+                                        isSpeaking -> "Speaking…"
+                                        else -> placeholderText
+                                    }
+                                    val textColor = when {
+                                        isListening && voicePartial.isNotBlank() -> DracoColors.onSurface
+                                        isListening || isSpeaking -> DracoColors.accent
+                                        else -> DracoColors.onSurfaceVariant
+                                    }
+                                    Text(
+                                        placeholder,
+                                        style = textStyle.copy(color = textColor),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                inner()
+                            }
+                        },
+                    )
+                    // Keep unfocused tap opening the composer cleanly before BasicTextField consumes it.
+                    if (!composerOpen) {
+                        Box(
+                            Modifier
+                                .matchParentSize()
+                                .pointerInput(Unit) {
+                                    detectTapGestures(onTap = { currentOnFocused() })
+                                },
+                        )
+                    }
+                }
+
+                val ringAlpha = remember { mutableFloatStateOf(0f) }
+                LaunchedEffect(isListening, voiceLevel) {
+                    if (!isListening || voiceLevel == null) {
+                        ringAlpha.floatValue = 0f
+                        return@LaunchedEffect
+                    }
+                    voiceLevel.collect { raw ->
+                        ringAlpha.floatValue = (raw * 4f).coerceIn(0.15f, 0.5f)
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(if (expanded) Alignment.BottomCenter else Alignment.Center),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        Modifier
+                            .offset(x = if (expanded) (-8).dp else 0.dp)
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .clickable(role = Role.Button, onClick = onAttach),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            GlassIcons.Plus,
+                            contentDescription = attachContentDescription,
+                            tint = DracoColors.onSurface,
+                            modifier = Modifier.size(26.dp),
+                        )
+                    }
+
+                    Spacer(Modifier.weight(1f))
+
+                    if (showAttachments) {
+                        Row(
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .clip(CircleShape)
+                                .clickable(enabled = false, role = Role.Button, onClick = {})
+                                .padding(horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text("Auto", style = DracoType.labelLg, color = DracoColors.onSurface)
+                            Icon(
+                                GlassIcons.ChevronDown,
+                                contentDescription = null,
+                                tint = DracoColors.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                        Spacer(Modifier.width(4.dp))
+                    }
+
+                    if (showMic) {
+                        Box(
+                            Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .drawBehind {
+                                    when {
+                                        isListening -> drawRect(DracoColors.primary.copy(alpha = (0.7f + ringAlpha.floatValue * 0.6f).coerceAtMost(1f)))
+                                        isSpeaking -> drawRect(DracoColors.primary)
+                                    }
+                                }
+                                .semantics {
+                                    role = Role.Button
+                                    contentDescription = when {
+                                        isListening -> "Stop listening"
+                                        isSpeaking -> "Stop speaking"
+                                        else -> "Voice input"
+                                    }
+                                }
+                                .clickable(role = Role.Button) {
+                                    if (currentPhase == VoicePhase.Speaking) currentOnBargeIn() else currentOnMic()
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            when {
+                                isThinking -> CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.dp,
+                                    color = DracoColors.onSurface,
+                                )
+                                isSpeaking -> Icon(
+                                    GlassIcons.Close,
+                                    contentDescription = null,
+                                    tint = DracoColors.onPrimary,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                isListening -> VoiceWaveform(levelFlow = voiceLevel, color = DracoColors.onPrimary)
+                                else -> Icon(
+                                    GlassIcons.Mic,
+                                    contentDescription = null,
+                                    tint = DracoColors.onSurface,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+
+                        Spacer(Modifier.width(4.dp))
+                    }
+
+                    val showStop = replyRunning && !hasText
+                    val primaryEnabled = !showStop || canStop
+                    val primaryClick = when {
+                        hasText -> onSubmit
+                        showStop -> onStop
+                        else -> {
+                            { if (!currentTalkCooldown) currentOnTalkMode() }
+                        }
+                    }
+                    val primaryDescription = when {
+                        hasText -> "Send message"
+                        showStop -> "Stop generating"
+                        else -> "Start voice conversation"
+                    }
+                    Box(
+                        Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(DracoColors.primary)
+                            .clickable(enabled = primaryEnabled, role = Role.Button, onClick = primaryClick)
+                            .semantics {
+                                contentDescription = primaryDescription
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        when {
+                            hasText -> Icon(
+                                GlassIcons.ArrowUp,
+                                contentDescription = null,
+                                tint = DracoColors.onPrimary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            showStop -> Box(
+                                Modifier
+                                    .size(14.dp)
+                                    .clip(RoundedCornerShape(3.dp))
+                                    .background(DracoColors.onPrimary),
+                            )
+                            else -> Icon(
+                                GlassIcons.Waveform,
+                                contentDescription = null,
+                                tint = DracoColors.onPrimary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private val AttachmentTileShape = RoundedCornerShape(24.dp)
+
+private sealed interface ComposerTile {
+    data object Opening : ComposerTile
+    data class Ready(val attachment: Attachment) : ComposerTile
+}
+
+@Composable
+private fun ComposerAttachmentRow(
+    tiles: List<ComposerTile>,
+    onRemove: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        for (tile in tiles) {
+            when (tile) {
+                ComposerTile.Opening -> Box(
+                    modifier = Modifier
+                        .size(88.dp)
+                        .clip(AttachmentTileShape)
+                        .background(DracoColors.surfaceContainerHigh),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp),
+                        strokeWidth = 2.dp,
+                        color = DracoColors.accent,
+                    )
+                }
+                is ComposerTile.Ready -> AttachmentTile(tile.attachment, onRemove)
+            }
+        }
+    }
+}
+
+@Composable
+private fun AttachmentTile(
+    attachment: Attachment,
+    onRemove: () -> Unit,
+) {
+    val isPicture = attachment.kind == Attachment.Kind.PICTURE
+    val containerColor = if (isPicture) DracoColors.surfaceContainerHigh else DracoColors.surfaceContainerLow
+    Box(
+        modifier = Modifier
+            .size(88.dp)
+            .clip(AttachmentTileShape)
+            .background(containerColor),
+    ) {
+        if (isPicture) {
+            val targetPx = with(LocalDensity.current) { 88.dp.roundToPx() }
+            val thumbnail by produceState<Bitmap?>(initialValue = null, attachment.file, targetPx) {
+                value = withContext(Dispatchers.IO) { decodeThumbnail(attachment.file, targetPx) }
+            }
+            thumbnail?.let { bmp ->
+                Image(
+                    bitmap = bmp.asImageBitmap(),
+                    contentDescription = attachment.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(8.dp),
+                verticalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    fileTypeLabel(attachment),
+                    style = DracoType.labelSm.copy(fontWeight = FontWeight.Medium),
+                    color = DracoColors.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(end = 28.dp),
+                )
+                Text(
+                    attachment.name,
+                    style = DracoType.labelSm.copy(lineHeight = 15.sp),
+                    color = DracoColors.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        TileRemoveButton(
+            name = attachment.name,
+            containerColor = if (isPicture) DracoColors.surface.copy(alpha = 0.8f) else DracoColors.surfaceContainerHigh,
+            onRemove = onRemove,
+            modifier = Modifier.align(Alignment.TopEnd),
+        )
+    }
+}
+
+@Composable
+private fun TileRemoveButton(
+    name: String,
+    containerColor: Color,
+    onRemove: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .size(48.dp)
+            .clickable(role = Role.Button, onClick = onRemove)
+            .semantics { contentDescription = "Remove $name" },
     ) {
         Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .align(if (hasText) Alignment.TopStart else Alignment.CenterStart)
-                .padding(
-                    start = if (hasText) 0.dp else 52.dp,
-                    end = if (hasText) 0.dp else if (showMic) 104.dp else 52.dp,
-                    bottom = if (hasText) 56.dp else 0.dp,
-                ),
-            contentAlignment = Alignment.CenterStart,
+                .align(Alignment.TopEnd)
+                .padding(top = 6.dp, end = 6.dp)
+                .size(24.dp)
+                .clip(CircleShape)
+                .background(containerColor),
+            contentAlignment = Alignment.Center,
         ) {
-            BasicTextField(
-                state = input,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .focusRequester(focusRequester)
-                    .onFocusChanged { if (it.isFocused) onFocused() },
-                textStyle = textStyle,
-                cursorBrush = SolidColor(if (hasText) DracoColors.accent else DracoColors.onSurface),
-                lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 6),
-                keyboardOptions = KeyboardOptions(
-                    capitalization = KeyboardCapitalization.Sentences,
-                    autoCorrectEnabled = true,
-                    imeAction = ImeAction.Send,
-                ),
-                onKeyboardAction = { onSubmit() },
-                decorator = { inner ->
-                    Box {
-                        if (input.text.isEmpty()) {
-                            val placeholder = when {
-                                isListening && voicePartial.isNotBlank() -> voicePartial
-                                isListening -> "Listening…"
-                                isThinking -> "Thinking…"
-                                isSpeaking -> "Speaking…"
-                                else -> "Ask Draco"
-                            }
-                            val textColor = when {
-                                isListening && voicePartial.isNotBlank() -> DracoColors.onSurface
-                                isListening || isSpeaking -> DracoColors.accent
-                                else -> DracoColors.onSurfaceVariant
-                            }
-                            Text(
-                                placeholder,
-                                style = textStyle.copy(color = textColor),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        inner()
-                    }
-                },
+            Icon(
+                GlassIcons.Close,
+                contentDescription = null,
+                tint = DracoColors.onSurface,
+                modifier = Modifier.size(14.dp),
             )
-            // Keep unfocused tap opening the composer cleanly before BasicTextField consumes it.
-            if (!composerOpen) {
-                Box(
-                    Modifier
-                        .matchParentSize()
-                        .pointerInput(Unit) {
-                            detectTapGestures(onTap = { currentOnFocused() })
-                        },
-                )
-            }
         }
+    }
+}
 
-        val ringAlpha = remember { mutableFloatStateOf(0f) }
-        LaunchedEffect(isListening, voiceLevel) {
-            if (!isListening || voiceLevel == null) {
-                ringAlpha.floatValue = 0f
-                return@LaunchedEffect
-            }
-            voiceLevel.collect { raw ->
-                ringAlpha.floatValue = (raw * 4f).coerceIn(0.15f, 0.5f)
-            }
+private fun fileTypeLabel(attachment: Attachment): String = when (attachment.kind) {
+    Attachment.Kind.PDF -> "PDF"
+    Attachment.Kind.TEXT -> attachment.name
+        .substringAfterLast('.', "")
+        .trim()
+        .uppercase(Locale.US)
+        .ifEmpty { "TEXT" }
+    Attachment.Kind.PICTURE -> ""
+}
+
+private fun decodeThumbnail(file: File, maxPx: Int): Bitmap? {
+    if (maxPx <= 0 || !file.isFile || !file.canRead()) return null
+    return try {
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, opts)
+        if (opts.outWidth <= 0 || opts.outHeight <= 0) return null
+        var sample = 1
+        while (opts.outWidth / (sample * 2) >= maxPx && opts.outHeight / (sample * 2) >= maxPx) {
+            sample *= 2
         }
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .align(if (hasText) Alignment.BottomCenter else Alignment.Center),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                Modifier
-                    .offset(x = if (hasText) (-8).dp else 0.dp)
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .clickable(role = Role.Button, onClick = onAttach),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    GlassIcons.Plus,
-                    contentDescription = "Add attachment",
-                    tint = DracoColors.onSurface,
-                    modifier = Modifier.size(26.dp),
-                )
-            }
-
-            Spacer(Modifier.weight(1f))
-
-            if (showMic) {
-                Box(
-                    Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .drawBehind {
-                            when {
-                                isListening -> drawRect(DracoColors.primary.copy(alpha = (0.7f + ringAlpha.floatValue * 0.6f).coerceAtMost(1f)))
-                                isSpeaking -> drawRect(DracoColors.primary)
-                            }
-                        }
-                        .semantics {
-                            role = Role.Button
-                            contentDescription = when {
-                                isListening -> "Stop listening"
-                                isSpeaking -> "Stop speaking"
-                                else -> "Voice input"
-                            }
-                        }
-                        .clickable(role = Role.Button) {
-                            if (currentPhase == VoicePhase.Speaking) currentOnBargeIn() else currentOnMic()
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    when {
-                        isThinking -> CircularProgressIndicator(
-                            modifier = Modifier.size(20.dp),
-                            strokeWidth = 2.dp,
-                            color = DracoColors.onSurface,
-                        )
-                        isSpeaking -> Icon(
-                            GlassIcons.Close,
-                            contentDescription = null,
-                            tint = DracoColors.onPrimary,
-                            modifier = Modifier.size(20.dp),
-                        )
-                        isListening -> VoiceWaveform(levelFlow = voiceLevel, color = DracoColors.onPrimary)
-                        else -> Icon(
-                            GlassIcons.Mic,
-                            contentDescription = null,
-                            tint = DracoColors.onSurface,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                }
-
-                Spacer(Modifier.width(4.dp))
-            }
-
-            val showStop = replyRunning && !hasText
-            val primaryEnabled = !showStop || canStop
-            val primaryClick = when {
-                hasText -> onSubmit
-                showStop -> onStop
-                else -> {
-                    { if (!currentTalkCooldown) currentOnTalkMode() }
-                }
-            }
-            val primaryDescription = when {
-                hasText -> "Send message"
-                showStop -> "Stop generating"
-                else -> "Start voice conversation"
-            }
-            Box(
-                Modifier
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .background(DracoColors.primary)
-                    .clickable(enabled = primaryEnabled, role = Role.Button, onClick = primaryClick)
-                    .semantics {
-                        contentDescription = primaryDescription
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                when {
-                    hasText -> Icon(
-                        GlassIcons.ArrowUp,
-                        contentDescription = null,
-                        tint = DracoColors.onPrimary,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    showStop -> Box(
-                        Modifier
-                            .size(14.dp)
-                            .clip(RoundedCornerShape(3.dp))
-                            .background(DracoColors.onPrimary),
-                    )
-                    else -> Icon(
-                        GlassIcons.Waveform,
-                        contentDescription = null,
-                        tint = DracoColors.onPrimary,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-            }
-        }
+        opts.inSampleSize = sample
+        opts.inJustDecodeBounds = false
+        BitmapFactory.decodeFile(file.absolutePath, opts)
+    } catch (_: OutOfMemoryError) {
+        null
+    } catch (_: Exception) {
+        null
     }
 }
 

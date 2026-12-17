@@ -49,6 +49,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -225,6 +226,7 @@ fun HomeScreen(
                 phoneBrain = phoneBrain,
                 input = input,
                 focusRequester = focusRequester,
+                talkMode = talkMode,
                 voicePhase = voicePhase,
                 voicePartial = voicePartial,
                 voiceLevel = voiceLevelFlow,
@@ -288,6 +290,7 @@ private fun HomeContent(
     phoneBrain: PhoneBrainSettings,
     input: TextFieldState,
     focusRequester: FocusRequester,
+    talkMode: Boolean,
     voicePhase: VoicePhase,
     voicePartial: String,
     voiceLevel: StateFlow<Float>,
@@ -316,8 +319,31 @@ private fun HomeContent(
     val closeComposer by rememberUpdatedState(onCloseComposer)
     val g = LocalGlass.current
     val listState = rememberLazyListState()
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
     var attachMenu by remember { mutableStateOf(false) }
-    val showSuggestions = state.composerOpen &&
+    var mode by rememberSaveable { mutableStateOf<ComposerMode?>(null) }
+    val composerAttach = remember(attach) {
+        AttachActions(
+            newScan = attach.newScan,
+            attach = attach.attach,
+            remove = attach.remove,
+            summarise = {
+                mode = null
+                attach.summarise()
+            },
+        )
+    }
+    var hadThread by remember { mutableStateOf(state.thread.isNotEmpty()) }
+    LaunchedEffect(state.thread.isNotEmpty()) {
+        if (hadThread && state.thread.isEmpty()) mode = null
+        hadThread = state.thread.isNotEmpty()
+    }
+    BackHandler(enabled = mode != null && !state.composerOpen && state.thread.isEmpty() && !talkMode && !attachMenu) {
+        mode = null
+    }
+    val showSuggestions = mode == null &&
+        state.composerOpen &&
         state.thread.isEmpty() &&
         input.text.isBlank() &&
         voicePhase == VoicePhase.Idle &&
@@ -372,7 +398,10 @@ private fun HomeContent(
             hasThread = state.thread.isNotEmpty(),
             replyRunning = replyRunning,
             phoneBrain = phoneBrain,
-            onNewChat = onNewChat,
+            onNewChat = {
+                mode = null
+                onNewChat()
+            },
             onOpenSettings = onOpenSettings,
             onOpenPhoneBrainSettings = onOpenPhoneBrainSettings,
         )
@@ -423,9 +452,18 @@ private fun HomeContent(
                     .weight(1f)
                     .fillMaxWidth()
                     .padding(horizontal = 24.dp),
-                contentAlignment = if (showSuggestions) Alignment.BottomCenter else Alignment.Center,
+                contentAlignment = if (mode == null && showSuggestions) Alignment.BottomCenter else Alignment.Center,
             ) {
-                if (showSuggestions) {
+                val activeMode = mode
+                if (activeMode != null) {
+                    ComposerModeContent(
+                        mode = activeMode,
+                        onSelectStarter = { prompt ->
+                            input.setTextAndPlaceCursorAtEnd(prompt)
+                            onOpenComposer()
+                        },
+                    )
+                } else if (showSuggestions) {
                     SuggestionList(
                         onSelect = { prompt -> input.setTextAndPlaceCursorAtEnd(prompt) },
                         modifier = Modifier
@@ -460,21 +498,54 @@ private fun HomeContent(
                 modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 8.dp),
             )
         }
+        fun startPrompt(icon: ImageVector) {
+            if (input.text.isBlank()) input.setTextAndPlaceCursorAtEnd(PROMPT_SUGGESTIONS.first { it.icon == icon }.prompt)
+            onOpenComposer()
+        }
         AttachRow(
             state = state,
             menuOpen = attachMenu,
             onMenuClose = { attachMenu = false },
-            actions = attach,
+            actions = composerAttach,
             modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 8.dp),
+            onMakeWidget = { mode = ComposerMode.WIDGET },
+            onCreateImages = { startPrompt(GlassIcons.Image) },
+            onCreateVideo = { mode = ComposerMode.VIDEO },
+            onCreateMusic = { mode = ComposerMode.MUSIC },
+            onDeepResearch = { mode = ComposerMode.RESEARCH },
         )
+        mode?.let { activeMode ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 24.dp, end = 24.dp, bottom = 16.dp),
+            ) {
+                ModeChip(
+                    mode = activeMode,
+                    onClear = { mode = null },
+                )
+            }
+        }
         val canStopReply = (state.card as? AgentCard.Working)?.canStop ?: streamRunning
         AgentBar(
-            onAttach = { attachMenu = !attachMenu },
+            onAttach = {
+                if (!attachMenu) {
+                    keyboard?.hide()
+                    focusManager.clearFocus()
+                    if (state.composerOpen) onCloseComposer()
+                    attachMenu = true
+                }
+            },
             input = input,
             focusRequester = focusRequester,
             composerOpen = state.composerOpen,
             onFocused = onOpenComposer,
-            onSubmit = onSubmit,
+            onSubmit = {
+                if (input.text.isNotBlank() || (state.attachment != null && state.attachmentIsNew)) {
+                    mode = null
+                }
+                onSubmit()
+            },
             onMic = onMic,
             voicePhase = voicePhase,
             voicePartial = voicePartial,
@@ -484,6 +555,12 @@ private fun HomeContent(
             replyRunning = replyRunning,
             canStop = canStopReply,
             onStop = { latestAgentTurnId?.let(onCancelCard) },
+            placeholderText = mode?.placeholder ?: "Ask Draco",
+            attachContentDescription = mode?.attachDescription ?: "Add attachment",
+            attachment = state.attachment,
+            attachmentIsNew = state.attachmentIsNew,
+            attaching = state.attaching,
+            onRemoveAttachment = composerAttach.remove,
             modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 16.dp),
         )
     }
