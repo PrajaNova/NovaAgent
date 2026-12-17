@@ -10,3 +10,4 @@ build/
 .kotlin/
 __pycache__/
 app/libs/*.aar
+/designs/
