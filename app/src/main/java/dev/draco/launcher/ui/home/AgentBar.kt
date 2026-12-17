@@ -1,18 +1,17 @@
 package dev.draco.launcher.ui.home
 
-import androidx.compose.foundation.clickable
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -39,23 +38,17 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.onClick
-import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import dev.draco.launcher.ui.glass.GlassIcons
-import dev.draco.launcher.ui.glass.GlassPill
-import dev.draco.launcher.ui.glass.PillStyle
-import dev.draco.launcher.ui.theme.LocalGlass
+import dev.draco.launcher.ui.theme.DracoColors
+import dev.draco.launcher.ui.theme.DracoType
 import dev.draco.launcher.voice.VoicePhase
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -63,14 +56,9 @@ import kotlinx.coroutines.flow.collectLatest
 private val WAVEFORM_WEIGHTS = floatArrayOf(0.55f, 1.0f, 0.75f, 0.45f)
 
 /**
- * The glass bar at the bottom of home: "+ Ask Draco…" with a mic. Tapping the text field focuses in
- * place (chat composer mode, keyboard up); long-pressing the pill opens the bar menu.
- *
- * Mic gestures: tapping triggers single-question voice input (or barge-in while speaking); long-pressing
- * enters full-screen Talk mode. Hold-to-talk on the mic button was dropped because it conflicts with
- * long-press for Talk mode.
+ * The bottom input bar: "+", "Ask Draco", mic button (single-question voice input / barge-in),
+ * and waveform button (starts Talk mode).
  */
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun AgentBar(
     input: TextFieldState,
@@ -79,43 +67,47 @@ fun AgentBar(
     onFocused: () -> Unit,
     onSubmit: () -> Unit,
     onMic: () -> Unit,
-    onLongPress: () -> Unit,
     modifier: Modifier = Modifier,
-    listening: Boolean = false,
-    speaking: Boolean = false,
-    voicePhase: VoicePhase = when {
-        listening -> VoicePhase.Listening
-        speaking -> VoicePhase.Speaking
-        else -> VoicePhase.Idle
-    },
+    voicePhase: VoicePhase = VoicePhase.Idle,
     voicePartial: String = "",
     voiceLevel: StateFlow<Float>? = null,
     onTalkMode: () -> Unit = {},
     onBargeIn: () -> Unit = onMic,
     onAttach: () -> Unit = {},
 ) {
-    val g = LocalGlass.current
-    val style = TextStyle(color = g.fg, fontSize = 15.sp)
+    val textStyle = DracoType.bodyLg.copy(color = DracoColors.onSurface)
     val isListening = voicePhase == VoicePhase.Listening
     val isThinking = voicePhase == VoicePhase.Thinking
     val isSpeaking = voicePhase == VoicePhase.Speaking
     val currentOnMic by rememberUpdatedState(onMic)
-    val currentOnTalkMode by rememberUpdatedState(onTalkMode)
     val currentOnBargeIn by rememberUpdatedState(onBargeIn)
     val currentPhase by rememberUpdatedState(voicePhase)
-    GlassPill(
-        modifier = modifier.fillMaxWidth(),
-        style = PillStyle.Glass,
-        onLongClick = onLongPress,
-        contentPadding = PaddingValues(start = 4.dp, end = 4.dp),
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 80.dp)
+            .clip(CircleShape)
+            .background(DracoColors.surfaceContainer)
+            .padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Box(
-            Modifier.size(40.dp).clip(CircleShape).clickable(role = Role.Button, onClick = onAttach),
+            Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .clickable(role = Role.Button, onClick = onAttach),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(GlassIcons.Plus, contentDescription = "Attach a photo or file", tint = g.fg, modifier = Modifier.size(20.dp))
+            Icon(
+                GlassIcons.Plus,
+                contentDescription = "Add attachment",
+                tint = DracoColors.onSurface,
+                modifier = Modifier.size(26.dp),
+            )
         }
-        Spacer(Modifier.width(4.dp))
+
         Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
             BasicTextField(
                 state = input,
@@ -123,8 +115,8 @@ fun AgentBar(
                     .fillMaxWidth()
                     .focusRequester(focusRequester)
                     .onFocusChanged { if (it.isFocused) onFocused() },
-                textStyle = style,
-                cursorBrush = SolidColor(g.fg),
+                textStyle = textStyle,
+                cursorBrush = SolidColor(DracoColors.onSurface),
                 lineLimits = TextFieldLineLimits.SingleLine,
                 keyboardOptions = KeyboardOptions(
                     capitalization = KeyboardCapitalization.None,
@@ -140,16 +132,16 @@ fun AgentBar(
                                 isListening -> "Listening…"
                                 isThinking -> "Thinking…"
                                 isSpeaking -> "Speaking…"
-                                else -> "Ask Draco…"
+                                else -> "Ask Draco"
                             }
                             val textColor = when {
-                                isListening && voicePartial.isNotBlank() -> g.fg
-                                isListening || isSpeaking -> g.accent
-                                else -> g.fgMuted
+                                isListening && voicePartial.isNotBlank() -> DracoColors.onSurface
+                                isListening || isSpeaking -> DracoColors.accent
+                                else -> DracoColors.onSurfaceVariant
                             }
                             Text(
                                 placeholder,
-                                style = style.copy(color = textColor),
+                                style = textStyle.copy(color = textColor),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -158,21 +150,20 @@ fun AgentBar(
                     }
                 },
             )
-            // While unfocused, catch tap (open composer) and long-press (bar menu) before BasicTextField consumes them.
+            // Keep unfocused tap opening the composer cleanly before BasicTextField consumes it.
             if (!composerOpen) {
                 Box(
                     Modifier
                         .matchParentSize()
-                        .combinedClickable(
+                        .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
                             onClick = onFocused,
-                            onLongClick = onLongPress,
                         ),
                 )
             }
         }
-        val activeColor = if (isListening || isSpeaking) g.accent else g.circle
+
         val ringAlpha = remember { mutableFloatStateOf(0f) }
         LaunchedEffect(isListening, voiceLevel) {
             if (!isListening || voiceLevel == null) {
@@ -185,59 +176,64 @@ fun AgentBar(
         }
         Box(
             Modifier
-                .size(32.dp)
+                .size(48.dp)
                 .clip(CircleShape)
                 .drawBehind {
-                    drawRect(if (isListening) activeColor.copy(alpha = 0.7f + ringAlpha.floatValue * 0.6f) else activeColor)
+                    when {
+                        isListening -> drawRect(DracoColors.primary.copy(alpha = (0.7f + ringAlpha.floatValue * 0.6f).coerceAtMost(1f)))
+                        isSpeaking -> drawRect(DracoColors.primary)
+                    }
                 }
                 .semantics {
                     role = Role.Button
                     contentDescription = when {
                         isListening -> "Stop listening"
                         isSpeaking -> "Stop speaking"
-                        else -> "Voice input. Long-press for Talk mode"
-                    }
-                    onClick {
-                        if (currentPhase == VoicePhase.Speaking) currentOnBargeIn() else currentOnMic()
-                        true
-                    }
-                    onLongClick("Start Talk mode") {
-                        currentOnTalkMode()
-                        true
+                        else -> "Voice input"
                     }
                 }
-                .pointerInput(Unit) {
-                    detectTapGestures(
-                        onTap = {
-                            if (currentPhase == VoicePhase.Speaking) currentOnBargeIn() else currentOnMic()
-                        },
-                        onLongPress = {
-                            currentOnTalkMode()
-                        },
-                    )
+                .clickable(role = Role.Button) {
+                    if (currentPhase == VoicePhase.Speaking) currentOnBargeIn() else currentOnMic()
                 },
             contentAlignment = Alignment.Center,
         ) {
             when {
                 isThinking -> CircularProgressIndicator(
-                    modifier = Modifier.size(16.dp),
+                    modifier = Modifier.size(20.dp),
                     strokeWidth = 2.dp,
-                    color = g.fg,
+                    color = DracoColors.onSurface,
                 )
                 isSpeaking -> Icon(
                     GlassIcons.Close,
                     contentDescription = null,
-                    tint = g.onAccent,
-                    modifier = Modifier.size(16.dp),
+                    tint = DracoColors.onPrimary,
+                    modifier = Modifier.size(20.dp),
                 )
-                isListening -> VoiceWaveform(levelFlow = voiceLevel, color = g.onAccent)
+                isListening -> VoiceWaveform(levelFlow = voiceLevel, color = DracoColors.onPrimary)
                 else -> Icon(
                     GlassIcons.Mic,
                     contentDescription = null,
-                    tint = g.fg,
-                    modifier = Modifier.size(18.dp),
+                    tint = DracoColors.onSurface,
+                    modifier = Modifier.size(20.dp),
                 )
             }
+        }
+
+        Box(
+            Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .background(DracoColors.primary)
+                .clickable(role = Role.Button, onClick = onTalkMode)
+                .semantics { contentDescription = "Start voice conversation" },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                GlassIcons.Waveform,
+                contentDescription = null,
+                tint = DracoColors.onPrimary,
+                modifier = Modifier.size(20.dp),
+            )
         }
     }
 }
@@ -275,48 +271,4 @@ private fun VoiceWaveform(levelFlow: StateFlow<Float>?, color: Color) {
                 }
             },
     )
-}
-
-/**
- * The drawer's light search pill: "Search apps…" (apps-only, no agent/spark button). Enter calls [onSubmit]
- * to open the top match.
- */
-@Composable
-fun SearchPill(
-    input: TextFieldState,
-    focusRequester: FocusRequester,
-    onSubmit: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val g = LocalGlass.current
-    val style = TextStyle(color = g.onLightCard, fontSize = 15.sp)
-    GlassPill(
-        modifier = modifier.fillMaxWidth(),
-        style = PillStyle.Light,
-        contentPadding = PaddingValues(horizontal = 14.dp),
-    ) {
-        Icon(GlassIcons.Search, contentDescription = null, tint = g.onLightCard.copy(alpha = 0.7f), modifier = Modifier.size(20.dp))
-        Spacer(Modifier.width(10.dp))
-        BasicTextField(
-            state = input,
-            modifier = Modifier.weight(1f).focusRequester(focusRequester),
-            textStyle = style,
-            cursorBrush = SolidColor(g.accent),
-            lineLimits = TextFieldLineLimits.SingleLine,
-            keyboardOptions = KeyboardOptions(
-                capitalization = KeyboardCapitalization.None,
-                autoCorrectEnabled = false,
-                imeAction = ImeAction.Go,
-            ),
-            onKeyboardAction = { onSubmit() },
-            decorator = { inner ->
-                Box {
-                    if (input.text.isEmpty()) {
-                        Text("Search apps…", style = style.copy(color = g.onLightCard.copy(alpha = 0.5f)), maxLines = 1)
-                    }
-                    inner()
-                }
-            },
-        )
-    }
 }

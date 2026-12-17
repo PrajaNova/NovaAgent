@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Draco Launcher</string>
+    <string name="app_name">Draco</string>
     <string name="accessibility_description">Lets Draco read what is on the screen and tap, type and scroll in other apps, only when you ask it to and approve each step. It never reads password fields or payment apps.</string>
 </resources>

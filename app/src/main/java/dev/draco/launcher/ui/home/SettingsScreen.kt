@@ -1,10 +1,9 @@
 package dev.draco.launcher.ui.home
 
 import android.widget.Toast
-import android.content.Intent
-import android.provider.Settings
 import dev.draco.launcher.voice.ListenSensitivity
 import dev.draco.launcher.voice.VoicePacing
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -53,8 +52,6 @@ import dev.draco.launcher.settings.LauncherSettings
 import dev.draco.launcher.settings.MAX_VOICE_SPEED
 import dev.draco.launcher.settings.MIN_VOICE_SPEED
 import dev.draco.launcher.settings.SettingsRepository
-import dev.draco.launcher.settings.Theme
-import dev.draco.launcher.ui.glass.Backdrop
 import dev.draco.launcher.ui.glass.GlassCard
 import dev.draco.launcher.ui.glass.GlassChip
 import dev.draco.launcher.ui.glass.PillButton
@@ -90,8 +87,7 @@ fun SettingsScreen(
         if (scrollToPhoneBrain > 0) phoneBrainRequester.bringIntoView()
     }
 
-    Box(Modifier.fillMaxSize()) {
-        Backdrop(settings.theme, settings.backgroundUri, Modifier.fillMaxSize())
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
         Column(
             Modifier
                 .fillMaxSize()
@@ -158,18 +154,6 @@ fun SettingsScreen(
             }
 
             SectionCard("Appearance") {
-                Text("Theme", color = g.fgMuted, fontSize = 12.sp)
-                Spacer(Modifier.height(6.dp))
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Theme.entries.forEach { t ->
-                        GlassChip(
-                            text = t.name.lowercase().replaceFirstChar { it.uppercase() },
-                            selected = settings.theme == t,
-                            onClick = { scope.launch { repo.setTheme(t) } },
-                        )
-                    }
-                }
-                Spacer(Modifier.height(12.dp))
                 Text("Font size", color = g.fgMuted, fontSize = 12.sp)
                 Spacer(Modifier.height(6.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -370,19 +354,6 @@ fun SettingsScreen(
                         }
                     }
                 }
-            }
-
-            SectionCard("Launcher") {
-                PillButton(
-                    text = "Set as default home app",
-                    onClick = {
-                        try {
-                            ctx.startActivity(Intent(Settings.ACTION_HOME_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                        } catch (_: Throwable) {
-                        }
-                    },
-                    primary = false,
-                )
             }
         }
     }

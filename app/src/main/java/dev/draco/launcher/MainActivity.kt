@@ -17,7 +17,6 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -40,16 +39,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Before the first frame: the theme the VM already holds (after recreation), else the GLASS default
-        // (dark bars), which is also what the first frame draws until settings load.
-        applyBarStyle(vm.state.value.settings.theme)
+        enableEdgeToEdge(SystemBarStyle.dark(TRANSPARENT), SystemBarStyle.dark(TRANSPARENT))
         setContent {
             val state by vm.state.collectAsState()
-            val theme = state.settings.theme
-            DisposableEffect(theme) {
-                applyBarStyle(theme)
-                onDispose {}
-            }
             var pendingPermissionTurnId by rememberSaveable { mutableStateOf<Long?>(null) }
             var lastAutoPromptedKey by rememberSaveable { mutableStateOf<String?>(null) }
             val permissionLauncher = rememberLauncherForActivityResult(
@@ -83,9 +75,7 @@ class MainActivity : ComponentActivity() {
                     phoneBrainScrollRequest++
                 }
             }
-            // Back on home is a no-op; screens register their own handlers after this one, which win.
-            BackHandler {}
-            DracoTheme(theme = theme, fontScale = state.settings.fontScale) {
+            DracoTheme(theme = Theme.BLACK, fontScale = state.settings.fontScale) {
                 if (showSettings) {
                     BackHandler { showSettings = false }
                     SettingsScreen(
@@ -105,8 +95,6 @@ class MainActivity : ComponentActivity() {
                         vm = vm,
                         voiceProvider = { AppGraph.voiceController },
                         voiceIfCreated = AppGraph::voiceControllerIfCreated,
-                        systemActions = AppGraph.systemActions,
-                        iconLoader = AppGraph.appIconLoader,
                         onOpenSettings = { showSettings = true },
                         newScan = AppGraph.attachments::newScan,
                         onRequestPermission = { turnId, permission ->
@@ -162,25 +150,6 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         AppGraph.onAppForeground()
-    }
-
-    override fun onNewIntent(intent: Intent) {
-        // Home while Draco was already in front (focused, not brought forward from another app),
-        // as Launcher3 does. Coming back from another app must not clear the thread (final-review I1).
-        val alreadyHome = hasWindowFocus() && (intent.flags and Intent.FLAG_ACTIVITY_BROUGHT_TO_FRONT) == 0
-        super.onNewIntent(intent)
-        if (intent.action == Intent.ACTION_MAIN && intent.hasCategory(Intent.CATEGORY_HOME)) {
-            showSettings = false
-            vm.onHomePressed(alreadyHome)
-        }
-    }
-
-    private fun applyBarStyle(theme: Theme) {
-        if (theme == Theme.LIGHT) {
-            enableEdgeToEdge(SystemBarStyle.light(TRANSPARENT, TRANSPARENT), SystemBarStyle.light(TRANSPARENT, TRANSPARENT))
-        } else {
-            enableEdgeToEdge(SystemBarStyle.dark(TRANSPARENT), SystemBarStyle.dark(TRANSPARENT))
-        }
     }
 }
 

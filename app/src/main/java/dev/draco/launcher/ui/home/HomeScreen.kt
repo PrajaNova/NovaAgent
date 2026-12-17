@@ -1,24 +1,14 @@
 package dev.draco.launcher.ui.home
 
 import android.Manifest
-import android.content.ActivityNotFoundException
-import android.content.Context
-import android.content.Intent
-import android.content.pm.PackageManager
-import android.provider.AlarmClock
-import android.provider.CalendarContract
-import android.text.format.DateFormat
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.core.content.ContextCompat
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.DragInteraction
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,6 +17,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -34,20 +25,19 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
-import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -56,53 +46,55 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.repeatOnLifecycle
-import dev.chrisbanes.haze.hazeSource
-import dev.chrisbanes.haze.rememberHazeState
 import dev.draco.launcher.agent.TurnAction
 import dev.draco.launcher.agent.exec.ContactOption
-import dev.draco.launcher.agent.exec.SystemActions
-import dev.draco.launcher.apps.AppEntry
-import dev.draco.launcher.apps.AppIconLoader
-import dev.draco.launcher.settings.MAX_FAVORITES
-import dev.draco.launcher.ui.glass.AppTile
-import dev.draco.launcher.ui.glass.Backdrop
 import dev.draco.launcher.ui.glass.GlassChip
-import dev.draco.launcher.ui.glass.GlassPill
 import dev.draco.launcher.ui.glass.GlassIcons
-import dev.draco.launcher.ui.glass.LocalAppIconLoader
-import dev.draco.launcher.ui.glass.LocalHazeState
+import dev.draco.launcher.ui.glass.GlassPill
+import dev.draco.launcher.ui.theme.DracoColors
+import dev.draco.launcher.ui.theme.DracoType
 import dev.draco.launcher.ui.theme.LocalGlass
 import dev.draco.launcher.voice.VoiceController
 import dev.draco.launcher.voice.VoicePhase
-import java.time.LocalDateTime
-import java.time.format.DateTimeFormatter
-import java.util.Locale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+
+private const val TEMPORARY_CHAT_PATH =
+    "M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H8l-4 3V6a2 2 0 0 1 2-2z"
+
+private val TemporaryChatStroke = Stroke(
+    width = 1.5f,
+    cap = StrokeCap.Round,
+    join = StrokeJoin.Round,
+    pathEffect = PathEffect.dashPathEffect(floatArrayOf(3.2f, 2.4f), 0f),
+)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -110,8 +102,6 @@ fun HomeScreen(
     vm: HomeViewModel,
     voiceProvider: () -> VoiceController,
     voiceIfCreated: () -> VoiceController? = { null },
-    systemActions: SystemActions,
-    iconLoader: AppIconLoader?,
     onOpenSettings: () -> Unit,
     onRequestPermission: (Long, String) -> Unit,
     newScan: () -> android.net.Uri,
@@ -122,7 +112,6 @@ fun HomeScreen(
     val focusRequester = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
-    val haze = rememberHazeState()
     var voice by remember { mutableStateOf(voiceIfCreated()) }
     val zeroLevel = remember { MutableStateFlow(0f) }
     val voicePhase = voice?.let { it.phase.collectAsState().value } ?: VoicePhase.Idle
@@ -133,13 +122,6 @@ fun HomeScreen(
     val voiceMessage = voice?.let { it.message.collectAsState().value }
     val talkBaseLong = remember(talkMode) {
         if (talkMode) state.thread.lastOrNull()?.turnId ?: 0L else 0L
-    }
-    var showTalkHint by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(state.settingsLoaded, state.settings.talkHintShown) {
-        if (state.settingsLoaded && !state.settings.talkHintShown) {
-            showTalkHint = true
-            vm.dismissTalkHint()
-        }
     }
 
     val micPermLauncher = rememberLauncherForActivityResult(
@@ -190,7 +172,6 @@ fun HomeScreen(
     }
 
     fun onTalkMode() {
-        showTalkHint = false
         keyboard?.hide()
         focusManager.clearFocus()
         ensureVoice().startTalkMode()
@@ -207,127 +188,89 @@ fun HomeScreen(
             input.clearText()
         }
     }
-    val menuOpen = state.menuFor != null
-    LaunchedEffect(state.drawerOpen, state.composerOpen, menuOpen) {
-        when {
-            // The menu sits at the bottom; drop the keyboard so it isn't hidden behind it.
-            menuOpen -> {
-                keyboard?.hide()
-                focusManager.clearFocus()
-            }
-            // Drawer or composer (again, after the menu closed): field focused, keyboard up.
-            state.drawerOpen || state.composerOpen -> {
-                try { focusRequester.requestFocus() } catch (_: IllegalStateException) {}
-                keyboard?.show()
-            }
-            else -> {
-                keyboard?.hide()
-                focusManager.clearFocus()
-            }
+    LaunchedEffect(state.composerOpen) {
+        if (state.composerOpen) {
+            try { focusRequester.requestFocus() } catch (_: IllegalStateException) {}
+            keyboard?.show()
+        } else {
+            keyboard?.hide()
+            focusManager.clearFocus()
         }
     }
     // Back while the keyboard is up is taken by the IME; treat the keyboard closing as leaving the composer.
     val imeVisible = WindowInsets.isImeVisible
     var imeWasVisible by remember { mutableStateOf(false) }
     LaunchedEffect(imeVisible) {
-        // Not while a menu is open: the menu hid the keyboard itself, the composer stays underneath.
-        if (imeWasVisible && !imeVisible && state.composerOpen && !menuOpen) vm.closeComposer()
+        if (imeWasVisible && !imeVisible && state.composerOpen) vm.closeComposer()
         imeWasVisible = imeVisible
     }
     BackHandler(enabled = state.thread.isNotEmpty() && !state.composerOpen) { vm.closeThread() }
-    BackHandler(enabled = state.drawerOpen) { vm.closeDrawer() }
     BackHandler(enabled = state.composerOpen) { vm.closeComposer() }
-    BackHandler(enabled = state.menuFor != null) { vm.dismissMenu() }
     BackHandler(enabled = talkMode) { voice?.endTalkMode() }
 
-    CompositionLocalProvider(LocalHazeState provides haze, LocalAppIconLoader provides iconLoader) {
-        Box(Modifier.fillMaxSize()) {
-            Backdrop(state.settings.theme, state.settings.backgroundUri, Modifier.fillMaxSize().hazeSource(haze))
-            Box(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
-                if (state.drawerOpen) {
-                    AppListScreen(
-                        state = state,
-                        input = input,
-                        focusRequester = focusRequester,
-                        onSubmit = vm::onSubmit,
-                        onSelectChip = vm::selectChip,
-                        onOpen = vm::openApp,
-                        onLongPress = vm::showMenu,
-                    )
-                } else {
-                    HomeContent(
-                        state = state,
-                        input = input,
-                        focusRequester = focusRequester,
-                        voicePhase = voicePhase,
-                        voicePartial = voicePartial,
-                        voiceLevel = voiceLevelFlow,
-                        voiceMessage = voiceMessage,
-                        showTalkHint = showTalkHint,
-                        onOpen = vm::openApp,
-                        onLongPressApp = vm::showMenu,
-                        onOpenComposer = vm::openComposer,
-                        onCloseComposer = vm::closeComposer,
-                        onSubmit = vm::onSubmit,
-                        onMic = ::onMicTap,
-                        onTalkMode = ::onTalkMode,
-                        onBargeIn = { voice?.bargeIn() },
-                        onLongPressBar = onOpenSettings,
-                        onCloseThread = {
-                            voice?.stop()
-                            vm.closeThread()
-                        },
-                        onRetry = vm::onRetry,
-                        onConfirm = vm::onConfirm,
-                        onCancelCard = vm::onCancelCard,
-                        onPickContact = vm::onPickContact,
-                        onRequestPermission = onRequestPermission,
-                        onOpenDrawer = vm::openDrawer,
-                        onSwipeDown = {
-                            vm.closeComposer()
-                            systemActions.expandNotifications()
-                        },
-                        onLongPress = onOpenSettings,
-                        onFailureAction = vm::onFailureAction,
-                        onOpenPhoneBrainSettings = vm::onOpenPhoneBrainSettings,
-                        attach = remember(vm) { AttachActions(newScan, vm::attach, vm::removeAttachment, vm::summariseAttachment) },
-                    )
-                }
-            }
-            state.menuFor?.let { app ->
-                val favorites = state.settings.favorites
-                AppMenu(
-                    app = app,
-                    isFavorite = app.id in favorites,
-                    canAddFavorite = favorites.size < MAX_FAVORITES,
-                    isHidden = app.id in state.settings.hidden,
-                    onDismiss = vm::dismissMenu,
-                    onToggleFavorite = vm::toggleFavorite,
-                    onToggleHidden = vm::toggleHidden,
-                    onAppInfo = vm::openInfo,
-                    onUninstall = vm::uninstall,
-                )
-            }
-            if (talkMode) {
-                TalkScreen(
-                    state = state,
-                    baseTurnId = talkBaseLong,
-                    voicePhase = voicePhase,
-                    voicePartial = voicePartial,
-                    voiceLevel = voiceLevelFlow,
-                    voiceOutputLevel = voiceOutputLevelFlow,
-                    voiceMessage = voiceMessage,
-                    onClose = { voice?.endTalkMode() },
-                    onBargeIn = { voice?.bargeIn() },
-                    onTapOrb = { voice?.tapMic() },
-                    onConfirm = vm::onConfirm,
-                    onCancelCard = vm::onCancelCard,
-                    onPickContact = vm::onPickContact,
-                    onRequestPermission = onRequestPermission,
-                    onRetry = vm::onRetry,
-                    onFailureAction = vm::onFailureAction,
-                )
-            }
+    Box(Modifier.fillMaxSize().background(DracoColors.surface)) {
+        if (state.thread.isEmpty()) {
+            Box(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(420.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            0f to Color.Transparent,
+                            0.5f to DracoColors.glowDeep.copy(alpha = 0.75f),
+                            1f to DracoColors.primary.copy(alpha = 0.35f),
+                        ),
+                    ),
+            )
+        }
+
+        Box(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
+            HomeContent(
+                state = state,
+                input = input,
+                focusRequester = focusRequester,
+                voicePhase = voicePhase,
+                voicePartial = voicePartial,
+                voiceLevel = voiceLevelFlow,
+                voiceMessage = voiceMessage,
+                onOpenSettings = onOpenSettings,
+                onOpenComposer = vm::openComposer,
+                onCloseComposer = vm::closeComposer,
+                onSubmit = vm::onSubmit,
+                onMic = ::onMicTap,
+                onTalkMode = ::onTalkMode,
+                onBargeIn = { voice?.bargeIn() },
+                onRetry = vm::onRetry,
+                onConfirm = vm::onConfirm,
+                onCancelCard = vm::onCancelCard,
+                onPickContact = vm::onPickContact,
+                onRequestPermission = onRequestPermission,
+                onFailureAction = vm::onFailureAction,
+                onOpenPhoneBrainSettings = vm::onOpenPhoneBrainSettings,
+                attach = remember(vm) { AttachActions(newScan, vm::attach, vm::removeAttachment, vm::summariseAttachment) },
+            )
+        }
+
+        if (talkMode) {
+            TalkScreen(
+                state = state,
+                baseTurnId = talkBaseLong,
+                voicePhase = voicePhase,
+                voicePartial = voicePartial,
+                voiceLevel = voiceLevelFlow,
+                voiceOutputLevel = voiceOutputLevelFlow,
+                voiceMessage = voiceMessage,
+                onClose = { voice?.endTalkMode() },
+                onBargeIn = { voice?.bargeIn() },
+                onTapOrb = { voice?.tapMic() },
+                onConfirm = vm::onConfirm,
+                onCancelCard = vm::onCancelCard,
+                onPickContact = vm::onPickContact,
+                onRequestPermission = onRequestPermission,
+                onRetry = vm::onRetry,
+                onFailureAction = vm::onFailureAction,
+            )
         }
     }
 }
@@ -341,35 +284,24 @@ private fun HomeContent(
     voicePartial: String,
     voiceLevel: StateFlow<Float>,
     voiceMessage: String?,
-    showTalkHint: Boolean,
-    onOpen: (AppEntry) -> Unit,
-    onLongPressApp: (AppEntry) -> Unit,
+    onOpenSettings: () -> Unit,
     onOpenComposer: () -> Unit,
     onCloseComposer: () -> Unit,
     onSubmit: () -> Unit,
     onMic: () -> Unit,
     onTalkMode: () -> Unit,
     onBargeIn: () -> Unit,
-    onLongPressBar: () -> Unit,
-    onCloseThread: () -> Unit,
     onRetry: (Long) -> Unit,
     onConfirm: (Long) -> Unit,
     onCancelCard: (Long) -> Unit,
     onPickContact: (Long, ContactOption) -> Unit,
     onRequestPermission: (Long, String) -> Unit,
-    onOpenDrawer: () -> Unit,
-    onSwipeDown: () -> Unit,
-    onLongPress: () -> Unit,
     onFailureAction: (TurnAction) -> Unit = {},
     onOpenPhoneBrainSettings: () -> Unit = {},
     attach: AttachActions,
 ) {
-    val up by rememberUpdatedState(onOpenDrawer)
-    val down by rememberUpdatedState(onSwipeDown)
-    val longPress by rememberUpdatedState(onLongPress)
     val composerOpen by rememberUpdatedState(state.composerOpen)
     val closeComposer by rememberUpdatedState(onCloseComposer)
-    val threshold = with(LocalDensity.current) { 56.dp.toPx() }
     val g = LocalGlass.current
     val listState = rememberLazyListState()
 
@@ -410,51 +342,15 @@ private fun HomeContent(
         Modifier
             .fillMaxSize()
             .pointerInput(Unit) {
-                detectTapGestures(
-                    onTap = { if (composerOpen) closeComposer() },
-                    onLongPress = { longPress() },
-                )
-            }
-            .pointerInput(Unit) {
-                var total = 0f
-                detectVerticalDragGestures(
-                    onDragStart = { total = 0f },
-                    onDragEnd = {
-                        if (total < -threshold) up() else if (total > threshold) down()
-                    },
-                ) { change, dy ->
-                    change.consume()
-                    total += dy
-                }
-            }
-            .padding(horizontal = 16.dp),
+                detectTapGestures(onTap = { if (composerOpen) closeComposer() })
+            },
     ) {
-        Spacer(Modifier.height(40.dp))
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.Top,
-        ) {
-            Clock(onTap = onCloseComposer, modifier = Modifier.weight(1f))
-            if (state.thread.isNotEmpty()) {
-                Box(
-                    Modifier
-                        .padding(top = 6.dp)
-                        .size(32.dp)
-                        .clip(CircleShape)
-                        .background(g.circle)
-                        .border(1.dp, g.circleBorder, CircleShape)
-                        .clickable(role = Role.Button, onClickLabel = "Close chat", onClick = onCloseThread),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(GlassIcons.Close, contentDescription = "Close chat", tint = g.fg, modifier = Modifier.size(16.dp))
-                }
-            }
-        }
+        TopBar(onOpenSettings = onOpenSettings)
+
         if (state.thread.isNotEmpty()) {
-            Spacer(Modifier.height(14.dp))
             LazyColumn(
                 state = listState,
-                modifier = Modifier.weight(1f).fillMaxWidth(),
+                modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 contentPadding = PaddingValues(vertical = 8.dp),
             ) {
@@ -486,28 +382,26 @@ private fun HomeContent(
             }
             Spacer(Modifier.height(8.dp))
         } else {
-            Spacer(Modifier.weight(1f))
-            if (state.favorites.isEmpty()) {
+            Box(
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp),
+                contentAlignment = Alignment.Center,
+            ) {
                 Text(
-                    "Swipe up for all apps.\nLong-press an app to add it to the dock.",
-                    fontSize = 14.sp,
-                    color = g.fgMuted,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 16.dp),
+                    "What can I help with?",
+                    style = DracoType.headlineLg,
+                    color = DracoColors.onSurface,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.semantics { heading() },
                 )
-            } else {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                    for (app in state.favorites) {
-                        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                            AppTile(app, { onOpen(app) }, { onLongPressApp(app) })
-                        }
-                    }
-                }
-                Spacer(Modifier.height(12.dp))
             }
         }
+
         if (voiceMessage != null) {
             GlassPill(
-                modifier = Modifier.padding(bottom = 8.dp),
+                modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 8.dp),
                 contentPadding = PaddingValues(horizontal = 14.dp),
             ) {
                 Text(voiceMessage, color = g.fgMuted, fontSize = 13.sp)
@@ -518,7 +412,7 @@ private fun HomeContent(
                 text = PHONE_BRAIN_NUDGE,
                 selected = false,
                 onClick = onOpenPhoneBrainSettings,
-                modifier = Modifier.padding(start = 4.dp, bottom = 8.dp),
+                modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 8.dp),
             )
         }
         var attachMenu by remember { mutableStateOf(false) }
@@ -527,7 +421,7 @@ private fun HomeContent(
             menuOpen = attachMenu,
             onMenuClose = { attachMenu = false },
             actions = attach,
-            modifier = Modifier.padding(start = 4.dp, bottom = 8.dp),
+            modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 8.dp),
         )
         AgentBar(
             onAttach = { attachMenu = !attachMenu },
@@ -537,78 +431,95 @@ private fun HomeContent(
             onFocused = onOpenComposer,
             onSubmit = onSubmit,
             onMic = onMic,
-            onLongPress = onLongPressBar,
             voicePhase = voicePhase,
             voicePartial = voicePartial,
             voiceLevel = voiceLevel,
             onTalkMode = onTalkMode,
             onBargeIn = onBargeIn,
-            modifier = Modifier.padding(bottom = if (showTalkHint) 0.dp else 12.dp),
+            modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 16.dp),
         )
-        if (showTalkHint) {
-            Text(
-                "Long-press the mic to talk",
-                color = g.fgMuted,
-                fontSize = 11.sp,
-                modifier = Modifier
-                    .align(Alignment.CenterHorizontally)
-                    .padding(top = 4.dp, bottom = 10.dp),
-            )
-        }
     }
 }
 
-/** Large clock (tap → alarms) and date (tap → calendar). Refreshes on the minute while started. */
 @Composable
-private fun Clock(onTap: () -> Unit, modifier: Modifier = Modifier) {
-    val context = LocalContext.current
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    var now by remember { mutableStateOf(LocalDateTime.now()) }
-    LaunchedEffect(lifecycle) {
-        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            while (true) {
-                now = LocalDateTime.now()
-                delay(60_000L - System.currentTimeMillis() % 60_000L)
+private fun TopBar(onOpenSettings: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .clickable(enabled = false, role = Role.Button, onClick = {}),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                GlassIcons.Menu,
+                contentDescription = "Open menu",
+                tint = DracoColors.onSurface,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+        Spacer(Modifier.width(4.dp))
+        Row(
+            Modifier
+                .defaultMinSize(minHeight = 48.dp)
+                .clip(RoundedCornerShape(50))
+                .clickable(enabled = false, role = Role.Button, onClick = {})
+                .padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text("Draco", style = DracoType.titleMd, color = DracoColors.onSurface)
+            Text("Auto", style = DracoType.titleMd, color = DracoColors.onSurfaceVariant)
+            Icon(
+                GlassIcons.ChevronDown,
+                contentDescription = null,
+                tint = DracoColors.onSurfaceVariant,
+                modifier = Modifier.size(16.dp),
+            )
+        }
+        Spacer(Modifier.weight(1f))
+        Box(
+            Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .clickable(enabled = false, role = Role.Button, onClick = {})
+                .semantics { contentDescription = "Temporary chat" },
+            contentAlignment = Alignment.Center,
+        ) {
+            TemporaryChatIcon(tint = DracoColors.onSurface, modifier = Modifier.size(20.dp))
+        }
+        Box(
+            Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .clickable(role = Role.Button, onClick = onOpenSettings)
+                .semantics { contentDescription = "Account and settings" },
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                Modifier
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .background(DracoColors.primary),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("D", style = DracoType.labelLg, color = DracoColors.onPrimary)
             }
         }
     }
-    val timeFmt = remember(now) {
-        DateTimeFormatter.ofPattern(if (DateFormat.is24HourFormat(context)) "HH:mm" else "h:mm a", Locale.getDefault())
-    }
-    val dateFmt = remember { DateTimeFormatter.ofPattern("EEEE, MMM d", Locale.getDefault()) }
-    val g = LocalGlass.current
-    val noRipple = remember { MutableInteractionSource() }
-    Column(modifier) {
-        Text(
-            now.format(timeFmt),
-            fontSize = 52.sp,
-            lineHeight = 56.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = g.fg,
-            modifier = Modifier.clickable(noRipple, indication = null) {
-                onTap()
-                context.tryStart(Intent(AlarmClock.ACTION_SHOW_ALARMS))
-            },
-        )
-        Text(
-            now.format(dateFmt),
-            fontSize = 22.sp,
-            fontWeight = FontWeight.Medium,
-            color = g.fg.copy(alpha = 0.85f),
-            modifier = Modifier.clickable(noRipple, indication = null) {
-                onTap()
-                val uri = CalendarContract.CONTENT_URI.buildUpon()
-                    .appendPath("time").appendPath(System.currentTimeMillis().toString()).build()
-                context.tryStart(Intent(Intent.ACTION_VIEW, uri))
-            },
-        )
-    }
 }
 
-private fun Context.tryStart(intent: Intent) {
-    try {
-        startActivity(intent)
-    } catch (_: ActivityNotFoundException) {
-    } catch (_: SecurityException) {
+@Composable
+private fun TemporaryChatIcon(tint: Color, modifier: Modifier = Modifier) {
+    val path = remember { PathParser().parsePathString(TEMPORARY_CHAT_PATH).toPath() }
+    Canvas(modifier) {
+        scale(scaleX = size.width / 24f, scaleY = size.height / 24f, pivot = Offset.Zero) {
+            drawPath(path = path, color = tint, style = TemporaryChatStroke)
+        }
     }
 }

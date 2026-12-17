@@ -53,6 +53,7 @@ import dev.draco.launcher.ui.chat.MdBlockList
 import dev.draco.launcher.ui.glass.GlassCard
 import dev.draco.launcher.ui.glass.GlassIcons
 import dev.draco.launcher.ui.glass.GlassPill
+import dev.draco.launcher.ui.theme.DracoColors
 import dev.draco.launcher.ui.theme.LocalGlass
 import dev.draco.launcher.voice.VoicePhase
 import kotlinx.coroutines.flow.StateFlow
@@ -128,7 +129,7 @@ fun TalkScreen(
     Box(
         Modifier
             .fillMaxSize()
-            .background(g.hazeBase.copy(alpha = 0.72f))
+            .background(DracoColors.surface)
             .interruptTarget(enabled = tapToInterrupt && !actionableCardVisible, interactionSource = noRipple, onClick = onBargeIn)
             .systemBarsPadding()
             .padding(horizontal = 20.dp, vertical = 16.dp),

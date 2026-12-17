@@ -19,28 +19,24 @@ val Teal = Color(0xFF1F6F78)
 
 /**
  * Colours for the glass components (spec §6A). [card] is the dark panel, [lightCard] the light pill used for
- * the search field, chips and the typed request. [blur] is true only for GLASS.
+ * the search field, chips and the typed request.
  */
 @Immutable
 data class GlassTokens(
-    val blur: Boolean,
     val card: Color,
     val cardBorder: Color,
     val lightCard: Color,
     val onLightCard: Color,
     val fg: Color,
     val fgMuted: Color,
-    /** Fill of an icon circle sitting on a card or the backdrop. */
+    /** Fill of an icon circle sitting on a card. */
     val circle: Color,
     val circleBorder: Color,
     val accent: Color = Teal,
     val onAccent: Color = Color.White,
-    /** Opaque colour behind the blur, close to the backdrop's average. */
-    val hazeBase: Color = Color(0xFF0E1417),
 )
 
 private val GlassDark = GlassTokens(
-    blur = true,
     card = Color(0xFF1E2226).copy(alpha = 0.55f),
     cardBorder = Color.White.copy(alpha = 0.15f),
     lightCard = Color.White.copy(alpha = 0.85f),
@@ -52,7 +48,6 @@ private val GlassDark = GlassTokens(
 )
 
 private val BlackTokens = GlassTokens(
-    blur = false,
     card = Color(0xFF121212),
     cardBorder = Color.White.copy(alpha = 0.10f),
     lightCard = Color(0xFF1E1E1E),
@@ -61,11 +56,9 @@ private val BlackTokens = GlassTokens(
     fgMuted = Color.White.copy(alpha = 0.6f),
     circle = Color(0xFF1E1E1E),
     circleBorder = Color.White.copy(alpha = 0.12f),
-    hazeBase = Color.Black,
 )
 
 private val LightTokens = GlassTokens(
-    blur = false,
     card = Color.White.copy(alpha = 0.72f),
     cardBorder = Color.Black.copy(alpha = 0.08f),
     lightCard = Color.White,
@@ -74,7 +67,6 @@ private val LightTokens = GlassTokens(
     fgMuted = Color(0xFF14181B).copy(alpha = 0.6f),
     circle = Color.Black.copy(alpha = 0.05f),
     circleBorder = Color.Black.copy(alpha = 0.12f),
-    hazeBase = Color(0xFFDDE4E6),
 )
 
 fun glassTokens(theme: Theme): GlassTokens = when (theme) {
