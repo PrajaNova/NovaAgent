@@ -71,6 +71,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -104,6 +105,7 @@ private val TemporaryChatStroke = Stroke(
 @Composable
 fun HomeScreen(
     vm: HomeViewModel,
+    phoneBrain: PhoneBrainSettings,
     voiceProvider: () -> VoiceController,
     voiceIfCreated: () -> VoiceController? = { null },
     onOpenSettings: () -> Unit,
@@ -220,6 +222,7 @@ fun HomeScreen(
         Box(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
             HomeContent(
                 state = state,
+                phoneBrain = phoneBrain,
                 input = input,
                 focusRequester = focusRequester,
                 voicePhase = voicePhase,
@@ -282,6 +285,7 @@ fun HomeScreen(
 @Composable
 private fun HomeContent(
     state: HomeUiState,
+    phoneBrain: PhoneBrainSettings,
     input: TextFieldState,
     focusRequester: FocusRequester,
     voicePhase: VoicePhase,
@@ -362,10 +366,15 @@ private fun HomeContent(
                 detectTapGestures(onTap = { if (composerOpen) closeComposer() })
             },
     ) {
+        val streamRunning = (state.card as? AgentCard.Stream)?.let { it.running && it.toolCard == null } == true
+        val replyRunning = state.card is AgentCard.Working || streamRunning
         TopBar(
             hasThread = state.thread.isNotEmpty(),
+            replyRunning = replyRunning,
+            phoneBrain = phoneBrain,
             onNewChat = onNewChat,
             onOpenSettings = onOpenSettings,
+            onOpenPhoneBrainSettings = onOpenPhoneBrainSettings,
         )
 
         val latestAgentTurnId = (state.thread.lastOrNull { it is ThreadItem.AgentItem } as? ThreadItem.AgentItem)?.turnId
@@ -458,8 +467,6 @@ private fun HomeContent(
             actions = attach,
             modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 8.dp),
         )
-        val streamRunning = (state.card as? AgentCard.Stream)?.let { it.running && it.toolCard == null } == true
-        val replyRunning = state.card is AgentCard.Working || streamRunning
         val canStopReply = (state.card as? AgentCard.Working)?.canStop ?: streamRunning
         AgentBar(
             onAttach = { attachMenu = !attachMenu },
@@ -485,9 +492,13 @@ private fun HomeContent(
 @Composable
 private fun TopBar(
     hasThread: Boolean,
+    replyRunning: Boolean,
+    phoneBrain: PhoneBrainSettings,
     onNewChat: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenPhoneBrainSettings: () -> Unit,
 ) {
+    var modelMenuOpen by remember { mutableStateOf(false) }
     Row(
         Modifier
             .fillMaxWidth()
@@ -509,22 +520,38 @@ private fun TopBar(
             )
         }
         Spacer(Modifier.width(4.dp))
-        Row(
-            Modifier
-                .defaultMinSize(minHeight = 48.dp)
-                .clip(RoundedCornerShape(50))
-                .clickable(enabled = false, role = Role.Button, onClick = {})
-                .padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Text("Draco", style = DracoType.titleMd, color = DracoColors.onSurface)
-            Text("Auto", style = DracoType.titleMd, color = DracoColors.onSurfaceVariant)
-            Icon(
-                GlassIcons.ChevronDown,
-                contentDescription = null,
-                tint = DracoColors.onSurfaceVariant,
-                modifier = Modifier.size(16.dp),
+        Box {
+            Row(
+                Modifier
+                    .defaultMinSize(minHeight = 48.dp)
+                    .clip(RoundedCornerShape(50))
+                    .clickable(
+                        role = Role.Button,
+                        onClickLabel = if (modelMenuOpen) "Close model menu" else "Open model menu",
+                        onClick = { modelMenuOpen = !modelMenuOpen },
+                    )
+                    .semantics {
+                        stateDescription = if (modelMenuOpen) "Expanded" else "Collapsed"
+                    }
+                    .padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text("Draco", style = DracoType.titleMd, color = DracoColors.onSurface)
+                Text("Auto", style = DracoType.titleMd, color = DracoColors.onSurfaceVariant)
+                Icon(
+                    GlassIcons.ChevronDown,
+                    contentDescription = null,
+                    tint = DracoColors.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+            ModelPickerMenu(
+                expanded = modelMenuOpen,
+                onDismiss = { modelMenuOpen = false },
+                phoneBrain = phoneBrain,
+                replyRunning = replyRunning,
+                onOpenPhoneBrainSettings = onOpenPhoneBrainSettings,
             )
         }
         Spacer(Modifier.weight(1f))

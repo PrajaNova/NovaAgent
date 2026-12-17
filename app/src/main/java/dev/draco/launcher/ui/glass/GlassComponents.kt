@@ -126,6 +126,12 @@ fun GlassChip(text: String, selected: Boolean, onClick: () -> Unit, modifier: Mo
 object GlassIcons {
     val Menu: ImageVector = strokeIcon("M4,6 H20 M4,12 H20 M4,18 H20")
     val ChevronDown: ImageVector = strokeIcon("M6,9 L12,15 L18,9")
+    val Download: ImageVector = strokeIcon(
+        "M12,4 V15 M7,10 L12,15 L17,10 M4,16 V19 A2,2 0 0,0 6,21 H18 A2,2 0 0,0 20,19 V16",
+    )
+    val Tune: ImageVector = strokeIcon(
+        "M4,6 H12 M16,4 V8 M16,6 H20 M4,12 H8 M8,10 V14 M12,12 H20 M4,18 H10 M14,16 V20 M14,18 H20",
+    )
     val Mic: ImageVector = strokeIcon(
         "M9,5 A3,3 0 0,1 15,5 V12 A3,3 0 0,1 9,12 Z M19,10 V12 A7,7 0 0,1 5,12 V10 M12,19 V22 M8,22 H16",
     )
