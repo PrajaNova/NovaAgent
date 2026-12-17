@@ -120,6 +120,8 @@ fun HomeScreen(
     voiceProvider: () -> VoiceController,
     voiceIfCreated: () -> VoiceController? = { null },
     onOpenSettings: () -> Unit,
+    onOpenModels: () -> Unit = {},
+    onOpenModelSettings: (String) -> Unit = {},
     onRequestPermission: (Long, String) -> Unit,
     newScan: () -> android.net.Uri,
 ) {
@@ -287,6 +289,8 @@ fun HomeScreen(
                 voiceMessage = voiceMessage,
                 onOpenMenu = { openOverlay(HomeOverlay.Sidebar) },
                 onOpenSettings = onOpenSettings,
+                onOpenModels = onOpenModels,
+                onOpenModelSettings = onOpenModelSettings,
                 onNewChat = startNewChat,
                 onOpenComposer = vm::openComposer,
                 onCloseComposer = vm::closeComposer,
@@ -392,6 +396,8 @@ private fun HomeContent(
     voiceMessage: String?,
     onOpenMenu: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenModels: () -> Unit = {},
+    onOpenModelSettings: (String) -> Unit = {},
     onNewChat: () -> Unit,
     onOpenComposer: () -> Unit,
     onCloseComposer: () -> Unit,
@@ -496,7 +502,8 @@ private fun HomeContent(
             onOpenMenu = onOpenMenu,
             onNewChat = onNewChat,
             onOpenSettings = onOpenSettings,
-            onOpenPhoneBrainSettings = onOpenPhoneBrainSettings,
+            onOpenModels = onOpenModels,
+            onOpenModelSettings = onOpenModelSettings,
         )
 
         val latestAgentTurnId = (state.thread.lastOrNull { it is ThreadItem.AgentItem } as? ThreadItem.AgentItem)?.turnId
@@ -667,7 +674,8 @@ private fun TopBar(
     onOpenMenu: () -> Unit,
     onNewChat: () -> Unit,
     onOpenSettings: () -> Unit,
-    onOpenPhoneBrainSettings: () -> Unit,
+    onOpenModels: () -> Unit,
+    onOpenModelSettings: (String) -> Unit,
 ) {
     val hasThread = thread.isNotEmpty()
     var modelMenuOpen by remember { mutableStateOf(false) }
@@ -723,7 +731,8 @@ private fun TopBar(
                 onDismiss = { modelMenuOpen = false },
                 phoneBrain = phoneBrain,
                 replyRunning = replyRunning,
-                onOpenPhoneBrainSettings = onOpenPhoneBrainSettings,
+                onOpenModels = onOpenModels,
+                onOpenModelSettings = onOpenModelSettings,
             )
         }
         Spacer(Modifier.weight(1f))

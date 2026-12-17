@@ -310,6 +310,16 @@ object GlassIcons {
         "M4,6 H20 M9,6 V4 A1,1 0 0,1 10,3 H14 A1,1 0 0,1 15,4 V6 " +
             "M6.5,6 V19 A2,2 0 0,0 8.5,21 H15.5 A2,2 0 0,0 17.5,19 V6 M10,10 V17 M14,10 V17",
     )
+    val ArrowBack: ImageVector = strokeIcon("M19,12 H5 M11,6 L5,12 L11,18")
+    val Visibility: ImageVector = strokeIcon(
+        "M2,12 C4.8,7.2 8.2,5.5 12,5.5 C15.8,5.5 19.2,7.2 22,12 C19.2,16.8 15.8,18.5 12,18.5 C8.2,18.5 4.8,16.8 2,12 Z " +
+            "M15,12 A3,3 0 1,1 9,12 A3,3 0 1,1 15,12",
+    )
+    val VisibilityOff: ImageVector = strokeIcon(
+        "M9.9,5.8 C10.6,5.6 11.3,5.5 12,5.5 C15.8,5.5 19.2,7.2 22,12 C21.2,13.4 20.3,14.6 19.3,15.6 " +
+            "M16.3,17.5 C15.0,18.2 13.5,18.5 12,18.5 C8.2,18.5 4.8,16.8 2,12 C3.1,10.1 4.4,8.6 5.9,7.5 " +
+            "M9.9,9.9 A3,3 0 0,0 14.1,14.1 M3,3 L21,21",
+    )
 
     private fun icon(path: String): ImageVector =
         ImageVector.Builder(defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f)
