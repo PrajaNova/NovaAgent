@@ -86,7 +86,7 @@ Still to do, in order (model: Gemma 4 E2B, decided 2026-12-16):
    - Words like "read" also offer the file tools, which fill the prompt and push out the screen tools.
    - After reading a screen, later requests in that chat need a card even to open an app.
    - E2B once said it had tapped something when the tap had failed, so code must check each step.
-3. ~~Task loop.~~ **Built 2026-12-16** as `use_app` + `brain/ScreenTask.kt` ([design](../superpowers/specs/2026-12-16-screen-task-mode-design.md)): one approval per task, own short prompt, 15-step limit, risky taps ask again. On the phone with Gemma 4 E2B:
+3. ~~Task loop.~~ **Built 2026-12-16** as `use_app` + `brain/ScreenTask.kt`: one approval per task, own short prompt, 15-step limit, risky taps ask again. On the phone with Gemma 4 E2B:
    - Works: open Calculator and tap 5 (one approval, one tap, then it finishes).
    - Not reliable: tasks that need several right choices. "12 plus 7" never pressed +, and "open Settings, tap Display" tapped the wrong item.
    - Not tried on the phone: the second approval for send, pay or delete.

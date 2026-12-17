@@ -2,13 +2,13 @@
 
 NovaAgent is a standalone Android app (Kotlin, Compose), no longer a launcher. The design is Stitch project `5691860027293433438`.
 
-The app was called Draco before. The designs still say "Draco": always write "NovaAgent" in the app. The logo is `docs/logo.jpg` (Stitch file `node_16665601965545526378`; the download script doesn't fetch it).
+The app was called Draco before. The designs still say "Draco": always write "NovaAgent" in the app. The logo is `designs/logo.jpg` (Stitch file `node_16665601965545526378`; the download script doesn't fetch it).
 
 ## Building a screen
 1. **Always download the screen again right before building it.** The owner keeps changing the design, so never build from an older copy:
    `python3 scripts/stitch-dl.py 5` (screen number such as `5` or `7e`; no number downloads all). Files go to the `designs/` folder, which is local only (git ignores it; never commit it), with the design system in `designs/design.md`. Read designs only from there, and never edit them by hand: change them in Stitch and download again.
 2. If the new copy changes a screen that is already built, update that screen too.
-3. Work on one screen at a time, on the `draco-app` branch. No worktrees.
+3. Work on one screen at a time. No worktrees.
 4. `agy` writes the code. Claude writes the brief, reviews, builds, and tests on the phone.
 5. Test on the phone first. Unit tests come later, when the owner asks.
 

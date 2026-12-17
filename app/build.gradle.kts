@@ -85,7 +85,7 @@ kotlin {
 }
 
 // sherpa-onnx AAR: not committed. fetchSherpaAar downloads it and verifies the size + SHA-256
-// pinned in gradle/sherpa-aar.properties (shared with scripts/fetch-sherpa-aar.sh).
+// pinned in gradle/sherpa-aar.properties.
 val sherpaProps = Properties().apply {
     rootProject.file("gradle/sherpa-aar.properties").inputStream().use { load(it) }
 }

@@ -32,7 +32,7 @@ Goal: Gemma 4 E2B operating the apps on the phone.
 | 09 | [Scheduled tasks](09-scheduled-and-triggered-tasks.md) (times only) | an overnight run, a reboot |
 | 22 | [Create files](22-create-files.md) | `create_file` |
 | 23 | [Tool review vs AnythingLLM Mobile](23-tool-review-vs-anythingllm-mobile.md) | `fetch_page` |
-| 25 | [Attach photos, files and scans](../superpowers/specs/2026-12-17-attachments-design.md) | Scan paper (camera), real paper and handwriting, scans of several pages |
+| 25 | Attach photos, files and scans | Scan paper (camera), real paper and handwriting, scans of several pages |
 
 ## Dropped (2026-12-16)
 

@@ -9,7 +9,7 @@ What the app does today, what is only a screen so far, and what comes next. Desi
 - Model settings, a model picker, and a memory check before a model loads.
 - Chat history with search, and sharing a chat.
 - [Memory](docs/features/07-memory-from-user-words.md) of facts you tell it, which you can view and delete.
-- [Attachments](docs/superpowers/specs/2026-12-17-attachments-design.md): ask about photos, files and scanned paper. Photos and scans need a model that can see, such as Gemma 4 E2B.
+- Attachments: ask about photos, files and scanned paper. Photos and scans need a model that can see, such as Gemma 4 E2B.
 
 ### Voice
 - Speech recognition on the phone (Whisper), in English and Hindi.

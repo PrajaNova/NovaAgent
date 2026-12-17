@@ -1,5 +1,3 @@
-<p align="center"><img src="docs/logo.jpg" alt="NovaAgent logo" width="160"></p>
-
 # NovaAgent
 
 A private AI assistant for Android. The language model and the speech recognition run on the phone itself, and the assistant can use the phone for you: open apps, set alarms, read files, draft messages and more.
@@ -58,7 +56,7 @@ Create a `.env` file in the project root. Git ignores it; never commit it.
 | `.../ui/` | Compose screens and theme |
 | `app/src/main/assets/skills/` | Skills, as text files |
 | `designs/` | Screens downloaded from Stitch with `scripts/stitch-dl.py`. Local only, not in git |
-| `docs/` | Feature designs, plans and specs |
+| `docs/features/` | Feature designs and build order |
 
 Built with Kotlin, Jetpack Compose, LiteRT-LM, sherpa-onnx and Room.
 
@@ -68,4 +66,4 @@ Read [AGENTS.md](AGENTS.md) first: it has the rules for designs, code and testin
 
 ## Third-party material
 
-Four skills (`documents`, `messaging`, `research`, `summarize_content`) are adapted from [Mika](https://github.com/wangzan101/Mika), Apache-2.0. Its licence and notice are in [docs/licenses/mika](docs/licenses/mika).
+Four skills (`documents`, `messaging`, `research`, `summarize_content`) are adapted from [Mika](https://github.com/wangzan101/Mika), Copyright 2026 wangzan101, Apache-2.0. Include its licence and notice with any copy of the app you share.
