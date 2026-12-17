@@ -132,6 +132,31 @@ object GlassIcons {
     val Tune: ImageVector = strokeIcon(
         "M4,6 H12 M16,4 V8 M16,6 H20 M4,12 H8 M8,10 V14 M12,12 H20 M4,18 H10 M14,16 V20 M14,18 H20",
     )
+    val Shelves: ImageVector = strokeIcon(
+        "M4,3 V21 M20,3 V21 M4,10 H20 M4,18 H20 M7,10 V5 H11 V10 M13,18 V13 H17 V18",
+    )
+    val SupportAgent: ImageVector = strokeIcon(
+        "M4,12 A8,8 0 0,1 20,12 " +
+            "M3,12 H5.5 V17 H3 A1,1 0 0,1 2,16 V13 A1,1 0 0,1 3,12 Z " +
+            "M18.5,12 H21 A1,1 0 0,1 22,13 V16 A1,1 0 0,1 21,17 H18.5 Z " +
+            "M20,17 V18.5 A2.5,2.5 0 0,1 17.5,21 H12 " +
+            "M16,13 A4,4 0 1,1 8,13 A4,4 0 1,1 16,13 " +
+            "M10.5,12.5 V12.7 M13.5,12.5 V12.7",
+    )
+    val Schedule: ImageVector = strokeIcon(
+        "M21,12 A9,9 0 1,1 3,12 A9,9 0 1,1 21,12 M12,7 V12 L15.5,14.5",
+    )
+    val FilterList: ImageVector = strokeIcon("M3,6 H21 M6,12 H18 M10,18 H14")
+    val Settings: ImageVector = strokeIcon(
+        "M10.5,2.5 H13.5 L14.0,5.1 L15.9,5.9 L17.6,4.3 L19.7,6.4 L18.1,8.1 L18.9,10.0 " +
+            "L21.5,10.5 V13.5 L18.9,14.0 L18.1,15.9 L19.7,17.6 L17.6,19.7 L15.9,18.1 L14.0,18.9 " +
+            "L13.5,21.5 H10.5 L10.0,18.9 L8.1,18.1 L6.4,19.7 L4.3,17.6 L5.9,15.9 L5.1,14.0 " +
+            "L2.5,13.5 V10.5 L5.1,10.0 L5.9,8.1 L4.3,6.4 L6.4,4.3 L8.1,5.9 L10.0,5.1 Z " +
+            "M15,12 A3,3 0 1,1 9,12 A3,3 0 1,1 15,12",
+    )
+    val ChatBubble: ImageVector = strokeIcon(
+        "M6,4 H19 A2,2 0 0,1 21,6 V16 A2,2 0 0,1 19,18 H8 L4,21 V6 A2,2 0 0,1 6,4 Z",
+    )
     val Mic: ImageVector = strokeIcon(
         "M9,5 A3,3 0 0,1 15,5 V12 A3,3 0 0,1 9,12 Z M19,10 V12 A7,7 0 0,1 5,12 V10 M12,19 V22 M8,22 H16",
     )

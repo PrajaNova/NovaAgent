@@ -4,6 +4,11 @@ import android.Manifest
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -56,6 +61,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
@@ -69,8 +75,10 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
@@ -102,6 +110,8 @@ private val TemporaryChatStroke = Stroke(
     pathEffect = PathEffect.dashPathEffect(floatArrayOf(3.2f, 2.4f), 0f),
 )
 
+private enum class HomeOverlay { None, Sidebar, Search }
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HomeScreen(
@@ -121,6 +131,37 @@ fun HomeScreen(
     val keyboard = LocalSoftwareKeyboardController.current
     var voice by remember { mutableStateOf(voiceIfCreated()) }
     var readingTurnId by remember { mutableStateOf<Long?>(null) }
+    var overlay by rememberSaveable { mutableStateOf(HomeOverlay.None) }
+    var mode by rememberSaveable { mutableStateOf<ComposerMode?>(null) }
+    val chats = remember(state.thread) {
+        val firstTitle = state.thread
+            .firstNotNullOfOrNull { (it as? ThreadItem.UserMsg)?.text }
+            ?.replace(Regex("\\s+"), " ")
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+        if (firstTitle != null) listOf(ChatEntry(title = firstTitle, dateLabel = "Today")) else emptyList()
+    }
+    val startNewChat: () -> Unit = {
+        mode = null
+        voice?.stop()
+        vm.closeThread()
+    }
+    fun openOverlay(next: HomeOverlay) {
+        if (next != HomeOverlay.Search) keyboard?.hide()
+        focusManager.clearFocus()
+        if (state.composerOpen) vm.closeComposer()
+        overlay = next
+    }
+    fun closeSearchToSidebar() {
+        keyboard?.hide()
+        focusManager.clearFocus()
+        overlay = HomeOverlay.Sidebar
+    }
+    fun closeOverlay() {
+        keyboard?.hide()
+        focusManager.clearFocus()
+        overlay = HomeOverlay.None
+    }
     val zeroLevel = remember { MutableStateFlow(0f) }
     val voicePhase = voice?.let { it.phase.collectAsState().value } ?: VoicePhase.Idle
     val voicePartial = voice?.let { it.partial.collectAsState().value } ?: ""
@@ -201,7 +242,7 @@ fun HomeScreen(
         if (state.composerOpen) {
             try { focusRequester.requestFocus() } catch (_: IllegalStateException) {}
             keyboard?.show()
-        } else {
+        } else if (overlay != HomeOverlay.Search) {
             keyboard?.hide()
             focusManager.clearFocus()
         }
@@ -215,27 +256,38 @@ fun HomeScreen(
     }
     BackHandler(enabled = state.thread.isNotEmpty() && !state.composerOpen) { vm.closeThread() }
     BackHandler(enabled = state.composerOpen) { vm.closeComposer() }
+    BackHandler(enabled = overlay == HomeOverlay.Sidebar) { closeOverlay() }
+    BackHandler(enabled = overlay == HomeOverlay.Search) { closeSearchToSidebar() }
     BackHandler(enabled = talkMode) { voice?.endTalkMode() }
 
     Box(Modifier.fillMaxSize().background(DracoColors.surface)) {
         DracoGlow(Modifier.align(Alignment.BottomCenter))
 
-        Box(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
+        val overlayOpen = overlay != HomeOverlay.None
+        Box(
+            Modifier
+                .fillMaxSize()
+                .systemBarsPadding()
+                .imePadding()
+                .focusProperties { canFocus = !overlayOpen }
+                .then(if (overlayOpen) Modifier.clearAndSetSemantics { hideFromAccessibility() } else Modifier),
+        ) {
             HomeContent(
                 state = state,
                 phoneBrain = phoneBrain,
                 input = input,
                 focusRequester = focusRequester,
+                mode = mode,
+                onModeChange = { mode = it },
+                overlayOpen = overlayOpen,
                 talkMode = talkMode,
                 voicePhase = voicePhase,
                 voicePartial = voicePartial,
                 voiceLevel = voiceLevelFlow,
                 voiceMessage = voiceMessage,
+                onOpenMenu = { openOverlay(HomeOverlay.Sidebar) },
                 onOpenSettings = onOpenSettings,
-                onNewChat = {
-                    voice?.stop()
-                    vm.closeThread()
-                },
+                onNewChat = startNewChat,
                 onOpenComposer = vm::openComposer,
                 onCloseComposer = vm::closeComposer,
                 onSubmit = vm::onSubmit,
@@ -258,6 +310,46 @@ fun HomeScreen(
                     voice?.stop()
                 },
                 attach = remember(vm) { AttachActions(newScan, vm::attach, vm::removeAttachment, vm::summariseAttachment) },
+            )
+        }
+
+        AnimatedVisibility(
+            visible = overlay == HomeOverlay.Sidebar,
+            enter = slideInHorizontally(
+                animationSpec = tween(durationMillis = 220, easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)),
+                initialOffsetX = { -it },
+            ),
+            exit = slideOutHorizontally(
+                animationSpec = tween(durationMillis = 150, easing = CubicBezierEasing(0.3f, 0f, 1f, 1f)),
+                targetOffsetX = { -it },
+            ),
+        ) {
+            Sidebar(
+                chats = chats,
+                onClose = ::closeOverlay,
+                onOpenSearch = { openOverlay(HomeOverlay.Search) },
+                onSelectChat = ::closeOverlay,
+                onOpenSettings = {
+                    closeOverlay()
+                    onOpenSettings()
+                },
+                onNewChat = {
+                    closeOverlay()
+                    startNewChat()
+                },
+                modifier = if (overlay != HomeOverlay.Sidebar) {
+                    Modifier.clearAndSetSemantics { hideFromAccessibility() }
+                } else {
+                    Modifier
+                },
+            )
+        }
+
+        if (overlay == HomeOverlay.Search) {
+            SearchChats(
+                chats = chats,
+                onBack = ::closeSearchToSidebar,
+                onSelectChat = ::closeOverlay,
             )
         }
 
@@ -290,11 +382,15 @@ private fun HomeContent(
     phoneBrain: PhoneBrainSettings,
     input: TextFieldState,
     focusRequester: FocusRequester,
+    mode: ComposerMode?,
+    onModeChange: (ComposerMode?) -> Unit,
+    overlayOpen: Boolean,
     talkMode: Boolean,
     voicePhase: VoicePhase,
     voicePartial: String,
     voiceLevel: StateFlow<Float>,
     voiceMessage: String?,
+    onOpenMenu: () -> Unit,
     onOpenSettings: () -> Unit,
     onNewChat: () -> Unit,
     onOpenComposer: () -> Unit,
@@ -322,25 +418,24 @@ private fun HomeContent(
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
     var attachMenu by remember { mutableStateOf(false) }
-    var mode by rememberSaveable { mutableStateOf<ComposerMode?>(null) }
     val composerAttach = remember(attach) {
         AttachActions(
             newScan = attach.newScan,
             attach = attach.attach,
             remove = attach.remove,
             summarise = {
-                mode = null
+                onModeChange(null)
                 attach.summarise()
             },
         )
     }
     var hadThread by remember { mutableStateOf(state.thread.isNotEmpty()) }
     LaunchedEffect(state.thread.isNotEmpty()) {
-        if (hadThread && state.thread.isEmpty()) mode = null
+        if (hadThread && state.thread.isEmpty()) onModeChange(null)
         hadThread = state.thread.isNotEmpty()
     }
-    BackHandler(enabled = mode != null && !state.composerOpen && state.thread.isEmpty() && !talkMode && !attachMenu) {
-        mode = null
+    BackHandler(enabled = mode != null && !state.composerOpen && state.thread.isEmpty() && !talkMode && !attachMenu && !overlayOpen) {
+        onModeChange(null)
     }
     val showSuggestions = mode == null &&
         state.composerOpen &&
@@ -398,10 +493,8 @@ private fun HomeContent(
             hasThread = state.thread.isNotEmpty(),
             replyRunning = replyRunning,
             phoneBrain = phoneBrain,
-            onNewChat = {
-                mode = null
-                onNewChat()
-            },
+            onOpenMenu = onOpenMenu,
+            onNewChat = onNewChat,
             onOpenSettings = onOpenSettings,
             onOpenPhoneBrainSettings = onOpenPhoneBrainSettings,
         )
@@ -508,11 +601,11 @@ private fun HomeContent(
             onMenuClose = { attachMenu = false },
             actions = composerAttach,
             modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 8.dp),
-            onMakeWidget = { mode = ComposerMode.WIDGET },
+            onMakeWidget = { onModeChange(ComposerMode.WIDGET) },
             onCreateImages = { startPrompt(GlassIcons.Image) },
-            onCreateVideo = { mode = ComposerMode.VIDEO },
-            onCreateMusic = { mode = ComposerMode.MUSIC },
-            onDeepResearch = { mode = ComposerMode.RESEARCH },
+            onCreateVideo = { onModeChange(ComposerMode.VIDEO) },
+            onCreateMusic = { onModeChange(ComposerMode.MUSIC) },
+            onDeepResearch = { onModeChange(ComposerMode.RESEARCH) },
         )
         mode?.let { activeMode ->
             Row(
@@ -522,7 +615,7 @@ private fun HomeContent(
             ) {
                 ModeChip(
                     mode = activeMode,
-                    onClear = { mode = null },
+                    onClear = { onModeChange(null) },
                 )
             }
         }
@@ -542,7 +635,7 @@ private fun HomeContent(
             onFocused = onOpenComposer,
             onSubmit = {
                 if (input.text.isNotBlank() || (state.attachment != null && state.attachmentIsNew)) {
-                    mode = null
+                    onModeChange(null)
                 }
                 onSubmit()
             },
@@ -571,6 +664,7 @@ private fun TopBar(
     hasThread: Boolean,
     replyRunning: Boolean,
     phoneBrain: PhoneBrainSettings,
+    onOpenMenu: () -> Unit,
     onNewChat: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenPhoneBrainSettings: () -> Unit,
@@ -586,7 +680,7 @@ private fun TopBar(
             Modifier
                 .size(48.dp)
                 .clip(CircleShape)
-                .clickable(enabled = false, role = Role.Button, onClick = {}),
+                .clickable(role = Role.Button, onClick = onOpenMenu),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
