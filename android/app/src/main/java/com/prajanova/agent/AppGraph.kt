@@ -40,9 +40,9 @@ import androidx.work.WorkManager
 import com.prajanova.agent.chats.ChatDb
 import com.prajanova.agent.chats.ChatStore
 import com.prajanova.agent.memory.ChatMemory
-import com.prajanova.agent.memory.MemoryDb
-import com.prajanova.agent.notes.NotesDb
 import com.prajanova.agent.notes.NotesRepository
+import uniffi.nova_ffi.MemoryStore
+import uniffi.nova_ffi.NotesStore
 import com.prajanova.agent.notes.ReminderScheduler
 import com.prajanova.agent.schedule.ScheduledTaskDb
 import com.prajanova.agent.schedule.TaskScheduler
@@ -472,11 +472,11 @@ object AppGraph {
         systemActions = SystemActions(app)
         contactResolver = ContactResolver(app)
         notesRepository = NotesRepository(
-            Room.databaseBuilder(app, NotesDb::class.java, "notes.db").build().dao(),
+            NotesStore.open(app.getDatabasePath("notes.db").absolutePath),
             System::currentTimeMillis,
         )
         memory = ChatMemory(
-            Room.databaseBuilder(app, MemoryDb::class.java, "memory.db").build().dao(),
+            MemoryStore.open(app.getDatabasePath("memory.db").absolutePath),
             generate = { modelSlot.generate(it) },
             scope = agentScope,
             clock = System::currentTimeMillis,

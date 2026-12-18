@@ -25,9 +25,9 @@ import com.prajanova.agent.apps.AppEntry
 import com.prajanova.agent.apps.AppRepository
 import com.prajanova.agent.apps.FakeAppSource
 import com.prajanova.agent.apps.appEntryOf
-import com.prajanova.agent.notes.NotesDb
 import com.prajanova.agent.notes.NotesRepository
 import com.prajanova.agent.notes.ReminderScheduler
+import uniffi.nova_ffi.NotesStore
 import java.time.LocalDateTime
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -52,7 +52,7 @@ import org.robolectric.Shadows.shadowOf
 class ToolExecutorTest {
     private val app: Application = ApplicationProvider.getApplicationContext()
     private val now = LocalDateTime.of(2026, 12, 14, 10, 0)
-    private lateinit var db: NotesDb
+    private lateinit var store: NotesStore
     private lateinit var notes: NotesRepository
     private lateinit var exec: ToolExecutor
     private val launched = mutableListOf<AppEntry>()
@@ -66,8 +66,8 @@ class ToolExecutorTest {
     @Before fun setUp() {
         Robolectric.buildContentProvider(FakeContactsProvider::class.java).create(ContactsContract.AUTHORITY)
         FakeContactsProvider.rows = emptyList()
-        db = Room.inMemoryDatabaseBuilder(app, NotesDb::class.java).allowMainThreadQueries().build()
-        notes = NotesRepository(db.dao()) { 1L }
+        store = NotesStore.openInMemory()
+        notes = NotesRepository(store) { 1L }
         val repo = AppRepository(
             FakeAppSource(
                 listOf(
@@ -95,7 +95,7 @@ class ToolExecutorTest {
         )
     }
 
-    @After fun tearDown() = db.close()
+    @After fun tearDown() = store.close()
 
     /** Registers a fake activity handling [action] (and [scheme], if given). */
     private fun handles(action: String, scheme: String? = null) {

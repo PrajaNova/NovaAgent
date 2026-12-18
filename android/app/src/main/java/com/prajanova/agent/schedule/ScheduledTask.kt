@@ -115,7 +115,7 @@ interface ScheduledTaskDao {
     suspend fun setEnabled(id: Long, enabled: Boolean)
 }
 
-@Database(entities = [ScheduledTask::class], version = 2, exportSchema = false)
+@Database(entities = [ScheduledTask::class], version = 2, exportSchema = true)
 abstract class ScheduledTaskDb : RoomDatabase() {
     abstract fun dao(): ScheduledTaskDao
 

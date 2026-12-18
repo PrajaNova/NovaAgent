@@ -75,7 +75,7 @@ interface ChatDao {
     suspend fun search(q: String): List<ChatEntity>
 }
 
-@Database(entities = [ChatEntity::class, MessageEntity::class], version = 1, exportSchema = false)
+@Database(entities = [ChatEntity::class, MessageEntity::class], version = 1, exportSchema = true)
 abstract class ChatDb : RoomDatabase() {
     abstract fun dao(): ChatDao
 }

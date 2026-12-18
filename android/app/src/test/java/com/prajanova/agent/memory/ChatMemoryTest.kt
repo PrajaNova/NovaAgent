@@ -1,7 +1,5 @@
 package com.prajanova.agent.memory
 
-import androidx.room.Room
-import androidx.test.core.app.ApplicationProvider
 import com.prajanova.agent.agent.ChatTurn
 import com.prajanova.agent.brain.llm.LlmRequest
 import kotlinx.coroutines.flow.first
@@ -14,20 +12,18 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import org.junit.runner.RunWith
-import org.robolectric.RobolectricTestRunner
+import uniffi.nova_ffi.MemoryStore
 
-@RunWith(RobolectricTestRunner::class)
 class ChatMemoryTest {
-    private val db = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext(), MemoryDb::class.java).build()
+    private val store = MemoryStore.openInMemory()
     private var now = 1_000L
     private val requests = mutableListOf<LlmRequest>()
     private var answer = "NONE"
 
-    @After fun close() = db.close()
+    @After fun close() = store.close()
 
     private fun test(block: suspend (ChatMemory) -> Unit) = runBlocking {
-        block(ChatMemory(db.dao(), { requests += it; flowOf(answer) }, this, { now }))
+        block(ChatMemory(store, { requests += it; flowOf(answer) }, this, { now }))
     }
 
     private fun chat(n: Int) = (1..n).map { ChatTurn(fromUser = it % 2 == 1, text = "m$it") }
@@ -102,7 +98,7 @@ class ChatMemoryTest {
     }
 
     @Test fun aFailingModelLeavesTheChatAlone() = runBlocking {
-        val m = ChatMemory(db.dao(), { flow { error("broken") } }, this, { now })
+        val m = ChatMemory(store, { flow { error("broken") } }, this, { now })
         m.afterTurn("I hate fish", chat(20), 12) { false }.join()
         assertEquals("" to chat(20), m.split(chat(20)))
         assertTrue(m.memories.first().isEmpty())

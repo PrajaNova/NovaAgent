@@ -1,8 +1,5 @@
 package com.prajanova.agent.notes
 
-import android.content.Context
-import androidx.room.Room
-import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -10,22 +7,19 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
-import org.junit.runner.RunWith
-import org.robolectric.RobolectricTestRunner
+import uniffi.nova_ffi.NotesStore
 
-@RunWith(RobolectricTestRunner::class)
 class NotesRepositoryTest {
-    private lateinit var db: NotesDb
+    private lateinit var store: NotesStore
     private var now = 1L
     private lateinit var repo: NotesRepository
 
     @Before fun setUp() {
-        val ctx = ApplicationProvider.getApplicationContext<Context>()
-        db = Room.inMemoryDatabaseBuilder(ctx, NotesDb::class.java).allowMainThreadQueries().build()
-        repo = NotesRepository(db.dao()) { now }
+        store = NotesStore.openInMemory()
+        repo = NotesRepository(store) { now }
     }
 
-    @After fun tearDown() = db.close()
+    @After fun tearDown() = store.close()
 
     @Test fun addListDelete() = runTest {
         val id = repo.add("milk")

@@ -1,7 +1,6 @@
 package com.prajanova.agent.agent.tools
 
 import android.app.Application
-import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.prajanova.agent.agent.ToolCall
 import com.prajanova.agent.agent.ToolRegistry
@@ -13,8 +12,8 @@ import com.prajanova.agent.apps.AppActions
 import com.prajanova.agent.apps.AppEntry
 import com.prajanova.agent.apps.AppRepository
 import com.prajanova.agent.apps.FakeAppSource
-import com.prajanova.agent.notes.NotesDb
 import com.prajanova.agent.notes.NotesRepository
+import uniffi.nova_ffi.NotesStore
 import com.prajanova.agent.skills.Skill
 import com.prajanova.agent.skills.SkillCatalog
 import java.time.LocalDateTime
@@ -32,7 +31,7 @@ import org.robolectric.RobolectricTestRunner
 @RunWith(RobolectricTestRunner::class)
 class SkillReadTest {
     private val app: Application = ApplicationProvider.getApplicationContext()
-    private val db = Room.inMemoryDatabaseBuilder(app, NotesDb::class.java).allowMainThreadQueries().build()
+    private val store = NotesStore.openInMemory()
     private val now = LocalDateTime.of(2026, 12, 16, 10, 0)
     private val noActions = object : AppActions {
         override fun launch(app: AppEntry) = Unit
@@ -52,13 +51,13 @@ class SkillReadTest {
         appActions = noActions,
         contacts = ContactResolver(app),
         system = SystemActions(app),
-        notes = NotesRepository(db.dao()) { 1L },
+        notes = NotesRepository(store) { 1L },
         reminders = { error("unused") },
         io = Dispatchers.Unconfined,
         skills = catalog,
     )
 
-    @After fun tearDown() = db.close()
+    @After fun tearDown() = store.close()
 
     private suspend fun read(id: String): String {
         val step = exec.prepare(listOf(ToolCall("skill_read", mapOf("id" to id))), now).single() as Ready

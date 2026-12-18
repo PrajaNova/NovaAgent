@@ -23,9 +23,9 @@ import com.prajanova.agent.apps.AppActions
 import com.prajanova.agent.apps.AppEntry
 import com.prajanova.agent.apps.AppRepository
 import com.prajanova.agent.apps.FakeAppSource
-import com.prajanova.agent.notes.NotesDb
 import com.prajanova.agent.notes.NotesRepository
 import com.prajanova.agent.notes.ReminderScheduler
+import uniffi.nova_ffi.NotesStore
 import java.io.File
 import java.time.LocalDateTime
 import kotlinx.coroutines.CoroutineScope
@@ -50,7 +50,7 @@ class PhoneToolsExecutorTest {
 
     private val app: Application = ApplicationProvider.getApplicationContext()
     private val now = LocalDateTime.of(2026, 12, 15, 10, 0)
-    private lateinit var db: NotesDb
+    private lateinit var store: NotesStore
     private lateinit var root: File
     private var access = true
 
@@ -74,7 +74,7 @@ class PhoneToolsExecutorTest {
 
     @Before fun setUp() {
         root = tmp.newFolder("emulated0")
-        db = Room.inMemoryDatabaseBuilder(app, NotesDb::class.java).allowMainThreadQueries().build()
+        store = NotesStore.openInMemory()
         val repo = AppRepository(FakeAppSource(emptyList()), CoroutineScope(Dispatchers.Unconfined), Dispatchers.Unconfined)
         exec = ToolExecutor(
             context = app,
@@ -83,7 +83,7 @@ class PhoneToolsExecutorTest {
             appActions = noActions,
             contacts = ContactResolver(app),
             system = SystemActions(app),
-            notes = NotesRepository(db.dao()) { 1L },
+            notes = NotesRepository(store) { 1L },
             reminders = { error("unused") },
             io = Dispatchers.Unconfined,
             findFiles = FindFiles(root = { root }, hasAccess = { access }, query = { _, _ -> null }),
@@ -98,7 +98,7 @@ class PhoneToolsExecutorTest {
     private val opened = mutableListOf<String>()
     private var openOk = true
 
-    @After fun tearDown() = db.close()
+    @After fun tearDown() = store.close()
 
     private suspend fun one(tool: String, vararg args: Pair<String, String>) =
         exec.prepare(listOf(ToolCall(tool, mapOf(*args))), now).single()
@@ -128,7 +128,7 @@ class PhoneToolsExecutorTest {
     private fun execShowing(look: suspend (String, String) -> String?) = ToolExecutor(
         context = app, registry = ToolRegistry(), apps = AppRepository(FakeAppSource(emptyList()), CoroutineScope(Dispatchers.Unconfined), Dispatchers.Unconfined),
         appActions = noActions, contacts = ContactResolver(app), system = SystemActions(app),
-        notes = NotesRepository(db.dao()) { 1L }, reminders = { error("unused") }, io = Dispatchers.Unconfined,
+        notes = NotesRepository(store) { 1L }, reminders = { error("unused") }, io = Dispatchers.Unconfined,
         findFiles = FindFiles(root = { root }, hasAccess = { true }, query = { _, _ -> screenshotRows() }),
         readFile = ReadFile(root = { root }, hasAccess = { true }, pdfText = { _, _ -> null }),
         device = { DeviceSnapshot(50, false, null, null, null, "16", "Pixel") },
@@ -167,7 +167,7 @@ class PhoneToolsExecutorTest {
     private fun execDeleting(trash: (List<File>) -> Int) = ToolExecutor(
         context = app, registry = ToolRegistry(), apps = AppRepository(FakeAppSource(emptyList()), CoroutineScope(Dispatchers.Unconfined), Dispatchers.Unconfined),
         appActions = noActions, contacts = ContactResolver(app), system = SystemActions(app),
-        notes = NotesRepository(db.dao()) { 1L }, reminders = { error("unused") }, io = Dispatchers.Unconfined,
+        notes = NotesRepository(store) { 1L }, reminders = { error("unused") }, io = Dispatchers.Unconfined,
         findFiles = FindFiles(root = { root }, hasAccess = { access }, query = { _, _ -> screenshotRows() }),
         readFile = ReadFile(root = { root }, hasAccess = { true }, pdfText = { _, _ -> null }),
         device = { DeviceSnapshot(50, false, null, null, null, "16", "Pixel") },
@@ -208,7 +208,7 @@ class PhoneToolsExecutorTest {
     private fun execNotices(board: com.prajanova.agent.agent.tools.NoticeBoard) = ToolExecutor(
         context = app, registry = ToolRegistry(), apps = AppRepository(FakeAppSource(emptyList()), CoroutineScope(Dispatchers.Unconfined), Dispatchers.Unconfined),
         appActions = noActions, contacts = ContactResolver(app), system = SystemActions(app),
-        notes = NotesRepository(db.dao()) { 1L }, reminders = { error("unused") }, io = Dispatchers.Unconfined,
+        notes = NotesRepository(store) { 1L }, reminders = { error("unused") }, io = Dispatchers.Unconfined,
         findFiles = FindFiles(root = { root }, hasAccess = { true }, query = { _, _ -> null }),
         readFile = ReadFile(root = { root }, hasAccess = { true }, pdfText = { _, _ -> null }),
         device = { DeviceSnapshot(50, false, null, null, null, "16", "Pixel") },
@@ -277,7 +277,7 @@ class PhoneToolsExecutorTest {
         context = app, registry = ToolRegistry(),
         apps = AppRepository(FakeAppSource(installed.map { (label, pkg) -> com.prajanova.agent.apps.AppEntry("$pkg/M#0", label, pkg, "M", 0, false) }), CoroutineScope(Dispatchers.Unconfined), Dispatchers.Unconfined).apply { start() },
         appActions = noActions, contacts = ContactResolver(app), system = SystemActions(app),
-        notes = NotesRepository(db.dao()) { 1L }, reminders = { error("unused") }, io = Dispatchers.Unconfined,
+        notes = NotesRepository(store) { 1L }, reminders = { error("unused") }, io = Dispatchers.Unconfined,
         findFiles = FindFiles(root = { root }, hasAccess = { true }, query = { _, _ -> null }),
         readFile = ReadFile(root = { root }, hasAccess = { true }, pdfText = { _, _ -> null }),
         device = { DeviceSnapshot(50, false, null, null, null, "16", "Pixel") },

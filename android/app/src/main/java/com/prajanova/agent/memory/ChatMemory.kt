@@ -8,13 +8,23 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import uniffi.nova_ffi.MemoryStore
+
+/** One thing the user said about themselves. [key] names the topic ("car_location"), so a newer fact replaces the old one. */
+data class Memory(val key: String, val text: String, val updatedAt: Long)
 
 /**
  * What NovaAgent remembers: facts about the user (kept on the phone, across chats) and a running summary of the older part
@@ -22,7 +32,7 @@ import kotlinx.coroutines.sync.withLock
  * Best effort: if reading or updating fails, the chat goes on without it.
  */
 class ChatMemory(
-    private val dao: MemoryDao,
+    private val store: MemoryStore,
     private val generate: (LlmRequest) -> Flow<String>,
     private val scope: CoroutineScope,
     private val clock: () -> Long,
@@ -33,10 +43,16 @@ class ChatMemory(
 
     @Volatile private var summary: Summary? = null
     private val updating = Mutex()
+    private val version = MutableStateFlow(0L)
 
-    val memories: Flow<List<Memory>> = dao.observe()
+    val memories: Flow<List<Memory>> = version
+        .map { withContext(Dispatchers.IO) { store.all().map { Memory(it.key, it.text, it.updatedAt) } } }
+        .distinctUntilChanged()
 
-    suspend fun forget(key: String) { dao.delete(key) }
+    suspend fun forget(key: String) {
+        withContext(Dispatchers.IO) { store.delete(key) }
+        version.update { it + 1 }
+    }
 
     /** The memory that best matches [what], or null when none shares a word with it. */
     suspend fun find(what: String): Memory? {
@@ -91,7 +107,9 @@ class ChatMemory(
         for ((key, text) in facts) {
             val saved = memories.first()
             if (saved.any { it.text.equals(text, ignoreCase = true) }) continue
-            dao.save(Memory(slot(key, text, saved.associateBy { it.key }), text, clock()))
+            val slotKey = slot(key, text, saved.associateBy { it.key })
+            withContext(Dispatchers.IO) { store.save(slotKey, text, clock()) }
+            version.update { it + 1 }
         }
     }
 

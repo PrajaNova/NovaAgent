@@ -1322,3 +1322,146 @@ impl TurnBrain {
         );
     }
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Error)]
+pub enum FfiStoreError {
+    Sqlite { detail: String },
+    UnsupportedVersion { expected: i32, actual: i32 },
+    SchemaMismatch { expected: String, actual: String },
+}
+
+impl std::fmt::Display for FfiStoreError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Sqlite { detail } => write!(f, "sqlite error: {detail}"),
+            Self::UnsupportedVersion { expected, actual } => {
+                write!(
+                    f,
+                    "unsupported database user_version {actual}, expected {expected}"
+                )
+            }
+            Self::SchemaMismatch { expected, actual } => {
+                write!(
+                    f,
+                    "database schema mismatch: expected {expected}, got {actual}"
+                )
+            }
+        }
+    }
+}
+
+impl From<nova_store::StoreError> for FfiStoreError {
+    fn from(v: nova_store::StoreError) -> Self {
+        match v {
+            nova_store::StoreError::Sqlite(detail) => Self::Sqlite { detail },
+            nova_store::StoreError::UnsupportedVersion { expected, actual } => {
+                Self::UnsupportedVersion { expected, actual }
+            }
+            nova_store::StoreError::SchemaMismatch { expected, actual } => {
+                Self::SchemaMismatch { expected, actual }
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct NoteRecord {
+    pub id: i64,
+    pub text: String,
+    pub created_at: i64,
+}
+
+impl From<nova_store::NoteRecord> for NoteRecord {
+    fn from(v: nova_store::NoteRecord) -> Self {
+        Self {
+            id: v.id,
+            text: v.text,
+            created_at: v.created_at,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct MemoryRecord {
+    pub key: String,
+    pub text: String,
+    pub updated_at: i64,
+}
+
+impl From<nova_store::MemoryRecord> for MemoryRecord {
+    fn from(v: nova_store::MemoryRecord) -> Self {
+        Self {
+            key: v.key,
+            text: v.text,
+            updated_at: v.updated_at,
+        }
+    }
+}
+
+#[derive(uniffi::Object)]
+pub struct NotesStore {
+    inner: nova_store::NotesStore,
+}
+
+#[uniffi::export]
+impl NotesStore {
+    #[uniffi::constructor]
+    pub fn open(path: String) -> Result<Arc<Self>, FfiStoreError> {
+        Ok(Arc::new(Self {
+            inner: nova_store::NotesStore::open(path)?,
+        }))
+    }
+
+    #[uniffi::constructor]
+    pub fn open_in_memory() -> Result<Arc<Self>, FfiStoreError> {
+        Ok(Arc::new(Self {
+            inner: nova_store::NotesStore::open_in_memory()?,
+        }))
+    }
+
+    pub fn insert(&self, text: String, created_at: i64) -> Result<i64, FfiStoreError> {
+        self.inner.insert(&text, created_at).map_err(Into::into)
+    }
+
+    pub fn all(&self) -> Result<Vec<NoteRecord>, FfiStoreError> {
+        Ok(self.inner.all()?.into_iter().map(Into::into).collect())
+    }
+
+    pub fn delete(&self, id: i64) -> Result<u64, FfiStoreError> {
+        self.inner.delete(id).map_err(Into::into)
+    }
+}
+
+#[derive(uniffi::Object)]
+pub struct MemoryStore {
+    inner: nova_store::MemoryStore,
+}
+
+#[uniffi::export]
+impl MemoryStore {
+    #[uniffi::constructor]
+    pub fn open(path: String) -> Result<Arc<Self>, FfiStoreError> {
+        Ok(Arc::new(Self {
+            inner: nova_store::MemoryStore::open(path)?,
+        }))
+    }
+
+    #[uniffi::constructor]
+    pub fn open_in_memory() -> Result<Arc<Self>, FfiStoreError> {
+        Ok(Arc::new(Self {
+            inner: nova_store::MemoryStore::open_in_memory()?,
+        }))
+    }
+
+    pub fn save(&self, key: String, text: String, updated_at: i64) -> Result<(), FfiStoreError> {
+        self.inner.save(&key, &text, updated_at).map_err(Into::into)
+    }
+
+    pub fn all(&self) -> Result<Vec<MemoryRecord>, FfiStoreError> {
+        Ok(self.inner.all()?.into_iter().map(Into::into).collect())
+    }
+
+    pub fn delete(&self, key: String) -> Result<u64, FfiStoreError> {
+        self.inner.delete(&key).map_err(Into::into)
+    }
+}

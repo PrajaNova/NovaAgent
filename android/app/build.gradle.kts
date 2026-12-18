@@ -94,6 +94,10 @@ kotlin {
     jvmToolchain(17)
 }
 
+ksp {
+    arg("room.schemaLocation", "$projectDir/schemas")
+}
+
 // sherpa-onnx AAR: not committed. fetchSherpaAar downloads it and verifies the size + SHA-256
 // pinned in gradle/sherpa-aar.properties.
 val sherpaProps = Properties().apply {

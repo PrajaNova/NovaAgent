@@ -4,6 +4,7 @@ members = [
     "crates/nova-types",
     "crates/nova-policy",
     "crates/nova-brain",
+    "crates/nova-store",
     "crates/nova-ffi",
 ]
 
