@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/nova-types",
     "crates/nova-policy",
+    "crates/nova-brain",
     "crates/nova-ffi",
 ]
 

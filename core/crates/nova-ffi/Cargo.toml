@@ -17,4 +17,5 @@ bindgen-cli = ["uniffi/cli"]
 [dependencies]
 nova-types = { path = "../nova-types" }
 nova-policy = { path = "../nova-policy" }
+nova-brain = { path = "../nova-brain" }
 uniffi = "0.33.0"

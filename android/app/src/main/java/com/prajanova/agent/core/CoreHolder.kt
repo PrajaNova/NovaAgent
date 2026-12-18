@@ -1,10 +1,29 @@
 package com.prajanova.agent.core
 
+import com.prajanova.agent.agent.ParamSpec
+import com.prajanova.agent.agent.ParamType
+import com.prajanova.agent.agent.Risk
+import com.prajanova.agent.agent.ToolCall
+import com.prajanova.agent.agent.ToolSpec
+import com.prajanova.agent.apps.AppEntry
+import com.prajanova.agent.apps.AppMatch
+import com.prajanova.agent.brain.llm.LlmRequest
+import com.prajanova.agent.brain.llm.LlmRole
+import com.prajanova.agent.brain.llm.LlmTurn
+import com.prajanova.agent.skills.Skill
+import uniffi.nova_ffi.AppSearchItem
 import uniffi.nova_ffi.Core
 import uniffi.nova_ffi.Decision
 import uniffi.nova_ffi.TapRisk
 import uniffi.nova_ffi.TurnContext
 import uniffi.nova_ffi.TurnSource
+import uniffi.nova_ffi.LlmRole as FfiLlmRole
+import uniffi.nova_ffi.ParamSpec as FfiParamSpec
+import uniffi.nova_ffi.ParamType as FfiParamType
+import uniffi.nova_ffi.Risk as FfiRisk
+import uniffi.nova_ffi.Skill as FfiSkill
+import uniffi.nova_ffi.ToolCall as FfiToolCall
+import uniffi.nova_ffi.ToolSpec as FfiToolSpec
 
 object CoreHolder {
     private val core: Core by lazy { Core() }
@@ -26,4 +45,109 @@ object CoreHolder {
     fun taintsTurn(tool: String): Boolean = core.taintsTurn(tool)
 
     fun tapRisk(label: String): TapRisk = core.tapRisk(label)
+
+    fun parseToolCall(text: String): ToolCall? = core.parseToolCall(text)?.toKt()
+
+    fun hasDuplicateJsonKeys(raw: String): Boolean = core.hasDuplicateJsonKeys(raw)
+
+    fun formatToolCall(call: ToolCall): String = core.formatToolCall(call.toFfi())
+
+    fun parseCallTurn(text: String): ToolCall? = core.parseCallTurn(text)?.toKt()
+
+    fun toOpenApiJson(spec: ToolSpec): String = core.toOpenApiJson(spec.toFfi())
+
+    fun appSearchNormalize(s: String): String = core.appSearchNormalize(s)
+
+    fun appSearchFilter(query: String, apps: List<AppEntry>): List<AppMatch> {
+        val byId = apps.associateBy { it.id }
+        val items = apps.map { AppSearchItem(it.id, it.label, it.searchKey, it.isWork) }
+        return core.appSearchFilter(query, items).mapNotNull { hit ->
+            byId[hit.id]?.let { AppMatch(it, hit.tier) }
+        }
+    }
+
+    fun factWorthAsking(message: String): Boolean = core.factWorthAsking(message)
+
+    fun factRequest(message: String, keys: List<String>): LlmRequest {
+        val r = core.factRequest(message, keys)
+        return LlmRequest(
+            system = r.system,
+            history = r.history.map { LlmTurn(if (it.role == FfiLlmRole.USER) LlmRole.USER else LlmRole.MODEL, it.text, it.tool) },
+            user = r.user,
+            maxTokens = r.maxTokens,
+            stop = r.stop,
+            temperature = r.temperature,
+            tools = r.tools.map { it.toKt() },
+            userTool = r.userTool,
+            images = r.images,
+            thinkingTokens = r.thinkingTokens,
+        )
+    }
+
+    fun factParse(reply: String, message: String): Map<String, String> = core.factParse(reply, message)
+
+    fun factWords(text: String): List<String> = core.factWords(text)
+
+    fun factStems(text: String): Set<String> = core.factStems(text).toSet()
+
+    fun promptsSystem(
+        nowIso: String,
+        tools: List<ToolSpec>,
+        skills: List<Skill>,
+        active: Skill?,
+        facts: String,
+        summary: String,
+    ): String = core.promptsSystem(
+        nowIso,
+        tools.map { it.toFfi() },
+        skills.map { it.toFfi() },
+        active?.toFfi(),
+        facts,
+        summary,
+    )
+
+    fun promptsToolsFor(specs: List<ToolSpec>, text: String, skills: List<Skill>): List<ToolSpec> =
+        core.promptsToolsFor(specs.map { it.toFfi() }, text, skills.map { it.toFfi() }).map { it.toKt() }
+
+    fun localParserParse(
+        input: String,
+        nowIso: String,
+        apps: List<AppEntry>,
+        specs: List<ToolSpec>,
+    ): List<ToolCall>? = core.localParserParse(
+        input,
+        nowIso,
+        apps.map { AppSearchItem(it.id, it.label, it.searchKey, it.isWork) },
+        specs.map { it.toFfi() },
+    )?.map { it.toKt() }
 }
+
+private fun FfiToolCall.toKt() = ToolCall(tool, args)
+private fun ToolCall.toFfi() = FfiToolCall(tool, args)
+
+private fun ParamType.toFfi() = when (this) {
+    ParamType.STRING -> FfiParamType.STRING
+    ParamType.INT -> FfiParamType.INT
+    ParamType.TIME_HHMM -> FfiParamType.TIME_HHMM
+    ParamType.DATETIME -> FfiParamType.DATETIME
+    ParamType.ENUM -> FfiParamType.ENUM
+}
+
+private fun FfiParamType.toKt() = when (this) {
+    FfiParamType.STRING -> ParamType.STRING
+    FfiParamType.INT -> ParamType.INT
+    FfiParamType.TIME_HHMM -> ParamType.TIME_HHMM
+    FfiParamType.DATETIME -> ParamType.DATETIME
+    FfiParamType.ENUM -> ParamType.ENUM
+}
+
+private fun Risk.toFfi() = if (this == Risk.SAFE) FfiRisk.SAFE else FfiRisk.CONFIRM
+private fun FfiRisk.toKt() = if (this == FfiRisk.SAFE) Risk.SAFE else Risk.CONFIRM
+
+private fun ParamSpec.toFfi() = FfiParamSpec(name, type.toFfi(), description, required, enumValues)
+private fun FfiParamSpec.toKt() = ParamSpec(name, paramType.toKt(), description, required, enumValues)
+
+private fun ToolSpec.toFfi() = FfiToolSpec(name, description, params.map { it.toFfi() }, risk.toFfi(), directReply, directText)
+private fun FfiToolSpec.toKt() = ToolSpec(name, description, params.map { it.toKt() }, risk.toKt(), directReply, directText)
+
+private fun Skill.toFfi() = FfiSkill(id, name, description, tools, body, apps)

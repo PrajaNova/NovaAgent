@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 
 /// Where a tool call or tap request originated.
@@ -30,4 +32,108 @@ pub enum Decision {
 pub enum TapRisk {
     Ordinary,
     Risky,
+}
+
+/// Tool risk classification declared on a `ToolSpec`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Risk {
+    Safe,
+    Confirm,
+}
+
+/// Parameter value kind for a `ParamSpec`.
+/// `TimeHhmm` is `"HH:mm"` 24h; `Datetime` is ISO `"yyyy-MM-ddTHH:mm"` local time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ParamType {
+    String,
+    Int,
+    TimeHhmm,
+    Datetime,
+    Enum,
+}
+
+/// Specification of one parameter of a tool.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ParamSpec {
+    pub name: String,
+    pub param_type: ParamType,
+    pub description: String,
+    pub required: bool,
+    pub enum_values: Vec<String>,
+}
+
+/// Specification of a tool offered to the model or local parser.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolSpec {
+    pub name: String,
+    pub description: String,
+    pub params: Vec<ParamSpec>,
+    pub risk: Risk,
+    pub direct_reply: bool,
+    pub direct_text: bool,
+}
+
+/// One parsed tool invocation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolCall {
+    pub tool: String,
+    pub args: HashMap<String, String>,
+}
+
+/// Who said a turn in `LlmRequest::history`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LlmRole {
+    User,
+    Model,
+}
+
+/// One turn in `LlmRequest::history`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LlmTurn {
+    pub role: LlmRole,
+    pub text: String,
+    pub tool: Option<String>,
+}
+
+/// One generation request to the on-device LLM.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LlmRequest {
+    pub system: Option<String>,
+    pub history: Vec<LlmTurn>,
+    pub user: String,
+    pub max_tokens: i32,
+    pub stop: Vec<String>,
+    pub temperature: f64,
+    pub tools: Vec<ToolSpec>,
+    pub user_tool: Option<String>,
+    pub images: Vec<String>,
+    pub thinking_tokens: i32,
+}
+
+/// A short Markdown skill plan read on demand.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Skill {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub tools: Vec<String>,
+    pub body: String,
+    pub apps: Vec<String>,
+}
+
+/// Minimal app metadata needed for `app_search` and `local_parser`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppSearchItem {
+    pub id: String,
+    pub label: String,
+    pub search_key: String,
+    pub is_work: bool,
+}
+
+/// One match returned by `app_search`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppSearchHit {
+    pub id: String,
+    pub label: String,
+    pub tier: i32,
 }
