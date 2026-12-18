@@ -129,3 +129,85 @@ pub struct AppSearchHit {
     pub label: String,
     pub tier: i32,
 }
+
+/// One message in the chat history passed to a turn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatTurn {
+    pub from_user: bool,
+    pub text: String,
+}
+
+/// Model runtime options read once per turn.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct LlmOptions {
+    pub context_tokens: i32,
+    pub temperature: f64,
+    pub thinking_tokens: i32,
+}
+
+impl Default for LlmOptions {
+    fn default() -> Self {
+        Self {
+            context_tokens: 8_192,
+            temperature: 0.7,
+            thinking_tokens: 0,
+        }
+    }
+}
+
+/// Typed LLM failure surfaced by `LlmEngine::generate`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LlmError {
+    NotDownloaded,
+    LoadFailed {
+        message: String,
+    },
+    NotEnoughMemory {
+        message: Option<String>,
+    },
+    OutOfMemory,
+    ContextOverflow,
+    NoVision,
+    ToolCallParse {
+        raw: String,
+    },
+    GenerationFailed {
+        evicted_switch: bool,
+        evicted_delete: bool,
+        message: String,
+    },
+}
+
+/// Result of running one tool step on the host.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolResult {
+    pub text: String,
+    pub is_error: bool,
+}
+
+/// Optional button on a failed turn's card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TurnAction {
+    OpenPhoneBrainSettings,
+    UseDefaultModel,
+}
+
+/// Streamed event produced by a turn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TurnEvent {
+    Status {
+        text: String,
+    },
+    TextDelta {
+        text: String,
+    },
+    LocalOutcome {
+        calls: Vec<ToolCall>,
+    },
+    Done,
+    Failed {
+        message: String,
+        retryable: bool,
+        action: Option<TurnAction>,
+    },
+}

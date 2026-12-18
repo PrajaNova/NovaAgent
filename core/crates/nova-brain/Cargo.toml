@@ -5,8 +5,7 @@ edition.workspace = true
 
 [dependencies]
 nova-types = { path = "../nova-types" }
+nova-policy = { path = "../nova-policy" }
 regex = "1.13.2"
 serde_json = "1.0.157"
-
-[dev-dependencies]
-nova-policy = { path = "../nova-policy" }
+sha2 = "0.11.0"

@@ -144,8 +144,8 @@ object CoreHolder {
         core.skillsIndex(skills.map { it.toFfi() })
 }
 
-private fun FfiToolCall.toKt() = ToolCall(tool, args)
-private fun ToolCall.toFfi() = FfiToolCall(tool, args)
+internal fun FfiToolCall.toKt() = ToolCall(tool, args)
+internal fun ToolCall.toFfi() = FfiToolCall(tool, args)
 
 private fun ParamType.toFfi() = when (this) {
     ParamType.STRING -> FfiParamType.STRING
@@ -166,8 +166,8 @@ private fun FfiParamType.toKt() = when (this) {
 private fun ParamSpec.toFfi() = FfiParamSpec(name, type.toFfi(), description, required, enumValues)
 private fun FfiParamSpec.toKt() = ParamSpec(name, paramType.toKt(), description, required, enumValues)
 
-private fun ToolSpec.toFfi() = FfiToolSpec(name, description, params.map { it.toFfi() }, directReply, directText)
-private fun FfiToolSpec.toKt() = ToolSpec(name, description, params.map { it.toKt() }, directReply, directText)
+internal fun ToolSpec.toFfi() = FfiToolSpec(name, description, params.map { it.toFfi() }, directReply, directText)
+internal fun FfiToolSpec.toKt() = ToolSpec(name, description, params.map { it.toKt() }, directReply, directText)
 
-private fun Skill.toFfi() = FfiSkill(id, name, description, tools, body, apps)
-private fun FfiSkill.toKt() = Skill(id, name, description, tools, body, apps)
+internal fun Skill.toFfi() = FfiSkill(id, name, description, tools, body, apps)
+internal fun FfiSkill.toKt() = Skill(id, name, description, tools, body, apps)

@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 uniffi::setup_scaffolding!();
@@ -551,5 +552,418 @@ impl Core {
     pub fn skills_index(&self, skills: Vec<Skill>) -> String {
         let sk: Vec<nova_types::Skill> = skills.into_iter().map(Into::into).collect();
         nova_brain::skills::index(&sk)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ChatTurn {
+    pub from_user: bool,
+    pub text: String,
+}
+
+impl From<ChatTurn> for nova_types::ChatTurn {
+    fn from(v: ChatTurn) -> Self {
+        Self {
+            from_user: v.from_user,
+            text: v.text,
+        }
+    }
+}
+
+impl From<nova_types::ChatTurn> for ChatTurn {
+    fn from(v: nova_types::ChatTurn) -> Self {
+        Self {
+            from_user: v.from_user,
+            text: v.text,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
+pub struct LlmOptions {
+    pub context_tokens: i32,
+    pub temperature: f64,
+    pub thinking_tokens: i32,
+}
+
+impl From<LlmOptions> for nova_types::LlmOptions {
+    fn from(v: LlmOptions) -> Self {
+        Self {
+            context_tokens: v.context_tokens,
+            temperature: v.temperature,
+            thinking_tokens: v.thinking_tokens,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Error)]
+pub enum FfiLlmError {
+    NotDownloaded,
+    LoadFailed {
+        detail: String,
+    },
+    NotEnoughMemory {
+        detail: Option<String>,
+    },
+    OutOfMemory,
+    ContextOverflow,
+    NoVision,
+    ToolCallParse {
+        raw: String,
+    },
+    GenerationFailed {
+        evicted_switch: bool,
+        evicted_delete: bool,
+        detail: String,
+    },
+}
+
+impl std::fmt::Display for FfiLlmError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+
+impl std::error::Error for FfiLlmError {}
+
+impl From<FfiLlmError> for nova_types::LlmError {
+    fn from(v: FfiLlmError) -> Self {
+        match v {
+            FfiLlmError::NotDownloaded => Self::NotDownloaded,
+            FfiLlmError::LoadFailed { detail } => Self::LoadFailed { message: detail },
+            FfiLlmError::NotEnoughMemory { detail } => Self::NotEnoughMemory { message: detail },
+            FfiLlmError::OutOfMemory => Self::OutOfMemory,
+            FfiLlmError::ContextOverflow => Self::ContextOverflow,
+            FfiLlmError::NoVision => Self::NoVision,
+            FfiLlmError::ToolCallParse { raw } => Self::ToolCallParse { raw },
+            FfiLlmError::GenerationFailed {
+                evicted_switch,
+                evicted_delete,
+                detail,
+            } => Self::GenerationFailed {
+                evicted_switch,
+                evicted_delete,
+                message: detail,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ToolResult {
+    pub text: String,
+    pub is_error: bool,
+}
+
+impl From<ToolResult> for nova_types::ToolResult {
+    fn from(v: ToolResult) -> Self {
+        Self {
+            text: v.text,
+            is_error: v.is_error,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum TurnAction {
+    OpenPhoneBrainSettings,
+    UseDefaultModel,
+}
+
+impl From<nova_types::TurnAction> for TurnAction {
+    fn from(v: nova_types::TurnAction) -> Self {
+        match v {
+            nova_types::TurnAction::OpenPhoneBrainSettings => Self::OpenPhoneBrainSettings,
+            nova_types::TurnAction::UseDefaultModel => Self::UseDefaultModel,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum TurnEvent {
+    Status {
+        text: String,
+    },
+    TextDelta {
+        text: String,
+    },
+    LocalOutcome {
+        calls: Vec<ToolCall>,
+    },
+    Done,
+    Failed {
+        message: String,
+        retryable: bool,
+        action: Option<TurnAction>,
+    },
+}
+
+impl From<nova_types::TurnEvent> for TurnEvent {
+    fn from(v: nova_types::TurnEvent) -> Self {
+        match v {
+            nova_types::TurnEvent::Status { text } => Self::Status { text },
+            nova_types::TurnEvent::TextDelta { text } => Self::TextDelta { text },
+            nova_types::TurnEvent::LocalOutcome { calls } => Self::LocalOutcome {
+                calls: calls.into_iter().map(Into::into).collect(),
+            },
+            nova_types::TurnEvent::Done => Self::Done,
+            nova_types::TurnEvent::Failed {
+                message,
+                retryable,
+                action,
+            } => Self::Failed {
+                message,
+                retryable,
+                action: action.map(Into::into),
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct KnownContext {
+    pub facts: String,
+    pub summary: String,
+    pub unsummarised: Vec<ChatTurn>,
+}
+
+impl From<KnownContext> for nova_brain::turn::KnownContext {
+    fn from(v: KnownContext) -> Self {
+        Self {
+            facts: v.facts,
+            summary: v.summary,
+            unsummarised: v.unsummarised.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct TurnConfig {
+    pub max_tokens: i32,
+    pub min_free_tokens: i32,
+    pub specs: Vec<ToolSpec>,
+    pub skills: Vec<Skill>,
+    pub learns: bool,
+}
+
+impl From<TurnConfig> for nova_brain::turn::TurnConfig {
+    fn from(v: TurnConfig) -> Self {
+        Self {
+            max_tokens: v.max_tokens,
+            min_free_tokens: v.min_free_tokens,
+            specs: v.specs.into_iter().map(Into::into).collect(),
+            skills: v.skills.into_iter().map(Into::into).collect(),
+            learns: v.learns,
+        }
+    }
+}
+
+#[uniffi::export(with_foreign)]
+pub trait TokenSink: Send + Sync {
+    fn on_chunk(&self, chunk: String);
+}
+
+#[uniffi::export(with_foreign)]
+pub trait LlmEngine: Send + Sync {
+    fn await_switch(&self);
+    fn is_available(&self) -> bool;
+    fn is_ready(&self) -> bool;
+    fn request_reload(&self);
+    fn generate(&self, req: LlmRequest, sink: Arc<dyn TokenSink>) -> Result<(), FfiLlmError>;
+    fn cancel(&self);
+}
+
+#[uniffi::export(with_foreign)]
+pub trait TurnListener: Send + Sync {
+    fn on_event(&self, event: TurnEvent);
+}
+
+#[uniffi::export(with_foreign)]
+pub trait PhoneHost: Send + Sync {
+    fn now_local(&self) -> String;
+    fn apps(&self) -> Vec<AppSearchItem>;
+    fn options(&self) -> LlmOptions;
+    fn model_id(&self) -> String;
+    fn known_context(
+        &self,
+        input: String,
+        history: Vec<ChatTurn>,
+        max_facts_chars: i32,
+    ) -> KnownContext;
+    fn run_step(&self, turn_id: i64, call: ToolCall, require_confirm: bool) -> ToolResult;
+    fn run_screen_task(&self, turn_id: i64, app: String, goal: String) -> Option<String>;
+    fn after_turn(&self, input: String, history: Vec<ChatTurn>, max_turns: i32);
+    fn trace(&self, msg: String);
+}
+
+struct SinkAdapter(Arc<dyn nova_brain::turn::TokenSink>);
+
+impl TokenSink for SinkAdapter {
+    fn on_chunk(&self, chunk: String) {
+        self.0.on_chunk(chunk);
+    }
+}
+
+struct LlmAdapter(Arc<dyn LlmEngine>);
+
+impl nova_brain::turn::LlmEngine for LlmAdapter {
+    fn await_switch(&self) {
+        self.0.await_switch();
+    }
+    fn is_available(&self) -> bool {
+        self.0.is_available()
+    }
+    fn is_ready(&self) -> bool {
+        self.0.is_ready()
+    }
+    fn request_reload(&self) {
+        self.0.request_reload();
+    }
+    fn generate(
+        &self,
+        req: nova_types::LlmRequest,
+        sink: Arc<dyn nova_brain::turn::TokenSink>,
+    ) -> Result<(), nova_types::LlmError> {
+        self.0
+            .generate(req.into(), Arc::new(SinkAdapter(sink)))
+            .map_err(Into::into)
+    }
+    fn cancel(&self) {
+        self.0.cancel();
+    }
+}
+
+struct HostAdapter(Arc<dyn PhoneHost>);
+
+impl nova_brain::turn::PhoneHost for HostAdapter {
+    fn now_local(&self) -> String {
+        self.0.now_local()
+    }
+    fn apps(&self) -> Vec<nova_types::AppSearchItem> {
+        self.0.apps().into_iter().map(Into::into).collect()
+    }
+    fn options(&self) -> nova_types::LlmOptions {
+        self.0.options().into()
+    }
+    fn model_id(&self) -> String {
+        self.0.model_id()
+    }
+    fn known_context(
+        &self,
+        input: String,
+        history: Vec<nova_types::ChatTurn>,
+        max_facts_chars: i32,
+    ) -> nova_brain::turn::KnownContext {
+        self.0
+            .known_context(
+                input,
+                history.into_iter().map(Into::into).collect(),
+                max_facts_chars,
+            )
+            .into()
+    }
+    fn run_step(
+        &self,
+        turn_id: i64,
+        call: nova_types::ToolCall,
+        require_confirm: bool,
+    ) -> nova_types::ToolResult {
+        self.0
+            .run_step(turn_id, call.into(), require_confirm)
+            .into()
+    }
+    fn run_screen_task(&self, turn_id: i64, app: String, goal: String) -> Option<String> {
+        self.0.run_screen_task(turn_id, app, goal)
+    }
+    fn after_turn(&self, input: String, history: Vec<nova_types::ChatTurn>, max_turns: i32) {
+        self.0.after_turn(
+            input,
+            history.into_iter().map(Into::into).collect(),
+            max_turns,
+        );
+    }
+    fn trace(&self, msg: String) {
+        self.0.trace(msg);
+    }
+}
+
+struct ListenerAdapter(Arc<dyn TurnListener>);
+
+impl nova_brain::turn::TurnListener for ListenerAdapter {
+    fn on_event(&self, event: nova_types::TurnEvent) {
+        self.0.on_event(event.into());
+    }
+}
+
+#[derive(uniffi::Object)]
+pub struct TurnHandle {
+    cancel: Arc<AtomicBool>,
+    llm: Arc<dyn LlmEngine>,
+}
+
+#[uniffi::export]
+impl TurnHandle {
+    #[uniffi::constructor]
+    pub fn new(llm: Arc<dyn LlmEngine>) -> Arc<Self> {
+        Arc::new(Self {
+            cancel: Arc::new(AtomicBool::new(false)),
+            llm,
+        })
+    }
+
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::Release);
+        self.llm.cancel();
+    }
+}
+
+#[derive(uniffi::Object)]
+pub struct TurnBrain {
+    inner: nova_brain::turn::TurnBrain,
+}
+
+#[uniffi::export]
+impl TurnBrain {
+    #[uniffi::constructor]
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            inner: nova_brain::turn::TurnBrain::new(),
+        })
+    }
+
+    pub fn remember_tainted_reply(&self, text: String) {
+        self.inner.remember_tainted_reply(&text);
+    }
+
+    pub fn remember_attachment_reply(&self, text: String) {
+        self.inner.remember_attachment_reply(&text);
+    }
+
+    pub fn should_skip_summary(&self, text: String) -> bool {
+        self.inner.should_skip_summary(&text)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_turn(
+        &self,
+        turn_id: i64,
+        input: String,
+        history: Vec<ChatTurn>,
+        config: TurnConfig,
+        host: Arc<dyn PhoneHost>,
+        llm: Arc<dyn LlmEngine>,
+        listener: Arc<dyn TurnListener>,
+        handle: Arc<TurnHandle>,
+    ) {
+        self.inner.run_turn(
+            turn_id,
+            input,
+            history.into_iter().map(Into::into).collect(),
+            config.into(),
+            &HostAdapter(host),
+            &LlmAdapter(llm),
+            Arc::new(ListenerAdapter(listener)),
+            Arc::clone(&handle.cancel),
+        );
     }
 }

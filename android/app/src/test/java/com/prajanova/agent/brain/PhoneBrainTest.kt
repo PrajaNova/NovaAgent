@@ -1,5 +1,6 @@
 package com.prajanova.agent.brain
 
+import com.prajanova.agent.agent.AgentEngine
 import com.prajanova.agent.agent.AgentOutcome
 import com.prajanova.agent.agent.ChatTurn
 import com.prajanova.agent.agent.LocalParser
@@ -19,6 +20,7 @@ import com.prajanova.agent.brain.llm.estimatedPromptTokens
 import java.io.File
 import java.time.LocalDateTime
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
@@ -560,5 +562,51 @@ class PhoneBrainTest {
             events.last(),
         )
         assertEquals(0, llm.loads)
+    }
+
+    @Test
+    fun cancellingCollectorMidStreamCancelsGenerationAndEmitsNoMoreEvents() = runTest {
+        val llm = FakeLlm(
+            loadMs = 0,
+            script = { TokenScript(listOf("Once ", "upon ", "a ", "time "), gapMs = 100, endless = true) },
+        )
+        val phoneBrain = brain(llm)
+        val events = mutableListOf<TurnEvent>()
+        val job = launch { phoneBrain.run(1L, "write a story", emptyList()).collect { events += it } }
+
+        advanceTimeBy(150)
+        runCurrent()
+        job.cancelAndJoin()
+
+        assertTrue("fake generation should see cancellation", llm.lastScript!!.cancelled)
+        assertEquals(1, llm.requests.size)
+        assertFalse(events.any { it is TurnEvent.Done || it is TurnEvent.Failed })
+        assertFalse(events.any { it is TurnEvent.TextDelta && it.text.contains(PhoneBrain.NO_ANSWER) })
+    }
+
+    @Test
+    fun agentEngineCancelMidStreamCancelsGenerationWithNoSecondRoundOrNoAnswer() = runTest {
+        val llm = FakeLlm(
+            loadMs = 0,
+            script = { TokenScript(listOf("Once ", "upon ", "a ", "time "), gapMs = 100, endless = true) },
+        )
+        val engine = AgentEngine(parser, brain(llm), { now }, scope = backgroundScope)
+        val events = mutableListOf<TurnEvent>()
+        val job = launch { engine.run(1L, "write a story", emptyList()).collect { events += it } }
+
+        advanceTimeBy(150)
+        runCurrent()
+        engine.cancel(1L)
+        advanceTimeBy(200)
+        runCurrent()
+        job.join()
+
+        assertTrue("fake generation should see cancellation", llm.lastScript!!.cancelled)
+        assertEquals(1, llm.requests.size)
+        assertFalse(events.any { it is TurnEvent.TextDelta && it.text.contains(PhoneBrain.NO_ANSWER) })
+        assertEquals(
+            listOf(TurnEvent.Status(AgentEngine.STOPPED), TurnEvent.Done),
+            events.takeLast(2),
+        )
     }
 }
