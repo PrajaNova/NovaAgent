@@ -1,6 +1,6 @@
 # Rules for agents working on NovaAgent
 
-NovaAgent is a standalone Android app (Kotlin, Compose), no longer a launcher. The design is Stitch project `5691860027293433438`.
+NovaAgent is an Android (Kotlin/Compose) and later Apple (SwiftUI) app on a shared Rust core in `core/`. The design is Stitch project `5691860027293433438`.
 
 The app was called Draco before. The designs still say "Draco": always write "NovaAgent" in the app. The logo is `designs/logo.jpg` (Stitch file `node_16665601965545526378`; the download script doesn't fetch it).
 
@@ -8,12 +8,14 @@ The app was called Draco before. The designs still say "Draco": always write "No
 1. **Always download the screen again right before building it.** The owner keeps changing the design, so never build from an older copy:
    `python3 scripts/stitch-dl.py 5` (screen number such as `5` or `7e`; no number downloads all). Files go to the `designs/` folder, which is local only (git ignores it; never commit it), with the design system in `designs/design.md`. Read designs only from there, and never edit them by hand: change them in Stitch and download again.
 2. If the new copy changes a screen that is already built, update that screen too.
-3. Work on one screen at a time. No worktrees.
+3. Work on one screen at a time. Worktrees only for the migration branch, one at a time.
 4. `agy` writes the code. Claude writes the brief, reviews, builds, and tests on the phone.
 5. Test on the phone first. Unit tests come later, when the owner asks.
 
 ## Code
-- Use `NovaColors`, `NovaType` and `NovaGlow` from `ui/theme/NovaDesign.kt`, and icons from `GlassIcons`. No new dependencies.
+- Use `NovaColors`, `NovaType` and `NovaGlow` from `ui/theme/NovaDesign.kt`, and icons from `GlassIcons`. No new dependencies, except the ones listed in `docs/migration/rust-core.md` section 8 (UniFFI, JNA, rusqlite, reqwest, tokio, serde, sha2, tar).
+- Any rule that decides whether something runs, asks or is refused lives in `nova-policy` and nowhere else.
+- Rust code: `cargo fmt`, `cargo clippy -D warnings` and `cargo test` must pass before review.
 - Never print or commit `.env`, keys, model files, `*.aar` or `.avm.json`.
 
 ## On the phone

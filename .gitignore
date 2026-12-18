@@ -9,8 +9,13 @@ build/
 *.apk
 .kotlin/
 __pycache__/
-app/libs/*.aar
+android/app/libs/*.aar
+android/app/src/main/jniLibs/**/*.so
+/android/app/build/generated/uniffi/
 /designs/
-/app/reports/
+/android/app/reports/
 .avm.json
 .avm.json.lock
+
+# Rust build output
+/core/target/

@@ -1,0 +1,330 @@
+use std::sync::LazyLock;
+
+use nova_types::{Decision, TapRisk, TurnContext};
+use regex::Regex;
+
+/// Classification of a tool in the single policy table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolClass {
+    /// Runs without asking when the turn is clean; asks once tainted.
+    Harmless,
+    /// View-only / device-info tools; always run without asking and do not taint the turn.
+    ReadOnly,
+    /// Reads user/screen/calendar/file data; always runs without asking and its output taints the turn.
+    ReadsUserData,
+    /// Fetches from the web; runs when clean and no attachment is held, asks when tainted or holding an attachment.
+    Web,
+    /// Acts externally, changes system state, sends, deletes, forgets, schedules, or confirms a risky tap; always asks first (every confirm card is tap-only).
+    Outward,
+}
+
+/// Every tool known to the agent and its policy class.
+pub const TOOL_TABLE: &[(&str, ToolClass)] = &[
+    // Harmless
+    ("set_alarm", ToolClass::Harmless),
+    ("set_timer", ToolClass::Harmless),
+    ("open_app", ToolClass::Harmless),
+    ("note", ToolClass::Harmless),
+    ("flashlight", ToolClass::Harmless),
+    ("media", ToolClass::Harmless),
+    ("remind", ToolClass::Harmless),
+    ("open_settings", ToolClass::Harmless),
+    ("open_link", ToolClass::Harmless),
+    ("add_event", ToolClass::Harmless),
+    ("create_file", ToolClass::Harmless),
+    // ReadOnly
+    ("open_file", ToolClass::ReadOnly),
+    ("skill_read", ToolClass::ReadOnly),
+    ("device_info", ToolClass::ReadOnly),
+    // ReadsUserData
+    ("find_files", ToolClass::ReadsUserData),
+    ("read_file", ToolClass::ReadsUserData),
+    ("list_notes", ToolClass::ReadsUserData),
+    ("read_notifications", ToolClass::ReadsUserData),
+    ("read_screen", ToolClass::ReadsUserData),
+    ("read_calendar", ToolClass::ReadsUserData),
+    // Web
+    ("web_search", ToolClass::Web),
+    ("fetch_page", ToolClass::Web),
+    // Outward (always asks; every confirm card is tap-only)
+    ("navigate", ToolClass::Outward),
+    ("compare_routes", ToolClass::Outward),
+    ("use_app", ToolClass::Outward),
+    ("phone_call", ToolClass::Outward),
+    ("toggle", ToolClass::Outward),
+    ("message", ToolClass::Outward),
+    ("send_email", ToolClass::Outward),
+    ("reply_notification", ToolClass::Outward),
+    ("delete_note", ToolClass::Outward),
+    ("delete_files", ToolClass::Outward),
+    ("forget", ToolClass::Outward),
+    ("schedule_task", ToolClass::Outward),
+    ("screen_confirm", ToolClass::Outward),
+];
+
+/// Looks up a tool's policy class in `TOOL_TABLE`.
+pub fn classify_tool(tool: &str) -> Option<ToolClass> {
+    TOOL_TABLE
+        .iter()
+        .find(|(name, _)| *name == tool)
+        .map(|(_, class)| *class)
+}
+
+/// Returns true when running `tool` introduces untrusted/user data that taints later actions in the turn.
+pub fn taints_turn(tool: &str) -> bool {
+    matches!(
+        classify_tool(tool),
+        Some(ToolClass::ReadsUserData | ToolClass::Web)
+    ) || tool == "compare_routes"
+}
+
+/// Decides whether a tool call may run, must ask first, or is refused.
+///
+/// All sources (`Brain`, `Local`, `Voice`, `Bubble`) follow this same table.
+pub fn decide(tool: &str, ctx: TurnContext) -> Decision {
+    let Some(class) = classify_tool(tool) else {
+        return Decision::Refuse;
+    };
+    match class {
+        ToolClass::ReadOnly | ToolClass::ReadsUserData => Decision::Run,
+        ToolClass::Harmless => {
+            if ctx.tainted {
+                Decision::AskFirst
+            } else {
+                Decision::Run
+            }
+        }
+        ToolClass::Web => {
+            if ctx.tainted || ctx.holds_attachment {
+                Decision::AskFirst
+            } else {
+                Decision::Run
+            }
+        }
+        ToolClass::Outward => Decision::AskFirst,
+    }
+}
+
+/// Calculator symbol keys handled by `ScreenCommands::sumKeys` that are safe to tap without a card.
+const CALCULATOR_SYMBOLS: &[&str] = &["+", "-", "−", "–", "×", "*", "÷", "/", "=", "%", "."];
+
+static RISKY_TAP_WORDS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)\b(send|senden|reply|forward|pay|buy|purchase|order|checkout|check out|subscribe|unsubscribe|cancel subscription|donate|transfer|delete|remove|erase|discard|reset|format|force stop|disable|enable|turn on|turn off|clear (all|data|cache|storage|history|chat)|uninstall|install|update|post|publish|share|submit|confirm|book|call|dial|accept|agree|allow|approve|invite|comment|tweet|continue|proceed|exit group|leave|move to bin|empty bin|archive|sign out|log out|block|report|unfollow|restart|power off|ok|yes)\b",
+    )
+    .expect("valid RISKY_TAP_WORDS regex")
+});
+
+/// Classifies a screen-control tap label as `Ordinary` or `Risky`.
+pub fn tap_risk(label: &str) -> TapRisk {
+    let trimmed = label.trim();
+    if trimmed.is_empty() {
+        return TapRisk::Risky;
+    }
+    if trimmed
+        .chars()
+        .any(|c| c.is_alphabetic() && !c.is_ascii_alphabetic())
+    {
+        return TapRisk::Risky;
+    }
+    if CALCULATOR_SYMBOLS.contains(&trimmed) {
+        return TapRisk::Ordinary;
+    }
+    if !trimmed.chars().any(|c| c.is_alphanumeric()) {
+        return TapRisk::Risky;
+    }
+    if RISKY_TAP_WORDS.is_match(trimmed) {
+        return TapRisk::Risky;
+    }
+    TapRisk::Ordinary
+}
+
+#[cfg(test)]
+mod tests {
+    use nova_types::TurnSource;
+
+    use super::*;
+
+    fn ctx(tainted: bool, holds_attachment: bool, source: TurnSource) -> TurnContext {
+        TurnContext {
+            tainted,
+            holds_attachment,
+            source,
+        }
+    }
+
+    #[test]
+    fn table_has_no_duplicates() {
+        for (i, (a, _)) in TOOL_TABLE.iter().enumerate() {
+            for (b, _) in &TOOL_TABLE[i + 1..] {
+                assert_ne!(a, b, "duplicate tool {a} in TOOL_TABLE");
+            }
+        }
+    }
+
+    #[test]
+    fn unknown_tool_is_refused() {
+        assert_eq!(
+            decide("launch_missiles", ctx(false, false, TurnSource::Brain)),
+            Decision::Refuse
+        );
+    }
+
+    #[test]
+    fn clean_harmless_and_reads_run() {
+        for tool in [
+            "set_alarm",
+            "set_timer",
+            "open_app",
+            "note",
+            "flashlight",
+            "device_info",
+            "read_file",
+            "web_search",
+            "fetch_page",
+        ] {
+            assert_eq!(
+                decide(tool, ctx(false, false, TurnSource::Brain)),
+                Decision::Run,
+                "{tool} should run when clean"
+            );
+        }
+    }
+
+    #[test]
+    fn tainted_turn_keeps_reads_card_free_and_asks_for_actions_and_web() {
+        for tool in [
+            "find_files",
+            "read_file",
+            "open_file",
+            "list_notes",
+            "device_info",
+            "read_notifications",
+            "read_screen",
+            "read_calendar",
+            "skill_read",
+        ] {
+            assert_eq!(
+                decide(tool, ctx(true, false, TurnSource::Brain)),
+                Decision::Run,
+                "{tool} must stay card-free when turn is tainted"
+            );
+        }
+        for tool in ["set_alarm", "web_search", "fetch_page"] {
+            assert_eq!(
+                decide(tool, ctx(true, false, TurnSource::Brain)),
+                Decision::AskFirst,
+                "{tool} must ask when turn is tainted"
+            );
+        }
+    }
+
+    #[test]
+    fn attachment_in_chat_asks_for_web_tools() {
+        for tool in ["web_search", "fetch_page"] {
+            assert_eq!(
+                decide(tool, ctx(false, true, TurnSource::Brain)),
+                Decision::AskFirst,
+                "{tool} must ask when chat holds an attachment"
+            );
+        }
+        assert_eq!(
+            decide("set_alarm", ctx(false, true, TurnSource::Brain)),
+            Decision::Run
+        );
+    }
+
+    #[test]
+    fn local_source_follows_same_table_as_brain() {
+        assert_eq!(
+            decide("navigate", ctx(false, false, TurnSource::Local)),
+            Decision::AskFirst
+        );
+        assert_eq!(
+            decide("compare_routes", ctx(false, false, TurnSource::Local)),
+            Decision::AskFirst
+        );
+        assert_eq!(
+            decide("set_alarm", ctx(false, false, TurnSource::Local)),
+            Decision::Run
+        );
+    }
+
+    #[test]
+    fn outward_tools_always_ask() {
+        for tool in [
+            "navigate",
+            "compare_routes",
+            "use_app",
+            "phone_call",
+            "toggle",
+            "message",
+            "send_email",
+            "reply_notification",
+            "delete_note",
+            "delete_files",
+            "forget",
+            "schedule_task",
+            "screen_confirm",
+        ] {
+            assert_eq!(
+                decide(tool, ctx(false, false, TurnSource::Brain)),
+                Decision::AskFirst,
+                "{tool} must always ask"
+            );
+        }
+    }
+
+    #[test]
+    fn tap_risk_positives_and_negatives() {
+        let risky = [
+            "",
+            "   ",
+            "Send",
+            "Senden",
+            "Delete",
+            "Pay",
+            "Post",
+            "Unsubscribe",
+            "Cancel subscription",
+            "Exit group",
+            "Leave",
+            "Clear chat",
+            "Move to bin",
+            "Empty bin",
+            "Archive",
+            "Approve",
+            "Invite",
+            "Comment",
+            "Tweet",
+            "Continue",
+            "Proceed",
+            "Turn on",
+            "Enable",
+            "OK",
+            "Yes",
+            "भेजें",
+            "➤",
+            "🗑",
+        ];
+        for label in risky {
+            assert_eq!(
+                tap_risk(label),
+                TapRisk::Risky,
+                "expected Risky for {label:?}"
+            );
+        }
+
+        let ordinary = [
+            "÷", "+", "-", "−", "×", "*", "/", "=", "%", ".", "Display", "Posts", "5", "Settings",
+            "Next", "Search", "Chats", "Profile",
+        ];
+        for label in ordinary {
+            assert_eq!(
+                tap_risk(label),
+                TapRisk::Ordinary,
+                "expected Ordinary for {label:?}"
+            );
+        }
+    }
+}

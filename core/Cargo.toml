@@ -1,0 +1,13 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/nova-types",
+    "crates/nova-policy",
+    "crates/nova-ffi",
+]
+
+[workspace.package]
+edition = "2021"
+
+[profile.release]
+panic = "unwind"

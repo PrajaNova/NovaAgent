@@ -1,0 +1,20 @@
+[package]
+name = "nova-ffi"
+version = "0.1.0"
+edition.workspace = true
+
+[lib]
+crate-type = ["cdylib", "staticlib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["bindgen-cli"]
+
+[features]
+bindgen-cli = ["uniffi/cli"]
+
+[dependencies]
+nova-types = { path = "../nova-types" }
+nova-policy = { path = "../nova-policy" }
+uniffi = "0.33.0"
