@@ -1,28 +1,38 @@
 package com.prajanova.agent.brain.llm
 
+import com.prajanova.agent.core.toFfi
+import com.prajanova.agent.core.toKt
 import java.io.File
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.job
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import uniffi.nova_ffi.CancelToken as FfiCancelToken
+import uniffi.nova_ffi.EvictReason as FfiEvictReason
+import uniffi.nova_ffi.FfiLlmException
+import uniffi.nova_ffi.LlmRequest as FfiLlmRequest
+import uniffi.nova_ffi.LlmRole as FfiLlmRole
+import uniffi.nova_ffi.LlmTurn as FfiLlmTurn
+import uniffi.nova_ffi.ModelEngine as FfiModelEngine
+import uniffi.nova_ffi.ModelSlot as RustModelSlot
+import uniffi.nova_ffi.SlotHost as FfiSlotHost
+import uniffi.nova_ffi.SlotState as FfiSlotState
+import uniffi.nova_ffi.TokenSink as FfiTokenSink
 
 /** What the phone brain's model slot is doing (drives "Loading the phone brain…" and error cards). */
 sealed interface SlotState {
@@ -33,16 +43,9 @@ sealed interface SlotState {
 }
 
 /**
- * Holds the phone brain's one model ([llm]) and decides when it is in memory:
- * - Lazy: nothing loads until the first [generate]/[warmUp]. Concurrent callers share one load, and a
- *   cancelled caller doesn't abort it (it runs in [scope]).
- * - Stays loaded while the app is in the foreground (warm load is ~6.6 s, cold ~12 s).
- * - After [onBackground], unloads once it has been idle for [BACKGROUND_UNLOAD_MS]; [onForeground]
- *   cancels that. Never unloads mid-generation: the timer restarts when the last generation ends.
- * - [modelFile] (disk I/O) always runs on [io].
- * - Failures are typed [LlmError]s: [LlmError.NotDownloaded] when [modelFile] returns null,
- *   [LlmError.OutOfMemory], or [LlmError.LoadFailed] (including a [modelFile] that throws). The next
- *   use retries. Generation errors come from [llm], typed by it (GenerationFailed / ContextOverflow).
+ * Thin Kotlin adapter over `nova-brain::llm::ModelSlot`.
+ * All state-machine rules (leases, generations, eviction, vision reload, idle/background unload,
+ * wedged retry, first-reply hook) live in Rust; this class bridges coroutine/Flow I/O.
  */
 class ModelSlot(
     private val modelFile: suspend () -> File?,
@@ -56,324 +59,324 @@ class ModelSlot(
     private val afterFirstReply: suspend (File, Boolean) -> Unit = { _, _ -> },
 ) {
     private val jobs = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
-    private val lock = Any()
-
-    // Guarded by [lock].
-    private var foreground = foreground
-    private var evicting = 0
-    // Of [evicting], those switching to another model; PhoneBrain waits for them via [awaitSwitch].
-    private var switching = 0
-    private val switches = MutableStateFlow(0)
-    private val generations = mutableSetOf<Generation>()
-    private val activeCount = MutableStateFlow(0)
-    private var active: Int
-        get() = activeCount.value
-        set(v) { activeCount.value = v }
-    private var transition: Deferred<Unit>? = null
+    private val timerLock = Any()
     private var unloadTimer: Job? = null
-    private var timerToken = 0L
-    private var reloadRequested = false
-    private var loadedFile: File? = null
-    private var loadedVision = false
-    private var firstReplyPending = false
 
     private val _state = MutableStateFlow<SlotState>(SlotState.Unloaded)
     val state: StateFlow<SlotState> = _state.asStateFlow()
+
+    private val switches = MutableStateFlow(0)
+    private val genJobs = ConcurrentHashMap<ULong, Job>()
+    private val genFutures = ConcurrentHashMap<ULong, CompletableFuture<Unit>>()
+    private val lastLoadError = AtomicReference<Throwable?>(null)
+    private val lastGenError = AtomicReference<Throwable?>(null)
+
+    private val engine = object : FfiModelEngine {
+        override fun isLoaded(): Boolean = llm.loaded
+        override fun backend(): String = llm.backend
+        override fun needsReload(): Boolean = llm.needsReload
+
+        override fun load(path: String, vision: Boolean) {
+            try {
+                RustSync.runOnScope(
+                    scope = jobs,
+                    onCancel = { throw CancellationException("Load cancelled") },
+                    onError = { lastLoadError.set(it) },
+                ) {
+                    llm.load(File(path), vision)
+                }
+            } catch (e: FfiLlmException) {
+                throw e
+            } catch (t: Throwable) {
+                lastLoadError.set(t)
+                throw t.toLoadFfiException(llm.backend)
+            }
+        }
+
+        override fun generate(genId: ULong, req: FfiLlmRequest, sink: FfiTokenSink) {
+            try {
+                RustSync.runOnScope(
+                    scope = jobs,
+                    onCancel = {
+                        throw FfiLlmException.GenerationFailed(
+                            evictedSwitch = false,
+                            evictedDelete = false,
+                            detail = "Cancelled",
+                        )
+                    },
+                    onError = { lastGenError.set(it) },
+                    registerFuture = { genFutures[genId] = it },
+                    registerJob = { genJobs[genId] = it },
+                ) {
+                    try {
+                        llm.generate(req.toKt()).collect { chunk -> sink.onChunk(chunk) }
+                    } finally {
+                        genJobs.remove(genId)
+                        genFutures.remove(genId)
+                    }
+                }
+            } catch (e: FfiLlmException) {
+                throw e
+            } catch (t: Throwable) {
+                lastGenError.set(t)
+                throw (t as? LlmError)?.toFfiException()
+                    ?: FfiLlmException.GenerationFailed(
+                        evictedSwitch = false,
+                        evictedDelete = false,
+                        detail = t.message.orEmpty(),
+                    )
+            }
+        }
+
+        override fun cancelGeneration(genId: ULong) {
+            genJobs.remove(genId)?.cancel()
+            genFutures.remove(genId)?.completeExceptionally(CancellationException("Cancelled"))
+        }
+
+        override fun unload() {
+            llm.unload()
+        }
+
+        override fun awaitClosed() {
+            RustSync.runOnScope(scope = jobs, onCancel = {}) {
+                llm.awaitClosed()
+            }
+        }
+    }
+
+    private val host = object : FfiSlotHost {
+        override fun modelFile(): String? = try {
+            RustSync.runOnScope(
+                scope = jobs,
+                dispatcher = io,
+                onCancel = { null },
+                onError = { lastLoadError.set(it) },
+            ) {
+                this@ModelSlot.modelFile()?.path
+            }
+        } catch (e: FfiLlmException) {
+            throw e
+        } catch (t: Throwable) {
+            lastLoadError.set(t)
+            throw t.toLoadFfiException(llm.backend)
+        }
+
+        override fun gate(path: String, vision: Boolean) {
+            val err = try {
+                RustSync.runOnScope(
+                    scope = jobs,
+                    dispatcher = io,
+                    onCancel = { null },
+                    onError = { lastLoadError.set(it) },
+                ) {
+                    gate.invoke(File(path), vision)
+                }
+            } catch (e: FfiLlmException) {
+                throw e
+            } catch (t: Throwable) {
+                lastLoadError.set(t)
+                throw t.toLoadFfiException(llm.backend)
+            }
+            if (err != null) {
+                lastLoadError.set(err)
+                throw err.toFfiException()
+            }
+        }
+
+        override fun onLoaded(path: String, vision: Boolean) {
+            try {
+                RustSync.runOnScope(scope = jobs, dispatcher = io, onCancel = {}) {
+                    try {
+                        onLoaded.invoke(File(path), vision)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+        }
+
+        override fun afterFirstReply(path: String, vision: Boolean) {
+            try {
+                RustSync.runOnScope(scope = jobs, dispatcher = io, onCancel = {}) {
+                    try {
+                        afterFirstReply.invoke(File(path), vision)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+        }
+
+        override fun onStateChanged(state: FfiSlotState) {
+            if (state is FfiSlotState.Loading) {
+                lastLoadError.set(null)
+            }
+            _state.value = state.toKt(lastLoadError.get())
+        }
+
+        override fun onSwitchingChanged(switching: UInt) {
+            switches.value = switching.toInt()
+        }
+
+        override fun scheduleUnload(delayMs: ULong, token: ULong) {
+            synchronized(timerLock) {
+                unloadTimer?.cancel()
+                unloadTimer = jobs.launch {
+                    delay(delayMs.toLong())
+                    runWorker("nova-slot-unload") {
+                        rustSlot.onUnloadTimer(token)
+                    }
+                }
+            }
+        }
+
+        override fun cancelUnload() {
+            synchronized(timerLock) {
+                unloadTimer?.cancel()
+                unloadTimer = null
+            }
+        }
+
+        override fun setParked(parked: Boolean) {
+            RustSync.parkCurrent(if (parked) +1 else -1)
+        }
+    }
+
+    init {
+        registerCallbacks()
+    }
+
+    internal val rustSlot: RustModelSlot = RustModelSlot(
+        engine = engine,
+        host = host,
+        foreground = foreground,
+        backgroundUnloadMs = backgroundUnloadMs.toULong(),
+    )
 
     /**
      * Streams a reply, loading the model first if needed. Throws [LlmError] when it can't load.
      * If the model turns out wedged (a previous cancelled generation never stopped) and the generation
      * fails before emitting anything, the lease is released and retaken once, which reloads the model.
      */
-    fun generate(request: LlmRequest): Flow<String> = flow {
-        var retried = false
-        var visionRetried = false
-        val needVision = request.images.isNotEmpty()
-        while (true) {
-            var emitted = false
-            try {
-                leased(needVision = needVision) { model ->
-                    model.generate(request).collect {
-                        emitted = true
-                        emit(it)
-                    }
-                }
-                val first = synchronized(lock) {
-                    if (firstReplyPending) {
-                        firstReplyPending = false
-                        loadedFile?.let { it to loadedVision }
-                    } else {
-                        null
-                    }
-                }
-                if (first != null) {
+    fun generate(request: LlmRequest): Flow<String> = channelFlow {
+        registerCallbacks()
+        val cancelToken = FfiCancelToken()
+        val sync = RustSync()
+        var closedBySlot = false
+        val sink = object : FfiTokenSink {
+            override fun onChunk(chunk: String) {
+                trySend(chunk)
+            }
+        }
+        val worker = Thread(
+            {
+                RustSync.withThread(sync) {
                     try {
-                        withContext(io) { afterFirstReply(first.first, first.second) }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Throwable) {
+                        lastGenError.set(null)
+                        rustSlot.generate(request.toFfi(), sink, cancelToken)
+                        closedBySlot = true
+                        close()
+                    } catch (e: FfiLlmException) {
+                        closedBySlot = true
+                        close(e.toKt(lastLoadError.get(), lastGenError.get()))
+                    } catch (t: Throwable) {
+                        closedBySlot = true
+                        close(t)
                     }
                 }
-                return@flow
-            } catch (e: LlmError.GenerationFailed) {
-                if (emitted || retried || !llm.needsReload || e.cause is Evicted) throw e
-                retried = true
-            } catch (e: LlmError.NoVision) {
-                if (emitted || visionRetried || !needVision || synchronized(lock) { loadedVision }) throw e
-                visionRetried = true
+            },
+            "nova-slot-gen",
+        )
+        worker.start()
+        sync.awaitIdle()
+        awaitClose {
+            if (!closedBySlot) {
+                cancelToken.cancel()
+                rustSlot.cancelToken(cancelToken)
             }
         }
     }
 
     /**
-     * Runs [block] holding a lease, registered so [evict] can cancel it. An eviction surfaces as
-     * [LlmError.GenerationFailed] (the caller's own job stays active and shows a card); a cancelled
-     * caller or a downstream abort (`first()`) stays a plain cancellation.
-     */
-    private suspend fun leased(needVision: Boolean = false, block: suspend (LocalLlm) -> Unit) {
-        val gen = Generation()
-        try {
-            coroutineScope {
-                gen.job = coroutineContext.job
-                synchronized(lock) { generations += gen }
-                try {
-                    val model = lease(needVision)
-                    try {
-                        block(model)
-                    } finally {
-                        release()
-                    }
-                } finally {
-                    synchronized(lock) { generations -= gen }
-                }
-            }
-        } catch (e: CancellationException) {
-            val reason = gen.evicted ?: throw e
-            currentCoroutineContext().ensureActive()
-            throw LlmError.GenerationFailed(Evicted(reason))
-        }
-    }
-
-    /**
-     * Unloads the model now and keeps it out while [block] runs (e.g. deleting or switching the model): any
-     * generation is cancelled (its caller gets [LlmError.GenerationFailed]), a load in progress is
-     * awaited and undone, and uses during [block] fail instead of loading: [LlmError.NotDownloaded] for a
-     * DELETE, a retryable [LlmError.GenerationFailed] ([Evicted] SWITCH) for a switch.
+     * Unloads the model now and keeps it out while [block] runs (e.g. deleting or switching the model).
      */
     suspend fun <T> evict(reason: EvictReason, block: suspend () -> T): T {
-        val running = synchronized(lock) {
-            evicting++
-            if (reason == EvictReason.SWITCH) switching++
-            switches.value = switching
-            cancelUnloadTimer()
-            generations.toList()
+        registerCallbacks()
+        val ffiReason = reason.toFfi()
+        runWorker("nova-slot-evict-begin") {
+            rustSlot.evictBegin(ffiReason)
         }
-        try {
-            for (gen in running) {
-                // Every registered turn stops, including one still loading: it built its prompt for the old model.
-                gen.evicted = reason
-                gen.job?.cancel()
-            }
-            activeCount.first { it == 0 } // no new leases start while evicting
-            while (true) {
-                val t = synchronized(lock) {
-                    transition ?: if (llm.loaded) newUnload().also { transition = it } else null
-                } ?: break
-                t.start()
-                t.join()
-            }
-            return block()
+        return try {
+            block()
         } finally {
-            synchronized(lock) {
-                evicting--
-                if (reason == EvictReason.SWITCH) switching--
-                switches.value = switching
-                if (evicting == 0 && !llm.loaded && transition == null) {
-                    _state.value = SlotState.Unloaded
-                }
-            }
+            rustSlot.evictEnd(ffiReason)
         }
     }
 
     /**
-     * Returns once no switch to another model is in progress, so a turn reads the new active model (its file
-     * and its prompt style) rather than the one being replaced.
+     * Returns once no switch to another model is in progress, so a turn reads the new active model.
      */
     suspend fun awaitSwitch() {
         switches.first { it == 0 }
     }
 
     /**
-     * True when the model is loaded or its file is present (a generation can try to load it). A
-     * [modelFile] that throws counts as available, so the generation reports the real typed error.
+     * True when the model is loaded or its file is present (a generation can try to load it).
      */
-    suspend fun available(): Boolean =
-        llm.loaded || try {
-            withContext(io) { modelFile() } != null
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            true
+    suspend fun available(): Boolean {
+        registerCallbacks()
+        return runWorker("nova-slot-avail") {
+            rustSlot.available()
         }
+    }
 
     /** Unloads and reloads the model before its next use (as soon as no generation holds it). */
-    fun requestReload() = synchronized(lock) {
-        reloadRequested = true
-    }
+    fun requestReload() = rustSlot.requestReload()
 
     /** Loads the model now (e.g. while showing "Loading the phone brain…"). Throws [LlmError]. */
     suspend fun warmUp() {
-        lease()
-        release()
+        registerCallbacks()
+        runWorker("nova-slot-warmup") {
+            try {
+                lastLoadError.set(null)
+                rustSlot.warmUp()
+            } catch (e: FfiLlmException) {
+                throw e.toKt(lastLoadError.get(), null)
+            }
+        }
     }
 
-    fun onForeground() = synchronized(lock) {
-        foreground = true
-        cancelUnloadTimer()
-    }
+    fun onForeground() = rustSlot.onForeground()
 
-    fun onBackground() = synchronized(lock) {
-        foreground = false
-        scheduleUnloadIfIdle()
-    }
+    fun onBackground() = rustSlot.onBackground()
 
-    private suspend fun lease(needVision: Boolean = false): LocalLlm {
-        while (true) {
-            val pending = synchronized(lock) {
-                if (evicting > 0) {
-                    if (switching < evicting) throw LlmError.NotDownloaded() // the model is being removed
-                    // A switch: the caller's request was built for the old model, so it must not run on the new one.
-                    // PhoneBrain turns wait in awaitSwitch() before building it; this catches the narrow race.
-                    throw LlmError.GenerationFailed(Evicted(EvictReason.SWITCH))
-                } else {
-                    cancelUnloadTimer()
-                    val t = transition
-                    when {
-                        t != null -> t
-                        // A wedged, reload-requested, or text-only model needing vision is swapped before anyone uses it again.
-                        llm.loaded && (llm.needsReload || reloadRequested || (needVision && !loadedVision)) && active == 0 -> {
-                            reloadRequested = false
-                            newUnload().also { transition = it }
-                        }
-                        llm.loaded -> {
-                            active++
-                            return llm
-                        }
-                        else -> {
-                            reloadRequested = false // a fresh load is the reload
-                            newTransition { load(vision = needVision) }.also { transition = it }
-                        }
+    private suspend fun <T> runWorker(name: String, block: () -> T): T {
+        val sync = RustSync()
+        val done = CompletableDeferred<T>()
+        Thread(
+            {
+                RustSync.withThread(sync) {
+                    try {
+                        done.complete(block())
+                    } catch (t: Throwable) {
+                        done.completeExceptionally(t)
                     }
                 }
-            }
-            pending.start()
-            pending.await()
-        }
+            },
+            name,
+        ).start()
+        sync.awaitIdle()
+        return done.await()
     }
 
-    private fun release() = synchronized(lock) {
-        active--
-        scheduleUnloadIfIdle()
-    }
-
-    private suspend fun load(vision: Boolean = false) {
-        _state.value = SlotState.Loading
-        try {
-            val file = withContext(io) { modelFile() } ?: throw LlmError.NotDownloaded()
-            llm.awaitClosed()
-            withContext(io) { gate(file, vision) }?.let { throw it }
-            llm.load(file, vision)
-            synchronized(lock) {
-                loadedFile = file
-                loadedVision = vision
-                firstReplyPending = true
-            }
-            try {
-                withContext(io) { onLoaded(file, vision) }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Throwable) {
-            }
-            _state.value = SlotState.Ready(llm.backend)
-        } catch (e: CancellationException) {
-            _state.value = SlotState.Unloaded
-            throw e
-        } catch (e: Throwable) {
-            // Anything, including a ModelManager I/O error, ends in a typed Failed state, never stuck Loading.
-            val error = when (e) {
-                is LlmError -> e
-                is OutOfMemoryError -> LlmError.OutOfMemory(e)
-                else -> LlmError.LoadFailed(llm.backend, e)
-            }
-            _state.value = SlotState.Failed(error)
-            throw error
-        }
-    }
-
-    /** A lazily started load/unload in [jobs]; clears itself from [transition] when done. */
-    private fun newTransition(block: suspend () -> Unit): Deferred<Unit> {
-        lateinit var self: Deferred<Unit>
-        self = jobs.async(start = CoroutineStart.LAZY) {
-            try {
-                block()
-            } finally {
-                synchronized(lock) {
-                    if (transition === self) transition = null
-                    scheduleUnloadIfIdle()
-                }
-            }
-        }
-        return self
-    }
-
-    /** Call with [lock] held. */
-    private fun scheduleUnloadIfIdle() {
-        if (foreground || active > 0 || transition != null || !llm.loaded) return
-        cancelUnloadTimer()
-        val token = timerToken
-        unloadTimer = jobs.launch {
-            delay(backgroundUnloadMs)
-            unloadIfIdle(token)
-        }
-    }
-
-    /** Call with [lock] held. */
-    private fun cancelUnloadTimer() {
-        timerToken++
-        unloadTimer?.cancel()
-        unloadTimer = null
-    }
-
-    /** [token] guards against a timer that already finished its delay when it was cancelled/rescheduled. */
-    private suspend fun unloadIfIdle(token: Long) {
-        val ctx = currentCoroutineContext()
-        val t = synchronized(lock) {
-            ctx.ensureActive()
-            if (token != timerToken) return
-            unloadTimer = null
-            if (foreground || active > 0 || transition != null || !llm.loaded) return
-            newUnload().also { transition = it }
-        }
-        t.start()
-    }
-
-    private fun newUnload(): Deferred<Unit> = newTransition {
-        synchronized(lock) {
-            loadedFile = null
-            loadedVision = false
-            firstReplyPending = false
-        }
-        try {
-            llm.unload()
-        } catch (_: Exception) {
-            // The model is dropped either way; a failed native free must not wedge the slot.
-        }
-        _state.value = SlotState.Unloaded
-    }
-
-    private class Generation {
-        var job: Job? = null
-        @Volatile var evicted: EvictReason? = null
+    private fun registerCallbacks() {
+        uniffi.nova_ffi.uniffiCallbackInterfaceModelEngine.register(uniffi.nova_ffi.UniffiLib)
+        uniffi.nova_ffi.uniffiCallbackInterfaceSlotHost.register(uniffi.nova_ffi.UniffiLib)
+        uniffi.nova_ffi.uniffiCallbackInterfaceTokenSink.register(uniffi.nova_ffi.UniffiLib)
     }
 
     enum class EvictReason { SWITCH, DELETE }
@@ -389,3 +392,86 @@ class ModelSlot(
         const val BACKGROUND_UNLOAD_MS = 2 * 60 * 1_000L
     }
 }
+
+private fun ModelSlot.EvictReason.toFfi(): FfiEvictReason = when (this) {
+    ModelSlot.EvictReason.SWITCH -> FfiEvictReason.SWITCH
+    ModelSlot.EvictReason.DELETE -> FfiEvictReason.DELETE
+}
+
+private fun FfiSlotState.toKt(loadError: Throwable?): SlotState = when (this) {
+    is FfiSlotState.Unloaded -> SlotState.Unloaded
+    is FfiSlotState.Loading -> SlotState.Loading
+    is FfiSlotState.Ready -> SlotState.Ready(backend)
+    is FfiSlotState.Failed -> SlotState.Failed(error.toKt(loadError, null))
+}
+
+private fun FfiLlmException.toKt(loadError: Throwable?, genError: Throwable?): LlmError = when (this) {
+    is FfiLlmException.NotDownloaded -> (loadError as? LlmError.NotDownloaded) ?: LlmError.NotDownloaded()
+    is FfiLlmException.NotEnoughMemory -> (loadError as? LlmError.NotEnoughMemory)
+        ?: LlmError.NotEnoughMemory("", 0L, 0L)
+    is FfiLlmException.OutOfMemory -> (loadError as? LlmError.OutOfMemory)
+        ?: LlmError.OutOfMemory(loadError)
+    is FfiLlmException.LoadFailed -> (loadError as? LlmError.LoadFailed)
+        ?: LlmError.LoadFailed("", loadError ?: IllegalStateException(detail))
+    is FfiLlmException.ContextOverflow -> (genError as? LlmError.ContextOverflow)
+        ?: LlmError.ContextOverflow(null, null, genError)
+    is FfiLlmException.NoVision -> (genError as? LlmError.NoVision) ?: LlmError.NoVision()
+    is FfiLlmException.ToolCallParse -> (genError as? LlmError.ToolCallParse)
+        ?: LlmError.ToolCallParse(raw, genError ?: IllegalStateException(raw))
+    is FfiLlmException.GenerationFailed -> when {
+        evictedSwitch -> LlmError.GenerationFailed(ModelSlot.Evicted(ModelSlot.EvictReason.SWITCH))
+        evictedDelete -> LlmError.GenerationFailed(ModelSlot.Evicted(ModelSlot.EvictReason.DELETE))
+        else -> (genError as? LlmError.GenerationFailed)
+            ?: LlmError.GenerationFailed(genError ?: IllegalStateException(detail))
+    }
+}
+
+private fun Throwable.toLoadFfiException(backend: String): FfiLlmException = when (this) {
+    is LlmError -> toFfiException()
+    is OutOfMemoryError -> FfiLlmException.OutOfMemory()
+    else -> FfiLlmException.LoadFailed(detail = message ?: backend)
+}
+
+private fun LlmError.toFfiException(): FfiLlmException = when (this) {
+    is LlmError.NotDownloaded -> FfiLlmException.NotDownloaded()
+    is LlmError.LoadFailed -> FfiLlmException.LoadFailed(detail = message.orEmpty())
+    is LlmError.NotEnoughMemory -> FfiLlmException.NotEnoughMemory(detail = message)
+    is LlmError.OutOfMemory -> FfiLlmException.OutOfMemory()
+    is LlmError.ContextOverflow -> FfiLlmException.ContextOverflow()
+    is LlmError.NoVision -> FfiLlmException.NoVision()
+    is LlmError.ToolCallParse -> FfiLlmException.ToolCallParse(raw)
+    is LlmError.GenerationFailed -> {
+        val reason = (cause as? ModelSlot.Evicted)?.reason
+        FfiLlmException.GenerationFailed(
+            evictedSwitch = reason == ModelSlot.EvictReason.SWITCH,
+            evictedDelete = reason == ModelSlot.EvictReason.DELETE,
+            detail = message.orEmpty(),
+        )
+    }
+}
+
+private fun LlmRequest.toFfi(): FfiLlmRequest = FfiLlmRequest(
+    system = system,
+    history = history.map { FfiLlmTurn(if (it.role == LlmRole.USER) FfiLlmRole.USER else FfiLlmRole.MODEL, it.text, it.tool) },
+    user = user,
+    maxTokens = maxTokens,
+    stop = stop,
+    temperature = temperature,
+    tools = tools.map { it.toFfi() },
+    userTool = userTool,
+    images = images,
+    thinkingTokens = thinkingTokens,
+)
+
+private fun FfiLlmRequest.toKt() = LlmRequest(
+    system = system,
+    history = history.map { LlmTurn(if (it.role == FfiLlmRole.USER) LlmRole.USER else LlmRole.MODEL, it.text, it.tool) },
+    user = user,
+    maxTokens = maxTokens,
+    stop = stop,
+    temperature = temperature,
+    tools = tools.map { it.toKt() },
+    userTool = userTool,
+    images = images,
+    thinkingTokens = thinkingTokens,
+)

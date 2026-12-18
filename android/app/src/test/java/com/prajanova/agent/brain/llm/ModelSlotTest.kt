@@ -1,5 +1,8 @@
 package com.prajanova.agent.brain.llm
 
+import com.prajanova.agent.agent.ParamSpec
+import com.prajanova.agent.agent.ParamType
+import com.prajanova.agent.agent.ToolSpec
 import java.io.File
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -735,5 +738,53 @@ class ModelSlotTest {
         assertEquals(false, gateSawClosing)
         assertFalse(llm.closing)
         assertEquals(listOf(false, true), llm.loadVisions)
+    }
+
+    @Test
+    fun generateForwardsEveryLlmRequestFieldUnchanged() = runTest {
+        val llm = FakeLlm()
+        val slot = slot(llm)
+        val full = LlmRequest(
+            system = "You are NovaAgent.",
+            history = listOf(
+                LlmTurn(LlmRole.USER, "Check Wi-Fi"),
+                LlmTurn(LlmRole.MODEL, """{"name":"toggle","arguments":{"setting":"wifi"}}"""),
+                LlmTurn(LlmRole.USER, "Wi-Fi is on", tool = "toggle"),
+            ),
+            user = "Set a 2m timer and check photo",
+            maxTokens = 333,
+            stop = listOf("<end>", "\n\n"),
+            temperature = 0.15,
+            tools = listOf(
+                ToolSpec(
+                    name = "toggle",
+                    description = "Turn a setting on or off.",
+                    params = listOf(
+                        ParamSpec("setting", ParamType.ENUM, "Setting name", required = true, enumValues = listOf("wifi", "bluetooth")),
+                        ParamSpec("count", ParamType.INT, "Repeat count", required = false),
+                    ),
+                    directReply = true,
+                    directText = false,
+                ),
+                ToolSpec(
+                    name = "set_alarm",
+                    description = "Set an alarm.",
+                    params = listOf(
+                        ParamSpec("time", ParamType.TIME_HHMM, "24h time", required = true),
+                        ParamSpec("at", ParamType.DATETIME, "ISO datetime", required = false),
+                        ParamSpec("label", ParamType.STRING, "Label", required = false),
+                    ),
+                    directReply = false,
+                    directText = true,
+                ),
+            ),
+            userTool = "toggle",
+            images = listOf("/tmp/photo.jpg"),
+            thinkingTokens = 128,
+        )
+
+        slot.generate(full).toList()
+
+        assertEquals(listOf(full), llm.requests)
     }
 }

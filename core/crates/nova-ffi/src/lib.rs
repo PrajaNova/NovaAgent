@@ -210,6 +210,15 @@ impl From<nova_types::LlmRole> for LlmRole {
     }
 }
 
+impl From<LlmRole> for nova_types::LlmRole {
+    fn from(v: LlmRole) -> Self {
+        match v {
+            LlmRole::User => Self::User,
+            LlmRole::Model => Self::Model,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct LlmTurn {
     pub role: LlmRole,
@@ -219,6 +228,16 @@ pub struct LlmTurn {
 
 impl From<nova_types::LlmTurn> for LlmTurn {
     fn from(v: nova_types::LlmTurn) -> Self {
+        Self {
+            role: v.role.into(),
+            text: v.text,
+            tool: v.tool,
+        }
+    }
+}
+
+impl From<LlmTurn> for nova_types::LlmTurn {
+    fn from(v: LlmTurn) -> Self {
         Self {
             role: v.role.into(),
             text: v.text,
@@ -243,6 +262,23 @@ pub struct LlmRequest {
 
 impl From<nova_types::LlmRequest> for LlmRequest {
     fn from(v: nova_types::LlmRequest) -> Self {
+        Self {
+            system: v.system,
+            history: v.history.into_iter().map(Into::into).collect(),
+            user: v.user,
+            max_tokens: v.max_tokens,
+            stop: v.stop,
+            temperature: v.temperature,
+            tools: v.tools.into_iter().map(Into::into).collect(),
+            user_tool: v.user_tool,
+            images: v.images,
+            thinking_tokens: v.thinking_tokens,
+        }
+    }
+}
+
+impl From<LlmRequest> for nova_types::LlmRequest {
+    fn from(v: LlmRequest) -> Self {
         Self {
             system: v.system,
             history: v.history.into_iter().map(Into::into).collect(),
@@ -618,6 +654,147 @@ pub enum FfiLlmError {
     },
 }
 
+impl From<nova_types::LlmError> for FfiLlmError {
+    fn from(v: nova_types::LlmError) -> Self {
+        match v {
+            nova_types::LlmError::NotDownloaded => Self::NotDownloaded,
+            nova_types::LlmError::LoadFailed { message } => Self::LoadFailed { detail: message },
+            nova_types::LlmError::NotEnoughMemory { message } => {
+                Self::NotEnoughMemory { detail: message }
+            }
+            nova_types::LlmError::OutOfMemory => Self::OutOfMemory,
+            nova_types::LlmError::ContextOverflow => Self::ContextOverflow,
+            nova_types::LlmError::NoVision => Self::NoVision,
+            nova_types::LlmError::ToolCallParse { raw } => Self::ToolCallParse { raw },
+            nova_types::LlmError::GenerationFailed {
+                evicted_switch,
+                evicted_delete,
+                message,
+            } => Self::GenerationFailed {
+                evicted_switch,
+                evicted_delete,
+                detail: message,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum SlotState {
+    Unloaded,
+    Loading,
+    Ready { backend: String },
+    Failed { error: FfiLlmError },
+}
+
+impl From<nova_types::SlotState> for SlotState {
+    fn from(v: nova_types::SlotState) -> Self {
+        match v {
+            nova_types::SlotState::Unloaded => Self::Unloaded,
+            nova_types::SlotState::Loading => Self::Loading,
+            nova_types::SlotState::Ready { backend } => Self::Ready { backend },
+            nova_types::SlotState::Failed { error } => Self::Failed {
+                error: error.into(),
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum EvictReason {
+    Switch,
+    Delete,
+}
+
+impl From<EvictReason> for nova_types::EvictReason {
+    fn from(v: EvictReason) -> Self {
+        match v {
+            EvictReason::Switch => Self::Switch,
+            EvictReason::Delete => Self::Delete,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ModelMemorySpec {
+    pub name: String,
+    pub memory_bytes: Option<i64>,
+    pub measured_peak_bytes: Option<i64>,
+    pub measured_vision_peak_bytes: Option<i64>,
+    pub min_total_ram_gb: Option<i32>,
+}
+
+impl From<ModelMemorySpec> for nova_types::ModelMemorySpec {
+    fn from(v: ModelMemorySpec) -> Self {
+        Self {
+            name: v.name,
+            memory_bytes: v.memory_bytes,
+            measured_peak_bytes: v.measured_peak_bytes,
+            measured_vision_peak_bytes: v.measured_vision_peak_bytes,
+            min_total_ram_gb: v.min_total_ram_gb,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct MemoryRefusal {
+    pub model_name: String,
+    pub need_bytes: i64,
+    pub free_bytes: i64,
+    pub message: String,
+}
+
+impl From<nova_types::MemoryRefusal> for MemoryRefusal {
+    fn from(v: nova_types::MemoryRefusal) -> Self {
+        Self {
+            model_name: v.model_name,
+            need_bytes: v.need_bytes,
+            free_bytes: v.free_bytes,
+            message: v.message,
+        }
+    }
+}
+
+#[uniffi::export]
+pub fn memory_need(
+    model: ModelMemorySpec,
+    file_bytes: i64,
+    context_tokens: i32,
+    vision: bool,
+) -> i64 {
+    nova_brain::llm::memory_need(&model.into(), file_bytes, context_tokens, vision)
+}
+
+#[uniffi::export]
+pub fn memory_check(
+    model: ModelMemorySpec,
+    file_bytes: i64,
+    context_tokens: i32,
+    vision: bool,
+    avail_bytes: i64,
+    reserve_bytes: i64,
+) -> Option<MemoryRefusal> {
+    nova_brain::llm::memory_check(
+        &model.into(),
+        file_bytes,
+        context_tokens,
+        vision,
+        avail_bytes,
+        reserve_bytes,
+    )
+    .map(Into::into)
+}
+
+#[uniffi::export]
+pub fn below_min_ram(model: ModelMemorySpec, total_bytes: i64) -> bool {
+    nova_brain::llm::below_min_ram(&model.into(), total_bytes)
+}
+
+#[uniffi::export]
+pub fn likely_too_big(model: ModelMemorySpec, size_bytes: i64, total_bytes: i64) -> bool {
+    nova_brain::llm::likely_too_big(&model.into(), size_bytes, total_bytes)
+}
+
 impl std::fmt::Display for FfiLlmError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{self:?}")
@@ -764,13 +941,33 @@ pub trait TokenSink: Send + Sync {
 }
 
 #[uniffi::export(with_foreign)]
-pub trait LlmEngine: Send + Sync {
-    fn await_switch(&self);
-    fn is_available(&self) -> bool;
-    fn is_ready(&self) -> bool;
-    fn request_reload(&self);
-    fn generate(&self, req: LlmRequest, sink: Arc<dyn TokenSink>) -> Result<(), FfiLlmError>;
-    fn cancel(&self);
+pub trait ModelEngine: Send + Sync {
+    fn is_loaded(&self) -> bool;
+    fn backend(&self) -> String;
+    fn needs_reload(&self) -> bool;
+    fn load(&self, path: String, vision: bool) -> Result<(), FfiLlmError>;
+    fn generate(
+        &self,
+        gen_id: u64,
+        req: LlmRequest,
+        sink: Arc<dyn TokenSink>,
+    ) -> Result<(), FfiLlmError>;
+    fn cancel_generation(&self, gen_id: u64);
+    fn unload(&self);
+    fn await_closed(&self);
+}
+
+#[uniffi::export(with_foreign)]
+pub trait SlotHost: Send + Sync {
+    fn model_file(&self) -> Result<Option<String>, FfiLlmError>;
+    fn gate(&self, path: String, vision: bool) -> Result<(), FfiLlmError>;
+    fn on_loaded(&self, path: String, vision: bool);
+    fn after_first_reply(&self, path: String, vision: bool);
+    fn on_state_changed(&self, state: SlotState);
+    fn on_switching_changed(&self, switching: u32);
+    fn schedule_unload(&self, delay_ms: u64, token: u64);
+    fn cancel_unload(&self);
+    fn set_parked(&self, parked: bool);
 }
 
 #[uniffi::export(with_foreign)]
@@ -804,32 +1001,79 @@ impl TokenSink for SinkAdapter {
     }
 }
 
-struct LlmAdapter(Arc<dyn LlmEngine>);
+struct FfiSinkAdapter(Arc<dyn TokenSink>);
 
-impl nova_brain::turn::LlmEngine for LlmAdapter {
-    fn await_switch(&self) {
-        self.0.await_switch();
+impl nova_brain::turn::TokenSink for FfiSinkAdapter {
+    fn on_chunk(&self, chunk: String) {
+        self.0.on_chunk(chunk);
     }
-    fn is_available(&self) -> bool {
-        self.0.is_available()
+}
+
+struct EngineAdapter(Arc<dyn ModelEngine>);
+
+impl nova_brain::llm::ModelEngine for EngineAdapter {
+    fn is_loaded(&self) -> bool {
+        self.0.is_loaded()
     }
-    fn is_ready(&self) -> bool {
-        self.0.is_ready()
+    fn backend(&self) -> String {
+        self.0.backend()
     }
-    fn request_reload(&self) {
-        self.0.request_reload();
+    fn needs_reload(&self) -> bool {
+        self.0.needs_reload()
+    }
+    fn load(&self, path: String, vision: bool) -> Result<(), nova_types::LlmError> {
+        self.0.load(path, vision).map_err(Into::into)
     }
     fn generate(
         &self,
+        gen_id: u64,
         req: nova_types::LlmRequest,
         sink: Arc<dyn nova_brain::turn::TokenSink>,
     ) -> Result<(), nova_types::LlmError> {
         self.0
-            .generate(req.into(), Arc::new(SinkAdapter(sink)))
+            .generate(gen_id, req.into(), Arc::new(SinkAdapter(sink)))
             .map_err(Into::into)
     }
-    fn cancel(&self) {
-        self.0.cancel();
+    fn cancel_generation(&self, gen_id: u64) {
+        self.0.cancel_generation(gen_id);
+    }
+    fn unload(&self) {
+        self.0.unload();
+    }
+    fn await_closed(&self) {
+        self.0.await_closed();
+    }
+}
+
+struct SlotHostAdapter(Arc<dyn SlotHost>);
+
+impl nova_brain::llm::SlotHost for SlotHostAdapter {
+    fn model_file(&self) -> Result<Option<String>, nova_types::LlmError> {
+        self.0.model_file().map_err(Into::into)
+    }
+    fn gate(&self, path: String, vision: bool) -> Result<(), nova_types::LlmError> {
+        self.0.gate(path, vision).map_err(Into::into)
+    }
+    fn on_loaded(&self, path: String, vision: bool) {
+        self.0.on_loaded(path, vision);
+    }
+    fn after_first_reply(&self, path: String, vision: bool) {
+        self.0.after_first_reply(path, vision);
+    }
+    fn on_state_changed(&self, state: nova_types::SlotState) {
+        self.0.on_state_changed(state.into());
+    }
+    fn on_switching_changed(&self, switching: u32) {
+        self.0.on_switching_changed(switching);
+    }
+    fn schedule_unload(&self, delay_ms: u64, token: u64) {
+        self.0.schedule_unload(delay_ms, token);
+    }
+    fn cancel_unload(&self) {
+        self.0.cancel_unload();
+    }
+    fn set_parked(&self, parked: bool) {
+        self.0.set_parked(parked);
     }
 }
 
@@ -896,24 +1140,131 @@ impl nova_brain::turn::TurnListener for ListenerAdapter {
 }
 
 #[derive(uniffi::Object)]
+pub struct CancelToken {
+    inner: Arc<AtomicBool>,
+}
+
+#[uniffi::export]
+impl CancelToken {
+    #[uniffi::constructor]
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            inner: Arc::new(AtomicBool::new(false)),
+        })
+    }
+
+    pub fn cancel(&self) {
+        self.inner.store(true, Ordering::Release);
+    }
+}
+
+#[derive(uniffi::Object)]
+pub struct ModelSlot {
+    inner: Arc<nova_brain::llm::ModelSlot>,
+}
+
+#[uniffi::export]
+impl ModelSlot {
+    #[uniffi::constructor]
+    pub fn new(
+        engine: Arc<dyn ModelEngine>,
+        host: Arc<dyn SlotHost>,
+        foreground: bool,
+        background_unload_ms: u64,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            inner: nova_brain::llm::ModelSlot::new(
+                Arc::new(EngineAdapter(engine)),
+                Arc::new(SlotHostAdapter(host)),
+                foreground,
+                background_unload_ms,
+            ),
+        })
+    }
+
+    pub fn state(&self) -> SlotState {
+        self.inner.state().into()
+    }
+
+    pub fn is_ready(&self) -> bool {
+        self.inner.is_ready()
+    }
+
+    pub fn request_reload(&self) {
+        self.inner.request_reload();
+    }
+
+    pub fn on_foreground(&self) {
+        self.inner.on_foreground();
+    }
+
+    pub fn on_background(&self) {
+        self.inner.on_background();
+    }
+
+    pub fn available(&self) -> bool {
+        self.inner.available()
+    }
+
+    pub fn await_switch(&self) {
+        self.inner.await_switch();
+    }
+
+    pub fn warm_up(&self) -> Result<(), FfiLlmError> {
+        self.inner.warm_up().map_err(Into::into)
+    }
+
+    pub fn generate(
+        &self,
+        req: LlmRequest,
+        sink: Arc<dyn TokenSink>,
+        cancel: Arc<CancelToken>,
+    ) -> Result<(), FfiLlmError> {
+        self.inner
+            .generate(
+                req.into(),
+                Arc::new(FfiSinkAdapter(sink)),
+                Some(Arc::clone(&cancel.inner)),
+            )
+            .map_err(Into::into)
+    }
+
+    pub fn cancel_token(&self, cancel: Arc<CancelToken>) {
+        self.inner.cancel_by_token(&cancel.inner);
+    }
+
+    pub fn evict_begin(&self, reason: EvictReason) {
+        self.inner.evict_begin(reason.into());
+    }
+
+    pub fn evict_end(&self, reason: EvictReason) {
+        self.inner.evict_end(reason.into());
+    }
+
+    pub fn on_unload_timer(&self, token: u64) {
+        self.inner.on_unload_timer(token);
+    }
+}
+
+#[derive(uniffi::Object)]
 pub struct TurnHandle {
     cancel: Arc<AtomicBool>,
-    llm: Arc<dyn LlmEngine>,
+    slot: Arc<ModelSlot>,
 }
 
 #[uniffi::export]
 impl TurnHandle {
     #[uniffi::constructor]
-    pub fn new(llm: Arc<dyn LlmEngine>) -> Arc<Self> {
+    pub fn new(slot: Arc<ModelSlot>) -> Arc<Self> {
         Arc::new(Self {
             cancel: Arc::new(AtomicBool::new(false)),
-            llm,
+            slot,
         })
     }
 
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Release);
-        self.llm.cancel();
+        self.slot.inner.cancel_by_token(&self.cancel);
     }
 }
 
@@ -951,17 +1302,21 @@ impl TurnBrain {
         history: Vec<ChatTurn>,
         config: TurnConfig,
         host: Arc<dyn PhoneHost>,
-        llm: Arc<dyn LlmEngine>,
+        slot: Arc<ModelSlot>,
         listener: Arc<dyn TurnListener>,
         handle: Arc<TurnHandle>,
     ) {
+        let llm = nova_brain::llm::SlotLlmEngine::new(
+            Arc::clone(&slot.inner),
+            Arc::clone(&handle.cancel),
+        );
         self.inner.run_turn(
             turn_id,
             input,
             history.into_iter().map(Into::into).collect(),
             config.into(),
             &HostAdapter(host),
-            &LlmAdapter(llm),
+            &llm,
             Arc::new(ListenerAdapter(listener)),
             Arc::clone(&handle.cancel),
         );

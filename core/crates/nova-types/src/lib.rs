@@ -211,3 +211,38 @@ pub enum TurnEvent {
         action: Option<TurnAction>,
     },
 }
+
+/// Lifecycle state of the phone brain's model slot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SlotState {
+    Unloaded,
+    Loading,
+    Ready { backend: String },
+    Failed { error: LlmError },
+}
+
+/// Why a loaded or loading model is being evicted from the slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EvictReason {
+    Switch,
+    Delete,
+}
+
+/// Memory metadata for a model used by `MemoryGate`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelMemorySpec {
+    pub name: String,
+    pub memory_bytes: Option<i64>,
+    pub measured_peak_bytes: Option<i64>,
+    pub measured_vision_peak_bytes: Option<i64>,
+    pub min_total_ram_gb: Option<i32>,
+}
+
+/// Details of a memory gate refusal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemoryRefusal {
+    pub model_name: String,
+    pub need_bytes: i64,
+    pub free_bytes: i64,
+    pub message: String,
+}

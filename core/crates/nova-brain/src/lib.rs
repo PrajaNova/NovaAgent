@@ -1,5 +1,6 @@
 pub mod app_search;
 pub mod fact_finder;
+pub mod llm;
 pub mod local_parser;
 pub mod native_tools;
 pub mod prompts;

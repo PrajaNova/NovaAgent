@@ -13,20 +13,15 @@ import com.prajanova.agent.agent.TurnAction
 import com.prajanova.agent.agent.TurnEvent
 import com.prajanova.agent.brain.llm.LlmError
 import com.prajanova.agent.brain.llm.LlmOptions
-import com.prajanova.agent.brain.llm.LlmRequest
-import com.prajanova.agent.brain.llm.LlmRole
-import com.prajanova.agent.brain.llm.LlmTurn
 import com.prajanova.agent.brain.llm.ModelSlot
-import com.prajanova.agent.brain.llm.SlotState
+import com.prajanova.agent.brain.llm.RustSync
 import com.prajanova.agent.brain.models.BuiltInModels
 import com.prajanova.agent.core.toFfi
 import com.prajanova.agent.core.toKt
 import com.prajanova.agent.memory.ChatMemory
 import com.prajanova.agent.skills.SkillCatalog
 import java.time.LocalDateTime
-import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.ExecutionException
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -35,20 +30,13 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.SendChannel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
 import uniffi.nova_ffi.AppSearchItem as FfiAppSearchItem
 import uniffi.nova_ffi.ChatTurn as FfiChatTurn
-import uniffi.nova_ffi.FfiLlmException
 import uniffi.nova_ffi.KnownContext as FfiKnownContext
-import uniffi.nova_ffi.LlmEngine as FfiLlmEngine
 import uniffi.nova_ffi.LlmOptions as FfiLlmOptions
-import uniffi.nova_ffi.LlmRequest as FfiLlmRequest
-import uniffi.nova_ffi.LlmRole as FfiLlmRole
-import uniffi.nova_ffi.LlmTurn as FfiLlmTurn
 import uniffi.nova_ffi.PhoneHost as FfiPhoneHost
-import uniffi.nova_ffi.TokenSink as FfiTokenSink
 import uniffi.nova_ffi.ToolResult as FfiToolResult
 import uniffi.nova_ffi.TurnAction as FfiTurnAction
 import uniffi.nova_ffi.TurnBrain as RustTurnBrain
@@ -93,103 +81,25 @@ class PhoneBrain(
         }
 
         val events = Channel<TurnEvent>(Channel.UNLIMITED)
-        val stateLock = Object()
-        var rustBusy = true
-        var parkedCount = 0
-
-        fun setParked(delta: Int) {
-            synchronized(stateLock) {
-                parkedCount += delta
-                rustBusy = parkedCount == 0
-                stateLock.notifyAll()
-            }
-        }
-
-        fun markFinished() {
-            synchronized(stateLock) {
-                rustBusy = false
-                stateLock.notifyAll()
-            }
-            events.close()
-        }
-
-        fun awaitRustIdle() {
-            synchronized(stateLock) {
-                while (rustBusy) {
-                    stateLock.wait()
-                }
-            }
-        }
-
+        val sync = RustSync()
         lateinit var handle: RustTurnHandle
         val cancelled = AtomicBoolean(false)
         val activeJobs = ConcurrentHashMap.newKeySet<Job>()
 
-        fun <T> runOnCaller(onCancel: () -> T, block: suspend () -> T): T {
-            if (cancelled.get()) return onCancel()
-            val result = CompletableFuture<T>()
-            val job = launch {
-                try {
-                    val value = block()
-                    setParked(-1)
-                    result.complete(value)
-                    awaitRustIdle()
-                } catch (t: Throwable) {
-                    setParked(-1)
-                    result.completeExceptionally(t)
-                    if (!cancelled.get() && t !is CancellationException) {
-                        awaitRustIdle()
-                    }
-                }
-            }
-            activeJobs.add(job)
-            if (cancelled.get()) job.cancel()
-            job.invokeOnCompletion { err ->
-                activeJobs.remove(job)
-                if (err != null && !result.isDone) {
-                    setParked(-1)
-                    result.completeExceptionally(err)
-                }
-            }
-            setParked(+1)
-            return try {
-                result.get()
-            } catch (e: CancellationException) {
-                handle.cancel()
-                onCancel()
-            } catch (e: ExecutionException) {
-                val cause = e.cause ?: e
-                if (cause is CancellationException) {
+        fun <T> runOnCaller(onCancel: () -> T, block: suspend () -> T): T =
+            RustSync.runOnScope(
+                scope = this,
+                cancelled = { cancelled.get() },
+                onCancel = {
                     handle.cancel()
                     onCancel()
-                } else {
-                    throw cause
-                }
-            } catch (e: InterruptedException) {
-                handle.cancel()
-                onCancel()
-            }
-        }
-
-        val llm = object : FfiLlmEngine {
-            override fun awaitSwitch() = runOnCaller({}) { slot.awaitSwitch() }
-            override fun isAvailable(): Boolean = runOnCaller({ false }) { slot.available() }
-            override fun isReady(): Boolean = slot.state.value is SlotState.Ready
-            override fun requestReload() = slot.requestReload()
-            override fun generate(req: FfiLlmRequest, sink: FfiTokenSink) {
-                runOnCaller({}) {
-                    try {
-                        slot.generate(req.toKt()).collect { chunk -> sink.onChunk(chunk) }
-                    } catch (e: LlmError) {
-                        throw e.toFfiException()
-                    }
-                }
-            }
-            override fun cancel() {
-                cancelled.set(true)
-                activeJobs.forEach { it.cancel() }
-            }
-        }
+                },
+                registerJob = { job ->
+                    activeJobs.add(job)
+                    job.invokeOnCompletion { activeJobs.remove(job) }
+                },
+                block = block,
+            )
 
         val host = object : FfiPhoneHost {
             override fun nowLocal(): String = clock().toString()
@@ -236,7 +146,7 @@ class PhoneBrain(
             }
         }
 
-        handle = RustTurnHandle(llm)
+        handle = RustTurnHandle(slot.rustSlot)
         val config = FfiTurnConfig(
             maxTokens = maxTokens,
             minFreeTokens = minFreeTokens,
@@ -248,17 +158,20 @@ class PhoneBrain(
 
         // Re-register this classloader's callback vtables in case a Robolectric SandboxClassLoader
         // initialized UniffiLib in the same JVM test worker and overwrote the global Rust vtable.
-        uniffi.nova_ffi.uniffiCallbackInterfaceLlmEngine.register(uniffi.nova_ffi.UniffiLib)
+        uniffi.nova_ffi.uniffiCallbackInterfaceModelEngine.register(uniffi.nova_ffi.UniffiLib)
+        uniffi.nova_ffi.uniffiCallbackInterfaceSlotHost.register(uniffi.nova_ffi.UniffiLib)
         uniffi.nova_ffi.uniffiCallbackInterfacePhoneHost.register(uniffi.nova_ffi.UniffiLib)
         uniffi.nova_ffi.uniffiCallbackInterfaceTokenSink.register(uniffi.nova_ffi.UniffiLib)
         uniffi.nova_ffi.uniffiCallbackInterfaceTurnListener.register(uniffi.nova_ffi.UniffiLib)
 
         val worker = Thread(
             {
-                try {
-                    rustBrain.runTurn(turnId, input, ffiHistory, config, host, llm, listener, handle)
-                } finally {
-                    markFinished()
+                RustSync.withThread(sync) {
+                    try {
+                        rustBrain.runTurn(turnId, input, ffiHistory, config, host, slot.rustSlot, listener, handle)
+                    } finally {
+                        events.close()
+                    }
                 }
             },
             "nova-turn-$turnId",
@@ -266,15 +179,21 @@ class PhoneBrain(
         worker.start()
 
         val scopeCompletion = coroutineContext[Job]?.invokeOnCompletion { cause ->
-            if (cause != null) handle.cancel()
+            if (cause != null) {
+                cancelled.set(true)
+                activeJobs.forEach { it.cancel() }
+                handle.cancel()
+            }
         }
         try {
-            awaitRustIdle()
+            sync.awaitIdle()
             for (ev in events) {
                 send(ev)
             }
         } finally {
             scopeCompletion?.dispose()
+            cancelled.set(true)
+            activeJobs.forEach { it.cancel() }
             handle.cancel()
             worker.join(1_000)
         }
@@ -350,37 +269,6 @@ class PhoneBrain(
         const val MAX_CALL_REPLAY_CHARS = 600
         const val ACCEPTED_TIMEOUT_MS = 60_000L
         const val MIN_FREE_TOKENS = 400
-    }
-}
-
-private fun FfiLlmRequest.toKt() = LlmRequest(
-    system = system,
-    history = history.map { LlmTurn(if (it.role == FfiLlmRole.USER) LlmRole.USER else LlmRole.MODEL, it.text, it.tool) },
-    user = user,
-    maxTokens = maxTokens,
-    stop = stop,
-    temperature = temperature,
-    tools = tools.map { it.toKt() },
-    userTool = userTool,
-    images = images,
-    thinkingTokens = thinkingTokens,
-)
-
-private fun LlmError.toFfiException(): FfiLlmException = when (this) {
-    is LlmError.NotDownloaded -> FfiLlmException.NotDownloaded()
-    is LlmError.LoadFailed -> FfiLlmException.LoadFailed(detail = message.orEmpty())
-    is LlmError.NotEnoughMemory -> FfiLlmException.NotEnoughMemory(detail = message)
-    is LlmError.OutOfMemory -> FfiLlmException.OutOfMemory()
-    is LlmError.ContextOverflow -> FfiLlmException.ContextOverflow()
-    is LlmError.NoVision -> FfiLlmException.NoVision()
-    is LlmError.ToolCallParse -> FfiLlmException.ToolCallParse(raw)
-    is LlmError.GenerationFailed -> {
-        val reason = (cause as? ModelSlot.Evicted)?.reason
-        FfiLlmException.GenerationFailed(
-            evictedSwitch = reason == ModelSlot.EvictReason.SWITCH,
-            evictedDelete = reason == ModelSlot.EvictReason.DELETE,
-            detail = message.orEmpty(),
-        )
     }
 }
 

@@ -985,4 +985,106 @@ class PhoneBrainToolsTest {
         settle()
         assertEquals(listOf("check my gmail"), events.requests().map { it.call.args["request"] })
     }
+
+    @Test
+    fun runCarriesEveryLlmRequestFieldThroughToEngine() = runTest {
+        val richTools = ToolRegistry(
+            listOf(
+                ToolSpec(
+                    name = "toggle",
+                    description = "Turn a phone setting on or off.",
+                    params = listOf(
+                        ParamSpec("setting", ParamType.ENUM, "Setting", required = true, enumValues = listOf("wifi", "bluetooth")),
+                        ParamSpec("state", ParamType.ENUM, "State", required = true, enumValues = listOf("on", "off")),
+                    ),
+                    directReply = true,
+                    directText = false,
+                ),
+                ToolSpec(
+                    name = "set_alarm",
+                    description = "Set an alarm.",
+                    params = listOf(ParamSpec("time", ParamType.TIME_HHMM, "24h HH:mm", required = true)),
+                    directReply = false,
+                    directText = true,
+                ),
+            ),
+        )
+        val llm = llm(
+            call("""{"name": "toggle", "arguments": {"setting": "wifi", "state": "on"}}"""),
+            listOf("Wi-Fi is on."),
+        )
+        val options = LlmOptions(contextTokens = 8_192, temperature = 0.25, thinkingTokens = 128)
+        val brain = PhoneBrain(
+            parser = LocalParser({ emptyList() }, ToolRegistry()),
+            slot = ModelSlot(
+                modelFile = { File("/models/qwen.litertlm") },
+                llm = llm,
+                scope = backgroundScope,
+                foreground = true,
+                io = StandardTestDispatcher(testScheduler),
+            ),
+            clock = { now },
+            options = { options },
+            maxTokens = 321,
+            registry = richTools,
+        )
+        val history = listOf(
+            ChatTurn(fromUser = true, text = "hello"),
+            ChatTurn(fromUser = false, text = "hi there"),
+        )
+
+        val events = runTurn(brain, "turn on wifi", history)
+        settle()
+
+        assertEquals(2, llm.requests.size)
+        val expectedTools = Prompts.toolsFor(richTools.specs, "turn on wifi")
+        assertTrue(expectedTools.isNotEmpty())
+
+        val first = llm.requests[0]
+        assertEquals(
+            LlmRequest(
+                system = first.system,
+                history = listOf(
+                    com.prajanova.agent.brain.llm.LlmTurn(LlmRole.USER, "hello"),
+                    com.prajanova.agent.brain.llm.LlmTurn(LlmRole.MODEL, "hi there"),
+                ),
+                user = "turn on wifi",
+                maxTokens = 321,
+                stop = emptyList(),
+                temperature = 0.25,
+                tools = expectedTools,
+                userTool = null,
+                images = emptyList(),
+                thinkingTokens = 128,
+            ),
+            first,
+        )
+        assertTrue(first.system!!.isNotBlank())
+
+        val second = llm.requests[1]
+        assertEquals(
+            LlmRequest(
+                system = second.system,
+                history = listOf(
+                    com.prajanova.agent.brain.llm.LlmTurn(LlmRole.USER, "hello"),
+                    com.prajanova.agent.brain.llm.LlmTurn(LlmRole.MODEL, "hi there"),
+                    com.prajanova.agent.brain.llm.LlmTurn(LlmRole.USER, "turn on wifi"),
+                    com.prajanova.agent.brain.llm.LlmTurn(
+                        LlmRole.MODEL,
+                        "<tool_call>\n{\"name\": \"toggle\", \"arguments\": {\"setting\": \"wifi\", \"state\": \"on\"}}\n</tool_call>",
+                    ),
+                ),
+                user = second.user,
+                maxTokens = 321,
+                stop = emptyList(),
+                temperature = 0.25,
+                tools = expectedTools,
+                userTool = "toggle",
+                images = emptyList(),
+                thinkingTokens = 128,
+            ),
+            second,
+        )
+        assertEquals("Wi-Fi is on.", events.text())
+    }
 }
