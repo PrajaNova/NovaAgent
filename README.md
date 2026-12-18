@@ -4,6 +4,57 @@ A private AI assistant for Android. The language model and the speech recognitio
 
 It is an early version (0.1.0), developed and tested on a Galaxy S22 Ultra. See [FEATURES.md](FEATURES.md) for what works and what doesn't yet.
 
+## Download
+
+Get the latest APK from [Releases](https://github.com/PrajaNova/NovaAgent/releases), open it on your phone and allow installing from this source. If an older NovaAgent is installed, uninstall it first: each test build is signed with a different key. Test builds have web search turned off.
+
+## Demo
+
+Recorded on a Galaxy S22 Ultra, everything running on the phone. Tap a picture to play the video (with sound).
+
+| Remember a fact, then ask about it by voice | Open YouTube and play music by voice |
+|---|---|
+| [<img src="docs/demo/memory-chat.jpg" width="240" alt="Talk mode: NovaAgent says it will remember that your favourite food is pizza">](docs/demo/memory-chat.mp4) | [<img src="docs/demo/youtube-voice.jpg" width="240" alt="YouTube opened by NovaAgent from a voice request">](docs/demo/youtube-voice.mp4) |
+
+### Screens
+
+From the app's designs; the text and model names in them are examples.
+
+| Answers | Attachments | Asks before acting |
+|---|---|---|
+| <img src="docs/demo/screen-answer.jpg" width="240" alt="An answer with a comparison table"> | <img src="docs/demo/screen-attachments-in-composer.jpg" width="240" alt="A PDF and two photos attached to a message"> | <img src="docs/demo/screen-confirm-action.jpg" width="240" alt="A drafted text message waiting for Send or Cancel"> |
+| **Models** | **Scheduled tasks** | **Saved chats** |
+| <img src="docs/demo/screen-models.jpg" width="240" alt="The Models screen with downloads"> | <img src="docs/demo/screen-scheduled.jpg" width="240" alt="Scheduled tasks with a morning briefing"> | <img src="docs/demo/screen-sidebar.jpg" width="240" alt="The sidebar with saved chats"> |
+
+## Features
+
+The full list, with what is only a screen so far and what comes next, is in [FEATURES.md](FEATURES.md).
+
+**Chat and models**
+- Chat with a model that runs on the phone: Gemma 4 E2B by default, Qwen3 1.7B, or any `.litertlm` model added by link.
+- A model picker, model settings, and a memory check before a model loads.
+- First-run setup: a welcome page, then choose a model to download.
+- Chats are saved on the phone: reopen, continue, search, share or delete them.
+- Memory of facts you tell it, which you can view and delete.
+- Ask about photos, files and scanned paper (photos need a model that can see, such as Gemma 4 E2B).
+
+**Voice**
+- Speech recognition on the phone (Whisper) in English and Hindi.
+- Spoken replies with Pocket TTS in English, Android's voice for Hindi.
+- Talk mode for hands-free conversation.
+
+**Phone actions** (the ones marked * ask for your approval first)
+- Open apps, links and settings pages; control media; carry out a task inside another app* (in progress).
+- Open the dialler; prepare a text or email*; reply to a notification*.
+- Alarms, timers, reminders and calendar events; scheduled tasks*.
+- Save and list notes; delete a note* or a remembered fact*.
+- Find, open, read and create files; delete files*.
+- Web search, read a web page, compare routes; open directions or a map search*.
+- Battery, storage, Android version, flashlight; system toggles* with [Shizuku](https://shizuku.rikka.app/).
+- Read recent notifications.
+
+**Skills**: text files that teach it a routine: Bedtime, Documents, Find my file, Gmail, Maps, Messaging, Morning briefing, Research, Summarize content, WhatsApp and YouTube.
+
 ## What you need
 
 - An arm64 phone with Android 12 or later. The default model, Gemma 4 E2B, is a 2.5 GB download and needs 8 GB of RAM. Qwen3 1.7B (977 MB) suits phones with 6 GB.
@@ -15,6 +66,8 @@ It is an early version (0.1.0), developed and tested on a Galaxy S22 Ultra. See 
 ./gradlew :app:assembleDebug
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
+
+To publish a release, push a tag such as `v0.1.1`: the [Release APK](.github/workflows/release-apk.yml) workflow runs the tests, builds the APK and attaches it to a GitHub release. Running the workflow by hand makes a pre-release of the current commit.
 
 The first build downloads the sherpa-onnx speech library and checks its SHA-256. If Gradle can't find the Android SDK, set `sdk.dir` in `local.properties`.
 

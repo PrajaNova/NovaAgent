@@ -1,0 +1,45 @@
+name: Release APK
+
+# Push a tag like v0.1.0 to publish a release, or run it by hand for a pre-release of the current commit.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: android-actions/setup-android@v3
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Test
+        run: ./gradlew :app:testDebugUnitTest
+
+      # ponytail: debug-signed APK (CI's throwaway key), so each release needs an uninstall before installing. Add a release keystore secret when updates must install over the old app.
+      # No .env in CI, so web search is off in this APK: never put a personal brave_token into a public build.
+      - name: Build APK
+        run: ./gradlew :app:assembleDebug
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            TAG="$GITHUB_REF_NAME"; FLAGS="--generate-notes"
+          else
+            TAG="build-$GITHUB_RUN_NUMBER"; FLAGS="--prerelease --generate-notes --target $GITHUB_SHA"
+          fi
+          cp app/build/outputs/apk/debug/app-debug.apk "NovaAgent-$TAG.apk"
+          gh release create "$TAG" "NovaAgent-$TAG.apk" --title "NovaAgent $TAG" $FLAGS
