@@ -1,0 +1,113 @@
+package com.prajanova.agent.schedule
+
+import android.app.AlarmManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.OutOfQuotaPolicy
+import androidx.work.WorkManager
+import androidx.work.workDataOf
+import com.prajanova.agent.AppGraph
+import java.time.LocalDateTime
+import java.time.ZoneId
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/**
+ * Keeps one alarm per [ScheduledTask], always for its next run. An alarm rather than WorkManager's own delay: a phone
+ * left alone overnight holds WorkManager jobs back for hours.
+ */
+class TaskScheduler(private val context: Context, private val dao: ScheduledTaskDao, private val clock: () -> LocalDateTime) {
+    private val alarms = context.getSystemService(AlarmManager::class.java)
+
+    val tasks: Flow<List<ScheduledTask>> = dao.observe()
+
+    suspend fun get(id: Long): ScheduledTask? = dao.get(id)
+
+    suspend fun add(task: ScheduledTask): Long = withContext(NonCancellable) {
+        val id = dao.insert(task)
+        arm(task.copy(id = id))
+        id
+    }
+
+    // Closing the caller's screen after the DB write must not cancel updating or cancelling the alarm.
+    suspend fun update(task: ScheduledTask) = withContext(NonCancellable) {
+        dao.update(task)
+        arm(task)
+    }
+
+    suspend fun setEnabled(id: Long, enabled: Boolean) = withContext(NonCancellable) {
+        dao.setEnabled(id, enabled)
+        dao.get(id)?.let(::arm)
+    }
+
+    suspend fun delete(id: Long) = withContext(NonCancellable) {
+        dao.delete(id)
+        alarms.cancel(alarmIntent(id))
+    }
+
+    /** Runs the task once, now; its schedule stays. A run already going on isn't started twice. */
+    fun runNow(id: Long) {
+        WorkManager.getInstance(context).enqueueUniqueWork(
+            "task_$id",
+            ExistingWorkPolicy.KEEP,
+            OneTimeWorkRequestBuilder<TaskWorker>()
+                .setInputData(workDataOf(TaskWorker.KEY_ID to id))
+                // Expedited jobs may run, and use the network, while the phone is dozing.
+                .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+                .build(),
+        )
+    }
+
+    /** Alarms are lost on reboot and force-stop, and a new time zone moves them; safe to call at any time. */
+    suspend fun armAll() = tasks.first().forEach(::arm)
+
+    private fun arm(task: ScheduledTask) {
+        if (!task.enabled) {
+            alarms.cancel(alarmIntent(task.id))
+            return
+        }
+        val at = task.nextRun(clock()).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        if (alarms.canScheduleExactAlarms()) {
+            alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, alarmIntent(task.id))
+        } else {
+            alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, alarmIntent(task.id))
+        }
+    }
+
+    private fun alarmIntent(id: Long): PendingIntent = PendingIntent.getBroadcast(
+        context,
+        0,
+        // The id is in the data URI because extras don't tell PendingIntents apart.
+        Intent(context, TaskAlarmReceiver::class.java).setAction(ACTION_RUN).setData(Uri.parse("nova-task:$id")),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
+
+    companion object {
+        const val ACTION_RUN = "com.prajanova.agent.schedule.RUN"
+    }
+}
+
+/** Starts a due task. Also receives boot and clock changes, after which every alarm is set again. */
+class TaskAlarmReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val run = intent.action == TaskScheduler.ACTION_RUN
+        val id = if (run) intent.data?.schemeSpecificPart?.toLongOrNull() ?: return else null
+        val pending = goAsync()
+        AppGraph.bgScope.launch {
+            try {
+                AppGraph.taskScheduler.armAll()
+                if (id != null) AppGraph.taskScheduler.runNow(id)
+            } finally {
+                pending.finish()
+            }
+        }
+    }
+}

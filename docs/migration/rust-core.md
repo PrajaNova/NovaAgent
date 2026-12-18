@@ -25,7 +25,7 @@ Why not Flutter: we keep the 15k lines of Compose UI and all Android-only code, 
 
 ## 2. What moves and what stays
 
-| Today (`app/src/main/java/dev/nova/agent/…`) | Goes to | Why |
+| Today (`app/src/main/java/com/prajanova/agent/…`) | Goes to | Why |
 |---|---|---|
 | `agent/Tools.kt` (ToolSpec, ToolCall, Risk) | Rust `nova-types` | Shared plain types |
 | Ask-first lists in `brain/PhoneBrain.kt:611-619`, `ui/home/HomeViewModel.kt:1711`, `Risk` in each tool spec, each tool's `needsConfirm` | Rust `nova-policy` | One table instead of four lists (audit findings 1–5) |
@@ -74,6 +74,7 @@ NovaAgent/
 ```
 
 Generated binding code (Kotlin and Swift) is **not committed**. The build scripts make it, and `.gitignore` lists it.
+Apple bundle ID will be `com.prajanova.agent`.
 
 ## 4. Rust crates: one job each
 
@@ -101,7 +102,7 @@ Rules:
 - No `unsafe`, no `unwrap()` on input from the model, the user or the web.
 - Every crate's tests run on the laptop with `cargo test`. No phone needed.
 
-## 5. Kotlin packages after the move (`android/app/src/main/java/dev/nova/agent/`)
+## 5. Kotlin packages after the move (`android/app/src/main/java/com/prajanova/agent/`)
 
 ```
 app/        NovaApp (was LauncherApp), MainActivity, AppGraph

@@ -1,6 +1,6 @@
 # Feature 24: Move memory between phones, and refine it on the Mac
 
-Status: planned (owner, 2026-12-16). Not built. Builds on the memory in `app/src/main/java/dev/nova/agent/memory/`.
+Status: planned (owner, 2026-12-16). Not built. Builds on the memory in `app/src/main/java/com/prajanova/agent/memory/`.
 
 ## Summary
 1. Export NovaAgent's memories to one file and import it on another phone.

@@ -1,0 +1,301 @@
+package com.prajanova.agent.ui.chat
+
+import android.app.Application
+import android.content.Intent
+import android.graphics.Bitmap
+import android.net.Uri
+import android.os.Environment
+import android.provider.Settings
+import androidx.core.content.FileProvider
+import androidx.core.content.IntentCompat
+import androidx.test.core.app.ApplicationProvider
+import java.io.File
+import java.nio.file.Files
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+
+@RunWith(RobolectricTestRunner::class)
+class MediaCardsTest {
+    private val appCtx: Application get() = ApplicationProvider.getApplicationContext()
+
+    private fun writePngFile(file: File, width: Int, height: Int) {
+        file.parentFile?.mkdirs()
+        val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        file.outputStream().use { out ->
+            assertTrue(bmp.compress(Bitmap.CompressFormat.PNG, 100, out))
+        }
+    }
+
+    private fun externalDir(sub: String = "Download"): File =
+        File(Environment.getExternalStorageDirectory(), sub).apply { mkdirs() }
+
+    @Test
+    fun unsafePrivatePathsRejectedEverywhere() {
+        val cacheFile = File.createTempFile("priv-cache-", ".txt", appCtx.cacheDir).apply { writeText("secret") }
+        val filesFile = File.createTempFile("priv-files-", ".txt", appCtx.filesDir).apply { writeText("secret") }
+        try {
+            val unsafePaths = listOf(
+                cacheFile.absolutePath,
+                filesFile.absolutePath,
+                "/sdcard/.ssh/id_rsa",
+                "/storage/emulated/0/Download/.hidden.txt",
+                "/sdcard/../etc/passwd",
+                "/sdcard/%2e%2e/etc/passwd",
+                "/sdcard/a\u0000b.txt",
+            )
+            for (path in unsafePaths) {
+                assertEquals(
+                    "checkFileAvailability should reject $path",
+                    FileAvailability.UNAVAILABLE,
+                    checkFileAvailability(path, hasAllFilesAccess = true),
+                )
+                assertEquals(
+                    "decodeImageFile should reject $path",
+                    ImageResult.Invalid,
+                    decodeImageFile(path),
+                )
+                assertNull("openFileIntent should reject $path", openFileIntent(appCtx, path, "text/plain"))
+                assertNull("shareFileIntent should reject $path", shareFileIntent(appCtx, path, "text/plain", "x"))
+            }
+        } finally {
+            cacheFile.delete()
+            filesFile.delete()
+        }
+    }
+
+    @Test
+    fun missingPathReportsUnavailableWhenAllFilesGranted() {
+        val missing = File(externalDir(), "does-not-exist-12345.pdf").absolutePath
+        assertEquals(
+            FileAvailability.UNAVAILABLE,
+            checkFileAvailability(missing, hasAllFilesAccess = true),
+        )
+        assertEquals(
+            FileAvailability.UNAVAILABLE,
+            checkFileAvailability("/sdcard/Download/missing-file.pdf", hasAllFilesAccess = true),
+        )
+    }
+
+    @Test
+    fun externalPathWithoutAllFilesAccessNeedsPermission() {
+        assertEquals(
+            FileAvailability.NEEDS_PERMISSION,
+            checkFileAvailability("/sdcard/Download/invoice.pdf", hasAllFilesAccess = false),
+        )
+    }
+
+    @Test
+    fun existingExternalFileIsAvailableAndNoMainThreadSizeProbe() {
+        val tmp = File(externalDir(), "nova-media-test.txt")
+        try {
+            tmp.writeText("hello")
+            assertEquals(
+                FileAvailability.AVAILABLE,
+                checkFileAvailability(tmp.absolutePath, hasAllFilesAccess = false),
+            )
+        } finally {
+            tmp.delete()
+        }
+    }
+
+    @Test
+    fun symlinksLeavingSharedStorageOrPointingToDotFolderAreRejected() {
+        val extDir = externalDir()
+        val cacheTarget = File(appCtx.cacheDir, "symlink-secret.png")
+        val dotTarget = File(extDir, ".hidden/secret.png")
+        val outLink = File(extDir, "escape-link.png")
+        val dotLink = File(extDir, "dot-link.png")
+        try {
+            writePngFile(cacheTarget, 16, 16)
+            writePngFile(dotTarget, 16, 16)
+            Files.deleteIfExists(outLink.toPath())
+            Files.deleteIfExists(dotLink.toPath())
+            Files.createSymbolicLink(outLink.toPath(), cacheTarget.toPath())
+            Files.createSymbolicLink(dotLink.toPath(), dotTarget.toPath())
+
+            for (bad in listOf(outLink, dotLink)) {
+                assertEquals(FileAvailability.UNAVAILABLE, checkFileAvailability(bad.absolutePath, hasAllFilesAccess = true))
+                assertEquals(ImageResult.Invalid, decodeImageFile(bad.absolutePath))
+                assertNull(openFileIntent(appCtx, bad.absolutePath, "image/png"))
+                assertNull(shareFileIntent(appCtx, bad.absolutePath, "image/png", bad.name))
+            }
+        } finally {
+            Files.deleteIfExists(outLink.toPath())
+            Files.deleteIfExists(dotLink.toPath())
+            cacheTarget.delete()
+            dotTarget.delete()
+            dotTarget.parentFile?.delete()
+        }
+
+        // Also test the canonical-path gate with a fake resolver escaping /sdcard -> private app files.
+        assertNull(
+            resolveSafeSharedPath(
+                path = "/sdcard/Download/link.pdf",
+                canonicalize = { "/data/user/0/com.prajanova.agent/files/secret.pdf" },
+            ),
+        )
+    }
+
+    @Test
+    fun decodeImageFileDecodesAndDownsamplesExternalImageAndRejectsPrivate() {
+        val extImg = File(externalDir("Pictures"), "sample-decode.png")
+        val cacheImg = File(appCtx.cacheDir, "private-decode.png")
+        try {
+            writePngFile(extImg, 200, 100)
+            writePngFile(cacheImg, 24, 24)
+
+            val ok = decodeImageFile(extImg.absolutePath, maxPx = 50)
+            assertTrue(ok is ImageResult.Ok)
+            val bmp = (ok as ImageResult.Ok).bitmap
+            assertTrue(bmp.width <= 50)
+            assertTrue(bmp.height <= 50)
+
+            assertEquals(ImageResult.Invalid, decodeImageFile(cacheImg.absolutePath))
+        } finally {
+            extImg.delete()
+            cacheImg.delete()
+        }
+    }
+
+    @Test
+    fun pathsInTextDetectedAndUnsafePathsRejected() {
+        val text = """
+            Saved report to /sdcard/Download/report.pdf.
+            Screenshot at `/storage/emulated/0/Pictures/shot.png`!
+            Also linked file:///sdcard/Documents/summary.txt here.
+            Ignore https://example.com/sdcard/notlocal.txt.
+            Ignore https://example.com/?p=/sdcard/queryparam.txt.
+            Ignore /sdcard/.hidden/secret.txt and /storage/emulated/0/a/.cache/x.jpg.
+            Ignore /sdcard/../etc/passwd and /sdcard/Download/../up.txt.
+            Ignore /sdcard/%2e%2e/etc/passwd.
+            Ignore /sdcard/ and /sdcard/Download/.
+        """.trimIndent()
+
+        val cards = extractFileCardsFromText(text)
+        assertEquals(
+            listOf(
+                "/sdcard/Download/report.pdf",
+                "/storage/emulated/0/Pictures/shot.png",
+                "/sdcard/Documents/summary.txt",
+            ),
+            cards.map { it.path },
+        )
+        assertEquals("report.pdf", cards[0].name)
+        assertEquals("application/pdf", cards[0].mime)
+        assertEquals("shot.png", cards[1].name)
+        assertEquals("image/png", cards[1].mime)
+    }
+
+    @Test
+    fun openShareManageIntentsAndFileProviderScopeMatchConstraints() {
+        val extFile = File(externalDir(), "share-test.pdf")
+        val cacheRootFile = File(appCtx.cacheDir, "root-leak.pdf")
+        val filesDirFile = File(appCtx.filesDir, "private-leak.pdf")
+        val sharedImageFile = File(File(appCtx.cacheDir, "shared_images").apply { mkdirs() }, "ok.png")
+        try {
+            extFile.writeText("pdf")
+            cacheRootFile.writeText("leak")
+            filesDirFile.writeText("leak")
+            writePngFile(sharedImageFile, 8, 8)
+
+            val open = openFileIntent(appCtx, extFile.absolutePath, "application/pdf")
+            assertNotNull(open)
+            assertEquals(Intent.ACTION_VIEW, open!!.action)
+            assertEquals(FILE_PROVIDER_AUTHORITY, open.data?.authority)
+            assertTrue((open.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0)
+
+            val share = shareFileIntent(appCtx, extFile.absolutePath, "application/pdf", "share.pdf")
+            assertNotNull(share)
+            assertEquals(Intent.ACTION_CHOOSER, share!!.action)
+            val inner = IntentCompat.getParcelableExtra(share, Intent.EXTRA_INTENT, Intent::class.java)
+            assertNotNull(inner)
+            assertEquals(Intent.ACTION_SEND, inner!!.action)
+            assertTrue((inner.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0)
+
+            val apkFile = File(externalDir(), "app-release.apk").apply { writeText("apk") }
+            try {
+                assertNull(openFileIntent(appCtx, apkFile.absolutePath, "application/vnd.android.package-archive"))
+                assertNotNull(shareFileIntent(appCtx, apkFile.absolutePath, "application/vnd.android.package-archive", "app-release.apk"))
+            } finally {
+                apkFile.delete()
+            }
+
+            assertNull(openFileIntent(appCtx, cacheRootFile.absolutePath, "application/pdf"))
+            assertNull(openFileIntent(appCtx, filesDirFile.absolutePath, "application/pdf"))
+            assertNull(shareFileIntent(appCtx, cacheRootFile.absolutePath, "application/pdf", "leak.pdf"))
+            assertNull(shareFileIntent(appCtx, filesDirFile.absolutePath, "application/pdf", "leak.pdf"))
+
+            // FileProvider XML scope: filesDir and cacheDir root are blocked; shared_images/ and external work.
+            assertThrows(IllegalArgumentException::class.java) {
+                FileProvider.getUriForFile(appCtx, FILE_PROVIDER_AUTHORITY, cacheRootFile)
+            }
+            assertThrows(IllegalArgumentException::class.java) {
+                FileProvider.getUriForFile(appCtx, FILE_PROVIDER_AUTHORITY, filesDirFile)
+            }
+            assertNotNull(FileProvider.getUriForFile(appCtx, FILE_PROVIDER_AUTHORITY, sharedImageFile))
+
+            val perm = manageAllFilesIntent(appCtx.packageName)
+            assertEquals(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, perm.action)
+            assertEquals("package:${appCtx.packageName}", perm.dataString)
+        } finally {
+            extFile.delete()
+            cacheRootFile.delete()
+            filesDirFile.delete()
+            sharedImageFile.delete()
+        }
+    }
+
+    @Test
+    fun openIsBlockedForApk() {
+        val realApk = File(externalDir(), "installer.apk")
+        try {
+            realApk.writeText("apk")
+            assertFalse(canOpenFile(realApk.absolutePath, "application/pdf"))
+            assertNull(openFileIntent(appCtx, realApk.absolutePath, "application/pdf"))
+            // Uppercase .APK or spoofed mime on .apk is still blocked from Open.
+            assertFalse(canOpenFile("/sdcard/Download/APP.APK", "application/octet-stream"))
+            assertFalse(canOpenFile("/sdcard/Download/other.bin", "application/vnd.android.package-archive"))
+            assertTrue(canOpenFile("/sdcard/Download/report.pdf", "application/pdf"))
+        } finally {
+            realApk.delete()
+        }
+    }
+
+    @Test
+    fun shareBitmapPrunesOnlyFilesOlderThanOneHour() = runBlocking {
+        val dir = File(appCtx.cacheDir, "shared_images").apply { mkdirs() }
+        dir.listFiles()?.forEach { it.delete() }
+        val now = System.currentTimeMillis()
+        val oldFile = File(dir, "share-old.png").apply {
+            writeText("old")
+            setLastModified(now - 61 * 60_000L)
+        }
+        val recentFile = File(dir, "share-recent.png").apply {
+            writeText("recent")
+            setLastModified(now - 5 * 60_000L)
+        }
+        try {
+            val bmp = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888)
+            shareBitmap(appCtx, bmp, "image/png", "Shot") { file ->
+                Uri.fromFile(file)
+            }
+
+            assertFalse("Files older than 1 hour must be pruned", oldFile.exists())
+            assertTrue("Recent files within 1 hour must be preserved", recentFile.exists())
+            val files = dir.listFiles()?.toList().orEmpty()
+            assertEquals(2, files.size)
+            assertNotNull(shadowOf(appCtx).nextStartedActivity)
+        } finally {
+            dir.listFiles()?.forEach { it.delete() }
+        }
+    }
+}

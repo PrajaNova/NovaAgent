@@ -35,11 +35,11 @@ fun envValue(key: String): String {
 }
 
 android {
-    namespace = "dev.nova.agent"
+    namespace = "com.prajanova.agent"
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "dev.nova.agent"
+        applicationId = "com.prajanova.agent"
         minSdk = 31
         targetSdk = 36
         versionCode = 1

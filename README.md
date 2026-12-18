@@ -101,7 +101,7 @@ Create a `.env` file in the project root. Git ignores it; never commit it.
 
 | Path | Contents |
 |---|---|
-| `app/src/main/java/dev/nova/agent/agent/` | Turns, tools (one file each in `tools/`), notifications, screen control |
+| `app/src/main/java/com/prajanova/agent/agent/` | Turns, tools (one file each in `tools/`), notifications, screen control |
 | `.../brain/` | On-device model, prompts, memory checks, model downloads |
 | `.../voice/` | Listening, speech recognition, speaking |
 | `.../attach/` | Attachments and document search |

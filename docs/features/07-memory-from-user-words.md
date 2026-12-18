@@ -1,6 +1,6 @@
 # Feature 7: Memory from the user's own words
 
-Status: built (2026-12-16) in `app/src/main/java/dev/nova/agent/memory/`. The code differs from the idea below:
+Status: built (2026-12-16) in `app/src/main/java/com/prajanova/agent/memory/`. The code differs from the idea below:
 - `FactFinder` asks the model for `key: fact` lines after a turn, from the user's message only, and drops any fact with words the user didn't say.
 - A fact replaces an older one only when both are about the same subject; facts that merely share a key are both kept.
 - All facts go into the prompt while they fit (1,500 characters), else health facts first, then word overlap, then newest. No BM25, kinds or pins.

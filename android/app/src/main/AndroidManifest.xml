@@ -110,7 +110,7 @@
 
         <provider
             android:name="androidx.core.content.FileProvider"
-            android:authorities="dev.nova.agent.files"
+            android:authorities="com.prajanova.agent.files"
             android:exported="false"
             android:grantUriPermissions="true">
             <meta-data

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application>
-        <!-- SPIKE: adb shell am broadcast -n dev.nova.agent/.SpikeReceiver -a dev.nova.agent.SPIKE (adb shell has DUMP) -->
+        <!-- SPIKE: adb shell am broadcast -n com.prajanova.agent/.SpikeReceiver -a com.prajanova.agent.SPIKE (adb shell has DUMP) -->
         <receiver android:name=".SpikeReceiver" android:exported="true" android:permission="android.permission.DUMP" />
         <!-- Only adb may call it: it operates the app in front. -->
         <receiver android:name=".BubbleSayReceiver" android:exported="true" android:permission="android.permission.DUMP" />
