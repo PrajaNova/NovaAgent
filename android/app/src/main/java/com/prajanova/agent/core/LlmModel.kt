@@ -49,9 +49,10 @@ object BuiltInModels {
         id = "gemma4_e2b",
         name = "Gemma 4 E2B",
         url = "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/" +
-            "ee5aff3ceb300961612fa38b314dd4ff8dfabea0/gemma-4-E2B-it.litertlm",
-        sha256 = "3bbd6af6e175fec302cf1a0ebbbf13a0dd15a446215e20abec980042d9f27415",
-        sizeBytes = 2_481_831_936L,
+            "c6a1202a829ddd234650c1adaebfa7215c935c8b/gemma-4-E2B-it-gpu.litertlm",
+        // Google's GPU build: on the S22 it used 0.4 GB less memory and wrote ~20% faster than gemma-4-E2B-it.litertlm.
+        sha256 = "3128b3d7ac7f261fce24d69fb25f1c6138be9abda54f54d6693c759564121396",
+        sizeBytes = 2_386_877_044L,
         builtIn = true,
         minTotalRamGb = 8,
         memoryBytes = 4_300_000_000L, // 4.0 GB PSS measured on the S22 Ultra with vision loaded, plus margin
