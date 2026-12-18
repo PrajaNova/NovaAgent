@@ -16,7 +16,6 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -43,7 +42,6 @@ import org.robolectric.RobolectricTestRunner
 class ModelManagerTest {
     private lateinit var context: Context
     private lateinit var server: MockWebServer
-    private lateinit var http: OkHttpClient
 
     @Before
     fun setUp() {
@@ -51,10 +49,6 @@ class ModelManagerTest {
         File(context.filesDir, "voice").deleteRecursively()
         server = MockWebServer()
         server.start()
-        http = OkHttpClient.Builder()
-            .connectTimeout(5, TimeUnit.SECONDS)
-            .readTimeout(5, TimeUnit.SECONDS)
-            .build()
     }
 
     @After
@@ -77,7 +71,7 @@ class ModelManagerTest {
         )
         server.enqueue(MockResponse().setBody(Buffer().write(bytes)))
 
-        val mgr = ModelManager(context, http, Dispatchers.IO, catalog = mapOf(VoiceModelId.VAD to spec))
+        val mgr = ModelManager(context, Dispatchers.IO, catalog = mapOf(VoiceModelId.VAD to spec))
         assertEquals(ModelState.Missing, mgr.state(VoiceModelId.VAD).value)
 
         mgr.download(VoiceModelId.VAD)
@@ -105,7 +99,7 @@ class ModelManagerTest {
         )
         server.enqueue(MockResponse().setBody(Buffer().write(bytes)))
 
-        val mgr = ModelManager(context, http, Dispatchers.IO, catalog = mapOf(VoiceModelId.VAD to spec))
+        val mgr = ModelManager(context, Dispatchers.IO, catalog = mapOf(VoiceModelId.VAD to spec))
         mgr.download(VoiceModelId.VAD)
 
         val state = mgr.state(VoiceModelId.VAD).value
@@ -155,7 +149,7 @@ class ModelManagerTest {
             }
         }
 
-        val mgr = ModelManager(context, http, Dispatchers.IO, catalog = mapOf(VoiceModelId.ASR_WHISPER_BASE to spec))
+        val mgr = ModelManager(context, Dispatchers.IO, catalog = mapOf(VoiceModelId.ASR_WHISPER_BASE to spec))
         mgr.download(VoiceModelId.ASR_WHISPER_BASE)
         assertTrue("First attempt should fail", mgr.state(VoiceModelId.ASR_WHISPER_BASE).value is ModelState.Failed)
 
@@ -175,7 +169,6 @@ class ModelManagerTest {
         val spec = VoiceModels[VoiceModelId.ASR_WHISPER_BASE] // ~207 MB -> 2.2x ~ 436 MB
         val mgr = ModelManager(
             context = context,
-            http = http,
             io = Dispatchers.IO,
             availableBytes = { 50L * 1024L * 1024L },
         )
@@ -215,7 +208,7 @@ class ModelManagerTest {
         )
         server.enqueue(MockResponse().setBody(Buffer().write(archive)))
 
-        val mgr = ModelManager(context, http, Dispatchers.IO, catalog = mapOf(VoiceModelId.ASR_WHISPER_BASE to spec))
+        val mgr = ModelManager(context, Dispatchers.IO, catalog = mapOf(VoiceModelId.ASR_WHISPER_BASE to spec))
         mgr.download(VoiceModelId.ASR_WHISPER_BASE)
 
         val dir = mgr.ready(VoiceModelId.ASR_WHISPER_BASE)
@@ -240,7 +233,7 @@ class ModelManagerTest {
         )
         server.enqueue(MockResponse().setBody(Buffer().write(bytes)))
 
-        val mgr = ModelManager(context, http, Dispatchers.IO, catalog = mapOf(VoiceModelId.VAD to spec))
+        val mgr = ModelManager(context, Dispatchers.IO, catalog = mapOf(VoiceModelId.VAD to spec))
         mgr.download(VoiceModelId.VAD)
         val dir = mgr.ready(VoiceModelId.VAD)!!
         assertTrue(dir.exists())
@@ -270,7 +263,7 @@ class ModelManagerTest {
             }
         }
 
-        val mgr = ModelManager(context, http, Dispatchers.IO, catalog = mapOf(VoiceModelId.VAD to spec))
+        val mgr = ModelManager(context, Dispatchers.IO, catalog = mapOf(VoiceModelId.VAD to spec))
         val first = async(Dispatchers.IO) { mgr.download(VoiceModelId.VAD) }
         assertTrue(requestStarted.await(5, TimeUnit.SECONDS))
         val second = async(start = CoroutineStart.UNDISPATCHED) { mgr.download(VoiceModelId.VAD) }
@@ -307,7 +300,7 @@ class ModelManagerTest {
             }
         }
 
-        val mgr = ModelManager(context, http, Dispatchers.IO, catalog = catalog)
+        val mgr = ModelManager(context, Dispatchers.IO, catalog = catalog)
         mgr.downloadDefaults()
 
         assertEquals(3, server.requestCount)
@@ -336,7 +329,7 @@ class ModelManagerTest {
             }
         }
 
-        val mgr = ModelManager(context, http, Dispatchers.IO, catalog = mapOf(VoiceModelId.VAD to spec))
+        val mgr = ModelManager(context, Dispatchers.IO, catalog = mapOf(VoiceModelId.VAD to spec))
         mgr.download(VoiceModelId.VAD)
 
         assertEquals("bytes=13-", seenRange)
@@ -369,7 +362,7 @@ class ModelManagerTest {
             }
         }
 
-        val mgr = ModelManager(context, http, Dispatchers.IO, catalog = mapOf(VoiceModelId.VAD to spec))
+        val mgr = ModelManager(context, Dispatchers.IO, catalog = mapOf(VoiceModelId.VAD to spec))
         mgr.download(VoiceModelId.VAD)
 
         assertEquals(listOf("bytes=38-", null), ranges)
@@ -404,7 +397,7 @@ class ModelManagerTest {
             }
         }
 
-        val mgr = ModelManager(context, http, Dispatchers.IO, catalog = mapOf(VoiceModelId.VAD to spec))
+        val mgr = ModelManager(context, Dispatchers.IO, catalog = mapOf(VoiceModelId.VAD to spec))
         mgr.download(VoiceModelId.VAD)
 
         assertEquals(listOf("bytes=5-", null), ranges)
@@ -428,7 +421,7 @@ class ModelManagerTest {
         )
         server.enqueue(MockResponse().setBody(Buffer().write(archive)))
 
-        val mgr = ModelManager(context, http, Dispatchers.IO, catalog = mapOf(VoiceModelId.ASR_WHISPER_BASE to spec))
+        val mgr = ModelManager(context, Dispatchers.IO, catalog = mapOf(VoiceModelId.ASR_WHISPER_BASE to spec))
         mgr.download(VoiceModelId.ASR_WHISPER_BASE)
 
         assertTrue(mgr.state(VoiceModelId.ASR_WHISPER_BASE).value is ModelState.Failed)
@@ -452,7 +445,7 @@ class ModelManagerTest {
         )
         server.enqueue(MockResponse().setBody(Buffer().write(archive)))
 
-        val mgr = ModelManager(context, http, Dispatchers.IO, catalog = mapOf(VoiceModelId.ASR_WHISPER_BASE to spec))
+        val mgr = ModelManager(context, Dispatchers.IO, catalog = mapOf(VoiceModelId.ASR_WHISPER_BASE to spec))
         mgr.download(VoiceModelId.ASR_WHISPER_BASE)
 
         assertTrue(mgr.state(VoiceModelId.ASR_WHISPER_BASE).value is ModelState.Failed)
@@ -474,7 +467,7 @@ class ModelManagerTest {
         )
         server.enqueue(MockResponse().setBody(Buffer().write(archive)))
 
-        val mgr = ModelManager(context, http, Dispatchers.IO, catalog = mapOf(VoiceModelId.ASR_WHISPER_BASE to spec))
+        val mgr = ModelManager(context, Dispatchers.IO, catalog = mapOf(VoiceModelId.ASR_WHISPER_BASE to spec))
         mgr.download(VoiceModelId.ASR_WHISPER_BASE)
 
         assertTrue(mgr.state(VoiceModelId.ASR_WHISPER_BASE).value is ModelState.Failed)
@@ -509,7 +502,7 @@ class ModelManagerTest {
         )
         server.enqueue(MockResponse().setBody(Buffer().write(archive)))
 
-        val mgr = ModelManager(context, http, Dispatchers.IO, catalog = mapOf(VoiceModelId.ASR_WHISPER_BASE to spec))
+        val mgr = ModelManager(context, Dispatchers.IO, catalog = mapOf(VoiceModelId.ASR_WHISPER_BASE to spec))
         mgr.download(VoiceModelId.ASR_WHISPER_BASE)
 
         val dir = mgr.ready(VoiceModelId.ASR_WHISPER_BASE)
@@ -529,7 +522,7 @@ class ModelManagerTest {
         )
         server.enqueue(MockResponse().setBody(Buffer().write(archive)))
 
-        val mgr = ModelManager(context, http, Dispatchers.IO, catalog = mapOf(VoiceModelId.ASR_WHISPER_BASE to spec))
+        val mgr = ModelManager(context, Dispatchers.IO, catalog = mapOf(VoiceModelId.ASR_WHISPER_BASE to spec))
         mgr.download(VoiceModelId.ASR_WHISPER_BASE)
 
         assertTrue(mgr.state(VoiceModelId.ASR_WHISPER_BASE).value is ModelState.Failed)
@@ -547,7 +540,7 @@ class ModelManagerTest {
         )
         server.enqueue(MockResponse().setBody(Buffer().write(archive)))
 
-        val mgr = ModelManager(context, http, Dispatchers.IO, catalog = mapOf(VoiceModelId.ASR_WHISPER_BASE to spec))
+        val mgr = ModelManager(context, Dispatchers.IO, catalog = mapOf(VoiceModelId.ASR_WHISPER_BASE to spec))
         mgr.download(VoiceModelId.ASR_WHISPER_BASE)
 
         assertTrue(mgr.state(VoiceModelId.ASR_WHISPER_BASE).value is ModelState.Failed)
@@ -572,7 +565,7 @@ class ModelManagerTest {
             }
         }
 
-        val mgr = ModelManager(context, http, Dispatchers.IO, catalog = mapOf(VoiceModelId.VAD to spec))
+        val mgr = ModelManager(context, Dispatchers.IO, catalog = mapOf(VoiceModelId.VAD to spec))
         val downloadJob = launch(Dispatchers.IO) { mgr.download(VoiceModelId.VAD) }
         assertTrue(requestStarted.await(5, TimeUnit.SECONDS))
 
@@ -605,7 +598,7 @@ class ModelManagerTest {
             }
         }
 
-        val mgr = ModelManager(context, http, Dispatchers.IO, catalog = mapOf(VoiceModelId.VAD to spec))
+        val mgr = ModelManager(context, Dispatchers.IO, catalog = mapOf(VoiceModelId.VAD to spec))
         val first = launch(Dispatchers.IO) { mgr.download(VoiceModelId.VAD) }
         assertTrue(requestStarted.await(5, TimeUnit.SECONDS))
         val second = async(start = CoroutineStart.UNDISPATCHED) { mgr.download(VoiceModelId.VAD) }
@@ -625,17 +618,17 @@ class ModelManagerTest {
         val dest = File(context.filesDir, "voice/vad").apply { mkdirs() }
         File(dest, "silero_vad.int8.onnx").writeText("partial-or-corrupt")
 
-        val mgr = ModelManager(context, http, Dispatchers.IO, catalog = mapOf(VoiceModelId.VAD to spec))
+        val mgr = ModelManager(context, Dispatchers.IO, catalog = mapOf(VoiceModelId.VAD to spec))
         assertNull(mgr.ready(VoiceModelId.VAD))
         assertEquals(ModelState.Missing, mgr.state(VoiceModelId.VAD).value)
 
         File(dest, ".verified").writeText("0".repeat(64))
-        val mgrWrongSha = ModelManager(context, http, Dispatchers.IO, catalog = mapOf(VoiceModelId.VAD to spec))
+        val mgrWrongSha = ModelManager(context, Dispatchers.IO, catalog = mapOf(VoiceModelId.VAD to spec))
         assertNull(mgrWrongSha.ready(VoiceModelId.VAD))
         assertEquals(ModelState.Missing, mgrWrongSha.state(VoiceModelId.VAD).value)
 
         File(dest, ".verified").writeText(spec.sha256)
-        val mgrVerified = ModelManager(context, http, Dispatchers.IO, catalog = mapOf(VoiceModelId.VAD to spec))
+        val mgrVerified = ModelManager(context, Dispatchers.IO, catalog = mapOf(VoiceModelId.VAD to spec))
         assertEquals(dest, mgrVerified.ready(VoiceModelId.VAD))
         assertEquals(ModelState.Ready(dest), mgrVerified.state(VoiceModelId.VAD).value)
     }
@@ -646,7 +639,6 @@ class ModelManagerTest {
         assertThrows(IllegalArgumentException::class.java) {
             ModelManager(
                 context = context,
-                http = http,
                 io = Dispatchers.IO,
                 catalog = mapOf(VoiceModelId.VAD to spec),
                 requireHttps = true,
@@ -661,7 +653,7 @@ class ModelManagerTest {
         File(dest, "silero_vad.int8.onnx").writeText("vad")
         File(dest, ".verified").writeText(spec.sha256)
 
-        val mgr = ModelManager(context, http, Dispatchers.IO, catalog = mapOf(VoiceModelId.VAD to spec))
+        val mgr = ModelManager(context, Dispatchers.IO, catalog = mapOf(VoiceModelId.VAD to spec))
         val flow = mgr.state(VoiceModelId.VAD)
         val ready = flow.first { it is ModelState.Ready }
         assertEquals(ModelState.Ready(dest), ready)
@@ -688,7 +680,7 @@ class ModelManagerTest {
         )
         server.enqueue(MockResponse().setBody(Buffer().write(archive)))
 
-        val mgr = ModelManager(context, http, Dispatchers.IO, catalog = mapOf(VoiceModelId.ASR_WHISPER_BASE to spec))
+        val mgr = ModelManager(context, Dispatchers.IO, catalog = mapOf(VoiceModelId.ASR_WHISPER_BASE to spec))
         mgr.download(VoiceModelId.ASR_WHISPER_BASE)
 
         assertTrue(mgr.state(VoiceModelId.ASR_WHISPER_BASE).value is ModelState.Failed)
@@ -698,9 +690,9 @@ class ModelManagerTest {
     @Test
     fun singleFileModelNeedsRoughlyItsOwnSizeFree() = runBlocking {
         val size = VoiceModels[VoiceModelId.VAD].approxBytes
-        val roomy = ModelManager(context, http, Dispatchers.IO, availableBytes = { size * 13 / 10 })
+        val roomy = ModelManager(context, Dispatchers.IO, availableBytes = { size * 13 / 10 })
         assertTrue(roomy.freeSpaceOk(VoiceModelId.VAD))
-        val tight = ModelManager(context, http, Dispatchers.IO, availableBytes = { size })
+        val tight = ModelManager(context, Dispatchers.IO, availableBytes = { size })
         assertFalse(tight.freeSpaceOk(VoiceModelId.VAD))
     }
 

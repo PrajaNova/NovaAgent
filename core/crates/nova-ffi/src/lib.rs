@@ -1672,3 +1672,6 @@ impl ChatsStore {
         Ok(self.inner.search(&q)?.into_iter().map(Into::into).collect())
     }
 }
+
+mod net;
+pub use net::*;

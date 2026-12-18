@@ -5,6 +5,7 @@ members = [
     "crates/nova-policy",
     "crates/nova-brain",
     "crates/nova-store",
+    "crates/nova-net",
     "crates/nova-ffi",
 ]
 
@@ -13,3 +14,6 @@ edition = "2021"
 
 [profile.release]
 panic = "unwind"
+strip = true
+lto = true
+codegen-units = 1

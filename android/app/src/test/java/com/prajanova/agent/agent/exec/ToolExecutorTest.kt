@@ -31,8 +31,6 @@ import java.time.LocalDateTime
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.runTest
-import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
@@ -90,7 +88,7 @@ class ToolExecutorTest {
             reminders = { ReminderScheduler(app, WorkManager.getInstance(app)) },
             io = Dispatchers.Unconfined,
             // Offline: a blank token means web_search never touches the network (it reports it isn't set up).
-            search = BraveSearch("", OkHttpClient(), "https://example.invalid/".toHttpUrl()),
+            search = BraveSearch("", "https://example.invalid/"),
         )
     }
 
@@ -284,7 +282,7 @@ class ToolExecutorTest {
                 notes = notes,
                 reminders = { ReminderScheduler(app, WorkManager.getInstance(app)) },
                 io = Dispatchers.Unconfined,
-                search = BraveSearch("tok", OkHttpClient(), server.url("/")),
+                search = BraveSearch("tok", server.url("/").toString()),
             )
             val step = searchExec.prepare(listOf(ToolCall("web_search", mapOf("query" to "cats"))), now).single() as Ready
             assertEquals(0, server.requestCount)

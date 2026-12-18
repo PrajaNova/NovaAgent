@@ -19,4 +19,5 @@ nova-types = { path = "../nova-types" }
 nova-policy = { path = "../nova-policy" }
 nova-brain = { path = "../nova-brain" }
 nova-store = { path = "../nova-store" }
+nova-net = { path = "../nova-net" }
 uniffi = "0.33.0"

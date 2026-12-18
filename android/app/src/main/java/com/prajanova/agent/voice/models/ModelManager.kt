@@ -2,13 +2,8 @@ package com.prajanova.agent.voice.models
 
 import android.content.Context
 import android.os.Build
-import java.io.BufferedInputStream
 import java.io.File
-import java.io.FileInputStream
-import java.io.FileOutputStream
-import java.io.IOException
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
+import java.net.URI
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.ceil
@@ -18,10 +13,11 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -31,10 +27,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import okhttp3.OkHttpClient
-import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
-import org.apache.commons.compress.compressors.bzip2.BZip2CompressorInputStream
+import uniffi.nova_ffi.CancelToken
+import uniffi.nova_ffi.DownloadListener
+import uniffi.nova_ffi.FfiDownloadException
+import uniffi.nova_ffi.NetClient
+import uniffi.nova_ffi.VoiceInstallArgs
+import uniffi.nova_ffi.netDeletePart
 
 /** Lifecycle state of a locally cached model. */
 sealed interface ModelState {
@@ -60,20 +58,19 @@ interface VoiceModelActions : VoiceModelStore {
 
 /**
  * Downloads (resumable), verifies (SHA-256), and installs (atomic move) on-device models into
- * `filesDir/voice/<id>`: tar.bz2 archives are extracted; single-file models are installed as `<id>/<fileName>`.
+ * `filesDir/voice/<id>` via Rust `nova-net`.
  */
 class ModelManager(
     context: Context,
-    private val http: OkHttpClient,
     private val io: CoroutineDispatcher,
     private val catalog: Map<VoiceModelId, VoiceModelSpec> = VoiceModels.byId,
     private val availableBytes: (File) -> Long = { it.usableSpace },
     private val requireHttps: Boolean = !"robolectric".equals(Build.FINGERPRINT, ignoreCase = true),
+    private val net: NetClient = NetClient(null),
 ) : VoiceModelActions {
     private val filesDir: File = context.applicationContext.filesDir
     private val rootDir: File = File(filesDir, "voice")
     private val scope = CoroutineScope(SupervisorJob() + io)
-    private val fetch = ResumableFetch(http, io)
 
     private val states: Map<VoiceModelId, MutableStateFlow<ModelState>> =
         VoiceModelId.entries.associateWith { MutableStateFlow<ModelState>(ModelState.Missing) }
@@ -86,8 +83,8 @@ class ModelManager(
     init {
         if (requireHttps) {
             for ((id, spec) in catalog) {
-                val parsed = spec.url.toHttpUrlOrNull()
-                require(parsed != null && parsed.isHttps) {
+                val parsed = runCatching { URI(spec.url) }.getOrNull()
+                require(parsed != null && parsed.scheme.equals("https", ignoreCase = true) && !parsed.host.isNullOrBlank()) {
                     "Model $id URL must use HTTPS: ${spec.url}"
                 }
             }
@@ -161,7 +158,7 @@ class ModelManager(
             }
             withContext(io) {
                 modelDir(id).deleteRecursively()
-                deletePart(partFile(id))
+                netDeletePart(partFile(id).path)
                 tmpDir(id).deleteRecursively()
                 states.getValue(id).value = ModelState.Missing
             }
@@ -212,34 +209,58 @@ class ModelManager(
 
         val part = partFile(id)
         val tmp = tmpDir(id)
+        val cancelToken = CancelToken()
+        val listener = object : DownloadListener {
+            override fun onProgress(bytes: ULong, total: ULong?) {
+                state.value = ModelState.Downloading(bytes.toLong(), total?.toLong() ?: spec.approxBytes)
+            }
+
+            override fun onExtracting() {
+                state.value = ModelState.Extracting
+            }
+        }
 
         try {
             rootDir.mkdirs()
-            fetch.fetch(spec.url, part, emptyMap()) { bytes, total ->
-                state.value = ModelState.Downloading(bytes, total ?: spec.approxBytes)
+            val args = VoiceInstallArgs(
+                url = spec.url,
+                sha256 = spec.sha256,
+                archive = spec.archive,
+                keepPatterns = spec.keep.map { it.pattern },
+                fileName = spec.fileName,
+                approxBytes = spec.approxBytes.coerceAtLeast(0L).toULong(),
+                partPath = part.path,
+                tmpDir = tmp.path,
+                destDir = dest.path,
+            )
+            coroutineScope {
+                val guard = launch(start = CoroutineStart.UNDISPATCHED) {
+                    try {
+                        awaitCancellation()
+                    } finally {
+                        cancelToken.cancel()
+                    }
+                }
+                try {
+                    withContext(io) { net.installVoiceModel(args, cancelToken, listener) }
+                } finally {
+                    guard.cancel()
+                }
             }
-            currentCoroutineContext().ensureActive()
-
-            val actualHash = fetch.sha256(part)
-            currentCoroutineContext().ensureActive()
-            if (!actualHash.equals(spec.sha256, ignoreCase = true)) {
-                deletePart(part)
-                tmp.deleteRecursively()
-                dest.deleteRecursively()
-                state.value = ModelState.Failed("SHA-256 mismatch", retryable = true)
-                return
-            }
-
-            state.value = ModelState.Extracting
-            extractAndInstall(spec, part, tmp, dest)
             state.value = ModelState.Ready(dest)
         } catch (e: CancellationException) {
             if (state.value !is ModelState.Ready) {
                 state.value = ModelState.Missing
             }
             throw e
-        } catch (e: DownloadException) {
-            state.value = ModelState.Failed(e.message ?: "Download failed", retryable = e.retryable)
+        } catch (e: FfiDownloadException.Http) {
+            state.value = ModelState.Failed(e.detail, retryable = e.retryable)
+        } catch (e: FfiDownloadException.Io) {
+            state.value = ModelState.Failed(e.detail, retryable = true)
+        } catch (_: FfiDownloadException.Cancelled) {
+            if (state.value !is ModelState.Ready) {
+                state.value = ModelState.Missing
+            }
         } catch (e: Exception) {
             currentCoroutineContext().ensureActive()
             state.value = ModelState.Failed(e.message ?: "Download failed", retryable = true)
@@ -247,130 +268,6 @@ class ModelManager(
             if (state.value is ModelState.Downloading || state.value is ModelState.Extracting) {
                 state.value = ModelState.Missing
             }
-        }
-    }
-
-    private suspend fun extractAndInstall(
-        spec: VoiceModelSpec,
-        part: File,
-        tmp: File,
-        dest: File,
-    ) {
-        tmp.deleteRecursively()
-        if (!tmp.mkdirs()) throw IOException("Failed to create staging directory")
-        try {
-            val sourceDir: File
-            if (spec.archive) {
-                extractTarBz2(part, tmp, spec.keep, maxBytes = spec.approxBytes * MAX_EXTRACT_MULTIPLIER)
-                deletePart(part)
-                val children = tmp.listFiles()?.toList().orEmpty()
-                sourceDir = if (children.size == 1 && children[0].isDirectory && children[0].name != "espeak-ng-data") {
-                    children[0]
-                } else {
-                    tmp
-                }
-                if (!hasModelFiles(sourceDir)) {
-                    throw IOException("Archive contained no matching model files")
-                }
-            } else {
-                val target = File(tmp, spec.fileName)
-                Files.move(part.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
-                sourceDir = tmp
-            }
-            File(sourceDir, VERIFIED_MARKER).writeText(spec.sha256.lowercase())
-            moveDirAtomically(sourceDir, dest)
-        } catch (e: CancellationException) {
-            dest.deleteRecursively()
-            throw e
-        } catch (t: Throwable) {
-            deletePart(part)
-            dest.deleteRecursively()
-            throw t
-        } finally {
-            tmp.deleteRecursively()
-        }
-    }
-
-    private suspend fun extractTarBz2(
-        archive: File,
-        tmp: File,
-        keep: List<Regex>,
-        maxBytes: Long,
-    ) {
-        val tmpPrefix = tmp.canonicalPath + File.separator
-        val buf = ByteArray(BUFFER_SIZE)
-        var entryCount = 0
-        var totalExtracted = 0L
-        BZip2CompressorInputStream(BufferedInputStream(FileInputStream(archive)), true).use { bz ->
-            TarArchiveInputStream(bz).use { tar ->
-                while (true) {
-                    currentCoroutineContext().ensureActive()
-                    val entry = tar.nextEntry ?: break
-                    entryCount++
-                    if (entryCount > MAX_TAR_ENTRIES) {
-                        throw IOException("Archive exceeds max entry count ($MAX_TAR_ENTRIES)")
-                    }
-                    val rawName = entry.name
-                    if (rawName.startsWith('/') || rawName.startsWith('\\')) {
-                        throw IOException("Absolute archive path rejected: $rawName")
-                    }
-                    var rel = rawName.replace('\\', '/')
-                    while (rel.startsWith("./")) {
-                        rel = rel.removePrefix("./")
-                    }
-                    if (rel.split('/').any { it == ".." }) {
-                        throw IOException("Unsafe archive path: $rawName")
-                    }
-                    if (
-                        !entry.isFile ||
-                        entry.isDirectory ||
-                        entry.isSymbolicLink ||
-                        entry.isLink ||
-                        entry.isFIFO ||
-                        entry.isCharacterDevice ||
-                        entry.isBlockDevice
-                    ) continue
-                    if (rel.isEmpty() || keep.none { it.containsMatchIn(rel) }) continue
-
-                    val declaredSize = entry.size
-                    if (declaredSize > 0L && totalExtracted + declaredSize > maxBytes) {
-                        throw IOException("Archive exceeds max extracted size ($maxBytes bytes)")
-                    }
-
-                    val outFile = File(tmp, rel)
-                    if (!outFile.canonicalPath.startsWith(tmpPrefix)) {
-                        throw IOException("Unsafe archive path: $rel")
-                    }
-                    outFile.parentFile?.mkdirs()
-                    FileOutputStream(outFile).use { output ->
-                        while (true) {
-                            currentCoroutineContext().ensureActive()
-                            val n = tar.read(buf)
-                            if (n == -1) break
-                            totalExtracted += n
-                            if (totalExtracted > maxBytes) {
-                                throw IOException("Archive exceeds max extracted size ($maxBytes bytes)")
-                            }
-                            output.write(buf, 0, n)
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private fun moveDirAtomically(src: File, dst: File) {
-        dst.deleteRecursively()
-        try {
-            Files.move(
-                src.toPath(),
-                dst.toPath(),
-                StandardCopyOption.ATOMIC_MOVE,
-                StandardCopyOption.REPLACE_EXISTING,
-            )
-        } catch (t: Throwable) {
-            dst.deleteRecursively()
-            throw t
         }
     }
 
@@ -399,10 +296,7 @@ class ModelManager(
     private companion object {
         const val SPACE_MULTIPLIER = 2.2
         const val SINGLE_FILE_SPACE_MULTIPLIER = 1.1
-        const val MAX_EXTRACT_MULTIPLIER = 3L
-        const val MAX_TAR_ENTRIES = 10_000
         const val BYTES_PER_MIB = 1024.0 * 1024.0
-        const val BUFFER_SIZE = 64 * 1024
         const val VERIFIED_MARKER = ".verified"
     }
 }

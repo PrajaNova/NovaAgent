@@ -24,9 +24,6 @@ import com.prajanova.agent.agent.ToolRegistry
 import com.prajanova.agent.agent.TurnService
 import com.prajanova.agent.security.KeystoreSecretStore
 import com.prajanova.agent.security.SecretStore
-import java.util.concurrent.TimeUnit
-import okhttp3.ConnectionSpec
-import okhttp3.OkHttpClient
 import java.time.LocalDateTime
 import com.prajanova.agent.agent.exec.SystemActions
 import com.prajanova.agent.agent.exec.ToolExecutor
@@ -49,7 +46,6 @@ import com.prajanova.agent.settings.SettingsRepository
 import com.prajanova.agent.voice.VoiceController
 import com.prajanova.agent.voice.models.ModelManager
 import com.prajanova.agent.voice.models.ModelState
-import com.prajanova.agent.voice.models.ResumableFetch
 import com.prajanova.agent.brain.models.LlmModels
 import com.prajanova.agent.brain.models.ModelRegistry
 import com.prajanova.agent.brain.models.folder
@@ -270,15 +266,6 @@ object AppGraph {
     val reminderScheduler: ReminderScheduler
         get() = schedulerFactory!!.value
 
-    private val modelHttp: OkHttpClient by lazy {
-        OkHttpClient.Builder()
-            .connectTimeout(MODEL_CONNECT_TIMEOUT_S, TimeUnit.SECONDS)
-            .readTimeout(MODEL_READ_TIMEOUT_S, TimeUnit.SECONDS)
-            .followSslRedirects(false)
-            .connectionSpecs(listOf(ConnectionSpec.MODERN_TLS))
-            .build()
-    }
-
     private var modelManagerFactory: Lazy<ModelManager>? = null
 
     /** Voice models. Created on first use (first mic tap or Settings → Voice). */
@@ -446,9 +433,6 @@ object AppGraph {
         slot?.onBackground()
     }
 
-    private const val MODEL_CONNECT_TIMEOUT_S = 30L
-    private const val MODEL_READ_TIMEOUT_S = 60L
-
     private lateinit var appContext: Application
 
     fun init(app: Application) {
@@ -492,10 +476,10 @@ object AppGraph {
             clock = { LocalDateTime.now() },
         )
         schedulerFactory = lazy { ReminderScheduler(app, WorkManager.getInstance(app)) }
-        modelManagerFactory = lazy { ModelManager(app, modelHttp, Dispatchers.IO, requireHttps = true) }
+        modelManagerFactory = lazy { ModelManager(app, Dispatchers.IO, requireHttps = true) }
         modelRegistry = ModelRegistry(app.phoneBrainModelsDataStore, secretStore)
         llmModelsFactory = lazy {
-            LlmModels(File(app.filesDir, "voice"), ResumableFetch(modelHttp, Dispatchers.IO), modelRegistry, Dispatchers.IO)
+            LlmModels(File(app.filesDir, "voice"), modelRegistry, Dispatchers.IO)
         }
         voiceControllerFactory?.takeIf { it.isInitialized() }?.value?.shutdown()
         voiceControllerFactory = lazy {

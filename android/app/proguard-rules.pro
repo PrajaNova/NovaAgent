@@ -4,11 +4,6 @@
 -dontwarn com.google.errorprone.annotations.**
 -dontwarn org.jetbrains.annotations.**
 
-# OkHttp optional TLS providers that are absent on Android.
--dontwarn org.conscrypt.**
--dontwarn org.bouncycastle.**
--dontwarn org.openjsse.**
-
 # LiteRT-LM (phone brain): the JNI library calls back into these classes by name and the AAR ships no
 # consumer rules. Release/R8 behaviour is not yet verified on device.
 -keep class com.google.ai.edge.litertlm.** { *; }

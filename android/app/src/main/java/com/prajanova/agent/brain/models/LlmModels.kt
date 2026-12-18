@@ -1,21 +1,20 @@
 package com.prajanova.agent.brain.models
 
-import com.prajanova.agent.voice.models.DownloadException
 import com.prajanova.agent.voice.models.ModelState
-import com.prajanova.agent.voice.models.ResumableFetch
-import com.prajanova.agent.voice.models.deletePart
 import java.io.File
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
+import java.net.URI
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.ceil
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -24,21 +23,25 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import uniffi.nova_ffi.CancelToken
+import uniffi.nova_ffi.DownloadListener
+import uniffi.nova_ffi.FfiDownloadException
+import uniffi.nova_ffi.LlmInstallArgs
+import uniffi.nova_ffi.NetClient
+import uniffi.nova_ffi.netDeletePart
 
 /**
- * Downloads registry models to `<root>/<folder>/<file name from the link>` (partial: `<root>/<folder>.part`).
- * `<folder>/.verified` marks a finished install: the SHA-256 for built-ins (checked), `size:<bytes>` for added
- * models (Ready once the file is the size the server announced). A Hugging Face token goes only to
- * `huggingface.co`; OkHttp drops `Authorization` when a redirect changes host (Hugging Face → its CDN).
+ * Downloads registry models to `<root>/<folder>/<file name from the link>` (partial: `<root>/<folder>.part`)
+ * via Rust `nova-net`. `<folder>/.verified` marks a finished install: the SHA-256 for built-ins (checked),
+ * `size:<bytes>` for added models (Ready once the file is the size the server announced).
  */
 class LlmModels internal constructor(
     private val rootDir: File,
-    private val fetch: ResumableFetch,
     private val registry: ModelRegistry,
     private val io: CoroutineDispatcher,
     private val availableBytes: (File) -> Long = { it.usableSpace },
     private val builtIns: List<LlmModel> = BuiltInModels.all,
+    private val net: NetClient = NetClient(null),
 ) {
     private val scope = CoroutineScope(SupervisorJob() + io)
     private val states = ConcurrentHashMap<String, MutableStateFlow<ModelState>>()
@@ -86,7 +89,7 @@ class LlmModels internal constructor(
     suspend fun probeSize(id: String): Long? {
         val model = model(id) ?: return null
         model.sizeBytes?.let { return it }
-        val size = fetch.size(model.url, authHeaders(model)) ?: return null
+        val size = withContext(io) { net.probeSize(model.url, hfToken(model)) }?.toLong() ?: return null
         registry.recordSize(id, size)
         return size
     }
@@ -104,7 +107,7 @@ class LlmModels internal constructor(
             inFlight[id]?.cancelAndJoin()
             withContext(io) {
                 File(rootDir, folder).deleteRecursively()
-                deletePart(File(rootDir, "$folder.part"))
+                netDeletePart(File(rootDir, "$folder.part").path)
             }
             flow(id).value = ModelState.Missing
         }
@@ -118,42 +121,52 @@ class LlmModels internal constructor(
             return
         }
         val part = partFile(model)
+        val dest = File(rootDir, model.folder)
+        val cancelToken = CancelToken()
+        val listener = object : DownloadListener {
+            override fun onProgress(bytes: ULong, total: ULong?) {
+                state.value = ModelState.Downloading(bytes.toLong(), total?.toLong() ?: model.sizeBytes ?: 0L)
+            }
+
+            override fun onExtracting() = Unit
+        }
+
         try {
-            val result = fetch.fetch(model.url, part, authHeaders(model)) { bytes, total ->
-                state.value = ModelState.Downloading(bytes, total ?: model.sizeBytes ?: 0L)
-            }
-            val marker = if (model.sha256 != null) {
-                val hash = fetch.sha256(part)
-                if (!hash.equals(model.sha256, ignoreCase = true)) {
-                    deletePart(part)
-                    state.value = ModelState.Failed("SHA-256 mismatch", retryable = true)
-                    return
+            val args = LlmInstallArgs(
+                url = model.url,
+                sha256 = model.sha256,
+                fileName = fileName(model),
+                hfToken = hfToken(model),
+                partPath = part.path,
+                destDir = dest.path,
+            )
+            val total = coroutineScope {
+                val guard = launch(start = CoroutineStart.UNDISPATCHED) {
+                    try {
+                        awaitCancellation()
+                    } finally {
+                        cancelToken.cancel()
+                    }
                 }
-                hash
-            } else {
-                val total = result.total
-                if (total == null) {
-                    deletePart(part)
-                    state.value = ModelState.Failed("The server didn't say how big the file is", retryable = true)
-                    return
+                try {
+                    withContext(io) { net.installLlmModel(args, cancelToken, listener) }
+                } finally {
+                    guard.cancel()
                 }
-                registry.recordSize(model.id, total)
-                "size:$total"
             }
-            withContext(io) {
-                val dir = File(rootDir, model.folder)
-                dir.deleteRecursively()
-                dir.mkdirs()
-                Files.move(part.toPath(), File(dir, fileName(model)).toPath(), StandardCopyOption.REPLACE_EXISTING)
-                deletePart(part)
-                marker(dir).writeText(marker) // last: the marker is what makes it Ready
+            if (model.sha256 == null && total != null) {
+                registry.recordSize(model.id, total.toLong())
             }
-            state.value = ModelState.Ready(File(rootDir, model.folder))
+            state.value = ModelState.Ready(dest)
         } catch (e: CancellationException) {
             if (state.value !is ModelState.Ready) state.value = ModelState.Missing
             throw e
-        } catch (e: DownloadException) {
-            state.value = ModelState.Failed(e.message ?: "Download failed", e.retryable)
+        } catch (e: FfiDownloadException.Http) {
+            state.value = ModelState.Failed(e.detail, e.retryable)
+        } catch (e: FfiDownloadException.Io) {
+            state.value = ModelState.Failed(e.detail, retryable = true)
+        } catch (_: FfiDownloadException.Cancelled) {
+            if (state.value !is ModelState.Ready) state.value = ModelState.Missing
         } catch (e: Exception) {
             state.value = ModelState.Failed(e.message ?: "Download failed", retryable = true)
         }
@@ -173,10 +186,9 @@ class LlmModels internal constructor(
 
     private fun partFile(model: LlmModel) = File(rootDir, "${model.folder}.part")
 
-    /** `Authorization` only for `huggingface.co` links with a saved token. */
-    private fun authHeaders(model: LlmModel): Map<String, String> {
-        val token = if (model.url.toHttpUrlOrNull()?.host == HF_HOST) registry.token(model.id) else null
-        return token?.let { mapOf("Authorization" to "Bearer $it") }.orEmpty()
+    private fun hfToken(model: LlmModel): String? {
+        val host = runCatching { URI(model.url).host }.getOrNull()
+        return if (host == HF_HOST) registry.token(model.id) else null
     }
 
     private fun marker(dir: File) = File(dir, VERIFIED_MARKER)
