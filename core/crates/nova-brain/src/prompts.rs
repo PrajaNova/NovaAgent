@@ -380,14 +380,12 @@ pub fn tools_for(specs: &[ToolSpec], text: &str, skills: &[Skill]) -> Vec<ToolSp
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nova_types::Risk;
 
     fn spec(name: &str) -> ToolSpec {
         ToolSpec {
             name: name.to_string(),
             description: String::new(),
             params: vec![],
-            risk: Risk::Safe,
             direct_reply: false,
             direct_text: false,
         }

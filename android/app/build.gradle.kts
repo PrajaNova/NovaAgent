@@ -85,6 +85,7 @@ android {
     sourceSets {
         getByName("main") {
             kotlin.srcDir(file("build/generated/uniffi"))
+            assets.srcDir(files(layout.buildDirectory.dir("generated/skillAssets")).builtBy("syncSkillsAssets"))
         }
     }
 }
@@ -134,6 +135,13 @@ tasks.named("preBuild") { dependsOn(buildRustCoreHost) }
 tasks.matching { it.name == "testDebugUnitTest" }.configureEach {
     dependsOn(buildRustCoreHost)
 }
+
+val syncSkillsAssets = tasks.register<Sync>("syncSkillsAssets") {
+    description = "Copies shared skills from core/skills into APK assets/skills."
+    from(rootProject.file("../core/skills"))
+    into(layout.buildDirectory.dir("generated/skillAssets/skills"))
+}
+tasks.named("preBuild") { dependsOn(syncSkillsAssets) }
 
 val buildRustCore = tasks.register<Exec>("buildRustCore") {
     description = "Builds the Rust core for arm64-v8a."

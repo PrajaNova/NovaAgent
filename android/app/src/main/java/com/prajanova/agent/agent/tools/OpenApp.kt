@@ -1,7 +1,7 @@
 package com.prajanova.agent.agent.tools
 
+import com.prajanova.agent.core.CoreHolder
 import com.prajanova.agent.agent.ToolCall
-import com.prajanova.agent.agent.ToolSpec
 import com.prajanova.agent.agent.exec.PreparedStep
 import com.prajanova.agent.agent.exec.ToolTexts
 import com.prajanova.agent.apps.AppEntry
@@ -14,7 +14,7 @@ fun findApp(name: String, apps: List<AppEntry>): AppEntry? =
 
 /** Opens an installed app by name. Top match must be exact, prefix or word-prefix. */
 object OpenApp : AgentTool {
-    override val spec = ToolSpec("open_app", "Open an installed app by name.", listOf(str("name", "App name")))
+    override val spec = CoreHolder.spec("open_app")
     override val triggers = words("open", "launch", "start", "app")
     override val core = true
 

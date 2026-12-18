@@ -72,30 +72,6 @@ impl From<nova_types::TapRisk> for TapRisk {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
-pub enum Risk {
-    Safe,
-    Confirm,
-}
-
-impl From<Risk> for nova_types::Risk {
-    fn from(v: Risk) -> Self {
-        match v {
-            Risk::Safe => Self::Safe,
-            Risk::Confirm => Self::Confirm,
-        }
-    }
-}
-
-impl From<nova_types::Risk> for Risk {
-    fn from(v: nova_types::Risk) -> Self {
-        match v {
-            nova_types::Risk::Safe => Self::Safe,
-            nova_types::Risk::Confirm => Self::Confirm,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum ParamType {
     String,
     Int,
@@ -166,7 +142,6 @@ pub struct ToolSpec {
     pub name: String,
     pub description: String,
     pub params: Vec<ParamSpec>,
-    pub risk: Risk,
     pub direct_reply: bool,
     pub direct_text: bool,
 }
@@ -177,7 +152,6 @@ impl From<ToolSpec> for nova_types::ToolSpec {
             name: v.name,
             description: v.description,
             params: v.params.into_iter().map(Into::into).collect(),
-            risk: v.risk.into(),
             direct_reply: v.direct_reply,
             direct_text: v.direct_text,
         }
@@ -190,7 +164,6 @@ impl From<nova_types::ToolSpec> for ToolSpec {
             name: v.name,
             description: v.description,
             params: v.params.into_iter().map(Into::into).collect(),
-            risk: v.risk.into(),
             direct_reply: v.direct_reply,
             direct_text: v.direct_text,
         }
@@ -296,6 +269,19 @@ pub struct Skill {
 
 impl From<Skill> for nova_types::Skill {
     fn from(v: Skill) -> Self {
+        Self {
+            id: v.id,
+            name: v.name,
+            description: v.description,
+            tools: v.tools,
+            body: v.body,
+            apps: v.apps,
+        }
+    }
+}
+
+impl From<nova_types::Skill> for Skill {
+    fn from(v: nova_types::Skill) -> Self {
         Self {
             id: v.id,
             name: v.name,
@@ -531,5 +517,39 @@ impl Core {
         let sp: Vec<nova_types::ToolSpec> = specs.into_iter().map(Into::into).collect();
         nova_brain::local_parser::parse(&input, &now_iso, &a, &sp)
             .map(|calls| calls.into_iter().map(Into::into).collect())
+    }
+
+    pub fn all_tool_specs(&self) -> Vec<ToolSpec> {
+        nova_brain::tool_specs::all_specs()
+            .into_iter()
+            .map(Into::into)
+            .collect()
+    }
+
+    pub fn tool_registry_validate(&self, specs: Vec<ToolSpec>, call: ToolCall) -> Option<String> {
+        let sp: Vec<nova_types::ToolSpec> = specs.into_iter().map(Into::into).collect();
+        nova_brain::tool_registry::validate(&sp, &call.into())
+    }
+
+    pub fn tool_registry_normalize(&self, specs: Vec<ToolSpec>, call: ToolCall) -> ToolCall {
+        let sp: Vec<nova_types::ToolSpec> = specs.into_iter().map(Into::into).collect();
+        nova_brain::tool_registry::normalize(&sp, &call.into()).into()
+    }
+
+    pub fn parse_skill(&self, id: String, text: String, known_tools: Vec<String>) -> Option<Skill> {
+        let known: std::collections::HashSet<String> = known_tools.into_iter().collect();
+        nova_brain::skills::parse_skill(&id, &text, &known).map(Into::into)
+    }
+
+    pub fn skills_for_app(&self, skills: Vec<Skill>, text: String) -> Option<Skill> {
+        let sk: Vec<nova_types::Skill> = skills.into_iter().map(Into::into).collect();
+        nova_brain::skills::for_app(&sk, &text)
+            .cloned()
+            .map(Into::into)
+    }
+
+    pub fn skills_index(&self, skills: Vec<Skill>) -> String {
+        let sk: Vec<nova_types::Skill> = skills.into_iter().map(Into::into).collect();
+        nova_brain::skills::index(&sk)
     }
 }

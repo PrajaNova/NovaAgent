@@ -1,26 +1,16 @@
 package com.prajanova.agent.agent.tools
 
+import com.prajanova.agent.core.CoreHolder
 import com.prajanova.agent.agent.ToolCall
-import com.prajanova.agent.agent.ToolSpec
 import com.prajanova.agent.agent.exec.PreparedStep
 import com.prajanova.agent.agent.exec.ToolTexts
 import java.time.LocalDateTime
 import android.content.Intent
 import android.provider.CalendarContract
-import com.prajanova.agent.agent.ParamSpec
-import com.prajanova.agent.agent.ParamType
 import java.time.ZoneId
 
 object AddEvent : AgentTool {
-    override val spec = ToolSpec(
-        "add_event", "Add an event to the calendar.",
-        listOf(
-            str("title", "Event title"),
-            ParamSpec("start", ParamType.DATETIME, "Start as yyyy-MM-ddTHH:mm local time"),
-            ParamSpec("end", ParamType.DATETIME, "End as yyyy-MM-ddTHH:mm local time", false),
-            str("location", "Event location", false),
-        ),
-    )
+    override val spec = CoreHolder.spec("add_event")
     override val triggers = words("calendar", "event", "meeting", "appointment", "schedule")
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {

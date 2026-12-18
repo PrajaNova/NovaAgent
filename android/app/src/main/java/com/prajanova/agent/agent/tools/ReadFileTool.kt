@@ -1,7 +1,7 @@
 package com.prajanova.agent.agent.tools
 
+import com.prajanova.agent.core.CoreHolder
 import com.prajanova.agent.agent.ToolCall
-import com.prajanova.agent.agent.ToolSpec
 import com.prajanova.agent.agent.exec.PreparedStep
 import com.prajanova.agent.agent.exec.ToolTexts
 import java.time.LocalDateTime
@@ -9,10 +9,7 @@ import android.Manifest
 import kotlinx.coroutines.withContext
 
 object ReadFileTool : AgentTool {
-    override val spec = ToolSpec(
-        "read_file", "Read a text, markdown, csv, json or PDF file from shared storage (first 8000 characters).",
-        listOf(str("path", "Absolute path, e.g. /storage/emulated/0/Download/notes.txt")),
-    )
+    override val spec = CoreHolder.spec("read_file")
     override val triggers = words("file", "pdf", "doc", "photo", "picture", "image", "download", "read", "csv", "txt", "screenshot")
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {

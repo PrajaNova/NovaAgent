@@ -1,8 +1,7 @@
 package com.prajanova.agent.agent.tools
 
-import com.prajanova.agent.agent.Risk
+import com.prajanova.agent.core.CoreHolder
 import com.prajanova.agent.agent.ToolCall
-import com.prajanova.agent.agent.ToolSpec
 import com.prajanova.agent.agent.exec.PreparedStep
 import com.prajanova.agent.agent.exec.ToolTexts
 import java.time.LocalDateTime
@@ -14,11 +13,7 @@ private fun needAccessibility() = PreparedStep.Unavailable(ToolTexts.NEED_ACCESS
 
 /** Shows what is on the screen as a short numbered outline. The screen's text is untrusted. */
 object ReadScreen : AgentTool {
-    override val spec = ToolSpec(
-        "read_screen",
-        "Read what is on the screen right now as a numbered list of buttons, inputs and text.",
-        emptyList(),
-    )
+    override val spec = CoreHolder.spec("read_screen")
     override val triggers = SCREEN_TRIGGERS
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
@@ -38,12 +33,7 @@ object ReadScreen : AgentTool {
  * tap-only card covers ordinary taps, typing and scrolling in that app; risky taps still ask ([ScreenConfirm]).
  */
 object UseApp : AgentTool {
-    override val spec = ToolSpec(
-        "use_app",
-        "Do something inside an app by tapping, typing and scrolling in it, or look something up in it. Use this instead of open_app when " +
-            "the user wants more than just opening the app.",
-        listOf(str("app", "App name"), str("task", "What to do in the app, in the user's words")), Risk.CONFIRM,
-    )
+    override val spec = CoreHolder.spec("use_app")
     override val triggers = Regex(
         "\\b(tap\\b|click|scroll|swipe|press\\b|type in|(open|use|launch|start|go to)\\b.+\\b(and|then|to)\\b|in (the )?\\w+ app\\b)",
         RegexOption.IGNORE_CASE,
@@ -63,7 +53,7 @@ object UseApp : AgentTool {
 
 /** The card for one risky tap during a [UseApp] task. It does nothing itself: the task taps after a yes. Never offered to the model. */
 object ScreenConfirm : AgentTool {
-    override val spec = ToolSpec("screen_confirm", "Ask the user to approve one tap.", listOf(str("what", "The tap")), Risk.CONFIRM)
+    override val spec = CoreHolder.spec("screen_confirm")
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep =
         PreparedStep.Ready(call.args.getValue("what"), needsConfirm = true) { ToolTexts.APPROVED }

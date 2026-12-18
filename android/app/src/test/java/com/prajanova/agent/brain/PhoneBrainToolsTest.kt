@@ -5,7 +5,6 @@ import com.prajanova.agent.agent.ChatTurn
 import com.prajanova.agent.agent.LocalParser
 import com.prajanova.agent.agent.ParamSpec
 import com.prajanova.agent.agent.ParamType
-import com.prajanova.agent.agent.Risk
 import com.prajanova.agent.agent.ToolCall
 import com.prajanova.agent.agent.ToolRegistry
 import com.prajanova.agent.agent.ToolSpec
@@ -50,7 +49,6 @@ class PhoneBrainToolsTest {
                     ParamSpec("setting", ParamType.ENUM, "Setting", enumValues = listOf("wifi", "bluetooth")),
                     ParamSpec("state", ParamType.ENUM, "State", enumValues = listOf("on", "off")),
                 ),
-                Risk.CONFIRM,
             ),
             ToolSpec("set_alarm", "Set an alarm.", listOf(ParamSpec("time", ParamType.TIME_HHMM, "24h HH:mm"))),
         ),

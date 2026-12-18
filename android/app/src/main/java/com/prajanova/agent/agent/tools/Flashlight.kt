@@ -1,13 +1,13 @@
 package com.prajanova.agent.agent.tools
 
+import com.prajanova.agent.core.CoreHolder
 import com.prajanova.agent.agent.ToolCall
-import com.prajanova.agent.agent.ToolSpec
 import com.prajanova.agent.agent.exec.PreparedStep
 import com.prajanova.agent.agent.exec.ToolTexts
 import java.time.LocalDateTime
 
 object Flashlight : AgentTool {
-    override val spec = ToolSpec("flashlight", "Turn the flashlight on or off.", listOf(enumP("state", "Flashlight state", listOf("on", "off"))))
+    override val spec = CoreHolder.spec("flashlight")
     override val triggers = words("flashlight", "torch", "light")
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {

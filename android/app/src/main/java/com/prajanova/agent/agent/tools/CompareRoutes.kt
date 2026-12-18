@@ -3,7 +3,6 @@ package com.prajanova.agent.agent.tools
 import android.content.Intent
 import android.net.Uri
 import com.prajanova.agent.agent.ToolCall
-import com.prajanova.agent.agent.ToolSpec
 import com.prajanova.agent.agent.exec.PreparedStep
 import com.prajanova.agent.agent.exec.ToolTexts
 import com.prajanova.agent.core.CoreHolder
@@ -22,16 +21,7 @@ object CompareRoutes : AgentTool {
     private const val POLL_MS = 700L
     private const val MAX_WAIT_MS = 14_000L
 
-    override val spec = ToolSpec(
-        "compare_routes",
-        "Look up in Google Maps how to get to a place and report the options with times: the fastest route, how long a trip takes, " +
-            "or which bus, train or MRT to take (mode transit). To just start turn-by-turn navigation use navigate.",
-        listOf(
-            str("destination", "Place name or address"),
-            enumP("mode", "Travel mode", listOf("driving", "walking", "bicycling", "transit"), false),
-        ),
-        directText = true,
-    )
+    override val spec = CoreHolder.spec("compare_routes")
     override val triggers = Regex(
         "\\b((best|fastest|quickest|shortest|compare)\\b.*\\b(route|way|path)|traffic|\\b(bus|buses|train|mrt|metro|transit|subway)\\b|how long.*\\b(drive|take|get)|eta\\b)",
         RegexOption.IGNORE_CASE,

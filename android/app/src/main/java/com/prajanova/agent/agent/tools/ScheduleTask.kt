@@ -1,14 +1,11 @@
 package com.prajanova.agent.agent.tools
 
+import com.prajanova.agent.core.CoreHolder
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.content.ContextCompat
-import com.prajanova.agent.agent.ParamSpec
-import com.prajanova.agent.agent.ParamType
-import com.prajanova.agent.agent.Risk
 import com.prajanova.agent.agent.ToolCall
-import com.prajanova.agent.agent.ToolSpec
 import com.prajanova.agent.agent.exec.PreparedStep
 import com.prajanova.agent.agent.exec.ToolTexts
 import com.prajanova.agent.schedule.ScheduledTask
@@ -16,16 +13,7 @@ import java.time.LocalDateTime
 
 /** Repeats a request at a set time; see [com.prajanova.agent.schedule.TaskWorker] for what a run may do. */
 object ScheduleTask : AgentTool {
-    override val spec = ToolSpec(
-        "schedule_task",
-        "Do something for the user again and again at a set time, such as a briefing every morning. Only schedules it: don't do it now.",
-        listOf(
-            str("request", "What to do each time, in the user's words, without the time"),
-            ParamSpec("time", ParamType.TIME_HHMM, "24h HH:mm"),
-            enumP("days", "Which days", ScheduledTask.DAYS),
-        ),
-        Risk.CONFIRM,
-    )
+    override val spec = CoreHolder.spec("schedule_task")
     override val triggers = Regex(
         "\\b((every|each)\\s+(single\\s+)?(day|morning|afternoon|evening|night|week|mon|tue|wed|thu|fri|sat|sun)\\w*|daily\\b|(on|at)\\s+week(day|end)s)",
         RegexOption.IGNORE_CASE,

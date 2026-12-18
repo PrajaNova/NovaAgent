@@ -1,16 +1,13 @@
 package com.prajanova.agent.agent.tools
 
+import com.prajanova.agent.core.CoreHolder
 import com.prajanova.agent.agent.ToolCall
-import com.prajanova.agent.agent.ToolSpec
 import com.prajanova.agent.agent.exec.PreparedStep
 import com.prajanova.agent.agent.exec.ToolTexts
 import java.time.LocalDateTime
 
 object Media : AgentTool {
-    override val spec = ToolSpec(
-        "media", "Control media playback.",
-        listOf(enumP("action", "Playback action", listOf("play", "pause", "next", "previous"))),
-    )
+    override val spec = CoreHolder.spec("media")
     override val triggers = words("play", "pause", "music", "song", "track", "skip", "next", "previous", "resume")
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {

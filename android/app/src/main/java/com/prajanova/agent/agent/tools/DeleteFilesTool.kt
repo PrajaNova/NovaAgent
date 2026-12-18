@@ -1,15 +1,12 @@
 package com.prajanova.agent.agent.tools
 
+import com.prajanova.agent.core.CoreHolder
 import android.Manifest
 import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.provider.MediaStore
-import com.prajanova.agent.agent.ParamSpec
-import com.prajanova.agent.agent.ParamType
-import com.prajanova.agent.agent.Risk
 import com.prajanova.agent.agent.ToolCall
-import com.prajanova.agent.agent.ToolSpec
 import com.prajanova.agent.agent.exec.PreparedStep
 import com.prajanova.agent.agent.exec.ToolTexts
 import com.prajanova.agent.ui.chat.formatFileSize
@@ -27,19 +24,7 @@ import kotlinx.coroutines.withContext
 object DeleteFilesTool : AgentTool {
     const val MAX_DELETE = FindFiles.MAX_SCANNED
 
-    override val spec = ToolSpec(
-        "delete_files",
-        "Delete (move to trash) the user's files, photos or screenshots that match. Always asks the user first. " +
-            "Give a kind (e.g. screenshot) or words from the name.",
-        listOf(
-            str("query", "Words from the name", false),
-            enumP("folder", "Only this folder; leave out unless the user names it", FindFiles.FOLDERS, false),
-            enumP("kind", "Kind of file", FindFiles.KINDS, false),
-            enumP("period", "Modified period", FindWindow.PERIODS, false),
-            str("date", "Exact day, yyyy-MM-dd", false),
-        ),
-        Risk.CONFIRM,
-    )
+    override val spec = CoreHolder.spec("delete_files")
     override val triggers = words("delete", "remove", "clear", "trash", "erase", "clean")
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {

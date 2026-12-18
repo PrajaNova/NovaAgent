@@ -53,7 +53,7 @@ pub fn to_open_api_json(spec: &ToolSpec) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nova_types::{ParamSpec, Risk};
+    use nova_types::ParamSpec;
 
     #[test]
     fn describes_timer_with_integer_and_required_seconds() {
@@ -76,7 +76,6 @@ mod tests {
                     enum_values: vec![],
                 },
             ],
-            risk: Risk::Safe,
             direct_reply: false,
             direct_text: false,
         };
@@ -102,7 +101,6 @@ mod tests {
                     "previous".to_string(),
                 ],
             }],
-            risk: Risk::Safe,
             direct_reply: false,
             direct_text: false,
         };

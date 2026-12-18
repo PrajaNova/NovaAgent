@@ -1,21 +1,16 @@
 package com.prajanova.agent.agent.tools
 
+import com.prajanova.agent.core.CoreHolder
 import com.prajanova.agent.agent.ToolCall
-import com.prajanova.agent.agent.ToolSpec
 import com.prajanova.agent.agent.exec.PreparedStep
 import com.prajanova.agent.agent.exec.ToolTexts
 import java.time.LocalDateTime
 import android.content.Intent
 import android.provider.AlarmClock
-import com.prajanova.agent.agent.ParamSpec
-import com.prajanova.agent.agent.ParamType
 import java.time.LocalTime
 
 object SetAlarm : AgentTool {
-    override val spec = ToolSpec(
-        "set_alarm", "Set an alarm at a time of day.",
-        listOf(ParamSpec("time", ParamType.TIME_HHMM, "Time as 24h HH:mm"), str("label", "Alarm label", false)),
-    )
+    override val spec = CoreHolder.spec("set_alarm")
     override val triggers = words("alarm", "wake")
     override val core = true
 

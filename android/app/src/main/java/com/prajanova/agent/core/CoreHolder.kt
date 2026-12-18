@@ -2,7 +2,6 @@ package com.prajanova.agent.core
 
 import com.prajanova.agent.agent.ParamSpec
 import com.prajanova.agent.agent.ParamType
-import com.prajanova.agent.agent.Risk
 import com.prajanova.agent.agent.ToolCall
 import com.prajanova.agent.agent.ToolSpec
 import com.prajanova.agent.apps.AppEntry
@@ -20,7 +19,6 @@ import uniffi.nova_ffi.TurnSource
 import uniffi.nova_ffi.LlmRole as FfiLlmRole
 import uniffi.nova_ffi.ParamSpec as FfiParamSpec
 import uniffi.nova_ffi.ParamType as FfiParamType
-import uniffi.nova_ffi.Risk as FfiRisk
 import uniffi.nova_ffi.Skill as FfiSkill
 import uniffi.nova_ffi.ToolCall as FfiToolCall
 import uniffi.nova_ffi.ToolSpec as FfiToolSpec
@@ -120,6 +118,30 @@ object CoreHolder {
         apps.map { AppSearchItem(it.id, it.label, it.searchKey, it.isWork) },
         specs.map { it.toFfi() },
     )?.map { it.toKt() }
+
+    private val toolSpecsByName: Map<String, ToolSpec> by lazy {
+        core.allToolSpecs().associate { it.name to it.toKt() }
+    }
+
+    fun allToolSpecs(): List<ToolSpec> = core.allToolSpecs().map { it.toKt() }
+
+    fun spec(name: String): ToolSpec =
+        toolSpecsByName[name] ?: error("Unknown tool spec '$name' in Rust core")
+
+    fun toolRegistryValidate(specs: List<ToolSpec>, call: ToolCall): String? =
+        core.toolRegistryValidate(specs.map { it.toFfi() }, call.toFfi())
+
+    fun toolRegistryNormalize(specs: List<ToolSpec>, call: ToolCall): ToolCall =
+        core.toolRegistryNormalize(specs.map { it.toFfi() }, call.toFfi()).toKt()
+
+    fun parseSkill(id: String, text: String, knownTools: Set<String>): Skill? =
+        core.parseSkill(id, text, knownTools.toList())?.toKt()
+
+    fun skillsForApp(skills: List<Skill>, text: String): Skill? =
+        core.skillsForApp(skills.map { it.toFfi() }, text)?.toKt()
+
+    fun skillsIndex(skills: List<Skill>): String =
+        core.skillsIndex(skills.map { it.toFfi() })
 }
 
 private fun FfiToolCall.toKt() = ToolCall(tool, args)
@@ -141,13 +163,11 @@ private fun FfiParamType.toKt() = when (this) {
     FfiParamType.ENUM -> ParamType.ENUM
 }
 
-private fun Risk.toFfi() = if (this == Risk.SAFE) FfiRisk.SAFE else FfiRisk.CONFIRM
-private fun FfiRisk.toKt() = if (this == FfiRisk.SAFE) Risk.SAFE else Risk.CONFIRM
-
 private fun ParamSpec.toFfi() = FfiParamSpec(name, type.toFfi(), description, required, enumValues)
 private fun FfiParamSpec.toKt() = ParamSpec(name, paramType.toKt(), description, required, enumValues)
 
-private fun ToolSpec.toFfi() = FfiToolSpec(name, description, params.map { it.toFfi() }, risk.toFfi(), directReply, directText)
-private fun FfiToolSpec.toKt() = ToolSpec(name, description, params.map { it.toKt() }, risk.toKt(), directReply, directText)
+private fun ToolSpec.toFfi() = FfiToolSpec(name, description, params.map { it.toFfi() }, directReply, directText)
+private fun FfiToolSpec.toKt() = ToolSpec(name, description, params.map { it.toKt() }, directReply, directText)
 
 private fun Skill.toFfi() = FfiSkill(id, name, description, tools, body, apps)
+private fun FfiSkill.toKt() = Skill(id, name, description, tools, body, apps)

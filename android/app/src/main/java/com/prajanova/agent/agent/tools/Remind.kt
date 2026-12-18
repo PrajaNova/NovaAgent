@@ -1,7 +1,7 @@
 package com.prajanova.agent.agent.tools
 
+import com.prajanova.agent.core.CoreHolder
 import com.prajanova.agent.agent.ToolCall
-import com.prajanova.agent.agent.ToolSpec
 import com.prajanova.agent.agent.exec.PreparedStep
 import com.prajanova.agent.agent.exec.ToolTexts
 import java.time.LocalDateTime
@@ -9,14 +9,9 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.content.ContextCompat
-import com.prajanova.agent.agent.ParamSpec
-import com.prajanova.agent.agent.ParamType
 
 object Remind : AgentTool {
-    override val spec = ToolSpec(
-        "remind", "Set a reminder at a date and time.",
-        listOf(str("text", "Reminder text"), ParamSpec("at", ParamType.DATETIME, "When, as yyyy-MM-ddTHH:mm local time")),
-    )
+    override val spec = CoreHolder.spec("remind")
     override val triggers = words("remind")
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {

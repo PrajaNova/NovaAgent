@@ -1,13 +1,11 @@
 package com.prajanova.agent.agent.tools
 
+import com.prajanova.agent.core.CoreHolder
 import com.prajanova.agent.agent.ToolCall
-import com.prajanova.agent.agent.ToolSpec
 import com.prajanova.agent.agent.exec.PreparedStep
 import com.prajanova.agent.agent.exec.ToolTexts
 import java.time.LocalDateTime
 import android.Manifest
-import com.prajanova.agent.agent.ParamSpec
-import com.prajanova.agent.agent.ParamType
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeParseException
@@ -39,21 +37,7 @@ data class FindWindow(val sinceMs: Long?, val untilMs: Long?) {
 }
 
 object FindFilesTool : AgentTool {
-    override val spec = ToolSpec(
-        "find_files",
-        "Search the user's files, photos, screenshots and documents, newest first (max 10). Filters combine; " +
-            "each result shows its date and size.",
-        listOf(
-            str("query", "Words from the name or app name, e.g. invoice or sky go", false),
-            enumP("folder", "Only this folder; leave out unless the user names it", FindFiles.FOLDERS, false),
-            enumP("kind", "Kind of file", FindFiles.KINDS, false),
-            enumP("period", "Modified period", FindWindow.PERIODS, false),
-            str("date", "Exact day, yyyy-MM-dd", false),
-            ParamSpec("limit", ParamType.INT, "Max files (1-10); 1 for the latest", false),
-            str("showing", "What a picture shows, e.g. a TV guide; looks inside the newest pictures (slow)", false),
-        ),
-        directReply = true,
-    )
+    override val spec = CoreHolder.spec("find_files")
     override val triggers = words("file", "pdf", "doc", "photo", "picture", "image", "download", "read", "csv", "txt", "screenshot")
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {

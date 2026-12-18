@@ -1,22 +1,17 @@
 package com.prajanova.agent.agent.tools
 
+import com.prajanova.agent.core.CoreHolder
 import com.prajanova.agent.agent.ToolCall
-import com.prajanova.agent.agent.ToolSpec
 import com.prajanova.agent.agent.exec.PreparedStep
 import com.prajanova.agent.agent.exec.ToolTexts
 import java.time.LocalDateTime
 import android.content.Intent
 import android.provider.AlarmClock
-import com.prajanova.agent.agent.ParamSpec
-import com.prajanova.agent.agent.ParamType
 
 object SetTimer : AgentTool {
     private const val MAX_SECONDS = 86_400
 
-    override val spec = ToolSpec(
-        "set_timer", "Start a countdown timer.",
-        listOf(ParamSpec("seconds", ParamType.INT, "Duration in seconds"), str("label", "Timer label", false)),
-    )
+    override val spec = CoreHolder.spec("set_timer")
     override val triggers = words("timer", "countdown")
     override val core = true
 

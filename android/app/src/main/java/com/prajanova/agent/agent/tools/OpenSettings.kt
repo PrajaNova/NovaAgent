@@ -1,7 +1,7 @@
 package com.prajanova.agent.agent.tools
 
+import com.prajanova.agent.core.CoreHolder
 import com.prajanova.agent.agent.ToolCall
-import com.prajanova.agent.agent.ToolSpec
 import com.prajanova.agent.agent.exec.PreparedStep
 import com.prajanova.agent.agent.exec.ToolTexts
 import java.time.LocalDateTime
@@ -9,15 +9,7 @@ import android.content.Intent
 import android.provider.Settings
 
 object OpenSettings : AgentTool {
-    override val spec = ToolSpec(
-        "open_settings", "Open a system settings page.",
-        listOf(
-            enumP(
-                "page", "Settings page",
-                listOf("wifi", "bluetooth", "display", "battery", "sound", "apps", "notifications", "location", "data"),
-            ),
-        ),
-    )
+    override val spec = CoreHolder.spec("open_settings")
     override val triggers = words("setting", "wifi", "wi-fi", "bluetooth", "dark", "mobile data", "data", "airplane", "hotspot", "rotat", "turn on", "turn off", "switch")
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {

@@ -1,10 +1,7 @@
 package com.prajanova.agent.agent.tools
 
-import com.prajanova.agent.agent.ParamSpec
-import com.prajanova.agent.agent.ParamType
-import com.prajanova.agent.agent.Risk
+import com.prajanova.agent.core.CoreHolder
 import com.prajanova.agent.agent.ToolCall
-import com.prajanova.agent.agent.ToolSpec
 import com.prajanova.agent.agent.exec.PreparedStep
 import com.prajanova.agent.agent.exec.ToolTexts
 import java.time.LocalDateTime
@@ -15,14 +12,7 @@ object ReadNotifications : AgentTool {
     const val DEFAULT_LIMIT = 5
     const val MAX_LIMIT = 10
 
-    override val spec = ToolSpec(
-        "read_notifications",
-        "Read the user's recent notifications (messages from WhatsApp, SMS, mail...), newest first. Each has an id.",
-        listOf(
-            str("app", "Only this app, e.g. WhatsApp", false),
-            ParamSpec("limit", ParamType.INT, "How many (1-10)", false),
-        ),
-    )
+    override val spec = CoreHolder.spec("read_notifications")
     override val triggers = words("notification", "notif", "whatsapp", "messages", "new message", "unread", "who messaged", "missed")
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
@@ -48,15 +38,7 @@ fun describeNotices(items: List<NoticeView>, nowMs: Long): String =
 
 /** Answers a notification through its own Reply action, after a tap-only card showing the exact words. */
 object ReplyNotification : AgentTool {
-    override val spec = ToolSpec(
-        "reply_notification",
-        "Reply to a message notification (use the id from read_notifications) without opening the app.",
-        listOf(
-            ParamSpec("id", ParamType.INT, "Notification id from read_notifications"),
-            str("text", "The reply"),
-        ),
-        Risk.CONFIRM,
-    )
+    override val spec = CoreHolder.spec("reply_notification")
     override val triggers = words("reply", "respond", "answer", "tell him", "tell her", "tell them")
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {

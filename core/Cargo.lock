@@ -336,6 +336,7 @@ dependencies = [
 name = "nova-brain"
 version = "0.1.0"
 dependencies = [
+ "nova-policy",
  "nova-types",
  "regex",
  "serde_json",

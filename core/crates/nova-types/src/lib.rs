@@ -34,13 +34,6 @@ pub enum TapRisk {
     Risky,
 }
 
-/// Tool risk classification declared on a `ToolSpec`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Risk {
-    Safe,
-    Confirm,
-}
-
 /// Parameter value kind for a `ParamSpec`.
 /// `TimeHhmm` is `"HH:mm"` 24h; `Datetime` is ISO `"yyyy-MM-ddTHH:mm"` local time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -68,7 +61,6 @@ pub struct ToolSpec {
     pub name: String,
     pub description: String,
     pub params: Vec<ParamSpec>,
-    pub risk: Risk,
     pub direct_reply: bool,
     pub direct_text: bool,
 }

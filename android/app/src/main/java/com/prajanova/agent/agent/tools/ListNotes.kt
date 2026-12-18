@@ -1,7 +1,7 @@
 package com.prajanova.agent.agent.tools
 
+import com.prajanova.agent.core.CoreHolder
 import com.prajanova.agent.agent.ToolCall
-import com.prajanova.agent.agent.ToolSpec
 import com.prajanova.agent.agent.exec.PreparedStep
 import com.prajanova.agent.agent.exec.ToolTexts
 import java.time.LocalDateTime
@@ -9,7 +9,7 @@ import java.time.LocalDateTime
 object ListNotes : AgentTool {
     private const val MAX_LISTED = 10
 
-    override val spec = ToolSpec("list_notes", "Show saved notes.", emptyList())
+    override val spec = CoreHolder.spec("list_notes")
     override val triggers = words("note", "jot", "write down")
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep =

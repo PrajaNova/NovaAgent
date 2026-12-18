@@ -278,7 +278,6 @@ fn check_value(p: &ParamSpec, value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nova_types::Risk;
 
     fn param(name: &str, param_type: ParamType, required: bool, enum_values: &[&str]) -> ParamSpec {
         ParamSpec {
@@ -295,7 +294,6 @@ mod tests {
             name: name.to_string(),
             description: String::new(),
             params,
-            risk: Risk::Safe,
             direct_reply: false,
             direct_text: false,
         }

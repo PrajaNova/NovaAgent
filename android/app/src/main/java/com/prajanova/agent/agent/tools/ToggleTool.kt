@@ -1,23 +1,15 @@
 package com.prajanova.agent.agent.tools
 
+import com.prajanova.agent.core.CoreHolder
 import com.prajanova.agent.agent.ToolCall
-import com.prajanova.agent.agent.ToolSpec
 import com.prajanova.agent.agent.exec.PreparedStep
 import com.prajanova.agent.agent.exec.ToolTexts
 import java.time.LocalDateTime
-import com.prajanova.agent.agent.Risk
 import kotlinx.coroutines.withContext
 
 /** Always a confirm card; Shizuku if granted, else the settings page. Never asks Shizuku without a tap. */
 object ToggleTool : AgentTool {
-    override val spec = ToolSpec(
-        "toggle", "Turn a phone setting on or off.",
-        listOf(
-            enumP("setting", "Setting", TOGGLE_SETTINGS),
-            enumP("on", "true to turn on, false to turn off", listOf("true", "false")),
-        ),
-        Risk.CONFIRM,
-    )
+    override val spec = CoreHolder.spec("toggle")
     override val triggers = words("wifi", "wi-fi", "bluetooth", "dark", "mobile data", "data", "airplane", "hotspot", "rotat", "turn on", "turn off", "switch")
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {

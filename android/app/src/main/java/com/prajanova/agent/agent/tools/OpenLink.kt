@@ -1,20 +1,16 @@
 package com.prajanova.agent.agent.tools
 
+import com.prajanova.agent.core.CoreHolder
 import android.content.Intent
 import android.net.Uri
 import com.prajanova.agent.agent.ToolCall
-import com.prajanova.agent.agent.ToolSpec
 import com.prajanova.agent.agent.exec.PreparedStep
 import com.prajanova.agent.agent.exec.ToolTexts
 import java.time.LocalDateTime
 
 /** Opens a web link in the app that owns it (YouTube, WhatsApp, Maps). Only links to the hosts in [HOSTS] open. */
 object OpenLink : AgentTool {
-    override val spec = ToolSpec(
-        "open_link",
-        "Open a YouTube, WhatsApp or Google Maps link in its app. Used by the youtube and whatsapp skills.",
-        listOf(str("url", "Full https link, as the skill gives it")),
-    )
+    override val spec = CoreHolder.spec("open_link")
     override val triggers = words("youtube", "whatsapp", "video", "watch")
 
     private val HOSTS = setOf(

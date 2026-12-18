@@ -1,7 +1,7 @@
 package com.prajanova.agent.agent.tools
 
+import com.prajanova.agent.core.CoreHolder
 import com.prajanova.agent.agent.ToolCall
-import com.prajanova.agent.agent.ToolSpec
 import com.prajanova.agent.agent.exec.PreparedStep
 import com.prajanova.agent.agent.exec.ToolTexts
 import java.time.LocalDateTime
@@ -9,10 +9,7 @@ import com.prajanova.agent.agent.exec.viewableMime
 
 /** Shows a photo, video, audio file or PDF in shared storage in its viewer. */
 object OpenFile : AgentTool {
-    override val spec = ToolSpec(
-        "open_file", "Open a photo, screenshot, video, audio file or PDF on screen. Use a path from find_files.",
-        listOf(str("path", "Full path from find_files")),
-    )
+    override val spec = CoreHolder.spec("open_file")
     override val triggers = words("file", "pdf", "doc", "photo", "picture", "image", "download", "read", "csv", "txt", "screenshot")
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
