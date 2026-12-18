@@ -1,5 +1,6 @@
 package com.prajanova.agent.voice
 
+
 /**
  * Owner-facing voice tuning presets, mapped to the millisecond values the pipeline uses. Presets are
  * stored in settings by [Enum.name] (see [fromName]) so an unknown or removed value degrades to the

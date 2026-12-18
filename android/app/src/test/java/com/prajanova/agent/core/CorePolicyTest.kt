@@ -1,6 +1,6 @@
 package com.prajanova.agent.core
 
-import com.prajanova.agent.agent.tools.ALL_TOOLS
+import com.prajanova.agent.host.phone.ALL_TOOLS
 import org.junit.Assert.assertNotEquals
 import org.junit.Test
 import uniffi.nova_ffi.Decision

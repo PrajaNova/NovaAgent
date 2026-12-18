@@ -2,6 +2,7 @@ package com.prajanova.agent.voice.vad
 
 import kotlin.math.ceil
 import kotlin.math.sqrt
+import com.prajanova.agent.voice.audio.MicCapture
 
 /** Frame-level speech detector backend used by [SpeechDetector]. */
 interface VadEngine {

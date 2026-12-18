@@ -1,19 +1,21 @@
 package com.prajanova.agent
 
 import android.util.Log
-import com.prajanova.agent.agent.ChatTurn
-import com.prajanova.agent.agent.ToolResult
-import com.prajanova.agent.agent.TurnEvent
-import com.prajanova.agent.brain.Prompts
-import com.prajanova.agent.brain.llm.LlmError
-import com.prajanova.agent.brain.llm.LlmRequest
-import com.prajanova.agent.brain.llm.LlmRole
-import com.prajanova.agent.brain.llm.LlmTurn
-import com.prajanova.agent.brain.llm.estimatedPromptTokens
-import com.prajanova.agent.memory.FactFinder
+import com.prajanova.agent.core.ChatTurn
+import com.prajanova.agent.core.ToolResult
+import com.prajanova.agent.core.TurnEvent
+import com.prajanova.agent.core.Prompts
+import com.prajanova.agent.core.LlmError
+import com.prajanova.agent.core.LlmRequest
+import com.prajanova.agent.core.LlmRole
+import com.prajanova.agent.core.LlmTurn
+import com.prajanova.agent.core.estimatedPromptTokens
+import com.prajanova.agent.core.FactFinder
 import java.time.LocalDateTime
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.toList
+import com.prajanova.agent.app.AppGraph
+import com.prajanova.agent.core.PhoneBrain
 
 /**
  * Debug only: how long a chat stays useful. Plays a scripted chat with facts planted in it and, at checkpoints, asks

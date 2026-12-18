@@ -31,15 +31,15 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import com.prajanova.agent.memory.ChatMemory
-import com.prajanova.agent.memory.Memory
-import com.prajanova.agent.ui.glass.GlassIcons
+import com.prajanova.agent.core.ChatMemory
+import com.prajanova.agent.core.Memory
+import com.prajanova.agent.ui.design.GlassIcons
 import com.prajanova.agent.ui.models.CardCornerShape
 import com.prajanova.agent.ui.models.NovaDialog
 import com.prajanova.agent.ui.models.ModelsHeader
 import com.prajanova.agent.ui.models.ModelsScaffold
-import com.prajanova.agent.ui.theme.NovaColors
-import com.prajanova.agent.ui.theme.NovaType
+import com.prajanova.agent.ui.design.NovaColors
+import com.prajanova.agent.ui.design.NovaType
 import kotlinx.coroutines.launch
 
 @Composable

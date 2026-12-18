@@ -76,12 +76,12 @@ import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.prajanova.agent.R
-import com.prajanova.agent.agent.bubble.BubbleController
-import com.prajanova.agent.agent.bubble.BubbleLook
-import com.prajanova.agent.agent.bubble.Outline
-import com.prajanova.agent.agent.tools.ScreenOutline
-import com.prajanova.agent.ui.glass.GlassIcons
-import com.prajanova.agent.ui.theme.NovaColors
+import com.prajanova.agent.platform.bubble.BubbleController
+import com.prajanova.agent.platform.bubble.BubbleLook
+import com.prajanova.agent.platform.bubble.Outline
+import com.prajanova.agent.host.phone.ScreenOutline
+import com.prajanova.agent.ui.design.GlassIcons
+import com.prajanova.agent.ui.design.NovaColors
 import com.prajanova.agent.voice.VoiceController
 import kotlin.math.PI
 import kotlin.math.roundToInt
@@ -92,9 +92,12 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import com.prajanova.agent.app.AppGraph
+import com.prajanova.agent.platform.bubble.BubbleOverlayHandle
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import com.prajanova.agent.platform.accessibility.NovaAccessibilityService
 
 /**
  * Hosts the two `TYPE_ACCESSIBILITY_OVERLAY` windows (full-screen element outlines and the draggable
@@ -105,7 +108,13 @@ class BubbleOverlay(
     private val bubbleProvider: () -> BubbleController,
     private val bubbleIfCreated: () -> BubbleController?,
     private val voiceIfCreated: () -> VoiceController?,
-) {
+) : BubbleOverlayHandle {
+    constructor(context: Context) : this(
+        context = context,
+        bubbleProvider = { AppGraph.bubbleController },
+        bubbleIfCreated = AppGraph::bubbleControllerIfCreated,
+        voiceIfCreated = AppGraph::voiceControllerIfCreated,
+    )
     private val windowManager = context.getSystemService(WindowManager::class.java)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val density = context.resources.displayMetrics.density
@@ -169,19 +178,19 @@ class BubbleOverlay(
         layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
     }
 
-    fun onAppOpened(currentFrontPackage: String?) {
+    override fun onAppOpened(currentFrontPackage: String?) {
         on = true
         if (currentFrontPackage != null) frontPkg = currentFrontPackage
         syncVisibility()
     }
 
-    fun onWindowStateChanged(pkg: String?) {
+    override fun onWindowStateChanged(pkg: String?) {
         if (pkg == null) return
         frontPkg = pkg
         syncVisibility()
     }
 
-    fun onHostResumed() {
+    override fun onHostResumed() {
         frontPkg = context.packageName
         syncVisibility()
     }
@@ -191,7 +200,7 @@ class BubbleOverlay(
         syncVisibility()
     }
 
-    fun destroy() {
+    override fun destroy() {
         on = false
         syncVisibility()
         scope.cancel()

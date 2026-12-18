@@ -1,8 +1,8 @@
 package com.prajanova.agent
 
-import com.prajanova.agent.agent.ChatTurn
-import com.prajanova.agent.agent.TurnEngine
-import com.prajanova.agent.agent.TurnEvent
+import com.prajanova.agent.core.ChatTurn
+import com.prajanova.agent.core.TurnEngine
+import com.prajanova.agent.core.TurnEvent
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.channels.ProducerScope
 import kotlinx.coroutines.delay

@@ -1,5 +1,6 @@
 package com.prajanova.agent.voice.tts
 
+
 /** Turns markdown replies into short speakable sentences. Code, tables and extra list items are never spoken. */
 object SpeechText {
     private val LIST_ITEM = Regex("""^\s*(?:[-*+]|\d+[.)])\s+""")

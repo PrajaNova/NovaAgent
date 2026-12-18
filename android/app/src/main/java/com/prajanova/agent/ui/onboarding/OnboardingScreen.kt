@@ -42,13 +42,13 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.prajanova.agent.R
-import com.prajanova.agent.brain.models.BuiltInModels
-import com.prajanova.agent.brain.models.LlmModel
-import com.prajanova.agent.ui.glass.GlassIcons
-import com.prajanova.agent.ui.home.ModelRow
-import com.prajanova.agent.ui.home.ModelRowUi
-import com.prajanova.agent.ui.home.PhoneBrainSettings
-import com.prajanova.agent.ui.home.formatModelSize
+import com.prajanova.agent.core.BuiltInModels
+import com.prajanova.agent.core.LlmModel
+import com.prajanova.agent.ui.design.GlassIcons
+import com.prajanova.agent.core.ModelRow
+import com.prajanova.agent.core.ModelRowUi
+import com.prajanova.agent.core.PhoneBrainSettings
+import com.prajanova.agent.core.formatModelSize
 import com.prajanova.agent.ui.models.CardCornerShape
 import com.prajanova.agent.ui.models.ModelDownloadProgress
 import com.prajanova.agent.ui.models.ModelsHeader
@@ -56,8 +56,8 @@ import com.prajanova.agent.ui.models.ModelsScaffold
 import com.prajanova.agent.ui.models.NovaButtonStyle
 import com.prajanova.agent.ui.models.NovaPillButton
 import com.prajanova.agent.ui.models.PhoneBrainPromptDialog
-import com.prajanova.agent.ui.theme.NovaColors
-import com.prajanova.agent.ui.theme.NovaType
+import com.prajanova.agent.ui.design.NovaColors
+import com.prajanova.agent.ui.design.NovaType
 
 @Composable
 internal fun OnboardingScreen(

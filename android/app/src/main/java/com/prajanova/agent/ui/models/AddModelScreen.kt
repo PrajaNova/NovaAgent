@@ -33,11 +33,11 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
-import com.prajanova.agent.brain.models.AddResult
-import com.prajanova.agent.ui.glass.GlassIcons
-import com.prajanova.agent.ui.home.PhoneBrainSettings
-import com.prajanova.agent.ui.theme.NovaColors
-import com.prajanova.agent.ui.theme.NovaType
+import com.prajanova.agent.core.AddResult
+import com.prajanova.agent.ui.design.GlassIcons
+import com.prajanova.agent.core.PhoneBrainSettings
+import com.prajanova.agent.ui.design.NovaColors
+import com.prajanova.agent.ui.design.NovaType
 import kotlinx.coroutines.launch
 
 @Composable

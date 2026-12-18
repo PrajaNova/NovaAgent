@@ -46,20 +46,21 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
-import com.prajanova.agent.brain.llm.LlmOptions
-import com.prajanova.agent.brain.models.TokenChange
-import com.prajanova.agent.settings.LauncherSettings
-import com.prajanova.agent.ui.glass.GlassIcons
-import com.prajanova.agent.ui.home.ModelRow
-import com.prajanova.agent.ui.home.ModelRowUi
-import com.prajanova.agent.ui.home.PhoneBrainSettings
-import com.prajanova.agent.ui.home.formatGb
-import com.prajanova.agent.ui.theme.NovaColors
-import com.prajanova.agent.ui.theme.NovaType
+import com.prajanova.agent.core.LlmOptions
+import com.prajanova.agent.core.TokenChange
+import com.prajanova.agent.core.LauncherSettings
+import com.prajanova.agent.ui.design.GlassIcons
+import com.prajanova.agent.core.ModelRow
+import com.prajanova.agent.core.ModelRowUi
+import com.prajanova.agent.core.PhoneBrainSettings
+import com.prajanova.agent.core.formatGb
+import com.prajanova.agent.ui.design.NovaColors
+import com.prajanova.agent.ui.design.NovaType
 import java.text.NumberFormat
 import java.util.Locale
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
+import com.prajanova.agent.core.Memory
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable

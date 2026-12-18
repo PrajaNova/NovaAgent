@@ -13,12 +13,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import com.prajanova.agent.ui.home.VoiceSettings
+import com.prajanova.agent.ui.chat.VoiceSettings
 import com.prajanova.agent.ui.models.NovaDivider
 import com.prajanova.agent.ui.models.ModelsHeader
 import com.prajanova.agent.ui.models.ModelsScaffold
-import com.prajanova.agent.ui.theme.NovaColors
-import com.prajanova.agent.ui.theme.NovaType
+import com.prajanova.agent.ui.design.NovaColors
+import com.prajanova.agent.ui.design.NovaType
 import com.prajanova.agent.voice.models.VoiceModels
 
 @Composable

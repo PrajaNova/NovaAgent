@@ -6,15 +6,15 @@ import android.content.Intent
 import android.app.ActivityManager
 import android.os.Debug
 import android.util.Log
-import com.prajanova.agent.brain.Prompts
-import com.prajanova.agent.brain.llm.LiteRtEngineFactory
-import com.prajanova.agent.brain.llm.LiteRtLlm
-import com.prajanova.agent.brain.llm.LlmBackend
-import com.prajanova.agent.brain.llm.LlmError
-import com.prajanova.agent.brain.llm.LlmOptions
-import com.prajanova.agent.brain.llm.LlmRequest
-import com.prajanova.agent.brain.llm.ModelSlot
-import com.prajanova.agent.schedule.ScheduledTask
+import com.prajanova.agent.core.Prompts
+import com.prajanova.agent.host.llm.LiteRtEngineFactory
+import com.prajanova.agent.host.llm.LiteRtEngine
+import com.prajanova.agent.host.llm.LlmBackend
+import com.prajanova.agent.core.LlmError
+import com.prajanova.agent.core.LlmOptions
+import com.prajanova.agent.core.LlmRequest
+import com.prajanova.agent.core.ModelSlot
+import com.prajanova.agent.core.ScheduledTask
 import java.io.File
 import java.time.LocalDateTime
 import kotlinx.coroutines.CoroutineScope
@@ -23,6 +23,7 @@ import java.util.concurrent.Executors
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import com.prajanova.agent.app.AppGraph
 
 /**
  * Debug only: scores LiteRT-LM tool calling on a fixed prompt set with the real tool subsets and system prompt.
@@ -153,7 +154,7 @@ class SpikeReceiver : BroadcastReceiver() {
         AppGraph.modelSlot.evict(ModelSlot.EvictReason.SWITCH) {
             val thread = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
             val cache = File(app.cacheDir, "litertlm-ctx")
-            val llm = LiteRtLlm(LiteRtEngineFactory(cache, app.applicationInfo.nativeLibraryDir, thread), thread, { LlmOptions(contextTokens = ctx) }, listOf(LlmBackend.GPU))
+            val llm = LiteRtEngine(LiteRtEngineFactory(cache, app.applicationInfo.nativeLibraryDir, thread), thread, { LlmOptions(contextTokens = ctx) }, listOf(LlmBackend.GPU))
             try {
                 log("before ${mem()}")
                 var t0 = System.nanoTime()
@@ -197,7 +198,7 @@ class SpikeReceiver : BroadcastReceiver() {
         AppGraph.modelSlot.evict(ModelSlot.EvictReason.SWITCH) {
             val thread = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
             val cache = File(app.cacheDir, "litertlm")
-            val llm = LiteRtLlm(
+            val llm = LiteRtEngine(
                 LiteRtEngineFactory(cache, app.applicationInfo.nativeLibraryDir, thread),
                 thread,
                 { opts },

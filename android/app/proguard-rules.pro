@@ -22,3 +22,5 @@
 -keep class com.sun.jna.** { *; }
 -keep class * implements com.sun.jna.** { *; }
 -keep class uniffi.nova_ffi.** { *; }
+
+# Accessibility overlay constructed via Class.forName in AppGraph

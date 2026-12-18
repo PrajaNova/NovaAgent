@@ -8,6 +8,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
+import com.prajanova.agent.app.AppGraph
 
 /**
  * Debug only: gives the voice bubble a command as if it had been heard, and logs the reply under `NovaSay`.

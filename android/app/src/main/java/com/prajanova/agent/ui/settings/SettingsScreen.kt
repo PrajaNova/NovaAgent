@@ -15,14 +15,16 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import com.prajanova.agent.settings.FontScale
-import com.prajanova.agent.settings.LauncherSettings
-import com.prajanova.agent.settings.SettingsRepository
-import com.prajanova.agent.ui.glass.GlassIcons
+import com.prajanova.agent.core.LauncherSettings
+import com.prajanova.agent.core.SettingsRepository
+import com.prajanova.agent.ui.design.GlassIcons
 import com.prajanova.agent.ui.models.NovaDivider
 import com.prajanova.agent.ui.models.ModelsHeader
 import com.prajanova.agent.ui.models.ModelsScaffold
 import kotlinx.coroutines.launch
+import com.prajanova.agent.core.FontScale
+import com.prajanova.agent.core.Memory
+import com.prajanova.agent.core.Theme
 
 @Composable
 internal fun SettingsScreen(

@@ -27,25 +27,25 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
-import com.prajanova.agent.settings.LauncherSettings
-import com.prajanova.agent.settings.MAX_VOICE_SPEED
-import com.prajanova.agent.settings.MIN_VOICE_SPEED
-import com.prajanova.agent.settings.SettingsRepository
-import com.prajanova.agent.ui.glass.GlassIcons
+import com.prajanova.agent.core.LauncherSettings
+import com.prajanova.agent.core.MAX_VOICE_SPEED
+import com.prajanova.agent.core.MIN_VOICE_SPEED
+import com.prajanova.agent.core.SettingsRepository
+import com.prajanova.agent.ui.design.GlassIcons
 import com.prajanova.agent.ui.models.NovaButtonStyle
 import com.prajanova.agent.ui.models.NovaDivider
 import com.prajanova.agent.ui.models.NovaPillButton
 import com.prajanova.agent.ui.models.NovaSlider
 import com.prajanova.agent.ui.models.ModelsHeader
 import com.prajanova.agent.ui.models.ModelsScaffold
-import com.prajanova.agent.ui.theme.NovaColors
-import com.prajanova.agent.ui.theme.NovaType
-import com.prajanova.agent.voice.ListenSensitivity
-import com.prajanova.agent.voice.VoicePacing
+import com.prajanova.agent.ui.design.NovaColors
+import com.prajanova.agent.ui.design.NovaType
 import com.prajanova.agent.voice.tts.PocketVoices
 import java.util.Locale
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
+import com.prajanova.agent.voice.ListenSensitivity
+import com.prajanova.agent.voice.VoicePacing
 
 @Composable
 internal fun VoiceSettingsScreen(

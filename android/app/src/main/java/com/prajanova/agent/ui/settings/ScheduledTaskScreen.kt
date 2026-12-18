@@ -46,9 +46,9 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import com.prajanova.agent.schedule.ScheduledTask
-import com.prajanova.agent.schedule.TaskScheduler
-import com.prajanova.agent.ui.glass.GlassIcons
+import com.prajanova.agent.core.ScheduledTask
+import com.prajanova.agent.platform.schedule.TaskScheduler
+import com.prajanova.agent.ui.design.GlassIcons
 import com.prajanova.agent.ui.models.CardCornerShape
 import com.prajanova.agent.ui.models.NovaButtonStyle
 import com.prajanova.agent.ui.models.NovaDialog
@@ -56,8 +56,8 @@ import com.prajanova.agent.ui.models.NovaFormField
 import com.prajanova.agent.ui.models.NovaPillButton
 import com.prajanova.agent.ui.models.ModelsHeader
 import com.prajanova.agent.ui.models.ModelsScaffold
-import com.prajanova.agent.ui.theme.NovaColors
-import com.prajanova.agent.ui.theme.NovaType
+import com.prajanova.agent.ui.design.NovaColors
+import com.prajanova.agent.ui.design.NovaType
 import java.time.DayOfWeek
 import java.time.LocalTime
 import java.time.format.TextStyle

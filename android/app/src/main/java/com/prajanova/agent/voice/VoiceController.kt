@@ -6,11 +6,8 @@ import android.content.pm.PackageManager
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.prajanova.agent.BuildConfig
-import com.prajanova.agent.agent.AgentEngine
-import com.prajanova.agent.settings.LauncherSettings
-import com.prajanova.agent.ui.chat.Markdown
-import com.prajanova.agent.ui.home.PERMISSION_ARM_MS
-import com.prajanova.agent.ui.home.permissionClockMs
+import com.prajanova.agent.core.AgentEngine
+import com.prajanova.agent.core.LauncherSettings
 import com.prajanova.agent.voice.asr.LiveTranscriber
 import com.prajanova.agent.voice.asr.SpeechToText
 import com.prajanova.agent.voice.asr.WhisperStt

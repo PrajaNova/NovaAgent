@@ -1,0 +1,31 @@
+package com.prajanova.agent.host.phone
+
+import com.prajanova.agent.core.CoreHolder
+import com.prajanova.agent.core.ToolCall
+import java.time.LocalDateTime
+import kotlinx.coroutines.withContext
+
+/** Always a confirm card; Shizuku if granted, else the settings page. Never asks Shizuku without a tap. */
+object ToggleTool : AgentTool {
+    override val spec = CoreHolder.spec("toggle")
+    override val triggers = words("wifi", "wi-fi", "bluetooth", "dark", "mobile data", "data", "airplane", "hotspot", "rotat", "turn on", "turn off", "switch")
+
+    override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
+        val setting = call.args.getValue("setting")
+        val on = call.args.getValue("on") == "true"
+        val label = toggleLabel(setting)
+        return when (env.shizuku.state()) {
+            ShizukuState.READY -> PreparedStep.Ready(ToolTexts.toggleDesc(label, on), needsConfirm = true) {
+                val ok = withContext(env.io) { env.shizuku.run(toggleCommand(setting, on)) }
+                if (ok) ToolTexts.toggleDone(label, on) else ToolTexts.toggleFailed(label)
+            }
+            ShizukuState.NOT_GRANTED -> PreparedStep.Unavailable(ToolTexts.shizukuNotGranted(label), SHIZUKU_PERMISSION)
+            ShizukuState.UNAVAILABLE -> env.intentStep(
+                toggleSettingsIntent(setting),
+                ToolTexts.toggleSettingsDesc(label, on),
+                ToolTexts.toggleSettingsDone(label, on),
+                needsConfirm = true,
+            )
+        }
+    }
+}

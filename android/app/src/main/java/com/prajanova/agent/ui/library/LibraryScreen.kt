@@ -36,14 +36,14 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.prajanova.agent.ui.glass.GlassIcons
+import com.prajanova.agent.ui.design.GlassIcons
 import com.prajanova.agent.ui.models.CardCornerShape
 import com.prajanova.agent.ui.models.NovaButtonStyle
 import com.prajanova.agent.ui.models.NovaPillButton
 import com.prajanova.agent.ui.models.ModelsHeader
 import com.prajanova.agent.ui.models.ModelsScaffold
-import com.prajanova.agent.ui.theme.NovaColors
-import com.prajanova.agent.ui.theme.NovaType
+import com.prajanova.agent.ui.design.NovaColors
+import com.prajanova.agent.ui.design.NovaType
 
 internal data class LibraryContent(
     val documents: List<LibraryDocument> = emptyList(),

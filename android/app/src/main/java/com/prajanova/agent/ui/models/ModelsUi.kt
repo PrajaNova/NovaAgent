@@ -55,13 +55,13 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import com.prajanova.agent.ui.glass.GlassIcons
-import com.prajanova.agent.ui.home.PhoneBrainPrompt
-import com.prajanova.agent.ui.home.PhoneBrainSettings
-import com.prajanova.agent.ui.home.formatModelSize
-import com.prajanova.agent.ui.theme.NovaColors
-import com.prajanova.agent.ui.theme.NovaGlow
-import com.prajanova.agent.ui.theme.NovaType
+import com.prajanova.agent.ui.design.GlassIcons
+import com.prajanova.agent.core.PhoneBrainPrompt
+import com.prajanova.agent.core.PhoneBrainSettings
+import com.prajanova.agent.core.formatModelSize
+import com.prajanova.agent.ui.design.NovaColors
+import com.prajanova.agent.ui.design.NovaGlow
+import com.prajanova.agent.ui.design.NovaType
 
 /** Shown on a row and in the big-model warning before a download. */
 internal const val MAY_NOT_FIT = "This model may not fit in this phone's memory"

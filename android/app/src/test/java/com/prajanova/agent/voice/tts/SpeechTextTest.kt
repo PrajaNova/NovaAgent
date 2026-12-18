@@ -2,6 +2,7 @@ package com.prajanova.agent.voice.tts
 
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import com.prajanova.agent.R
 
 class SpeechTextTest {
     @Test

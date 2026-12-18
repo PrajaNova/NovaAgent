@@ -1,0 +1,552 @@
+package com.prajanova.agent.app
+
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.core.content.ContextCompat
+import com.prajanova.agent.platform.bubble.BubbleController
+import com.prajanova.agent.core.LauncherSettings
+import com.prajanova.agent.core.SkillCatalog
+import com.prajanova.agent.core.fromAssets
+import com.prajanova.agent.host.phone.NoticeStore
+import com.prajanova.agent.host.phone.RealShizuku
+import com.prajanova.agent.host.phone.ShizukuAccess
+import android.app.ActivityManager
+import android.app.Application
+import android.os.Build
+import android.os.Debug
+import android.util.Log
+import androidx.datastore.preferences.preferencesDataStore
+import com.prajanova.agent.core.AgentEngine
+import com.prajanova.agent.core.TurnEngine
+import com.prajanova.agent.host.phone.ContactResolver
+import com.prajanova.agent.core.LocalParser
+import com.prajanova.agent.core.ToolRegistry
+import com.prajanova.agent.platform.security.KeystoreSecretStore
+import com.prajanova.agent.platform.security.SecretStore
+import java.time.LocalDateTime
+import com.prajanova.agent.host.phone.SystemActions
+import com.prajanova.agent.host.phone.ToolExecutor
+import com.prajanova.agent.platform.apps.AppLauncher
+import com.prajanova.agent.platform.apps.AppRepository
+import com.prajanova.agent.platform.apps.LauncherAppsSource
+import androidx.work.WorkManager
+import com.prajanova.agent.core.ChatStore
+import com.prajanova.agent.core.ChatMemory
+import com.prajanova.agent.core.NotesRepository
+import uniffi.nova_ffi.ChatsStore
+import uniffi.nova_ffi.MemoryStore
+import uniffi.nova_ffi.NotesStore
+import uniffi.nova_ffi.TasksStore
+import com.prajanova.agent.platform.schedule.ReminderScheduler
+import com.prajanova.agent.platform.schedule.TaskScheduler
+import com.prajanova.agent.core.SettingsRepository
+import com.prajanova.agent.voice.VoiceController
+import com.prajanova.agent.voice.models.ModelManager
+import com.prajanova.agent.voice.models.ModelState
+import com.prajanova.agent.core.LlmModels
+import com.prajanova.agent.core.ModelRegistry
+import com.prajanova.agent.core.folder
+import com.prajanova.agent.core.PhoneBrainSettings
+import android.net.ConnectivityManager
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
+import com.prajanova.agent.platform.attach.AttachmentStore
+import com.prajanova.agent.platform.attach.AttachmentTurn
+import com.prajanova.agent.platform.attach.DocSearch
+import com.prajanova.agent.platform.attach.LiteRtEmbedder
+import com.prajanova.agent.core.PhoneBrain
+import com.prajanova.agent.core.SlotState
+import com.prajanova.agent.voice.models.VoiceModelId
+import com.prajanova.agent.voice.models.VoiceModels
+import com.prajanova.agent.platform.accessibility.ScreenTask
+import com.prajanova.agent.host.llm.LiteRtEngineFactory
+import com.prajanova.agent.host.llm.LiteRtEngine
+import com.prajanova.agent.core.LlmOptions
+import com.prajanova.agent.core.LlmRequest
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.toList
+import com.prajanova.agent.core.MemoryGate
+import com.prajanova.agent.host.llm.NpuSupport
+import com.prajanova.agent.core.ModelSlot
+import java.io.File
+import java.util.concurrent.Executors
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import com.prajanova.agent.BuildConfig
+import com.prajanova.agent.DebugAgent
+
+private val Application.settingsDataStore by preferencesDataStore(name = "launcher_settings")
+private val Application.phoneBrainModelsDataStore by preferencesDataStore(name = "phone_brain_models")
+
+/** Manual wiring of every singleton. Call [init] once from [NovaApp.onCreate]. */
+object AppGraph {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    lateinit var appRepository: AppRepository
+        private set
+    lateinit var appLauncher: AppLauncher
+        private set
+
+    lateinit var settingsRepository: SettingsRepository
+        private set
+
+    lateinit var systemActions: SystemActions
+        private set
+    val shizuku: ShizukuAccess = RealShizuku()
+
+    lateinit var contactResolver: ContactResolver
+        private set
+
+    lateinit var notesRepository: NotesRepository
+        private set
+
+    /** What NovaAgent remembers about the user, and the summary of a long chat. */
+    lateinit var memory: ChatMemory
+        private set
+
+    /** Saved chat threads and messages. */
+    lateinit var chats: ChatStore
+        private set
+
+    /** Recent notifications, in memory; fed by [com.prajanova.agent.platform.notifications.NovaNotificationListener]. */
+    val notices: NoticeStore by lazy {
+        NoticeStore(enabled = {
+            androidx.core.app.NotificationManagerCompat.getEnabledListenerPackages(appContext).contains(appContext.packageName)
+        })
+    }
+
+    val toolRegistry = ToolRegistry()
+
+    /** The skills shipped in assets; a malformed one is skipped and logged. */
+    val skills: SkillCatalog by lazy {
+        SkillCatalog.fromAssets(
+            appContext.assets,
+            com.prajanova.agent.host.phone.ALL_TOOLS.map { it.spec.name }.toSet(),
+        ) { Log.w("NovaSkills", it) }
+    }
+
+    lateinit var toolExecutor: ToolExecutor
+        private set
+
+    private val screenTask: ScreenTask by lazy {
+        ScreenTask(
+            generate = { modelSlot.generate(it) },
+            screen = com.prajanova.agent.platform.accessibility.NovaAccessibilityService.Bridge,
+            apps = { appRepository.apps.value },
+            launch = appLauncher::launch,
+            options = ::brainOptions,
+            trace = { if (BuildConfig.DEBUG) Log.d("NovaBrain", it) },
+        )
+    }
+
+    /** The only brain: local parser → the active phone-brain model. */
+    val phoneBrain: PhoneBrain by lazy {
+        PhoneBrain(
+            parser = LocalParser({ appRepository.apps.value }, toolRegistry),
+            slot = modelSlot,
+            clock = { LocalDateTime.now() },
+            registry = toolRegistry,
+            trace = { if (BuildConfig.DEBUG) Log.d("NovaBrain", it) },
+            modelId = { modelRegistry.active.first().id },
+            skills = skills,
+            memory = memory,
+            options = ::brainOptions,
+            screenTask = screenTask,
+        )
+    }
+
+    /**
+     * The same model for scheduled tasks, with no tools or skills and no local parser, so it can only write text:
+     * [com.prajanova.agent.platform.schedule.runUnattended] reads what it needs.
+     */
+    val unattendedBrain: PhoneBrain by lazy {
+        PhoneBrain(
+            parser = LocalParser({ emptyList() }, ToolRegistry(emptyList())),
+            slot = modelSlot,
+            clock = { LocalDateTime.now() },
+            registry = ToolRegistry(emptyList()),
+            trace = { if (BuildConfig.DEBUG) Log.d("NovaBrain", it) },
+            modelId = { modelRegistry.active.first().id },
+            memory = memory,
+            options = ::brainOptions,
+            learns = false,
+        )
+    }
+
+    /** Runs every chat turn (local parser, then the phone brain). */
+    val agentEngine: AgentEngine by lazy {
+        AgentEngine(
+            localParser = LocalParser({ appRepository.apps.value }, toolRegistry),
+            phoneBrain = phoneBrain,
+            clock = { LocalDateTime.now() },
+            scope = agentScope,
+            onTurnStarted = { TurnService.start(appContext) },
+            debugLog = if (BuildConfig.DEBUG) { tag, msg -> Log.d(tag, msg) } else null,
+            attachmentTurns = { attachmentTurn.about(it) },
+            onRememberReopened = { text, fromFile ->
+                if (fromFile) phoneBrain.rememberAttachmentReply(text)
+                else phoneBrain.rememberTaintedReply(text)
+            },
+        )
+    }
+
+    /** Pictures and documents the user attached to the chat. */
+    lateinit var attachments: AttachmentStore
+        private set
+
+    private val docSearch: DocSearch by lazy {
+        DocSearch(
+            modelFile = { modelManager.ready(VoiceModelId.DOC_SEARCH)?.let { File(it, VoiceModels[VoiceModelId.DOC_SEARCH].fileName) } },
+            native = Dispatchers.IO.limitedParallelism(1),
+            open = { LiteRtEmbedder(it, File(appContext.cacheDir, "litertlm")) },
+        )
+    }
+
+    private val attachmentTurn: AttachmentTurn by lazy {
+        AttachmentTurn(
+            generate = { modelSlot.generate(it) },
+            options = ::brainOptions,
+            reader = attachments,
+            rank = docSearch::rank,
+            available = { modelSlot.awaitSwitch(); modelSlot.available() },
+            loading = { modelSlot.state.value !is SlotState.Ready },
+            failure = phoneBrain::unavailable,
+            reload = modelSlot::requestReload,
+            onReply = phoneBrain::rememberAttachmentReply,
+        )
+    }
+
+    /** What the chat runs turns on: [agentEngine], or the scripted fake in `-PfakeAgent` debug builds. */
+    val turnEngine: TurnEngine by lazy { DebugAgent.engine() ?: agentEngine }
+
+    private val agentExceptionHandler = CoroutineExceptionHandler { _, t ->
+        Log.e("AppGraph", "Uncaught agent coroutine error", t)
+    }
+
+    /** Engine and phone-brain work; off the main thread. */
+    private val agentScope = CoroutineScope(SupervisorJob() + Dispatchers.Default + agentExceptionHandler)
+    internal val bgScope: CoroutineScope get() = agentScope
+
+    /** Encrypted secrets (Hugging Face tokens). Built in [init] so retired entries are cleared. */
+    lateinit var secretStore: SecretStore
+        private set
+
+    lateinit var taskScheduler: TaskScheduler
+        private set
+
+    /** Sets every scheduled task's alarm again; at app start, after a reboot and when the clock changes. */
+    fun armTasks() {
+        agentScope.launch { taskScheduler.armAll() }
+    }
+
+    private var schedulerFactory: Lazy<ReminderScheduler>? = null
+
+    /** Created on first use so WorkManager is not touched during app startup. */
+    val reminderScheduler: ReminderScheduler
+        get() = schedulerFactory!!.value
+
+    private var modelManagerFactory: Lazy<ModelManager>? = null
+
+    /** Voice models. Created on first use (first mic tap or Settings → Voice). */
+    val modelManager: ModelManager
+        get() = modelManagerFactory!!.value
+
+    /** Phone-brain models: the built-ins plus the ones added by link. */
+    lateinit var modelRegistry: ModelRegistry
+        private set
+
+    private var llmModelsFactory: Lazy<LlmModels>? = null
+
+    /** Downloads and files of [modelRegistry]'s models. Created on first use. */
+    val llmModels: LlmModels
+        get() = llmModelsFactory!!.value
+
+    private val latestSettings = MutableStateFlow(LauncherSettings())
+    private var settingsJob: Job? = null
+
+    private var voiceControllerFactory: Lazy<VoiceController>? = null
+
+    /** Created on first use so voice runtime loads lazily on first mic tap. */
+    val voiceController: VoiceController
+        get() = voiceControllerFactory!!.value
+
+    private var bubbleControllerFactory: Lazy<BubbleController>? = null
+
+    /** Floating voice bubble controller; created lazily when the bubble is shown. */
+    val bubbleController: BubbleController
+        get() = bubbleControllerFactory!!.value
+
+    fun bubbleControllerIfCreated(): BubbleController? =
+        bubbleControllerFactory?.takeIf { it.isInitialized() }?.value
+
+    fun isBubbleInUse(): Boolean = bubbleControllerIfCreated()?.inUse == true
+
+    /**
+     * Loads the reply model in the background while the user is still speaking; the first message after launch
+     * otherwise waits several seconds for it. Best effort: a failure shows up on the message itself, as before.
+     */
+    private fun warmPhoneBrain() {
+        agentScope.launch { runCatching { modelSlot.warmUp() } }
+    }
+
+    fun voiceControllerIfCreated(): VoiceController? =
+        voiceControllerFactory?.takeIf { it.isInitialized() }?.value
+    /** All LiteRT-LM native calls run on this one thread, so an unload always finishes before a reload. */
+    private val llmNative by lazy {
+        Executors.newSingleThreadExecutor { r -> Thread(r, "phone-brain-llm") }.asCoroutineDispatcher()
+    }
+
+    // Guarded by [slotLock] so the slot's initial foreground flag and later hooks can't interleave.
+    private val slotLock = Any()
+    private var appForeground = false
+    private var slot: ModelSlot? = null
+    private var slotFactory: (() -> ModelSlot)? = null
+
+    /**
+     * The phone brain's active model on LiteRT-LM. Created on first use; the model itself loads
+     * lazily on the first generation. Used by [phoneBrain].
+     */
+    val modelSlot: ModelSlot
+        get() = synchronized(slotLock) {
+            slot ?: slotFactory!!().also { slot = it }
+        }
+
+    /** Active model's download state, after the on-disk check (so the UI doesn't flash "Not downloaded"). */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun activeModelState(): Flow<ModelState> =
+        modelRegistry.active
+            .map { it.id }
+            .distinctUntilChanged()
+            .flatMapLatest { id ->
+                flow {
+                    llmModels.readyFile(id)
+                    emitAll(llmModels.state(id))
+                }
+            }
+
+    /** Active model is neither downloaded nor downloading: the agent bar shows "Download the phone brain". */
+    val phoneBrainMissing: Flow<Boolean>
+        get() = activeModelState()
+            .map { it is ModelState.Missing || it is ModelState.Failed }
+            .onStart { emit(false) }
+
+    /** Settings → Phone brain. */
+    val phoneBrainSettings: PhoneBrainSettings by lazy {
+        PhoneBrainSettings(
+            registry = modelRegistry,
+            modelState = llmModels::state,
+            slotState = modelSlot.state,
+            freeSpaceOk = llmModels::freeSpaceOk,
+            download = llmModels::download,
+            cancelDownload = llmModels::cancel,
+            deleteModel = llmModels::delete,
+            evict = { block -> modelSlot.evict(ModelSlot.EvictReason.DELETE) { block() } },
+            useModel = ::useModel,
+            probeSize = llmModels::probeSize,
+            memoryNeed = memoryGate::need,
+            likelyTooBig = memoryGate::likelyTooBig,
+            // No network info → assume metered, so the user is asked rather than charged.
+            metered = { appContext.getSystemService(ConnectivityManager::class.java)?.isActiveNetworkMetered ?: true },
+            scope = agentScope,
+        )
+    }
+
+    /** Refuses a model load when free memory is short and checks whether a download fits the phone's RAM. */
+    val memoryGate: MemoryGate by lazy {
+        MemoryGate(
+            availBytes = { memoryInfo().availMem },
+            totalBytes = { memoryInfo().totalMem },
+        )
+    }
+
+    private fun memoryInfo(): ActivityManager.MemoryInfo = ActivityManager.MemoryInfo().also {
+        appContext.getSystemService(ActivityManager::class.java)?.getMemoryInfo(it)
+    }
+
+    /** Switches the active phone-brain model, unloading any currently loaded or generating model first. */
+    suspend fun useModel(id: String) {
+        modelSlot.evict(ModelSlot.EvictReason.SWITCH) { modelRegistry.setActive(id) }
+    }
+
+    /** The owner's model settings, within what the active model can take. */
+    private suspend fun brainOptions(): LlmOptions =
+        settingsRepository.settings.first().brain.fitting(modelRegistry.active.first().maxContextTokens)
+
+    /** Saves the model settings; a new context length or processor unloads the model, so its next use loads with them. */
+    suspend fun setBrainOptions(new: LlmOptions) {
+        val old = settingsRepository.settings.first().brain
+        if (new.contextTokens == old.contextTokens && new.cpu == old.cpu) return settingsRepository.setBrain(new)
+        modelSlot.evict(ModelSlot.EvictReason.SWITCH) {
+            modelRegistry.adjustPeaks { peak ->
+                val moved = peak + (new.contextTokens - old.contextTokens) * LlmOptions.BYTES_PER_CONTEXT_TOKEN
+                moved.takeIf { new.cpu == old.cpu && it > 0 }
+            }
+            settingsRepository.setBrain(new)
+        }
+    }
+
+    private suspend fun recordPssPeak(file: File, vision: Boolean) {
+        val pssBytes = Debug.getPss() * 1024L
+        if (pssBytes <= 0L) return
+        val folder = file.parentFile?.name
+        val model = modelRegistry.models.first().firstOrNull { it.folder == folder } ?: return
+        modelRegistry.recordPeak(model.id, pssBytes, vision)
+    }
+
+    internal fun logLoadMemory(modelId: String, vision: Boolean, ctx: Int) {
+        if (!BuildConfig.DEBUG) return
+        val pssBytes = Debug.getPss() * 1024L
+        val gfxKb = Debug.MemoryInfo().also(Debug::getMemoryInfo).getMemoryStat("summary.graphics") ?: "?"
+        Log.d("NovaBrain", "model=$modelId vision=$vision ctx=$ctx pss=$pssBytes gfx=$gfxKb")
+    }
+
+    /** From [MainActivity.onStart]: keep the phone brain loaded while NovaAgent is visible. */
+    fun onAppForeground() = synchronized(slotLock) {
+        appForeground = true
+        slot?.onForeground()
+    }
+
+    fun attachBubbleOverlay(context: android.content.Context): com.prajanova.agent.platform.bubble.BubbleOverlayHandle =
+        com.prajanova.agent.ui.bubble.BubbleOverlay(context)
+
+    /** From [MainActivity.onStop]: the phone brain unloads after 2 min in the background. */
+    fun onAppBackground() = synchronized(slotLock) {
+        appForeground = false
+        slot?.onBackground()
+    }
+
+    private lateinit var appContext: Application
+
+    fun init(app: Application) {
+        appContext = app
+        if (::appRepository.isInitialized) appRepository.stop()
+        appRepository = AppRepository(LauncherAppsSource(app), scope, Dispatchers.IO)
+        appLauncher = AppLauncher(app)
+        settingsRepository = SettingsRepository(app.settingsDataStore)
+        settingsJob?.cancel()
+        settingsJob = scope.launch { settingsRepository.settings.collect { latestSettings.value = it } }
+        attachments = AttachmentStore(app, Dispatchers.IO, onDelete = { attachmentTurn.forget(); docSearch.forget() })
+            .also { store ->
+                val startedAt = System.currentTimeMillis()
+                scope.launch(Dispatchers.IO) { store.clearOld(startedAt) }
+            }
+        secretStore = KeystoreSecretStore(app).also { store -> scope.launch(Dispatchers.IO) { store.clearRetired() } }
+        systemActions = SystemActions(app)
+        contactResolver = ContactResolver(app)
+        notesRepository = NotesRepository(
+            NotesStore.open(app.getDatabasePath("notes.db").absolutePath),
+            System::currentTimeMillis,
+        )
+        memory = ChatMemory(
+            MemoryStore.open(app.getDatabasePath("memory.db").absolutePath),
+            generate = { modelSlot.generate(it) },
+            scope = agentScope,
+            clock = System::currentTimeMillis,
+            log = { if (BuildConfig.DEBUG) Log.d("NovaMemory", it) },
+        )
+        chats = ChatStore(
+            ChatsStore.open(app.getDatabasePath("chats.db").absolutePath),
+            clock = System::currentTimeMillis,
+            log = { if (BuildConfig.DEBUG) Log.d("NovaChats", it) },
+        )
+        taskScheduler = TaskScheduler(
+            app,
+            TasksStore.open(app.getDatabasePath("tasks.db").absolutePath),
+            clock = { LocalDateTime.now() },
+        )
+        schedulerFactory = lazy { ReminderScheduler(app, WorkManager.getInstance(app)) }
+        modelManagerFactory = lazy { ModelManager(app, Dispatchers.IO, requireHttps = true) }
+        modelRegistry = ModelRegistry(app.phoneBrainModelsDataStore, secretStore)
+        llmModelsFactory = lazy {
+            LlmModels(File(app.filesDir, "voice"), modelRegistry, Dispatchers.IO)
+        }
+        voiceControllerFactory?.takeIf { it.isInitialized() }?.value?.shutdown()
+        voiceControllerFactory = lazy {
+            VoiceController(app, modelManager, scope, onListeningStarted = ::warmPhoneBrain)
+        }
+        bubbleControllerFactory?.takeIf { it.isInitialized() }?.value?.detach()
+        bubbleControllerFactory = lazy {
+            BubbleController(
+                screen = com.prajanova.agent.platform.accessibility.NovaAccessibilityService.Bridge,
+                apps = { appRepository.apps.value },
+                launch = appLauncher::launch,
+                screenTask = screenTask,
+                voiceProvider = { voiceController },
+                settings = { latestSettings.value },
+                hasMicPermission = {
+                    ContextCompat.checkSelfPermission(appContext, Manifest.permission.RECORD_AUDIO) ==
+                        PackageManager.PERMISSION_GRANTED
+                },
+                scope = scope,
+            )
+        }
+        synchronized(slotLock) {
+            slot = null
+            slotFactory = {
+                val llm = LiteRtEngine(
+                    LiteRtEngineFactory(File(app.cacheDir, "litertlm"), app.applicationInfo.nativeLibraryDir, llmNative),
+                    llmNative,
+                    options = ::brainOptions,
+                    npuSoc = NpuSupport.socFor(Build.SOC_MODEL),
+                )
+                ModelSlot(
+                    modelFile = { llmModels.readyFile(modelRegistry.active.first().id) },
+                    llm = llm,
+                    scope = agentScope,
+                    foreground = appForeground, // read under slotLock (the getter holds it)
+                    gate = { file, vision ->
+                        val model = modelRegistry.models.first().firstOrNull { it.folder == file.parentFile?.name }
+                            ?: modelRegistry.active.first()
+                        memoryGate.check(model, file, brainOptions().contextTokens, vision)
+                    },
+                    onLoaded = { file, _ ->
+                        val folder = file.parentFile?.name
+                        val model = modelRegistry.models.first().firstOrNull { it.folder == folder }
+                            ?: modelRegistry.active.first()
+                        logLoadMemory(model.id, llm.sees, brainOptions().contextTokens)
+                    },
+                    afterFirstReply = { file, _ -> if (!llm.unloading) recordPssPeak(file, llm.sees) },
+                )
+            }
+        }
+        toolExecutor = ToolExecutor(
+            context = app,
+            registry = toolRegistry,
+            apps = appRepository,
+            appActions = appLauncher,
+            contacts = contactResolver,
+            system = systemActions,
+            shizuku = shizuku,
+            notices = notices,
+            screen = com.prajanova.agent.platform.accessibility.NovaAccessibilityService.Bridge,
+            skills = skills,
+            memory = memory,
+            tasks = taskScheduler,
+            notes = notesRepository,
+            reminders = { reminderScheduler },
+            lookAtImage = { path, question ->
+                try {
+                    modelSlot.generate(LlmRequest(user = question, images = listOf(path), maxTokens = 16, temperature = 0.0))
+                        .toList().joinToString("")
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null // text-only model, or the picture can't be read
+                }
+            },
+        )
+    }
+}

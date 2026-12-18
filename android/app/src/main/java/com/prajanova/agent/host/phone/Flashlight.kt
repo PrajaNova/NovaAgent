@@ -1,0 +1,17 @@
+package com.prajanova.agent.host.phone
+
+import com.prajanova.agent.core.CoreHolder
+import com.prajanova.agent.core.ToolCall
+import java.time.LocalDateTime
+
+object Flashlight : AgentTool {
+    override val spec = CoreHolder.spec("flashlight")
+    override val triggers = words("flashlight", "torch", "light")
+
+    override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
+        val on = call.args.getValue("state") == "on"
+        return PreparedStep.Ready(ToolTexts.torch(on), needsConfirm = false) {
+            if (env.system.setTorch(on)) ToolTexts.torch(on) else ToolTexts.TORCH_FAILED
+        }
+    }
+}

@@ -1,0 +1,77 @@
+package com.prajanova.agent.host.phone
+
+import android.app.Application
+import androidx.test.core.app.ApplicationProvider
+import com.prajanova.agent.core.ToolCall
+import com.prajanova.agent.core.ToolRegistry
+import com.prajanova.agent.host.phone.PreparedStep.Ready
+import com.prajanova.agent.platform.apps.AppActions
+import com.prajanova.agent.platform.apps.AppEntry
+import com.prajanova.agent.platform.apps.AppRepository
+import com.prajanova.agent.platform.apps.FakeAppSource
+import com.prajanova.agent.core.NotesRepository
+import uniffi.nova_ffi.NotesStore
+import com.prajanova.agent.core.Skill
+import com.prajanova.agent.core.SkillCatalog
+import java.time.LocalDateTime
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.test.runTest
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+
+@RunWith(RobolectricTestRunner::class)
+class SkillReadTest {
+    private val app: Application = ApplicationProvider.getApplicationContext()
+    private val store = NotesStore.openInMemory()
+    private val now = LocalDateTime.of(2026, 12, 16, 10, 0)
+    private val noActions = object : AppActions {
+        override fun launch(app: AppEntry) = Unit
+        override fun openInfo(app: AppEntry) = Unit
+        override fun uninstall(app: AppEntry) = Unit
+    }
+    private val catalog = SkillCatalog(
+        listOf(
+            Skill("find_my_file", "Find my file", "Find a file.", listOf("find_files"), "1. Call find_files."),
+            Skill("bedtime", "Bedtime", "Wind down.", listOf("set_alarm"), "1. Set the alarm."),
+        ),
+    )
+    private val exec = ToolExecutor(
+        context = app,
+        registry = ToolRegistry(),
+        apps = AppRepository(FakeAppSource(emptyList()), CoroutineScope(Dispatchers.Unconfined), Dispatchers.Unconfined),
+        appActions = noActions,
+        contacts = ContactResolver(app),
+        system = SystemActions(app),
+        notes = NotesRepository(store) { 1L },
+        reminders = { error("unused") },
+        io = Dispatchers.Unconfined,
+        skills = catalog,
+    )
+
+    @After fun tearDown() = store.close()
+
+    private suspend fun read(id: String): String {
+        val step = exec.prepare(listOf(ToolCall("skill_read", mapOf("id" to id))), now).single() as Ready
+        assertFalse(step.needsConfirm)
+        return exec.runAll(listOf(step)).single()
+    }
+
+    @Test fun returnsTheBodyForAKnownId() = runTest {
+        assertEquals("1. Call find_files.", read("find_my_file"))
+    }
+
+    @Test fun unknownIdListsValidIds() = runTest {
+        assertEquals("No skill 'nope'. Skills: find_my_file, bedtime", read("nope"))
+    }
+
+    @Test fun isCoreAndLast() {
+        assertTrue(SkillRead.core)
+        assertEquals("skill_read", ALL_TOOLS.last().spec.name)
+    }
+}

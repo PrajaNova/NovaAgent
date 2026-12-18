@@ -1,0 +1,22 @@
+package com.prajanova.agent.host.phone
+
+import com.prajanova.agent.core.ToolCall
+import java.time.LocalDateTime
+import android.content.Intent
+import android.net.Uri
+import com.prajanova.agent.core.CoreHolder
+import uniffi.nova_ffi.TurnSource
+
+/** Writes a text message (opens the composer; the user taps send). */
+object Message : ContactTool {
+    override val spec = CoreHolder.spec("message")
+    override val triggers = words("text", "message", "sms", "whatsapp", "send")
+
+    override fun forContact(call: ToolCall, option: ContactOption, env: ToolEnv): PreparedStep {
+        val text = call.args["text"].orEmpty()
+        return env.intentStep(
+            Intent(Intent.ACTION_SENDTO, Uri.fromParts("smsto", option.number, null)).putExtra("sms_body", text),
+            ToolTexts.textDesc(option, text), ToolTexts.texting(option), needsConfirm = CoreHolder.requiresConfirm(spec.name, source = TurnSource.LOCAL),
+        )
+    }
+}

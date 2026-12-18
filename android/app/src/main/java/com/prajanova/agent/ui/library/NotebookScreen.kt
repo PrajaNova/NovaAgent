@@ -25,14 +25,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
-import com.prajanova.agent.ui.glass.GlassIcons
+import com.prajanova.agent.ui.design.GlassIcons
 import com.prajanova.agent.ui.models.AskNovaBarButton
 import com.prajanova.agent.ui.models.CardCornerShape
 import com.prajanova.agent.ui.models.ModelsHeader
 import com.prajanova.agent.ui.models.ModelsScaffold
 import com.prajanova.agent.ui.settings.HeaderIconButton
-import com.prajanova.agent.ui.theme.NovaColors
-import com.prajanova.agent.ui.theme.NovaType
+import com.prajanova.agent.ui.design.NovaColors
+import com.prajanova.agent.ui.design.NovaType
 
 internal enum class NotebookSourceType { Pdf, Link, Document }
 

@@ -24,14 +24,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
-import com.prajanova.agent.skills.Skill
-import com.prajanova.agent.ui.glass.GlassIcons
+import com.prajanova.agent.core.Skill
+import com.prajanova.agent.ui.design.GlassIcons
 import com.prajanova.agent.ui.models.NovaSwitch
 import com.prajanova.agent.ui.models.NovaTabChip
 import com.prajanova.agent.ui.models.ModelsHeader
 import com.prajanova.agent.ui.models.ModelsScaffold
-import com.prajanova.agent.ui.theme.NovaColors
-import com.prajanova.agent.ui.theme.NovaType
+import com.prajanova.agent.ui.design.NovaColors
+import com.prajanova.agent.ui.design.NovaType
 
 internal enum class CustomiseTab { Discover, Connectors, Skills }
 

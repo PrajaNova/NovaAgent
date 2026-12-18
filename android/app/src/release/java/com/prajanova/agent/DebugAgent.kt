@@ -1,6 +1,6 @@
 package com.prajanova.agent
 
-import com.prajanova.agent.agent.TurnEngine
+import com.prajanova.agent.core.TurnEngine
 
 /** Release builds never replace the real engine. */
 internal object DebugAgent {

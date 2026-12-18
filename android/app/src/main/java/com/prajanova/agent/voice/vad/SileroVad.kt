@@ -4,6 +4,7 @@ import com.k2fsa.sherpa.onnx.SileroVadModelConfig
 import com.k2fsa.sherpa.onnx.Vad
 import com.k2fsa.sherpa.onnx.VadModelConfig
 import java.io.File
+import com.prajanova.agent.voice.models.ModelManager
 
 /**
  * [VadEngine] backed by sherpa-onnx's Silero VAD model on 16 kHz mono 512-sample (32 ms) frames.

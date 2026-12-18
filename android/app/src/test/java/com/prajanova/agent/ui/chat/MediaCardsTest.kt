@@ -1,5 +1,8 @@
 package com.prajanova.agent.ui.chat
 
+import com.prajanova.agent.platform.attach.canOpenFile
+import com.prajanova.agent.platform.attach.shareFileIntent
+
 import android.app.Application
 import android.content.Intent
 import android.graphics.Bitmap
@@ -22,6 +25,9 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
+import com.prajanova.agent.platform.attach.FILE_PROVIDER_AUTHORITY
+import com.prajanova.agent.platform.attach.openFileIntent
+import com.prajanova.agent.platform.attach.resolveSafeSharedPath
 
 @RunWith(RobolectricTestRunner::class)
 class MediaCardsTest {

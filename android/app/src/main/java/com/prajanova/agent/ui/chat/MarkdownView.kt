@@ -54,9 +54,12 @@ import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.prajanova.agent.ui.theme.NovaColors
-import com.prajanova.agent.ui.theme.NovaType
+import com.prajanova.agent.ui.design.NovaColors
+import com.prajanova.agent.ui.design.NovaType
 import kotlinx.coroutines.delay
+import com.prajanova.agent.voice.MdBlock
+import com.prajanova.agent.voice.MdBlockList
+import com.prajanova.agent.voice.MdSpan
 
 @Immutable
 private data class SpanList(val items: List<MdSpan>)

@@ -47,13 +47,13 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.prajanova.agent.agent.NovaAccessibilityService
-import com.prajanova.agent.agent.NovaNotificationListener
-import com.prajanova.agent.ui.glass.GlassIcons
+import com.prajanova.agent.platform.accessibility.NovaAccessibilityService
+import com.prajanova.agent.platform.notifications.NovaNotificationListener
+import com.prajanova.agent.ui.design.GlassIcons
 import com.prajanova.agent.ui.models.CardCornerShape
 import com.prajanova.agent.ui.models.NovaSwitch
-import com.prajanova.agent.ui.theme.NovaColors
-import com.prajanova.agent.ui.theme.NovaType
+import com.prajanova.agent.ui.design.NovaColors
+import com.prajanova.agent.ui.design.NovaType
 
 @Composable
 internal fun SettingsCard(

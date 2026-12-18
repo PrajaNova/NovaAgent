@@ -1,6 +1,6 @@
 package com.prajanova.agent.voice
 
-import com.prajanova.agent.settings.LauncherSettings
+import com.prajanova.agent.core.LauncherSettings
 import com.prajanova.agent.voice.asr.AsrDecoder
 import com.prajanova.agent.voice.asr.RawResult
 import com.prajanova.agent.voice.asr.SpeechToText

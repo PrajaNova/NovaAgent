@@ -1,5 +1,6 @@
 package com.prajanova.agent.voice.asr
 
+
 /** Result of a speech recognition pass. An empty [text] means "didn't catch that". */
 data class Transcript(val text: String, val language: String = "")
 

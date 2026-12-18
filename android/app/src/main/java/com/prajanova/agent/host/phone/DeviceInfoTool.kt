@@ -1,0 +1,16 @@
+package com.prajanova.agent.host.phone
+
+import com.prajanova.agent.core.CoreHolder
+import com.prajanova.agent.core.ToolCall
+import java.time.LocalDateTime
+import kotlinx.coroutines.withContext
+
+object DeviceInfoTool : AgentTool {
+    override val spec = CoreHolder.spec("device_info")
+    override val triggers = words("battery", "storage", "space", "charg", "temperature", "android version", "phone")
+
+    override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep =
+        PreparedStep.Ready(ToolTexts.DEVICE_INFO, needsConfirm = false) {
+            withContext(env.io) { env.device.snapshot().describe() }
+        }
+}

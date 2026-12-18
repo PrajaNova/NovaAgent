@@ -1,15 +1,7 @@
 package com.prajanova.agent.core
 
-import com.prajanova.agent.agent.ParamSpec
-import com.prajanova.agent.agent.ParamType
-import com.prajanova.agent.agent.ToolCall
-import com.prajanova.agent.agent.ToolSpec
-import com.prajanova.agent.apps.AppEntry
-import com.prajanova.agent.apps.AppMatch
-import com.prajanova.agent.brain.llm.LlmRequest
-import com.prajanova.agent.brain.llm.LlmRole
-import com.prajanova.agent.brain.llm.LlmTurn
-import com.prajanova.agent.skills.Skill
+import com.prajanova.agent.platform.apps.AppEntry
+import com.prajanova.agent.platform.apps.AppMatch
 import uniffi.nova_ffi.AppSearchItem
 import uniffi.nova_ffi.Core
 import uniffi.nova_ffi.Decision

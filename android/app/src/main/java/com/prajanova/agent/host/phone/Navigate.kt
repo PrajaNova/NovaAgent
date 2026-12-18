@@ -1,0 +1,35 @@
+package com.prajanova.agent.host.phone
+
+import com.prajanova.agent.core.ToolCall
+import java.time.LocalDateTime
+import android.content.Intent
+import android.net.Uri
+import com.prajanova.agent.core.CoreHolder
+import uniffi.nova_ffi.TurnSource
+
+object Navigate : AgentTool {
+    override val spec = CoreHolder.spec("navigate")
+    override val triggers = words("navigat", "direction", "route", "drive", "walk", "map", "take me", "go to", "near", "nearest", "nearby", "petrol", "atm", "restaurant", "hospital", "pharmacy", "cafe")
+
+    override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
+        val dest = call.args.getValue("destination")
+        val m = when (call.args["mode"]) {
+            "walking" -> "w"
+            "bicycling" -> "b"
+            "transit" -> "r"
+            "driving" -> "d"
+            else -> null
+        }
+        val nav = Intent(
+            Intent.ACTION_VIEW,
+            Uri.parse("google.navigation:q=${Uri.encode(dest)}" + (m?.let { "&mode=$it" } ?: "")),
+        )
+        val intent = if (env.resolves(nav)) nav else Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=${Uri.encode(dest)}"))
+        return env.intentStep(
+            intent,
+            ToolTexts.navDesc(dest),
+            ToolTexts.navigating(dest),
+            needsConfirm = CoreHolder.requiresConfirm(spec.name, source = TurnSource.LOCAL),
+        )
+    }
+}
