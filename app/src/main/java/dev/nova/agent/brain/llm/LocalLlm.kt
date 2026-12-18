@@ -76,7 +76,18 @@ data class LlmRequest(
         const val DEFAULT_MAX_TOKENS = 512
         const val DEFAULT_TEMPERATURE = 0.7
     }
+
+    /** Half a character (text cut inside an emoji or fancy letter) makes the native engine abort the whole app. */
+    internal fun wellFormed() = copy(
+        system = system?.wellFormed(),
+        history = history.map { it.copy(text = it.text.wellFormed()) },
+        user = user.wellFormed(),
+    )
 }
+
+private val HALF_CHARACTER = Regex("\\p{Cs}")
+
+internal fun String.wellFormed(): String = replace(HALF_CHARACTER, "\uFFFD")
 
 /** An on-device language model runtime. One instance holds at most one loaded model. */
 interface LocalLlm {

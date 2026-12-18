@@ -1,5 +1,10 @@
 package dev.nova.agent
 
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.core.content.ContextCompat
+import dev.nova.agent.agent.bubble.BubbleController
+import dev.nova.agent.settings.LauncherSettings
 import dev.nova.agent.skills.SkillCatalog
 import dev.nova.agent.skills.fromAssets
 import dev.nova.agent.agent.tools.NoticeStore
@@ -84,6 +89,8 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -147,6 +154,17 @@ object AppGraph {
     lateinit var toolExecutor: ToolExecutor
         private set
 
+    private val screenTask: ScreenTask by lazy {
+        ScreenTask(
+            generate = { modelSlot.generate(it) },
+            screen = dev.nova.agent.agent.NovaAccessibilityService.Bridge,
+            apps = { appRepository.apps.value },
+            launch = appLauncher::launch,
+            options = ::brainOptions,
+            trace = { if (BuildConfig.DEBUG) Log.d("NovaBrain", it) },
+        )
+    }
+
     /** The only brain: local parser → the active phone-brain model. */
     val phoneBrain: PhoneBrain by lazy {
         PhoneBrain(
@@ -159,14 +177,7 @@ object AppGraph {
             skills = skills,
             memory = memory,
             options = ::brainOptions,
-            screenTask = ScreenTask(
-                generate = { modelSlot.generate(it) },
-                screen = dev.nova.agent.agent.NovaAccessibilityService.Bridge,
-                apps = { appRepository.apps.value },
-                launch = appLauncher::launch,
-                options = ::brainOptions,
-                trace = { if (BuildConfig.DEBUG) Log.d("NovaBrain", it) },
-            ),
+            screenTask = screenTask,
         )
     }
 
@@ -284,11 +295,25 @@ object AppGraph {
     val llmModels: LlmModels
         get() = llmModelsFactory!!.value
 
+    private val latestSettings = MutableStateFlow(LauncherSettings())
+    private var settingsJob: Job? = null
+
     private var voiceControllerFactory: Lazy<VoiceController>? = null
 
     /** Created on first use so voice runtime loads lazily on first mic tap. */
     val voiceController: VoiceController
         get() = voiceControllerFactory!!.value
+
+    private var bubbleControllerFactory: Lazy<BubbleController>? = null
+
+    /** Floating voice bubble controller; created lazily when the bubble is shown. */
+    val bubbleController: BubbleController
+        get() = bubbleControllerFactory!!.value
+
+    fun bubbleControllerIfCreated(): BubbleController? =
+        bubbleControllerFactory?.takeIf { it.isInitialized() }?.value
+
+    fun isBubbleInUse(): Boolean = bubbleControllerIfCreated()?.inUse == true
 
     /**
      * Loads the reply model in the background while the user is still speaking; the first message after launch
@@ -427,6 +452,8 @@ object AppGraph {
         appRepository = AppRepository(LauncherAppsSource(app), scope, Dispatchers.IO)
         appLauncher = AppLauncher(app)
         settingsRepository = SettingsRepository(app.settingsDataStore)
+        settingsJob?.cancel()
+        settingsJob = scope.launch { settingsRepository.settings.collect { latestSettings.value = it } }
         launchStats = LaunchStats(app.launchStatsDataStore)
         attachments = AttachmentStore(app, Dispatchers.IO, onDelete = { attachmentTurn.forget(); docSearch.forget() })
             .also { store ->
@@ -469,6 +496,22 @@ object AppGraph {
         voiceControllerFactory?.takeIf { it.isInitialized() }?.value?.shutdown()
         voiceControllerFactory = lazy {
             VoiceController(app, modelManager, scope, onListeningStarted = ::warmPhoneBrain)
+        }
+        bubbleControllerFactory?.takeIf { it.isInitialized() }?.value?.detach()
+        bubbleControllerFactory = lazy {
+            BubbleController(
+                screen = dev.nova.agent.agent.NovaAccessibilityService.Bridge,
+                apps = { appRepository.apps.value },
+                launch = appLauncher::launch,
+                screenTask = screenTask,
+                voiceProvider = { voiceController },
+                settings = { latestSettings.value },
+                hasMicPermission = {
+                    ContextCompat.checkSelfPermission(appContext, Manifest.permission.RECORD_AUDIO) ==
+                        PackageManager.PERMISSION_GRANTED
+                },
+                scope = scope,
+            )
         }
         synchronized(slotLock) {
             slot = null

@@ -28,4 +28,5 @@ The app was called Draco before. The designs still say "Draco": always write "No
 - **Hindi speech** uses Android's built-in voice, offline only.
 - **No location permission,** so no Wi-Fi name either.
 - **Always ask first** before sending a message, deleting a note, switching a system toggle, opening directions or acting in another app. Once a turn has read files, notes, notifications, the screen, the calendar or the web, every later action in it asks first too. The lists are in `brain/PhoneBrain.kt`.
+- **In the voice bubble** (2026-12-17) the spoken command is the permission for ordinary taps, typing and scrolling. Send, pay, post, delete and other risky taps still need a tap on the tick; a spoken yes never counts.
 - **Harmless actions run without asking:** alarm, timer, open an app, save a note, flashlight.

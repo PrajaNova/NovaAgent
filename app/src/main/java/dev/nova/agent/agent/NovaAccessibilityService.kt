@@ -3,13 +3,19 @@ package dev.nova.agent.agent
 import android.accessibilityservice.AccessibilityService
 import android.graphics.Rect
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
+import dev.nova.agent.AppGraph
 import dev.nova.agent.agent.tools.OutlineLine
 import dev.nova.agent.agent.tools.ScreenControl
 import dev.nova.agent.agent.tools.ScreenNode
 import dev.nova.agent.agent.tools.ScreenOutline
 import dev.nova.agent.agent.tools.ScreenReading
+import dev.nova.agent.agent.tools.ScreenRect
+import dev.nova.agent.ui.bubble.BubbleOverlay
 
 /**
  * Lets the phone brain read the screen and tap, type and scroll, only when the user turned this service on in
@@ -17,28 +23,77 @@ import dev.nova.agent.agent.tools.ScreenReading
  * Password fields and the apps in [ScreenOutline.DENIED_PACKAGES] are never read or typed into.
  */
 class NovaAccessibilityService : AccessibilityService() {
+    private var overlay: BubbleOverlay? = null
+
     override fun onServiceConnected() {
         Bridge.service = this
+        overlay?.destroy()
+        overlay = BubbleOverlay(
+            context = this,
+            bubbleProvider = { AppGraph.bubbleController },
+            bubbleIfCreated = AppGraph::bubbleControllerIfCreated,
+            voiceIfCreated = AppGraph::voiceControllerIfCreated,
+        )
     }
 
     override fun onUnbind(intent: android.content.Intent?): Boolean {
+        overlay?.destroy()
+        overlay = null
         if (Bridge.service === this) Bridge.service = null
         return super.onUnbind(intent)
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
+    override fun onDestroy() {
+        overlay?.destroy()
+        overlay = null
+        if (Bridge.service === this) Bridge.service = null
+        super.onDestroy()
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        overlay?.onWindowStateChanged(frontPackage(event))
+    }
+
     override fun onInterrupt() = Unit
+
+    private fun frontPackage(event: AccessibilityEvent?): String? {
+        val winList = windows
+        if (event != null && isOverlayOrImeEvent(event, winList)) return null
+        val activePkg = rootInActiveWindow?.packageName?.toString()
+        if (activePkg != null && ScreenOutline.denied(activePkg)) return activePkg
+        val topAppPkg = winList
+            ?.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+            ?.maxByOrNull { it.layer }
+            ?.root?.packageName?.toString()
+        return topAppPkg ?: activePkg?.takeIf { it != packageName } ?: event?.packageName?.toString()
+    }
+
+    private fun isOverlayOrImeEvent(event: AccessibilityEvent, winList: List<AccessibilityWindowInfo>?): Boolean {
+        if (winList == null) return false
+        val winType = winList.firstOrNull { it.id == event.windowId }?.type
+        if (winType == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY ||
+            winType == AccessibilityWindowInfo.TYPE_INPUT_METHOD
+        ) {
+            return true
+        }
+        val evPkg = event.packageName?.toString() ?: return false
+        return winList.any {
+            it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD && it.root?.packageName?.toString() == evPkg
+        }
+    }
 
     /** The tools' view of this service ([enabled] is false until the user switches it on). */
     object Bridge : ScreenControl {
         @Volatile var service: NovaAccessibilityService? = null
         @Volatile private var lines: List<OutlineLine> = emptyList()
+        private val mainHandler = Handler(Looper.getMainLooper())
 
         override fun enabled() = service != null
 
         override fun read(maxLines: Int): ScreenReading {
             val s = service ?: return ScreenReading.Empty
-            val root = s.rootInActiveWindow ?: return ScreenReading.Empty
+            val root = appRoot(s) ?: return ScreenReading.Empty
             val reading = ScreenOutline.build(root.packageName?.toString().orEmpty(), toNode(root, 0, intArrayOf(0)), maxLines)
             lines = (reading as? ScreenReading.Outline)?.lines.orEmpty()
             return reading
@@ -59,8 +114,22 @@ class NovaAccessibilityService : AccessibilityService() {
             return n.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
         }
 
+        override fun submit(id: Int): Boolean {
+            val line = lines.firstOrNull { it.id == id } ?: return false
+            if (line.node.password || !line.node.editable) return false
+            val n = line.node.ref as? AccessibilityNodeInfo ?: return false
+            return n.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+        }
+
+        override fun bounds(id: Int): ScreenRect? {
+            val n = (lines.firstOrNull { it.id == id }?.node?.ref as? AccessibilityNodeInfo) ?: return null
+            val r = Rect().also(n::getBoundsInScreen)
+            return ScreenRect(r.left, r.top, r.right, r.bottom)
+        }
+
         override fun scroll(forward: Boolean): Boolean {
-            val root = service?.rootInActiveWindow ?: return false
+            val s = service ?: return false
+            val root = appRoot(s) ?: return false
             val action = if (forward) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
             // An outer scroll area often only hides the header: the biggest innermost list is the content.
             return innerScrollables(root).sortedByDescending(::area).any { it.performAction(action) }
@@ -69,6 +138,33 @@ class NovaAccessibilityService : AccessibilityService() {
         override fun press(button: String): Boolean = service?.performGlobalAction(
             if (button == "home") GLOBAL_ACTION_HOME else GLOBAL_ACTION_BACK,
         ) ?: false
+
+        override fun appOpened() {
+            mainHandler.post {
+                val s = service ?: return@post
+                s.overlay?.onAppOpened(s.frontPackage(null))
+            }
+        }
+
+        fun hideBubble() {
+            val hide = { service?.overlay?.onHostResumed(); Unit }
+            if (Looper.myLooper() == Looper.getMainLooper()) hide() else mainHandler.post(hide)
+        }
+
+        /**
+         * Avoids reading our own bubble overlay when another app is in front; returns NovaAgent's root
+         * only when NovaAgent itself is the top application window.
+         */
+        private fun appRoot(s: NovaAccessibilityService): AccessibilityNodeInfo? {
+            val myPkg = s.packageName
+            val active = s.rootInActiveWindow
+            if (active != null && active.packageName?.toString() != myPkg) return active
+            return s.windows
+                ?.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+                ?.maxByOrNull { it.layer }
+                ?.root
+                ?: active
+        }
 
         private fun innerScrollables(n: AccessibilityNodeInfo): List<AccessibilityNodeInfo> {
             val inside = (0 until n.childCount).mapNotNull { n.getChild(it) }.filter { it.isVisibleToUser }.flatMap(::innerScrollables)
@@ -88,6 +184,7 @@ class NovaAccessibilityService : AccessibilityService() {
                 checked = if (n.isCheckable) n.isChecked else null, hint = n.hintText?.toString(),
                 moreAbove = if (n.isScrollable) AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD in n.actionList else null,
                 moreBelow = if (n.isScrollable) AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD in n.actionList else null,
+                focused = n.isFocused,
             )
         }
 

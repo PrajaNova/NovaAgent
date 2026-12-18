@@ -23,6 +23,7 @@ object OpenApp : AgentTool {
         val app = findApp(name, env.apps.apps.value) ?: return PreparedStep.Unavailable(ToolTexts.noAppCalled(name))
         return PreparedStep.Ready(ToolTexts.openApp(app.label), needsConfirm = false) {
             env.appActions.launch(app)
+            env.screen.appOpened()
             ToolTexts.opening(app.label)
         }
     }

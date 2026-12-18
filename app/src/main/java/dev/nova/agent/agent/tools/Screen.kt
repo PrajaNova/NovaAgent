@@ -19,6 +19,7 @@ class ScreenNode(
     val moreBelow: Boolean? = null,
     val children: List<ScreenNode> = emptyList(),
     val ref: Any? = null,
+    val focused: Boolean = false,
 )
 
 /**
@@ -44,6 +45,8 @@ sealed interface ScreenReading {
     data object Empty : ScreenReading
 }
 
+data class ScreenRect(val left: Int, val top: Int, val right: Int, val bottom: Int)
+
 /** What the screen tools touch: injected so tests can fake it. */
 interface ScreenControl {
     fun enabled(): Boolean
@@ -53,6 +56,9 @@ interface ScreenControl {
     fun type(id: Int, text: String): Boolean
     fun scroll(forward: Boolean): Boolean
     fun press(button: String): Boolean
+    fun submit(id: Int): Boolean = false
+    fun bounds(id: Int): ScreenRect? = null
+    fun appOpened() {}
 }
 
 object NoScreen : ScreenControl {

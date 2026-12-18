@@ -220,5 +220,39 @@ class ScreenTaskTest {
         assertTrue(requests.single().estimatedPromptTokens() + 128 <= 2048)
     }
 
+    @Test fun inPlaceSkipsHomeAndRelaunchAndChecksEditablesAfterApproval() = runTest {
+        var launches = 0
+        val app = FakeApp(listOf(input("hi"), button("Send"), ScreenNode(text = "14:22"))) {
+            nodes = listOf(input("hi"), button("Send"), ScreenNode(text = "Sent"))
+        }
+        val target = AppEntry("$PKG/Main#0", "Chat", PKG, "Main", 0, false)
+        var i = 0
+        val replies = listOf(tap(2), finish("Sent."))
+        val task = ScreenTask(
+            generate = { r -> requests += r; flow { emit(replies[minOf(i++, replies.size - 1)]) } },
+            screen = app,
+            apps = { listOf(target) },
+            launch = { launches++ },
+            options = { dev.nova.agent.brain.llm.LlmOptions(contextTokens = 2048) },
+        )
+        val okReply = task.run(target, "send", {}, {
+            app.nodes = listOf(input("hi"), button("Send"), ScreenNode(text = "14:23"))
+            true
+        }, inPlace = true)
+        assertTrue(okReply, okReply.startsWith("Sent."))
+        assertEquals(0, launches)
+        assertEquals(listOf("tap Send"), app.log)
+
+        i = 0
+        app.log.clear()
+        app.nodes = listOf(input("hi"), button("Send"))
+        val changedReply = task.run(target, "send", {}, {
+            app.nodes = listOf(input("edited"), button("Send"))
+            true
+        }, inPlace = true)
+        assertTrue(changedReply, changedReply.startsWith(ScreenTask.CHANGED))
+        assertEquals(emptyList<String>(), app.log)
+    }
+
     private companion object { const val PKG = "com.example.calc" }
 }

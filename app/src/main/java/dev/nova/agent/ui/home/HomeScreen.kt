@@ -74,6 +74,9 @@ import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -211,9 +214,8 @@ fun HomeScreen(
     }
 
     fun ensureVoice(): VoiceController =
-        voice ?: voiceProvider().also {
+        (voice ?: voiceProvider().also { voice = it }).also {
             it.attach(vm, requestMicPermission)
-            voice = it
         }
 
     DisposableEffect(voice, vm) {
@@ -224,6 +226,18 @@ fun HomeScreen(
         } else {
             onDispose {}
         }
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, vm) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val current = voice ?: voiceIfCreated()?.also { voice = it }
+                current?.attach(vm, requestMicPermission)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     LaunchedEffect(state.settings.voiceAlwaysSpeak) {

@@ -278,13 +278,16 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onResume() {
+        dev.nova.agent.agent.NovaAccessibilityService.Bridge.hideBubble()
         super.onResume()
         vm.onResumed()
         AppGraph.voiceControllerIfCreated()?.onAppForeground()
     }
 
     override fun onPause() {
-        AppGraph.voiceControllerIfCreated()?.onAppBackground()
+        if (!AppGraph.isBubbleInUse()) {
+            AppGraph.voiceControllerIfCreated()?.onAppBackground()
+        }
         super.onPause()
     }
 

@@ -393,6 +393,9 @@ object GlassIcons {
     val Link: ImageVector = strokeIcon(
         "M10,15 H7 A3,3 0 0,1 7,9 H10 M14,9 H17 A3,3 0 0,1 17,15 H14 M8.5,12 H15.5",
     )
+    val QuestionMark: ImageVector = strokeIcon(
+        "M9,8.5 A3,3 0 1,1 14.4,10.3 C13.6,11.3 12,11.8 12,13.5 V14.8 M12,18.2 V18.5",
+    )
 
     private fun icon(path: String): ImageVector =
         ImageVector.Builder(defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f)

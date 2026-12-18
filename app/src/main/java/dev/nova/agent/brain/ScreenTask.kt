@@ -44,15 +44,33 @@ class ScreenTask(
         approve: suspend (String) -> Boolean,
     ): String {
         val target = findApp(app, apps()) ?: return "No app called $app"
+        return run(target, goal, status, approve, inPlace = false)
+    }
+
+    /** Runs in [target], either freshly opened (`inPlace = false`) or already in front (`inPlace = true`). */
+    suspend fun run(
+        target: AppEntry,
+        goal: String,
+        status: suspend (String) -> Unit,
+        approve: suspend (String) -> Boolean,
+        inPlace: Boolean = true,
+    ): String {
         val done = ArrayList<String>()
         val result = try {
-            steps(target, goal, done, status, approve)
+            steps(target, goal, done, status, approve, inPlace)
         } catch (e: LlmError) {
             trace("task error=${e.message}")
-            End("The phone brain stopped, so I didn't finish.")
+            val msg = when (e) {
+                is LlmError.NotDownloaded -> PhoneBrain.DOWNLOAD_MESSAGE
+                is LlmError.NotEnoughMemory -> e.message ?: PhoneBrain.OUT_OF_MEMORY
+                is LlmError.OutOfMemory -> PhoneBrain.OUT_OF_MEMORY
+                is LlmError.LoadFailed -> PhoneBrain.LOAD_FAILED
+                else -> "The phone brain stopped, so I didn't finish."
+            }
+            End(msg)
         }
         // NovaAgent is the home screen: Home shows the answer. Someone who left the app themselves isn't pulled back.
-        if (result.goHome) screen.press("home")
+        if (!inPlace && result.goHome) screen.press("home")
         val steps = if (done.isEmpty()) "I didn't change anything in ${target.label}." else "Steps in ${target.label}: ${done.joinToString(", ")}."
         return "${result.text}\n$steps"
     }
@@ -65,9 +83,10 @@ class ScreenTask(
         done: MutableList<String>,
         status: suspend (String) -> Unit,
         approve: suspend (String) -> Boolean,
+        inPlace: Boolean,
     ): End {
-        var reading = waitFor(target)
-        var note = "${target.label} was just opened."
+        var reading = if (inPlace) screen.read(MAX_LINES) else waitFor(target)
+        var note = if (inPlace) "${target.label} is open." else "${target.label} was just opened."
         var still = 0
         var lastFailed = false
         var scrollEnded = false
@@ -125,15 +144,20 @@ class ScreenTask(
                 "screen_tap" -> {
                     what = "tapped ${line?.let(::nameOf)}"
                     if (line != null && needsApproval(line)) {
-                        val card = "In ${target.label}: tap ${nameOf(line)}" + 
+                        val card = "In ${target.label}: tap ${nameOf(line)}" +
                             if (typed.isEmpty()) "" else typed.joinToString(prefix = " (after typing ", postfix = ")") { "\"$it\"" }
-                        screen.press("home") // the card is in NovaAgent
+                        if (!inPlace) screen.press("home") // the card is in NovaAgent
                         if (!approve(card)) return End("You didn't approve \"tap ${nameOf(line)}\", so I stopped.", goHome = false)
-                        launch(target)
-                        before = waitFor(target) as? ScreenReading.Outline ?: return End(CHANGED)
-                        if (before.pkg != target.packageName) return left(target)
-                        // Same words on another page could be another chat or file, so the whole screen must match.
-                        if (before.text != fresh.text) return End(CHANGED)
+                        if (inPlace) {
+                            before = screen.read(MAX_LINES) as? ScreenReading.Outline ?: return End(CHANGED)
+                            if (before.pkg != target.packageName || !sameEditables(fresh, before)) return End(CHANGED)
+                        } else {
+                            launch(target)
+                            before = waitFor(target) as? ScreenReading.Outline ?: return End(CHANGED)
+                            if (before.pkg != target.packageName) return left(target)
+                            // Same words on another page could be another chat or file, so the whole screen must match.
+                            if (before.text != fresh.text) return End(CHANGED)
+                        }
                         line = sameItem(line, before) ?: return End(CHANGED)
                     }
                     ok = line != null && screen.tap(line.id)
@@ -318,8 +342,12 @@ class ScreenTask(
             if (line.name.isEmpty()) "a button with no label (item ${line.id})" else "\"${line.name.take(ScreenOutline.MAX_SHOWN)}\""
 
         /** [old] on the screen [now]: the same number with exactly the same words, else null. */
-        private fun sameItem(old: OutlineLine, now: ScreenReading.Outline): OutlineLine? = now.lines.find { it.id == old.id }?.takeIf {
+        internal fun sameItem(old: OutlineLine, now: ScreenReading.Outline): OutlineLine? = now.lines.find { it.id == old.id }?.takeIf {
             it.name == old.name && it.tapText == old.tapText && it.node.clickable == old.node.clickable && it.node.editable == old.node.editable
         }
+
+        /** True when all editable fields keep the exact same labels. */
+        internal fun sameEditables(old: ScreenReading.Outline, now: ScreenReading.Outline): Boolean =
+            old.lines.filter { it.node.editable }.map { it.label } == now.lines.filter { it.node.editable }.map { it.label }
     }
 }

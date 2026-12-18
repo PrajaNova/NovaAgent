@@ -157,7 +157,7 @@ class LiteRtLlm(
                 // Errors cross flowOn as data, so text produced before an engine error isn't dropped from the
                 // buffer; catch{} only sees engine errors, so collector exceptions pass through unwrapped.
                 emitAll(
-                    e.generate(request)
+                    e.generate(request.wellFormed())
                         .map<String, Ev> { Ev.Text(it) }
                         .catch { emit(Ev.Fail(it)) }
                         .flowOn(native)
