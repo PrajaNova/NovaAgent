@@ -4,7 +4,6 @@ import android.app.AlarmManager
 import android.app.Application
 import android.content.Intent
 import android.net.Uri
-import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.Configuration
 import androidx.work.WorkManager
@@ -29,6 +28,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
+import uniffi.nova_ffi.TasksStore
 
 @RunWith(RobolectricTestRunner::class)
 class ScheduledTaskTest {
@@ -47,9 +47,9 @@ class ScheduledTaskTest {
 
     @Test fun alarmsFollowTheTasks() = runBlocking {
         val app = ApplicationProvider.getApplicationContext<Application>()
-        val db = Room.inMemoryDatabaseBuilder(app, ScheduledTaskDb::class.java).build()
+        val store = TasksStore.openInMemory()
         val alarms = shadowOf(app.getSystemService(AlarmManager::class.java))
-        val s = TaskScheduler(app, db.dao()) { wed }
+        val s = TaskScheduler(app, store) { wed }
         s.add(ScheduledTask(request = "briefing", time = "07:00", days = "daily"))
         s.add(ScheduledTask(request = "news", time = "20:00", days = "daily"))
         s.armAll() // again: replaces, doesn't add
@@ -60,7 +60,7 @@ class ScheduledTaskTest {
         )
         s.delete(s.tasks.first().first { it.request == "news" }.id)
         assertEquals(1, alarms.scheduledAlarms.size)
-        db.close()
+        store.close()
     }
 
     @Test fun receiverReArmsAlarmsOnBootAndRun() = runBlocking {

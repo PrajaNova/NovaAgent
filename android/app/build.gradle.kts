@@ -8,7 +8,6 @@ plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
-    alias(libs.plugins.ksp)
 }
 
 /**
@@ -94,10 +93,6 @@ kotlin {
     jvmToolchain(17)
 }
 
-ksp {
-    arg("room.schemaLocation", "$projectDir/schemas")
-}
-
 // sherpa-onnx AAR: not committed. fetchSherpaAar downloads it and verifies the size + SHA-256
 // pinned in gradle/sherpa-aar.properties.
 val sherpaProps = Properties().apply {
@@ -181,9 +176,6 @@ dependencies {
     // BouncyCastle is only for encrypted PDFs (~8 MB); without it those fail and read_file says it can't read them.
     implementation(libs.pdfbox.android) { exclude(group = "org.bouncycastle") }
 
-    implementation(libs.androidx.room.runtime)
-    implementation(libs.androidx.room.ktx)
-    ksp(libs.androidx.room.compiler)
     implementation(libs.androidx.work.runtime.ktx)
 
     testImplementation(libs.androidx.work.testing)

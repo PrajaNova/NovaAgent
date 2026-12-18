@@ -39,12 +39,19 @@ impl From<rusqlite::Error> for StoreError {
     }
 }
 
+pub(crate) struct TableSpec {
+    pub name: &'static str,
+    pub create_sql: &'static str,
+    pub expected_columns: &'static [(&'static str, &'static str, i32, i32)],
+}
+
+pub(crate) type MigrateFn = fn(&Connection, i32) -> Result<bool, StoreError>;
+
 pub(crate) struct SchemaSpec {
     pub version: i32,
-    pub table_name: &'static str,
-    pub create_table_sql: &'static str,
     pub identity_hash: &'static str,
-    pub expected_columns: &'static [(&'static str, &'static str, i32, i32)],
+    pub tables: &'static [TableSpec],
+    pub migrate: Option<MigrateFn>,
 }
 
 const CREATE_ROOM_MASTER_SQL: &str =
@@ -92,7 +99,9 @@ fn ensure_schema(conn: &Connection, spec: &SchemaSpec) -> Result<(), StoreError>
 
     if user_version == 0 && table_count == 0 {
         let tx = conn.unchecked_transaction()?;
-        tx.execute_batch(spec.create_table_sql)?;
+        for table in spec.tables {
+            tx.execute_batch(table.create_sql)?;
+        }
         tx.execute_batch(CREATE_ROOM_MASTER_SQL)?;
         tx.execute(
             "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, ?1)",
@@ -104,18 +113,26 @@ fn ensure_schema(conn: &Connection, spec: &SchemaSpec) -> Result<(), StoreError>
     }
 
     if user_version != spec.version {
-        return Err(StoreError::UnsupportedVersion {
-            expected: spec.version,
-            actual: user_version,
-        });
+        let migrated = match spec.migrate {
+            Some(migrate_fn) => migrate_fn(conn, user_version)?,
+            None => false,
+        };
+        if !migrated {
+            return Err(StoreError::UnsupportedVersion {
+                expected: spec.version,
+                actual: user_version,
+            });
+        }
     }
 
-    verify_columns(conn, spec)?;
+    for table in spec.tables {
+        verify_columns(conn, table)?;
+    }
     Ok(())
 }
 
-fn verify_columns(conn: &Connection, spec: &SchemaSpec) -> Result<(), StoreError> {
-    let pragma = format!("PRAGMA table_info(`{}`)", spec.table_name);
+pub(crate) fn verify_columns(conn: &Connection, table: &TableSpec) -> Result<(), StoreError> {
+    let pragma = format!("PRAGMA table_info(`{}`)", table.name);
     let mut stmt = conn.prepare(&pragma)?;
     let actual: Vec<(String, String, i32, i32)> = stmt
         .query_map([], |row| {
@@ -130,12 +147,12 @@ fn verify_columns(conn: &Connection, spec: &SchemaSpec) -> Result<(), StoreError
 
     if actual.is_empty() {
         return Err(StoreError::SchemaMismatch {
-            expected: format!("table `{}`", spec.table_name),
+            expected: format!("table `{}`", table.name),
             actual: "missing table".to_string(),
         });
     }
 
-    let expected: Vec<(&str, &str, i32, i32)> = spec.expected_columns.to_vec();
+    let expected: Vec<(&str, &str, i32, i32)> = table.expected_columns.to_vec();
     let actual_refs: Vec<(&str, &str, i32, i32)> = actual
         .iter()
         .map(|(n, t, nn, pk)| (n.as_str(), t.as_str(), *nn, *pk))

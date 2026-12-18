@@ -1465,3 +1465,210 @@ impl MemoryStore {
         self.inner.delete(&key).map_err(Into::into)
     }
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct TaskRecord {
+    pub id: i64,
+    pub request: String,
+    pub time: String,
+    pub days: String,
+    pub enabled: bool,
+}
+
+impl From<nova_store::TaskRecord> for TaskRecord {
+    fn from(v: nova_store::TaskRecord) -> Self {
+        Self {
+            id: v.id,
+            request: v.request,
+            time: v.time,
+            days: v.days,
+            enabled: v.enabled,
+        }
+    }
+}
+
+#[derive(uniffi::Object)]
+pub struct TasksStore {
+    inner: nova_store::TasksStore,
+}
+
+#[uniffi::export]
+impl TasksStore {
+    #[uniffi::constructor]
+    pub fn open(path: String) -> Result<Arc<Self>, FfiStoreError> {
+        Ok(Arc::new(Self {
+            inner: nova_store::TasksStore::open(path)?,
+        }))
+    }
+
+    #[uniffi::constructor]
+    pub fn open_in_memory() -> Result<Arc<Self>, FfiStoreError> {
+        Ok(Arc::new(Self {
+            inner: nova_store::TasksStore::open_in_memory()?,
+        }))
+    }
+
+    pub fn insert(
+        &self,
+        request: String,
+        time: String,
+        days: String,
+        enabled: bool,
+    ) -> Result<i64, FfiStoreError> {
+        self.inner
+            .insert(&request, &time, &days, enabled)
+            .map_err(Into::into)
+    }
+
+    pub fn update(
+        &self,
+        id: i64,
+        request: String,
+        time: String,
+        days: String,
+        enabled: bool,
+    ) -> Result<(), FfiStoreError> {
+        self.inner
+            .update(id, &request, &time, &days, enabled)
+            .map_err(Into::into)
+    }
+
+    pub fn all(&self) -> Result<Vec<TaskRecord>, FfiStoreError> {
+        Ok(self.inner.all()?.into_iter().map(Into::into).collect())
+    }
+
+    pub fn get(&self, id: i64) -> Result<Option<TaskRecord>, FfiStoreError> {
+        Ok(self.inner.get(id)?.map(Into::into))
+    }
+
+    pub fn delete(&self, id: i64) -> Result<u64, FfiStoreError> {
+        self.inner.delete(id).map_err(Into::into)
+    }
+
+    pub fn set_enabled(&self, id: i64, enabled: bool) -> Result<(), FfiStoreError> {
+        self.inner.set_enabled(id, enabled).map_err(Into::into)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ChatRecord {
+    pub id: String,
+    pub title: String,
+    pub updated_at: i64,
+}
+
+impl From<nova_store::ChatRecord> for ChatRecord {
+    fn from(v: nova_store::ChatRecord) -> Self {
+        Self {
+            id: v.id,
+            title: v.title,
+            updated_at: v.updated_at,
+        }
+    }
+}
+
+impl From<&ChatRecord> for nova_store::ChatRecord {
+    fn from(v: &ChatRecord) -> Self {
+        Self {
+            id: v.id.clone(),
+            title: v.title.clone(),
+            updated_at: v.updated_at,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct MessageRecord {
+    pub chat_id: String,
+    pub position: i32,
+    pub from_user: bool,
+    pub text: String,
+    pub attachment: Option<String>,
+    pub from_file: bool,
+}
+
+impl From<nova_store::MessageRecord> for MessageRecord {
+    fn from(v: nova_store::MessageRecord) -> Self {
+        Self {
+            chat_id: v.chat_id,
+            position: v.position,
+            from_user: v.from_user,
+            text: v.text,
+            attachment: v.attachment,
+            from_file: v.from_file,
+        }
+    }
+}
+
+impl From<&MessageRecord> for nova_store::MessageRecord {
+    fn from(v: &MessageRecord) -> Self {
+        Self {
+            chat_id: v.chat_id.clone(),
+            position: v.position,
+            from_user: v.from_user,
+            text: v.text.clone(),
+            attachment: v.attachment.clone(),
+            from_file: v.from_file,
+        }
+    }
+}
+
+#[derive(uniffi::Object)]
+pub struct ChatsStore {
+    inner: nova_store::ChatsStore,
+}
+
+#[uniffi::export]
+impl ChatsStore {
+    #[uniffi::constructor]
+    pub fn open(path: String) -> Result<Arc<Self>, FfiStoreError> {
+        Ok(Arc::new(Self {
+            inner: nova_store::ChatsStore::open(path)?,
+        }))
+    }
+
+    #[uniffi::constructor]
+    pub fn open_in_memory() -> Result<Arc<Self>, FfiStoreError> {
+        Ok(Arc::new(Self {
+            inner: nova_store::ChatsStore::open_in_memory()?,
+        }))
+    }
+
+    pub fn all_chats(&self) -> Result<Vec<ChatRecord>, FfiStoreError> {
+        Ok(self
+            .inner
+            .all_chats()?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    pub fn messages(&self, chat_id: String) -> Result<Vec<MessageRecord>, FfiStoreError> {
+        Ok(self
+            .inner
+            .messages(&chat_id)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    pub fn save_chat(
+        &self,
+        chat: ChatRecord,
+        messages: Vec<MessageRecord>,
+    ) -> Result<(), FfiStoreError> {
+        let chat_rec: nova_store::ChatRecord = (&chat).into();
+        let msg_recs: Vec<nova_store::MessageRecord> = messages.iter().map(Into::into).collect();
+        self.inner
+            .save_chat(&chat_rec, &msg_recs)
+            .map_err(Into::into)
+    }
+
+    pub fn delete_chat(&self, id: String) -> Result<u64, FfiStoreError> {
+        self.inner.delete_chat(&id).map_err(Into::into)
+    }
+
+    pub fn search(&self, q: String) -> Result<Vec<ChatRecord>, FfiStoreError> {
+        Ok(self.inner.search(&q)?.into_iter().map(Into::into).collect())
+    }
+}

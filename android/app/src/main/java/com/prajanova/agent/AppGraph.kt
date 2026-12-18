@@ -35,16 +35,15 @@ import com.prajanova.agent.apps.AppLauncher
 import com.prajanova.agent.apps.LaunchStats
 import com.prajanova.agent.apps.AppRepository
 import com.prajanova.agent.apps.LauncherAppsSource
-import androidx.room.Room
 import androidx.work.WorkManager
-import com.prajanova.agent.chats.ChatDb
 import com.prajanova.agent.chats.ChatStore
 import com.prajanova.agent.memory.ChatMemory
 import com.prajanova.agent.notes.NotesRepository
+import uniffi.nova_ffi.ChatsStore
 import uniffi.nova_ffi.MemoryStore
 import uniffi.nova_ffi.NotesStore
+import uniffi.nova_ffi.TasksStore
 import com.prajanova.agent.notes.ReminderScheduler
-import com.prajanova.agent.schedule.ScheduledTaskDb
 import com.prajanova.agent.schedule.TaskScheduler
 import com.prajanova.agent.settings.SettingsRepository
 import com.prajanova.agent.voice.VoiceController
@@ -483,15 +482,13 @@ object AppGraph {
             log = { if (BuildConfig.DEBUG) Log.d("NovaMemory", it) },
         )
         chats = ChatStore(
-            Room.databaseBuilder(app, ChatDb::class.java, "chats.db").build().dao(),
+            ChatsStore.open(app.getDatabasePath("chats.db").absolutePath),
             clock = System::currentTimeMillis,
             log = { if (BuildConfig.DEBUG) Log.d("NovaChats", it) },
         )
         taskScheduler = TaskScheduler(
             app,
-            Room.databaseBuilder(app, ScheduledTaskDb::class.java, "tasks.db")
-                .addMigrations(ScheduledTaskDb.MIGRATION_1_2)
-                .build().dao(),
+            TasksStore.open(app.getDatabasePath("tasks.db").absolutePath),
             clock = { LocalDateTime.now() },
         )
         schedulerFactory = lazy { ReminderScheduler(app, WorkManager.getInstance(app)) }

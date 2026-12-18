@@ -2,7 +2,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use nova_store::{MemoryRecord, MemoryStore, NoteRecord, NotesStore, StoreError};
+use nova_store::{
+    ChatRecord, ChatsStore, MemoryRecord, MemoryStore, MessageRecord, NoteRecord, NotesStore,
+    StoreError, TaskRecord, TasksStore,
+};
 use rusqlite::Connection;
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -55,7 +58,7 @@ fn schema_sql_rows(db_path: &Path) -> Vec<(String, String, String)> {
     let mut stmt = conn
         .prepare(
             "SELECT type, name, COALESCE(sql, '') FROM sqlite_master \
-             WHERE name IN ('notes', 'memories', 'room_master_table') \
+             WHERE name IN ('notes', 'memories', 'tasks', 'chats', 'messages', 'room_master_table') \
              ORDER BY name",
         )
         .expect("prepare sqlite_master");
@@ -246,6 +249,25 @@ fn fresh_databases_match_room_fixture_schemas_byte_for_byte() {
         schema_sql_rows(&fresh_memory),
         schema_sql_rows(&fixture_path("memory.db"))
     );
+
+    let fresh_tasks = dir.path("tasks.db");
+    let tasks_store = TasksStore::open(&fresh_tasks).expect("create fresh tasks");
+    tasks_store
+        .insert("first", "07:00", "daily", true)
+        .expect("insert task");
+    drop(tasks_store);
+    assert_eq!(
+        schema_sql_rows(&fresh_tasks),
+        schema_sql_rows(&fixture_path("tasks.db"))
+    );
+
+    let fresh_chats = dir.path("chats.db");
+    let chats_store = ChatsStore::open(&fresh_chats).expect("create fresh chats");
+    drop(chats_store);
+    assert_eq!(
+        schema_sql_rows(&fresh_chats),
+        schema_sql_rows(&fixture_path("chats.db"))
+    );
 }
 
 #[test]
@@ -312,4 +334,275 @@ fn notes_ordering_matches_room_dao() {
             .collect::<Vec<_>>(),
         vec![c, b, a]
     );
+}
+
+#[test]
+fn tasks_fixture_reads_writes_and_preserves_room_metadata() {
+    let dir = TempDir::new("tasks_fixture");
+    let db_path = dir.path("tasks.db");
+    copy_db_with_sidecars(&fixture_path("tasks.db"), &db_path);
+
+    let store = TasksStore::open(&db_path).expect("open tasks fixture");
+    let rows = store.all().expect("read tasks");
+    assert_eq!(
+        rows,
+        vec![
+            TaskRecord {
+                id: 1,
+                request: "Morning briefing".to_string(),
+                time: "07:00".to_string(),
+                days: "daily".to_string(),
+                enabled: true,
+            },
+            TaskRecord {
+                id: 2,
+                request: "Evening news".to_string(),
+                time: "20:00".to_string(),
+                days: "weekdays".to_string(),
+                enabled: false,
+            },
+        ]
+    );
+
+    let id3 = store
+        .insert("Afternoon stretch", "15:00", "daily", true)
+        .expect("insert");
+    assert_eq!(id3, 3);
+    store.set_enabled(2, true).expect("set_enabled");
+    assert!(store.get(2).expect("get").expect("exists").enabled);
+    store
+        .update(1, "Updated briefing", "06:30", "daily", false)
+        .expect("update");
+    assert_eq!(store.delete(3).expect("delete"), 1);
+    assert_eq!(store.delete(999).expect("delete missing"), 0);
+
+    let after = store.all().expect("re-read");
+    assert_eq!(
+        after,
+        vec![
+            TaskRecord {
+                id: 1,
+                request: "Updated briefing".to_string(),
+                time: "06:30".to_string(),
+                days: "daily".to_string(),
+                enabled: false,
+            },
+            TaskRecord {
+                id: 2,
+                request: "Evening news".to_string(),
+                time: "20:00".to_string(),
+                days: "weekdays".to_string(),
+                enabled: true,
+            },
+        ]
+    );
+
+    drop(store);
+    let conn = Connection::open(&db_path).expect("reopen");
+    let hash: String = conn
+        .query_row(
+            "SELECT identity_hash FROM room_master_table WHERE id = 42",
+            [],
+            |r| r.get(0),
+        )
+        .expect("room_master_table");
+    assert_eq!(hash, "5204d4ced84f643136acb58c41d986b2");
+    let user_version: i32 = conn
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .expect("user_version");
+    assert_eq!(user_version, 2);
+}
+
+#[test]
+fn tasks_v1_fixture_upgrades_to_v2_and_preserves_rows() {
+    let dir = TempDir::new("tasks_v1_fixture");
+    let db_path = dir.path("tasks_v1.db");
+    copy_db_with_sidecars(&fixture_path("tasks_v1.db"), &db_path);
+
+    let store = TasksStore::open(&db_path).expect("upgrade tasks v1");
+    let rows = store.all().expect("read upgraded tasks");
+    assert_eq!(
+        rows,
+        vec![
+            TaskRecord {
+                id: 1,
+                request: "Take vitamins".to_string(),
+                time: "08:30".to_string(),
+                days: "daily".to_string(),
+                enabled: true,
+            },
+            TaskRecord {
+                id: 2,
+                request: "Weekly review".to_string(),
+                time: "18:00".to_string(),
+                days: "friday".to_string(),
+                enabled: true,
+            },
+        ]
+    );
+
+    store.set_enabled(2, false).expect("disable");
+    assert!(!store.get(2).expect("get").expect("exists").enabled);
+    drop(store);
+
+    let conn = Connection::open(&db_path).expect("reopen");
+    let user_version: i32 = conn
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .expect("user_version");
+    assert_eq!(user_version, 2);
+    let hash: String = conn
+        .query_row(
+            "SELECT identity_hash FROM room_master_table WHERE id = 42",
+            [],
+            |r| r.get(0),
+        )
+        .expect("room_master_table");
+    assert_eq!(hash, "v1_hash");
+}
+
+#[test]
+fn chats_fixture_reads_writes_cascades_and_searches() {
+    let dir = TempDir::new("chats_fixture");
+    let db_path = dir.path("chats.db");
+    copy_db_with_sidecars(&fixture_path("chats.db"), &db_path);
+
+    let store = ChatsStore::open(&db_path).expect("open chats fixture");
+    let chats = store.all_chats().expect("all chats");
+    assert_eq!(
+        chats,
+        vec![
+            ChatRecord {
+                id: "chat-2".to_string(),
+                title: "Weather tomorrow".to_string(),
+                updated_at: 1_700_000_100_000,
+            },
+            ChatRecord {
+                id: "chat-1".to_string(),
+                title: "Grocery list".to_string(),
+                updated_at: 1_700_000_000_000,
+            },
+        ]
+    );
+
+    let msgs1 = store.messages("chat-1").expect("messages");
+    assert_eq!(
+        msgs1,
+        vec![
+            MessageRecord {
+                chat_id: "chat-1".to_string(),
+                position: 0,
+                from_user: true,
+                text: "Add milk".to_string(),
+                attachment: None,
+                from_file: false,
+            },
+            MessageRecord {
+                chat_id: "chat-1".to_string(),
+                position: 1,
+                from_user: false,
+                text: "Added milk to your list.".to_string(),
+                attachment: Some("/tmp/list.txt".to_string()),
+                from_file: true,
+            },
+        ]
+    );
+
+    // Search matches title or message text case-insensitively.
+    assert_eq!(store.search("MILK").expect("search msg").len(), 1);
+    assert_eq!(store.search("weather").expect("search title").len(), 1);
+
+    // Update chat-1 with new messages; old messages are replaced.
+    store
+        .save_chat(
+            &ChatRecord {
+                id: "chat-1".to_string(),
+                title: "Updated list".to_string(),
+                updated_at: 1_700_000_200_000,
+            },
+            &[MessageRecord {
+                chat_id: "chat-1".to_string(),
+                position: 0,
+                from_user: true,
+                text: "Buy bread".to_string(),
+                attachment: None,
+                from_file: false,
+            }],
+        )
+        .expect("save chat");
+    assert_eq!(store.messages("chat-1").expect("after save").len(), 1);
+
+    // Delete cascades to messages.
+    assert_eq!(store.delete_chat("chat-1").expect("delete"), 1);
+    assert!(store.messages("chat-1").expect("cascaded").is_empty());
+
+    drop(store);
+    let conn = Connection::open(&db_path).expect("reopen");
+    let hash: String = conn
+        .query_row(
+            "SELECT identity_hash FROM room_master_table WHERE id = 42",
+            [],
+            |r| r.get(0),
+        )
+        .expect("room_master_table");
+    assert_eq!(hash, "7a7bfa0731c666f4b0cda0bbc6447671");
+}
+
+#[test]
+fn chats_wal_fixture_reads_uncheckpointed_rows_and_writes() {
+    let dir = TempDir::new("chats_wal_fixture");
+    let db_path = dir.path("chats_wal.db");
+    copy_db_with_sidecars(&fixture_path("chats_wal.db"), &db_path);
+
+    let store = ChatsStore::open(&db_path).expect("open wal chats fixture");
+    let chats = store.all_chats().expect("read wal chats");
+    assert_eq!(
+        chats.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
+        vec!["c2", "c1"]
+    );
+    assert_eq!(
+        store.messages("c2").expect("wal messages")[0].text,
+        "Uncheckpointed message"
+    );
+
+    store
+        .save_chat(
+            &ChatRecord {
+                id: "c3".to_string(),
+                title: "After WAL".to_string(),
+                updated_at: 1_700_000_300_000,
+            },
+            &[],
+        )
+        .expect("save c3");
+    assert_eq!(store.all_chats().expect("re-read").len(), 3);
+}
+
+#[test]
+fn tasks_and_chats_migration_safety_refuses_bad_files() {
+    let dir = TempDir::new("tasks_chats_safety");
+
+    let bad_v1 = dir.path("bad_tasks_v1.db");
+    {
+        let conn = Connection::open(&bad_v1).expect("create");
+        conn.execute_batch("CREATE TABLE tasks (id INTEGER PRIMARY KEY); PRAGMA user_version = 1;")
+            .expect("setup");
+    }
+    let before = fs::read(&bad_v1).expect("read");
+    let err = TasksStore::open(&bad_v1).err().expect("must fail");
+    assert!(matches!(err, StoreError::SchemaMismatch { .. }));
+    assert_eq!(fs::read(&bad_v1).expect("after"), before);
+
+    let bad_chats = dir.path("bad_chats.db");
+    {
+        let conn = Connection::open(&bad_chats).expect("create");
+        conn.execute_batch(
+            "CREATE TABLE chats (id TEXT PRIMARY KEY, title TEXT NOT NULL, updatedAt INTEGER NOT NULL); \
+             PRAGMA user_version = 1;",
+        )
+        .expect("setup");
+    }
+    let before_chats = fs::read(&bad_chats).expect("read");
+    let err = ChatsStore::open(&bad_chats).err().expect("must fail");
+    assert!(matches!(err, StoreError::SchemaMismatch { .. }));
+    assert_eq!(fs::read(&bad_chats).expect("after"), before_chats);
 }

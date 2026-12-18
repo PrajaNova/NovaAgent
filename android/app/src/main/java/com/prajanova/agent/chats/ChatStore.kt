@@ -1,10 +1,33 @@
 package com.prajanova.agent.chats
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import uniffi.nova_ffi.ChatRecord
+import uniffi.nova_ffi.ChatsStore
+import uniffi.nova_ffi.MessageRecord
+
+data class ChatEntity(
+    val id: String,
+    val title: String,
+    val updatedAt: Long,
+)
+
+data class MessageEntity(
+    val chatId: String,
+    val position: Int,
+    val fromUser: Boolean,
+    val text: String,
+    val attachment: String? = null,
+    val fromFile: Boolean = false,
+)
 
 /** One persisted message in a saved chat. */
 data class ChatMessage(
@@ -15,25 +38,32 @@ data class ChatMessage(
 )
 
 /**
- * Persists chats and their messages in Room. Best effort: read/write failures are logged and
- * never crash the chat.
+ * Persists chats and their messages in SQLite via `nova-store`. Best effort: read/write failures
+ * are logged and never crash the chat.
  */
 class ChatStore(
-    private val dao: ChatDao,
+    private val store: ChatsStore,
     private val clock: () -> Long,
     private val log: (String) -> Unit = {},
 ) {
     private val deletedIds = HashSet<String>()
     private val writeLock = Mutex()
+    private val changes = MutableStateFlow(0L)
 
-    val chats: Flow<List<ChatEntity>> = dao.observeChats().catch { e ->
-        if (e is CancellationException) throw e
-        log("observe chats failed: $e")
-        emit(emptyList())
-    }
+    val chats: Flow<List<ChatEntity>> = changes
+        .map {
+            withContext(Dispatchers.IO) { store.allChats().map { it.toEntity() } }
+        }
+        .catch { e ->
+            if (e is CancellationException) throw e
+            log("observe chats failed: $e")
+            emit(emptyList())
+        }
 
     suspend fun messages(id: String): List<MessageEntity> = try {
-        dao.messages(id)
+        withContext(Dispatchers.IO) {
+            store.messages(id).map { it.toEntity() }
+        }
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
@@ -42,7 +72,9 @@ class ChatStore(
     }
 
     suspend fun search(q: String): List<ChatEntity> = try {
-        dao.search(q)
+        withContext(Dispatchers.IO) {
+            store.search(q).map { it.toEntity() }
+        }
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
@@ -55,7 +87,7 @@ class ChatStore(
         writeLock.withLock {
             if (id in deletedIds) return
             try {
-                val existing = dao.messages(id)
+                val existing = withContext(Dispatchers.IO) { store.messages(id) }
                 if (existing.size == messages.size && existing.indices.all { i ->
                         val m = existing[i]
                         val next = messages[i]
@@ -68,8 +100,8 @@ class ChatStore(
                     return
                 }
                 val title = titleFrom(messages)
-                val entities = messages.mapIndexed { index, m ->
-                    MessageEntity(
+                val records = messages.mapIndexed { index, m ->
+                    MessageRecord(
                         chatId = id,
                         position = index,
                         fromUser = m.fromUser,
@@ -78,7 +110,13 @@ class ChatStore(
                         fromFile = m.fromFile,
                     )
                 }
-                dao.saveChat(ChatEntity(id = id, title = title, updatedAt = clock()), entities)
+                withContext(Dispatchers.IO) {
+                    store.saveChat(
+                        ChatRecord(id = id, title = title, updatedAt = clock()),
+                        records,
+                    )
+                }
+                changes.update { it + 1 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -91,7 +129,8 @@ class ChatStore(
         writeLock.withLock {
             deletedIds.add(id)
             try {
-                dao.deleteChat(id)
+                withContext(Dispatchers.IO) { store.deleteChat(id) }
+                changes.update { it + 1 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -110,3 +149,16 @@ class ChatStore(
         private val WHITESPACE = Regex("\\s+")
     }
 }
+
+private fun ChatRecord.toEntity(): ChatEntity =
+    ChatEntity(id = id, title = title, updatedAt = updatedAt)
+
+private fun MessageRecord.toEntity(): MessageEntity =
+    MessageEntity(
+        chatId = chatId,
+        position = position,
+        fromUser = fromUser,
+        text = text,
+        attachment = attachment,
+        fromFile = fromFile,
+    )

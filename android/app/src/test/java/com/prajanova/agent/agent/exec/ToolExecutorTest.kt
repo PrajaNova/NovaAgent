@@ -9,7 +9,6 @@ import android.content.IntentFilter
 import android.provider.AlarmClock
 import android.provider.ContactsContract
 import android.provider.Settings
-import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.Configuration
 import androidx.work.WorkManager

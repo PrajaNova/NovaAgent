@@ -6,7 +6,6 @@ import android.content.ComponentName
 import android.content.Intent
 import android.content.IntentFilter
 import android.provider.Settings
-import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.prajanova.agent.agent.ToolCall
 import com.prajanova.agent.agent.ToolRegistry

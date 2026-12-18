@@ -3,7 +3,7 @@ use std::sync::Mutex;
 
 use rusqlite::{params, Connection};
 
-use crate::sqlite::{open_and_init, open_in_memory_and_init, SchemaSpec, StoreError};
+use crate::sqlite::{open_and_init, open_in_memory_and_init, SchemaSpec, StoreError, TableSpec};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NoteRecord {
@@ -14,14 +14,17 @@ pub struct NoteRecord {
 
 const NOTES_SCHEMA: SchemaSpec = SchemaSpec {
     version: 1,
-    table_name: "notes",
-    create_table_sql: "CREATE TABLE IF NOT EXISTS `notes` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `text` TEXT NOT NULL, `createdAt` INTEGER NOT NULL)",
     identity_hash: "6bcca7b57c9f5368d797923b817ab79a",
-    expected_columns: &[
-        ("id", "INTEGER", 1, 1),
-        ("text", "TEXT", 1, 0),
-        ("createdAt", "INTEGER", 1, 0),
-    ],
+    tables: &[TableSpec {
+        name: "notes",
+        create_sql: "CREATE TABLE IF NOT EXISTS `notes` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `text` TEXT NOT NULL, `createdAt` INTEGER NOT NULL)",
+        expected_columns: &[
+            ("id", "INTEGER", 1, 1),
+            ("text", "TEXT", 1, 0),
+            ("createdAt", "INTEGER", 1, 0),
+        ],
+    }],
+    migrate: None,
 };
 
 pub struct NotesStore {

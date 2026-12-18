@@ -14,42 +14,61 @@ import androidx.work.workDataOf
 import com.prajanova.agent.AppGraph
 import java.time.LocalDateTime
 import java.time.ZoneId
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import uniffi.nova_ffi.TaskRecord
+import uniffi.nova_ffi.TasksStore
 
 /**
  * Keeps one alarm per [ScheduledTask], always for its next run. An alarm rather than WorkManager's own delay: a phone
  * left alone overnight holds WorkManager jobs back for hours.
  */
-class TaskScheduler(private val context: Context, private val dao: ScheduledTaskDao, private val clock: () -> LocalDateTime) {
+class TaskScheduler(private val context: Context, private val store: TasksStore, private val clock: () -> LocalDateTime) {
     private val alarms = context.getSystemService(AlarmManager::class.java)
+    private val changes = MutableStateFlow(0L)
 
-    val tasks: Flow<List<ScheduledTask>> = dao.observe()
+    val tasks: Flow<List<ScheduledTask>> = changes.map {
+        withContext(Dispatchers.IO) { store.all().map { it.toScheduledTask() } }
+    }
 
-    suspend fun get(id: Long): ScheduledTask? = dao.get(id)
+    suspend fun get(id: Long): ScheduledTask? = withContext(Dispatchers.IO) {
+        store.get(id)?.toScheduledTask()
+    }
 
     suspend fun add(task: ScheduledTask): Long = withContext(NonCancellable) {
-        val id = dao.insert(task)
+        val id = withContext(Dispatchers.IO) {
+            store.insert(task.request, task.time, task.days, task.enabled)
+        }
+        changes.update { it + 1 }
         arm(task.copy(id = id))
         id
     }
 
     // Closing the caller's screen after the DB write must not cancel updating or cancelling the alarm.
     suspend fun update(task: ScheduledTask) = withContext(NonCancellable) {
-        dao.update(task)
+        withContext(Dispatchers.IO) {
+            store.update(task.id, task.request, task.time, task.days, task.enabled)
+        }
+        changes.update { it + 1 }
         arm(task)
     }
 
     suspend fun setEnabled(id: Long, enabled: Boolean) = withContext(NonCancellable) {
-        dao.setEnabled(id, enabled)
-        dao.get(id)?.let(::arm)
+        withContext(Dispatchers.IO) { store.setEnabled(id, enabled) }
+        changes.update { it + 1 }
+        get(id)?.let(::arm)
     }
 
     suspend fun delete(id: Long) = withContext(NonCancellable) {
-        dao.delete(id)
+        withContext(Dispatchers.IO) { store.delete(id) }
+        changes.update { it + 1 }
         alarms.cancel(alarmIntent(id))
     }
 
@@ -111,3 +130,6 @@ class TaskAlarmReceiver : BroadcastReceiver() {
         }
     }
 }
+
+private fun TaskRecord.toScheduledTask(): ScheduledTask =
+    ScheduledTask(id = id, request = request, time = time, days = days, enabled = enabled)

@@ -3,7 +3,7 @@ use std::sync::Mutex;
 
 use rusqlite::{params, Connection};
 
-use crate::sqlite::{open_and_init, open_in_memory_and_init, SchemaSpec, StoreError};
+use crate::sqlite::{open_and_init, open_in_memory_and_init, SchemaSpec, StoreError, TableSpec};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MemoryRecord {
@@ -14,14 +14,17 @@ pub struct MemoryRecord {
 
 const MEMORY_SCHEMA: SchemaSpec = SchemaSpec {
     version: 1,
-    table_name: "memories",
-    create_table_sql: "CREATE TABLE IF NOT EXISTS `memories` (`key` TEXT NOT NULL, `text` TEXT NOT NULL, `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`key`))",
     identity_hash: "b5e7134b7ef66bfdbc55d6379cde7e41",
-    expected_columns: &[
-        ("key", "TEXT", 1, 1),
-        ("text", "TEXT", 1, 0),
-        ("updatedAt", "INTEGER", 1, 0),
-    ],
+    tables: &[TableSpec {
+        name: "memories",
+        create_sql: "CREATE TABLE IF NOT EXISTS `memories` (`key` TEXT NOT NULL, `text` TEXT NOT NULL, `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`key`))",
+        expected_columns: &[
+            ("key", "TEXT", 1, 1),
+            ("text", "TEXT", 1, 0),
+            ("updatedAt", "INTEGER", 1, 0),
+        ],
+    }],
+    migrate: None,
 };
 
 pub struct MemoryStore {
