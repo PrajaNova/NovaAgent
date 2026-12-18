@@ -130,7 +130,7 @@ private enum class HomeOverlay { None, Sidebar, Search }
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HomeScreen(
-    vm: HomeViewModel,
+    vm: ChatViewModel,
     phoneBrain: PhoneBrainSettings,
     voiceProvider: () -> VoiceController,
     voiceIfCreated: () -> VoiceController? = { null },

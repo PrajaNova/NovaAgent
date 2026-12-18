@@ -121,10 +121,10 @@ class BubbleControllerTest {
     }
 
     @Test fun negativeAnswersKeepTheirSign() {
-        assertEquals("minus 4", BubbleController.spokenNumber("Minus 4 Calculation result"))
-        assertEquals("minus 4", BubbleController.spokenNumber("\u22124"))
-        assertEquals("12.5", BubbleController.spokenNumber("Calculator input field 12.5"))
-        assertEquals(null, BubbleController.spokenNumber("Calculator input field 7 Divided by 0"))
+        assertEquals("minus 4", ScreenCommandRunner.spokenNumber("Minus 4 Calculation result"))
+        assertEquals("minus 4", ScreenCommandRunner.spokenNumber("\u22124"))
+        assertEquals("12.5", ScreenCommandRunner.spokenNumber("Calculator input field 12.5"))
+        assertEquals(null, ScreenCommandRunner.spokenNumber("Calculator input field 7 Divided by 0"))
     }
 
     @Test fun theSecondVideoIsTheSecondWideCard() {

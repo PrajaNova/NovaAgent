@@ -40,7 +40,7 @@ import com.prajanova.agent.platform.apps.AppActions
 import com.prajanova.agent.platform.apps.AppEntry
 
 @OptIn(ExperimentalCoroutinesApi::class)
-class HomeViewModelAttachTest {
+class ChatViewModelAttachTest {
     private class InMemoryPrefs : DataStore<Preferences> {
         private val state = MutableStateFlow(emptyPreferences())
         private val mutex = Mutex()
@@ -96,15 +96,15 @@ class HomeViewModelAttachTest {
     @Before fun setUp() { Dispatchers.setMain(dispatcher) }
     @After fun tearDown() { Dispatchers.resetMain() }
 
-    private fun TestScope.vm(): HomeViewModel {
-        return HomeViewModel(
+    private fun TestScope.vm(): ChatViewModel {
+        return ChatViewModel(
             SettingsRepository(InMemoryPrefs()), NoSteps, engine,
             compute = dispatcher, io = dispatcher, uptimeMs = { testScheduler.currentTime }, attachments = store,
         ).also { runCurrent() }
     }
 
-    private fun TestScope.say(vm: HomeViewModel, text: String) { vm.submitVoice(text); runCurrent() }
-    private fun TestScope.attach(vm: HomeViewModel, uri: String) { vm.attach(uri); runCurrent() }
+    private fun TestScope.say(vm: ChatViewModel, text: String) { vm.submitVoice(text); runCurrent() }
+    private fun TestScope.attach(vm: ChatViewModel, uri: String) { vm.attach(uri); runCurrent() }
 
     @Test fun summariseSendsTheFileAndLaterQuestionsStayOnIt() = runTest(dispatcher) {
         val vm = vm()

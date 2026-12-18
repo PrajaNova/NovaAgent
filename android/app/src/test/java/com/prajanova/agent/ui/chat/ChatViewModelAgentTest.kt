@@ -59,7 +59,7 @@ import com.prajanova.agent.core.FakeEngine
 import com.prajanova.agent.voice.PERMISSION_ARM_MS
 
 @OptIn(ExperimentalCoroutinesApi::class)
-class HomeViewModelAgentTest {
+class ChatViewModelAgentTest {
 
     private class InMemoryPrefs : DataStore<Preferences> {
         private val state = MutableStateFlow(emptyPreferences())
@@ -169,8 +169,8 @@ class HomeViewModelAgentTest {
         mainDispatcher: kotlinx.coroutines.CoroutineDispatcher = dispatcher,
         computeDispatcher: kotlinx.coroutines.CoroutineDispatcher = mainDispatcher,
         parseMarkdown: (String) -> List<MdBlock> = Markdown::parse,
-    ): HomeViewModel {
-        val vm = HomeViewModel(
+    ): ChatViewModel {
+        val vm = ChatViewModel(
             settingsRepository = settings,
             toolExecutor = executor,
             engine = engine,
@@ -184,17 +184,17 @@ class HomeViewModelAgentTest {
         return vm
     }
 
-    private fun TestScope.confirmTool(vm: HomeViewModel, turnId: Long) {
+    private fun TestScope.confirmTool(vm: ChatViewModel, turnId: Long) {
         advanceTimeBy(PERMISSION_ARM_MS)
         vm.onConfirm(turnId)
     }
 
-    private fun TestScope.pickToolContact(vm: HomeViewModel, turnId: Long, option: ContactOption) {
+    private fun TestScope.pickToolContact(vm: ChatViewModel, turnId: Long, option: ContactOption) {
         advanceTimeBy(PERMISSION_ARM_MS)
         vm.onPickContact(turnId, option)
     }
 
-    private fun TestScope.cancelTool(vm: HomeViewModel, turnId: Long) {
+    private fun TestScope.cancelTool(vm: ChatViewModel, turnId: Long) {
         advanceTimeBy(PERMISSION_ARM_MS)
         vm.onCancelCard(turnId)
     }
@@ -700,10 +700,10 @@ class HomeViewModelAgentTest {
 
     // ---- Stage 2: streaming agent turns ----
 
-    private fun HomeViewModel.cardOf(turnId: Long): AgentCard =
+    private fun ChatViewModel.cardOf(turnId: Long): AgentCard =
         (state.value.thread.last { it is ThreadItem.AgentItem && it.turnId == turnId } as ThreadItem.AgentItem).card
 
-    private fun TestScope.send(vm: HomeViewModel, text: String): Long {
+    private fun TestScope.send(vm: ChatViewModel, text: String): Long {
         vm.onQueryChange(text); runCurrent()
         vm.onSubmit(); runCurrent()
         return vm.state.value.thread.last().turnId
@@ -715,7 +715,7 @@ class HomeViewModelAgentTest {
         val turn = send(vm, "hi nova")
         script.send(TurnEvent.TextDelta("Hel")); runCurrent()
         script.send(TurnEvent.TextDelta("lo")); runCurrent()
-        advanceTimeBy(HomeViewModel.MARKDOWN_THROTTLE_MS); runCurrent()
+        advanceTimeBy(ChatViewModel.MARKDOWN_THROTTLE_MS); runCurrent()
         val card = vm.cardOf(turn) as AgentCard.Stream
         assertEquals("Hello", card.text)
         assertTrue(card.running)
@@ -1201,7 +1201,7 @@ class HomeViewModelAgentTest {
         for (i in 1 until parseTimesMs.size) {
             assertTrue(
                 "Expected >= 100ms between parses, got ${parseTimesMs[i] - parseTimesMs[i - 1]}",
-                parseTimesMs[i] - parseTimesMs[i - 1] >= HomeViewModel.MARKDOWN_THROTTLE_MS,
+                parseTimesMs[i] - parseTimesMs[i - 1] >= ChatViewModel.MARKDOWN_THROTTLE_MS,
             )
         }
 

@@ -61,7 +61,7 @@ import com.prajanova.agent.voice.PERMISSION_ARM_MS
 import com.prajanova.agent.ui.talk.TalkUi
 
 @OptIn(ExperimentalCoroutinesApi::class)
-class HomeViewModelVoiceTest {
+class ChatViewModelVoiceTest {
 
     private class InMemoryPrefs : DataStore<Preferences> {
         private val state = MutableStateFlow(emptyPreferences())
@@ -125,8 +125,8 @@ class HomeViewModelVoiceTest {
         tempDir.deleteRecursively()
     }
 
-    private fun TestScope.vm(): HomeViewModel {
-        val vm = HomeViewModel(
+    private fun TestScope.vm(): ChatViewModel {
+        val vm = ChatViewModel(
             settingsRepository = SettingsRepository(InMemoryPrefs()),
             toolExecutor = executor,
             engine = engine,
@@ -153,7 +153,7 @@ class HomeViewModelVoiceTest {
     }
 
     private fun TestScope.wireVoice(
-        vm: HomeViewModel,
+        vm: ChatViewModel,
         transcript: () -> String,
         spoken: MutableList<String>,
         mic: FakeMic,

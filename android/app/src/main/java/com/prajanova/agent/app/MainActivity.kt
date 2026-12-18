@@ -31,7 +31,7 @@ import com.prajanova.agent.core.Theme
 import com.prajanova.agent.ui.chat.openManageAllFiles
 import com.prajanova.agent.ui.chat.AgentCard
 import com.prajanova.agent.ui.chat.HomeScreen
-import com.prajanova.agent.ui.chat.HomeViewModel
+import com.prajanova.agent.ui.chat.ChatViewModel
 import com.prajanova.agent.ui.chat.ThreadItem
 import com.prajanova.agent.ui.library.AssistantsScreen
 import com.prajanova.agent.ui.library.LibraryContent
@@ -62,7 +62,7 @@ import com.prajanova.agent.core.ScheduledTask
 import com.prajanova.agent.ui.chat.VoiceSettings
 
 class MainActivity : ComponentActivity() {
-    private val vm: HomeViewModel by viewModels { HomeViewModel.Factory }
+    private val vm: ChatViewModel by viewModels { ChatViewModel.Factory }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

@@ -45,7 +45,7 @@ import com.prajanova.agent.platform.apps.AppEntry
 import com.prajanova.agent.platform.apps.AppRepository
 
 @OptIn(ExperimentalCoroutinesApi::class)
-class HomeViewModelTest {
+class ChatViewModelTest {
 
     private class InMemoryPrefs : DataStore<Preferences> {
         private val state = MutableStateFlow(emptyPreferences())
@@ -110,8 +110,8 @@ class HomeViewModelTest {
     private var defaultModelUses = 0
     private var useDefaultModelImpl: suspend () -> Unit = { defaultModelUses++ }
 
-    private fun TestScope.vm(): HomeViewModel {
-        val vm = HomeViewModel(
+    private fun TestScope.vm(): ChatViewModel {
+        val vm = ChatViewModel(
             settings,
             StubExecutor(),
             engine = engine,
@@ -191,7 +191,7 @@ class HomeViewModelTest {
             override suspend fun cancel(turnId: Long) = Unit
         }
         val switchGate = CompletableDeferred<Unit>()
-        val vm = HomeViewModel(
+        val vm = ChatViewModel(
             settings,
             StubExecutor(),
             engine = engine,
@@ -236,7 +236,7 @@ class HomeViewModelTest {
             override suspend fun cancel(turnId: Long) = Unit
         }
         val switchGate = CompletableDeferred<Unit>()
-        val vm = HomeViewModel(
+        val vm = ChatViewModel(
             settings,
             StubExecutor(),
             engine = engine,
@@ -270,7 +270,7 @@ class HomeViewModelTest {
 
     @Test fun stateEmitsBeforePhoneBrainMissingWithoutFlashingNudge() = runTest(dispatcher) {
         val gate = CompletableDeferred<Unit>()
-        val vm = HomeViewModel(
+        val vm = ChatViewModel(
             settings,
             StubExecutor(),
             engine = StubEngine(router),

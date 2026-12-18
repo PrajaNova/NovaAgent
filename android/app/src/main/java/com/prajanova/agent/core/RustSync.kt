@@ -2,6 +2,7 @@ package com.prajanova.agent.core
 
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ExecutionException
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -72,34 +73,17 @@ internal class RustSync {
             val sync = current.get()
             val result = CompletableFuture<T>()
             registerFuture?.invoke(result)
-            val job = if (dispatcher != null) {
-                scope.launch(dispatcher) {
-                    try {
-                        val value = block()
-                        sync?.park(-1)
-                        result.complete(value)
+            val job = scope.launch(dispatcher ?: EmptyCoroutineContext) {
+                try {
+                    val value = block()
+                    sync?.park(-1)
+                    result.complete(value)
+                    sync?.awaitIdle()
+                } catch (t: Throwable) {
+                    sync?.park(-1)
+                    result.completeExceptionally(t)
+                    if (!cancelled() && t !is CancellationException) {
                         sync?.awaitIdle()
-                    } catch (t: Throwable) {
-                        sync?.park(-1)
-                        result.completeExceptionally(t)
-                        if (!cancelled() && t !is CancellationException) {
-                            sync?.awaitIdle()
-                        }
-                    }
-                }
-            } else {
-                scope.launch {
-                    try {
-                        val value = block()
-                        sync?.park(-1)
-                        result.complete(value)
-                        sync?.awaitIdle()
-                    } catch (t: Throwable) {
-                        sync?.park(-1)
-                        result.completeExceptionally(t)
-                        if (!cancelled() && t !is CancellationException) {
-                            sync?.awaitIdle()
-                        }
                     }
                 }
             }
