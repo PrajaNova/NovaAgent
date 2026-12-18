@@ -55,7 +55,7 @@ class PageFetcher(private val client: OkHttpClient) {
                 .connectTimeout(5, TimeUnit.SECONDS)
                 .readTimeout(8, TimeUnit.SECONDS)
                 .callTimeout(15, TimeUnit.SECONDS)
-                .connectionSpecs(listOf(ConnectionSpec.MODERN_TLS, ConnectionSpec.CLEARTEXT))
+                .connectionSpecs(listOf(ConnectionSpec.MODERN_TLS))
                 .addNetworkInterceptor(BlockInternalHosts)
                 .build()
             return PageFetcher(client)
@@ -70,6 +70,12 @@ private object BlockInternalHosts : Interceptor {
         if (isBlockedHost(host)) throw IOException("blocked host")
         return chain.proceed(chain.request())
     }
+}
+
+/** Upgrades `http://` to `https://` because cleartext is disabled on Android. */
+fun upgradeToHttps(url: String): String {
+    val u = url.trim().toHttpUrlOrNull() ?: return url.trim()
+    return if (u.scheme == "http") u.newBuilder().scheme("https").build().toString() else u.toString()
 }
 
 /** Null when [url] is a fetchable public http(s) URL; otherwise the reason it is refused. */

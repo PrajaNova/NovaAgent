@@ -415,9 +415,8 @@ class BubbleController(
         reading: ScreenReading.Outline,
     ) {
         val editables = reading.lines.filter { it.node.editable && !it.node.password }
-        val directBox = editables.firstOrNull { it.node.focused && isSearchLike(it) }
+        val directBox = editables.firstOrNull { it.node.focused && isSearchNamed(it) }
             ?: editables.firstOrNull { isSearchNamed(it) }
-            ?: beforeClear(reading)?.takeIf { it.node.editable }
         if (directBox != null) {
             val ok = withContext(compute) { screen.type(directBox.id, cmd.query) && screen.submit(directBox.id) }
             trace("cmd=Search result=direct($ok)")
@@ -666,11 +665,9 @@ class BubbleController(
     private fun beforeClear(reading: ScreenReading.Outline): OutlineLine? = reading.lines.zipWithNext()
         .firstOrNull { (a, b) -> a.tappable && a.name.isNotEmpty() && !a.node.password && b.name.startsWith("clear", ignoreCase = true) }?.first
 
-    private fun isSearchLike(line: OutlineLine): Boolean =
-        isSearchNamed(line) || line.tapText.contains("search", ignoreCase = true)
-
     private fun isSearchNamed(line: OutlineLine): Boolean =
-        line.name.contains("search", ignoreCase = true) || line.node.hint?.contains("search", ignoreCase = true) == true
+        line.node.desc?.contains("search", ignoreCase = true) == true ||
+            line.node.hint?.contains("search", ignoreCase = true) == true
 
     private fun ScreenRect.toOutline(strong: Boolean): Outline? =
         if (right > left && bottom > top) Outline(this, strong) else null

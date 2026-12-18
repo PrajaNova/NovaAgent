@@ -72,6 +72,10 @@
             </intent-filter>
         </receiver>
 
+        <receiver
+            android:name=".notes.ReminderReceiver"
+            android:exported="false" />
+
         <service
             android:name=".agent.TurnService"
             android:exported="false"

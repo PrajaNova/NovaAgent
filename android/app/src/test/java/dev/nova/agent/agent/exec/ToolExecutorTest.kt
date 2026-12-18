@@ -1,6 +1,7 @@
 package dev.nova.agent.agent.exec
 
 import android.Manifest
+import android.app.AlarmManager
 import android.app.Application
 import android.content.ComponentName
 import android.content.Intent
@@ -33,6 +34,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.runTest
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -85,7 +88,7 @@ class ToolExecutorTest {
             contacts = ContactResolver(app),
             system = SystemActions(app),
             notes = notes,
-            reminders = { ReminderScheduler(WorkManager.getInstance(app)) },
+            reminders = { ReminderScheduler(app, WorkManager.getInstance(app)) },
             io = Dispatchers.Unconfined,
             // Offline: a blank token means web_search never touches the network (it reports it isn't set up).
             search = BraveSearch("", OkHttpClient(), "https://example.invalid/".toHttpUrl()),
@@ -264,7 +267,33 @@ class ToolExecutorTest {
         shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
         val s = one("remind", "text" to "x", "at" to "2026-12-14T18:00") as Ready
         exec.runAll(listOf(s))
-        assertEquals(1, WorkManager.getInstance(app).getWorkInfosByTag(ReminderScheduler.TAG).get().size)
+        assertEquals(1, shadowOf(app.getSystemService(AlarmManager::class.java)).scheduledAlarms.size)
+    }
+
+    @Test fun webSearchDefersQueryUntilRun() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            server.enqueue(MockResponse().setBody("""{"web":{"results":[{"title":"T","url":"https://e.com","description":"S"}]}}"""))
+            val searchExec = ToolExecutor(
+                context = app,
+                registry = ToolRegistry(),
+                apps = AppRepository(FakeAppSource(emptyList()), CoroutineScope(Dispatchers.Unconfined), Dispatchers.Unconfined),
+                appActions = actions,
+                contacts = ContactResolver(app),
+                system = SystemActions(app),
+                notes = notes,
+                reminders = { ReminderScheduler(app, WorkManager.getInstance(app)) },
+                io = Dispatchers.Unconfined,
+                search = BraveSearch("tok", OkHttpClient(), server.url("/")),
+            )
+            val step = searchExec.prepare(listOf(ToolCall("web_search", mapOf("query" to "cats"))), now).single() as Ready
+            assertEquals(0, server.requestCount)
+            searchExec.runAll(listOf(step))
+            assertEquals(1, server.requestCount)
+        } finally {
+            server.shutdown()
+        }
     }
 
     @Test fun navigateFallsBackToGeo() = runTest {

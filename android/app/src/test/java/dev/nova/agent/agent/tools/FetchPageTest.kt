@@ -20,6 +20,11 @@ class FetchPageTest {
         assertNull(urlBlockReason("http://news.example.co.uk/a/b?q=1"))
     }
 
+    @Test fun upgradesHttpToHttps() {
+        assertEquals("https://example.com/page?a=1", upgradeToHttps("http://example.com/page?a=1"))
+        assertEquals("https://example.com/page", upgradeToHttps("https://example.com/page"))
+    }
+
     @Test fun blocksLocalAndPrivateHosts() {
         for (u in listOf(
             "http://localhost/x",

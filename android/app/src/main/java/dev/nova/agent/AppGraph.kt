@@ -251,6 +251,7 @@ object AppGraph {
 
     /** Engine and phone-brain work; off the main thread. */
     private val agentScope = CoroutineScope(SupervisorJob() + Dispatchers.Default + agentExceptionHandler)
+    internal val bgScope: CoroutineScope get() = agentScope
 
     /** Encrypted secrets (Hugging Face tokens). Built in [init] so retired entries are cleared. */
     lateinit var secretStore: SecretStore
@@ -487,7 +488,7 @@ object AppGraph {
                 .build().dao(),
             clock = { LocalDateTime.now() },
         )
-        schedulerFactory = lazy { ReminderScheduler(WorkManager.getInstance(app)) }
+        schedulerFactory = lazy { ReminderScheduler(app, WorkManager.getInstance(app)) }
         modelManagerFactory = lazy { ModelManager(app, modelHttp, Dispatchers.IO, requireHttps = true) }
         modelRegistry = ModelRegistry(app.phoneBrainModelsDataStore, secretStore)
         llmModelsFactory = lazy {
@@ -516,14 +517,15 @@ object AppGraph {
         synchronized(slotLock) {
             slot = null
             slotFactory = {
+                val llm = LiteRtLlm(
+                    LiteRtEngineFactory(File(app.cacheDir, "litertlm"), app.applicationInfo.nativeLibraryDir, llmNative),
+                    llmNative,
+                    options = ::brainOptions,
+                    npuSoc = NpuSupport.socFor(Build.SOC_MODEL),
+                )
                 ModelSlot(
                     modelFile = { llmModels.readyFile(modelRegistry.active.first().id) },
-                    llm = LiteRtLlm(
-                        LiteRtEngineFactory(File(app.cacheDir, "litertlm"), app.applicationInfo.nativeLibraryDir, llmNative),
-                        llmNative,
-                        options = ::brainOptions,
-                        npuSoc = NpuSupport.socFor(Build.SOC_MODEL),
-                    ),
+                    llm = llm,
                     scope = agentScope,
                     foreground = appForeground, // read under slotLock (the getter holds it)
                     gate = { file ->
@@ -531,7 +533,7 @@ object AppGraph {
                             ?: modelRegistry.active.first()
                         memoryGate.check(model, file, brainOptions().contextTokens)
                     },
-                    afterFirstReply = { file -> recordPssPeak(file) },
+                    afterFirstReply = { file -> if (!llm.unloading) recordPssPeak(file) },
                 )
             }
         }

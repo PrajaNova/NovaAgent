@@ -176,6 +176,7 @@ object ToolTexts {
     fun fileSaved(displayName: String, location: String, path: String) =
         "Saved $displayName to $location. To open it, use open_file with path $path"
     const val FETCH_FAILED = "Couldn't load that page"
+    const val HTTPS_ONLY = "Only https pages can be read"
     fun fetchDesc(url: String) = "Read $url"
     fun calendarDesc(range: dev.nova.agent.agent.tools.CalRange) = "Check ${calendarWhen(range).second} calendar"
     fun noEvents(range: dev.nova.agent.agent.tools.CalRange) = "Nothing on your calendar ${calendarWhen(range).first}"

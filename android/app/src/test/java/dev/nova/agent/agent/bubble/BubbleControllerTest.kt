@@ -92,6 +92,13 @@ class BubbleControllerTest {
         assertEquals(listOf("tap 1"), log)
     }
 
+    @Test fun searchNeverPressesEnterInFocusedMessageBoxWithSearchText() = runTest(main) {
+        nodes = listOf(button("Search"), input(text = "search results attached", focused = true))
+        bubble().submitFromVoice("search lofi")
+        advanceTimeBy(10_000); runCurrent()
+        assertEquals(listOf("tap 1"), log)
+    }
+
     @Test fun backWorksOnUnreadableScreensAndGoodbyeNeverCloses() = runTest(main) {
         bubble().submitFromVoice("go back"); runCurrent()
         assertEquals(listOf("back"), log)

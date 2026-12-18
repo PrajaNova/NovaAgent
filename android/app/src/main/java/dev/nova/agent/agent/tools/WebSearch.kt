@@ -24,12 +24,13 @@ object WebSearch : AgentTool {
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
         val q = call.args.getValue("query")
-        val text = when (val r = withContext(env.io) { env.search.search(q) }) {
-            is SearchResult.Hits -> formatWebResults(r.results)
-            SearchResult.None -> ToolTexts.NO_RESULTS
-            SearchResult.NotConfigured -> ToolTexts.SEARCH_NOT_SET_UP
+        return PreparedStep.Ready(ToolTexts.searchDesc(q), needsConfirm = false) {
+            when (val r = withContext(env.io) { env.search.search(q) }) {
+                is SearchResult.Hits -> formatWebResults(r.results)
+                SearchResult.None -> ToolTexts.NO_RESULTS
+                SearchResult.NotConfigured -> ToolTexts.SEARCH_NOT_SET_UP
+            }
         }
-        return PreparedStep.Ready(ToolTexts.searchDesc(q), needsConfirm = false) { text }
     }
 }
 

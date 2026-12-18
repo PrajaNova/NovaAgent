@@ -463,4 +463,29 @@ class LiteRtLlmTest {
         }
         assertTrue(factory.engines.single().requests.isEmpty())
     }
+
+    @Test
+    fun loadRefusesWhileWedgedEngineIsStillClosing() = runTest {
+        val factory = FakeEngineFactory()
+        val llm = llm(factory)
+        llm.load(model)
+        val engine = factory.engines.single()
+        engine.idle = kotlinx.coroutines.CompletableDeferred()
+        engine.wedged = true
+
+        llm.unload()
+        val error = runCatching { llm.load(model) }.exceptionOrNull()
+
+        assertTrue("$error", error is LlmError.LoadFailed)
+        assertEquals(1, factory.engines.size)
+        assertFalse(llm.loaded)
+
+        engine.idle.complete(Unit)
+        runCurrent()
+        assertTrue(engine.closed)
+
+        llm.load(model)
+        assertEquals(2, factory.engines.size)
+        assertTrue(llm.loaded)
+    }
 }

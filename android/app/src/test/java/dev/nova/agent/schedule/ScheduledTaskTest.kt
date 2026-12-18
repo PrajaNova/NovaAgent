@@ -2,8 +2,14 @@ package dev.nova.agent.schedule
 
 import android.app.AlarmManager
 import android.app.Application
+import android.content.Intent
+import android.net.Uri
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import androidx.work.Configuration
+import androidx.work.WorkManager
+import androidx.work.testing.WorkManagerTestInitHelper
+import dev.nova.agent.AppGraph
 import dev.nova.agent.agent.PhoneTurns
 import dev.nova.agent.agent.ToolCall
 import dev.nova.agent.agent.TurnEvent
@@ -55,6 +61,32 @@ class ScheduledTaskTest {
         s.delete(s.tasks.first().first { it.request == "news" }.id)
         assertEquals(1, alarms.scheduledAlarms.size)
         db.close()
+    }
+
+    @Test fun receiverReArmsAlarmsOnBootAndRun() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        WorkManagerTestInitHelper.initializeTestWorkManager(app, Configuration.Builder().build())
+        val id = AppGraph.taskScheduler.add(ScheduledTask(request = "briefing", time = "07:00", days = "daily"))
+        val alarms = shadowOf(app.getSystemService(AlarmManager::class.java))
+        alarms.scheduledAlarms.clear()
+
+        TaskAlarmReceiver().onReceive(app, Intent(Intent.ACTION_BOOT_COMPLETED))
+        val deadline = System.currentTimeMillis() + 3_000L
+        while (alarms.scheduledAlarms.isEmpty() && System.currentTimeMillis() < deadline) Thread.sleep(20)
+        assertEquals(1, alarms.scheduledAlarms.size)
+
+        alarms.scheduledAlarms.clear()
+        TaskAlarmReceiver().onReceive(app, Intent(TaskScheduler.ACTION_RUN).setData(Uri.parse("nova-task:$id")))
+        val wm = WorkManager.getInstance(app)
+        val deadline2 = System.currentTimeMillis() + 3_000L
+        while ((alarms.scheduledAlarms.isEmpty() || wm.getWorkInfosForUniqueWork("task_$id").get().isEmpty()) &&
+            System.currentTimeMillis() < deadline2
+        ) {
+            Thread.sleep(20)
+        }
+        assertEquals(1, alarms.scheduledAlarms.size)
+        assertTrue(wm.getWorkInfosForUniqueWork("task_$id").get().isNotEmpty())
+        AppGraph.taskScheduler.delete(id)
     }
 
     private class FakeTools(val needsConfirm: Boolean = false) : StepExecutor {

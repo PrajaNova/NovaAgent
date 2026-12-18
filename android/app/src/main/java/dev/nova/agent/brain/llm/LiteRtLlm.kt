@@ -28,6 +28,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
@@ -112,13 +113,22 @@ class LiteRtLlm(
     @Volatile private var contextTokens = LlmOptions.DEFAULT_CONTEXT_TOKENS
     private val genLock = Mutex()
     private val closer = CoroutineScope(SupervisorJob() + native)
+    @Volatile private var closing: Job? = null
 
     override val loaded: Boolean get() = engine != null
     override val backend: String get() = active?.name ?: "none"
     override val needsReload: Boolean get() = engine?.wedged == true
+    val unloading: Boolean get() = closing?.isActive == true
 
     override suspend fun load(file: File) = withContext(native) {
         if (engine != null) return@withContext
+        val pending = closing
+        if (pending != null && pending.isActive) {
+            withTimeoutOrNull(UNLOAD_IDLE_TIMEOUT_MS) { pending.join() }
+            if (pending.isActive) {
+                throw LlmError.LoadFailed(backend, IllegalStateException("previous model still stopping"))
+            }
+        }
         if (!file.isFile) throw LlmError.NotDownloaded()
         var failure: Throwable? = null
         val opts = options()
@@ -192,7 +202,9 @@ class LiteRtLlm(
         val e = engine ?: return
         engine = null
         active = null
-        closer.launch {
+        val prev = closing
+        closing = closer.launch {
+            prev?.join()
             if (!e.awaitIdle(UNLOAD_IDLE_TIMEOUT_MS)) {
                 log("Phone brain: engine still generating ${UNLOAD_IDLE_TIMEOUT_MS} ms after unload; closing it when it stops")
                 e.awaitIdle(Long.MAX_VALUE)

@@ -17,6 +17,7 @@ import java.time.ZoneId
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
@@ -97,8 +98,16 @@ class TaskScheduler(private val context: Context, private val dao: ScheduledTask
 /** Starts a due task. Also receives boot and clock changes, after which every alarm is set again. */
 class TaskAlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != TaskScheduler.ACTION_RUN) return AppGraph.armTasks()
-        val id = intent.data?.schemeSpecificPart?.toLongOrNull() ?: return
-        AppGraph.taskScheduler.runNow(id)
+        val run = intent.action == TaskScheduler.ACTION_RUN
+        val id = if (run) intent.data?.schemeSpecificPart?.toLongOrNull() ?: return else null
+        val pending = goAsync()
+        AppGraph.bgScope.launch {
+            try {
+                AppGraph.taskScheduler.armAll()
+                if (id != null) AppGraph.taskScheduler.runNow(id)
+            } finally {
+                pending.finish()
+            }
+        }
     }
 }

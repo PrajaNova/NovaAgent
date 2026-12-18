@@ -24,15 +24,16 @@ object FetchPage : AgentTool {
     )
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
-        val url = call.args.getValue("url")
-        urlBlockReason(url)?.let { reason ->
-            return PreparedStep.Ready(ToolTexts.fetchDesc(url), needsConfirm = false) { reason }
+        val rawUrl = call.args.getValue("url")
+        urlBlockReason(rawUrl)?.let { reason ->
+            return PreparedStep.Ready(ToolTexts.fetchDesc(rawUrl), needsConfirm = false) { reason }
         }
+        val url = upgradeToHttps(rawUrl)
         return PreparedStep.Ready(ToolTexts.fetchDesc(url), needsConfirm = false) {
             when (val r = withContext(env.io) { env.pageFetcher.fetch(url) }) {
                 is FetchResult.Text -> formatPage(url, r.content, r.truncated)
                 is FetchResult.Blocked -> r.reason
-                FetchResult.Failed -> ToolTexts.FETCH_FAILED
+                FetchResult.Failed -> if (rawUrl.trim().startsWith("http://", ignoreCase = true)) ToolTexts.HTTPS_ONLY else ToolTexts.FETCH_FAILED
             }
         }
     }
