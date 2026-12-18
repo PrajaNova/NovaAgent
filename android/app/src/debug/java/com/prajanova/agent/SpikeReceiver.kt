@@ -50,6 +50,18 @@ class SpikeReceiver : BroadcastReceiver() {
             CoroutineScope(Dispatchers.Default).launch { contextTest(context.applicationContext, ctx) }
             return
         }
+        intent.getStringExtra("vision")?.let { v ->
+            val vision = v == "on"
+            val pendingVision = goAsync()
+            CoroutineScope(Dispatchers.Default).launch {
+                try {
+                    visionTest(context.applicationContext, vision)
+                } finally {
+                    pendingVision.finish()
+                }
+            }
+            return
+        }
         val mode = "litert"
         val image = intent.getStringExtra("image")
         if (image != null) {
@@ -171,6 +183,31 @@ class SpikeReceiver : BroadcastReceiver() {
                 llm.unload()
                 cache.deleteRecursively()
                 log("END ${mem()}")
+            }
+        }
+    }
+
+    /** `--es vision on|off`: unloads the active model, reloads it in that mode, and logs memory under `NovaBrain`. */
+    private suspend fun visionTest(app: Context, vision: Boolean) {
+        val model = AppGraph.modelRegistry.active.first()
+        val file = AppGraph.llmModels.readyFile(model.id) ?: return Unit.also {
+            Log.w("NovaSpike", "vision=$vision FAIL no model")
+        }
+        val opts = AppGraph.settingsRepository.settings.first().brain.fitting(model.maxContextTokens)
+        AppGraph.modelSlot.evict(ModelSlot.EvictReason.SWITCH) {
+            val thread = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+            val cache = File(app.cacheDir, "litertlm")
+            val llm = LiteRtLlm(
+                LiteRtEngineFactory(cache, app.applicationInfo.nativeLibraryDir, thread),
+                thread,
+                { opts },
+                listOf(LlmBackend.GPU),
+            )
+            try {
+                llm.load(file, vision = vision)
+                AppGraph.logLoadMemory(model.id, llm.sees, opts.contextTokens)
+            } finally {
+                llm.unload()
             }
         }
     }

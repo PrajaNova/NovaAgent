@@ -72,13 +72,15 @@ class FakeEngineFactory(
 ) : LlmEngineFactory {
     val attempts = mutableListOf<LlmBackend>()
     val contexts = mutableListOf<Int>()
+    val visions = mutableListOf<Boolean>()
     val engines = mutableListOf<FakeEngine>()
 
-    override fun create(file: File, backend: LlmBackend, contextTokens: Int): LlmEngine {
+    override fun create(file: File, backend: LlmBackend, contextTokens: Int, vision: Boolean): LlmEngine {
         attempts += backend
         contexts += contextTokens
+        visions += vision
         failures[backend]?.let { throw it }
-        return FakeEngine(backend, script).also { engines += it }
+        return FakeEngine(backend, script).apply { sees = vision }.also { engines += it }
     }
 }
 
@@ -87,9 +89,11 @@ class FakeLlm(
     private val loadMs: Long = 1_000,
     var loadError: Throwable? = null,
     var script: () -> TokenScript = { TokenScript(listOf("Hi", " there")) },
+    var supportsVision: Boolean = true,
 ) : LocalLlm {
     var loads = 0
         private set
+    val loadVisions = mutableListOf<Boolean>()
     var unloads = 0
         private set
     var lastScript: TokenScript? = null
@@ -100,19 +104,27 @@ class FakeLlm(
 
     @Volatile override var loaded: Boolean = false
         private set
+    override var sees: Boolean = false
+        private set
     override var needsReload: Boolean = false
     override val backend: String get() = if (loaded) "GPU" else "none"
+    var closeGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+    var closing: Boolean = false
+        private set
 
-    override suspend fun load(file: File) {
+    override suspend fun load(file: File, vision: Boolean) {
         loads++
+        loadVisions += vision
         delay(loadMs)
         loadError?.let { throw it }
         loadedFile = file
+        sees = vision && supportsVision
         loaded = true
     }
 
     override fun generate(request: LlmRequest): Flow<String> {
         check(loaded) { "not loaded" }
+        if (request.images.isNotEmpty() && !sees) throw LlmError.NoVision()
         requests += request
         return script().also { lastScript = it }.flow()
     }
@@ -120,7 +132,14 @@ class FakeLlm(
     override fun unload() {
         unloads++
         loaded = false
+        sees = false
         needsReload = false
+        if (closeGate != null) closing = true
+    }
+
+    override suspend fun awaitClosed() {
+        closeGate?.await()
+        closing = false
     }
 }
 

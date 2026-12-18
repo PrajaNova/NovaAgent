@@ -81,7 +81,7 @@ interface LlmEngine : AutoCloseable {
  * the backend can't run the model.
  */
 fun interface LlmEngineFactory {
-    fun create(file: File, backend: LlmBackend, contextTokens: Int): LlmEngine
+    fun create(file: File, backend: LlmBackend, contextTokens: Int, vision: Boolean): LlmEngine
 }
 
 /**
@@ -117,17 +117,22 @@ class LiteRtLlm(
 
     override val loaded: Boolean get() = engine != null
     override val backend: String get() = active?.name ?: "none"
+    override val sees: Boolean get() = engine?.sees == true
     override val needsReload: Boolean get() = engine?.wedged == true
     val unloading: Boolean get() = closing?.isActive == true
 
-    override suspend fun load(file: File) = withContext(native) {
-        if (engine != null) return@withContext
-        val pending = closing
-        if (pending != null && pending.isActive) {
+    override suspend fun awaitClosed() {
+        val pending = closing ?: return
+        if (pending.isActive) {
             withTimeoutOrNull(UNLOAD_IDLE_TIMEOUT_MS) { pending.join() }
-            if (pending.isActive) {
-                throw LlmError.LoadFailed(backend, IllegalStateException("previous model still stopping"))
-            }
+        }
+    }
+
+    override suspend fun load(file: File, vision: Boolean) = withContext(native) {
+        if (engine != null) return@withContext
+        awaitClosed()
+        if (closing?.isActive == true) {
+            throw LlmError.LoadFailed(backend, IllegalStateException("previous model still stopping"))
         }
         if (!file.isFile) throw LlmError.NotDownloaded()
         var failure: Throwable? = null
@@ -137,7 +142,7 @@ class LiteRtLlm(
         var failedOn = order.first()
         for (b in order) {
             try {
-                val created = factory.create(file, b, contextTokens)
+                val created = factory.create(file, b, contextTokens, vision)
                 active = b
                 engine = created
                 return@withContext
@@ -234,7 +239,7 @@ class LiteRtEngineFactory(
     private val native: CoroutineDispatcher,
     private val log: (String) -> Unit = { Log.w(TAG, it) },
 ) : LlmEngineFactory {
-    override fun create(file: File, backend: LlmBackend, contextTokens: Int): LlmEngine {
+    override fun create(file: File, backend: LlmBackend, contextTokens: Int, vision: Boolean): LlmEngine {
         val be = when (backend) {
             LlmBackend.NPU -> if (nativeLibraryDir != null) Backend.NPU(nativeLibraryDir) else Backend.NPU()
             LlmBackend.GPU -> Backend.GPU()
@@ -265,7 +270,7 @@ class LiteRtEngineFactory(
             return e
         }
         var sees = false
-        val engine = if (backend == LlmBackend.GPU) {
+        val engine = if (vision && backend == LlmBackend.GPU) {
             try {
                 open(vision = true).also {
                     sees = true

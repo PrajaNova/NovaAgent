@@ -64,4 +64,13 @@ class MemoryGateTest {
         assertEquals(3_000_000_000L + 6_144 * LlmOptions.BYTES_PER_CONTEXT_TOKEN, gate.need(m, 1, 8_192))
         assertEquals(5L, gate.need(m.copy(measuredPeakBytes = 5L), 1, 8_192))
     }
+
+    @Test
+    fun visionNeedUsesVisionPeakOrFallsBackToEstimateNotTextPeak() {
+        val gate = MemoryGate(availBytes = { 0 }, totalBytes = { 0 })
+        val m = gemma.copy(memoryBytes = 3 * gb, measuredPeakBytes = 2 * gb)
+        assertEquals(2 * gb, gate.need(m, 1_000, vision = false))
+        assertEquals(3 * gb, gate.need(m, 1_000, vision = true))
+        assertEquals(4 * gb, gate.need(m.copy(measuredVisionPeakBytes = 4 * gb), 1_000, vision = true))
+    }
 }

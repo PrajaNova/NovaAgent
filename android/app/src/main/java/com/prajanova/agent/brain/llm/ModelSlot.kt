@@ -51,8 +51,9 @@ class ModelSlot(
     foreground: Boolean,
     private val backgroundUnloadMs: Long = BACKGROUND_UNLOAD_MS,
     private val io: CoroutineDispatcher = Dispatchers.IO,
-    private val gate: suspend (File) -> LlmError? = { null },
-    private val afterFirstReply: suspend (File) -> Unit = {},
+    private val gate: suspend (File, Boolean) -> LlmError? = { _, _ -> null },
+    private val onLoaded: suspend (File, Boolean) -> Unit = { _, _ -> },
+    private val afterFirstReply: suspend (File, Boolean) -> Unit = { _, _ -> },
 ) {
     private val jobs = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
     private val lock = Any()
@@ -73,6 +74,7 @@ class ModelSlot(
     private var timerToken = 0L
     private var reloadRequested = false
     private var loadedFile: File? = null
+    private var loadedVision = false
     private var firstReplyPending = false
 
     private val _state = MutableStateFlow<SlotState>(SlotState.Unloaded)
@@ -85,26 +87,28 @@ class ModelSlot(
      */
     fun generate(request: LlmRequest): Flow<String> = flow {
         var retried = false
+        var visionRetried = false
+        val needVision = request.images.isNotEmpty()
         while (true) {
             var emitted = false
             try {
-                leased { model ->
+                leased(needVision = needVision) { model ->
                     model.generate(request).collect {
                         emitted = true
                         emit(it)
                     }
                 }
-                val firstFile = synchronized(lock) {
+                val first = synchronized(lock) {
                     if (firstReplyPending) {
                         firstReplyPending = false
-                        loadedFile
+                        loadedFile?.let { it to loadedVision }
                     } else {
                         null
                     }
                 }
-                if (firstFile != null) {
+                if (first != null) {
                     try {
-                        withContext(io) { afterFirstReply(firstFile) }
+                        withContext(io) { afterFirstReply(first.first, first.second) }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Throwable) {
@@ -114,6 +118,9 @@ class ModelSlot(
             } catch (e: LlmError.GenerationFailed) {
                 if (emitted || retried || !llm.needsReload || e.cause is Evicted) throw e
                 retried = true
+            } catch (e: LlmError.NoVision) {
+                if (emitted || visionRetried || !needVision || synchronized(lock) { loadedVision }) throw e
+                visionRetried = true
             }
         }
     }
@@ -123,14 +130,14 @@ class ModelSlot(
      * [LlmError.GenerationFailed] (the caller's own job stays active and shows a card); a cancelled
      * caller or a downstream abort (`first()`) stays a plain cancellation.
      */
-    private suspend fun leased(block: suspend (LocalLlm) -> Unit) {
+    private suspend fun leased(needVision: Boolean = false, block: suspend (LocalLlm) -> Unit) {
         val gen = Generation()
         try {
             coroutineScope {
                 gen.job = coroutineContext.job
                 synchronized(lock) { generations += gen }
                 try {
-                    val model = lease()
+                    val model = lease(needVision)
                     try {
                         block(model)
                     } finally {
@@ -230,7 +237,7 @@ class ModelSlot(
         scheduleUnloadIfIdle()
     }
 
-    private suspend fun lease(): LocalLlm {
+    private suspend fun lease(needVision: Boolean = false): LocalLlm {
         while (true) {
             val pending = synchronized(lock) {
                 if (evicting > 0) {
@@ -243,8 +250,8 @@ class ModelSlot(
                     val t = transition
                     when {
                         t != null -> t
-                        // A wedged (or reload-requested) model is swapped for a fresh one before anyone uses it again.
-                        llm.loaded && (llm.needsReload || reloadRequested) && active == 0 -> {
+                        // A wedged, reload-requested, or text-only model needing vision is swapped before anyone uses it again.
+                        llm.loaded && (llm.needsReload || reloadRequested || (needVision && !loadedVision)) && active == 0 -> {
                             reloadRequested = false
                             newUnload().also { transition = it }
                         }
@@ -254,7 +261,7 @@ class ModelSlot(
                         }
                         else -> {
                             reloadRequested = false // a fresh load is the reload
-                            newTransition { load() }.also { transition = it }
+                            newTransition { load(vision = needVision) }.also { transition = it }
                         }
                     }
                 }
@@ -269,15 +276,23 @@ class ModelSlot(
         scheduleUnloadIfIdle()
     }
 
-    private suspend fun load() {
+    private suspend fun load(vision: Boolean = false) {
         _state.value = SlotState.Loading
         try {
             val file = withContext(io) { modelFile() } ?: throw LlmError.NotDownloaded()
-            withContext(io) { gate(file) }?.let { throw it }
-            llm.load(file)
+            llm.awaitClosed()
+            withContext(io) { gate(file, vision) }?.let { throw it }
+            llm.load(file, vision)
             synchronized(lock) {
                 loadedFile = file
+                loadedVision = vision
                 firstReplyPending = true
+            }
+            try {
+                withContext(io) { onLoaded(file, vision) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
             }
             _state.value = SlotState.Ready(llm.backend)
         } catch (e: CancellationException) {
@@ -345,6 +360,7 @@ class ModelSlot(
     private fun newUnload(): Deferred<Unit> = newTransition {
         synchronized(lock) {
             loadedFile = null
+            loadedVision = false
             firstReplyPending = false
         }
         try {

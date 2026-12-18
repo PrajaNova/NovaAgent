@@ -17,6 +17,7 @@ data class LlmModel(
     val builtIn: Boolean = false,
     val memoryBytes: Long? = null,
     val measuredPeakBytes: Long? = null,
+    val measuredVisionPeakBytes: Long? = null,
     /** Phone RAM (marketed GB) below which the model is unlikely to fit; null when unknown. */
     val minTotalRamGb: Int? = null,
     /** The longest context the model file takes; null when unknown (LiteRT-LM reports 4,096 even for files that run at 32k). */

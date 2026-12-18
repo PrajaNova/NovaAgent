@@ -213,4 +213,20 @@ class ModelRegistryTest {
         registry.recordPeak("unknown", 1L) // ignored
         assertEquals(BuiltInModels.all.size, registry.models.first().size)
     }
+
+    @Test fun visionAndTextPeaksAreStoredSeparately() = runTest {
+        val builtIn = BuiltInModels.DEFAULT
+        registry.recordPeak(builtIn.id, 3_200_000_000L, vision = false)
+        registry.recordPeak(builtIn.id, 4_100_000_000L, vision = true)
+        val storedBuiltIn = registry.models.first().first { it.id == builtIn.id }
+        assertEquals(3_200_000_000L, storedBuiltIn.measuredPeakBytes)
+        assertEquals(4_100_000_000L, storedBuiltIn.measuredVisionPeakBytes)
+
+        val added = addGemma()
+        registry.recordPeak(added.id, 2_800_000_000L, vision = false)
+        registry.recordPeak(added.id, 3_900_000_000L, vision = true)
+        val storedAdded = registry.models.first().last()
+        assertEquals(2_800_000_000L, storedAdded.measuredPeakBytes)
+        assertEquals(3_900_000_000L, storedAdded.measuredVisionPeakBytes)
+    }
 }

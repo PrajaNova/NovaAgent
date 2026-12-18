@@ -15,13 +15,15 @@ class MemoryGate(
     private val reserveBytes: Long = RESERVE_BYTES,
 ) {
     /** Estimates are for a 2,048-token window, so a bigger [contextTokens] adds to them; a measured peak already includes it. */
-    fun need(model: LlmModel, fileBytes: Long, contextTokens: Int = ESTIMATE_CONTEXT): Long =
-        model.measuredPeakBytes ?: ((model.memoryBytes ?: (fileBytes * DEFAULT_LOAD_FACTOR).toLong()) +
+    fun need(model: LlmModel, fileBytes: Long, contextTokens: Int = ESTIMATE_CONTEXT, vision: Boolean = false): Long {
+        val measured = if (vision) model.measuredVisionPeakBytes else model.measuredPeakBytes
+        return measured ?: ((model.memoryBytes ?: (fileBytes * DEFAULT_LOAD_FACTOR).toLong()) +
             (contextTokens - ESTIMATE_CONTEXT).coerceAtLeast(0) * LlmOptions.BYTES_PER_CONTEXT_TOKEN)
+    }
 
     /** Null when the load may go ahead. Blocking (file size): call off the main thread. */
-    fun check(model: LlmModel, file: File, contextTokens: Int = ESTIMATE_CONTEXT): LlmError.NotEnoughMemory? {
-        val wanted = need(model, file.length(), contextTokens) + reserveBytes
+    fun check(model: LlmModel, file: File, contextTokens: Int = ESTIMATE_CONTEXT, vision: Boolean = false): LlmError.NotEnoughMemory? {
+        val wanted = need(model, file.length(), contextTokens, vision) + reserveBytes
         val free = availBytes()
         return if (free >= wanted) null else LlmError.NotEnoughMemory(model.name, wanted, free)
     }

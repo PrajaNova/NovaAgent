@@ -420,13 +420,19 @@ object AppGraph {
         }
     }
 
-    private suspend fun recordPssPeak(file: File) {
+    private suspend fun recordPssPeak(file: File, vision: Boolean) {
         val pssBytes = Debug.getPss() * 1024L
         if (pssBytes <= 0L) return
         val folder = file.parentFile?.name
         val model = modelRegistry.models.first().firstOrNull { it.folder == folder } ?: return
-        if (BuildConfig.DEBUG) Log.d("NovaBrain", "model=${model.id} pss=$pssBytes")
-        modelRegistry.recordPeak(model.id, pssBytes)
+        modelRegistry.recordPeak(model.id, pssBytes, vision)
+    }
+
+    internal fun logLoadMemory(modelId: String, vision: Boolean, ctx: Int) {
+        if (!BuildConfig.DEBUG) return
+        val pssBytes = Debug.getPss() * 1024L
+        val gfxKb = Debug.MemoryInfo().also(Debug::getMemoryInfo).getMemoryStat("summary.graphics") ?: "?"
+        Log.d("NovaBrain", "model=$modelId vision=$vision ctx=$ctx pss=$pssBytes gfx=$gfxKb")
     }
 
     /** From [MainActivity.onStart]: keep the phone brain loaded while NovaAgent is visible. */
@@ -528,12 +534,18 @@ object AppGraph {
                     llm = llm,
                     scope = agentScope,
                     foreground = appForeground, // read under slotLock (the getter holds it)
-                    gate = { file ->
+                    gate = { file, vision ->
                         val model = modelRegistry.models.first().firstOrNull { it.folder == file.parentFile?.name }
                             ?: modelRegistry.active.first()
-                        memoryGate.check(model, file, brainOptions().contextTokens)
+                        memoryGate.check(model, file, brainOptions().contextTokens, vision)
                     },
-                    afterFirstReply = { file -> if (!llm.unloading) recordPssPeak(file) },
+                    onLoaded = { file, _ ->
+                        val folder = file.parentFile?.name
+                        val model = modelRegistry.models.first().firstOrNull { it.folder == folder }
+                            ?: modelRegistry.active.first()
+                        logLoadMemory(model.id, llm.sees, brainOptions().contextTokens)
+                    },
+                    afterFirstReply = { file, _ -> if (!llm.unloading) recordPssPeak(file, llm.sees) },
                 )
             }
         }

@@ -67,6 +67,20 @@ class LiteRtLlmTest {
     }
 
     @Test
+    fun loadsWithoutVisionByDefaultAndWithVisionWhenRequested() = runTest {
+        val factory = FakeEngineFactory()
+        val llm = llm(factory)
+        llm.load(model)
+        assertEquals(listOf(false), factory.visions)
+        assertFalse(llm.sees)
+
+        llm.unload()
+        llm.load(model, vision = true)
+        assertEquals(listOf(false, true), factory.visions)
+        assertTrue(llm.sees)
+    }
+
+    @Test
     fun aPictureForAModelThatCannotSeeFailsAsNoVision() = runTest {
         val factory = FakeEngineFactory()
         val llm = llm(factory)

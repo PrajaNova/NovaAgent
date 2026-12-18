@@ -134,15 +134,16 @@ class ModelRegistry(
         }
     }
 
-    /** Records the app's PSS peak for [id], keeping the max across runs (for both built-in and added models). */
-    suspend fun recordPeak(id: String, bytes: Long) {
+    /** Records the app's PSS peak for [id] (and [vision] mode), keeping the max across runs (for both built-in and added models). */
+    suspend fun recordPeak(id: String, bytes: Long, vision: Boolean = false) {
         if (bytes <= 0L) return
         store.edit { prefs ->
             if (BuiltInModels.all.any { it.id == id }) {
                 val peaks = peaksOrNull(prefs) ?: return@edit
-                val prev = peaks[id]
+                val key = if (vision) "$id+vision" else id
+                val prev = peaks[key]
                 if (prev == null || bytes > prev) {
-                    prefs[PEAKS] = json.encodeToString(peaks + (id to bytes))
+                    prefs[PEAKS] = json.encodeToString(peaks + (key to bytes))
                 }
                 return@edit
             }
@@ -151,10 +152,12 @@ class ModelRegistry(
             prefs.save(
                 saved,
                 saved.models.map {
-                    if (it.id == id && (it.measuredPeakBytes == null || bytes > it.measuredPeakBytes)) {
-                        it.copy(measuredPeakBytes = bytes)
-                    } else {
+                    if (it.id != id) {
                         it
+                    } else if (vision) {
+                        if (it.measuredVisionPeakBytes == null || bytes > it.measuredVisionPeakBytes) it.copy(measuredVisionPeakBytes = bytes) else it
+                    } else {
+                        if (it.measuredPeakBytes == null || bytes > it.measuredPeakBytes) it.copy(measuredPeakBytes = bytes) else it
                     }
                 },
             )
@@ -168,7 +171,15 @@ class ModelRegistry(
                 prefs[PEAKS] = json.encodeToString(peaks.mapNotNull { (id, v) -> change(v)?.let { id to it } }.toMap())
             }
             saved(prefs)?.let { saved ->
-                prefs.save(saved, saved.models.map { it.copy(measuredPeakBytes = it.measuredPeakBytes?.let(change)) })
+                prefs.save(
+                    saved,
+                    saved.models.map {
+                        it.copy(
+                            measuredPeakBytes = it.measuredPeakBytes?.let(change),
+                            measuredVisionPeakBytes = it.measuredVisionPeakBytes?.let(change),
+                        )
+                    },
+                )
             }
         }
     }
@@ -184,8 +195,16 @@ class ModelRegistry(
     private fun builtIns(prefs: Preferences): List<LlmModel> {
         val peaks = peaksOrNull(prefs).orEmpty()
         return BuiltInModels.all.map { m ->
-            val peak = peaks[m.id]
-            if (peak != null && peak > (m.measuredPeakBytes ?: 0L)) m.copy(measuredPeakBytes = peak) else m
+            val peak = peaks[m.id]?.takeIf { it > (m.measuredPeakBytes ?: 0L) }
+            val visionPeak = peaks["${m.id}+vision"]?.takeIf { it > (m.measuredVisionPeakBytes ?: 0L) }
+            if (peak != null || visionPeak != null) {
+                m.copy(
+                    measuredPeakBytes = peak ?: m.measuredPeakBytes,
+                    measuredVisionPeakBytes = visionPeak ?: m.measuredVisionPeakBytes,
+                )
+            } else {
+                m
+            }
         }
     }
 

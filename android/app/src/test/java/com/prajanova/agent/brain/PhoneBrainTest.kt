@@ -42,7 +42,7 @@ class PhoneBrainTest {
         file: File? = modelFile,
         contextTokens: Int = 2048,
         maxTokens: Int = 512,
-        gate: suspend (File) -> LlmError? = { null },
+        gate: suspend (File, Boolean) -> LlmError? = { _, _ -> null },
         modelId: suspend () -> String = { BuiltInModels.QWEN.id },
     ): PhoneBrain {
         val slot = ModelSlot(
@@ -532,7 +532,7 @@ class PhoneBrainTest {
     fun notEnoughMemoryOffersQwen() = runTest {
         val llm = FakeLlm()
         val refusal = LlmError.NotEnoughMemory("Gemma 4 E4B", 7_520_000_000L, 3_880_000_000L)
-        val events = brain(llm, gate = { refusal }, modelId = { "gemma" }).run(1L, "hello", emptyList()).toList()
+        val events = brain(llm, gate = { _, _ -> refusal }, modelId = { "gemma" }).run(1L, "hello", emptyList()).toList()
 
         assertEquals(
             TurnEvent.Failed(
@@ -549,7 +549,7 @@ class PhoneBrainTest {
     fun qwenShortOfMemoryHasNoUseQwenButton() = runTest {
         val llm = FakeLlm()
         val refusal = LlmError.NotEnoughMemory("Qwen3 1.7B", 3_800_000_000L, 2_100_000_000L)
-        val events = brain(llm, gate = { refusal }, modelId = { BuiltInModels.QWEN.id }).run(1L, "hello", emptyList()).toList()
+        val events = brain(llm, gate = { _, _ -> refusal }, modelId = { BuiltInModels.QWEN.id }).run(1L, "hello", emptyList()).toList()
 
         assertEquals(
             TurnEvent.Failed(

@@ -96,8 +96,11 @@ interface LocalLlm {
     /** The backend in use ("GPU", "CPU"), or "none" when not loaded. */
     val backend: String
 
+    /** True when the loaded engine can accept images. */
+    val sees: Boolean get() = false
+
     /** Loads [file] (no-op when already loaded). Throws [LlmError]. Native work runs off the caller's thread. */
-    suspend fun load(file: File)
+    suspend fun load(file: File, vision: Boolean = false)
 
     /**
      * Streams the reply as text chunks. Cold: nothing runs until collected. Cancelling the collector
@@ -113,6 +116,9 @@ interface LocalLlm {
 
     /** Frees the model. Callers must not unload while a generation is being collected. */
     fun unload()
+
+    /** Waits for any pending asynchronous [unload] to finish freeing native memory. */
+    suspend fun awaitClosed() {}
 }
 
 /**

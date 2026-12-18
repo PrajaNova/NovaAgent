@@ -537,7 +537,7 @@ class ModelSlotTest {
             scope = backgroundScope,
             foreground = true,
             io = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler),
-            gate = { gated = it; if (allow) null else refusal },
+            gate = { file, _ -> gated = file; if (allow) null else refusal },
         )
 
         try {
@@ -567,7 +567,7 @@ class ModelSlotTest {
             scope = backgroundScope,
             foreground = true,
             io = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler),
-            gate = { order += "load ${it.name}"; null },
+            gate = { file, _ -> order += "load ${file.name}"; null },
         )
         var genError: Throwable? = null
         val gen = launch {
@@ -605,7 +605,7 @@ class ModelSlotTest {
             scope = backgroundScope,
             foreground = true,
             io = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler),
-            gate = { null },
+            gate = { _, _ -> null },
         )
         val switchGate = CompletableDeferred<Unit>()
         val switching = launch { slot.evict(ModelSlot.EvictReason.SWITCH) { switchGate.await(); active = File("/models/gemma.litertlm") } }
@@ -629,7 +629,7 @@ class ModelSlotTest {
             scope = backgroundScope,
             foreground = true,
             io = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler),
-            afterFirstReply = { reported += it },
+            afterFirstReply = { file, _ -> reported += file },
         )
         slot.warmUp()
         runCurrent()
@@ -643,5 +643,97 @@ class ModelSlotTest {
         slot.generate(ask).toList()
         runCurrent()
         assertEquals(listOf(modelFile, modelFile), reported)
+    }
+
+    @Test
+    fun textLoadsWithoutVisionAndImageReloadsWithVisionUntilIdleUnload() = runTest {
+        val llm = FakeLlm()
+        val gatedVisions = mutableListOf<Boolean>()
+        val slot = ModelSlot(
+            modelFile = { modelFile },
+            llm = llm,
+            scope = backgroundScope,
+            foreground = true,
+            io = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler),
+            gate = { _, vision -> gatedVisions += vision; null },
+        )
+
+        slot.generate(ask).toList()
+        assertEquals(listOf(false), llm.loadVisions)
+        assertEquals(listOf(false), gatedVisions)
+
+        val see = LlmRequest(user = "what is this", images = listOf("/a.jpg"))
+        assertEquals(listOf("Hi", " there"), slot.generate(see).toList())
+        assertEquals(1, llm.unloads)
+        assertEquals(listOf(false, true), llm.loadVisions)
+        assertEquals(listOf(false, true), gatedVisions)
+
+        // Stays in vision mode for subsequent requests until idle unload.
+        slot.generate(ask).toList()
+        assertEquals(2, llm.loads)
+
+        slot.onBackground()
+        advanceTimeBy(ModelSlot.BACKGROUND_UNLOAD_MS + 1)
+        runCurrent()
+        assertFalse(llm.loaded)
+
+        // Next load after idle unload is text-only again.
+        slot.generate(ask).toList()
+        assertEquals(listOf(false, true, false), llm.loadVisions)
+    }
+
+    @Test
+    fun modelWithoutVisionStillFailsWithNoVisionAfterOneReloadAttempt() = runTest {
+        val llm = FakeLlm(supportsVision = false)
+        val slot = slot(llm)
+
+        slot.generate(ask).toList()
+        assertEquals(listOf(false), llm.loadVisions)
+
+        val see = LlmRequest(user = "what is this", images = listOf("/a.jpg"))
+        val error = runCatching { slot.generate(see).toList() }.exceptionOrNull()
+        assertTrue("$error", error is LlmError.NoVision)
+        assertEquals(listOf(false, true), llm.loadVisions)
+
+        // Already tried vision on this load; a second image request does not reload again.
+        val secondError = runCatching { slot.generate(see).toList() }.exceptionOrNull()
+        assertTrue("$secondError", secondError is LlmError.NoVision)
+        assertEquals(listOf(false, true), llm.loadVisions)
+    }
+
+    @Test
+    fun gateWaitsForPendingCloseBeforeReloadingWithVision() = runTest {
+        val llm = FakeLlm()
+        var gateSawClosing: Boolean? = null
+        val slot = ModelSlot(
+            modelFile = { modelFile },
+            llm = llm,
+            scope = backgroundScope,
+            foreground = true,
+            io = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler),
+            gate = { _, vision ->
+                if (vision) gateSawClosing = llm.closing
+                null
+            },
+        )
+
+        slot.generate(ask).toList()
+
+        val closeGate = CompletableDeferred<Unit>()
+        llm.closeGate = closeGate
+        val see = LlmRequest(user = "what is this", images = listOf("/a.jpg"))
+        val job = launch { slot.generate(see).toList() }
+        runCurrent()
+
+        assertEquals(1, llm.unloads)
+        assertTrue(llm.closing)
+        assertEquals(null, gateSawClosing)
+
+        closeGate.complete(Unit)
+        job.join()
+
+        assertEquals(false, gateSawClosing)
+        assertFalse(llm.closing)
+        assertEquals(listOf(false, true), llm.loadVisions)
     }
 }
