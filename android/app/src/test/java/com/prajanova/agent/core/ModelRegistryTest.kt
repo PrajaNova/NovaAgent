@@ -229,4 +229,28 @@ class ModelRegistryTest {
         assertEquals(2_800_000_000L, storedAdded.measuredPeakBytes)
         assertEquals(3_900_000_000L, storedAdded.measuredVisionPeakBytes)
     }
+
+    @Test fun marketplaceModelsUseLitertCommunityUrlsAndCanBeAdded() = runTest {
+        assertEquals(6, ModelMarketplace.all.size)
+        for (entry in ModelMarketplace.all) {
+            val m = entry.model
+            assertTrue(m.url.startsWith("https://huggingface.co/litert-community/"))
+            assertTrue(m.url.endsWith(".litertlm"))
+            assertTrue((m.sizeBytes ?: 0L) > 0L)
+            assertTrue(!m.sha256.isNullOrBlank())
+            val res = registry.add(
+                url = m.url,
+                name = m.name,
+                token = null,
+                minRamGb = m.minTotalRamGb,
+                sizeBytes = m.sizeBytes,
+                sha256 = m.sha256,
+                maxContextTokens = m.maxContextTokens,
+            )
+            assertTrue(res is AddResult.Added)
+            val added = (res as AddResult.Added).model
+            assertEquals(m.sizeBytes, added.sizeBytes)
+            assertEquals(m.sha256, added.sha256)
+        }
+    }
 }

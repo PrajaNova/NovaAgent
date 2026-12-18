@@ -24,6 +24,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.prajanova.agent.ui.design.GlassIcons
+import com.prajanova.agent.core.MarketplaceEntry
+import com.prajanova.agent.core.ModelMarketplace
 import com.prajanova.agent.core.ModelRow
 import com.prajanova.agent.core.ModelRowUi
 import com.prajanova.agent.core.PhoneBrainSettings
@@ -38,7 +40,7 @@ import com.prajanova.agent.voice.models.VoiceModelActions
 import com.prajanova.agent.voice.models.VoiceModels
 import kotlinx.coroutines.launch
 
-enum class ModelsTab { Chat, VoiceAndSearch }
+enum class ModelsTab { Chat, Marketplace, VoiceAndSearch }
 
 @Composable
 internal fun ModelsScreen(
@@ -76,45 +78,71 @@ internal fun ModelsScreen(
                 onSelect = onSelectTab,
             )
 
+            val addedUrls = remember(rows) { rows.mapTo(mutableSetOf()) { it.model.url } }
+
             LazyColumn(
                 Modifier.weight(1f).fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 contentPadding = PaddingValues(bottom = 8.dp),
             ) {
-                if (selectedTab == ModelsTab.Chat) {
-                    items(rows, key = { it.model.id }) { row ->
-                        ChatModelRow(
-                            row = row,
-                            onClick = { onModelClick(row.model.id) },
-                            onDownload = { phoneBrain.onDownload(row.model.id) },
-                            onCancel = { phoneBrain.onCancel(row.model.id) },
-                        )
+                when (selectedTab) {
+                    ModelsTab.Chat -> {
+                        items(rows, key = { it.model.id }) { row ->
+                            ChatModelRow(
+                                row = row,
+                                onClick = { onModelClick(row.model.id) },
+                                onDownload = { phoneBrain.onDownload(row.model.id) },
+                                onCancel = { phoneBrain.onCancel(row.model.id) },
+                            )
+                        }
+                        notice?.let { message ->
+                            item(key = "notice") {
+                                Text(
+                                    text = message,
+                                    style = NovaType.bodySm,
+                                    color = NovaColors.destructive,
+                                    modifier = Modifier.padding(top = 4.dp),
+                                )
+                            }
+                        }
                     }
-                    notice?.let { message ->
-                        item(key = "notice") {
-                            Text(
-                                text = message,
-                                style = NovaType.bodySm,
-                                color = NovaColors.destructive,
-                                modifier = Modifier.padding(top = 4.dp),
+                    ModelsTab.Marketplace -> {
+                        items(ModelMarketplace.all, key = { it.model.id }) { entry ->
+                            MarketplaceModelRow(
+                                entry = entry,
+                                added = entry.model.url in addedUrls,
+                                onAdd = {
+                                    scope.launch {
+                                        phoneBrain.onAdd(
+                                            url = entry.model.url,
+                                            name = entry.model.name,
+                                            token = null,
+                                            minRamGb = entry.model.minTotalRamGb,
+                                            sizeBytes = entry.model.sizeBytes,
+                                            sha256 = entry.model.sha256,
+                                            maxContextTokens = entry.model.maxContextTokens,
+                                        )
+                                    }
+                                },
                             )
                         }
                     }
-                } else {
-                    items(voiceRows, key = { it.id.name }) { row ->
-                        VoiceAndSearchModelRow(
-                            row = row,
-                            onClick = if (row.state is ModelState.Ready) {
-                                { confirmDeleteVoice = row }
-                            } else {
-                                null
-                            },
-                            onAction = {
-                                scope.launch {
-                                    VoiceSettings.triggerModelAction(voiceModels, row.id, row.state)
-                                }
-                            },
-                        )
+                    ModelsTab.VoiceAndSearch -> {
+                        items(voiceRows, key = { it.id.name }) { row ->
+                            VoiceAndSearchModelRow(
+                                row = row,
+                                onClick = if (row.state is ModelState.Ready) {
+                                    { confirmDeleteVoice = row }
+                                } else {
+                                    null
+                                },
+                                onAction = {
+                                    scope.launch {
+                                        VoiceSettings.triggerModelAction(voiceModels, row.id, row.state)
+                                    }
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -173,10 +201,68 @@ private fun ModelsTabs(
             onClick = { onSelect(ModelsTab.Chat) },
         )
         NovaTabChip(
+            label = "Marketplace",
+            selected = selected == ModelsTab.Marketplace,
+            onClick = { onSelect(ModelsTab.Marketplace) },
+        )
+        NovaTabChip(
             label = "Voice and search",
             selected = selected == ModelsTab.VoiceAndSearch,
             onClick = { onSelect(ModelsTab.VoiceAndSearch) },
         )
+    }
+}
+
+@Composable
+private fun MarketplaceModelRow(
+    entry: MarketplaceEntry,
+    added: Boolean,
+    onAdd: () -> Unit,
+) {
+    val model = entry.model
+    val sizeText = model.sizeBytes?.let(::formatModelSize)
+    val memoryText = model.minTotalRamGb?.let { "Needs $it GB RAM" }
+    val detailLine = listOfNotNull(sizeText, memoryText).joinToString(" · ")
+
+    ModelRowCard(onClick = null) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = model.name,
+                    style = NovaType.bodyLg,
+                    color = NovaColors.onSurface,
+                )
+                if (detailLine.isNotEmpty()) {
+                    Text(
+                        text = detailLine,
+                        style = NovaType.labelSm.copy(fontFeatureSettings = "tnum"),
+                        color = NovaColors.onSurfaceVariant,
+                    )
+                }
+                Text(
+                    text = entry.summary,
+                    style = NovaType.bodySm,
+                    color = NovaColors.onSurfaceVariant,
+                )
+            }
+            Spacer(Modifier.width(16.dp))
+            if (added) {
+                Text(
+                    text = "Added",
+                    style = NovaType.labelLg,
+                    color = NovaColors.onSurfaceVariant,
+                )
+            } else {
+                NovaPillButton(
+                    text = "Add",
+                    onClick = onAdd,
+                    style = NovaButtonStyle.Primary,
+                )
+            }
+        }
     }
 }
 

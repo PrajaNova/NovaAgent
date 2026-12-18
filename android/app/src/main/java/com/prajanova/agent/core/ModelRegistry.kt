@@ -51,7 +51,15 @@ class ModelRegistry(
         all.firstOrNull { it.id == id } ?: all.first { it.id == BuiltInModels.DEFAULT.id }
     }
 
-    suspend fun add(url: String, name: String?, token: String?, minRamGb: Int? = null): AddResult {
+    suspend fun add(
+        url: String,
+        name: String?,
+        token: String?,
+        minRamGb: Int? = null,
+        sizeBytes: Long? = null,
+        sha256: String? = null,
+        maxContextTokens: Int? = null,
+    ): AddResult {
         val link = url.trim()
         val fileName = litertlmFileName(link)
             ?: return AddResult.Invalid("Use an https link to a .litertlm file")
@@ -65,7 +73,10 @@ class ModelRegistry(
                 id = newId(),
                 name = displayName,
                 url = link,
+                sha256 = sha256,
+                sizeBytes = sizeBytes?.takeIf { it > 0 },
                 minTotalRamGb = minRamGb?.takeIf { it > 0 },
+                maxContextTokens = maxContextTokens?.takeIf { it > 0 },
             )
             prefs.save(saved, current + model)
             result = AddResult.Added(model)

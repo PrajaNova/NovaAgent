@@ -198,9 +198,17 @@ class PhoneBrainSettings(
     }
 
     /** Never throws (a failed save comes back as [AddResult.Invalid]); cancellation still propagates. */
-    suspend fun onAdd(url: String, name: String?, token: String?, minRamGb: Int? = null): AddResult {
+    suspend fun onAdd(
+        url: String,
+        name: String?,
+        token: String?,
+        minRamGb: Int? = null,
+        sizeBytes: Long? = null,
+        sha256: String? = null,
+        maxContextTokens: Int? = null,
+    ): AddResult {
         val result = try {
-            registry.add(url, name, token, minRamGb)
+            registry.add(url, name, token, minRamGb, sizeBytes, sha256, maxContextTokens)
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
