@@ -285,7 +285,7 @@ class PhoneBrainToolsTest {
     @Test
     fun theEngineIsOfferedEveryRegistryToolWithItsSchema() = runTest {
         val llm = llm(listOf("Hi."))
-        runTurn(brain(llm), "battery, wifi and an alarm")
+        runTurn(brain(llm), "battery wifi alarm") // no joiner: a joined request is offered make_tasks alone
         settle()
         val offered = llm.requests.single().tools
         assertTrue(offered.any { it.name == "device_info" })
@@ -362,7 +362,7 @@ class PhoneBrainToolsTest {
 
     @Test
     fun aFileRequestOffersTheFileTools() = runTest {
-        val names = defaultRequestFor("find my tax pdf and read it").tools.map { it.name }
+        val names = defaultRequestFor("find my tax pdf to read").tools.map { it.name }
         assertTrue("find_files" in names)
         assertTrue("read_file" in names)
         assertFalse("no unrelated tools", "media" in names)
