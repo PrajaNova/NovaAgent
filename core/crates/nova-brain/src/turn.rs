@@ -216,12 +216,21 @@ impl TurnBrain {
         turn_id: i64,
         input: String,
         history: Vec<ChatTurn>,
-        config: TurnConfig,
+        mut config: TurnConfig,
         host: &dyn PhoneHost,
         llm: &dyn LlmEngine,
         listener: Arc<dyn TurnListener>,
         cancel: Arc<AtomicBool>,
     ) {
+        // make_tasks is run here in Rust, so the host's tool list never carries it.
+        if !config.in_task_list && !config.specs.iter().any(|s| s.name == "make_tasks") {
+            if let Some(mt) = crate::tool_specs::all_specs()
+                .into_iter()
+                .find(|s| s.name == "make_tasks")
+            {
+                config.specs.push(mt);
+            }
+        }
         let now = host.now_local();
         let apps = host.apps();
         if !config.in_task_list {
@@ -2052,6 +2061,28 @@ mod tests {
             "reply: {reply}"
         );
         assert_eq!(events.last(), Some(&TurnEvent::Done));
+    }
+
+    #[test]
+    fn make_tasks_is_added_when_the_host_list_lacks_it() {
+        let mut config = test_config();
+        config.specs.retain(|s| s.name != "make_tasks");
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![Ok(vec!["Ok.".into()])]);
+        let host = FakeHost::new(vec![]);
+        let listener = Arc::new(CollectListener::default());
+        brain.run_turn(
+            1,
+            "turn on the flashlight and then set a timer for 5 minutes".to_string(),
+            Vec::new(),
+            config,
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+        let reqs = llm.requests.lock().unwrap();
+        assert!(reqs[0].tools.iter().any(|t| t.name == "make_tasks"));
     }
 
     #[test]
