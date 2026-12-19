@@ -72,6 +72,7 @@ import com.prajanova.agent.core.LlmRequest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.toList
 import com.prajanova.agent.core.MemoryGate
+import com.prajanova.agent.core.HfCatalogRepository
 import com.prajanova.agent.host.llm.NpuSupport
 import com.prajanova.agent.core.ModelSlot
 import java.io.File
@@ -353,6 +354,7 @@ object AppGraph {
             download = llmModels::download,
             cancelDownload = llmModels::cancel,
             deleteModel = llmModels::delete,
+            clearBrain = settingsRepository::clearBrainFor,
             evict = { block -> modelSlot.evict(ModelSlot.EvictReason.DELETE) { block() } },
             useModel = ::useModel,
             probeSize = llmModels::probeSize,
@@ -372,6 +374,16 @@ object AppGraph {
         )
     }
 
+    val hfCatalog: HfCatalogRepository by lazy {
+        HfCatalogRepository(
+            // Bump the version whenever hf_catalog.rs filtering or features change, so old caches are ignored.
+            cacheFile = File(appContext.cacheDir, "hf_catalog_v2.json"),
+            scope = agentScope,
+        )
+    }
+
+    fun totalRamBytes(): Long = memoryInfo().totalMem
+
     private fun memoryInfo(): ActivityManager.MemoryInfo = ActivityManager.MemoryInfo().also {
         appContext.getSystemService(ActivityManager::class.java)?.getMemoryInfo(it)
     }
@@ -382,19 +394,28 @@ object AppGraph {
     }
 
     /** The owner's model settings, within what the active model can take. */
-    private suspend fun brainOptions(): LlmOptions =
-        settingsRepository.settings.first().brain.fitting(modelRegistry.active.first().maxContextTokens)
+    private suspend fun brainOptions(): LlmOptions {
+        val active = modelRegistry.active.first()
+        return settingsRepository.brainFor(active.id).first().fitting(active.maxContextTokens)
+    }
 
-    /** Saves the model settings; a new context length or processor unloads the model, so its next use loads with them. */
-    suspend fun setBrainOptions(new: LlmOptions) {
-        val old = settingsRepository.settings.first().brain
-        if (new.contextTokens == old.contextTokens && new.cpu == old.cpu) return settingsRepository.setBrain(new)
-        modelSlot.evict(ModelSlot.EvictReason.SWITCH) {
-            modelRegistry.adjustPeaks { peak ->
+    /** Saves [modelId]'s settings; a new context length or processor unloads it if it is active, so its next use loads with them. */
+    suspend fun setBrainOptions(modelId: String, new: LlmOptions) {
+        val old = settingsRepository.brainFor(modelId).first()
+        if (new.contextTokens == old.contextTokens && new.cpu == old.cpu) {
+            return settingsRepository.setBrainFor(modelId, new)
+        }
+        val apply: suspend () -> Unit = {
+            modelRegistry.adjustPeaks(modelId) { peak ->
                 val moved = peak + (new.contextTokens - old.contextTokens) * LlmOptions.BYTES_PER_CONTEXT_TOKEN
                 moved.takeIf { new.cpu == old.cpu && it > 0 }
             }
-            settingsRepository.setBrain(new)
+            settingsRepository.setBrainFor(modelId, new)
+        }
+        if (modelRegistry.active.first().id == modelId) {
+            modelSlot.evict(ModelSlot.EvictReason.SWITCH) { apply() }
+        } else {
+            apply()
         }
     }
 
@@ -471,7 +492,12 @@ object AppGraph {
         modelManagerFactory = lazy { ModelManager(app, Dispatchers.IO, requireHttps = true) }
         modelRegistry = ModelRegistry(app.phoneBrainModelsDataStore, secretStore)
         llmModelsFactory = lazy {
-            LlmModels(File(app.filesDir, "voice"), modelRegistry, Dispatchers.IO)
+            LlmModels(
+                File(app.filesDir, "voice"),
+                modelRegistry,
+                Dispatchers.IO,
+                notifier = AndroidModelDownloadNotifier(app),
+            )
         }
         voiceControllerFactory?.takeIf { it.isInitialized() }?.value?.shutdown()
         voiceControllerFactory = lazy {

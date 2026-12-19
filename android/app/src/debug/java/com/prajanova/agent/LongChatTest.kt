@@ -86,9 +86,10 @@ internal object LongChatTest {
 
     suspend fun run(mode: String, turns: Int) {
         if (mode == "facts") return facts()
-        val opts = AppGraph.settingsRepository.settings.first().brain.fitting(AppGraph.modelRegistry.active.first().maxContextTokens)
+        val active = AppGraph.modelRegistry.active.first()
+        val opts = AppGraph.settingsRepository.brainFor(active.id).first().fitting(active.maxContextTokens)
         fun log(s: String) { Log.i("NovaLong", "$mode $s") }
-        log("START model=${AppGraph.modelRegistry.active.first().name} window=${opts.contextTokens} thinking=${opts.thinkingTokens} temp=${opts.temperature}")
+        log("START model=${active.name} window=${opts.contextTokens} thinking=${opts.thinkingTokens} temp=${opts.temperature}")
         val chat = ArrayList<ChatTurn>()
         suspend fun ask(q: String) = if (mode == "full") full(q, chat) else app(q, chat.toList())
         for (t in 1..turns) {
@@ -137,7 +138,8 @@ internal object LongChatTest {
     }
 
     private suspend fun full(q: String, chat: List<ChatTurn>): Out {
-        val opts = AppGraph.settingsRepository.settings.first().brain.fitting(AppGraph.modelRegistry.active.first().maxContextTokens)
+        val active = AppGraph.modelRegistry.active.first()
+        val opts = AppGraph.settingsRepository.brainFor(active.id).first().fitting(active.maxContextTokens)
         val offered = Prompts.toolsFor(AppGraph.toolRegistry.specs, q, AppGraph.skills)
         val request = LlmRequest(
             system = Prompts.system(LocalDateTime.now(), offered, AppGraph.skills),

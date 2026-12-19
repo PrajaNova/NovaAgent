@@ -194,7 +194,7 @@ class SpikeReceiver : BroadcastReceiver() {
         val file = AppGraph.llmModels.readyFile(model.id) ?: return Unit.also {
             Log.w("NovaSpike", "vision=$vision FAIL no model")
         }
-        val opts = AppGraph.settingsRepository.settings.first().brain.fitting(model.maxContextTokens)
+        val opts = AppGraph.settingsRepository.brainFor(model.id).first().fitting(model.maxContextTokens)
         AppGraph.modelSlot.evict(ModelSlot.EvictReason.SWITCH) {
             val thread = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
             val cache = File(app.cacheDir, "litertlm")

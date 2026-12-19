@@ -72,6 +72,7 @@ class PhoneBrainSettings(
     private val download: suspend (String) -> Unit,
     private val cancelDownload: suspend (String) -> Unit,
     private val deleteModel: suspend (String) -> Unit,
+    private val clearBrain: suspend (String) -> Unit = {},
     private val evict: suspend (suspend () -> Unit) -> Unit,
     private val useModel: suspend (String) -> Unit,
     /** Known size, or asked of the server and recorded; null when unknown. */
@@ -236,6 +237,7 @@ class PhoneBrainSettings(
             if (registry.active.first().id == id) useModel(BuiltInModels.DEFAULT.id)
             deleteModel(id)
             registry.remove(id)
+            clearBrain(id)
         }
     }
 

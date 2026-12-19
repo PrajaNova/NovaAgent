@@ -135,7 +135,6 @@ fun HomeScreen(
     voiceProvider: () -> VoiceController,
     voiceIfCreated: () -> VoiceController? = { null },
     onOpenSettings: () -> Unit,
-    onOpenModels: () -> Unit = {},
     onOpenModelSettings: (String) -> Unit = {},
     onOpenLibrary: () -> Unit = {},
     onOpenAssistants: () -> Unit = {},
@@ -328,7 +327,6 @@ fun HomeScreen(
                 voiceMessage = voiceMessage,
                 onOpenMenu = { openOverlay(HomeOverlay.Sidebar) },
                 onOpenSettings = onOpenSettings,
-                onOpenModels = onOpenModels,
                 onOpenModelSettings = onOpenModelSettings,
                 onNewChat = startNewChat,
                 onDeleteChat = { confirmDeleteChat = true },
@@ -474,7 +472,6 @@ private fun HomeContent(
     voiceMessage: String?,
     onOpenMenu: () -> Unit,
     onOpenSettings: () -> Unit,
-    onOpenModels: () -> Unit = {},
     onOpenModelSettings: (String) -> Unit = {},
     onNewChat: () -> Unit,
     onDeleteChat: () -> Unit = {},
@@ -582,7 +579,6 @@ private fun HomeContent(
             onNewChat = onNewChat,
             onDeleteChat = onDeleteChat,
             onOpenSettings = onOpenSettings,
-            onOpenModels = onOpenModels,
             onOpenModelSettings = onOpenModelSettings,
         )
 
@@ -755,7 +751,6 @@ private fun TopBar(
     onNewChat: () -> Unit,
     onDeleteChat: () -> Unit,
     onOpenSettings: () -> Unit,
-    onOpenModels: () -> Unit,
     onOpenModelSettings: (String) -> Unit,
 ) {
     val hasThread = thread.isNotEmpty()
@@ -812,7 +807,6 @@ private fun TopBar(
                 onDismiss = { modelMenuOpen = false },
                 phoneBrain = phoneBrain,
                 replyRunning = replyRunning,
-                onOpenModels = onOpenModels,
                 onOpenModelSettings = onOpenModelSettings,
             )
         }

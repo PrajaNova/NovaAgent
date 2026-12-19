@@ -71,8 +71,8 @@ internal fun SettingsScreen(
                 SettingsSectionLabel("Preferences")
                 SettingsCard {
                     SettingsRow(
-                        label = "Models",
-                        leadingIcon = GlassIcons.Tune,
+                        label = "Marketplace",
+                        leadingIcon = GlassIcons.Storefront,
                         onClick = onOpenModels,
                     )
                     NovaDivider()

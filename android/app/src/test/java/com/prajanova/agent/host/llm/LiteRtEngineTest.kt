@@ -133,7 +133,7 @@ class LiteRtLlmTest {
             val llm = llm(factory, npuSoc = "sm8750")
             llm.load(npuModel)
             assertEquals("GPU", llm.backend)
-            assertEquals(listOf(LlmBackend.NPU, LlmBackend.GPU), factory.attempts)
+            assertEquals(listOf(LlmBackend.NPU, LlmBackend.NPU, LlmBackend.GPU), factory.attempts)
         } finally {
             npuModel.delete()
         }
@@ -169,7 +169,7 @@ class LiteRtLlmTest {
 
         assertTrue(llm.loaded)
         assertEquals("CPU", llm.backend)
-        assertEquals(listOf(LlmBackend.GPU, LlmBackend.CPU), factory.attempts)
+        assertEquals(listOf(LlmBackend.GPU, LlmBackend.GPU, LlmBackend.CPU), factory.attempts)
         assertEquals(listOf("Hello", " world"), llm.generate(LlmRequest(user = "hi")).toList())
     }
 
@@ -203,6 +203,57 @@ class LiteRtLlmTest {
             assertTrue(e.cause is OutOfMemoryError)
         }
         assertEquals(listOf(LlmBackend.GPU), factory.attempts)
+    }
+
+    @Test
+    fun gpuRetriesWithHalfContextWindowBeforeFallingBack() = runTest {
+        val factory = FakeEngineFactory(
+            failOn = { b, ctx -> if (b == LlmBackend.GPU && ctx == 8192) RuntimeException("too big") else null },
+        )
+        val llm = llm(factory, contextTokens = 8192)
+
+        llm.load(model)
+
+        assertEquals("GPU", llm.backend)
+        assertEquals(listOf(LlmBackend.GPU, LlmBackend.GPU), factory.attempts)
+        assertEquals(listOf(8192, 4096), factory.contexts)
+        assertTrue(logs.contains("Phone brain: GPU failed at 8192 tokens, loaded at 4096"))
+        val overflow = runCatching {
+            llm.generate(LlmRequest(user = "hi", maxTokens = 4096)).toList()
+        }.exceptionOrNull()
+        assertTrue("$overflow", overflow is LlmError.ContextOverflow)
+        assertEquals(4096, (overflow as LlmError.ContextOverflow).limit)
+    }
+
+    @Test
+    fun gpuFailureAtBothWindowsFallsBackToCpuAtOriginalWindow() = runTest {
+        val factory = FakeEngineFactory(
+            failOn = { b, _ -> if (b == LlmBackend.GPU) RuntimeException("gpu broken") else null },
+        )
+        val llm = llm(factory, contextTokens = 8192)
+
+        llm.load(model)
+
+        assertEquals("CPU", llm.backend)
+        assertEquals(listOf(LlmBackend.GPU, LlmBackend.GPU, LlmBackend.CPU), factory.attempts)
+        assertEquals(listOf(8192, 4096, 8192), factory.contexts)
+    }
+
+    @Test
+    fun oomOnGpuDoesNotRetryWithSmallerWindow() = runTest {
+        val factory = FakeEngineFactory(
+            failOn = { b, _ -> if (b == LlmBackend.GPU) OutOfMemoryError("oom") else null },
+        )
+        val llm = llm(factory, contextTokens = 8192)
+
+        try {
+            llm.load(model)
+            fail("expected OutOfMemory")
+        } catch (e: LlmError.OutOfMemory) {
+            assertTrue(e.cause is OutOfMemoryError)
+        }
+        assertEquals(listOf(LlmBackend.GPU), factory.attempts)
+        assertEquals(listOf(8192), factory.contexts)
     }
 
     @Test

@@ -22,6 +22,9 @@ data class LlmModel(
     val minTotalRamGb: Int? = null,
     /** The longest context the model file takes; null when unknown (LiteRT-LM reports 4,096 even for files that run at 32k). */
     val maxContextTokens: Int? = null,
+    val summary: String? = null,
+    val vision: Boolean = false,
+    val tools: Boolean = false,
 )
 
 /** Folder under `files/voice/`. Qwen keeps the folder existing installs already have. */
@@ -42,7 +45,8 @@ object BuiltInModels {
         minTotalRamGb = 6,
         maxContextTokens = 4_096,
         memoryBytes = 3_300_000_000L, // ~3.0 GB PSS measured on the S22 Ultra, plus margin
-
+        summary = "Compact model for fast everyday chat and tool calling.",
+        tools = true,
     )
 
     val GEMMA_E2B = LlmModel(
@@ -56,6 +60,9 @@ object BuiltInModels {
         builtIn = true,
         minTotalRamGb = 8,
         memoryBytes = 4_300_000_000L, // 4.0 GB PSS measured on the S22 Ultra with vision loaded, plus margin
+        summary = "Fast everyday chat, image understanding, and local tool calling.",
+        vision = true,
+        tools = true,
     )
 
     val all: List<LlmModel> = listOf(GEMMA_E2B, QWEN)
@@ -81,6 +88,7 @@ object ModelMarketplace {
                 sizeBytes = 486_539_264L,
                 minTotalRamGb = 4,
                 maxContextTokens = 4_096,
+                tools = true,
             ),
             summary = "Ultra-lightweight Qwen3.5 for fast replies on low-RAM phones.",
         ),
@@ -94,6 +102,7 @@ object ModelMarketplace {
                 sizeBytes = 2_042_986_496L,
                 minTotalRamGb = 8,
                 maxContextTokens = 4_096,
+                tools = true,
             ),
             summary = "GPU-accelerated Qwen3.5 2B for balanced everyday chats.",
         ),
@@ -107,6 +116,7 @@ object ModelMarketplace {
                 sizeBytes = 2_698_231_808L,
                 minTotalRamGb = 8,
                 maxContextTokens = 4_096,
+                tools = true,
             ),
             summary = "Higher-capacity Qwen3.5 4B quantized for on-device GPU inference.",
         ),
@@ -120,6 +130,7 @@ object ModelMarketplace {
                 sizeBytes = 2_004_664_320L,
                 minTotalRamGb = 6,
                 maxContextTokens = 4_096,
+                tools = true,
             ),
             summary = "Hugging Face SmolLM3 3B compact instruction model.",
         ),
@@ -133,6 +144,7 @@ object ModelMarketplace {
                 sizeBytes = 2_342_895_616L,
                 minTotalRamGb = 8,
                 maxContextTokens = 4_096,
+                tools = true,
             ),
             summary = "Mistral AI Ministral 3 3B Instruct for edge devices.",
         ),
@@ -146,6 +158,7 @@ object ModelMarketplace {
                 sizeBytes = 3_910_090_752L,
                 minTotalRamGb = 12,
                 maxContextTokens = 4_096,
+                tools = true,
             ),
             summary = "Microsoft Phi-4 Mini Instruct (3.8B) for reasoning and chat.",
         ),

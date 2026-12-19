@@ -1,28 +1,19 @@
 package com.prajanova.agent.ui.chat
 
-import com.prajanova.agent.core.formatModelSize
-
-import com.prajanova.agent.core.ModelRowUi
-
-import com.prajanova.agent.core.ModelRow
-
-import com.prajanova.agent.core.PhoneBrainSettings
-
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -31,24 +22,25 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
-import com.prajanova.agent.core.BuiltInModels
+import com.prajanova.agent.core.ModelRow
+import com.prajanova.agent.core.ModelRowUi
+import com.prajanova.agent.core.PhoneBrainSettings
+import com.prajanova.agent.core.formatModelSize
 import com.prajanova.agent.ui.design.GlassIcons
 import com.prajanova.agent.ui.design.NovaColors
 import com.prajanova.agent.ui.design.NovaType
 
-/** Dropdown menu under the top bar title: ready on-phone models and shortcuts to Phone brain settings. */
+/** Dropdown menu under the top bar title: ready on-phone models and per-model settings. */
 @Composable
 internal fun ModelPickerMenu(
     expanded: Boolean,
     onDismiss: () -> Unit,
     phoneBrain: PhoneBrainSettings,
     replyRunning: Boolean,
-    onOpenModels: () -> Unit,
     onOpenModelSettings: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -75,6 +67,10 @@ internal fun ModelPickerMenu(
                     onDismiss()
                     phoneBrain.onUse(row.model.id)
                 },
+                onSettings = {
+                    onDismiss()
+                    onOpenModelSettings(row.model.id)
+                },
             )
         }
         notice?.let { message ->
@@ -87,29 +83,6 @@ internal fun ModelPickerMenu(
                     .padding(horizontal = 24.dp, vertical = 8.dp),
             )
         }
-        if (readyModels.isNotEmpty()) {
-            HorizontalDivider(
-                modifier = Modifier.padding(vertical = 4.dp),
-                thickness = 1.dp,
-                color = NovaColors.surfaceContainerHigh,
-            )
-        }
-        ActionRow(
-            icon = GlassIcons.Download,
-            label = "Get more models",
-            onClick = {
-                onDismiss()
-                onOpenModels()
-            },
-        )
-        ActionRow(
-            icon = GlassIcons.Tune,
-            label = "Model settings",
-            onClick = {
-                onDismiss()
-                onOpenModelSettings(rows.firstOrNull { it.active }?.model?.id ?: BuiltInModels.DEFAULT.id)
-            },
-        )
     }
 }
 
@@ -118,89 +91,66 @@ private fun ModelOptionRow(
     row: ModelRowUi,
     enabled: Boolean,
     onClick: () -> Unit,
+    onSettings: () -> Unit,
 ) {
-    PickerRow(
+    Row(
         modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 48.dp)
             .selectable(
                 selected = row.active,
                 enabled = enabled,
                 role = Role.RadioButton,
                 onClick = onClick,
             )
-            .alpha(if (enabled) 1f else 0.4f),
-        verticalPadding = 16.dp,
-        leading = {
-            if (row.active) {
-                Icon(
-                    GlassIcons.Check,
-                    contentDescription = null,
-                    tint = NovaColors.onSurface,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-        },
+            .alpha(if (enabled) 1f else 0.4f)
+            .padding(start = 24.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Column(Modifier.weight(1f)) {
-            Text(
-                text = row.model.name,
-                style = NovaType.bodyLg,
-                color = NovaColors.onSurface,
-            )
-            row.model.sizeBytes?.let { size ->
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
+                if (row.active) {
+                    Icon(
+                        GlassIcons.Check,
+                        contentDescription = null,
+                        tint = NovaColors.onSurface,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+            Column(Modifier.weight(1f)) {
                 Text(
-                    text = formatModelSize(size),
-                    style = NovaType.labelSm,
-                    color = NovaColors.onSurfaceVariant,
+                    text = row.model.name,
+                    style = NovaType.bodyLg,
+                    color = NovaColors.onSurface,
                 )
+                row.model.sizeBytes?.let { size ->
+                    Text(
+                        text = formatModelSize(size),
+                        style = NovaType.labelSm.copy(fontFeatureSettings = "tnum"),
+                        color = NovaColors.onSurfaceVariant,
+                    )
+                }
             }
         }
-    }
-}
-
-@Composable
-private fun ActionRow(
-    icon: ImageVector,
-    label: String,
-    onClick: () -> Unit,
-) {
-    PickerRow(
-        modifier = Modifier.clickable(role = Role.Button, onClick = onClick),
-        verticalPadding = 8.dp,
-        leading = {
+        Box(
+            modifier = Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .clickable(role = Role.Button, onClick = onSettings),
+            contentAlignment = Alignment.Center,
+        ) {
             Icon(
-                icon,
-                contentDescription = null,
+                GlassIcons.Settings,
+                contentDescription = "${row.model.name} settings",
                 tint = NovaColors.onSurfaceVariant,
                 modifier = Modifier.size(18.dp),
             )
-        },
-    ) {
-        Text(
-            text = label,
-            style = NovaType.bodyLg,
-            color = NovaColors.onSurface,
-        )
-    }
-}
-
-@Composable
-private fun PickerRow(
-    modifier: Modifier,
-    verticalPadding: Dp,
-    leading: @Composable () -> Unit,
-    content: @Composable RowScope.() -> Unit,
-) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .defaultMinSize(minHeight = 48.dp)
-            .padding(horizontal = 24.dp, vertical = verticalPadding),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
-            leading()
         }
-        content()
     }
 }

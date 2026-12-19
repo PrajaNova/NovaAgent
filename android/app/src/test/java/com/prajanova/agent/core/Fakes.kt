@@ -74,6 +74,7 @@ class FakeEngine(val backend: LlmBackend, private val script: () -> TokenScript)
 class FakeEngineFactory(
     private val failures: Map<LlmBackend, Throwable> = emptyMap(),
     private val script: () -> TokenScript = { TokenScript(listOf("Hello", " world")) },
+    private val failOn: (LlmBackend, Int) -> Throwable? = { b, _ -> failures[b] },
 ) : LlmEngineFactory {
     val attempts = mutableListOf<LlmBackend>()
     val contexts = mutableListOf<Int>()
@@ -84,7 +85,7 @@ class FakeEngineFactory(
         attempts += backend
         contexts += contextTokens
         visions += vision
-        failures[backend]?.let { throw it }
+        failOn(backend, contextTokens)?.let { throw it }
         return FakeEngine(backend, script).apply { sees = vision }.also { engines += it }
     }
 }

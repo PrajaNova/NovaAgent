@@ -190,12 +190,16 @@ class ModelRegistryTest {
 
     @Test fun adjustPeaksMovesOrForgetsThem() = runTest {
         val id = BuiltInModels.QWEN.id
-        suspend fun peak() = registry.models.first().first { it.id == id }.measuredPeakBytes
+        val otherId = BuiltInModels.DEFAULT.id
+        suspend fun peak(target: String) = registry.models.first().first { it.id == target }.measuredPeakBytes
         registry.recordPeak(id, 5_000_000_000L)
-        registry.adjustPeaks { it - 1_000_000_000L }
-        assertEquals(4_000_000_000L, peak())
-        registry.adjustPeaks { null }
-        assertEquals(BuiltInModels.QWEN.measuredPeakBytes, peak())
+        registry.recordPeak(otherId, 6_000_000_000L)
+        registry.adjustPeaks(id) { it - 1_000_000_000L }
+        assertEquals(4_000_000_000L, peak(id))
+        assertEquals(6_000_000_000L, peak(otherId))
+        registry.adjustPeaks(id) { null }
+        assertEquals(BuiltInModels.QWEN.measuredPeakBytes, peak(id))
+        assertEquals(6_000_000_000L, peak(otherId))
     }
 
     @Test fun recordPeakKeepsTheHigherValue() = runTest {

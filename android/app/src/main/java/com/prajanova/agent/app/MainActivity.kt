@@ -37,10 +37,8 @@ import com.prajanova.agent.ui.library.AssistantsScreen
 import com.prajanova.agent.ui.library.LibraryContent
 import com.prajanova.agent.ui.library.LibraryScreen
 import com.prajanova.agent.ui.library.NotebookScreen
-import com.prajanova.agent.ui.models.AddModelScreen
+import com.prajanova.agent.ui.models.MarketplaceScreen
 import com.prajanova.agent.ui.models.ModelSettingsScreen
-import com.prajanova.agent.ui.models.ModelsScreen
-import com.prajanova.agent.ui.models.ModelsTab
 import com.prajanova.agent.ui.onboarding.OnboardingScreen
 import com.prajanova.agent.ui.settings.CustomiseScreen
 import com.prajanova.agent.ui.settings.CustomiseTab
@@ -96,7 +94,6 @@ class MainActivity : ComponentActivity() {
             }
 
             var backStack by rememberSaveable(stateSaver = BackStackSaver) { mutableStateOf(emptyList<AppRoute>()) }
-            var modelsTab by rememberSaveable { mutableStateOf(ModelsTab.Chat) }
             var customiseTab by rememberSaveable { mutableStateOf(CustomiseTab.Connectors) }
             var openSidebarOnHome by rememberSaveable { mutableStateOf(false) }
 
@@ -123,11 +120,10 @@ class MainActivity : ComponentActivity() {
                 backStack = emptyList()
             }
 
-            // "Open Settings" on the download card and the agent bar chip open Models on the Chat tab.
+            // "Open Settings" on the download card and the agent bar chip open Marketplace.
             LaunchedEffect(Unit) {
                 vm.openPhoneBrainSettings.collect {
-                    modelsTab = ModelsTab.Chat
-                    push(AppRoute.Models)
+                    push(AppRoute.Marketplace)
                 }
             }
 
@@ -154,32 +150,27 @@ class MainActivity : ComponentActivity() {
                                 settings = state.settings,
                                 repo = AppGraph.settingsRepository,
                                 onBack = ::pop,
-                                onOpenModels = { push(AppRoute.Models) },
+                                onOpenModels = { push(AppRoute.Marketplace) },
                                 onOpenMemory = { push(AppRoute.Memory) },
                                 onOpenVoice = { push(AppRoute.VoiceSettings) },
                                 onOpenPhoneControls = { push(AppRoute.PhoneControls) },
                                 onOpenLicenses = { push(AppRoute.Licenses) },
                             )
-                            AppRoute.Models -> ModelsScreen(
-                                selectedTab = modelsTab,
-                                onSelectTab = { modelsTab = it },
+                            AppRoute.Marketplace -> MarketplaceScreen(
                                 phoneBrain = AppGraph.phoneBrainSettings,
                                 voiceModels = AppGraph.modelManager,
+                                hfCatalog = AppGraph.hfCatalog,
+                                memoryGate = AppGraph.memoryGate,
+                                totalRamBytes = AppGraph.totalRamBytes(),
                                 onBack = ::pop,
-                                onModelClick = { id -> push(AppRoute.ModelSettings(id)) },
-                                onAddModel = { push(AppRoute.AddModel) },
                             )
                             is AppRoute.ModelSettings -> ModelSettingsScreen(
                                 modelId = route.modelId,
-                                settings = state.settings,
+                                brainOptions = remember(route.modelId) { AppGraph.settingsRepository.brainFor(route.modelId) },
                                 phoneBrain = AppGraph.phoneBrainSettings,
-                                onBrainOptions = AppGraph::setBrainOptions,
+                                memoryGate = AppGraph.memoryGate,
+                                onSave = { AppGraph.setBrainOptions(route.modelId, it) },
                                 onBack = ::pop,
-                            )
-                            AppRoute.AddModel -> AddModelScreen(
-                                phoneBrain = AppGraph.phoneBrainSettings,
-                                onBack = ::pop,
-                                onAdded = ::pop,
                             )
                             AppRoute.VoiceSettings -> VoiceSettingsScreen(
                                 settings = state.settings,
@@ -233,10 +224,6 @@ class MainActivity : ComponentActivity() {
                                 voiceProvider = { AppGraph.voiceController },
                                 voiceIfCreated = AppGraph::voiceControllerIfCreated,
                                 onOpenSettings = { push(AppRoute.Settings) },
-                                onOpenModels = {
-                                    modelsTab = ModelsTab.Chat
-                                    push(AppRoute.Models)
-                                },
                                 onOpenModelSettings = { id -> push(AppRoute.ModelSettings(id)) },
                                 onOpenLibrary = { push(AppRoute.Library) },
                                 onOpenAssistants = { push(AppRoute.Assistants) },
@@ -319,9 +306,8 @@ internal fun autoPromptKey(item: ThreadItem.AgentItem?): Triple<Long, String, Lo
 
 private sealed interface AppRoute {
     data object Settings : AppRoute
-    data object Models : AppRoute
+    data object Marketplace : AppRoute
     data class ModelSettings(val modelId: String) : AppRoute
-    data object AddModel : AppRoute
     data object VoiceSettings : AppRoute
     data object Memory : AppRoute
     data object PhoneControls : AppRoute
@@ -339,9 +325,8 @@ private val BackStackSaver = listSaver<List<AppRoute>, String>(
         stack.map { route ->
             when (route) {
                 AppRoute.Settings -> "settings"
-                AppRoute.Models -> "models"
+                AppRoute.Marketplace -> "models"
                 is AppRoute.ModelSettings -> "model_settings:${route.modelId}"
-                AppRoute.AddModel -> "add_model"
                 AppRoute.VoiceSettings -> "voice"
                 AppRoute.Memory -> "memory"
                 AppRoute.PhoneControls -> "phone_controls"
@@ -359,9 +344,8 @@ private val BackStackSaver = listSaver<List<AppRoute>, String>(
         saved.mapNotNull { entry ->
             when {
                 entry == "settings" -> AppRoute.Settings
-                entry == "models" -> AppRoute.Models
+                entry == "models" -> AppRoute.Marketplace
                 entry.startsWith("model_settings:") -> AppRoute.ModelSettings(entry.substringAfter(':'))
-                entry == "add_model" -> AppRoute.AddModel
                 entry == "voice" -> AppRoute.VoiceSettings
                 entry == "memory" -> AppRoute.Memory
                 entry == "phone_controls" -> AppRoute.PhoneControls

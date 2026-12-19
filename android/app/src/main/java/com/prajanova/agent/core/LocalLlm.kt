@@ -26,19 +26,37 @@ data class LlmOptions(
     }
 
     companion object {
+        const val MIN_CONTEXT_TOKENS = 1_024
+        const val DEFAULT_MAX_CONTEXT_TOKENS = 16_384
+        const val MAX_CONTEXT_TOKENS = 32_768
         /** Measured 2026-12-16 on the S22 Ultra with Gemma 4 E2B: 3.6 GB PSS, against 2.9 GB at 2,048. */
         const val DEFAULT_CONTEXT_TOKENS = 8_192
-        // Not 32,768: it runs (6.7 GB), but MemoryGate refuses it on a 12 GB phone, which rarely has that much free.
-        val CONTEXT_CHOICES = listOf(2_048, 4_096, 8_192, 16_384)
-        val THINKING_CHOICES = listOf(0, 128, 256, 512)
+        const val DEFAULT_THINKING_TOKENS = 256
         const val MAX_TEMPERATURE = 1.5
 
         /** Extra memory per context token, from the same measurement (linear from 2,048 to 32,768). */
         const val BYTES_PER_CONTEXT_TOKEN = 132_000L
 
+        /** Upper bound for context length, capped at [MAX_CONTEXT_TOKENS]. */
+        fun maxContext(modelMax: Int?): Int = minOf(modelMax ?: DEFAULT_MAX_CONTEXT_TOKENS, MAX_CONTEXT_TOKENS)
+
         /** Leaves most of a small window for the prompt. */
         fun maxThinking(contextTokens: Int): Int = contextTokens / 8
     }
+}
+
+/** Parses a user-entered token count such as `"8192"`, `"8,192"`, or `"8k"`; returns null if invalid. */
+fun parseTokenInput(text: String): Int? {
+    val clean = text.trim().replace(",", "")
+    if (clean.isEmpty()) return null
+    val (numPart, multiplier) = if (clean.endsWith("k", ignoreCase = true)) {
+        clean.dropLast(1).trim() to 1_024L
+    } else {
+        clean to 1L
+    }
+    if (numPart.isEmpty() || !numPart.all { it.isDigit() }) return null
+    val value = numPart.toLongOrNull()?.let { it * multiplier } ?: return null
+    return value.takeIf { it <= Int.MAX_VALUE }?.toInt()
 }
 
 /** Who said a turn in [LlmRequest.history]. */

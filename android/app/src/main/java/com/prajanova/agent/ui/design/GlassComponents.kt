@@ -211,6 +211,10 @@ object GlassIcons {
     val Refresh: ImageVector = strokeIcon(
         "M20,12 A8,8 0 1,1 17.66,6.34 L19.5,8.5 M19.5,4 V8.5 H15",
     )
+    val Save: ImageVector = strokeIcon(
+        "M17,3 H5 A2,2 0 0,0 3,5 V19 A2,2 0 0,0 5,21 H19 A2,2 0 0,0 21,19 V7 Z " +
+            "M17,21 V13 H7 V21 M7,3 V8 H15 V3",
+    )
     val Share: ImageVector = strokeIcon(
         "M9,12 A3,3 0 1,1 3,12 A3,3 0 1,1 9,12 " +
             "M21,5 A3,3 0 1,1 15,5 A3,3 0 1,1 21,5 " +
@@ -395,6 +399,33 @@ object GlassIcons {
     )
     val QuestionMark: ImageVector = strokeIcon(
         "M9,8.5 A3,3 0 1,1 14.4,10.3 C13.6,11.3 12,11.8 12,13.5 V14.8 M12,18.2 V18.5",
+    )
+    val Storefront: ImageVector = strokeIcon(
+        "M4,6 H20 M3.5,10 L4.5,6 H19.5 L20.5,10 A2,2 0 0,1 18.5,12 A2,2 0 0,1 16.5,10 " +
+            "A2,2 0 0,1 14.5,12 A2,2 0 0,1 12.5,10 A2,2 0 0,1 10.5,12 A2,2 0 0,1 8.5,10 " +
+            "A2,2 0 0,1 6.5,12 A2,2 0 0,1 3.5,10 Z M5,12 V20 H19 V12 M10,20 V15 H14 V20",
+    )
+    val Article: ImageVector = strokeIcon(
+        "M5,3 H19 A2,2 0 0,1 21,5 V19 A2,2 0 0,1 19,21 H5 A2,2 0 0,1 3,19 V5 A2,2 0 0,1 5,3 Z " +
+            "M7,8 H17 M7,12 H17 M7,16 H13",
+    )
+    val Build: ImageVector = strokeIcon(
+        "M14.7,6.3 A1,1 0 0,0 14.7,7.7 L16.3,9.3 A1,1 0 0,0 17.7,9.3 L20.2,6.8 " +
+            "A5.5,5.5 0 0,1 12.6,13.8 L5.7,20.7 A1.5,1.5 0 0,1 3.5,18.5 L10.4,11.6 " +
+            "A5.5,5.5 0 0,1 17.4,4.0 Z",
+    )
+    val HardDrive: ImageVector = strokeIcon(
+        "M4,6 H20 A2,2 0 0,1 22,8 V16 A2,2 0 0,1 20,18 H4 A2,2 0 0,1 2,16 V8 A2,2 0 0,1 4,6 Z " +
+            "M2,13 H22 M17,15.5 H17.2",
+    )
+    val Block: ImageVector = strokeIcon(
+        "M21,12 A9,9 0 1,1 3,12 A9,9 0 1,1 21,12 M5.6,5.6 L18.4,18.4",
+    )
+    val RadioButtonChecked: ImageVector = strokeIcon(
+        "M21,12 A9,9 0 1,1 3,12 A9,9 0 1,1 21,12 M15.5,12 A3.5,3.5 0 1,1 8.5,12 A3.5,3.5 0 1,1 15.5,12",
+    )
+    val RadioButtonUnchecked: ImageVector = strokeIcon(
+        "M21,12 A9,9 0 1,1 3,12 A9,9 0 1,1 21,12",
     )
 
     private fun icon(path: String): ImageVector =

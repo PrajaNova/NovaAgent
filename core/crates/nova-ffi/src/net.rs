@@ -114,11 +114,114 @@ pub struct LlmInstallArgs {
     pub dest_dir: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiHfModelFeatures {
+    pub vision: bool,
+    pub audio_input: bool,
+    pub reasoning: bool,
+    pub tools: bool,
+    pub long_context: bool,
+    pub moe: bool,
+    pub gpu_build: bool,
+    pub npu_build: bool,
+    pub quantization: Option<String>,
+    pub context_window: Option<u32>,
+    pub languages: Vec<String>,
+    pub needs_sign_in: bool,
+}
+
+impl From<nova_net::hf_catalog::HfModelFeatures> for FfiHfModelFeatures {
+    fn from(v: nova_net::hf_catalog::HfModelFeatures) -> Self {
+        Self {
+            vision: v.vision,
+            audio_input: v.audio_input,
+            reasoning: v.reasoning,
+            tools: v.tools,
+            long_context: v.long_context,
+            moe: v.moe,
+            gpu_build: v.gpu_build,
+            npu_build: v.npu_build,
+            quantization: v.quantization,
+            context_window: v.context_window,
+            languages: v.languages,
+            needs_sign_in: v.needs_sign_in,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiHfCatalogEntry {
+    pub id: String,
+    pub name: String,
+    pub sha: String,
+    pub file_name: String,
+    pub download_url: String,
+    pub downloads: u64,
+    pub likes: u64,
+    pub last_modified: String,
+    pub tags: Vec<String>,
+    pub features: FfiHfModelFeatures,
+}
+
+impl From<nova_net::hf_catalog::HfCatalogEntry> for FfiHfCatalogEntry {
+    fn from(v: nova_net::hf_catalog::HfCatalogEntry) -> Self {
+        Self {
+            id: v.id,
+            name: v.name,
+            sha: v.sha,
+            file_name: v.file_name,
+            download_url: v.download_url,
+            downloads: v.downloads,
+            likes: v.likes,
+            last_modified: v.last_modified,
+            tags: v.tags,
+            features: v.features.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiHfFileInfo {
+    pub size_bytes: Option<u64>,
+    pub sha256: Option<String>,
+}
+
+impl From<nova_net::hf_catalog::HfFileInfo> for FfiHfFileInfo {
+    fn from(v: nova_net::hf_catalog::HfFileInfo) -> Self {
+        Self {
+            size_bytes: v.size_bytes,
+            sha256: v.sha256,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Error)]
+pub enum FfiCatalogError {
+    Failed { detail: String },
+}
+
+impl std::fmt::Display for FfiCatalogError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Failed { detail } => write!(f, "{detail}"),
+        }
+    }
+}
+
+impl From<nova_net::hf_catalog::HfCatalogError> for FfiCatalogError {
+    fn from(v: nova_net::hf_catalog::HfCatalogError) -> Self {
+        Self::Failed {
+            detail: v.to_string(),
+        }
+    }
+}
+
 #[derive(uniffi::Object)]
 pub struct NetClient {
     search: nova_net::brave_search::BraveSearch,
     page_fetcher: nova_net::page_fetch::PageFetcher,
     resumable: nova_net::resumable_fetch::ResumableFetch,
+    hf_catalog: nova_net::hf_catalog::HfCatalogClient,
 }
 
 #[uniffi::export]
@@ -133,6 +236,7 @@ impl NetClient {
             search,
             page_fetcher: nova_net::page_fetch::PageFetcher::new(),
             resumable: nova_net::resumable_fetch::ResumableFetch::new(),
+            hf_catalog: nova_net::hf_catalog::HfCatalogClient::new(),
         })
     }
 
@@ -147,6 +251,28 @@ impl NetClient {
     pub fn probe_size(&self, url: String, hf_token: Option<String>) -> Option<u64> {
         let headers = nova_net::models::hf_auth_headers(&url, hf_token.as_deref());
         self.resumable.probe_size(&url, &headers)
+    }
+
+    pub fn fetch_hf_catalog(
+        &self,
+        soc_model: String,
+    ) -> Result<Vec<FfiHfCatalogEntry>, FfiCatalogError> {
+        self.hf_catalog
+            .fetch_catalog(&soc_model)
+            .map(|items| items.into_iter().map(Into::into).collect())
+            .map_err(Into::into)
+    }
+
+    pub fn fetch_hf_file_info(
+        &self,
+        repo_id: String,
+        sha: String,
+        file_name: String,
+    ) -> Result<FfiHfFileInfo, FfiCatalogError> {
+        self.hf_catalog
+            .fetch_file_info(&repo_id, &sha, &file_name)
+            .map(Into::into)
+            .map_err(Into::into)
     }
 
     pub fn install_voice_model(

@@ -175,20 +175,28 @@ class ModelRegistry(
         }
     }
 
-    /** Rewrites every measured peak (null forgets it): they belong to the context length and processor they were measured with. */
-    suspend fun adjustPeaks(change: (Long) -> Long?) {
+    /** Rewrites [id]'s measured peaks (null forgets them): they belong to the context length and processor they were measured with. */
+    suspend fun adjustPeaks(id: String, change: (Long) -> Long?) {
         store.edit { prefs ->
             peaksOrNull(prefs)?.let { peaks ->
-                prefs[PEAKS] = json.encodeToString(peaks.mapNotNull { (id, v) -> change(v)?.let { id to it } }.toMap())
+                val updated = peaks.mapNotNull { (key, v) ->
+                    if (key == id || key == "$id+vision") change(v)?.let { key to it } else key to v
+                }.toMap()
+                prefs[PEAKS] = json.encodeToString(updated)
             }
             saved(prefs)?.let { saved ->
+                if (saved.models.none { it.id == id }) return@let
                 prefs.save(
                     saved,
                     saved.models.map {
-                        it.copy(
-                            measuredPeakBytes = it.measuredPeakBytes?.let(change),
-                            measuredVisionPeakBytes = it.measuredVisionPeakBytes?.let(change),
-                        )
+                        if (it.id != id) {
+                            it
+                        } else {
+                            it.copy(
+                                measuredPeakBytes = it.measuredPeakBytes?.let(change),
+                                measuredVisionPeakBytes = it.measuredVisionPeakBytes?.let(change),
+                            )
+                        }
                     },
                 )
             }

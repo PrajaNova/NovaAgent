@@ -6,6 +6,8 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import com.prajanova.agent.voice.ListenSensitivity
@@ -56,12 +58,74 @@ class SettingsRepositoryTest {
     }
 
     @Test fun brainOptionsRoundTripAndBadValuesFallBack() = runTest {
-        assertEquals(LlmOptions(), repo.settings.first().brain)
-        val o = LlmOptions(contextTokens = 16_384, cpu = true, temperature = 0.3, thinkingTokens = 256)
-        repo.setBrain(o)
-        assertEquals(o, repo.settings.first().brain)
-        repo.setBrain(o.copy(contextTokens = 5, temperature = 99.0, thinkingTokens = -4))
-        assertEquals(LlmOptions(cpu = true, temperature = LlmOptions.MAX_TEMPERATURE), repo.settings.first().brain)
+        assertEquals(LlmOptions(), repo.brainFor("gemma-4").first())
+        val custom = LlmOptions(contextTokens = 6_000, cpu = true, temperature = 0.3, thinkingTokens = 750)
+        repo.setBrainFor("gemma-4", custom)
+        assertEquals(custom, repo.brainFor("gemma-4").first())
+
+        val maxBounds = LlmOptions(contextTokens = 32_768, cpu = false, temperature = 0.7, thinkingTokens = 4_096)
+        repo.setBrainFor("gemma-4", maxBounds)
+        assertEquals(maxBounds, repo.brainFor("gemma-4").first())
+
+        val minBounds = LlmOptions(contextTokens = 1_024, cpu = false, temperature = 0.0, thinkingTokens = 0)
+        repo.setBrainFor("gemma-4", minBounds)
+        assertEquals(minBounds, repo.brainFor("gemma-4").first())
+
+        repo.setBrainFor("gemma-4", custom.copy(contextTokens = 5, temperature = 99.0, thinkingTokens = -4))
+        assertEquals(LlmOptions(cpu = true, temperature = LlmOptions.MAX_TEMPERATURE), repo.brainFor("gemma-4").first())
+
+        repo.setBrainFor("gemma-4", custom.copy(contextTokens = 40_000, thinkingTokens = 2_000))
+        assertEquals(LlmOptions(cpu = true, temperature = 0.3, thinkingTokens = 0), repo.brainFor("gemma-4").first())
+    }
+
+    @Test fun parseTokenInputHandlesValidAndInvalidStrings() {
+        assertEquals(8_192, parseTokenInput("8192"))
+        assertEquals(8_192, parseTokenInput("8,192"))
+        assertEquals(8_192, parseTokenInput("8k"))
+        assertNull(parseTokenInput(""))
+        assertNull(parseTokenInput("abc"))
+        assertNull(parseTokenInput("-5"))
+    }
+
+    @Test fun brainOptionsAreIndependentPerModel() = runTest {
+        val a = LlmOptions(contextTokens = 16_384, cpu = true, temperature = 0.2, thinkingTokens = 512)
+        val b = LlmOptions(contextTokens = 4_096, cpu = false, temperature = 1.1, thinkingTokens = 128)
+        repo.setBrainFor("model-a", a)
+        repo.setBrainFor("model-b", b)
+        assertEquals(a, repo.brainFor("model-a").first())
+        assertEquals(b, repo.brainFor("model-b").first())
+        assertEquals(LlmOptions(), repo.brainFor("model-c").first())
+    }
+
+    @Test fun brainOptionsFallBackToOldGlobalValues() = runTest {
+        store.edit {
+            it[intPreferencesKey("brain_context_tokens")] = 16_384
+            it[booleanPreferencesKey("brain_cpu")] = true
+            it[floatPreferencesKey("brain_temperature")] = 0.4f
+            it[intPreferencesKey("brain_thinking_tokens")] = 256
+        }
+        val legacy = LlmOptions(contextTokens = 16_384, cpu = true, temperature = 0.4, thinkingTokens = 256)
+        assertEquals(legacy, repo.brainFor("model-a").first())
+
+        val override = LlmOptions(contextTokens = 2_048, cpu = false, temperature = 0.9, thinkingTokens = 0)
+        repo.setBrainFor("model-a", override)
+        assertEquals(override, repo.brainFor("model-a").first())
+        assertEquals(legacy, repo.brainFor("model-b").first())
+    }
+
+    @Test fun clearBrainForRemovesOnlyThatModel() = runTest {
+        val a = LlmOptions(contextTokens = 16_384, cpu = true, temperature = 0.3, thinkingTokens = 256)
+        val b = LlmOptions(contextTokens = 4_096, cpu = false, temperature = 1.0, thinkingTokens = 128)
+        repo.setBrainFor("model-a", a)
+        repo.setBrainFor("model-b", b)
+        repo.clearBrainFor("model-a")
+        assertEquals(LlmOptions(), repo.brainFor("model-a").first())
+        assertEquals(b, repo.brainFor("model-b").first())
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun brainForRejectsInvalidModelId() {
+        repo.brainFor("bad:id")
     }
 
     @Test fun brainOptionsStayWithinTheModelAndWindow() {

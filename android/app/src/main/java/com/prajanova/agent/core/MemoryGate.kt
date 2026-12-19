@@ -35,6 +35,14 @@ class MemoryGate(
     fun likelyTooBig(model: LlmModel, sizeBytes: Long): Boolean =
         ffiLikelyTooBig(model.toFfiSpec(), sizeBytes, totalBytes())
 
+    /** True when [model] at [contextTokens] fits in currently available memory and meets minimum RAM. */
+    fun fits(model: LlmModel, contextTokens: Int, sizeBytes: Long = model.sizeBytes ?: 0L): Boolean {
+        if (belowMinRam(model)) return false
+        val hasSize = model.measuredPeakBytes != null || model.memoryBytes != null || sizeBytes > 0L
+        if (!hasSize) return true
+        return availBytes() >= need(model, sizeBytes, contextTokens) + reserveBytes
+    }
+
     private fun LlmModel.toFfiSpec() = FfiModelMemorySpec(
         name = name,
         memoryBytes = memoryBytes,

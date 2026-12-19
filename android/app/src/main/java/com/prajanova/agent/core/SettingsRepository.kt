@@ -49,10 +49,20 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
         val voiceNoiseReduction = booleanPreferencesKey("voice_noise_reduction")
         val talkHintShown = booleanPreferencesKey("talk_hint_shown")
         val onboardingDone = booleanPreferencesKey("onboarding_done")
+        // Legacy global brain keys: read only as a fallback for models with no per-model settings yet.
         val brainContext = intPreferencesKey("brain_context_tokens")
         val brainCpu = booleanPreferencesKey("brain_cpu")
         val brainTemperature = floatPreferencesKey("brain_temperature")
         val brainThinking = intPreferencesKey("brain_thinking_tokens")
+    }
+
+    private fun brainContextKey(id: String) = intPreferencesKey("brain_context_tokens:$id")
+    private fun brainCpuKey(id: String) = booleanPreferencesKey("brain_cpu:$id")
+    private fun brainTemperatureKey(id: String) = floatPreferencesKey("brain_temperature:$id")
+    private fun brainThinkingKey(id: String) = intPreferencesKey("brain_thinking_tokens:$id")
+
+    private fun requireValidModelId(id: String) {
+        require(MODEL_ID_REGEX.matches(id)) { "Invalid model id: $id" }
     }
 
     val settings: Flow<LauncherSettings> = dataStore.data.map { p ->
@@ -71,15 +81,28 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
             voiceNoiseReduction = p[Keys.voiceNoiseReduction] ?: true,
             talkHintShown = p[Keys.talkHintShown] ?: false,
             onboardingDone = p[Keys.onboardingDone] ?: false,
-            brain = LlmOptions(
-                contextTokens = p[Keys.brainContext]?.takeIf { it in LlmOptions.CONTEXT_CHOICES } ?: LlmOptions.DEFAULT_CONTEXT_TOKENS,
-                cpu = p[Keys.brainCpu] ?: false,
-                // Stored in tenths' precision: rounding drops the float noise (0.7f reads as 0.699999988).
-                temperature = p[Keys.brainTemperature]?.let { (it * 10).roundToInt() / 10.0 }?.coerceIn(0.0, LlmOptions.MAX_TEMPERATURE)
-                    ?: LlmRequest.DEFAULT_TEMPERATURE,
-                thinkingTokens = p[Keys.brainThinking]?.takeIf { it in LlmOptions.THINKING_CHOICES } ?: 0,
-            ),
         )
+    }
+
+    fun brainFor(id: String): Flow<LlmOptions> {
+        requireValidModelId(id)
+        return dataStore.data.map { p ->
+            val context = (p[brainContextKey(id)] ?: p[Keys.brainContext])
+                ?.takeIf { it in LlmOptions.MIN_CONTEXT_TOKENS..LlmOptions.MAX_CONTEXT_TOKENS }
+                ?: LlmOptions.DEFAULT_CONTEXT_TOKENS
+            LlmOptions(
+                contextTokens = context,
+                cpu = p[brainCpuKey(id)] ?: p[Keys.brainCpu] ?: false,
+                // Stored in tenths' precision: rounding drops the float noise (0.7f reads as 0.699999988).
+                temperature = (p[brainTemperatureKey(id)] ?: p[Keys.brainTemperature])
+                    ?.let { (it * 10).roundToInt() / 10.0 }
+                    ?.coerceIn(0.0, LlmOptions.MAX_TEMPERATURE)
+                    ?: LlmRequest.DEFAULT_TEMPERATURE,
+                thinkingTokens = (p[brainThinkingKey(id)] ?: p[Keys.brainThinking])
+                    ?.takeIf { it in 0..LlmOptions.maxThinking(context) }
+                    ?: 0,
+            )
+        }
     }
 
     suspend fun setTheme(theme: Theme) { edit { it[Keys.theme] = theme.name } }
@@ -96,12 +119,23 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
     suspend fun setVoiceListenSensitivity(s: ListenSensitivity) { edit { it[Keys.voiceListenSensitivity] = s.name } }
     suspend fun setVoiceNoiseReduction(enabled: Boolean) { edit { it[Keys.voiceNoiseReduction] = enabled } }
     /** Use [com.prajanova.agent.app.AppGraph.setBrainOptions]: a new context length or processor also needs a model reload. */
-    suspend fun setBrain(o: LlmOptions) {
+    suspend fun setBrainFor(id: String, o: LlmOptions) {
+        requireValidModelId(id)
         edit {
-            it[Keys.brainContext] = o.contextTokens
-            it[Keys.brainCpu] = o.cpu
-            it[Keys.brainTemperature] = o.temperature.toFloat()
-            it[Keys.brainThinking] = o.thinkingTokens
+            it[brainContextKey(id)] = o.contextTokens
+            it[brainCpuKey(id)] = o.cpu
+            it[brainTemperatureKey(id)] = o.temperature.toFloat()
+            it[brainThinkingKey(id)] = o.thinkingTokens
+        }
+    }
+
+    suspend fun clearBrainFor(id: String) {
+        requireValidModelId(id)
+        edit {
+            it.remove(brainContextKey(id))
+            it.remove(brainCpuKey(id))
+            it.remove(brainTemperatureKey(id))
+            it.remove(brainThinkingKey(id))
         }
     }
     suspend fun setTalkHintShown(shown: Boolean) { edit { it[Keys.talkHintShown] = shown } }
@@ -122,4 +156,8 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
 
     private inline fun <reified E : Enum<E>> String?.toEnum(default: E): E =
         enumValues<E>().firstOrNull { it.name == this } ?: default
+
+    private companion object {
+        val MODEL_ID_REGEX = Regex("^[A-Za-z0-9_-]+$")
+    }
 }

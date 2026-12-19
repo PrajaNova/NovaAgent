@@ -149,21 +149,39 @@ class LiteRtEngine(
         if (!file.isFile) throw LlmError.NotDownloaded()
         var failure: Throwable? = null
         val opts = options()
-        contextTokens = opts.contextTokens
+        val requestedTokens = opts.contextTokens
+        contextTokens = requestedTokens
         val order = if (opts.cpu) listOf(LlmBackend.CPU) else if (npuSoc != null && npuSoc in file.name.lowercase()) listOf(LlmBackend.NPU) + backends else backends
         var failedOn = order.first()
         for (b in order) {
             try {
-                val created = factory.create(file, b, contextTokens, vision)
+                val created = factory.create(file, b, requestedTokens, vision)
                 active = b
                 engine = created
                 return@withContext
             } catch (e: OutOfMemoryError) {
                 throw LlmError.OutOfMemory(e)
             } catch (e: Throwable) {
-                failure?.let(e::addSuppressed)
+                if (e !== failure) failure?.let(e::addSuppressed)
                 failure = e
                 failedOn = b
+                if (b != LlmBackend.CPU && requestedTokens > MIN_RETRY_CONTEXT_TOKENS) {
+                    val smaller = (requestedTokens / 2).coerceAtLeast(MIN_RETRY_CONTEXT_TOKENS)
+                    try {
+                        val created = factory.create(file, b, smaller, vision)
+                        contextTokens = smaller
+                        active = b
+                        engine = created
+                        log("Phone brain: ${b.name} failed at $requestedTokens tokens, loaded at $smaller")
+                        return@withContext
+                    } catch (oom: OutOfMemoryError) {
+                        throw LlmError.OutOfMemory(oom)
+                    } catch (retryError: Throwable) {
+                        // The engine may rethrow the same instance; a throwable can't suppress itself.
+                        if (retryError !== failure) failure?.let(retryError::addSuppressed)
+                        failure = retryError
+                    }
+                }
             }
         }
         throw LlmError.LoadFailed(failedOn.name, failure ?: IllegalStateException("no backends"))
@@ -238,6 +256,7 @@ class LiteRtEngine(
     companion object {
         /** How long an unload waits for a running generation before logging (it keeps waiting after). */
         const val UNLOAD_IDLE_TIMEOUT_MS = 30_000L
+        private const val MIN_RETRY_CONTEXT_TOKENS = 2048
     }
 }
 

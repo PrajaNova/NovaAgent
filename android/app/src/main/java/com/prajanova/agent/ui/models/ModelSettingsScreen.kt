@@ -1,12 +1,12 @@
 package com.prajanova.agent.ui.models
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -16,10 +16,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -33,50 +32,59 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import com.prajanova.agent.core.LlmOptions
-import com.prajanova.agent.core.TokenChange
-import com.prajanova.agent.core.LauncherSettings
-import com.prajanova.agent.ui.design.GlassIcons
+import com.prajanova.agent.core.MemoryGate
 import com.prajanova.agent.core.ModelRow
-import com.prajanova.agent.core.ModelRowUi
 import com.prajanova.agent.core.PhoneBrainSettings
-import com.prajanova.agent.core.formatGb
+import com.prajanova.agent.core.parseTokenInput
+import com.prajanova.agent.ui.design.GlassIcons
 import com.prajanova.agent.ui.design.NovaColors
 import com.prajanova.agent.ui.design.NovaType
 import java.text.NumberFormat
 import java.util.Locale
 import kotlin.math.roundToInt
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
-import com.prajanova.agent.core.Memory
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ModelSettingsScreen(
     modelId: String,
-    settings: LauncherSettings,
+    brainOptions: Flow<LlmOptions>,
     phoneBrain: PhoneBrainSettings,
-    onBrainOptions: suspend (LlmOptions) -> Unit,
+    memoryGate: MemoryGate,
+    onSave: suspend (LlmOptions) -> Unit,
     onBack: () -> Unit,
 ) {
     val rows by phoneBrain.rows.collectAsState()
     val notice by phoneBrain.notice.collectAsState()
+    val saved by brainOptions.collectAsState(initial = null)
     val row = rows.firstOrNull { it.model.id == modelId }
     val scope = rememberCoroutineScope()
     var confirmDelete by remember { mutableStateOf(false) }
-    var editing by remember { mutableStateOf(false) }
+    var confirmDiscard by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+    var draft by remember(modelId) { mutableStateOf<LlmOptions?>(null) }
+    var contextText by remember(modelId) { mutableStateOf<String?>(null) }
+    var thinkingEnabled by remember(modelId) { mutableStateOf<Boolean?>(null) }
+    var thinkingText by remember(modelId) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(saved) {
+        val current = saved ?: return@LaunchedEffect
+        if (draft == null) {
+            draft = current
+            contextText = formatTokenCount(current.contextTokens)
+            thinkingEnabled = current.thinkingTokens > 0
+            thinkingText = if (current.thinkingTokens > 0) formatTokenCount(current.thinkingTokens) else ""
+        }
+    }
 
     LaunchedEffect(rows, modelId) {
         if (rows.isNotEmpty() && rows.none { it.model.id == modelId }) {
@@ -85,19 +93,71 @@ internal fun ModelSettingsScreen(
     }
 
     if (row == null) return
+    val currentSaved = saved ?: return
+    val currentDraft = draft ?: currentSaved
+    val maxContext = LlmOptions.maxContext(row.model.maxContextTokens)
+    val currentContextText = contextText ?: formatTokenCount(currentDraft.contextTokens)
+    val parsedContext = parseTokenInput(currentContextText)
+    val contextValid = parsedContext != null && parsedContext in LlmOptions.MIN_CONTEXT_TOKENS..maxContext
+    val effectiveContext = if (contextValid) parsedContext!! else currentDraft.contextTokens
 
-    val o = settings.brain.fitting(row.model.maxContextTokens)
+    val isThinkingOn = thinkingEnabled ?: (currentDraft.thinkingTokens > 0)
+    val maxThinking = LlmOptions.maxThinking(effectiveContext)
+    val currentThinkingText = thinkingText
+        ?: if (currentDraft.thinkingTokens > 0) formatTokenCount(currentDraft.thinkingTokens) else ""
+    val parsedThinking = if (isThinkingOn) parseTokenInput(currentThinkingText) else 0
+    val thinkingValid = !isThinkingOn || (parsedThinking != null && parsedThinking in 1..maxThinking)
+
+    val isFormValid = contextValid && thinkingValid
+    val hasChanges = currentDraft != currentSaved
+    val dirty = hasChanges || !isFormValid
+    val handleBack = { if (dirty) confirmDiscard = true else onBack() }
+
+    BackHandler(enabled = dirty) { confirmDiscard = true }
+
     val isReady = row.row == ModelRow.Ready
-    val isInUse = isReady && row.active
-    val differs = settings.brain != LlmOptions()
-    val memoryValue = row.model.measuredPeakBytes?.let { "${formatGb(it)} GB" }
-        ?: row.memoryNeedBytes?.let { "About ${formatGb(it)} GB" }
+    val defaults = LlmOptions()
+    val canReset = currentDraft != defaults ||
+        currentContextText != formatTokenCount(defaults.contextTokens) ||
+        isThinkingOn
+
+    val memoryFits = remember(parsedContext, contextValid, row.model, currentSaved.contextTokens) {
+        if (!contextValid || parsedContext == null) {
+            true
+        } else {
+            val adjusted = row.model.measuredPeakBytes?.let { peak ->
+                val moved = peak + (parsedContext - currentSaved.contextTokens) * LlmOptions.BYTES_PER_CONTEXT_TOKEN
+                row.model.copy(measuredPeakBytes = moved.takeIf { it > 0L })
+            } ?: row.model
+            memoryGate.fits(adjusted, parsedContext)
+        }
+    }
 
     ModelsScaffold {
         ModelsHeader(
             title = "Model settings",
             subtitle = row.model.name,
-            onBack = onBack,
+            onBack = handleBack,
+            trailing = if (isReady) {
+                {
+                    Box(
+                        Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .clickable(role = Role.Button) { confirmDelete = true },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            GlassIcons.Delete,
+                            contentDescription = "Delete model",
+                            tint = NovaColors.destructive,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+            } else {
+                null
+            },
         )
 
         Column(
@@ -105,73 +165,73 @@ internal fun ModelSettingsScreen(
                 .weight(1f)
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(start = 24.dp, end = 24.dp, top = 4.dp, bottom = 8.dp),
+                .padding(start = 24.dp, end = 24.dp, top = 8.dp, bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(CardCornerShape)
-                    .background(NovaColors.surfaceContainer),
-            ) {
-                if (memoryValue != null) {
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 24.dp, vertical = 16.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f).padding(end = 16.dp)) {
-                            Text("Memory used", style = NovaType.bodyMd, color = NovaColors.onSurface)
-                            Text(
-                                "RAM needed while this model is loaded.",
-                                style = NovaType.labelSm,
-                                color = NovaColors.onSurfaceVariant,
-                            )
-                        }
-                        Text(
-                            text = memoryValue,
-                            style = NovaType.labelLg.copy(fontFeatureSettings = "tnum"),
-                            color = NovaColors.onSurface,
-                        )
-                    }
-                    NovaDivider()
-                }
-
+            SettingsCard(contentDescription = "Context and reasoning") {
                 ContextLengthRow(
-                    selected = o.contextTokens,
-                    maxContextTokens = row.model.maxContextTokens,
-                    onSelect = { tokens ->
-                        scope.launch { onBrainOptions(settings.brain.copy(contextTokens = tokens)) }
+                    text = currentContextText,
+                    error = if (!contextValid) {
+                        "Use ${formatTokenCount(LlmOptions.MIN_CONTEXT_TOKENS)} to ${formatTokenCount(maxContext)}"
+                    } else {
+                        null
                     },
-                )
-                NovaDivider()
-
-                ProcessorRow(
-                    cpu = o.cpu,
-                    onSelectCpu = { cpu ->
-                        if (cpu != o.cpu) {
-                            scope.launch { onBrainOptions(settings.brain.copy(cpu = cpu)) }
+                    warning = if (contextValid && !memoryFits) "May not fit in this phone's memory" else null,
+                    onTextChange = { next ->
+                        contextText = next
+                        val parsed = parseTokenInput(next)
+                        if (parsed != null && parsed in LlmOptions.MIN_CONTEXT_TOKENS..maxContext) {
+                            draft = currentDraft.copy(contextTokens = parsed)
                         }
                     },
                 )
                 NovaDivider()
 
                 ThinkingRow(
-                    contextTokens = o.contextTokens,
-                    effectiveThinking = o.thinkingTokens,
-                    savedThinking = settings.brain.thinkingTokens,
-                    onChange = { tokens ->
-                        scope.launch { onBrainOptions(settings.brain.copy(thinkingTokens = tokens)) }
+                    enabled = isThinkingOn,
+                    text = currentThinkingText,
+                    error = if (isThinkingOn && !thinkingValid) {
+                        "Use 1 to ${formatTokenCount(maxThinking)}"
+                    } else {
+                        null
+                    },
+                    onToggle = { on ->
+                        thinkingEnabled = on
+                        if (on) {
+                            val next = minOf(LlmOptions.DEFAULT_THINKING_TOKENS, maxThinking)
+                            thinkingText = formatTokenCount(next)
+                            draft = currentDraft.copy(thinkingTokens = next)
+                        } else {
+                            thinkingText = ""
+                            draft = currentDraft.copy(thinkingTokens = 0)
+                        }
+                    },
+                    onTextChange = { next ->
+                        thinkingText = next
+                        val parsed = parseTokenInput(next)
+                        if (parsed != null && parsed in 1..maxThinking) {
+                            draft = currentDraft.copy(thinkingTokens = parsed)
+                        }
+                    },
+                )
+            }
+
+            SettingsCard(contentDescription = "Hardware and temperature") {
+                ProcessorRow(
+                    cpu = currentDraft.cpu,
+                    onSelectCpu = { cpu ->
+                        if (cpu != currentDraft.cpu) {
+                            draft = currentDraft.copy(cpu = cpu)
+                        }
                     },
                 )
                 NovaDivider()
 
                 TemperatureRow(
-                    temperature = o.temperature,
+                    temperature = currentDraft.temperature,
                     onSave = { value ->
-                        scope.launch { onBrainOptions(settings.brain.copy(temperature = value)) }
+                        val rounded = (value * 10.0).roundToInt() / 10.0
+                        draft = currentDraft.copy(temperature = rounded)
                     },
                 )
             }
@@ -185,70 +245,48 @@ internal fun ModelSettingsScreen(
             }
         }
 
-        Column(
+        Row(
             Modifier
                 .fillMaxWidth()
                 .padding(start = 24.dp, end = 24.dp, top = 8.dp, bottom = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             NovaPillButton(
-                text = if (isInUse) "In use" else "Use this model",
-                onClick = { phoneBrain.onUse(row.model.id) },
-                style = NovaButtonStyle.Primary,
-                enabled = isReady && !row.active,
-                horizontalPadding = 24.dp,
-                modifier = Modifier.fillMaxWidth(),
+                text = "Reset",
+                onClick = {
+                    draft = defaults
+                    contextText = formatTokenCount(defaults.contextTokens)
+                    thinkingEnabled = false
+                    thinkingText = ""
+                },
+                style = NovaButtonStyle.Outlined,
+                enabled = canReset,
+                leadingIcon = GlassIcons.Refresh,
+                horizontalPadding = 8.dp,
+                modifier = Modifier.weight(1f),
             )
             NovaPillButton(
-                text = "Reset to defaults",
-                onClick = { scope.launch { onBrainOptions(LlmOptions()) } },
-                style = NovaButtonStyle.Outlined,
-                enabled = differs,
-                horizontalPadding = 24.dp,
-                modifier = Modifier.fillMaxWidth(),
+                text = "Save",
+                onClick = {
+                    scope.launch {
+                        saving = true
+                        try {
+                            onSave(currentDraft)
+                        } finally {
+                            saving = false
+                        }
+                    }
+                },
+                style = NovaButtonStyle.Primary,
+                enabled = hasChanges && isFormValid && !saving,
+                leadingIcon = GlassIcons.Save,
+                horizontalPadding = 8.dp,
+                modifier = Modifier.weight(1f),
             )
-            if (isReady) {
-                NovaPillButton(
-                    text = "Delete download",
-                    onClick = { confirmDelete = true },
-                    style = NovaButtonStyle.Destructive,
-                    horizontalPadding = 24.dp,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-            if (!row.model.builtIn) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    NovaPillButton(
-                        text = "Edit",
-                        onClick = { editing = true },
-                        style = NovaButtonStyle.Outlined,
-                        horizontalPadding = 16.dp,
-                        modifier = Modifier.weight(1f),
-                    )
-                    NovaPillButton(
-                        text = "Remove",
-                        onClick = { phoneBrain.onRemove(row.model.id) },
-                        style = NovaButtonStyle.Destructive,
-                        horizontalPadding = 16.dp,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-            }
         }
     }
 
     PhoneBrainPromptDialog(phoneBrain)
-
-    if (editing) {
-        EditModelDialog(
-            row = row,
-            phoneBrain = phoneBrain,
-            onDone = { editing = false },
-        )
-    }
 
     if (confirmDelete) {
         NovaDialog(
@@ -264,184 +302,71 @@ internal fun ModelSettingsScreen(
             destructiveConfirm = true,
         )
     }
+
+    if (confirmDiscard) {
+        NovaDialog(
+            title = "Discard changes?",
+            onDismiss = { confirmDiscard = false },
+            dismissText = "Keep editing",
+            confirmText = "Discard",
+            onConfirm = {
+                confirmDiscard = false
+                onBack()
+            },
+            destructiveConfirm = true,
+        )
+    }
 }
 
 @Composable
-private fun EditModelDialog(
-    row: ModelRowUi,
-    phoneBrain: PhoneBrainSettings,
-    onDone: () -> Unit,
+private fun SettingsCard(
+    contentDescription: String,
+    content: @Composable ColumnScope.() -> Unit,
 ) {
-    val model = row.model
-    var name by remember(model.id) { mutableStateOf(model.name) }
-    // Kept in memory only so a token is never written to saved state.
-    var newToken by remember(model.id) { mutableStateOf("") }
-    var showToken by remember(model.id) { mutableStateOf(false) }
-    var clearToken by remember(model.id) { mutableStateOf(false) }
-
-    NovaDialog(
-        title = "Edit model",
-        message = model.url,
-        onDismiss = onDone,
-        dismissText = "Cancel",
-        confirmText = "Save",
-        onConfirm = {
-            val change = when {
-                newToken.isNotBlank() -> TokenChange.Set(newToken.trim())
-                clearToken -> TokenChange.Clear
-                else -> TokenChange.Keep
-            }
-            phoneBrain.onEdit(model.id, name, change)
-            onDone()
-        },
-    ) {
-        NovaFormField(
-            label = "Name",
-            value = name,
-            onValueChange = { name = it },
-            containerColor = NovaColors.surfaceContainerHigh,
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-        )
-        if (row.hasToken && !clearToken) {
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "Token saved",
-                    style = NovaType.bodyMd,
-                    color = NovaColors.onSurfaceVariant,
-                )
-                NovaPillButton(
-                    text = "Clear",
-                    onClick = { clearToken = true },
-                    style = NovaButtonStyle.Tonal,
-                )
-            }
-        }
-        NovaFormField(
-            label = if (row.hasToken) "New token (optional)" else "Hugging Face token (optional)",
-            value = newToken,
-            onValueChange = { newToken = it },
-            containerColor = NovaColors.surfaceContainerHigh,
-            visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
-            // Never feed a token into keyboard suggestions or learned words.
-            keyboardOptions = KeyboardOptions(
-                keyboardType = KeyboardType.Password,
-                autoCorrectEnabled = false,
-                imeAction = ImeAction.Done,
-            ),
-            trailing = {
-                Box(
-                    Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .clickable(role = Role.Button) { showToken = !showToken },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = if (showToken) GlassIcons.Visibility else GlassIcons.VisibilityOff,
-                        contentDescription = if (showToken) "Hide token" else "Show token",
-                        tint = NovaColors.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-            },
-        )
-    }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(CardCornerShape)
+            .background(NovaColors.surfaceContainer)
+            .padding(24.dp)
+            .semantics { this.contentDescription = contentDescription },
+        verticalArrangement = Arrangement.spacedBy(24.dp),
+        content = content,
+    )
 }
 
 @Composable
 private fun ContextLengthRow(
-    selected: Int,
-    maxContextTokens: Int?,
-    onSelect: (Int) -> Unit,
+    text: String,
+    error: String?,
+    warning: String?,
+    onTextChange: (String) -> Unit,
 ) {
-    var menuOpen by remember { mutableStateOf(false) }
-    val choices = remember(maxContextTokens) {
-        LlmOptions.CONTEXT_CHOICES.filter { it <= (maxContextTokens ?: Int.MAX_VALUE) }
-    }
-    Box(Modifier.fillMaxWidth()) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .clickable(role = Role.Button) { menuOpen = true }
-                .padding(horizontal = 24.dp, vertical = 16.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f).padding(end = 16.dp)) {
-                Text("Context length", style = NovaType.bodyMd, color = NovaColors.onSurface)
-                Text(
-                    "How much of a chat the model remembers.",
-                    style = NovaType.labelSm,
-                    color = NovaColors.onSurfaceVariant,
-                )
-            }
-            Box {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(
-                        text = formatContextCount(selected),
-                        style = NovaType.labelLg.copy(fontFeatureSettings = "tnum"),
-                        color = NovaColors.onSurfaceVariant,
-                    )
-                    Icon(
-                        GlassIcons.UnfoldMore,
-                        contentDescription = null,
-                        tint = NovaColors.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-                DropdownMenu(
-                    expanded = menuOpen,
-                    onDismissRequest = { menuOpen = false },
-                    offset = DpOffset(0.dp, 4.dp),
-                    shape = RoundedCornerShape(28.dp),
-                    containerColor = NovaColors.surfaceContainerHigh,
-                    tonalElevation = 0.dp,
-                    shadowElevation = 0.dp,
-                    border = null,
-                ) {
-                    for (choice in choices) {
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = 48.dp)
-                                .selectable(
-                                    selected = choice == selected,
-                                    role = Role.RadioButton,
-                                    onClick = {
-                                        menuOpen = false
-                                        if (choice != selected) onSelect(choice)
-                                    },
-                                )
-                                .padding(horizontal = 20.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Box(Modifier.size(18.dp), contentAlignment = Alignment.Center) {
-                                if (choice == selected) {
-                                    Icon(
-                                        GlassIcons.Check,
-                                        contentDescription = null,
-                                        tint = NovaColors.onSurface,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                            }
-                            Text(
-                                text = formatContextCount(choice),
-                                style = NovaType.bodyLg.copy(fontFeatureSettings = "tnum"),
-                                color = NovaColors.onSurface,
-                            )
-                        }
-                    }
-                }
-            }
+    Column(
+        Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Column {
+            Text("Context length", style = NovaType.bodyMd, color = NovaColors.onSurface)
+            Text(
+                "How much of a chat the model remembers.",
+                style = NovaType.labelSm,
+                color = NovaColors.onSurfaceVariant,
+            )
+        }
+        TokenPillField(
+            value = text,
+            onValueChange = onTextChange,
+            contentDescription = "Context length",
+            keyboardType = KeyboardType.Number,
+        )
+        val status = error ?: warning
+        if (status != null) {
+            Text(
+                text = status,
+                style = NovaType.labelSm,
+                color = NovaColors.destructive,
+            )
         }
     }
 }
@@ -451,14 +376,11 @@ private fun ProcessorRow(
     cpu: Boolean,
     onSelectCpu: (Boolean) -> Unit,
 ) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 24.dp, vertical = 16.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
+    Column(
+        Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Column(Modifier.weight(1f).padding(end = 16.dp)) {
+        Column {
             Text("Run on GPU or CPU", style = NovaType.bodyMd, color = NovaColors.onSurface)
             Text(
                 "GPU is faster; CPU works on more phones.",
@@ -466,36 +388,26 @@ private fun ProcessorRow(
                 color = NovaColors.onSurfaceVariant,
             )
         }
-        var pillHeightPx by remember { mutableStateOf(0) }
         Row(
             Modifier
-                .drawBehind {
-                    if (pillHeightPx > 0) {
-                        val trackHeight = pillHeightPx + 8.dp.toPx()
-                        val radius = trackHeight / 2f
-                        drawRoundRect(
-                            color = NovaColors.surfaceContainerHigh,
-                            topLeft = Offset(0f, (size.height - trackHeight) / 2f),
-                            size = Size(size.width, trackHeight),
-                            cornerRadius = CornerRadius(radius, radius),
-                        )
-                    }
-                }
-                .padding(horizontal = 4.dp)
+                .fillMaxWidth()
+                .clip(CircleShape)
+                .background(NovaColors.surfaceContainerHigh)
+                .padding(4.dp)
                 .selectableGroup(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             ProcessorSegment(
                 label = "GPU",
                 selected = !cpu,
-                onVisualHeight = { if (it > pillHeightPx) pillHeightPx = it },
                 onClick = { onSelectCpu(false) },
+                modifier = Modifier.weight(1f),
             )
             ProcessorSegment(
                 label = "CPU",
                 selected = cpu,
-                onVisualHeight = { if (it > pillHeightPx) pillHeightPx = it },
                 onClick = { onSelectCpu(true) },
+                modifier = Modifier.weight(1f),
             )
         }
     }
@@ -505,56 +417,44 @@ private fun ProcessorRow(
 private fun ProcessorSegment(
     label: String,
     selected: Boolean,
-    onVisualHeight: (Int) -> Unit,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     Box(
-        Modifier
+        modifier
             .defaultMinSize(minHeight = 48.dp)
-            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick),
+            .clip(CircleShape)
+            .background(if (selected) NovaColors.onSurface else Color.Transparent)
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+            .padding(horizontal = 16.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Box(
-            Modifier
-                .onSizeChanged { onVisualHeight(it.height) }
-                .clip(CircleShape)
-                .background(if (selected) NovaColors.onSurface else Color.Transparent)
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = label,
-                style = NovaType.labelSm,
-                color = if (selected) NovaColors.surface else NovaColors.onSurfaceVariant,
-            )
-        }
+        Text(
+            text = label,
+            style = NovaType.labelSm,
+            color = if (selected) NovaColors.surface else NovaColors.onSurfaceVariant,
+        )
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ThinkingRow(
-    contextTokens: Int,
-    effectiveThinking: Int,
-    savedThinking: Int,
-    onChange: (Int) -> Unit,
+    enabled: Boolean,
+    text: String,
+    error: String?,
+    onToggle: (Boolean) -> Unit,
+    onTextChange: (String) -> Unit,
 ) {
-    val maxThinking = LlmOptions.maxThinking(contextTokens)
-    val choices = LlmOptions.THINKING_CHOICES.filter { it > 0 && it <= maxThinking }
-    val enabled = effectiveThinking > 0
-
     Column(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 24.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+        Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         Row(
             Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(Modifier.weight(1f).padding(end = 16.dp)) {
+            Column(Modifier.weight(1f)) {
                 Text("Thinking", style = NovaType.bodyMd, color = NovaColors.onSurface)
                 Text(
                     "Lets the model reason before replying.",
@@ -564,45 +464,30 @@ private fun ThinkingRow(
             }
             NovaSwitch(
                 checked = enabled,
-                onCheckedChange = { on ->
-                    val next = if (on) minOf(if (savedThinking > 0) savedThinking else 256, maxThinking) else 0
-                    onChange(next)
-                },
+                onCheckedChange = onToggle,
                 contentDescription = "Thinking",
             )
         }
 
-        if (enabled && choices.size > 1) {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(0.dp),
-            ) {
-                for (tokens in choices) {
-                    val selected = tokens == effectiveThinking
-                    Box(
-                        Modifier
-                            .defaultMinSize(minHeight = 48.dp)
-                            .selectable(
-                                selected = selected,
-                                role = Role.RadioButton,
-                                onClick = { if (!selected) onChange(tokens) },
-                            ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Box(
-                            Modifier
-                                .clip(CircleShape)
-                                .background(if (selected) NovaColors.onSurface else NovaColors.surfaceContainerHigh)
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = "$tokens tokens",
-                                style = NovaType.labelSm.copy(fontFeatureSettings = "tnum"),
-                                color = if (selected) NovaColors.surface else NovaColors.onSurfaceVariant,
-                            )
-                        }
-                    }
+        if (enabled) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = "Thinking limit",
+                    style = NovaType.labelSm,
+                    color = NovaColors.onSurfaceVariant,
+                )
+                TokenPillField(
+                    value = text,
+                    onValueChange = onTextChange,
+                    contentDescription = "Thinking limit",
+                    keyboardType = KeyboardType.Number,
+                )
+                if (error != null) {
+                    Text(
+                        text = error,
+                        style = NovaType.labelSm,
+                        color = NovaColors.destructive,
+                    )
                 }
             }
         }
@@ -618,17 +503,15 @@ private fun TemperatureRow(
     var draft by remember(temperature) { mutableStateOf(temperature.toFloat()) }
 
     Column(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 24.dp, vertical = 16.dp),
+        Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Row(
             Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(Modifier.weight(1f).padding(end = 16.dp)) {
+            Column(Modifier.weight(1f)) {
                 Text("Temperature", style = NovaType.bodyMd, color = NovaColors.onSurface)
                 Text(
                     "Lower is steadier; higher is more creative.",
@@ -652,5 +535,47 @@ private fun TemperatureRow(
     }
 }
 
-private fun formatContextCount(tokens: Int): String =
+@Composable
+private fun TokenPillField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    contentDescription: String,
+    keyboardType: KeyboardType,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 48.dp)
+            .clip(CircleShape)
+            .background(NovaColors.surfaceContainerHigh)
+            .padding(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            singleLine = true,
+            textStyle = NovaType.labelLg.copy(
+                color = NovaColors.onSurface,
+                fontFeatureSettings = "tnum",
+            ),
+            cursorBrush = SolidColor(NovaColors.accent),
+            keyboardOptions = KeyboardOptions(
+                keyboardType = keyboardType,
+                imeAction = ImeAction.Done,
+            ),
+            modifier = Modifier
+                .weight(1f)
+                .semantics { this.contentDescription = contentDescription },
+        )
+        Text(
+            text = "tokens",
+            style = NovaType.labelSm,
+            color = NovaColors.onSurfaceVariant,
+        )
+    }
+}
+
+private fun formatTokenCount(tokens: Int): String =
     NumberFormat.getIntegerInstance(Locale.US).format(tokens)

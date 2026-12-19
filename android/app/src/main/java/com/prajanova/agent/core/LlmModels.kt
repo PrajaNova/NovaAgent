@@ -30,6 +30,21 @@ import uniffi.nova_ffi.LlmInstallArgs
 import uniffi.nova_ffi.NetClient
 import uniffi.nova_ffi.netDeletePart
 
+/** Receives model download progress and outcome updates for UI/notifications. */
+interface ModelDownloadNotifier {
+    fun onProgress(modelId: String, modelName: String, bytes: Long, totalBytes: Long)
+    fun onReady(modelId: String, modelName: String)
+    fun onFailed(modelId: String, modelName: String, reason: String)
+    fun onCancel(modelId: String)
+
+    object NoOp : ModelDownloadNotifier {
+        override fun onProgress(modelId: String, modelName: String, bytes: Long, totalBytes: Long) = Unit
+        override fun onReady(modelId: String, modelName: String) = Unit
+        override fun onFailed(modelId: String, modelName: String, reason: String) = Unit
+        override fun onCancel(modelId: String) = Unit
+    }
+}
+
 /**
  * Downloads registry models to `<root>/<folder>/<file name from the link>` (partial: `<root>/<folder>.part`)
  * via Rust `nova-net`. `<folder>/.verified` marks a finished install: the SHA-256 for built-ins (checked),
@@ -42,6 +57,7 @@ class LlmModels internal constructor(
     private val availableBytes: (File) -> Long = { it.usableSpace },
     private val builtIns: List<LlmModel> = BuiltInModels.all,
     private val net: NetClient = NetClient(null),
+    private val notifier: ModelDownloadNotifier = ModelDownloadNotifier.NoOp,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + io)
     private val states = ConcurrentHashMap<String, MutableStateFlow<ModelState>>()
@@ -110,6 +126,7 @@ class LlmModels internal constructor(
                 netDeletePart(File(rootDir, "$folder.part").path)
             }
             flow(id).value = ModelState.Missing
+            notifier.onCancel(id)
         }
     }
 
@@ -117,15 +134,30 @@ class LlmModels internal constructor(
         val state = flow(model.id)
         if (!freeSpaceOk(model.id)) {
             val mb = ceil(requiredBytes(model.sizeBytes ?: 0L) / BYTES_PER_MIB).toLong().coerceAtLeast(1L)
-            state.value = ModelState.Failed("Needs $mb MB free", retryable = true)
+            val reason = "Needs $mb MB free"
+            state.value = ModelState.Failed(reason, retryable = true)
+            notifier.onFailed(model.id, model.name, reason)
             return
         }
         val part = partFile(model)
         val dest = File(rootDir, model.folder)
         val cancelToken = CancelToken()
+        var lastPct = -1
         val listener = object : DownloadListener {
             override fun onProgress(bytes: ULong, total: ULong?) {
-                state.value = ModelState.Downloading(bytes.toLong(), total?.toLong() ?: model.sizeBytes ?: 0L)
+                val downloaded = bytes.toLong()
+                val totalBytes = total?.toLong() ?: model.sizeBytes ?: 0L
+                state.value = ModelState.Downloading(downloaded, totalBytes)
+                if (totalBytes > 0L) {
+                    val pct = ((downloaded * 100L) / totalBytes).toInt().coerceIn(0, 100)
+                    if (pct != lastPct) {
+                        lastPct = pct
+                        notifier.onProgress(model.id, model.name, downloaded, totalBytes)
+                    }
+                } else if (lastPct == -1) {
+                    lastPct = -2
+                    notifier.onProgress(model.id, model.name, downloaded, totalBytes)
+                }
             }
 
             override fun onExtracting() = Unit
@@ -158,17 +190,24 @@ class LlmModels internal constructor(
                 registry.recordSize(model.id, total.toLong())
             }
             state.value = ModelState.Ready(dest)
+            notifier.onReady(model.id, model.name)
         } catch (e: CancellationException) {
             if (state.value !is ModelState.Ready) state.value = ModelState.Missing
+            notifier.onCancel(model.id)
             throw e
         } catch (e: FfiDownloadException.Http) {
             state.value = ModelState.Failed(e.detail, e.retryable)
+            notifier.onFailed(model.id, model.name, e.detail)
         } catch (e: FfiDownloadException.Io) {
             state.value = ModelState.Failed(e.detail, retryable = true)
+            notifier.onFailed(model.id, model.name, e.detail)
         } catch (_: FfiDownloadException.Cancelled) {
             if (state.value !is ModelState.Ready) state.value = ModelState.Missing
+            notifier.onCancel(model.id)
         } catch (e: Exception) {
-            state.value = ModelState.Failed(e.message ?: "Download failed", retryable = true)
+            val reason = e.message ?: "Download failed"
+            state.value = ModelState.Failed(reason, retryable = true)
+            notifier.onFailed(model.id, model.name, reason)
         }
     }
 
