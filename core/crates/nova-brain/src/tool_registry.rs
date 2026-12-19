@@ -211,12 +211,12 @@ mod tests {
     }
 
     #[test]
-    fn has_35_unique_tools() {
+    fn has_36_unique_tools() {
         let specs = all_specs();
-        assert_eq!(specs.len(), 35);
+        assert_eq!(specs.len(), 36);
         let names: std::collections::HashSet<&str> =
             specs.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names.len(), 35);
+        assert_eq!(names.len(), 36);
     }
 
     #[test]

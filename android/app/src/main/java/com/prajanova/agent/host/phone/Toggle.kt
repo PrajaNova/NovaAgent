@@ -10,8 +10,9 @@ import rikka.shizuku.Shizuku
 
 /** Shizuku's own permission name; a NeedsPermission card with it asks Shizuku on tap, never automatically. */
 const val SHIZUKU_PERMISSION = "moe.shizuku.manager.permission.API_V23"
+const val DND_ACCESS_GRANT = "nova.grant.DND_ACCESS"
 
-val TOGGLE_SETTINGS = listOf("wifi", "bluetooth", "dark_mode", "mobile_data")
+val TOGGLE_SETTINGS = listOf("wifi", "bluetooth", "dark_mode", "mobile_data", "dnd", "rotation", "silent", "vibrate")
 
 enum class ShizukuState { UNAVAILABLE, NOT_GRANTED, READY }
 
@@ -37,6 +38,8 @@ fun toggleSettingsIntent(setting: String): Intent = Intent(
         "wifi" -> Settings.Panel.ACTION_WIFI
         "mobile_data" -> Settings.Panel.ACTION_INTERNET_CONNECTIVITY
         "bluetooth" -> Settings.ACTION_BLUETOOTH_SETTINGS
+        "dnd" -> "android.settings.ZEN_MODE_PRIORITY_SETTINGS"
+        "silent", "vibrate" -> Settings.ACTION_SOUND_SETTINGS
         else -> Settings.ACTION_DISPLAY_SETTINGS
     },
 )
@@ -45,6 +48,10 @@ fun toggleLabel(setting: String): String = when (setting) {
     "wifi" -> "Wi-Fi"
     "bluetooth" -> "Bluetooth"
     "mobile_data" -> "Mobile data"
+    "dnd" -> "Do Not Disturb"
+    "rotation" -> "Auto-rotate"
+    "silent" -> "Silent mode"
+    "vibrate" -> "Vibrate"
     else -> "Dark mode"
 }
 

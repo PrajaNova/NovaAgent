@@ -284,6 +284,21 @@ internal fun openNotificationListenerSettings(context: Context) {
     )
 }
 
+internal fun openWriteSettings(context: Context) {
+    context.safeStartActivity(
+        Intent(
+            Settings.ACTION_MANAGE_WRITE_SETTINGS,
+            Uri.fromParts("package", context.packageName, null),
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+    )
+}
+
+internal fun openDndAccessSettings(context: Context) {
+    context.safeStartActivity(
+        Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+    )
+}
+
 internal fun openAppNotificationSettings(context: Context) {
     val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
         .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)

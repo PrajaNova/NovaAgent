@@ -26,7 +26,9 @@ import androidx.compose.ui.Modifier
 import androidx.lifecycle.lifecycleScope
 import com.prajanova.agent.host.phone.ACCESSIBILITY_PERMISSION
 import com.prajanova.agent.host.phone.NOTIFICATION_ACCESS_PERMISSION
+import com.prajanova.agent.host.phone.DND_ACCESS_GRANT
 import com.prajanova.agent.host.phone.SHIZUKU_PERMISSION
+import com.prajanova.agent.host.phone.WRITE_SETTINGS_GRANT
 import com.prajanova.agent.core.Theme
 import com.prajanova.agent.ui.chat.openManageAllFiles
 import com.prajanova.agent.ui.chat.AgentCard
@@ -52,7 +54,9 @@ import com.prajanova.agent.ui.settings.SettingsScreen
 import com.prajanova.agent.ui.settings.TurnOnScreenControlScreen
 import com.prajanova.agent.ui.settings.VoiceSettingsScreen
 import com.prajanova.agent.ui.settings.openAccessibilitySettings
+import com.prajanova.agent.ui.settings.openDndAccessSettings
 import com.prajanova.agent.ui.settings.openNotificationListenerSettings
+import com.prajanova.agent.ui.settings.openWriteSettings
 import com.prajanova.agent.ui.design.NovaColors
 import com.prajanova.agent.ui.design.NovaTheme
 import kotlinx.coroutines.flow.map
@@ -271,6 +275,14 @@ class MainActivity : ComponentActivity() {
                                             openNotificationListenerSettings(this@MainActivity)
                                             vm.onPermissionResult(turnId, false)
                                         }
+                                        WRITE_SETTINGS_GRANT -> {
+                                            openWriteSettings(this@MainActivity)
+                                            vm.onPermissionResult(turnId, false)
+                                        }
+                                        DND_ACCESS_GRANT -> {
+                                            openDndAccessSettings(this@MainActivity)
+                                            vm.onPermissionResult(turnId, false)
+                                        }
                                         else -> {
                                             pendingPermissionTurnId = turnId
                                             permissionLauncher.launch(permission)
@@ -317,7 +329,8 @@ internal fun autoPromptKey(item: ThreadItem.AgentItem?): Triple<Long, String, Lo
         ?: return null
     // Shizuku and all-files access are never asked for automatically: only from the card's Allow tap.
     if (perm.permission == SHIZUKU_PERMISSION || perm.permission == Manifest.permission.MANAGE_EXTERNAL_STORAGE ||
-        perm.permission == NOTIFICATION_ACCESS_PERMISSION || perm.permission == ACCESSIBILITY_PERMISSION
+        perm.permission == NOTIFICATION_ACCESS_PERMISSION || perm.permission == ACCESSIBILITY_PERMISSION ||
+        perm.permission == WRITE_SETTINGS_GRANT || perm.permission == DND_ACCESS_GRANT
     ) return null
     return Triple(item.turnId, perm.permission, perm.requestSeq)
 }

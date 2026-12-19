@@ -66,7 +66,16 @@ const SCHEDULE_DAYS: &[&str] = &[
     "saturday",
     "sunday",
 ];
-const TOGGLE_SETTINGS: &[&str] = &["wifi", "bluetooth", "dark_mode", "mobile_data"];
+const TOGGLE_SETTINGS: &[&str] = &[
+    "wifi",
+    "bluetooth",
+    "dark_mode",
+    "mobile_data",
+    "dnd",
+    "rotation",
+    "silent",
+    "vibrate",
+];
 const TRAVEL_MODES: &[&str] = &["driving", "walking", "bicycling", "transit"];
 
 /// Every tool specification in `ALL_TOOLS` order.
@@ -225,6 +234,18 @@ pub fn all_specs() -> Vec<ToolSpec> {
                     "notifications",
                     "location",
                     "data",
+                    "airplane",
+                    "nfc",
+                    "date_time",
+                    "language",
+                    "accessibility",
+                    "security",
+                    "storage",
+                    "dnd",
+                    "app_info",
+                    "keyboard",
+                    "default_apps",
+                    "developer",
                 ],
                 true,
             )],
@@ -235,6 +256,39 @@ pub fn all_specs() -> Vec<ToolSpec> {
             "flashlight",
             "Turn the flashlight on or off.",
             vec![enum_p("state", "Flashlight state", &["on", "off"], true)],
+            false,
+            false,
+        ),
+        spec(
+            "display_sound",
+            "Adjust screen brightness or media/alarm volume.",
+            vec![
+                enum_p(
+                    "action",
+                    "Action to perform",
+                    &[
+                        "brightness_up",
+                        "brightness_down",
+                        "brightness_set",
+                        "volume_up",
+                        "volume_down",
+                        "volume_set",
+                        "mute",
+                    ],
+                    true,
+                ),
+                int_p(
+                    "level",
+                    "Percentage 0-100 for brightness_set or volume_set",
+                    false,
+                ),
+                enum_p(
+                    "stream",
+                    "Audio stream (default media)",
+                    &["media", "alarm"],
+                    false,
+                ),
+            ],
             false,
             false,
         ),

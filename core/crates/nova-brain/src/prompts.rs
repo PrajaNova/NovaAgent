@@ -187,6 +187,7 @@ struct ToolTriggerTable {
     media: Regex,
     open_settings: Regex,
     flashlight: Regex,
+    display_sound: Regex,
     note_group: Regex,
     forget: Regex,
     remind: Regex,
@@ -229,6 +230,9 @@ static TRIGGERS: LazyLock<ToolTriggerTable> = LazyLock::new(|| {
         "setting|wifi|wi-fi|bluetooth|dark|mobile data|data|airplane|hotspot|rotat|turn on|turn off|switch",
     ),
     flashlight: words_re("flashlight|torch|light"),
+    display_sound: words_re(
+        "bright|dim|screen light|volume|louder|quieter|softer|mute|unmute",
+    ),
     note_group: words_re("note|jot|write down"),
     forget: words_re("forget"),
     remind: words_re("remind"),
@@ -241,7 +245,7 @@ static TRIGGERS: LazyLock<ToolTriggerTable> = LazyLock::new(|| {
     create_file: words_re("create|make|save|write|export"),
     device_info: words_re("battery|storage|space|charg|temperature|android version|phone"),
     toggle: words_re(
-        "wifi|wi-fi|bluetooth|dark|mobile data|data|airplane|hotspot|rotat|turn on|turn off|switch",
+        "wifi|wi-fi|bluetooth|dark|mobile data|data|airplane|hotspot|rotat|do not disturb|dnd|silent|vibrat|turn on|turn off|switch",
     ),
     read_notifications: words_re(
         "notification|notif|whatsapp|messages|new message|unread|who messaged|missed",
@@ -280,6 +284,7 @@ fn matches_trigger(name: &str, text: &str) -> bool {
         "media" => t.media.is_match(text),
         "open_settings" => t.open_settings.is_match(text),
         "flashlight" => t.flashlight.is_match(text),
+        "display_sound" => t.display_sound.is_match(text),
         "note" | "list_notes" | "delete_note" => t.note_group.is_match(text),
         "forget" => t.forget.is_match(text),
         "remind" => t.remind.is_match(text),
@@ -319,6 +324,7 @@ const ALL_TOOL_NAMES: &[&str] = &[
     "media",
     "open_settings",
     "flashlight",
+    "display_sound",
     "note",
     "list_notes",
     "delete_note",
@@ -517,5 +523,20 @@ mod tests {
 
         let with_tools = system(NOW, &specs, &[], None, "", "");
         assert_eq!(with_tools.matches(PHONE_LINE).count(), 1);
+    }
+
+    #[test]
+    fn action_kit_triggers() {
+        let specs = all_specs();
+        let has = |prompt: &str, tool: &str| {
+            tools_for(&specs, prompt, &[])
+                .iter()
+                .any(|t| t.name == tool)
+        };
+        assert!(has("dim the screen", "display_sound"));
+        assert!(has("make it louder", "display_sound"));
+        assert!(has("turn off auto-rotate", "toggle"));
+        assert!(has("turn on do not disturb", "toggle"));
+        assert!(has("open display settings", "open_settings"));
     }
 }

@@ -26,6 +26,7 @@ pub const TOOL_TABLE: &[(&str, ToolClass)] = &[
     ("open_app", ToolClass::Harmless),
     ("note", ToolClass::Harmless),
     ("flashlight", ToolClass::Harmless),
+    ("display_sound", ToolClass::Harmless),
     ("media", ToolClass::Harmless),
     ("remind", ToolClass::Harmless),
     ("open_settings", ToolClass::Harmless),
@@ -341,5 +342,10 @@ mod tests {
         assert!(!may_use_hosted(TurnSource::Voice));
         assert!(!may_use_hosted(TurnSource::Bubble));
         assert!(!may_use_hosted(TurnSource::Task));
+    }
+
+    #[test]
+    fn display_sound_is_harmless() {
+        assert_eq!(classify_tool("display_sound"), Some(ToolClass::Harmless));
     }
 }
