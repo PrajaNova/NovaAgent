@@ -139,7 +139,7 @@ Now: {}.",
     }
 
     if tools.iter().any(|t| t.name == "make_tasks") {
-        chat.push_str("\nCall make_tasks with each part of the request as a short task, in order. Keep each task in the user's words, with its app and details.");
+        chat.push_str("\nCall make_tasks with each part of the request as a short task, in order. Each task is a short sentence in the user's words that names its app.");
     }
     if tools.iter().any(|t| t.name == "find_files") {
         chat.push('\n');

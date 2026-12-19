@@ -2292,6 +2292,21 @@ mod tests {
             crate::task_list::parse_tasks(&plain).unwrap(),
             vec!["open YouTube", "set volume to 100"]
         );
+        let objects = ToolCall {
+            tool: "make_tasks".into(),
+            args: [(
+                "tasks".to_string(),
+                r#"[{"task":"open youtube search bollywood song","app":"YouTube"},{"task":"play first item","app":"YouTube","details":"x"}]"#.to_string(),
+            )]
+            .into(),
+        };
+        assert_eq!(
+            crate::task_list::parse_tasks(&objects).unwrap(),
+            vec![
+                "open youtube search bollywood song",
+                "play first item in YouTube"
+            ]
+        );
     }
 
     #[test]

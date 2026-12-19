@@ -26,12 +26,11 @@ pub fn parse_tasks(call: &ToolCall) -> Result<Vec<String>, String> {
         .get("tasks")
         .ok_or_else(|| "Missing required parameter 'tasks' for make_tasks".to_string())?;
     // Small models often send one string instead of a JSON array: split it on new lines or ';'.
-    let parsed: Vec<String> = serde_json::from_str(raw).unwrap_or_else(|_| {
-        raw.split(['\n', ';'])
-            .map(str::to_string)
-            .filter(|t| !t.trim().is_empty())
-            .collect()
-    });
+    let parsed: Vec<String> = match serde_json::from_str::<serde_json::Value>(raw) {
+        Ok(serde_json::Value::Array(items)) => items.iter().filter_map(task_text).collect(),
+        _ => split_plain(raw),
+    };
+
     if !(1..=MAX_TASKS).contains(&parsed.len()) {
         return Err(format!(
             "Parameter 'tasks' must contain 1 to {MAX_TASKS} tasks"
@@ -48,6 +47,30 @@ pub fn parse_tasks(call: &ToolCall) -> Result<Vec<String>, String> {
         out.push(trimmed.to_string());
     }
     Ok(out)
+}
+
+fn split_plain(raw: &str) -> Vec<String> {
+    raw.split(['\n', ';'])
+        .map(str::to_string)
+        .filter(|t| !t.trim().is_empty())
+        .collect()
+}
+
+/// A task is a string, or an object like {"task": "play first item", "app": "YouTube"} small models send.
+fn task_text(item: &serde_json::Value) -> Option<String> {
+    match item {
+        serde_json::Value::String(t) => Some(t.clone()),
+        serde_json::Value::Object(o) => {
+            let task = o.get("task").and_then(|v| v.as_str())?.trim().to_string();
+            match o.get("app").and_then(|v| v.as_str()) {
+                Some(app) if !task.to_lowercase().contains(&app.to_lowercase()) => {
+                    Some(format!("{task} in {app}"))
+                }
+                _ => Some(task),
+            }
+        }
+        _ => None,
+    }
 }
 
 fn format_entry(task: &str, state: TaskState, text: &str) -> String {
