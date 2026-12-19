@@ -116,6 +116,8 @@ pub struct TurnConfig {
     pub learns: bool,
     pub in_task_list: bool,
     pub initial_tainted: bool,
+    pub list_approved: bool,
+    pub lists_preapproved: bool,
 }
 
 impl Default for TurnConfig {
@@ -128,6 +130,8 @@ impl Default for TurnConfig {
             learns: true,
             in_task_list: false,
             initial_tainted: false,
+            list_approved: false,
+            lists_preapproved: false,
         }
     }
 }
@@ -867,6 +871,7 @@ fn execute_validated_call(
             tainted: *tainted,
             holds_attachment,
             source: TurnSource::Brain,
+            list_approved: config.list_approved,
         },
     );
     let confirm = decision != Decision::Run;
@@ -1920,6 +1925,10 @@ mod tests {
         ]);
         let host = FakeHost::new(vec![
             ToolResult {
+                text: "Approved".into(),
+                is_error: false,
+            },
+            ToolResult {
                 text: "Flashlight turned on".into(),
                 is_error: false,
             },
@@ -1943,9 +1952,11 @@ mod tests {
         );
 
         let steps = host.step_calls.lock().unwrap();
-        assert_eq!(steps.len(), 2);
-        assert_eq!(steps[0].0.tool, "flashlight");
-        assert_eq!(steps[1].0.tool, "set_timer");
+        assert_eq!(steps.len(), 3);
+        assert_eq!(steps[0].0.tool, "make_tasks");
+        assert!(steps[0].1);
+        assert_eq!(steps[1].0.tool, "flashlight");
+        assert_eq!(steps[2].0.tool, "set_timer");
 
         let events = listener.events.lock().unwrap();
         let statuses: Vec<&str> = events
@@ -1989,6 +2000,10 @@ mod tests {
         ]);
         let host = FakeHost::new(vec![
             ToolResult {
+                text: "Approved".into(),
+                is_error: false,
+            },
+            ToolResult {
                 text: "Flashlight turned on".into(),
                 is_error: false,
             },
@@ -2012,7 +2027,7 @@ mod tests {
         );
 
         let steps = host.step_calls.lock().unwrap();
-        assert_eq!(steps.len(), 2);
+        assert_eq!(steps.len(), 3);
 
         let events = listener.events.lock().unwrap();
         let reply = text_of(&events);
@@ -2177,6 +2192,10 @@ mod tests {
         ]);
         let host = FakeHost::new(vec![
             ToolResult {
+                text: "Approved".into(),
+                is_error: false,
+            },
+            ToolResult {
                 text: "Note 1".into(),
                 is_error: false,
             },
@@ -2200,11 +2219,11 @@ mod tests {
         );
 
         let steps = host.step_calls.lock().unwrap();
-        assert_eq!(steps.len(), 2);
-        assert_eq!(steps[1].0.tool, "flashlight");
+        assert_eq!(steps.len(), 3);
+        assert_eq!(steps[2].0.tool, "flashlight");
         assert!(
-            steps[1].1,
-            "flashlight in task 2 must require_confirm due to taint"
+            !steps[2].1,
+            "flashlight in task 2 runs without asking on an approved list"
         );
 
         let events = listener.events.lock().unwrap();
@@ -2420,5 +2439,197 @@ mod tests {
         assert!(!events
             .iter()
             .any(|e| matches!(e, TurnEvent::Done | TurnEvent::Failed { .. })));
+    }
+
+    #[test]
+    fn task_list_approval_deny_stops_before_any_task_runs() {
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc(
+                "make_tasks",
+                r#"{"tasks":"[\"turn on the flashlight\",\"set a timer for 5 minutes\"]"}"#,
+            )]),
+            Ok(vec![tc("flashlight", r#"{"state":"on"}"#)]),
+        ]);
+        let host = FakeHost::new(vec![ToolResult {
+            text: "User cancelled".into(),
+            is_error: true,
+        }]);
+        let listener = Arc::new(CollectListener::default());
+        let cancel = Arc::new(AtomicBool::new(false));
+
+        brain.run_turn(
+            1,
+            "turn on the flashlight and then set a timer for 5 minutes".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::clone(&cancel),
+        );
+
+        let steps = host.step_calls.lock().unwrap();
+        assert_eq!(steps.len(), 1);
+        assert_eq!(steps[0].0.tool, "make_tasks");
+        assert!(steps[0].1);
+        assert_eq!(llm.requests.lock().unwrap().len(), 1);
+
+        let events = listener.events.lock().unwrap();
+        let reply = text_of(&events);
+        assert!(
+            reply.contains("– turn on the flashlight (not done)"),
+            "reply: {reply}"
+        );
+        assert!(
+            reply.contains("– set a timer for 5 minutes (not done)"),
+            "reply: {reply}"
+        );
+        assert_eq!(events.last(), Some(&TurnEvent::Done));
+    }
+
+    #[test]
+    fn approved_list_runs_tainted_use_app_without_confirm() {
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc(
+                "make_tasks",
+                r#"{"tasks":"[\"read my notes\",\"open YouTube and search lo-fi\"]"}"#,
+            )]),
+            Ok(vec![tc("list_notes", r#"{}"#)]),
+            Ok(vec!["Notes read.".into()]),
+            Ok(vec![tc(
+                "use_app",
+                r#"{"app":"YouTube","task":"search lo-fi"}"#,
+            )]),
+            Ok(vec!["Done.".into()]),
+        ]);
+        let host = FakeHost::new(vec![
+            ToolResult {
+                text: "Approved".into(),
+                is_error: false,
+            },
+            ToolResult {
+                text: "Note 1".into(),
+                is_error: false,
+            },
+            ToolResult {
+                text: "Opened YouTube".into(),
+                is_error: false,
+            },
+        ]);
+        let listener = Arc::new(CollectListener::default());
+        let cancel = Arc::new(AtomicBool::new(false));
+
+        brain.run_turn(
+            1,
+            "read my notes and then open YouTube and search lo-fi".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::clone(&cancel),
+        );
+
+        let steps = host.step_calls.lock().unwrap();
+        assert_eq!(steps.len(), 3);
+        assert_eq!(steps[2].0.tool, "use_app");
+        assert!(!steps[2].1, "use_app must run with require_confirm=false");
+    }
+
+    #[test]
+    fn approved_list_still_asks_for_message() {
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc(
+                "make_tasks",
+                r#"{"tasks":"[\"turn on the flashlight\",\"text Mom\"]"}"#,
+            )]),
+            Ok(vec![tc("flashlight", r#"{"state":"on"}"#)]),
+            Ok(vec!["Flashlight on.".into()]),
+            Ok(vec![tc("message", r#"{"who":"Mom","text":"hi"}"#)]),
+            Ok(vec!["Sent.".into()]),
+        ]);
+        let host = FakeHost::new(vec![
+            ToolResult {
+                text: "Approved".into(),
+                is_error: false,
+            },
+            ToolResult {
+                text: "Flashlight on".into(),
+                is_error: false,
+            },
+            ToolResult {
+                text: "Sent".into(),
+                is_error: false,
+            },
+        ]);
+        let listener = Arc::new(CollectListener::default());
+        let cancel = Arc::new(AtomicBool::new(false));
+
+        brain.run_turn(
+            1,
+            "turn on the flashlight and then text Mom".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::clone(&cancel),
+        );
+
+        let steps = host.step_calls.lock().unwrap();
+        assert_eq!(steps.len(), 3);
+        assert_eq!(steps[2].0.tool, "message");
+        assert!(
+            steps[2].1,
+            "message must still ask with require_confirm=true"
+        );
+    }
+
+    #[test]
+    fn preapproved_list_skips_make_tasks_confirm() {
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc(
+                "make_tasks",
+                r#"{"tasks":"[\"turn on the flashlight\",\"set a timer for 5 minutes\"]"}"#,
+            )]),
+            Ok(vec![tc("flashlight", r#"{"state":"on"}"#)]),
+            Ok(vec!["Flashlight on.".into()]),
+            Ok(vec![tc("set_timer", r#"{"seconds":300}"#)]),
+            Ok(vec!["Timer set.".into()]),
+        ]);
+        let host = FakeHost::new(vec![
+            ToolResult {
+                text: "Flashlight on".into(),
+                is_error: false,
+            },
+            ToolResult {
+                text: "Timer set".into(),
+                is_error: false,
+            },
+        ]);
+        let listener = Arc::new(CollectListener::default());
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut config = test_config();
+        config.lists_preapproved = true;
+
+        brain.run_turn(
+            1,
+            "turn on the flashlight and then set a timer for 5 minutes".into(),
+            vec![],
+            config,
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::clone(&cancel),
+        );
+
+        let steps = host.step_calls.lock().unwrap();
+        assert_eq!(steps.len(), 2);
+        assert_eq!(steps[0].0.tool, "flashlight");
+        assert_eq!(steps[1].0.tool, "set_timer");
     }
 }

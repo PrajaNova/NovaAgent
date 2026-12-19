@@ -237,6 +237,31 @@ pub fn run_task_list(
     let mut finished: Vec<(String, String)> = Vec::new();
     let mut whole_reply = String::new();
 
+    if !config.lists_preapproved {
+        let approval_call = ToolCall {
+            tool: "make_tasks".to_string(),
+            args: [(
+                "tasks".to_string(),
+                serde_json::to_string(tasks).unwrap_or_default(),
+            )]
+            .into(),
+        };
+        let res = host.run_step(turn_id, approval_call, true);
+        if cancel.load(Ordering::Acquire) {
+            return;
+        }
+        if res.is_error {
+            for task in tasks {
+                emit_part(
+                    &format_entry(task, TaskState::NotDone, ""),
+                    &mut whole_reply,
+                    &*listener,
+                );
+            }
+            return;
+        }
+    }
+
     for (i, task) in tasks.iter().enumerate() {
         if cancel.load(Ordering::Acquire) {
             return;
@@ -248,6 +273,7 @@ pub fn run_task_list(
         let mut sub_config = config.clone();
         sub_config.in_task_list = true;
         sub_config.initial_tainted = list_tainted;
+        sub_config.list_approved = true;
         sub_config.learns = false;
         sub_config.specs.retain(|s| s.name != "make_tasks");
 
