@@ -4,6 +4,10 @@ use std::sync::LazyLock;
 use nova_types::{Skill, ToolSpec};
 use regex::Regex;
 
+pub const PHONE_LINE: &str = "You run on the phone itself.";
+pub const HOSTED_LINE: &str =
+    "You run on a server the user connected; your tools act on this phone.";
+
 const NO_TOOLS: &str =
     "You can't change settings or use apps yet; if asked, say so in one line and suggest how the user can do it.";
 
@@ -111,7 +115,7 @@ pub fn system(
         WITH_TOOLS
     };
     let mut chat = format!(
-        "You are NovaAgent, the assistant built into this Android phone's home screen. You run on the phone itself.\n\
+        "You are NovaAgent, the assistant built into this Android phone's home screen. {PHONE_LINE}\n\
 Keep answers short: one to three sentences unless the user asks for more. Use plain text.\n\
 Always reply in English, even if the user writes in another language.\n\
 {mode}\n\
@@ -503,5 +507,15 @@ mod tests {
             })
             .expect("core tool present");
         assert_eq!("skill_read", names[first_core], "{names:?}");
+    }
+
+    #[test]
+    fn system_contains_phone_line_once_with_and_without_tools() {
+        let specs = all_specs();
+        let without_tools = system(NOW, &[], &[], None, "", "");
+        assert_eq!(without_tools.matches(PHONE_LINE).count(), 1);
+
+        let with_tools = system(NOW, &specs, &[], None, "", "");
+        assert_eq!(with_tools.matches(PHONE_LINE).count(), 1);
     }
 }

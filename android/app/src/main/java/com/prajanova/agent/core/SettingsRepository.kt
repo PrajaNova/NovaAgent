@@ -54,6 +54,8 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
         val brainCpu = booleanPreferencesKey("brain_cpu")
         val brainTemperature = floatPreferencesKey("brain_temperature")
         val brainThinking = intPreferencesKey("brain_thinking_tokens")
+        val hostedUrl = stringPreferencesKey("hosted_llm_url")
+        val hostedModel = stringPreferencesKey("hosted_llm_model")
     }
 
     private fun brainContextKey(id: String) = intPreferencesKey("brain_context_tokens:$id")
@@ -81,6 +83,8 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
             voiceNoiseReduction = p[Keys.voiceNoiseReduction] ?: true,
             talkHintShown = p[Keys.talkHintShown] ?: false,
             onboardingDone = p[Keys.onboardingDone] ?: false,
+            hostedUrl = p[Keys.hostedUrl].orEmpty(),
+            hostedModel = p[Keys.hostedModel].orEmpty(),
         )
     }
 
@@ -140,6 +144,20 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
     }
     suspend fun setTalkHintShown(shown: Boolean) { edit { it[Keys.talkHintShown] = shown } }
     suspend fun setOnboardingDone(done: Boolean) { edit { it[Keys.onboardingDone] = done } }
+
+    suspend fun setHostedConnection(url: String, model: String) {
+        edit {
+            it[Keys.hostedUrl] = url.trim()
+            it[Keys.hostedModel] = model.trim()
+        }
+    }
+
+    suspend fun clearHostedConnection() {
+        edit {
+            it.remove(Keys.hostedUrl)
+            it.remove(Keys.hostedModel)
+        }
+    }
 
     /** null returns to the built-in backdrop. */
     suspend fun setBackgroundUri(uri: String?) {

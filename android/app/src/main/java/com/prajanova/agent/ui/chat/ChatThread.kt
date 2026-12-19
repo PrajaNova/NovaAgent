@@ -25,6 +25,7 @@ internal class ChatThread(
         val query: String = "",
         val composerOpen: Boolean = false,
         val chatId: String? = null,
+        val chatBrain: String = com.prajanova.agent.core.ChatStore.BRAIN_PHONE,
         val thread: List<ThreadItem> = emptyList(),
         val actionableTurnId: Long? = null,
         val actionableShownAtMs: Long = 0L,

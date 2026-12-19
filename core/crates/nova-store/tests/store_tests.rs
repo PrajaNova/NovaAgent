@@ -264,10 +264,21 @@ fn fresh_databases_match_room_fixture_schemas_byte_for_byte() {
     let fresh_chats = dir.path("chats.db");
     let chats_store = ChatsStore::open(&fresh_chats).expect("create fresh chats");
     drop(chats_store);
-    assert_eq!(
-        schema_sql_rows(&fresh_chats),
-        schema_sql_rows(&fixture_path("chats.db"))
-    );
+    let expected_chats: Vec<(String, String, String)> = schema_sql_rows(&fixture_path("chats.db"))
+        .into_iter()
+        .map(|(t, n, sql)| {
+            if n == "chats" {
+                (
+                    t,
+                    n,
+                    "CREATE TABLE `chats` (`id` TEXT NOT NULL, `title` TEXT NOT NULL, `updatedAt` INTEGER NOT NULL, `brain` TEXT NOT NULL DEFAULT 'phone', PRIMARY KEY(`id`))".to_string(),
+                )
+            } else {
+                (t, n, sql)
+            }
+        })
+        .collect();
+    assert_eq!(schema_sql_rows(&fresh_chats), expected_chats);
 }
 
 #[test]
@@ -475,11 +486,13 @@ fn chats_fixture_reads_writes_cascades_and_searches() {
                 id: "chat-2".to_string(),
                 title: "Weather tomorrow".to_string(),
                 updated_at: 1_700_000_100_000,
+                brain: "phone".to_string(),
             },
             ChatRecord {
                 id: "chat-1".to_string(),
                 title: "Grocery list".to_string(),
                 updated_at: 1_700_000_000_000,
+                brain: "phone".to_string(),
             },
         ]
     );
@@ -518,6 +531,7 @@ fn chats_fixture_reads_writes_cascades_and_searches() {
                 id: "chat-1".to_string(),
                 title: "Updated list".to_string(),
                 updated_at: 1_700_000_200_000,
+                brain: "phone".to_string(),
             },
             &[MessageRecord {
                 chat_id: "chat-1".to_string(),
@@ -570,6 +584,7 @@ fn chats_wal_fixture_reads_uncheckpointed_rows_and_writes() {
                 id: "c3".to_string(),
                 title: "After WAL".to_string(),
                 updated_at: 1_700_000_300_000,
+                brain: "phone".to_string(),
             },
             &[],
         )
@@ -605,4 +620,67 @@ fn tasks_and_chats_migration_safety_refuses_bad_files() {
     let err = ChatsStore::open(&bad_chats).err().expect("must fail");
     assert!(matches!(err, StoreError::SchemaMismatch { .. }));
     assert_eq!(fs::read(&bad_chats).expect("after"), before_chats);
+}
+
+#[test]
+fn chats_v1_to_v2_migration_and_brain_updates() {
+    let dir = TempDir::new("chats_v2");
+    let db_path = dir.path("chats_v1.db");
+    {
+        let conn = Connection::open(&db_path).expect("create v1");
+        conn.execute_batch(
+            "CREATE TABLE chats (id TEXT NOT NULL PRIMARY KEY, title TEXT NOT NULL, updatedAt INTEGER NOT NULL); \
+             CREATE TABLE messages (chatId TEXT NOT NULL, position INTEGER NOT NULL, fromUser INTEGER NOT NULL, text TEXT NOT NULL, attachment TEXT, fromFile INTEGER NOT NULL, PRIMARY KEY(chatId, position)); \
+             INSERT INTO chats (id, title, updatedAt) VALUES ('c1', 'Old chat', 100); \
+             INSERT INTO chats (id, title, updatedAt) VALUES ('c2', 'Second chat', 200); \
+             PRAGMA user_version = 1;",
+        )
+        .expect("seed v1");
+    }
+
+    let store = ChatsStore::open(&db_path).expect("migrate to v2");
+    let chats = store.all_chats().expect("all chats");
+    assert_eq!(chats.len(), 2);
+    assert!(chats.iter().all(|c| c.brain == "phone"));
+
+    store.set_chat_brain("c1", "hosted").expect("set hosted");
+    let after_set = store.all_chats().expect("after set");
+    assert_eq!(
+        after_set.iter().find(|c| c.id == "c1").unwrap().brain,
+        "hosted"
+    );
+    assert_eq!(
+        after_set.iter().find(|c| c.id == "c2").unwrap().brain,
+        "phone"
+    );
+
+    // Updating chat title/messages preserves brain.
+    store
+        .save_chat(
+            &ChatRecord {
+                id: "c1".to_string(),
+                title: "Renamed".to_string(),
+                updated_at: 300,
+                brain: "phone".to_string(),
+            },
+            &[],
+        )
+        .expect("save chat");
+    assert_eq!(
+        store
+            .all_chats()
+            .expect("after save")
+            .iter()
+            .find(|c| c.id == "c1")
+            .unwrap()
+            .brain,
+        "hosted"
+    );
+
+    store.reset_hosted_chats().expect("reset hosted");
+    assert!(store
+        .all_chats()
+        .expect("after reset")
+        .iter()
+        .all(|c| c.brain == "phone"));
 }

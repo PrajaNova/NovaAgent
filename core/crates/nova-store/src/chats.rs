@@ -3,13 +3,16 @@ use std::sync::Mutex;
 
 use rusqlite::{params, Connection};
 
-use crate::sqlite::{open_and_init, open_in_memory_and_init, SchemaSpec, StoreError, TableSpec};
+use crate::sqlite::{
+    open_and_init, open_in_memory_and_init, verify_columns, SchemaSpec, StoreError, TableSpec,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatRecord {
     pub id: String,
     pub title: String,
     pub updated_at: i64,
+    pub brain: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,34 +25,60 @@ pub struct MessageRecord {
     pub from_file: bool,
 }
 
+const CHATS_V1_TABLE: TableSpec = TableSpec {
+    name: "chats",
+    create_sql: "",
+    expected_columns: &[
+        ("id", "TEXT", 1, 1),
+        ("title", "TEXT", 1, 0),
+        ("updatedAt", "INTEGER", 1, 0),
+    ],
+};
+
+const MESSAGES_TABLE: TableSpec = TableSpec {
+    name: "messages",
+    create_sql: "CREATE TABLE IF NOT EXISTS `messages` (`chatId` TEXT NOT NULL, `position` INTEGER NOT NULL, `fromUser` INTEGER NOT NULL, `text` TEXT NOT NULL, `attachment` TEXT, `fromFile` INTEGER NOT NULL, PRIMARY KEY(`chatId`, `position`), FOREIGN KEY(`chatId`) REFERENCES `chats`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+    expected_columns: &[
+        ("chatId", "TEXT", 1, 1),
+        ("position", "INTEGER", 1, 2),
+        ("fromUser", "INTEGER", 1, 0),
+        ("text", "TEXT", 1, 0),
+        ("attachment", "TEXT", 0, 0),
+        ("fromFile", "INTEGER", 1, 0),
+    ],
+};
+
 const CHATS_SCHEMA: SchemaSpec = SchemaSpec {
-    version: 1,
+    version: 2,
     identity_hash: "7a7bfa0731c666f4b0cda0bbc6447671",
     tables: &[
         TableSpec {
             name: "chats",
-            create_sql: "CREATE TABLE IF NOT EXISTS `chats` (`id` TEXT NOT NULL, `title` TEXT NOT NULL, `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`id`))",
+            create_sql: "CREATE TABLE IF NOT EXISTS `chats` (`id` TEXT NOT NULL, `title` TEXT NOT NULL, `updatedAt` INTEGER NOT NULL, `brain` TEXT NOT NULL DEFAULT 'phone', PRIMARY KEY(`id`))",
             expected_columns: &[
                 ("id", "TEXT", 1, 1),
                 ("title", "TEXT", 1, 0),
                 ("updatedAt", "INTEGER", 1, 0),
+                ("brain", "TEXT", 1, 0),
             ],
         },
-        TableSpec {
-            name: "messages",
-            create_sql: "CREATE TABLE IF NOT EXISTS `messages` (`chatId` TEXT NOT NULL, `position` INTEGER NOT NULL, `fromUser` INTEGER NOT NULL, `text` TEXT NOT NULL, `attachment` TEXT, `fromFile` INTEGER NOT NULL, PRIMARY KEY(`chatId`, `position`), FOREIGN KEY(`chatId`) REFERENCES `chats`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
-            expected_columns: &[
-                ("chatId", "TEXT", 1, 1),
-                ("position", "INTEGER", 1, 2),
-                ("fromUser", "INTEGER", 1, 0),
-                ("text", "TEXT", 1, 0),
-                ("attachment", "TEXT", 0, 0),
-                ("fromFile", "INTEGER", 1, 0),
-            ],
-        },
+        MESSAGES_TABLE,
     ],
-    migrate: None,
+    migrate: Some(migrate_chats),
 };
+
+fn migrate_chats(conn: &Connection, from_version: i32) -> Result<bool, StoreError> {
+    if from_version != 1 {
+        return Ok(false);
+    }
+    verify_columns(conn, &CHATS_V1_TABLE)?;
+    verify_columns(conn, &MESSAGES_TABLE)?;
+    let tx = conn.unchecked_transaction()?;
+    tx.execute_batch("ALTER TABLE chats ADD COLUMN brain TEXT NOT NULL DEFAULT 'phone'")?;
+    tx.pragma_update(None, "user_version", 2)?;
+    tx.commit()?;
+    Ok(true)
+}
 
 pub struct ChatsStore {
     conn: Mutex<Connection>,
@@ -73,8 +102,8 @@ impl ChatsStore {
             .conn
             .lock()
             .map_err(|e| StoreError::Sqlite(e.to_string()))?;
-        let mut stmt =
-            conn.prepare("SELECT id, title, updatedAt FROM chats ORDER BY updatedAt DESC, id")?;
+        let mut stmt = conn
+            .prepare("SELECT id, title, updatedAt, brain FROM chats ORDER BY updatedAt DESC, id")?;
         let rows = stmt.query_map([], row_to_chat)?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(StoreError::from)
@@ -114,9 +143,9 @@ impl ChatsStore {
             .map_err(|e| StoreError::Sqlite(e.to_string()))?;
         let tx = conn.transaction()?;
         tx.execute(
-            "INSERT INTO chats (id, title, updatedAt) VALUES (?1, ?2, ?3) \
+            "INSERT INTO chats (id, title, updatedAt, brain) VALUES (?1, ?2, ?3, ?4) \
              ON CONFLICT(id) DO UPDATE SET title = excluded.title, updatedAt = excluded.updatedAt",
-            params![chat.id, chat.title, chat.updated_at],
+            params![chat.id, chat.title, chat.updated_at, chat.brain],
         )?;
         tx.execute("DELETE FROM messages WHERE chatId = ?1", params![chat.id])?;
         {
@@ -148,13 +177,34 @@ impl ChatsStore {
         Ok(changed as u64)
     }
 
+    pub fn set_chat_brain(&self, id: &str, brain: &str) -> Result<(), StoreError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        conn.execute(
+            "UPDATE chats SET brain = ?1 WHERE id = ?2",
+            params![brain, id],
+        )?;
+        Ok(())
+    }
+
+    pub fn reset_hosted_chats(&self) -> Result<(), StoreError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        conn.execute("UPDATE chats SET brain = 'phone'", [])?;
+        Ok(())
+    }
+
     pub fn search(&self, q: &str) -> Result<Vec<ChatRecord>, StoreError> {
         let conn = self
             .conn
             .lock()
             .map_err(|e| StoreError::Sqlite(e.to_string()))?;
         let mut stmt = conn.prepare(
-            "SELECT id, title, updatedAt FROM chats \
+            "SELECT id, title, updatedAt, brain FROM chats \
              WHERE instr(lower(title), lower(?1)) > 0 \
              OR EXISTS (SELECT 1 FROM messages WHERE messages.chatId = chats.id AND instr(lower(messages.text), lower(?1)) > 0) \
              ORDER BY updatedAt DESC, id",
@@ -170,5 +220,6 @@ fn row_to_chat(row: &rusqlite::Row<'_>) -> rusqlite::Result<ChatRecord> {
         id: row.get(0)?,
         title: row.get(1)?,
         updated_at: row.get(2)?,
+        brain: row.get(3)?,
     })
 }

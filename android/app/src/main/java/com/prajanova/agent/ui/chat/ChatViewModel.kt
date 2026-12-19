@@ -119,11 +119,18 @@ class ChatViewModel(
 
     suspend fun searchChats(q: String): List<ChatEntity> = persistence.search(q)
 
-    private fun derive(settings: LauncherSettings, l: ChatThread.Local): HomeUiState =
-        HomeUiState(
+    private fun derive(settings: LauncherSettings, l: ChatThread.Local): HomeUiState {
+        val hostedReady = settings.hostedUrl.isNotBlank() && settings.hostedModel.isNotBlank()
+        val effectiveBrain = if (l.chatBrain == ChatStore.BRAIN_HOSTED && hostedReady) {
+            ChatStore.BRAIN_HOSTED
+        } else {
+            ChatStore.BRAIN_PHONE
+        }
+        return HomeUiState(
             query = l.query,
             composerOpen = l.composerOpen,
             chatId = l.chatId,
+            chatBrain = effectiveBrain,
             thread = l.thread,
             card = (l.thread.lastOrNull() as? ThreadItem.AgentItem)?.card,
             toolCardPending = l.thread.any { ((it as? ThreadItem.AgentItem)?.card as? AgentCard.Stream)?.awaitingAnswer == true },
@@ -135,6 +142,7 @@ class ChatViewModel(
             attaching = l.attaching,
             attachError = l.attachError,
         )
+    }
 
     /** Attaches what [uri] points at, in place of the current attachment. */
     fun attach(uri: String) {
@@ -216,7 +224,7 @@ class ChatViewModel(
         }
         _inputResets.update { it + 1 }
         voice.announce(turnId, fromVoice)
-        runTurn(turnId, text, history)
+        runTurn(turnId, text, history, fromVoice = fromVoice)
         return turnId
     }
 
@@ -241,6 +249,15 @@ class ChatViewModel(
     /** Cancel on a pending card, or Stop on a running streamed turn. Only that turn is touched. */
     fun onCancelCard(turnId: Long) = cards.onCancelCard(turnId)
 
+    fun setChatBrain(brain: String) {
+        val normalized = if (brain == ChatStore.BRAIN_HOSTED) ChatStore.BRAIN_HOSTED else ChatStore.BRAIN_PHONE
+        local.update { it.copy(chatBrain = normalized) }
+        val id = local.value.chatId
+        if (id != null && chatStore != null) {
+            viewModelScope.launch { chatStore.setBrain(id, normalized) }
+        }
+    }
+
     fun closeThread() {
         openChatJob?.cancel()
         openChatJob = null
@@ -248,7 +265,15 @@ class ChatViewModel(
         removeAttachment()
         attachmentTurns.clear()
         persistence.setReopenedFileTurns(emptySet())
-        local.update { it.copy(chatId = null, thread = emptyList(), actionableTurnId = null, composerOpen = false) }
+        local.update {
+            it.copy(
+                chatId = null,
+                chatBrain = ChatStore.BRAIN_PHONE,
+                thread = emptyList(),
+                actionableTurnId = null,
+                composerOpen = false,
+            )
+        }
     }
 
     fun openChat(id: String) {
@@ -257,6 +282,7 @@ class ChatViewModel(
         openChatJob?.cancel()
         val job = viewModelScope.launch {
             val (items, fileTurns) = persistence.load(id) { nextTurnId++ } ?: return@launch
+            val loadedBrain = persistence.chats.value.find { it.id == id }?.brain ?: ChatStore.BRAIN_PHONE
             clearJobs()
             removeAttachment()
             attachmentTurns.clear()
@@ -264,6 +290,7 @@ class ChatViewModel(
             local.update {
                 it.copy(
                     chatId = id,
+                    chatBrain = loadedBrain,
                     thread = items,
                     actionableTurnId = null,
                     composerOpen = false,
@@ -326,14 +353,15 @@ class ChatViewModel(
     }
 
     /** Runs [input] through the engine and folds its events into this turn's card. */
-    internal fun runTurn(turnId: Long, input: String, history: List<ChatTurn>) {
+    internal fun runTurn(turnId: Long, input: String, history: List<ChatTurn>, fromVoice: Boolean = false) {
         markdown.clearMarkdownState(turnId)
         engineTurns += turnId
+        val hosted = state.value.chatBrain == ChatStore.BRAIN_HOSTED
         launchTurnJob(turnId) {
             try {
                 switchJob?.join()
                 val from = attachmentTurns[turnId]
-                val events = if (from == null) engine.run(turnId, input, history)
+                val events = if (from == null) engine.run(turnId, input, history, hosted = hosted, fromVoice = fromVoice)
                 else engine.runAttachment(turnId, input, historyAbout(from.attachment, turnId), from.attachment, from.isNew)
                 events.collect { ev -> onTurnEvent(turnId, input, ev) }
             } finally {

@@ -24,8 +24,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
+import com.prajanova.agent.core.ChatStore
+import com.prajanova.agent.core.LauncherSettings
 import com.prajanova.agent.core.ModelRow
 import com.prajanova.agent.core.ModelRowUi
 import com.prajanova.agent.core.PhoneBrainSettings
@@ -40,6 +43,10 @@ internal fun ModelPickerMenu(
     expanded: Boolean,
     onDismiss: () -> Unit,
     phoneBrain: PhoneBrainSettings,
+    settings: LauncherSettings = LauncherSettings(),
+    chatBrain: String = ChatStore.BRAIN_PHONE,
+    onUsePhone: () -> Unit = {},
+    onUseHosted: () -> Unit = {},
     replyRunning: Boolean,
     onOpenModelSettings: (String) -> Unit,
     modifier: Modifier = Modifier,
@@ -58,19 +65,37 @@ internal fun ModelPickerMenu(
         val rows by phoneBrain.rows.collectAsState()
         val notice by phoneBrain.notice.collectAsState()
         val readyModels = rows.filter { it.row == ModelRow.Ready }
+        val hostedConnected = settings.hostedUrl.isNotBlank() && settings.hostedModel.isNotBlank()
+        val hostedActive = hostedConnected && chatBrain == ChatStore.BRAIN_HOSTED
 
         for (row in readyModels) {
             ModelOptionRow(
-                row = row,
+                name = row.model.name,
+                subtitle = row.model.sizeBytes?.let(::formatModelSize),
+                active = row.active && !hostedActive,
                 enabled = !replyRunning,
                 onClick = {
                     onDismiss()
                     phoneBrain.onUse(row.model.id)
+                    onUsePhone()
                 },
                 onSettings = {
                     onDismiss()
                     onOpenModelSettings(row.model.id)
                 },
+            )
+        }
+        if (hostedConnected) {
+            ModelOptionRow(
+                name = settings.hostedModel,
+                subtitle = "Hosted",
+                active = hostedActive,
+                enabled = !replyRunning,
+                onClick = {
+                    onDismiss()
+                    onUseHosted()
+                },
+                onSettings = null,
             )
         }
         notice?.let { message ->
@@ -88,23 +113,25 @@ internal fun ModelPickerMenu(
 
 @Composable
 private fun ModelOptionRow(
-    row: ModelRowUi,
+    name: String,
+    subtitle: String?,
+    active: Boolean,
     enabled: Boolean,
     onClick: () -> Unit,
-    onSettings: () -> Unit,
+    onSettings: (() -> Unit)?,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 48.dp)
             .selectable(
-                selected = row.active,
+                selected = active,
                 enabled = enabled,
                 role = Role.RadioButton,
                 onClick = onClick,
             )
             .alpha(if (enabled) 1f else 0.4f)
-            .padding(start = 24.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+            .padding(start = 24.dp, end = if (onSettings != null) 8.dp else 24.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -114,7 +141,7 @@ private fun ModelOptionRow(
             horizontalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
-                if (row.active) {
+                if (active) {
                     Icon(
                         GlassIcons.Check,
                         contentDescription = null,
@@ -125,32 +152,36 @@ private fun ModelOptionRow(
             }
             Column(Modifier.weight(1f)) {
                 Text(
-                    text = row.model.name,
+                    text = name,
                     style = NovaType.bodyLg,
                     color = NovaColors.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
-                row.model.sizeBytes?.let { size ->
+                subtitle?.let { sub ->
                     Text(
-                        text = formatModelSize(size),
+                        text = sub,
                         style = NovaType.labelSm.copy(fontFeatureSettings = "tnum"),
                         color = NovaColors.onSurfaceVariant,
                     )
                 }
             }
         }
-        Box(
-            modifier = Modifier
-                .size(48.dp)
-                .clip(CircleShape)
-                .clickable(role = Role.Button, onClick = onSettings),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                GlassIcons.Settings,
-                contentDescription = "${row.model.name} settings",
-                tint = NovaColors.onSurfaceVariant,
-                modifier = Modifier.size(18.dp),
-            )
+        if (onSettings != null) {
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button, onClick = onSettings),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    GlassIcons.Settings,
+                    contentDescription = "$name settings",
+                    tint = NovaColors.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
         }
     }
 }

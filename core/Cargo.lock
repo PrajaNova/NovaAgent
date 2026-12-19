@@ -881,6 +881,8 @@ name = "nova-net"
 version = "0.1.0"
 dependencies = [
  "bzip2",
+ "nova-brain",
+ "nova-types",
  "regex",
  "reqwest",
  "serde",

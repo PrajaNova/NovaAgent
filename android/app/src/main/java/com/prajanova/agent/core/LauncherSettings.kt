@@ -30,4 +30,6 @@ data class LauncherSettings(
     val voiceNoiseReduction: Boolean = true,
     val talkHintShown: Boolean = false,
     val onboardingDone: Boolean = false,
+    val hostedUrl: String = "",
+    val hostedModel: String = "",
 )

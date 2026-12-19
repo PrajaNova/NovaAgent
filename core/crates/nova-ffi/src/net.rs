@@ -345,3 +345,34 @@ pub fn net_html_to_text(html: String) -> String {
 pub fn net_delete_part(part_path: String) {
     nova_net::resumable_fetch::delete_part(Path::new(&part_path));
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiHostedConfig {
+    pub base_url: String,
+    pub model: String,
+    pub api_key: Option<String>,
+}
+
+impl From<FfiHostedConfig> for nova_net::hosted_llm::HostedConfig {
+    fn from(v: FfiHostedConfig) -> Self {
+        Self {
+            base_url: v.base_url,
+            model: v.model,
+            api_key: v.api_key,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiHostedTest {
+    Ok { model: String },
+    Failed { message: String },
+}
+
+#[uniffi::export]
+pub fn hosted_test_connection(cfg: FfiHostedConfig) -> FfiHostedTest {
+    match nova_net::hosted_llm::test_connection(&cfg.into()) {
+        Ok(model) => FfiHostedTest::Ok { model },
+        Err(message) => FfiHostedTest::Failed { message },
+    }
+}

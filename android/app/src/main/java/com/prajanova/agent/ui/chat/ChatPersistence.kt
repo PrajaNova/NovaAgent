@@ -39,12 +39,12 @@ internal class ChatPersistence(
         if (store != null) {
             scope.launch {
                 chat.local
-                    .map { it.chatId to saveableMessages(it.thread) }
+                    .map { Triple(it.chatId, saveableMessages(it.thread), it.chatBrain) }
                     .distinctUntilChanged()
                     .buffer(Channel.UNLIMITED)
-                    .collect { (id, messages) ->
+                    .collect { (id, messages, brain) ->
                         if (id != null && messages.isNotEmpty()) {
-                            store.save(id, messages)
+                            store.save(id, messages, brain)
                         }
                     }
             }

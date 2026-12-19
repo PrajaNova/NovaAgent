@@ -10,6 +10,7 @@ pub enum TurnSource {
     Local,
     Voice,
     Bubble,
+    Task,
 }
 
 impl From<TurnSource> for nova_types::TurnSource {
@@ -19,6 +20,7 @@ impl From<TurnSource> for nova_types::TurnSource {
             TurnSource::Local => Self::Local,
             TurnSource::Voice => Self::Voice,
             TurnSource::Bubble => Self::Bubble,
+            TurnSource::Task => Self::Task,
         }
     }
 }
@@ -1303,23 +1305,101 @@ impl TurnBrain {
         config: TurnConfig,
         host: Arc<dyn PhoneHost>,
         slot: Arc<ModelSlot>,
+        hosted: Option<net::FfiHostedConfig>,
+        source: TurnSource,
         listener: Arc<dyn TurnListener>,
         handle: Arc<TurnHandle>,
     ) {
-        let llm = nova_brain::llm::SlotLlmEngine::new(
-            Arc::clone(&slot.inner),
-            Arc::clone(&handle.cancel),
-        );
-        self.inner.run_turn(
-            turn_id,
-            input,
-            history.into_iter().map(Into::into).collect(),
-            config.into(),
-            &HostAdapter(host),
-            &llm,
-            Arc::new(ListenerAdapter(listener)),
-            Arc::clone(&handle.cancel),
-        );
+        let host_adapter = HostAdapter(host);
+        let listener_adapter: Arc<dyn nova_brain::turn::TurnListener> =
+            Arc::new(ListenerAdapter(listener));
+        if let Some(cfg) = hosted.filter(|_| nova_policy::may_use_hosted(source.into())) {
+            let llm = HostedLlmEngine::new(cfg.into(), Arc::clone(&handle.cancel));
+            self.inner.run_turn(
+                turn_id,
+                input,
+                history.into_iter().map(Into::into).collect(),
+                config.into(),
+                &host_adapter,
+                &llm,
+                listener_adapter,
+                Arc::clone(&handle.cancel),
+            );
+        } else {
+            let llm = nova_brain::llm::SlotLlmEngine::new(
+                Arc::clone(&slot.inner),
+                Arc::clone(&handle.cancel),
+            );
+            self.inner.run_turn(
+                turn_id,
+                input,
+                history.into_iter().map(Into::into).collect(),
+                config.into(),
+                &host_adapter,
+                &llm,
+                listener_adapter,
+                Arc::clone(&handle.cancel),
+            );
+        }
+    }
+}
+
+struct HostedLlmEngine {
+    cfg: nova_net::hosted_llm::HostedConfig,
+    state: Mutex<nova_net::hosted_llm::HostedTurnState>,
+    cancel: Arc<AtomicBool>,
+}
+
+impl HostedLlmEngine {
+    fn new(cfg: nova_net::hosted_llm::HostedConfig, cancel: Arc<AtomicBool>) -> Self {
+        Self {
+            cfg,
+            state: Mutex::new(nova_net::hosted_llm::HostedTurnState::default()),
+            cancel,
+        }
+    }
+}
+
+impl nova_brain::turn::LlmEngine for HostedLlmEngine {
+    fn await_switch(&self) {}
+
+    fn is_available(&self) -> bool {
+        true
+    }
+
+    fn is_ready(&self) -> bool {
+        true
+    }
+
+    fn request_reload(&self) {}
+
+    fn generate(
+        &self,
+        mut req: nova_types::LlmRequest,
+        sink: Arc<dyn nova_brain::turn::TokenSink>,
+    ) -> Result<(), nova_types::LlmError> {
+        req.system = req.system.map(|s| {
+            s.replace(
+                nova_brain::prompts::PHONE_LINE,
+                nova_brain::prompts::HOSTED_LINE,
+            )
+        });
+        let mut state = match self.state.lock() {
+            Ok(g) => g,
+            Err(e) => e.into_inner(),
+        };
+        nova_net::hosted_llm::stream_chat(
+            &self.cfg,
+            &req,
+            &mut state,
+            &|text| sink.on_chunk(text),
+            &|call| sink.on_chunk(nova_brain::tool_wire::format_call(&call)),
+            &self.cancel,
+        )
+    }
+
+    fn cancel(&self) {
+        self.cancel.store(true, Ordering::Release);
     }
 }
 
@@ -1555,6 +1635,7 @@ pub struct ChatRecord {
     pub id: String,
     pub title: String,
     pub updated_at: i64,
+    pub brain: String,
 }
 
 impl From<nova_store::ChatRecord> for ChatRecord {
@@ -1563,6 +1644,7 @@ impl From<nova_store::ChatRecord> for ChatRecord {
             id: v.id,
             title: v.title,
             updated_at: v.updated_at,
+            brain: v.brain,
         }
     }
 }
@@ -1573,6 +1655,7 @@ impl From<&ChatRecord> for nova_store::ChatRecord {
             id: v.id.clone(),
             title: v.title.clone(),
             updated_at: v.updated_at,
+            brain: v.brain.clone(),
         }
     }
 }
@@ -1666,6 +1749,14 @@ impl ChatsStore {
 
     pub fn delete_chat(&self, id: String) -> Result<u64, FfiStoreError> {
         self.inner.delete_chat(&id).map_err(Into::into)
+    }
+
+    pub fn set_chat_brain(&self, id: String, brain: String) -> Result<(), FfiStoreError> {
+        self.inner.set_chat_brain(&id, &brain).map_err(Into::into)
+    }
+
+    pub fn reset_hosted_chats(&self) -> Result<(), FfiStoreError> {
+        self.inner.reset_hosted_chats().map_err(Into::into)
     }
 
     pub fn search(&self, q: String) -> Result<Vec<ChatRecord>, FfiStoreError> {

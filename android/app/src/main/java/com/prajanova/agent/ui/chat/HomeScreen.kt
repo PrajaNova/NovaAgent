@@ -2,6 +2,8 @@ package com.prajanova.agent.ui.chat
 
 import com.prajanova.agent.core.PHONE_BRAIN_NUDGE
 
+import com.prajanova.agent.core.ChatStore
+import com.prajanova.agent.core.LauncherSettings
 import com.prajanova.agent.core.PhoneBrainSettings
 
 import android.Manifest
@@ -71,6 +73,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -132,6 +135,7 @@ private enum class HomeOverlay { None, Sidebar, Search }
 fun HomeScreen(
     vm: ChatViewModel,
     phoneBrain: PhoneBrainSettings,
+    settings: LauncherSettings = LauncherSettings(),
     voiceProvider: () -> VoiceController,
     voiceIfCreated: () -> VoiceController? = { null },
     onOpenSettings: () -> Unit,
@@ -158,6 +162,7 @@ fun HomeScreen(
     }
     var mode by rememberSaveable { mutableStateOf<ComposerMode?>(null) }
     var confirmDeleteChat by remember { mutableStateOf(false) }
+    var confirmUseHosted by remember { mutableStateOf(false) }
     val savedChats by vm.chats.collectAsState()
     val chats = remember(savedChats) {
         savedChats.map { it.toChatEntry() }
@@ -315,6 +320,15 @@ fun HomeScreen(
             HomeContent(
                 state = state,
                 phoneBrain = phoneBrain,
+                settings = settings,
+                onUsePhone = { vm.setChatBrain(ChatStore.BRAIN_PHONE) },
+                onUseHosted = {
+                    if (state.thread.isNotEmpty() && state.chatBrain != ChatStore.BRAIN_HOSTED) {
+                        confirmUseHosted = true
+                    } else {
+                        vm.setChatBrain(ChatStore.BRAIN_HOSTED)
+                    }
+                },
                 input = input,
                 focusRequester = focusRequester,
                 mode = mode,
@@ -433,6 +447,20 @@ fun HomeScreen(
             )
         }
 
+        if (confirmUseHosted) {
+            NovaDialog(
+                title = "Send this chat to ${settings.hostedModel}?",
+                message = "Earlier messages in this chat, including what NovaAgent read for them, will be sent to ${settings.hostedModel}.",
+                onDismiss = { confirmUseHosted = false },
+                dismissText = "Cancel",
+                confirmText = "Send to ${settings.hostedModel}",
+                onConfirm = {
+                    confirmUseHosted = false
+                    vm.setChatBrain(ChatStore.BRAIN_HOSTED)
+                },
+            )
+        }
+
         if (talkMode) {
             TalkScreen(
                 state = state,
@@ -460,6 +488,9 @@ fun HomeScreen(
 private fun HomeContent(
     state: HomeUiState,
     phoneBrain: PhoneBrainSettings,
+    settings: LauncherSettings,
+    onUsePhone: () -> Unit,
+    onUseHosted: () -> Unit,
     input: TextFieldState,
     focusRequester: FocusRequester,
     mode: ComposerMode?,
@@ -573,8 +604,12 @@ private fun HomeContent(
         val replyRunning = state.card is AgentCard.Working || streamRunning
         TopBar(
             thread = state.thread,
+            chatBrain = state.chatBrain,
             replyRunning = replyRunning,
             phoneBrain = phoneBrain,
+            settings = settings,
+            onUsePhone = onUsePhone,
+            onUseHosted = onUseHosted,
             onOpenMenu = onOpenMenu,
             onNewChat = onNewChat,
             onDeleteChat = onDeleteChat,
@@ -745,8 +780,12 @@ private fun HomeContent(
 @Composable
 private fun TopBar(
     thread: List<ThreadItem>,
+    chatBrain: String,
     replyRunning: Boolean,
     phoneBrain: PhoneBrainSettings,
+    settings: LauncherSettings,
+    onUsePhone: () -> Unit,
+    onUseHosted: () -> Unit,
     onOpenMenu: () -> Unit,
     onNewChat: () -> Unit,
     onDeleteChat: () -> Unit,
@@ -793,8 +832,19 @@ private fun TopBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
+                val chipLabel = if (chatBrain == ChatStore.BRAIN_HOSTED && settings.hostedModel.isNotBlank()) {
+                    settings.hostedModel
+                } else {
+                    "Auto"
+                }
                 Text("NovaAgent", style = NovaType.titleMd, color = NovaColors.onSurface)
-                Text("Auto", style = NovaType.titleMd, color = NovaColors.onSurfaceVariant)
+                Text(
+                    chipLabel,
+                    style = NovaType.titleMd,
+                    color = NovaColors.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
                 Icon(
                     GlassIcons.ChevronDown,
                     contentDescription = null,
@@ -806,6 +856,10 @@ private fun TopBar(
                 expanded = modelMenuOpen,
                 onDismiss = { modelMenuOpen = false },
                 phoneBrain = phoneBrain,
+                settings = settings,
+                chatBrain = chatBrain,
+                onUsePhone = onUsePhone,
+                onUseHosted = onUseHosted,
                 replyRunning = replyRunning,
                 onOpenModelSettings = onOpenModelSettings,
             )

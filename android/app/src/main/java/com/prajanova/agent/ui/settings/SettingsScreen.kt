@@ -32,6 +32,7 @@ internal fun SettingsScreen(
     repo: SettingsRepository,
     onBack: () -> Unit,
     onOpenModels: () -> Unit,
+    onOpenConnectLlm: () -> Unit,
     onOpenMemory: () -> Unit,
     onOpenVoice: () -> Unit,
     onOpenPhoneControls: () -> Unit,
@@ -74,6 +75,12 @@ internal fun SettingsScreen(
                         label = "Marketplace",
                         leadingIcon = GlassIcons.Storefront,
                         onClick = onOpenModels,
+                    )
+                    NovaDivider()
+                    SettingsRow(
+                        label = "Connect local LLM",
+                        leadingIcon = GlassIcons.Dns,
+                        onClick = onOpenConnectLlm,
                     )
                     NovaDivider()
                     SettingsRow(

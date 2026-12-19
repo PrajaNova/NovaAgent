@@ -55,12 +55,17 @@ enum class TurnAction { OPEN_PHONE_BRAIN_SETTINGS, USE_DEFAULT_MODEL }
  */
 fun interface PhoneTurns {
     fun run(turnId: Long, input: String, history: List<ChatTurn>): Flow<TurnEvent>
+    fun run(turnId: Long, input: String, history: List<ChatTurn>, hosted: Boolean, fromVoice: Boolean): Flow<TurnEvent> =
+        run(turnId, input, history)
 }
 
 /** What the chat needs from [AgentEngine]; a seam for UI tests and the debug fake engine. */
 interface TurnEngine {
     /** Streams one turn; ends with exactly one [TurnEvent.Done] or [TurnEvent.Failed]. */
     fun run(turnId: Long, input: String, history: List<ChatTurn>): Flow<TurnEvent>
+
+    fun run(turnId: Long, input: String, history: List<ChatTurn>, hosted: Boolean, fromVoice: Boolean): Flow<TurnEvent> =
+        run(turnId, input, history)
 
     /**
      * Like [run], but answers from [attachment]. [isNew]: this message brought it, so it isn't a plain command;
@@ -123,7 +128,12 @@ class AgentEngine(
     val awaitingApproval: StateFlow<Boolean> = _awaitingApproval.asStateFlow()
 
     override fun run(turnId: Long, input: String, history: List<ChatTurn>): Flow<TurnEvent> =
-        timed(turnId, runUntimed(turnId, input, history, phoneBrain, parse = true))
+        run(turnId, input, history, hosted = false, fromVoice = false)
+
+    override fun run(
+        turnId: Long, input: String, history: List<ChatTurn>, hosted: Boolean, fromVoice: Boolean,
+    ): Flow<TurnEvent> =
+        timed(turnId, runUntimed(turnId, input, history, phoneBrain, parse = true, hosted = hosted, fromVoice = fromVoice))
 
     override fun runAttachment(
         turnId: Long, input: String, history: List<ChatTurn>, attachment: Attachment, isNew: Boolean,
@@ -153,7 +163,13 @@ class AgentEngine(
     }
 
     private fun runUntimed(
-        turnId: Long, input: String, history: List<ChatTurn>, brain: PhoneTurns, parse: Boolean,
+        turnId: Long,
+        input: String,
+        history: List<ChatTurn>,
+        brain: PhoneTurns,
+        parse: Boolean,
+        hosted: Boolean = false,
+        fromVoice: Boolean = false,
     ): Flow<TurnEvent> = channelFlow {
         if (parse) localParser.parse(input, clock())?.let { calls ->
             send(TurnEvent.LocalOutcome(AgentOutcome.Actions(calls, Source.LOCAL)))
@@ -163,7 +179,7 @@ class AgentEngine(
         val ctx = TurnCtx(turnId)
         register(turnId, ctx)
         try {
-            val work = launch { runPhone(this@channelFlow, ctx, input, history, brain) }
+            val work = launch { runPhone(this@channelFlow, ctx, input, history, brain, hosted, fromVoice) }
             ctx.work = work
             if (ctx.cancelled.get()) work.cancel()
             work.join()
@@ -204,9 +220,11 @@ class AgentEngine(
         input: String,
         history: List<ChatTurn>,
         brain: PhoneTurns,
+        hosted: Boolean,
+        fromVoice: Boolean,
     ) {
         try {
-            brain.run(ctx.turnId, input, history).collect { ev ->
+            brain.run(ctx.turnId, input, history, hosted, fromVoice).collect { ev ->
                 when (ev) {
                     is TurnEvent.Done, is TurnEvent.Failed -> sendTerminal(out, ctx, ev)
                     else -> if (!ctx.terminalSent.get()) out.send(ev)

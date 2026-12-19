@@ -1,6 +1,6 @@
 use std::sync::LazyLock;
 
-use nova_types::{Decision, TapRisk, TurnContext};
+use nova_types::{Decision, TapRisk, TurnContext, TurnSource};
 use regex::Regex;
 
 /// Classification of a tool in the single policy table.
@@ -76,6 +76,12 @@ pub fn taints_turn(tool: &str) -> bool {
         classify_tool(tool),
         Some(ToolClass::ReadsUserData | ToolClass::Web)
     ) || tool == "compare_routes"
+}
+
+/// True only for typed chat turns (`TurnSource::Brain`).
+/// Voice, bubble, local, and scheduled tasks always stay on the phone model.
+pub fn may_use_hosted(source: TurnSource) -> bool {
+    matches!(source, TurnSource::Brain)
 }
 
 /// Decides whether a tool call may run, must ask first, or is refused.
@@ -326,5 +332,14 @@ mod tests {
                 "expected Ordinary for {label:?}"
             );
         }
+    }
+
+    #[test]
+    fn may_use_hosted_only_for_brain() {
+        assert!(may_use_hosted(TurnSource::Brain));
+        assert!(!may_use_hosted(TurnSource::Local));
+        assert!(!may_use_hosted(TurnSource::Voice));
+        assert!(!may_use_hosted(TurnSource::Bubble));
+        assert!(!may_use_hosted(TurnSource::Task));
     }
 }

@@ -14,6 +14,7 @@ import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
 import uniffi.nova_ffi.AppSearchItem as FfiAppSearchItem
 import uniffi.nova_ffi.ChatTurn as FfiChatTurn
+import uniffi.nova_ffi.FfiHostedConfig
 import uniffi.nova_ffi.KnownContext as FfiKnownContext
 import uniffi.nova_ffi.LlmOptions as FfiLlmOptions
 import uniffi.nova_ffi.PhoneHost as FfiPhoneHost
@@ -24,6 +25,7 @@ import uniffi.nova_ffi.TurnConfig as FfiTurnConfig
 import uniffi.nova_ffi.TurnEvent as FfiTurnEvent
 import uniffi.nova_ffi.TurnHandle as RustTurnHandle
 import uniffi.nova_ffi.TurnListener as FfiTurnListener
+import uniffi.nova_ffi.TurnSource as FfiTurnSource
 import com.prajanova.agent.platform.accessibility.ScreenTask
 
 /**
@@ -50,10 +52,21 @@ class PhoneBrain(
     private val memory: ChatMemory? = null,
     /** False when the input isn't something the user just said (a scheduled task). */
     private val learns: Boolean = true,
+    private val source: FfiTurnSource = FfiTurnSource.BRAIN,
+    private val hostedConfig: suspend () -> FfiHostedConfig? = { null },
 ) : PhoneTurns {
     private val rustBrain = RustTurnBrain()
 
-    override fun run(turnId: Long, input: String, history: List<ChatTurn>): Flow<TurnEvent> = channelFlow {
+    override fun run(turnId: Long, input: String, history: List<ChatTurn>): Flow<TurnEvent> =
+        run(turnId, input, history, hosted = false, fromVoice = false)
+
+    override fun run(
+        turnId: Long,
+        input: String,
+        history: List<ChatTurn>,
+        hosted: Boolean,
+        fromVoice: Boolean,
+    ): Flow<TurnEvent> = channelFlow {
         val now = clock()
         parser.parse(input, now)?.let { calls ->
             send(TurnEvent.LocalOutcome(AgentOutcome.Actions(calls, Source.LOCAL)))
@@ -82,14 +95,22 @@ class PhoneBrain(
                 block = block,
             )
 
+        val effectiveSource = if (fromVoice && source == FfiTurnSource.BRAIN) FfiTurnSource.VOICE else source
+        val activeHosted = if (hosted && effectiveSource == FfiTurnSource.BRAIN) hostedConfig() else null
+
         val host = object : FfiPhoneHost {
             override fun nowLocal(): String = clock().toString()
             override fun apps(): List<FfiAppSearchItem> = emptyList()
-            override fun options(): FfiLlmOptions = runOnCaller({ FfiLlmOptions(8_192, 0.7, 0) }) {
-                val o = this@PhoneBrain.options()
-                FfiLlmOptions(o.contextTokens, o.temperature, o.thinkingTokens)
+            override fun options(): FfiLlmOptions = if (activeHosted != null) {
+                FfiLlmOptions(HOSTED_CONTEXT_TOKENS, 0.7, 0)
+            } else {
+                runOnCaller({ FfiLlmOptions(8_192, 0.7, 0) }) {
+                    val o = this@PhoneBrain.options()
+                    FfiLlmOptions(o.contextTokens, o.temperature, o.thinkingTokens)
+                }
             }
-            override fun modelId(): String = runOnCaller({ "" }) { this@PhoneBrain.modelId() }
+            override fun modelId(): String = activeHosted?.model
+                ?: runOnCaller({ "" }) { this@PhoneBrain.modelId() }
             override fun knownContext(input: String, history: List<FfiChatTurn>, maxFactsChars: Int): FfiKnownContext =
                 runOnCaller({ FfiKnownContext("", "", emptyList()) }) {
                     val ktHistory = history.map { ChatTurn(it.fromUser, it.text) }
@@ -149,7 +170,7 @@ class PhoneBrain(
             {
                 RustSync.withThread(sync) {
                     try {
-                        rustBrain.runTurn(turnId, input, ffiHistory, config, host, slot.rustSlot, listener, handle)
+                        rustBrain.runTurn(turnId, input, ffiHistory, config, host, slot.rustSlot, activeHosted, effectiveSource, listener, handle)
                     } finally {
                         events.close()
                     }
@@ -248,6 +269,8 @@ class PhoneBrain(
         const val MAX_READ_CHARS = 2_000
         const val OLD_SCREEN = "(old screen, replaced by a newer read_screen)"
         const val MAX_CALL_REPLAY_CHARS = 600
+        const val HOSTED_CONTEXT_TOKENS = 32_000
+        const val HOSTED_KEY_SECRET = "hosted_llm_key"
         const val ACCEPTED_TIMEOUT_MS = 60_000L
         const val MIN_FREE_TOKENS = 400
     }

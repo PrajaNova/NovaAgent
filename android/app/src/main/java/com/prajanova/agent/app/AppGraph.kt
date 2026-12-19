@@ -153,7 +153,7 @@ object AppGraph {
         )
     }
 
-    /** The only brain: local parser → the active phone-brain model. */
+    /** The only brain: local parser → the active phone-brain model (or hosted model when active). */
     val phoneBrain: PhoneBrain by lazy {
         PhoneBrain(
             parser = LocalParser({ appRepository.apps.value }, toolRegistry),
@@ -166,6 +166,8 @@ object AppGraph {
             memory = memory,
             options = ::brainOptions,
             screenTask = screenTask,
+            source = uniffi.nova_ffi.TurnSource.BRAIN,
+            hostedConfig = ::hostedConfig,
         )
     }
 
@@ -184,6 +186,7 @@ object AppGraph {
             memory = memory,
             options = ::brainOptions,
             learns = false,
+            source = uniffi.nova_ffi.TurnSource.TASK,
         )
     }
 
@@ -391,6 +394,29 @@ object AppGraph {
     /** Switches the active phone-brain model, unloading any currently loaded or generating model first. */
     suspend fun useModel(id: String) {
         modelSlot.evict(ModelSlot.EvictReason.SWITCH) { modelRegistry.setActive(id) }
+    }
+
+    suspend fun removeHostedConnection() {
+        kotlinx.coroutines.withContext(Dispatchers.IO) {
+            secretStore.set(PhoneBrain.HOSTED_KEY_SECRET, null)
+        }
+        settingsRepository.clearHostedConnection()
+        chats.resetHostedChats()
+    }
+
+    private suspend fun hostedConfig(): uniffi.nova_ffi.FfiHostedConfig? {
+        val s = settingsRepository.settings.first()
+        if (s.hostedUrl.isBlank() || s.hostedModel.isBlank()) {
+            return null
+        }
+        val key = kotlinx.coroutines.withContext(Dispatchers.IO) {
+            secretStore.get(PhoneBrain.HOSTED_KEY_SECRET)
+        }
+        return uniffi.nova_ffi.FfiHostedConfig(
+            baseUrl = s.hostedUrl,
+            model = s.hostedModel,
+            apiKey = key,
+        )
     }
 
     /** The owner's model settings, within what the active model can take. */

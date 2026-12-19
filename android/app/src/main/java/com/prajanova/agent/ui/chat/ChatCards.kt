@@ -92,6 +92,7 @@ data class HomeUiState(
     /** The home agent bar has focus (keyboard up). */
     val composerOpen: Boolean = false,
     val chatId: String? = null,
+    val chatBrain: String = com.prajanova.agent.core.ChatStore.BRAIN_PHONE,
     val thread: List<ThreadItem> = emptyList(),
     /** The latest agent item in [thread], if any. */
     val card: AgentCard? = null,

@@ -18,6 +18,7 @@ data class ChatEntity(
     val id: String,
     val title: String,
     val updatedAt: Long,
+    val brain: String = ChatStore.BRAIN_PHONE,
 )
 
 data class MessageEntity(
@@ -82,7 +83,7 @@ class ChatStore(
         emptyList()
     }
 
-    suspend fun save(id: String, messages: List<ChatMessage>) {
+    suspend fun save(id: String, messages: List<ChatMessage>, brain: String = BRAIN_PHONE) {
         if (messages.isEmpty()) return
         writeLock.withLock {
             if (id in deletedIds) return
@@ -112,7 +113,7 @@ class ChatStore(
                 }
                 withContext(Dispatchers.IO) {
                     store.saveChat(
-                        ChatRecord(id = id, title = title, updatedAt = clock()),
+                        ChatRecord(id = id, title = title, updatedAt = clock(), brain = brain),
                         records,
                     )
                 }
@@ -121,6 +122,32 @@ class ChatStore(
                 throw e
             } catch (e: Exception) {
                 log("save chat failed: $e")
+            }
+        }
+    }
+
+    suspend fun setBrain(id: String, brain: String) {
+        writeLock.withLock {
+            try {
+                withContext(Dispatchers.IO) { store.setChatBrain(id, brain) }
+                changes.update { it + 1 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                log("set chat brain failed: $e")
+            }
+        }
+    }
+
+    suspend fun resetHostedChats() {
+        writeLock.withLock {
+            try {
+                withContext(Dispatchers.IO) { store.resetHostedChats() }
+                changes.update { it + 1 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                log("reset hosted chats failed: $e")
             }
         }
     }
@@ -145,13 +172,15 @@ class ChatStore(
     }
 
     companion object {
+        const val BRAIN_PHONE = "phone"
+        const val BRAIN_HOSTED = "hosted"
         private const val MAX_TITLE_CHARS = 80
         private val WHITESPACE = Regex("\\s+")
     }
 }
 
 private fun ChatRecord.toEntity(): ChatEntity =
-    ChatEntity(id = id, title = title, updatedAt = updatedAt)
+    ChatEntity(id = id, title = title, updatedAt = updatedAt, brain = brain)
 
 private fun MessageRecord.toEntity(): MessageEntity =
     MessageEntity(

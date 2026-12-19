@@ -17,7 +17,7 @@ In Settings → Tools → MCP servers the user adds a remote MCP server by URL (
 ## Where the code goes
 - **`nova-policy`:** add `ToolClass::Mcp` for any tool named `mcp_*`: `classify_tool` returns it, it always asks (like `Outward`) and `taints_turn` is true. This is the only place the rule lives.
 - **Rust `nova-net`:** `mcp_client.rs` — `list_tools(url, token)` and `call_tool(url, token, session, name, args)` with reqwest + serde_json. Unit tests with recorded JSON/SSE bodies.
-- **`nova-store`:** `mcp_servers` table (id, name, url, enabled) and `mcp_tools` (server_id, name, description, schema_json, enabled). Token encrypted with the Keystore key from feature 28.
+- **`nova-store`:** `mcp_servers` table (id, name, url, enabled) and `mcp_tools` (server_id, name, description, schema_json, enabled). Token kept in `SecretStore`.
 - **`nova-ffi`:** expose list/call.
 - **Kotlin:** `host/phone/McpTool.kt` as an `AgentTool` that builds the confirm card and calls FFI; `ToolRegistry` adds enabled MCP tools to the tool specs; a settings screen (design to come from Stitch before it is built).
 

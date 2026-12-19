@@ -42,6 +42,7 @@ import com.prajanova.agent.ui.models.ModelSettingsScreen
 import com.prajanova.agent.ui.onboarding.OnboardingScreen
 import com.prajanova.agent.ui.settings.CustomiseScreen
 import com.prajanova.agent.ui.settings.CustomiseTab
+import com.prajanova.agent.ui.settings.ConnectLocalLlmScreen
 import com.prajanova.agent.ui.settings.LicensesScreen
 import com.prajanova.agent.ui.settings.MemoryScreen
 import com.prajanova.agent.ui.settings.PhoneControlsScreen
@@ -159,10 +160,18 @@ class MainActivity : ComponentActivity() {
                                 repo = AppGraph.settingsRepository,
                                 onBack = ::pop,
                                 onOpenModels = { push(AppRoute.Marketplace) },
+                                onOpenConnectLlm = { push(AppRoute.ConnectLocalLlm) },
                                 onOpenMemory = { push(AppRoute.Memory) },
                                 onOpenVoice = { push(AppRoute.VoiceSettings) },
                                 onOpenPhoneControls = { push(AppRoute.PhoneControls) },
                                 onOpenLicenses = { push(AppRoute.Licenses) },
+                            )
+                            AppRoute.ConnectLocalLlm -> ConnectLocalLlmScreen(
+                                settings = state.settings,
+                                repo = AppGraph.settingsRepository,
+                                secretStore = AppGraph.secretStore,
+                                onRemove = AppGraph::removeHostedConnection,
+                                onBack = ::pop,
                             )
                             AppRoute.Marketplace -> MarketplaceScreen(
                                 phoneBrain = AppGraph.phoneBrainSettings,
@@ -229,6 +238,7 @@ class MainActivity : ComponentActivity() {
                             null -> HomeScreen(
                                 vm = vm,
                                 phoneBrain = AppGraph.phoneBrainSettings,
+                                settings = state.settings,
                                 voiceProvider = { AppGraph.voiceController },
                                 voiceIfCreated = AppGraph::voiceControllerIfCreated,
                                 onOpenSettings = { push(AppRoute.Settings) },
@@ -315,6 +325,7 @@ internal fun autoPromptKey(item: ThreadItem.AgentItem?): Triple<Long, String, Lo
 private sealed interface AppRoute {
     data object Settings : AppRoute
     data object Marketplace : AppRoute
+    data object ConnectLocalLlm : AppRoute
     data class ModelSettings(val modelId: String) : AppRoute
     data object VoiceSettings : AppRoute
     data object Memory : AppRoute
@@ -334,6 +345,7 @@ private val BackStackSaver = listSaver<List<AppRoute>, String>(
             when (route) {
                 AppRoute.Settings -> "settings"
                 AppRoute.Marketplace -> "models"
+                AppRoute.ConnectLocalLlm -> "connect_local_llm"
                 is AppRoute.ModelSettings -> "model_settings:${route.modelId}"
                 AppRoute.VoiceSettings -> "voice"
                 AppRoute.Memory -> "memory"
@@ -353,6 +365,7 @@ private val BackStackSaver = listSaver<List<AppRoute>, String>(
             when {
                 entry == "settings" -> AppRoute.Settings
                 entry == "models" -> AppRoute.Marketplace
+                entry == "connect_local_llm" -> AppRoute.ConnectLocalLlm
                 entry.startsWith("model_settings:") -> AppRoute.ModelSettings(entry.substringAfter(':'))
                 entry == "voice" -> AppRoute.VoiceSettings
                 entry == "memory" -> AppRoute.Memory

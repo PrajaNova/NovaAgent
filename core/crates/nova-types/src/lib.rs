@@ -9,6 +9,7 @@ pub enum TurnSource {
     Local,
     Voice,
     Bubble,
+    Task,
 }
 
 /// Turn-level state that affects whether a tool may run without asking.
