@@ -35,6 +35,8 @@ sealed interface TurnEvent {
         val reply: CompletableDeferred<ToolResult>,
         val requireConfirm: Boolean = false,
         val accepted: CompletableDeferred<Unit>? = null,
+        /** True when nova-policy already decided [requireConfirm] (phone-brain turns); the UI then follows it as is. */
+        val decidedByCore: Boolean = false,
     ) : TurnEvent
 
     /** Local-parser results (tool calls), shown with the action cards. */

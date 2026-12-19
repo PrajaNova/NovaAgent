@@ -41,6 +41,7 @@ internal class ToolCardQueue(
         var onReplyDispose: DisposableHandle? = null,
         val requireConfirm: Boolean = false,
         val accepted: CompletableDeferred<Unit>? = null,
+        val decidedByCore: Boolean = false,
     )
 
     private val toolQueues = mutableMapOf<Long, ArrayDeque<PendingTool>>()
@@ -288,8 +289,13 @@ internal class ToolCardQueue(
                 showToolCard(turnId, input, AgentCard.ChooseContact(step.call, step.options, input = input))
             }
             is PreparedStep.Ready -> {
-                val cancelPrimary = CoreHolder.requiresConfirm(pending.call.tool, source = TurnSource.LOCAL) || pending.requireConfirm
-                val needsConfirm = step.needsConfirm || cancelPrimary
+                // A phone-brain call was already decided by nova-policy (an approved task list may run use_app unasked).
+                val cancelPrimary = if (pending.decidedByCore) {
+                    pending.requireConfirm
+                } else {
+                    CoreHolder.requiresConfirm(pending.call.tool, source = TurnSource.LOCAL) || pending.requireConfirm
+                }
+                val needsConfirm = if (pending.decidedByCore) pending.requireConfirm else step.needsConfirm || cancelPrimary
                 if (needsConfirm) {
                     showToolCard(
                         turnId,
@@ -463,7 +469,7 @@ internal class ToolCardQueue(
     }
 
     fun onToolRequest(turnId: Long, input: String, ev: TurnEvent.ToolRequest) {
-        val pending = PendingTool(ev.call, ev.reply, requireConfirm = ev.requireConfirm, accepted = ev.accepted)
+        val pending = PendingTool(ev.call, ev.reply, requireConfirm = ev.requireConfirm, accepted = ev.accepted, decidedByCore = ev.decidedByCore)
         pending.onReplyDispose = ev.reply.invokeOnCompletion {
             scope.launch {
                 if (activeTools[turnId] === pending) {

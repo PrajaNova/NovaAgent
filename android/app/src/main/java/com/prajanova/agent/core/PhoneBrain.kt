@@ -212,7 +212,7 @@ class PhoneBrain(
         val reply = CompletableDeferred<ToolResult>()
         val accepted = CompletableDeferred<Unit>()
         try {
-            out.send(TurnEvent.ToolRequest(turnId, call, reply, requireConfirm, accepted))
+            out.send(TurnEvent.ToolRequest(turnId, call, reply, requireConfirm, accepted, decidedByCore = true))
             withTimeoutOrNull(toolTimeoutMs) {
                 select<Unit> {
                     reply.onAwait {}

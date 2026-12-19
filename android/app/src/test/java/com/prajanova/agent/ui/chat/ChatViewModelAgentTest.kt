@@ -957,6 +957,33 @@ class ChatViewModelAgentTest {
         assertEquals(ToolResult("Timer set for 10 min", isError = false), reply.await())
     }
 
+    @Test fun coreDecidedUseAppInApprovedListRunsWithoutCard() = runTest(dispatcher) {
+        val script = engine.script("search songs in youtube")
+        val vm = vm()
+        val turn = send(vm, "search songs in youtube")
+        executor.nextPrepare = { listOf(PreparedStep.Ready("Use YouTube", needsConfirm = true) { "Searched" }) }
+        val reply = CompletableDeferred<ToolResult>()
+        script.send(TurnEvent.ToolRequest(turn, ToolCall("use_app", mapOf("app" to "YouTube", "task" to "search songs")), reply, requireConfirm = false, decidedByCore = true))
+        runCurrent()
+
+        assertEquals(listOf("Searched"), executor.ran)
+        assertEquals(ToolResult("Searched", isError = false), reply.await())
+    }
+
+    @Test fun coreDecidedAskStillShowsCard() = runTest(dispatcher) {
+        val script = engine.script("search songs in youtube")
+        val vm = vm()
+        val turn = send(vm, "search songs in youtube")
+        executor.nextPrepare = { listOf(PreparedStep.Ready("Use YouTube", needsConfirm = true) { "Searched" }) }
+        val reply = CompletableDeferred<ToolResult>()
+        script.send(TurnEvent.ToolRequest(turn, ToolCall("use_app", mapOf("app" to "YouTube", "task" to "search songs")), reply, requireConfirm = true, decidedByCore = true))
+        runCurrent()
+
+        val confirm = (vm.cardOf(turn) as AgentCard.Stream).toolCard as AgentCard.Confirm
+        assertTrue(confirm.cancelPrimary)
+        assertTrue(executor.ran.isEmpty())
+    }
+
     @Test fun toolChooseContactLeadsToConfirmForCall() = runTest(dispatcher) {
         val script = engine.script("call mom")
         val vm = vm()
