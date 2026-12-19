@@ -74,3 +74,15 @@ When the model calls `make_tasks`:
 
 ## Left to the builder
 The exact joining-word regex for `looks_multi_part`, the status wording, how a sub-turn reuses `run_turn`'s internals (a helper extracted from the existing loop is expected), and test names.
+
+
+## One approval for the whole list (owner decision, 2026-12-19)
+
+Phone test: each ask-first step (`use_app` per task) showed its own card inside NovaAgent while YouTube was in front, so the user had to switch back for every task, and an untapped card stopped the list. Owner: "when user prompts it must complete that request; if it needs approval just ask before going to YouTube", and "Allow, Always allow, Reject".
+
+- **One card, before anything runs.** After `make_tasks` is accepted, `run_task_list` asks once through the existing confirm path: `host.run_step(turn_id, make_tasks call, require_confirm = true)`. The card lists the tasks with Reject, Allow and Always allow. Reject or a timeout ends the turn with every task "– not done". Asked on every list, because which tools a task will need isn't known in advance.
+- **Always allow** saves "Approve task lists automatically" (off by default, with a Settings switch to turn it off). It reaches Rust as `TurnConfig.lists_preapproved`, and the card is skipped.
+- **An approved list** gives every sub-turn `TurnContext.list_approved = true`. In `nova-policy::decide` that turns AskFirst into Run for Harmless, Web and these Outward tools: `use_app`, `navigate`, `compare_routes`, `toggle`, even when tainted.
+- **Still asks every time, approved or not:** `message`, `send_email`, `reply_notification`, `phone_call`, `delete_note`, `delete_files`, `forget`, `schedule_task`, `screen_confirm` (risky screen taps), and MCP tools.
+- **Taint is still tracked** and still marks the final reply tainted, so the next turn in the chat asks as before.
+- Single requests (no list) are unchanged.
