@@ -20,7 +20,15 @@ import com.prajanova.agent.core.ModelDownloadNotifier
 internal class AndroidModelDownloadNotifier(
     private val context: Context,
 ) : ModelDownloadNotifier {
+    // Android drops a package's notifications above ~5 posts a second, which on a fast
+    // download swallowed the final "ready" post; one progress update a second stays under it.
+    private val lastProgressAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
     override fun onProgress(modelId: String, modelName: String, bytes: Long, totalBytes: Long) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val last = lastProgressAt[modelId]
+        if (last != null && now - last < PROGRESS_INTERVAL_MS) return
+        lastProgressAt[modelId] = now
         val builder = baseBuilder() ?: return
         builder
             .setContentTitle("Downloading $modelName")
@@ -37,6 +45,7 @@ internal class AndroidModelDownloadNotifier(
     }
 
     override fun onReady(modelId: String, modelName: String) {
+        lastProgressAt.remove(modelId)
         val builder = baseBuilder() ?: return
         val open = PendingIntent.getActivity(
             context,
@@ -56,6 +65,7 @@ internal class AndroidModelDownloadNotifier(
     }
 
     override fun onFailed(modelId: String, modelName: String, reason: String) {
+        lastProgressAt.remove(modelId)
         val builder = baseBuilder() ?: return
         post(
             modelId,
@@ -69,6 +79,7 @@ internal class AndroidModelDownloadNotifier(
     }
 
     override fun onCancel(modelId: String) {
+        lastProgressAt.remove(modelId)
         context.getSystemService(NotificationManager::class.java)?.cancel(modelId.hashCode())
     }
 
@@ -99,5 +110,6 @@ internal class AndroidModelDownloadNotifier(
 
     private companion object {
         const val CHANNEL_ID = "model_downloads"
+        const val PROGRESS_INTERVAL_MS = 1_000L
     }
 }

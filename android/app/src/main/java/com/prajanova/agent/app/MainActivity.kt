@@ -48,6 +48,7 @@ import com.prajanova.agent.ui.settings.PhoneControlsScreen
 import com.prajanova.agent.ui.settings.ScheduledScreen
 import com.prajanova.agent.ui.settings.ScheduledTaskScreen
 import com.prajanova.agent.ui.settings.SettingsScreen
+import com.prajanova.agent.ui.settings.TurnOnScreenControlScreen
 import com.prajanova.agent.ui.settings.VoiceSettingsScreen
 import com.prajanova.agent.ui.settings.openAccessibilitySettings
 import com.prajanova.agent.ui.settings.openNotificationListenerSettings
@@ -131,6 +132,8 @@ class MainActivity : ComponentActivity() {
                 val onboardingDone by remember {
                     AppGraph.settingsRepository.settings.map { it.onboardingDone }
                 }.collectAsState(initial = null)
+                val (showScreenControlPrompt, dismissScreenControlPrompt) =
+                    rememberStartupScreenControlPrompt(onboardingDone)
                 when (onboardingDone) {
                     null -> Box(Modifier.fillMaxSize().background(NovaColors.surface))
                     false -> OnboardingScreen(
@@ -141,7 +144,12 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                     )
-                    true -> {
+                    true -> if (showScreenControlPrompt) {
+                        TurnOnScreenControlScreen(
+                            onContinue = { openAccessibilitySettings(this@MainActivity) },
+                            onNotNow = dismissScreenControlPrompt,
+                        )
+                    } else {
                         if (backStack.isNotEmpty()) {
                             BackHandler { pop() }
                         }

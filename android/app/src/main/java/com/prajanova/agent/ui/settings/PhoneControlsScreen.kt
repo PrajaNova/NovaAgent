@@ -43,13 +43,21 @@ internal fun PhoneControlsScreen(
         val pending = pendingRuntimePermission
         pendingRuntimePermission = null
         status = readPhoneControlsStatus(context)
-        if (!granted && pending != null) {
+        if (granted) {
+            if (pending?.first == Manifest.permission.POST_NOTIFICATIONS && !status.readNotifications) {
+                openNotificationListenerSettings(context)
+            }
+        } else if (pending != null) {
             val (permission, wasRationale) = pending
             val nowRationale = activity?.let {
                 ActivityCompat.shouldShowRequestPermissionRationale(it, permission)
             } ?: false
             if (!wasRationale && !nowRationale) {
-                openAppDetailsSettings(context)
+                if (permission == Manifest.permission.POST_NOTIFICATIONS) {
+                    openAppNotificationSettings(context)
+                } else {
+                    openAppDetailsSettings(context)
+                }
             }
         }
     }
@@ -110,7 +118,13 @@ internal fun PhoneControlsScreen(
                     label = "Notifications",
                     icon = GlassIcons.Notifications,
                     allowed = status.notifications,
-                    onClick = { openNotificationListenerSettings(context) },
+                    onClick = {
+                        if (!status.showNotifications) {
+                            onRuntimePermissionClick(Manifest.permission.POST_NOTIFICATIONS, allowed = false)
+                        } else {
+                            openNotificationListenerSettings(context)
+                        }
+                    },
                 )
                 NovaDivider()
                 ControlStatusRow(
