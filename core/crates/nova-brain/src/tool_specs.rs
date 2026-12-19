@@ -511,7 +511,7 @@ pub fn all_specs() -> Vec<ToolSpec> {
             "Split a request with several parts into 1 to 6 short tasks, in order.",
             vec![str_p(
                 "tasks",
-                "JSON array of 1 to 6 short tasks in order",
+                "The tasks in order as one line, separated by '; '. Example: open YouTube and search songs; set media volume to 50%",
                 true,
             )],
             false,
