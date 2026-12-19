@@ -1,0 +1,4 @@
+[bindings.kotlin]
+# Use java.lang.ref.Cleaner only on API 33+; minSdk is 31, so older phones get the JNA cleaner.
+android = true
+android_cleaner = true
