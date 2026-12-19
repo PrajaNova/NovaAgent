@@ -138,6 +138,9 @@ Now: {}.",
         return chat;
     }
 
+    if tools.iter().any(|t| t.name == "make_tasks") {
+        chat.push_str("\nIf the request asks for more than one thing, first call make_tasks with each thing as a short task, in order. Otherwise do it directly.");
+    }
     if tools.iter().any(|t| t.name == "find_files") {
         chat.push('\n');
         chat.push_str(&file_hints());
@@ -345,10 +348,27 @@ const ALL_TOOL_NAMES: &[&str] = &[
     "read_screen",
     "screen_confirm",
     "skill_read",
+    "make_tasks",
 ];
+
+static JOINER_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:,\s*and\b|\b(?:and\s+then|after\s+that|afterwards|then|also|and)\b)")
+        .expect("valid joiner regex")
+});
+
+/// True when `text` has a joining word between two clauses that each match a tool's triggers.
+pub fn looks_multi_part(text: &str) -> bool {
+    JOINER_RE.find_iter(text).any(|m| {
+        let left = &text[..m.start()];
+        let right = &text[m.end()..];
+        ALL_TOOL_NAMES.iter().any(|n| matches_trigger(n, left))
+            && ALL_TOOL_NAMES.iter().any(|n| matches_trigger(n, right))
+    })
+}
 
 /// The tools offered for `text`: core tools plus those whose keywords match,
 /// keyword-matched first, in registry order. `skill_read` is offered only when `skills` is non-empty.
+/// When `looks_multi_part(text)` is true, `make_tasks` is offered first.
 pub fn tools_for(specs: &[ToolSpec], text: &str, skills: &[Skill]) -> Vec<ToolSpec> {
     let wanted: HashSet<&str> = ALL_TOOL_NAMES
         .iter()
@@ -367,6 +387,11 @@ pub fn tools_for(specs: &[ToolSpec], text: &str, skills: &[Skill]) -> Vec<ToolSp
         .collect();
 
     let mut out = Vec::with_capacity(usable.len());
+    if looks_multi_part(text) {
+        if let Some(mt) = usable.iter().find(|s| s.name == "make_tasks") {
+            out.push(mt.clone());
+        }
+    }
     for spec in &usable {
         if wanted.contains(spec.name.as_str()) {
             out.push(spec.clone());
@@ -538,5 +563,36 @@ mod tests {
         assert!(has("turn off auto-rotate", "toggle"));
         assert!(has("turn on do not disturb", "toggle"));
         assert!(has("open display settings", "open_settings"));
+    }
+
+    #[test]
+    fn looks_multi_part_detects_joined_actions() {
+        assert!(looks_multi_part(
+            "open YouTube, search lo-fi music, then set volume to 30%"
+        ));
+        assert!(looks_multi_part(
+            "turn on the flashlight and then set a timer for 5 minutes"
+        ));
+        assert!(looks_multi_part("read my notes after that text Mom"));
+
+        assert!(!looks_multi_part("set a timer for 5 minutes"));
+        assert!(!looks_multi_part("what is the capital of France"));
+        assert!(!looks_multi_part("add milk and eggs to my note"));
+    }
+
+    #[test]
+    fn make_tasks_offered_and_prompted_only_when_multi_part() {
+        let specs = all_specs();
+        let multi = tools_for(&specs, "turn on the flashlight and then set a timer for 5 minutes", &[]);
+        assert_eq!(multi.first().map(|t| t.name.as_str()), Some("make_tasks"));
+
+        let single = tools_for(&specs, "set a timer for 5 minutes", &[]);
+        assert!(!single.iter().any(|t| t.name == "make_tasks"));
+
+        let sys_with = system(NOW, &multi, &[], None, "", "");
+        assert!(sys_with.contains("If the request asks for more than one thing, first call make_tasks"));
+
+        let sys_without = system(NOW, &single, &[], None, "", "");
+        assert!(!sys_without.contains("If the request asks for more than one thing, first call make_tasks"));
     }
 }

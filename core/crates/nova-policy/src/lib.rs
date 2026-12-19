@@ -37,6 +37,7 @@ pub const TOOL_TABLE: &[(&str, ToolClass)] = &[
     ("open_file", ToolClass::ReadOnly),
     ("skill_read", ToolClass::ReadOnly),
     ("device_info", ToolClass::ReadOnly),
+    ("make_tasks", ToolClass::ReadOnly),
     // ReadsUserData
     ("find_files", ToolClass::ReadsUserData),
     ("read_file", ToolClass::ReadsUserData),
@@ -347,5 +348,11 @@ mod tests {
     #[test]
     fn display_sound_is_harmless() {
         assert_eq!(classify_tool("display_sound"), Some(ToolClass::Harmless));
+    }
+
+    #[test]
+    fn make_tasks_is_read_only_and_does_not_taint() {
+        assert_eq!(classify_tool("make_tasks"), Some(ToolClass::ReadOnly));
+        assert!(!taints_turn("make_tasks"));
     }
 }
