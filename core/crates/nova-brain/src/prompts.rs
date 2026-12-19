@@ -583,16 +583,23 @@ mod tests {
     #[test]
     fn make_tasks_offered_and_prompted_only_when_multi_part() {
         let specs = all_specs();
-        let multi = tools_for(&specs, "turn on the flashlight and then set a timer for 5 minutes", &[]);
+        let multi = tools_for(
+            &specs,
+            "turn on the flashlight and then set a timer for 5 minutes",
+            &[],
+        );
         assert_eq!(multi.first().map(|t| t.name.as_str()), Some("make_tasks"));
 
         let single = tools_for(&specs, "set a timer for 5 minutes", &[]);
         assert!(!single.iter().any(|t| t.name == "make_tasks"));
 
         let sys_with = system(NOW, &multi, &[], None, "", "");
-        assert!(sys_with.contains("If the request asks for more than one thing, first call make_tasks"));
+        assert!(
+            sys_with.contains("If the request asks for more than one thing, first call make_tasks")
+        );
 
         let sys_without = system(NOW, &single, &[], None, "", "");
-        assert!(!sys_without.contains("If the request asks for more than one thing, first call make_tasks"));
+        assert!(!sys_without
+            .contains("If the request asks for more than one thing, first call make_tasks"));
     }
 }
