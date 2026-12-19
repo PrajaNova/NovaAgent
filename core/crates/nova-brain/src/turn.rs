@@ -306,7 +306,9 @@ impl TurnBrain {
 
         let has_schedule_task = offered.iter().any(|s| s.name == "schedule_task")
             && schedule_triggers().is_match(&input);
-        if !has_schedule_task {
+        // A multi-part request gets make_tasks instead: an app skill would take over the whole turn.
+        let multi_part = offered.iter().any(|s| s.name == "make_tasks");
+        if !has_schedule_task && !multi_part {
             if let Some(auto) = skills::for_app(&config.skills, &input) {
                 active_skill = Some(auto.clone());
                 offered = with_skill_tools(offered, auto, &now, window, &known, &config);
@@ -2061,6 +2063,46 @@ mod tests {
             "reply: {reply}"
         );
         assert_eq!(events.last(), Some(&TurnEvent::Done));
+    }
+
+    #[test]
+    fn multi_part_request_does_not_auto_load_an_app_skill() {
+        let yt = Skill {
+            id: "youtube".into(),
+            name: "YouTube".into(),
+            description: "Play on YouTube.".into(),
+            tools: vec!["open_link".into()],
+            body: "SKILL BODY lofi".into(),
+            apps: vec!["youtube".into()],
+        };
+        let run = |input: &str| {
+            let mut config = test_config();
+            config.skills = vec![yt.clone()];
+            let brain = TurnBrain::new();
+            let llm = ScriptedLlm::new(vec![Ok(vec!["Ok.".into()])]);
+            let host = FakeHost::new(vec![]);
+            let listener = Arc::new(CollectListener::default());
+            brain.run_turn(
+                1,
+                input.to_string(),
+                Vec::new(),
+                config,
+                &host,
+                &llm,
+                Arc::clone(&listener) as Arc<dyn TurnListener>,
+                Arc::new(AtomicBool::new(false)),
+            );
+            let reqs = llm.requests.lock().unwrap();
+            reqs[0]
+                .system
+                .as_deref()
+                .unwrap_or("")
+                .contains("SKILL BODY")
+        };
+        assert!(!run(
+            "open youtube search bollywood songs and then set media volume to 100 percent"
+        ));
+        assert!(run("play lofi on youtube"));
     }
 
     #[test]
