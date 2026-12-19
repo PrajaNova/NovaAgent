@@ -32,39 +32,45 @@ private fun volumeStep(
     if (apply()) ToolTexts.volumeDone(label, env.system.volume(stream)) else ToolTexts.volumeFailed(label)
 }
 
+private fun brightnessSet(raw: Int, env: ToolEnv): PreparedStep {
+    val level = raw.coerceIn(0, 100)
+    return brightnessStep(env, ToolTexts.brightnessSetDesc(level)) { level }
+}
+
+private fun volumeSet(raw: Int, call: ToolCall, env: ToolEnv): PreparedStep {
+    val level = raw.coerceIn(0, 100)
+    val (stream, label) = streamFor(call)
+    return volumeStep(ToolTexts.volumeSetDesc(label, level), label, stream, { env.system.setVolume(stream, level) }, env)
+}
+
 internal val DISPLAY_SOUND_ACTIONS: Map<String, suspend (ToolCall, ToolEnv) -> PreparedStep> = mapOf(
-    "brightness_up" to { _, env ->
-        brightnessStep(env, ToolTexts.brightnessUpDesc()) { env.system.brightness() + BRIGHTNESS_STEP }
+    "brightness_up" to { call, env ->
+        call.args["level"]?.toIntOrNull()?.let { brightnessSet(it, env) }
+            ?: brightnessStep(env, ToolTexts.brightnessUpDesc()) { env.system.brightness() + BRIGHTNESS_STEP }
     },
-    "brightness_down" to { _, env ->
-        brightnessStep(env, ToolTexts.brightnessDownDesc()) { env.system.brightness() - BRIGHTNESS_STEP }
+    "brightness_down" to { call, env ->
+        call.args["level"]?.toIntOrNull()?.let { brightnessSet(it, env) }
+            ?: brightnessStep(env, ToolTexts.brightnessDownDesc()) { env.system.brightness() - BRIGHTNESS_STEP }
     },
     "brightness_set" to { call, env ->
-        val raw = call.args["level"]?.toIntOrNull()
-        if (raw == null) {
-            PreparedStep.Unavailable(ToolTexts.NEED_LEVEL)
-        } else {
-            val level = raw.coerceIn(0, 100)
-            brightnessStep(env, ToolTexts.brightnessSetDesc(level)) { level }
-        }
+        call.args["level"]?.toIntOrNull()?.let { brightnessSet(it, env) }
+            ?: PreparedStep.Unavailable(ToolTexts.NEED_LEVEL)
     },
     "volume_up" to { call, env ->
-        val (stream, label) = streamFor(call)
-        volumeStep(ToolTexts.volumeUpDesc(label), label, stream, { env.system.stepVolume(stream, 1) }, env)
+        call.args["level"]?.toIntOrNull()?.let { volumeSet(it, call, env) } ?: run {
+            val (stream, label) = streamFor(call)
+            volumeStep(ToolTexts.volumeUpDesc(label), label, stream, { env.system.stepVolume(stream, 1) }, env)
+        }
     },
     "volume_down" to { call, env ->
-        val (stream, label) = streamFor(call)
-        volumeStep(ToolTexts.volumeDownDesc(label), label, stream, { env.system.stepVolume(stream, -1) }, env)
+        call.args["level"]?.toIntOrNull()?.let { volumeSet(it, call, env) } ?: run {
+            val (stream, label) = streamFor(call)
+            volumeStep(ToolTexts.volumeDownDesc(label), label, stream, { env.system.stepVolume(stream, -1) }, env)
+        }
     },
     "volume_set" to { call, env ->
-        val raw = call.args["level"]?.toIntOrNull()
-        if (raw == null) {
-            PreparedStep.Unavailable(ToolTexts.NEED_LEVEL)
-        } else {
-            val level = raw.coerceIn(0, 100)
-            val (stream, label) = streamFor(call)
-            volumeStep(ToolTexts.volumeSetDesc(label, level), label, stream, { env.system.setVolume(stream, level) }, env)
-        }
+        call.args["level"]?.toIntOrNull()?.let { volumeSet(it, call, env) }
+            ?: PreparedStep.Unavailable(ToolTexts.NEED_LEVEL)
     },
     "mute" to { call, env ->
         val (stream, label) = streamFor(call)

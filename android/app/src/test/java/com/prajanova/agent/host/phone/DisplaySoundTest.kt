@@ -157,4 +157,30 @@ class DisplaySoundTest {
         step.run()
         assertEquals(0, audio.getStreamVolume(AudioManager.STREAM_MUSIC))
     }
+
+    @Test
+    fun brightnessDownWithLevelActsLikeSet() = runTest {
+        val step = prep("action" to "brightness_down", "level" to "30") as Ready
+        step.run()
+        val raw = Settings.System.getInt(app.contentResolver, Settings.System.SCREEN_BRIGHTNESS)
+        assertEquals((30 * 255 / 100.0).roundToInt(), raw)
+    }
+
+    @Test
+    fun brightnessUpWithLevelActsLikeSet() = runTest {
+        val step = prep("action" to "brightness_up", "level" to "80") as Ready
+        step.run()
+        val raw = Settings.System.getInt(app.contentResolver, Settings.System.SCREEN_BRIGHTNESS)
+        assertEquals((80 * 255 / 100.0).roundToInt(), raw)
+    }
+
+    @Test
+    fun volumeDownWithLevelOnMediaActsLikeSet() = runTest {
+        val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        audio.setStreamVolume(AudioManager.STREAM_MUSIC, max, 0)
+        val step = prep("action" to "volume_down", "level" to "30") as Ready
+        step.run()
+        val expected = (30 * max / 100.0).roundToInt().coerceIn(0, max)
+        assertEquals(expected, audio.getStreamVolume(AudioManager.STREAM_MUSIC))
+    }
 }
