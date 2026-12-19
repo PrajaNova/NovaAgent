@@ -58,7 +58,7 @@ A Kotlin unit test fails if the spec's `action` enum and the Kotlin table don't 
 
 Ring and notification volume are deliberately not here: lowering them to 0 silences the phone.
 
-**3. `toggle` (existing, Outward, always asks) gets more settings:** dnd, rotation (auto-rotate), silent, vibrate, ring_volume(level). DND and ringer changes need "Do Not Disturb access" on Android 7+ (they can throw `SecurityException` otherwise): if missing → its grant page. These use Android APIs directly; Shizuku isn't needed for them.
+**3. `toggle` (existing, Outward, always asks) gets more settings:** dnd, rotation (auto-rotate), silent, vibrate. They fit its on/off shape; ring volume levels are left out (silent and vibrate cover the need). DND and ringer changes need "Do Not Disturb access" on Android 7+ (they can throw `SecurityException` otherwise): if missing → its grant page. These use Android APIs directly; Shizuku isn't needed for them.
 
 Manifest adds `WRITE_SETTINGS` and `ACCESS_NOTIFICATION_POLICY` (special grants the user turns on in Settings; no runtime prompt).
 
