@@ -32,4 +32,5 @@ data class LauncherSettings(
     val onboardingDone: Boolean = false,
     val hostedUrl: String = "",
     val hostedModel: String = "",
+    val autoApproveTaskLists: Boolean = false,
 )

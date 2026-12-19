@@ -242,6 +242,11 @@ class ChatViewModel(
 
     fun onConfirm(turnId: Long) = cards.onConfirm(turnId)
 
+    fun onAlwaysAllow(turnId: Long) {
+        viewModelScope.launch { settingsRepository.setAutoApproveTaskLists(true) }
+        cards.onConfirm(turnId)
+    }
+
     fun onPickContact(turnId: Long, option: ContactOption) = cards.onPickContact(turnId, option)
 
     fun onPermissionResult(turnId: Long, granted: Boolean) = cards.onPermissionResult(turnId, granted)

@@ -54,6 +54,7 @@ class PhoneBrain(
     private val learns: Boolean = true,
     private val source: FfiTurnSource = FfiTurnSource.BRAIN,
     private val hostedConfig: suspend () -> FfiHostedConfig? = { null },
+    private val listsPreapproved: suspend () -> Boolean = { false },
 ) : PhoneTurns {
     private val rustBrain = RustTurnBrain()
 
@@ -155,6 +156,7 @@ class PhoneBrain(
             specs = registry.specs.map { it.toFfi() },
             skills = skills.skills.map { it.toFfi() },
             learns = learns,
+            listsPreapproved = listsPreapproved(),
         )
         val ffiHistory = history.map { FfiChatTurn(it.fromUser, it.text) }
 

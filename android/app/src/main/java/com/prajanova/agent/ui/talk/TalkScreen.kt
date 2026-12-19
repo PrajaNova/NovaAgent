@@ -122,6 +122,7 @@ fun TalkScreen(
     onRequestPermission: (Long, String) -> Unit,
     onRetry: (Long) -> Unit,
     onFailureAction: (TurnAction) -> Unit,
+    onAlwaysAllow: (Long) -> Unit = {},
 ) {
     val g = LocalGlass.current
     val latestItem = TalkUi.latestItem(state, baseTurnId)
@@ -240,6 +241,7 @@ fun TalkScreen(
                             actionable = actionable,
                             onConfirm = { onConfirm(latestItem.turnId) },
                             onCancel = { onCancelCard(latestItem.turnId) },
+                            onAlwaysAllow = { onAlwaysAllow(latestItem.turnId) },
                             onPickContact = { onPickContact(latestItem.turnId, it) },
                             onRequestPermission = { perm -> onRequestPermission(latestItem.turnId, perm) },
                             onRetry = { onRetry(latestItem.turnId) },

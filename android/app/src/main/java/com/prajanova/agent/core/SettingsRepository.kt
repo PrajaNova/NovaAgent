@@ -56,6 +56,7 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
         val brainThinking = intPreferencesKey("brain_thinking_tokens")
         val hostedUrl = stringPreferencesKey("hosted_llm_url")
         val hostedModel = stringPreferencesKey("hosted_llm_model")
+        val autoApproveTaskLists = booleanPreferencesKey("auto_approve_task_lists")
     }
 
     private fun brainContextKey(id: String) = intPreferencesKey("brain_context_tokens:$id")
@@ -85,6 +86,7 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
             onboardingDone = p[Keys.onboardingDone] ?: false,
             hostedUrl = p[Keys.hostedUrl].orEmpty(),
             hostedModel = p[Keys.hostedModel].orEmpty(),
+            autoApproveTaskLists = p[Keys.autoApproveTaskLists] ?: false,
         )
     }
 
@@ -144,6 +146,7 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
     }
     suspend fun setTalkHintShown(shown: Boolean) { edit { it[Keys.talkHintShown] = shown } }
     suspend fun setOnboardingDone(done: Boolean) { edit { it[Keys.onboardingDone] = done } }
+    suspend fun setAutoApproveTaskLists(enabled: Boolean) { edit { it[Keys.autoApproveTaskLists] = enabled } }
 
     suspend fun setHostedConnection(url: String, model: String) {
         edit {

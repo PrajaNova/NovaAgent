@@ -209,6 +209,10 @@ internal class ToolCardQueue(
             }
             activeTools[turnId] = next
             updateToolQueueCount(turnId)
+            if (next.call.tool == "make_tasks") {
+                showMakeTasksCard(turnId, input, next)
+                return
+            }
             launchToolJob(turnId, input, next) {
                 val step = prepareToolCall(next.call)
                 if (next.reply.isCompleted || !chat.isStreamOrWorking(turnId)) {
@@ -220,6 +224,41 @@ internal class ToolCardQueue(
             return
         }
         toolQueues.remove(turnId)
+    }
+
+    private fun showMakeTasksCard(turnId: Long, input: String, pending: PendingTool) {
+        val tasks = parseMakeTasks(pending.call.args["tasks"].orEmpty())
+        if (tasks.isEmpty()) {
+            completeActiveTool(turnId, input, pending, ToolResult("Approved", isError = false))
+            return
+        }
+        val step = PreparedStep.Ready("Approved", needsConfirm = true) { "Approved" }
+        showToolCard(
+            turnId,
+            input,
+            AgentCard.Confirm(
+                lines = tasks,
+                steps = listOf(step),
+                cancelPrimary = false,
+                voiceConfirmable = false,
+                id = ++cardSeq,
+                title = "Run these tasks?",
+                allowAlways = true,
+            ),
+        )
+    }
+
+    private fun parseMakeTasks(raw: String): List<String> {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        return runCatching {
+            val arr = org.json.JSONArray(trimmed)
+            (0 until arr.length()).mapNotNull { idx ->
+                arr.optString(idx).trim().takeIf { it.isNotEmpty() }
+            }
+        }.getOrElse {
+            trimmed.split('\n', ';').map { it.trim() }.filter { it.isNotEmpty() }
+        }
     }
 
     private suspend fun prepareToolCall(call: ToolCall): PreparedStep =
