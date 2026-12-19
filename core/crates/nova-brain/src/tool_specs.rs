@@ -508,10 +508,10 @@ pub fn all_specs() -> Vec<ToolSpec> {
         ),
         spec(
             "make_tasks",
-            "Split a request with several parts into 2 to 6 short tasks, in order.",
+            "Split a request with several parts into 1 to 6 short tasks, in order.",
             vec![str_p(
                 "tasks",
-                "JSON array of 2 to 6 short tasks in order",
+                "JSON array of 1 to 6 short tasks in order",
                 true,
             )],
             false,

@@ -2270,9 +2270,34 @@ mod tests {
     }
 
     #[test]
+    fn make_tasks_accepts_one_task_and_a_plain_string() {
+        let one = ToolCall {
+            tool: "make_tasks".into(),
+            args: [(
+                "tasks".to_string(),
+                r#"["turn on the flashlight"]"#.to_string(),
+            )]
+            .into(),
+        };
+        assert_eq!(crate::task_list::parse_tasks(&one).unwrap().len(), 1);
+        let plain = ToolCall {
+            tool: "make_tasks".into(),
+            args: [(
+                "tasks".to_string(),
+                "open YouTube; set volume to 100".to_string(),
+            )]
+            .into(),
+        };
+        assert_eq!(
+            crate::task_list::parse_tasks(&plain).unwrap(),
+            vec!["open YouTube", "set volume to 100"]
+        );
+    }
+
+    #[test]
     fn make_tasks_rejects_bad_lists() {
         for bad_args in [
-            r#"{"tasks":"[\"only one\"]"}"#,
+            r#"{"tasks":"[]"}"#,
             r#"{"tasks":"[\"1\",\"2\",\"3\",\"4\",\"5\",\"6\",\"7\"]"}"#,
             r#"{"tasks":"[\"valid\",\"   \"]"}"#,
             &format!(r#"{{"tasks":"[\"valid\",\"{}\"]"}}"#, "a".repeat(121)),

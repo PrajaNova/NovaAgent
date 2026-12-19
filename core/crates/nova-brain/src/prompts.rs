@@ -139,7 +139,7 @@ Now: {}.",
     }
 
     if tools.iter().any(|t| t.name == "make_tasks") {
-        chat.push_str("\nIf the request asks for more than one thing, first call make_tasks with each thing as a short task, in order. Otherwise do it directly.");
+        chat.push_str("\nCall make_tasks with each part of the request as a short task, in order. Keep each task in the user's words, with its app and details.");
     }
     if tools.iter().any(|t| t.name == "find_files") {
         chat.push('\n');
@@ -386,12 +386,13 @@ pub fn tools_for(specs: &[ToolSpec], text: &str, skills: &[Skill]) -> Vec<ToolSp
         .cloned()
         .collect();
 
-    let mut out = Vec::with_capacity(usable.len());
+    // Small models skip a split they are only told about, so a multi-part request gets make_tasks alone.
     if looks_multi_part(text) {
         if let Some(mt) = usable.iter().find(|s| s.name == "make_tasks") {
-            out.push(mt.clone());
+            return vec![mt.clone()];
         }
     }
+    let mut out = Vec::with_capacity(usable.len());
     for spec in &usable {
         if wanted.contains(spec.name.as_str()) {
             out.push(spec.clone());
@@ -588,18 +589,16 @@ mod tests {
             "turn on the flashlight and then set a timer for 5 minutes",
             &[],
         );
-        assert_eq!(multi.first().map(|t| t.name.as_str()), Some("make_tasks"));
+        let names: Vec<&str> = multi.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, vec!["make_tasks"]);
 
         let single = tools_for(&specs, "set a timer for 5 minutes", &[]);
         assert!(!single.iter().any(|t| t.name == "make_tasks"));
 
         let sys_with = system(NOW, &multi, &[], None, "", "");
-        assert!(
-            sys_with.contains("If the request asks for more than one thing, first call make_tasks")
-        );
+        assert!(sys_with.contains("Call make_tasks with each part of the request"));
 
         let sys_without = system(NOW, &single, &[], None, "", "");
-        assert!(!sys_without
-            .contains("If the request asks for more than one thing, first call make_tasks"));
+        assert!(!sys_without.contains("Call make_tasks with each part of the request"));
     }
 }

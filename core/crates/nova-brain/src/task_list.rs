@@ -25,11 +25,16 @@ pub fn parse_tasks(call: &ToolCall) -> Result<Vec<String>, String> {
         .args
         .get("tasks")
         .ok_or_else(|| "Missing required parameter 'tasks' for make_tasks".to_string())?;
-    let parsed: Vec<String> = serde_json::from_str(raw)
-        .map_err(|_| "Parameter 'tasks' must be a JSON array of 2 to 6 short tasks".to_string())?;
-    if !(2..=MAX_TASKS).contains(&parsed.len()) {
+    // Small models often send one string instead of a JSON array: split it on new lines or ';'.
+    let parsed: Vec<String> = serde_json::from_str(raw).unwrap_or_else(|_| {
+        raw.split(['\n', ';'])
+            .map(str::to_string)
+            .filter(|t| !t.trim().is_empty())
+            .collect()
+    });
+    if !(1..=MAX_TASKS).contains(&parsed.len()) {
         return Err(format!(
-            "Parameter 'tasks' must contain 2 to {MAX_TASKS} tasks"
+            "Parameter 'tasks' must contain 1 to {MAX_TASKS} tasks"
         ));
     }
     let mut out = Vec::with_capacity(parsed.len());
