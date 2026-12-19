@@ -25,7 +25,8 @@ The app was called Draco before. The designs still say "Draco": always write "No
 - Only one agent uses the phone (Galaxy S22 Ultra) at a time. Tell the owner before and after.
 
 ## Owner decisions
-- **The brain runs on the phone only.** No cloud brain.
+- **The brain runs on the phone.** One exception (2026-12-19, `docs/features/28-claude-chat-provider.md`): Claude for chat only, off by default, with the user's own key, never with tools.
+- **MCP server tools** (2026-12-19, `docs/features/29-mcp-servers.md`) always ask first and taint the turn.
 - **Replies are in English only:** small on-device models are too weak in other languages.
 - **Hindi speech** uses Android's built-in voice, offline only.
 - **No location permission,** so no Wi-Fi name either.
