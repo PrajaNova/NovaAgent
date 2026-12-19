@@ -23,14 +23,24 @@ object CoreHolder {
         tainted: Boolean = false,
         holdsAttachment: Boolean = false,
         source: TurnSource = TurnSource.BRAIN,
-    ): Decision = core.decide(tool, TurnContext(tainted = tainted, holdsAttachment = holdsAttachment, source = source))
+        listApproved: Boolean = false,
+    ): Decision = core.decide(
+        tool,
+        TurnContext(
+            tainted = tainted,
+            holdsAttachment = holdsAttachment,
+            source = source,
+            listApproved = listApproved,
+        ),
+    )
 
     fun requiresConfirm(
         tool: String,
         tainted: Boolean = false,
         holdsAttachment: Boolean = false,
         source: TurnSource = TurnSource.BRAIN,
-    ): Boolean = decide(tool, tainted, holdsAttachment, source) != Decision.RUN
+        listApproved: Boolean = false,
+    ): Boolean = decide(tool, tainted, holdsAttachment, source, listApproved) != Decision.RUN
 
     fun taintsTurn(tool: String): Boolean = core.taintsTurn(tool)
 

@@ -96,20 +96,28 @@ pub fn decide(tool: &str, ctx: TurnContext) -> Decision {
     match class {
         ToolClass::ReadOnly | ToolClass::ReadsUserData => Decision::Run,
         ToolClass::Harmless => {
-            if ctx.tainted {
+            if ctx.tainted && !ctx.list_approved {
                 Decision::AskFirst
             } else {
                 Decision::Run
             }
         }
         ToolClass::Web => {
-            if ctx.tainted || ctx.holds_attachment {
+            if (ctx.tainted || ctx.holds_attachment) && !ctx.list_approved {
                 Decision::AskFirst
             } else {
                 Decision::Run
             }
         }
-        ToolClass::Outward => Decision::AskFirst,
+        ToolClass::Outward => {
+            if ctx.list_approved
+                && matches!(tool, "use_app" | "navigate" | "compare_routes" | "toggle")
+            {
+                Decision::Run
+            } else {
+                Decision::AskFirst
+            }
+        }
     }
 }
 
@@ -158,6 +166,16 @@ mod tests {
             tainted,
             holds_attachment,
             source,
+            list_approved: false,
+        }
+    }
+
+    fn approved_ctx(tainted: bool, holds_attachment: bool) -> TurnContext {
+        TurnContext {
+            tainted,
+            holds_attachment,
+            source: TurnSource::Brain,
+            list_approved: true,
         }
     }
 
@@ -354,5 +372,57 @@ mod tests {
     fn make_tasks_is_read_only_and_does_not_taint() {
         assert_eq!(classify_tool("make_tasks"), Some(ToolClass::ReadOnly));
         assert!(!taints_turn("make_tasks"));
+    }
+
+    #[test]
+    fn approved_list_runs_harmless_web_and_safe_outward_even_when_tainted() {
+        let allowed = [
+            "set_alarm",
+            "display_sound",
+            "web_search",
+            "fetch_page",
+            "use_app",
+            "navigate",
+            "compare_routes",
+            "toggle",
+        ];
+        for (tainted, holds_attachment) in [(false, false), (true, false), (true, true)] {
+            for tool in allowed {
+                assert_eq!(
+                    decide(tool, approved_ctx(tainted, holds_attachment)),
+                    Decision::Run,
+                    "{tool} should run on approved list (tainted={tainted}, attachment={holds_attachment})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn approved_list_still_asks_for_risky_outward_and_refuses_unknown() {
+        let still_asks = [
+            "message",
+            "send_email",
+            "reply_notification",
+            "phone_call",
+            "delete_note",
+            "delete_files",
+            "forget",
+            "schedule_task",
+            "screen_confirm",
+        ];
+        for tainted in [false, true] {
+            for tool in still_asks {
+                assert_eq!(
+                    decide(tool, approved_ctx(tainted, false)),
+                    Decision::AskFirst,
+                    "{tool} must still ask on approved list (tainted={tainted})"
+                );
+            }
+            assert_eq!(
+                decide("mcp_unknown_tool", approved_ctx(tainted, false)),
+                Decision::Refuse,
+                "unknown/MCP tool must still be refused (tainted={tainted})"
+            );
+        }
     }
 }

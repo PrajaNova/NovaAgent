@@ -30,6 +30,7 @@ pub struct TurnContext {
     pub tainted: bool,
     pub holds_attachment: bool,
     pub source: TurnSource,
+    pub list_approved: bool,
 }
 
 impl From<TurnContext> for nova_types::TurnContext {
@@ -38,6 +39,7 @@ impl From<TurnContext> for nova_types::TurnContext {
             tainted: v.tainted,
             holds_attachment: v.holds_attachment,
             source: v.source.into(),
+            list_approved: v.list_approved,
         }
     }
 }
@@ -923,6 +925,7 @@ pub struct TurnConfig {
     pub specs: Vec<ToolSpec>,
     pub skills: Vec<Skill>,
     pub learns: bool,
+    pub lists_preapproved: bool,
 }
 
 impl From<TurnConfig> for nova_brain::turn::TurnConfig {
@@ -935,6 +938,8 @@ impl From<TurnConfig> for nova_brain::turn::TurnConfig {
             learns: v.learns,
             in_task_list: false,
             initial_tainted: false,
+            list_approved: false,
+            lists_preapproved: v.lists_preapproved,
         }
     }
 }

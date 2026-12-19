@@ -18,6 +18,7 @@ pub struct TurnContext {
     pub tainted: bool,
     pub holds_attachment: bool,
     pub source: TurnSource,
+    pub list_approved: bool,
 }
 
 /// Policy decision for a tool call.
