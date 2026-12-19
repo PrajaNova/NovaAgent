@@ -14,6 +14,7 @@ use crate::local_parser;
 use crate::native_tools::to_open_api_json;
 use crate::prompts;
 use crate::skills;
+use crate::task_list;
 use crate::think_filter::ThinkFilter;
 use crate::tool_call_parser::ToolCallFilter;
 use crate::tool_registry;
@@ -51,7 +52,7 @@ const LATIN_MAX_CODE_POINT: u32 = 0x024F;
 const TEMPLATE_TOKENS_PER_MESSAGE: i32 = 4;
 const TOKENS_PER_IMAGE: i32 = 280;
 
-const NOT_MODEL_OUTPUT: &[&str] = &[
+pub(crate) const NOT_MODEL_OUTPUT: &[&str] = &[
     LOADING,
     DOWNLOAD_MESSAGE,
     LOAD_FAILED,
@@ -113,6 +114,8 @@ pub struct TurnConfig {
     pub specs: Vec<ToolSpec>,
     pub skills: Vec<Skill>,
     pub learns: bool,
+    pub in_task_list: bool,
+    pub initial_tainted: bool,
 }
 
 impl Default for TurnConfig {
@@ -123,6 +126,8 @@ impl Default for TurnConfig {
             specs: Vec::new(),
             skills: Vec::new(),
             learns: true,
+            in_task_list: false,
+            initial_tainted: false,
         }
     }
 }
@@ -219,10 +224,12 @@ impl TurnBrain {
     ) {
         let now = host.now_local();
         let apps = host.apps();
-        if let Some(calls) = local_parser::parse(&input, &now, &apps, &config.specs) {
-            listener.on_event(TurnEvent::LocalOutcome { calls });
-            listener.on_event(TurnEvent::Done);
-            return;
+        if !config.in_task_list {
+            if let Some(calls) = local_parser::parse(&input, &now, &apps, &config.specs) {
+                listener.on_event(TurnEvent::LocalOutcome { calls });
+                listener.on_event(TurnEvent::Done);
+                return;
+            }
         }
 
         llm.await_switch();
@@ -263,9 +270,17 @@ impl TurnBrain {
         }
         let known = Known {
             facts: sanitize_markup(&raw_known.facts),
-            summary: sanitize_markup(&raw_known.summary),
+            summary: if config.in_task_list {
+                String::new()
+            } else {
+                sanitize_markup(&raw_known.summary)
+            },
         };
-        let unsummarised = raw_known.unsummarised;
+        let unsummarised = if config.in_task_list {
+            history.clone()
+        } else {
+            raw_known.unsummarised
+        };
 
         let mut offered = offered_tools(&now, &input, &history, window, &known, &config);
         let model_id = host.model_id();
@@ -370,9 +385,10 @@ impl TurnBrain {
         let mut rounds: usize = 0;
         let mut refused = false;
         let mut ran_tool = false;
-        let mut tainted = unsummarised
-            .iter()
-            .any(|t| !t.from_user && self.is_tainted_reply(&t.text));
+        let mut tainted = config.initial_tainted
+            || unsummarised
+                .iter()
+                .any(|t| !t.from_user && self.is_tainted_reply(&t.text));
         let holds_attachment = history
             .iter()
             .any(|t| !t.from_user && self.is_attachment_reply(&t.text));
@@ -506,7 +522,40 @@ impl TurnBrain {
                         }
                     }
 
-                    let invalid = tool_registry::validate(&config.specs, &call);
+                    let invalid = tool_registry::validate(&config.specs, &call).or_else(|| {
+                        if call.tool == "make_tasks" {
+                            if config.in_task_list {
+                                Some("make_tasks is not available inside a task".to_string())
+                            } else if rounds > 1 {
+                                Some("make_tasks must come first".to_string())
+                            } else {
+                                task_list::parse_tasks(&call).err()
+                            }
+                        } else {
+                            None
+                        }
+                    });
+                    if invalid.is_none() && call.tool == "make_tasks" {
+                        let tasks = task_list::parse_tasks(&call).expect("validated above");
+                        task_list::run_task_list(
+                            self,
+                            turn_id,
+                            &tasks,
+                            &config,
+                            host,
+                            llm,
+                            Arc::clone(&listener),
+                            Arc::clone(&cancel),
+                            tainted,
+                        );
+                        if !cancel.load(Ordering::Acquire) {
+                            listener.on_event(TurnEvent::Done);
+                        }
+                        if config.learns && !config.in_task_list {
+                            host.after_turn(input, history, max_turns as i32);
+                        }
+                        return;
+                    }
                     let result = if let Some(inv) = invalid {
                         if refused {
                             if cancel.load(Ordering::Acquire) {
@@ -817,6 +866,18 @@ fn execute_validated_call(
     }
     *ran_tool = true;
 
+    if config.in_task_list
+        && r.is_error
+        && (r.text == "User cancelled" || r.text == "Timed out waiting for the user")
+    {
+        listener.on_event(TurnEvent::Failed {
+            message: r.text,
+            retryable: false,
+            action: None,
+        });
+        return None;
+    }
+
     if call.tool == "use_app" && !r.is_error {
         if let (Some(app), Some(goal)) = (call.args.get("app"), call.args.get("task")) {
             if let Some(screen_reply) = host.run_screen_task(turn_id, app.clone(), goal.clone()) {
@@ -1063,6 +1124,9 @@ fn offered_tools(
         .unwrap_or("");
     let query = format!("{previous}\n{input}");
     let mut specs = prompts::tools_for(&config.specs, &query, &config.skills);
+    if config.in_task_list {
+        specs.retain(|s| s.name != "make_tasks");
+    }
     while !specs.is_empty() && !fits_with(now, &specs, window, known, config) {
         specs.pop();
     }
@@ -1824,5 +1888,424 @@ mod tests {
         let events = listener.events.lock().unwrap();
         assert_eq!(text_of(&events), TOO_MANY_STEPS);
         assert_eq!(events.last(), Some(&TurnEvent::Done));
+    }
+
+    fn tc(tool: &str, args_json: &str) -> String {
+        format!("<tool_call>\n{{\"name\":\"{tool}\",\"arguments\":{args_json}}}\n</tool_call>")
+    }
+
+    #[test]
+    fn task_list_runs_every_task() {
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc(
+                "make_tasks",
+                r#"{"tasks":"[\"turn on the flashlight\",\"set a timer for 5 minutes\"]"}"#,
+            )]),
+            Ok(vec![tc("flashlight", r#"{"state":"on"}"#)]),
+            Ok(vec!["Flashlight on.".into()]),
+            Ok(vec![tc("set_timer", r#"{"seconds":300}"#)]),
+            Ok(vec!["Timer set.".into()]),
+        ]);
+        let host = FakeHost::new(vec![
+            ToolResult {
+                text: "Flashlight turned on".into(),
+                is_error: false,
+            },
+            ToolResult {
+                text: "Timer set for 5 minutes".into(),
+                is_error: false,
+            },
+        ]);
+        let listener = Arc::new(CollectListener::default());
+        let cancel = Arc::new(AtomicBool::new(false));
+
+        brain.run_turn(
+            1,
+            "open YouTube, search lo-fi music, then set a timer for 5 minutes".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::clone(&cancel),
+        );
+
+        let steps = host.step_calls.lock().unwrap();
+        assert_eq!(steps.len(), 2);
+        assert_eq!(steps[0].0.tool, "flashlight");
+        assert_eq!(steps[1].0.tool, "set_timer");
+
+        let events = listener.events.lock().unwrap();
+        let statuses: Vec<&str> = events
+            .iter()
+            .filter_map(|e| match e {
+                TurnEvent::Status { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(statuses.contains(&"Task 1 of 2: turn on the flashlight"));
+        assert!(statuses.contains(&"Task 2 of 2: set a timer for 5 minutes"));
+
+        let reply = text_of(&events);
+        assert!(reply.contains("✓ turn on the flashlight"), "reply: {reply}");
+        assert!(
+            reply.contains("✓ set a timer for 5 minutes"),
+            "reply: {reply}"
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, TurnEvent::Done))
+                .count(),
+            1
+        );
+        assert_eq!(events.last(), Some(&TurnEvent::Done));
+    }
+
+    #[test]
+    fn task_list_stops_on_deny() {
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc(
+                "make_tasks",
+                r#"{"tasks":"[\"turn on the flashlight\",\"text Mom\",\"set a timer for 5 minutes\"]"}"#,
+            )]),
+            Ok(vec![tc("flashlight", r#"{"state":"on"}"#)]),
+            Ok(vec!["Flashlight on.".into()]),
+            Ok(vec![tc("message", r#"{"who":"Mom","text":"hi"}"#)]),
+            Ok(vec!["Should not run".into()]),
+        ]);
+        let host = FakeHost::new(vec![
+            ToolResult {
+                text: "Flashlight turned on".into(),
+                is_error: false,
+            },
+            ToolResult {
+                text: "User cancelled".into(),
+                is_error: true,
+            },
+        ]);
+        let listener = Arc::new(CollectListener::default());
+        let cancel = Arc::new(AtomicBool::new(false));
+
+        brain.run_turn(
+            1,
+            "turn on the flashlight, text Mom, then set a timer for 5 minutes".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::clone(&cancel),
+        );
+
+        let steps = host.step_calls.lock().unwrap();
+        assert_eq!(steps.len(), 2);
+
+        let events = listener.events.lock().unwrap();
+        let reply = text_of(&events);
+        assert!(reply.contains("✓ turn on the flashlight"), "reply: {reply}");
+        assert!(reply.contains("✗ text Mom"), "reply: {reply}");
+        assert!(
+            reply.contains("– set a timer for 5 minutes (not done)"),
+            "reply: {reply}"
+        );
+        assert_eq!(events.last(), Some(&TurnEvent::Done));
+        assert!(!events.iter().any(|e| matches!(e, TurnEvent::Failed { .. })));
+    }
+
+    #[test]
+    fn task_counts_done_only_after_a_tool_succeeded() {
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc(
+                "make_tasks",
+                r#"{"tasks":"[\"search lo-fi music\",\"set volume to 30%\"]"}"#,
+            )]),
+            Ok(vec!["Sure, searching now.".into()]),
+            Ok(vec![tc(
+                "display_sound",
+                r#"{"action":"volume_set","level":"30"}"#,
+            )]),
+        ]);
+        let host = FakeHost::new(vec![]);
+        let listener = Arc::new(CollectListener::default());
+        let cancel = Arc::new(AtomicBool::new(false));
+
+        brain.run_turn(
+            1,
+            "open YouTube, search lo-fi music, then set volume to 30%".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::clone(&cancel),
+        );
+
+        let events = listener.events.lock().unwrap();
+        let reply = text_of(&events);
+        assert!(reply.contains("✗ search lo-fi music"), "reply: {reply}");
+        assert!(
+            reply.contains("– set volume to 30% (not done)"),
+            "reply: {reply}"
+        );
+        assert_eq!(events.last(), Some(&TurnEvent::Done));
+    }
+
+    #[test]
+    fn make_tasks_after_another_call_is_invalid() {
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc("flashlight", r#"{"state":"on"}"#)]),
+            Ok(vec![tc(
+                "make_tasks",
+                r#"{"tasks":"[\"turn on the flashlight\",\"set a timer for 5 minutes\"]"}"#,
+            )]),
+            Ok(vec!["Done.".into()]),
+        ]);
+        let host = FakeHost::new(vec![ToolResult {
+            text: "Flashlight turned on".into(),
+            is_error: false,
+        }]);
+        let listener = Arc::new(CollectListener::default());
+        let cancel = Arc::new(AtomicBool::new(false));
+
+        brain.run_turn(
+            1,
+            "turn on the flashlight and then set a timer for 5 minutes".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::clone(&cancel),
+        );
+
+        let reqs = llm.requests.lock().unwrap();
+        assert_eq!(reqs.len(), 3);
+        assert!(reqs[2].user.contains("Error: make_tasks must come first"));
+        assert_eq!(host.step_calls.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn taint_carries_across_tasks() {
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc(
+                "make_tasks",
+                r#"{"tasks":"[\"read my notes\",\"turn on the flashlight\"]"}"#,
+            )]),
+            Ok(vec![tc("list_notes", r#"{}"#)]),
+            Ok(vec!["You have a note.".into()]),
+            Ok(vec![tc("flashlight", r#"{"state":"on"}"#)]),
+            Ok(vec!["Flashlight on.".into()]),
+        ]);
+        let host = FakeHost::new(vec![
+            ToolResult {
+                text: "Note 1".into(),
+                is_error: false,
+            },
+            ToolResult {
+                text: "Flashlight on".into(),
+                is_error: false,
+            },
+        ]);
+        let listener = Arc::new(CollectListener::default());
+        let cancel = Arc::new(AtomicBool::new(false));
+
+        brain.run_turn(
+            1,
+            "read my notes after that turn on the flashlight".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::clone(&cancel),
+        );
+
+        let steps = host.step_calls.lock().unwrap();
+        assert_eq!(steps.len(), 2);
+        assert_eq!(steps[1].0.tool, "flashlight");
+        assert!(
+            steps[1].1,
+            "flashlight in task 2 must require_confirm due to taint"
+        );
+
+        let events = listener.events.lock().unwrap();
+        let reply = text_of(&events);
+        assert!(brain.is_tainted_reply(&reply));
+    }
+
+    #[test]
+    fn task_context_is_small() {
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc(
+                "make_tasks",
+                r#"{"tasks":"[\"turn on the flashlight\",\"set a timer for 5 minutes\"]"}"#,
+            )]),
+            Ok(vec![tc("flashlight", r#"{"state":"on"}"#)]),
+            Ok(vec!["Flashlight on.".into()]),
+            Ok(vec![tc("set_timer", r#"{"seconds":300}"#)]),
+            Ok(vec!["Timer set.".into()]),
+        ]);
+        let host = FakeHost::new(vec![
+            ToolResult {
+                text: "RAW_TOOL_OUTPUT_SECRET".into(),
+                is_error: false,
+            },
+            ToolResult {
+                text: "Timer set".into(),
+                is_error: false,
+            },
+        ]);
+        let listener = Arc::new(CollectListener::default());
+        let cancel = Arc::new(AtomicBool::new(false));
+        let orig = "ORIGINAL_FULL_REQUEST_MARKER open YouTube and then set a timer for 5 minutes";
+
+        brain.run_turn(
+            1,
+            orig.into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::clone(&cancel),
+        );
+
+        let reqs = llm.requests.lock().unwrap();
+        // reqs[0]: outer planning, reqs[1..=2]: task 1, reqs[3]: task 2
+        let task2_req = &reqs[3];
+        let joined_history: String = task2_req
+            .history
+            .iter()
+            .map(|h| h.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            joined_history.contains("Done: turn on the flashlight → Flashlight on."),
+            "history: {joined_history}"
+        );
+        assert!(!joined_history.contains("RAW_TOOL_OUTPUT_SECRET"));
+        assert!(!joined_history.contains("ORIGINAL_FULL_REQUEST_MARKER"));
+        assert!(!task2_req.user.contains("ORIGINAL_FULL_REQUEST_MARKER"));
+        assert!(!task2_req.tools.iter().any(|t| t.name == "make_tasks"));
+    }
+
+    #[test]
+    fn make_tasks_rejects_bad_lists() {
+        for bad_args in [
+            r#"{"tasks":"[\"only one\"]"}"#,
+            r#"{"tasks":"[\"1\",\"2\",\"3\",\"4\",\"5\",\"6\",\"7\"]"}"#,
+            r#"{"tasks":"[\"valid\",\"   \"]"}"#,
+            &format!(r#"{{"tasks":"[\"valid\",\"{}\"]"}}"#, "a".repeat(121)),
+        ] {
+            let brain = TurnBrain::new();
+            let llm = ScriptedLlm::new(vec![
+                Ok(vec![tc("make_tasks", bad_args)]),
+                Ok(vec!["Sorry, doing it directly.".into()]),
+            ]);
+            let host = FakeHost::new(vec![]);
+            let listener = Arc::new(CollectListener::default());
+            let cancel = Arc::new(AtomicBool::new(false));
+
+            brain.run_turn(
+                1,
+                "turn on the flashlight and then set a timer for 5 minutes".into(),
+                vec![],
+                test_config(),
+                &host,
+                &llm,
+                Arc::clone(&listener) as Arc<dyn TurnListener>,
+                Arc::clone(&cancel),
+            );
+
+            let reqs = llm.requests.lock().unwrap();
+            assert_eq!(reqs.len(), 2, "bad_args: {bad_args}");
+            assert!(
+                reqs[1].user.starts_with("Error: "),
+                "user: {}",
+                reqs[1].user
+            );
+            assert!(host.step_calls.lock().unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn stop_during_task_list() {
+        struct CancellingHost {
+            cancel: Arc<AtomicBool>,
+            steps: Mutex<Vec<String>>,
+        }
+        impl PhoneHost for CancellingHost {
+            fn now_local(&self) -> String {
+                "2026-12-15T09:30".into()
+            }
+            fn apps(&self) -> Vec<AppSearchItem> {
+                vec![]
+            }
+            fn options(&self) -> LlmOptions {
+                LlmOptions::default()
+            }
+            fn model_id(&self) -> String {
+                QWEN_MODEL_ID.into()
+            }
+            fn known_context(&self, _: String, h: Vec<ChatTurn>, _: i32) -> KnownContext {
+                KnownContext {
+                    unsummarised: h,
+                    ..Default::default()
+                }
+            }
+            fn run_step(&self, _: i64, call: ToolCall, _: bool) -> ToolResult {
+                self.steps.lock().unwrap().push(call.tool);
+                self.cancel.store(true, Ordering::Release);
+                ToolResult {
+                    text: "User cancelled".into(),
+                    is_error: true,
+                }
+            }
+            fn run_screen_task(&self, _: i64, _: String, _: String) -> Option<String> {
+                None
+            }
+            fn after_turn(&self, _: String, _: Vec<ChatTurn>, _: i32) {}
+            fn trace(&self, _: String) {}
+        }
+
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc(
+                "make_tasks",
+                r#"{"tasks":"[\"turn on the flashlight\",\"set a timer for 5 minutes\"]"}"#,
+            )]),
+            Ok(vec![tc("flashlight", r#"{"state":"on"}"#)]),
+        ]);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let host = CancellingHost {
+            cancel: Arc::clone(&cancel),
+            steps: Mutex::new(Vec::new()),
+        };
+        let listener = Arc::new(CollectListener::default());
+
+        brain.run_turn(
+            1,
+            "turn on the flashlight and then set a timer for 5 minutes".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::clone(&cancel),
+        );
+
+        assert_eq!(host.steps.lock().unwrap().len(), 1);
+        let events = listener.events.lock().unwrap();
+        assert_eq!(text_of(&events), "");
+        assert!(!events
+            .iter()
+            .any(|e| matches!(e, TurnEvent::Done | TurnEvent::Failed { .. })));
     }
 }

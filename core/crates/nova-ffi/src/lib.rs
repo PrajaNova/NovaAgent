@@ -933,6 +933,8 @@ impl From<TurnConfig> for nova_brain::turn::TurnConfig {
             specs: v.specs.into_iter().map(Into::into).collect(),
             skills: v.skills.into_iter().map(Into::into).collect(),
             learns: v.learns,
+            in_task_list: false,
+            initial_tainted: false,
         }
     }
 }
