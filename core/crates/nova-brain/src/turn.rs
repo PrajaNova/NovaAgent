@@ -43,6 +43,9 @@ const MAX_RESULT_SCALE: i32 = 4;
 pub const OLD_SCREEN: &str = "(old screen, replaced by a newer read_screen)";
 pub const MAX_CALL_REPLAY_CHARS: usize = 600;
 pub const MIN_FREE_TOKENS: i32 = 400;
+const TOOL_CALL_MAX_TEMPERATURE: f64 = 0.2;
+const TOOL_PARSE_REPAIR_HINT: &str =
+    "Your previous tool call was malformed. Emit one valid tool call with exact parameter names, or reply in plain text.";
 const SCREEN_CUT: &str = "(more items not shown)";
 const QWEN_MODEL_ID: &str = "qwen3_1_7b";
 const LATIN_MAX_CODE_POINT: u32 = 0x024F;
@@ -322,8 +325,11 @@ impl TurnBrain {
                 if !handle_tool_call(&ctx, &mut state, call, gen.shown) {
                     break;
                 }
-            } else if !finish_no_call(&ctx, &mut state, gen.shown) {
-                break;
+            } else {
+                let malformed_call = gen.tool_parse_failed || gen.call_body.is_some();
+                if !finish_no_call(&ctx, &mut state, gen.shown, malformed_call) {
+                    break;
+                }
             }
         }
 
@@ -399,6 +405,7 @@ struct TurnCtx<'a> {
 struct GenOutput {
     shown: bool,
     call_body: Option<String>,
+    tool_parse_failed: bool,
     error: Option<LlmError>,
 }
 
@@ -411,6 +418,11 @@ fn build_request(ctx: &TurnCtx<'_>, state: &TurnState, history: &[LlmTurn]) -> L
         &ctx.known.facts,
         &ctx.known.summary,
     );
+    let temperature = if state.offered.is_empty() {
+        ctx.opts.temperature
+    } else {
+        ctx.opts.temperature.min(TOOL_CALL_MAX_TEMPERATURE)
+    };
     if state.exchange.is_empty() {
         LlmRequest {
             system: Some(system),
@@ -418,7 +430,7 @@ fn build_request(ctx: &TurnCtx<'_>, state: &TurnState, history: &[LlmTurn]) -> L
             user: ctx.input.to_string(),
             max_tokens: ctx.config.max_tokens,
             stop: Vec::new(),
-            temperature: ctx.opts.temperature,
+            temperature,
             tools: state.offered.clone(),
             user_tool: None,
             images: Vec::new(),
@@ -440,7 +452,7 @@ fn build_request(ctx: &TurnCtx<'_>, state: &TurnState, history: &[LlmTurn]) -> L
             user: last.text.clone(),
             max_tokens: ctx.config.max_tokens,
             stop: Vec::new(),
-            temperature: ctx.opts.temperature,
+            temperature,
             tools: state.offered.clone(),
             user_tool: last.tool.clone(),
             images: Vec::new(),
@@ -480,15 +492,15 @@ fn run_generation(ctx: &TurnCtx<'_>, state: &mut TurnState) -> Option<GenOutput>
         return None;
     }
 
-    let error: Option<LlmError> = match gen_result {
-        Ok(()) => None,
+    let (error, tool_parse_failed): (Option<LlmError>, bool) = match gen_result {
+        Ok(()) => (None, false),
         Err(LlmError::ToolCallParse { raw }) => {
             let preview: String = raw.chars().take(200).collect();
             ctx.host
                 .trace(format!("turn={} toolCallParse={preview}", ctx.turn_id));
-            None
+            (None, true)
         }
-        Err(e) => Some(e),
+        Err(e) => (Some(e), false),
     };
 
     let (shown, call_body) = {
@@ -519,6 +531,7 @@ fn run_generation(ctx: &TurnCtx<'_>, state: &mut TurnState) -> Option<GenOutput>
     Some(GenOutput {
         shown,
         call_body,
+        tool_parse_failed,
         error,
     })
 }
@@ -668,7 +681,12 @@ fn handle_tool_call(ctx: &TurnCtx<'_>, state: &mut TurnState, call: ToolCall, sh
     true
 }
 
-fn finish_no_call(ctx: &TurnCtx<'_>, state: &mut TurnState, shown: bool) -> bool {
+fn finish_no_call(
+    ctx: &TurnCtx<'_>,
+    state: &mut TurnState,
+    shown: bool,
+    malformed_call: bool,
+) -> bool {
     if ctx.cancel.load(Ordering::Acquire) {
         return false;
     }
@@ -678,6 +696,23 @@ fn finish_no_call(ctx: &TurnCtx<'_>, state: &mut TurnState, shown: bool) -> bool
     }
     if !state.retried_empty {
         state.retried_empty = true;
+        if malformed_call {
+            state.exchange.push(LlmTurn {
+                role: LlmRole::Model,
+                text: "(malformed tool call)".to_string(),
+                tool: None,
+            });
+            state.exchange.push(LlmTurn {
+                role: LlmRole::User,
+                text: TOOL_PARSE_REPAIR_HINT.to_string(),
+                tool: None,
+            });
+            let prev_turns = std::mem::take(&mut state.turns);
+            state.turns = fit(prev_turns, ctx.window, ctx.config.max_tokens, |h| {
+                build_request(ctx, state, h)
+            })
+            .unwrap_or_default();
+        }
         return true;
     }
     if !state.emitted {
@@ -1195,7 +1230,7 @@ fn with_skill_tools(
         let mut candidate = specs.clone();
         candidate.push(spec.clone());
         if !fits_with(now, &candidate, skills, window, known, config) {
-            break;
+            continue;
         }
         specs = candidate;
     }
@@ -2541,5 +2576,174 @@ mod tests {
             offered_names.contains(&"use_app"),
             "expected use_app in {offered_names:?}"
         );
+    }
+
+    #[test]
+    fn tool_calling_request_caps_temperature() {
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![Ok(vec!["Ok.".into()])]);
+        let host = FakeHost::new(vec![]);
+        let listener = Arc::new(CollectListener::default());
+        let cancel = Arc::new(AtomicBool::new(false));
+
+        brain.run_turn(
+            1,
+            "check battery".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::clone(&cancel),
+        );
+
+        let reqs = llm.requests.lock().unwrap();
+        assert_eq!(reqs.len(), 1);
+        assert!(!reqs[0].tools.is_empty());
+        assert!(reqs[0].temperature <= TOOL_CALL_MAX_TEMPERATURE);
+
+        let llm_no_tools = ScriptedLlm::new(vec![Ok(vec!["Hi.".into()])]);
+        let no_tool_cfg = TurnConfig {
+            specs: Vec::new(),
+            ..Default::default()
+        };
+        brain.run_turn(
+            2,
+            "hello".into(),
+            vec![],
+            no_tool_cfg,
+            &host,
+            &llm_no_tools,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::clone(&cancel),
+        );
+        let no_tool_reqs = llm_no_tools.requests.lock().unwrap();
+        assert_eq!(no_tool_reqs.len(), 1);
+        assert!(no_tool_reqs[0].tools.is_empty());
+        assert!((no_tool_reqs[0].temperature - LlmOptions::default().temperature).abs() < 1e-6);
+    }
+
+    #[test]
+    fn tool_call_parse_error_retries_once_with_repair_hint() {
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![
+            Err(LlmError::ToolCallParse {
+                raw: "{bad_json".into(),
+            }),
+            Ok(vec!["Here is the answer.".into()]),
+        ]);
+        let host = FakeHost::new(vec![]);
+        let listener = Arc::new(CollectListener::default());
+        let cancel = Arc::new(AtomicBool::new(false));
+
+        brain.run_turn(
+            1,
+            "check weather".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::clone(&cancel),
+        );
+
+        let reqs = llm.requests.lock().unwrap();
+        assert_eq!(reqs.len(), 2);
+        assert_eq!(reqs[1].user, TOOL_PARSE_REPAIR_HINT);
+        let events = listener.events.lock().unwrap();
+        assert_eq!(text_of(&events), "Here is the answer.");
+        assert_eq!(events.last(), Some(&TurnEvent::Done));
+    }
+
+    #[test]
+    fn malformed_tool_call_body_retries_once_with_repair_hint() {
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec!["<tool_call>{not valid json}</tool_call>".into()]),
+            Ok(vec!["Recovered.".into()]),
+        ]);
+        let host = FakeHost::new(vec![]);
+        let listener = Arc::new(CollectListener::default());
+        let cancel = Arc::new(AtomicBool::new(false));
+
+        brain.run_turn(
+            1,
+            "check battery".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::clone(&cancel),
+        );
+
+        let reqs = llm.requests.lock().unwrap();
+        assert_eq!(reqs.len(), 2);
+        assert_eq!(reqs[1].user, TOOL_PARSE_REPAIR_HINT);
+        let events = listener.events.lock().unwrap();
+        assert_eq!(text_of(&events), "Recovered.");
+        assert_eq!(events.last(), Some(&TurnEvent::Done));
+    }
+
+    #[test]
+    fn with_skill_tools_skips_oversized_tool_and_keeps_smaller_ones() {
+        let big = ToolSpec {
+            name: "big_tool".into(),
+            description: "A very large tool description ".repeat(40),
+            params: Vec::new(),
+            direct_reply: false,
+            direct_text: false,
+        };
+        let small = ToolSpec {
+            name: "small_tool".into(),
+            description: "Small.".into(),
+            params: Vec::new(),
+            direct_reply: false,
+            direct_text: false,
+        };
+        let skill = Skill {
+            id: "demo".into(),
+            name: "Demo".into(),
+            description: "Demo skill.".into(),
+            tools: vec!["big_tool".into(), "small_tool".into()],
+            body: "Use a tool.".into(),
+            triggers: vec!["demo".into()],
+        };
+        let cfg = TurnConfig {
+            specs: vec![big, small.clone()],
+            skills: vec![skill.clone()],
+            max_tokens: 64,
+            min_free_tokens: 64,
+            ..Default::default()
+        };
+        let known = Known {
+            facts: String::new(),
+            summary: String::new(),
+        };
+        let now = "2026-12-15T09:30";
+        let active = vec![skill];
+        let small_only_tokens = estimated_prompt_tokens(&LlmRequest {
+            system: Some(prompts::system(
+                now,
+                std::slice::from_ref(&small),
+                &cfg.skills,
+                &active,
+                &known.facts,
+                &known.summary,
+            )),
+            history: Vec::new(),
+            user: String::new(),
+            max_tokens: cfg.max_tokens,
+            stop: Vec::new(),
+            temperature: 0.7,
+            tools: vec![small],
+            user_tool: None,
+            images: Vec::new(),
+            thinking_tokens: 0,
+        });
+        let tight_window = small_only_tokens + cfg.max_tokens + cfg.min_free_tokens + 10;
+        let offered = with_skill_tools(&active, now, tight_window, &known, &cfg);
+        let names: Vec<&str> = offered.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, vec!["small_tool"]);
     }
 }
