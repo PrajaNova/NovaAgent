@@ -459,7 +459,9 @@ object AppGraph {
     }
 
     fun attachBubbleOverlay(context: android.content.Context): com.prajanova.agent.platform.bubble.BubbleOverlayHandle =
-        com.prajanova.agent.ui.bubble.BubbleOverlay(context)
+        com.prajanova.agent.ui.bubble.BubbleOverlay(context).apply {
+            onAppOpened((context as? com.prajanova.agent.platform.accessibility.NovaAccessibilityService)?.frontPackage(null))
+        }
 
     /** From [MainActivity.onStop]: the phone brain unloads after 2 min in the background. */
     fun onAppBackground() = synchronized(slotLock) {

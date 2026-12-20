@@ -3,7 +3,7 @@
 Status: **in progress** (2026-12-17). Builds on [03](03-accessibility-screen-control.md). Designs: Stitch screens 63 (idle) to 69 (result).
 
 ## Summary
-When NovaAgent opens an app, a small bubble stays on top. The user taps it, says what to do in any app ("scroll down", "tap Subscribe", "type hello", "search lofi"), and NovaAgent does it. Voice only: the bubble never shows text.
+Whenever NovaAgent is not in front, a small bubble stays on top. The user taps it, says what to do in any app ("scroll down", "tap Subscribe", "type hello", "search lofi"), and NovaAgent does it. Voice only: the bubble never shows text.
 
 ## Approaches
 - **A. Code only:** instant, but fails on "open the second video".
@@ -22,7 +22,7 @@ When NovaAgent opens an app, a small bubble stays on top. The user taps it, says
 | open X | an exact label on screen, else the app with that name |
 | anything else | a skill match goes through the shared turn loop (`AgentEngine.run`, `fromVoice = true`), speaking the final reply; anything else runs `ScreenTask` in the app in front |
 
-- Tap the bubble: talk. Tap while working: stop. Tap while speaking: interrupt. Drag: move. Close only by dragging it onto the ✕ that appears at the bottom while dragging (owner, 2026-12-18); it stays closed until NovaAgent next opens an app. Voice ("bye") and long press never close it. Screen readers get a "Close bubble" action instead.
+- Tap the bubble: talk. Tap while working: stop. Tap while speaking: interrupt. Drag: move. Close only by dragging it onto the ✕ that appears at the bottom while dragging (owner, 2026-12-18); it stays closed until the user next leaves NovaAgent. Voice ("bye") and long press never close it. Screen readers get a "Close bubble" action instead.
 - Simple commands that worked show a tick and stay silent. Questions, answers and failures are spoken.
 - For "which one?", the user says "the second one" or taps the real button.
 - Hidden inside NovaAgent and in denied apps (payments, banking, permission and system screens).

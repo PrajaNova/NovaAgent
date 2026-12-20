@@ -52,7 +52,7 @@ class NovaAccessibilityService : AccessibilityService() {
 
     override fun onInterrupt() = Unit
 
-    private fun frontPackage(event: AccessibilityEvent?): String? {
+    internal fun frontPackage(event: AccessibilityEvent?): String? {
         val winList = windows
         if (event != null && isOverlayOrImeEvent(event, winList)) return null
         val activePkg = rootInActiveWindow?.packageName?.toString()
@@ -139,6 +139,11 @@ class NovaAccessibilityService : AccessibilityService() {
                 val s = service ?: return@post
                 s.overlay?.onAppOpened(s.frontPackage(null))
             }
+        }
+
+        fun showBubble() {
+            val show = { service?.overlay?.onAppOpened(null); Unit }
+            if (Looper.myLooper() == Looper.getMainLooper()) show() else mainHandler.post(show)
         }
 
         fun hideBubble() {

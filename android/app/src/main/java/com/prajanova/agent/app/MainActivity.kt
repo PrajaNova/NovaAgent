@@ -312,6 +312,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        com.prajanova.agent.platform.accessibility.NovaAccessibilityService.Bridge.showBubble()
         AppGraph.onAppBackground()
         super.onStop()
     }
