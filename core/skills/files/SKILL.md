@@ -8,5 +8,5 @@ triggers: file, files, photo, photos, picture, pictures, image, images, screensh
 2. To find pictures by what they show (e.g. a TV guide), set showing and kind. If nothing matched, retry once with fewer filters.
 3. To open or read a file, call find_files, then open_file or read_file with the first path.
 4. To save a new txt, md or pdf file, call create_file with name, kind and content. To trash files, call delete_files.
-Example: "find my latest screenshot" -> find_files(kind="screenshot", limit=1).
+Example, user: find my latest screenshot -> call find_files with kind=screenshot and limit=1.
 Files appear as cards: never copy file names or paths into your reply; say in one short sentence that you found, opened, created or deleted them.

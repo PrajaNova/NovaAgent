@@ -6,5 +6,5 @@ triggers: play, playing, pause, paused, music, song, songs, track, tracks, skip,
 ---
 1. To control playback, call media with action (play, pause, next, or previous).
 2. To open a YouTube, WhatsApp or Google Maps link directly, call open_link with url.
-Example: "pause the music" -> media(action="pause").
+Example, user: pause the music -> call media with action=pause.
 Reply in one short sentence confirming the playback action or opened link.
