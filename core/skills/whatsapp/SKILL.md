@@ -2,7 +2,7 @@
 name: WhatsApp
 description: Open a WhatsApp chat with a number and a ready message, read new WhatsApp messages, reply.
 tools: open_link, read_notifications, reply_notification, open_app
-apps: whatsapp
+triggers: whatsapp
 ---
 1. To read, call read_notifications. Give who wrote and the gist.
 2. To reply to a notification, call reply_notification and show the text first.

@@ -140,7 +140,7 @@ internal object LongChatTest {
     private suspend fun full(q: String, chat: List<ChatTurn>): Out {
         val active = AppGraph.modelRegistry.active.first()
         val opts = AppGraph.settingsRepository.brainFor(active.id).first().fitting(active.maxContextTokens)
-        val offered = Prompts.toolsFor(AppGraph.toolRegistry.specs, q, AppGraph.skills)
+        val offered = AppGraph.toolRegistry.specs
         val request = LlmRequest(
             system = Prompts.system(LocalDateTime.now(), offered, AppGraph.skills),
             history = chat.map { LlmTurn(if (it.fromUser) LlmRole.USER else LlmRole.MODEL, it.text) },

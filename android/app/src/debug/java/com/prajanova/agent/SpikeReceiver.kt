@@ -101,7 +101,7 @@ class SpikeReceiver : BroadcastReceiver() {
                 var right = 0
                 val ttfts = ArrayList<Long>()
                 for ((i, case) in CASES.withIndex()) {
-                    val offered = Prompts.toolsFor(AppGraph.toolRegistry.specs, case.prompt)
+                    val offered = AppGraph.toolRegistry.specs
                     val request = LlmRequest(
                         system = Prompts.system(LocalDateTime.now(), offered),
                         user = case.prompt,

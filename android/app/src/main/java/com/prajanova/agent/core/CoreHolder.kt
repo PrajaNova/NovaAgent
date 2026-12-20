@@ -91,20 +91,17 @@ object CoreHolder {
         nowIso: String,
         tools: List<ToolSpec>,
         skills: List<Skill>,
-        active: Skill?,
+        active: List<Skill>,
         facts: String,
         summary: String,
     ): String = core.promptsSystem(
         nowIso,
         tools.map { it.toFfi() },
         skills.map { it.toFfi() },
-        active?.toFfi(),
+        active.map { it.toFfi() },
         facts,
         summary,
     )
-
-    fun promptsToolsFor(specs: List<ToolSpec>, text: String, skills: List<Skill>): List<ToolSpec> =
-        core.promptsToolsFor(specs.map { it.toFfi() }, text, skills.map { it.toFfi() }).map { it.toKt() }
 
     fun localParserParse(
         input: String,
@@ -168,5 +165,5 @@ private fun FfiParamSpec.toKt() = ParamSpec(name, paramType.toKt(), description,
 internal fun ToolSpec.toFfi() = FfiToolSpec(name, description, params.map { it.toFfi() }, directReply, directText)
 internal fun FfiToolSpec.toKt() = ToolSpec(name, description, params.map { it.toKt() }, directReply, directText)
 
-internal fun Skill.toFfi() = FfiSkill(id, name, description, tools, body, apps)
-internal fun FfiSkill.toKt() = Skill(id, name, description, tools, body, apps)
+internal fun Skill.toFfi() = FfiSkill(id, name, description, tools, body, triggers)
+internal fun FfiSkill.toKt() = Skill(id, name, description, tools, body, triggers)

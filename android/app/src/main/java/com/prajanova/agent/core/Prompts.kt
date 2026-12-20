@@ -7,11 +7,8 @@ object Prompts {
         now: LocalDateTime,
         tools: List<ToolSpec> = emptyList(),
         skills: SkillCatalog = SkillCatalog.EMPTY,
-        active: Skill? = null,
+        active: List<Skill> = emptyList(),
         facts: String = "",
         summary: String = "",
     ): String = CoreHolder.promptsSystem(now.toString(), tools, skills.skills, active, facts, summary)
-
-    fun toolsFor(specs: List<ToolSpec>, text: String, skills: SkillCatalog = SkillCatalog.EMPTY): List<ToolSpec> =
-        CoreHolder.promptsToolsFor(specs, text, skills.skills)
 }

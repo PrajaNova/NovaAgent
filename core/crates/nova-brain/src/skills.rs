@@ -6,6 +6,9 @@ use regex::Regex;
 /// Maximum body length in characters for a valid skill.
 pub const MAX_BODY_CHARS: usize = 1_200;
 
+/// Maximum number of skills activated for a single user request.
+pub const MAX_ACTIVE_SKILLS: usize = 2;
+
 /// Parses `---` / `key: value` lines / `---` followed by the body.
 /// Returns `None` when malformed, the id is invalid, the description is empty,
 /// or the body is empty or over `MAX_BODY_CHARS`. Unknown tool names are dropped.
@@ -47,8 +50,8 @@ pub fn parse_skill(id: &str, text: &str, known_tools: &HashSet<String>) -> Optio
         .map(str::to_string)
         .collect();
 
-    let apps = front
-        .get("apps")
+    let triggers = front
+        .get("triggers")
         .copied()
         .unwrap_or("")
         .split(',')
@@ -69,21 +72,36 @@ pub fn parse_skill(id: &str, text: &str, known_tools: &HashSet<String>) -> Optio
         description: description.to_string(),
         tools,
         body,
-        apps,
+        triggers,
     })
 }
 
-/// Returns the first skill whose app name appears in `text` as a whole word (any case).
-pub fn for_app<'a>(skills: &'a [Skill], text: &str) -> Option<&'a Skill> {
+/// Returns up to `MAX_ACTIVE_SKILLS` skills whose trigger appears in `text` as a whole word or phrase (any case), ordered by earliest matching trigger position in `text` (ties in catalog order).
+pub fn for_request<'a>(skills: &'a [Skill], text: &str) -> Vec<&'a Skill> {
     let t = text.to_lowercase();
-    skills.iter().find(|s| {
-        s.apps.iter().any(|app| {
-            let pattern = format!(r"\b{}\b", regex::escape(app));
-            Regex::new(&pattern)
-                .map(|re| re.is_match(&t))
-                .unwrap_or(false)
+    let mut matched: Vec<(usize, usize, &'a Skill)> = skills
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, s)| {
+            let earliest = s
+                .triggers
+                .iter()
+                .filter_map(|trigger| {
+                    let pattern = format!(r"\b{}\b", regex::escape(trigger));
+                    Regex::new(&pattern)
+                        .ok()
+                        .and_then(|re| re.find(&t).map(|m| m.start()))
+                })
+                .min()?;
+            Some((earliest, idx, s))
         })
-    })
+        .collect();
+    matched.sort_by_key(|&(pos, idx, _)| (pos, idx));
+    matched
+        .into_iter()
+        .take(MAX_ACTIVE_SKILLS)
+        .map(|(_, _, s)| s)
+        .collect()
 }
 
 /// Formats one line per skill, `- <id>: <description>`; empty when there are no skills.
@@ -176,27 +194,107 @@ mod tests {
     }
 
     #[test]
-    fn apps_key_is_parsed_and_matches_whole_words_only() {
-        let raw = md_default().replace("tools: ", "apps: YouTube, you tube\ntools: ");
+    fn triggers_key_is_parsed_and_matches_whole_words_only() {
+        let raw = md_default().replace("tools: ", "triggers: YouTube, you tube\ntools: ");
         let yt = parse_skill("youtube", &raw, &known()).unwrap();
-        assert_eq!(yt.apps, vec!["youtube", "you tube"]);
+        assert_eq!(yt.triggers, vec!["youtube", "you tube"]);
         let other = parse_skill("other", &md_default(), &known()).unwrap();
         let list = vec![yt, other];
         assert_eq!(
-            for_app(&list, "Play lofi on YouTube").map(|s| s.id.as_str()),
+            for_request(&list, "Play lofi on YouTube")
+                .first()
+                .map(|s| s.id.as_str()),
             Some("youtube")
         );
         assert_eq!(
-            for_app(&list, "open you tube please").map(|s| s.id.as_str()),
+            for_request(&list, "open you tube please")
+                .first()
+                .map(|s| s.id.as_str()),
             Some("youtube")
         );
-        assert!(for_app(&list, "my youtubers list").is_none());
-        assert!(for_app(&list, "set an alarm").is_none());
+        assert!(for_request(&list, "my youtubers list").is_empty());
+        assert!(for_request(&list, "set an alarm").is_empty());
+    }
+
+    #[test]
+    fn for_request_returns_at_most_two_skills_in_catalog_order() {
+        let s1 = parse_skill(
+            "a",
+            &md_default().replace("tools: ", "triggers: torch, light\ntools: "),
+            &known(),
+        )
+        .unwrap();
+        let s2 = parse_skill(
+            "b",
+            &md_default().replace("tools: ", "triggers: timer\ntools: "),
+            &known(),
+        )
+        .unwrap();
+        let s3 = parse_skill(
+            "c",
+            &md_default().replace("tools: ", "triggers: note\ntools: "),
+            &known(),
+        )
+        .unwrap();
+        let list = vec![s1, s2, s3];
+        let matched: Vec<&str> = for_request(&list, "turn on torch, set timer, save note")
+            .into_iter()
+            .map(|s| s.id.as_str())
+            .collect();
+        assert_eq!(matched, vec!["a", "b"]);
+    }
+
+    #[test]
+    fn for_request_orders_by_earliest_trigger_position_then_catalog_order() {
+        let media = parse_skill(
+            "media",
+            &md_default().replace("tools: ", "triggers: play\ntools: "),
+            &known(),
+        )
+        .unwrap();
+        let phone_settings = parse_skill(
+            "phone_settings",
+            &md_default().replace("tools: ", "triggers: volume\ntools: "),
+            &known(),
+        )
+        .unwrap();
+        let youtube = parse_skill(
+            "youtube",
+            &md_default().replace("tools: ", "triggers: youtube\ntools: "),
+            &known(),
+        )
+        .unwrap();
+        let list = vec![media, phone_settings, youtube];
+        let matched: Vec<&str> =
+            for_request(&list, "play a song on youtube and turn the volume up")
+                .into_iter()
+                .map(|s| s.id.as_str())
+                .collect();
+        assert_eq!(matched, vec!["media", "youtube"]);
     }
 
     #[test]
     fn empty_catalog_index_is_empty() {
         assert_eq!(index(&[]), "");
+    }
+
+    fn load_shipped_skills() -> Vec<Skill> {
+        let root = skills_dir();
+        let mut folders: Vec<PathBuf> = fs::read_dir(&root)
+            .expect("core/skills exists")
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.is_dir())
+            .collect();
+        folders.sort();
+        let names: HashSet<String> = all_specs().into_iter().map(|s| s.name).collect();
+        folders
+            .into_iter()
+            .filter_map(|dir| {
+                let id = dir.file_name()?.to_str()?;
+                let text = fs::read_to_string(dir.join("SKILL.md")).ok()?;
+                parse_skill(id, &text, &names)
+            })
+            .collect()
     }
 
     #[test]
@@ -208,7 +306,7 @@ mod tests {
             .filter(|p| p.is_dir())
             .collect();
         folders.sort();
-        assert_eq!(folders.len(), 11);
+        assert_eq!(folders.len(), 20);
 
         let names: HashSet<String> = all_specs().into_iter().map(|s| s.name).collect();
         let tools_re = Regex::new(r"(?m)^tools:\s*(.*)$").unwrap();
@@ -231,41 +329,46 @@ mod tests {
     }
 
     #[test]
-    fn app_skills_start_from_the_app_name() {
-        let root = skills_dir();
-        let mut folders: Vec<PathBuf> = fs::read_dir(&root)
-            .unwrap()
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| p.is_dir())
+    fn every_tool_is_covered_by_a_shipped_skill() {
+        let skills = load_shipped_skills();
+        let covered: HashSet<&str> = skills
+            .iter()
+            .flat_map(|s| s.tools.iter().map(String::as_str))
             .collect();
-        folders.sort();
-
-        let names: HashSet<String> = all_specs().into_iter().map(|s| s.name).collect();
-        let skills: Vec<Skill> = folders
+        let uncovered: Vec<String> = all_specs()
             .into_iter()
-            .filter_map(|dir| {
-                let id = dir.file_name()?.to_str()?;
-                let text = fs::read_to_string(dir.join("SKILL.md")).ok()?;
-                parse_skill(id, &text, &names)
-            })
+            .map(|s| s.name)
+            .filter(|n| !matches!(n.as_str(), "screen_confirm" | "skill_read" | "use_app"))
+            .filter(|n| !covered.contains(n.as_str()))
             .collect();
+        assert!(uncovered.is_empty(), "uncovered tools: {uncovered:?}");
+    }
 
-        assert_eq!(
-            for_app(&skills, "play lofi beats on youtube").map(|s| s.id.as_str()),
-            Some("youtube")
-        );
-        assert_eq!(
-            for_app(&skills, "show cafes in Google Maps").map(|s| s.id.as_str()),
-            Some("maps")
-        );
-        assert_eq!(
-            for_app(&skills, "any new mail in gmail").map(|s| s.id.as_str()),
-            Some("gmail")
-        );
-        assert_eq!(
-            for_app(&skills, "whatsapp my sister hi").map(|s| s.id.as_str()),
-            Some("whatsapp")
-        );
-        assert!(for_app(&skills, "what is the weather").is_none());
+    #[test]
+    fn app_skills_start_from_the_app_name() {
+        let skills = load_shipped_skills();
+        let ids = |q: &str| -> Vec<String> {
+            for_request(&skills, q)
+                .into_iter()
+                .map(|s| s.id.clone())
+                .collect()
+        };
+
+        assert!(ids("play lofi beats on youtube").contains(&"youtube".to_string()));
+        assert!(ids("show cafes in Google Maps").contains(&"maps".to_string()));
+        assert!(ids("any new mail in gmail").contains(&"gmail".to_string()));
+        assert!(ids("whatsapp my sister hi").contains(&"whatsapp".to_string()));
+        assert!(ids("hello there").is_empty());
+    }
+
+    #[test]
+    fn route_and_bus_questions_pick_maps_skill() {
+        let skills = load_shipped_skills();
+        let picks_maps = |q: &str| for_request(&skills, q).iter().any(|s| s.id == "maps");
+
+        assert!(picks_maps("what is the fastest route to the airport"));
+        assert!(picks_maps("how long to drive to work"));
+        assert!(picks_maps("which bus goes to Changi Airport"));
+        assert!(!picks_maps("open camera"));
     }
 }

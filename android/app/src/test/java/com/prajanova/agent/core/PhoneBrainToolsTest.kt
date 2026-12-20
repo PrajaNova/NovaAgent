@@ -281,10 +281,14 @@ class PhoneBrainToolsTest {
         assertEquals(TurnEvent.Done, events.last())
     }
 
+    private val phoneSkills = SkillCatalog(
+        listOf(Skill("phone", "Phone", "Phone tools.", listOf("device_info", "toggle", "set_alarm"), "1. Use tool.", listOf("battery", "wifi", "alarm"))),
+    )
+
     @Test
     fun theEngineIsOfferedEveryRegistryToolWithItsSchema() = runTest {
         val llm = llm(listOf("Hi."))
-        runTurn(brain(llm), "battery wifi alarm") // no joiner: a joined request splits into a task list
+        runTurn(brain(llm, skills = phoneSkills), "battery wifi alarm") // no joiner: a joined request splits into a task list
         settle()
         val offered = llm.requests.single().tools
         assertTrue(offered.any { it.name == "device_info" })
@@ -322,7 +326,7 @@ class PhoneBrainToolsTest {
         val bare = LlmRequest(system = Prompts.system(now, tools.specs), tools = tools.specs, user = input).estimatedPromptTokens()
         val context = bare + PhoneBrain.MAX_REPLY_TOKENS + 150
         val history = (1..12).map { ChatTurn(fromUser = it % 2 == 1, text = "turn $it " + "x".repeat(200)) }
-        runTurn(brain(llm, contextTokens = context, minFreeTokens = 0), input, history)
+        runTurn(brain(llm, contextTokens = context, minFreeTokens = 0, skills = phoneSkills), input, history)
         settle()
         val req = llm.requests.single()
         assertTrue("trimmed to ${req.history.size}", req.history.size in 1..5)
@@ -330,10 +334,24 @@ class PhoneBrainToolsTest {
         assertTrue(req.estimatedPromptTokens() + req.maxTokens <= context)
     }
 
+    private fun shippedSkills(knownTools: Set<String>): SkillCatalog {
+        val dir = listOf(File("../../core/skills"), File("../core/skills"), File("core/skills")).firstOrNull { it.isDirectory }
+            ?: error("core/skills not found from ${File(".").absolutePath}")
+        val skills = dir.listFiles { f -> f.isDirectory }.orEmpty()
+            .sortedBy { it.name }
+            .mapNotNull { folder ->
+                val file = File(folder, SkillCatalog.FILE)
+                if (file.isFile) parseSkill(folder.name, file.readText(), knownTools) else null
+            }
+        return SkillCatalog(skills)
+    }
+
     /** The system prompt the brain sends for [input] with the real (merged) registry and the real 2048 window. */
     private fun TestScope.defaultRequestFor(input: String): LlmRequest {
         val llm = llm(listOf("Ok."))
-        runTurn(brain(llm, registry = ToolRegistry(), contextTokens = 2048), input)
+        val registry = ToolRegistry()
+        val skills = shippedSkills(registry.specs.map { it.name }.toSet())
+        runTurn(brain(llm, registry = registry, contextTokens = 2048, skills = skills), input)
         settle()
         assertEquals("'$input' reached the model (not the local parser)", 1, llm.requests.size)
         return llm.requests.single()
@@ -934,10 +952,10 @@ class PhoneBrainToolsTest {
             "1. Check the phone." + " detail".repeat(30),
         )
         val catalog = SkillCatalog(listOf(bigSkill, skillCatalog.skills[1]))
-        val base = Prompts.toolsFor(skillRegistry.specs, input, catalog)
-        val withToggle = listOf(skillRegistry.spec("toggle")!!)
+        val base = listOf("open_app", "web_search", "skill_read").mapNotNull { skillRegistry.spec(it) }
         fun tokens(specs: List<ToolSpec>, user: String, active: Skill? = null) =
-            LlmRequest(system = Prompts.system(now, specs, catalog, active), tools = specs, user = user).estimatedPromptTokens()
+            LlmRequest(system = Prompts.system(now, specs, catalog, listOfNotNull(active)), tools = specs, user = user).estimatedPromptTokens()
+        val withToggle = listOf(skillRegistry.spec("toggle")!!)
         assertTrue(tokens(withToggle, "", bigSkill) > tokens(base, input))
         val ctx = tokens(base, input) + PhoneBrain.MAX_REPLY_TOKENS
         val llm = llm(readSkill("find_my_file"), listOf("Still answers."))
@@ -1002,6 +1020,7 @@ class PhoneBrainToolsTest {
             options = { options },
             maxTokens = 321,
             registry = richTools,
+            skills = SkillCatalog(listOf(Skill("wifi", "Wi-Fi", "Toggle.", listOf("toggle"), "1. Toggle.", listOf("wifi")))),
         )
         val history = listOf(
             ChatTurn(fromUser = true, text = "hello"),
@@ -1012,7 +1031,7 @@ class PhoneBrainToolsTest {
         settle()
 
         assertEquals(2, llm.requests.size)
-        val expectedTools = Prompts.toolsFor(richTools.specs, "turn on wifi")
+        val expectedTools = listOfNotNull(richTools.spec("toggle"))
         assertTrue(expectedTools.isNotEmpty())
 
         val first = llm.requests[0]

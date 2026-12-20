@@ -211,30 +211,45 @@ impl TurnBrain {
                 .iter()
                 .any(|t| !t.from_user && (t.tainted || t.from_file));
 
-        let mut offered = offered_tools(&now, &input, &history, window, &known, &config);
+        let has_schedule_task = config.specs.iter().any(|s| s.name == "schedule_task")
+            && schedule_trigger_re().is_match(&input);
+        let active_skills: Vec<Skill> = if has_schedule_task {
+            Vec::new()
+        } else {
+            let matched = skills::for_request(&config.skills, &input);
+            let matched = if matched.is_empty() {
+                history
+                    .iter()
+                    .rev()
+                    .find(|t| t.from_user)
+                    .map(|t| skills::for_request(&config.skills, &t.text))
+                    .unwrap_or_default()
+            } else {
+                matched
+            };
+            matched.into_iter().cloned().collect()
+        };
+        let offered = if active_skills.is_empty() {
+            fallback_tools(&now, window, &known, &config, has_schedule_task)
+        } else {
+            with_skill_tools(&active_skills, &now, window, &known, &config)
+        };
         let model_id = host.model_id();
         if cancel.load(Ordering::Acquire) {
             return;
         }
-        host.trace(format!(
-            "turn={turn_id} model={model_id} tools={}",
-            join_tool_names(&offered)
-        ));
-
-        let mut active_skill: Option<Skill> = None;
-
-        let has_schedule_task = offered.iter().any(|s| s.name == "schedule_task")
-            && prompts::schedule_trigger_re().is_match(&input);
-        if !has_schedule_task {
-            if let Some(auto) = skills::for_app(&config.skills, &input) {
-                active_skill = Some(auto.clone());
-                offered = with_skill_tools(auto, &now, window, &known, &config);
-                host.trace(format!(
-                    "turn={turn_id} auto-skill={} tools={}",
-                    auto.id,
-                    join_tool_names(&offered)
-                ));
-            }
+        if active_skills.is_empty() {
+            host.trace(format!(
+                "turn={turn_id} model={model_id} tools={}",
+                join_tool_names(&offered)
+            ));
+        } else {
+            let ids: Vec<&str> = active_skills.iter().map(|s| s.id.as_str()).collect();
+            host.trace(format!(
+                "turn={turn_id} model={model_id} auto-skill={} tools={}",
+                ids.join(","),
+                join_tool_names(&offered)
+            ));
         }
 
         let holds_attachment = history.iter().any(|t| !t.from_user && t.from_file);
@@ -249,7 +264,7 @@ impl TurnBrain {
             tainted,
             tainted_sent: false,
             fallback_text: None,
-            active_skill,
+            active_skills,
             skill_reads: 0,
             offered,
             exchange: Vec::new(),
@@ -330,7 +345,7 @@ struct TurnState {
     tainted: bool,
     tainted_sent: bool,
     fallback_text: Option<String>,
-    active_skill: Option<Skill>,
+    active_skills: Vec<Skill>,
     skill_reads: usize,
     offered: Vec<ToolSpec>,
     exchange: Vec<LlmTurn>,
@@ -388,7 +403,7 @@ fn build_request(ctx: &TurnCtx<'_>, state: &TurnState, history: &[LlmTurn]) -> L
         ctx.now,
         &state.offered,
         &ctx.config.skills,
-        state.active_skill.as_ref(),
+        &state.active_skills,
         &ctx.known.facts,
         &ctx.known.summary,
     );
@@ -526,7 +541,7 @@ fn parse_and_trace_call(ctx: &TurnCtx<'_>, call_body: Option<&str>) -> Option<To
 }
 
 fn handle_tool_call(ctx: &TurnCtx<'_>, state: &mut TurnState, call: ToolCall, shown: bool) -> bool {
-    let max_rounds = if state.active_skill.is_some() {
+    let max_rounds = if !state.active_skills.is_empty() {
         MAX_SKILL_ROUNDS
     } else {
         MAX_TOOL_ROUNDS
@@ -552,16 +567,28 @@ fn handle_tool_call(ctx: &TurnCtx<'_>, state: &mut TurnState, call: ToolCall, sh
 
     let rejection = if let Some(inv) = tool_registry::validate(&ctx.config.specs, &call) {
         Some(format!("Error: {inv}"))
+    } else if !state.active_skills.is_empty()
+        && call.tool != "skill_read"
+        && call.tool != "use_app"
+        && call.tool != "open_app"
+        && !state
+            .active_skills
+            .iter()
+            .any(|s| s.tools.iter().any(|t| t == &call.tool))
+    {
+        if state.active_skills.len() == 1 {
+            Some(format!(
+                "Error: {} is not part of skill {}",
+                call.tool, state.active_skills[0].id
+            ))
+        } else {
+            Some(format!(
+                "Error: {} is not part of the active skills",
+                call.tool
+            ))
+        }
     } else {
-        state
-            .active_skill
-            .as_ref()
-            .filter(|skill| {
-                call.tool != "skill_read"
-                    && call.tool != "use_app"
-                    && !skill.tools.iter().any(|t| t == &call.tool)
-            })
-            .map(|skill| format!("Error: {} is not part of skill {}", call.tool, skill.id))
+        None
     };
 
     let result = if let Some(err_msg) = rejection {
@@ -814,8 +841,14 @@ fn execute_validated_call(
     if call.tool == "skill_read" && !r.is_error {
         let id = call.args.get("id").map(|s| s.trim()).unwrap_or("");
         if let Some(skill) = ctx.config.skills.iter().find(|s| s.id == id) {
-            state.active_skill = Some(skill.clone());
-            state.offered = with_skill_tools(skill, ctx.now, ctx.window, ctx.known, ctx.config);
+            state.active_skills = vec![skill.clone()];
+            state.offered = with_skill_tools(
+                &state.active_skills,
+                ctx.now,
+                ctx.window,
+                ctx.known,
+                ctx.config,
+            );
             ctx.host.trace(format!(
                 "turn={} skill={} tools={}",
                 ctx.turn_id,
@@ -937,8 +970,18 @@ fn normalize_model_call(mut call: ToolCall, input: &str, config: &TurnConfig) ->
     call
 }
 
+fn schedule_trigger_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)\b((every|each)\s+(single\s+)?(day|morning|afternoon|evening|night|week|mon|tue|wed|thu|fri|sat|sun)\w*|daily\b|(on|at)\s+week(day|end)s)",
+        )
+        .expect("valid schedule_task")
+    })
+}
+
 pub fn schedule_without_when(text: &str) -> Option<String> {
-    let trigger_re = prompts::schedule_trigger_re();
+    let trigger_re = schedule_trigger_re();
     if !trigger_re.is_match(text) {
         return None;
     }
@@ -1006,29 +1049,27 @@ fn clean(turns: Vec<LlmTurn>) -> Vec<LlmTurn> {
     merged
 }
 
-fn offered_tools(
+fn fallback_tools(
     now: &str,
-    input: &str,
-    history: &[ChatTurn],
     window: i32,
     known: &Known,
     config: &TurnConfig,
+    include_schedule: bool,
 ) -> Vec<ToolSpec> {
-    let previous = (!prompts::any_trigger(input))
-        .then(|| {
-            history
-                .iter()
-                .rev()
-                .find(|t| t.from_user)
-                .map(|t| t.text.as_str())
-        })
-        .flatten();
-    let query = match previous {
-        Some(prev) => format!("{prev}\n{input}"),
-        None => input.to_string(),
-    };
-    let mut specs = prompts::tools_for(&config.specs, &query, &config.skills);
-    while !specs.is_empty() && !fits_with(now, &specs, None, window, known, config) {
+    let mut names: Vec<&str> = Vec::new();
+    if include_schedule {
+        names.push("schedule_task");
+    }
+    names.push("open_app");
+    names.push("web_search");
+    if !config.skills.is_empty() {
+        names.push("skill_read");
+    }
+    let mut specs: Vec<ToolSpec> = names
+        .into_iter()
+        .filter_map(|name| config.specs.iter().find(|s| s.name == name).cloned())
+        .collect();
+    while !specs.is_empty() && !fits_with(now, &specs, &[], window, known, config) {
         specs.pop();
     }
     specs
@@ -1037,7 +1078,7 @@ fn offered_tools(
 fn fits_with(
     now: &str,
     specs: &[ToolSpec],
-    active: Option<&Skill>,
+    active: &[Skill],
     window: i32,
     known: &Known,
     config: &TurnConfig,
@@ -1065,18 +1106,17 @@ fn fits_with(
 }
 
 fn with_skill_tools(
-    skill: &Skill,
+    skills: &[Skill],
     now: &str,
     window: i32,
     known: &Known,
     config: &TurnConfig,
 ) -> Vec<ToolSpec> {
     let mut specs = Vec::new();
-    for name in skill
-        .tools
+    for name in skills
         .iter()
-        .map(String::as_str)
-        .chain(std::iter::once("use_app"))
+        .flat_map(|s| s.tools.iter().map(String::as_str))
+        .chain(["use_app", "open_app"])
     {
         if specs.iter().any(|s: &ToolSpec| s.name == name) {
             continue;
@@ -1086,7 +1126,7 @@ fn with_skill_tools(
         };
         let mut candidate = specs.clone();
         candidate.push(spec.clone());
-        if !fits_with(now, &candidate, Some(skill), window, known, config) {
+        if !fits_with(now, &candidate, skills, window, known, config) {
             break;
         }
         specs = candidate;
@@ -1804,7 +1844,7 @@ mod tests {
             description: "Play on YouTube.".into(),
             tools: vec!["open_link".into(), "open_app".into(), "media".into()],
             body: "SKILL BODY lofi".into(),
-            apps: vec!["youtube".into()],
+            triggers: vec!["youtube".into()],
         };
         let other = Skill {
             id: "notes".into(),
@@ -1812,7 +1852,7 @@ mod tests {
             description: "Save a note.".into(),
             tools: vec!["note".into()],
             body: "Other".into(),
-            apps: vec![],
+            triggers: vec![],
         };
         let mut config = test_config();
         config.skills = vec![yt, other];
@@ -1851,7 +1891,7 @@ mod tests {
             description: "Find a file.".into(),
             tools: vec!["find_files".into(), "open_file".into()],
             body: "1. Find it.".into(),
-            apps: vec![],
+            triggers: vec![],
         };
         let mut config = test_config();
         config.skills = vec![s1];
@@ -1880,7 +1920,10 @@ mod tests {
         let reqs = llm.requests.lock().unwrap();
         assert!(reqs[0].tools.iter().any(|t| t.name == "skill_read"));
         let second_tools: Vec<&str> = reqs[1].tools.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(second_tools, vec!["find_files", "open_file", "use_app"]);
+        assert_eq!(
+            second_tools,
+            vec!["find_files", "open_file", "use_app", "open_app"]
+        );
         let sys = reqs[1].system.as_deref().unwrap_or("");
         assert!(!sys.contains("Skills:"), "{sys}");
         assert!(sys.contains("1. Find it."), "{sys}");
@@ -1903,16 +1946,37 @@ mod tests {
             },
         ];
 
+        let skills = vec![
+            Skill {
+                id: "alarms".into(),
+                name: "Alarms".into(),
+                description: "Set an alarm.".into(),
+                tools: vec!["set_alarm".into()],
+                body: "1. Set alarm.".into(),
+                triggers: vec!["alarm".into()],
+            },
+            Skill {
+                id: "lights".into(),
+                name: "Lights".into(),
+                description: "Flashlight.".into(),
+                tools: vec!["flashlight".into()],
+                body: "1. Toggle torch.".into(),
+                triggers: vec!["torch".into()],
+            },
+        ];
+
         let run_and_get_tools = |input: &str| -> Vec<String> {
             let brain = TurnBrain::new();
             let llm = ScriptedLlm::new(vec![Ok(vec!["Ok.".into()])]);
             let host = FakeHost::new(vec![]);
             let listener = Arc::new(CollectListener::default());
+            let mut config = test_config();
+            config.skills = skills.clone();
             brain.run_turn(
                 1,
                 input.into(),
                 history.clone(),
-                test_config(),
+                config,
                 &host,
                 &llm,
                 Arc::clone(&listener) as Arc<dyn TurnListener>,
@@ -1930,6 +1994,72 @@ mod tests {
         // Current input has no trigger ("7am"): fall back to previous user message
         let without_trigger = run_and_get_tools("7am");
         assert!(without_trigger.contains(&"set_alarm".to_string()));
+    }
+
+    #[test]
+    fn turn_offered_tools_for_one_two_and_no_skills() {
+        let skills = vec![
+            Skill {
+                id: "phone_settings".into(),
+                name: "Phone settings".into(),
+                description: "Settings.".into(),
+                tools: vec!["flashlight".into(), "toggle".into()],
+                body: "BODY_SETTINGS".into(),
+                triggers: vec!["torch".into()],
+            },
+            Skill {
+                id: "alarms_timers".into(),
+                name: "Alarms".into(),
+                description: "Timers.".into(),
+                tools: vec!["set_timer".into(), "toggle".into()],
+                body: "BODY_TIMERS".into(),
+                triggers: vec!["timer".into()],
+            },
+        ];
+
+        let run = |input: &str| -> (Vec<String>, String) {
+            let brain = TurnBrain::new();
+            let llm = ScriptedLlm::new(vec![Ok(vec!["Ok.".into()])]);
+            let host = FakeHost::new(vec![]);
+            let listener = Arc::new(CollectListener::default());
+            let mut config = test_config();
+            config.skills = skills.clone();
+            brain.run_turn(
+                1,
+                input.into(),
+                Vec::new(),
+                config,
+                &host,
+                &llm,
+                Arc::clone(&listener) as Arc<dyn TurnListener>,
+                Arc::new(AtomicBool::new(false)),
+            );
+            let reqs = llm.requests.lock().unwrap();
+            let tools = reqs[0].tools.iter().map(|t| t.name.clone()).collect();
+            let sys = reqs[0].system.clone().unwrap_or_default();
+            (tools, sys)
+        };
+
+        let (one_tools, one_sys) = run("please turn on the torch");
+        assert_eq!(
+            one_tools,
+            vec!["flashlight", "toggle", "use_app", "open_app"]
+        );
+        assert!(one_sys.contains("BODY_SETTINGS"));
+        assert!(!one_sys.contains("Skills:"));
+
+        let (two_tools, two_sys) = run("turn on the torch and set a timer");
+        assert_eq!(
+            two_tools,
+            vec!["flashlight", "toggle", "set_timer", "use_app", "open_app"]
+        );
+        assert!(two_sys.contains("BODY_SETTINGS"));
+        assert!(two_sys.contains("BODY_TIMERS"));
+        assert!(!two_sys.contains("Skills:"));
+
+        let (none_tools, none_sys) = run("hello there");
+        assert_eq!(none_tools, vec!["open_app", "web_search", "skill_read"]);
+        assert!(none_sys.contains("Skills:"));
     }
 
     #[test]

@@ -303,7 +303,7 @@ pub struct Skill {
     pub description: String,
     pub tools: Vec<String>,
     pub body: String,
-    pub apps: Vec<String>,
+    pub triggers: Vec<String>,
 }
 
 impl From<Skill> for nova_types::Skill {
@@ -314,7 +314,7 @@ impl From<Skill> for nova_types::Skill {
             description: v.description,
             tools: v.tools,
             body: v.body,
-            apps: v.apps,
+            triggers: v.triggers,
         }
     }
 }
@@ -327,7 +327,7 @@ impl From<nova_types::Skill> for Skill {
             description: v.description,
             tools: v.tools,
             body: v.body,
-            apps: v.apps,
+            triggers: v.triggers,
         }
     }
 }
@@ -521,28 +521,14 @@ impl Core {
         now_iso: String,
         tools: Vec<ToolSpec>,
         skills: Vec<Skill>,
-        active: Option<Skill>,
+        active: Vec<Skill>,
         facts: String,
         summary: String,
     ) -> String {
         let t: Vec<nova_types::ToolSpec> = tools.into_iter().map(Into::into).collect();
         let s: Vec<nova_types::Skill> = skills.into_iter().map(Into::into).collect();
-        let a: Option<nova_types::Skill> = active.map(Into::into);
-        nova_brain::prompts::system(&now_iso, &t, &s, a.as_ref(), &facts, &summary)
-    }
-
-    pub fn prompts_tools_for(
-        &self,
-        specs: Vec<ToolSpec>,
-        text: String,
-        skills: Vec<Skill>,
-    ) -> Vec<ToolSpec> {
-        let sp: Vec<nova_types::ToolSpec> = specs.into_iter().map(Into::into).collect();
-        let sk: Vec<nova_types::Skill> = skills.into_iter().map(Into::into).collect();
-        nova_brain::prompts::tools_for(&sp, &text, &sk)
-            .into_iter()
-            .map(Into::into)
-            .collect()
+        let a: Vec<nova_types::Skill> = active.into_iter().map(Into::into).collect();
+        nova_brain::prompts::system(&now_iso, &t, &s, &a, &facts, &summary)
     }
 
     pub fn local_parser_parse(
@@ -582,7 +568,9 @@ impl Core {
 
     pub fn skills_for_app(&self, skills: Vec<Skill>, text: String) -> Option<Skill> {
         let sk: Vec<nova_types::Skill> = skills.into_iter().map(Into::into).collect();
-        nova_brain::skills::for_app(&sk, &text)
+        nova_brain::skills::for_request(&sk, &text)
+            .into_iter()
+            .next()
             .cloned()
             .map(Into::into)
     }

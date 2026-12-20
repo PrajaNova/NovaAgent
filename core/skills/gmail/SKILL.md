@@ -2,7 +2,7 @@
 name: Gmail
 description: Read new mail notifications, draft and send an email, reply to one.
 tools: send_email, read_notifications, reply_notification, open_app
-apps: gmail
+triggers: gmail, email, emails, e-mail, mail
 ---
 1. Work out what the user wants: read, draft, or send.
 2. To read, call read_notifications and give who wrote, the subject and the gist. This only covers new mail notifications, not the whole inbox. Say so if the user wants older mail.

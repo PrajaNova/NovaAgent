@@ -2,7 +2,7 @@
 name: YouTube
 description: Search YouTube or play a video, song or channel in the YouTube app.
 tools: open_link, open_app, media, use_app
-apps: youtube
+triggers: youtube, you tube, video, videos, watch, watching
 ---
 1. Pick 2 to 5 search words from the request. Leave out "on YouTube" and "play".
 2. Call open_link with url https://www.youtube.com/results?search_query=WORDS . Write spaces as + (lofi+beats).

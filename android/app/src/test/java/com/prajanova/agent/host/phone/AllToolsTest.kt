@@ -22,32 +22,6 @@ class AllToolsTest {
         assertEquals(setOf("open_app", "set_alarm", "set_timer", "skill_read"), ALL_TOOLS.filter { it.core }.map { it.spec.name }.toSet())
     }
 
-    private fun offeredFor(text: String) = com.prajanova.agent.core.Prompts.toolsFor(ALL_TOOLS.map { it.spec }, text).map { it.name }
-
-    @Test
-    fun screenshotsMeanFilesNotScreenControl() {
-        val offered = offeredFor("delete all my screenshots")
-        assertTrue(offered.toString(), "delete_files" in offered && "find_files" in offered)
-        assertTrue(offered.toString(), offered.none { it.startsWith("screen_") || it == "read_screen" })
-    }
-
-    @Test
-    fun screenWordsOfferScreenTools() {
-        assertTrue("read_screen" in offeredFor("what is on my screen"))
-        assertTrue("use_app" in offeredFor("tap the fastest route"))
-    }
-
-    @Test
-    fun askingForMoreThanOpeningAnAppOffersUseApp() {
-        assertTrue("use_app" in offeredFor("open the Calculator app then read the screen and tap 5"))
-        // Opening the app first would hide the approval card behind it.
-        assertTrue("open_app" !in offeredFor("open the Calculator app then read the screen and tap 5"))
-        assertTrue("open_settings" !in offeredFor("open Settings and scroll to the bottom"))
-        assertTrue("open_app" in offeredFor("open Chrome"))
-        assertTrue("use_app" !in offeredFor("open Chrome"))
-        assertTrue("screen_confirm" !in offeredFor("tap confirm on the screen"))
-    }
-
     @Test
     fun onlyPhotosVideosAndAudioCanGoToTheTrash() {
         assertTrue(trashable("image/png") && trashable("video/mp4") && trashable("audio/mpeg"))
@@ -58,13 +32,6 @@ class AllToolsTest {
     fun routeOptionsKeepTimesDistancesAndViaLines() {
         val labels = listOf("Directions", "Your location", "25 min", "12 km", "via NH48", "1 h 5 min", "Start", "via Ring Rd", "25 min")
         assertEquals(listOf("25 min", "12 km", "via NH48", "1 h 5 min", "via Ring Rd"), CompareRoutes.routeOptions(labels))
-    }
-
-    @Test
-    fun routeQuestionsOfferCompareRoutes() {
-        assertTrue("compare_routes" in offeredFor("what is the fastest route to the airport"))
-        assertTrue("compare_routes" in offeredFor("how long to drive to work"))
-        assertTrue("compare_routes" !in offeredFor("open camera"))
     }
 
     @Test
@@ -88,11 +55,6 @@ class AllToolsTest {
             ),
             CompareRoutes.routeOptions(labels).map { it.replace(" 6.1\u00a0km", "") },
         )
-    }
-
-    @Test
-    fun busQuestionsOfferCompareRoutes() {
-        assertTrue("compare_routes" in offeredFor("which bus goes to Changi Airport"))
     }
 
     @Test
