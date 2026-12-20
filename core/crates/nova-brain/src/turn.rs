@@ -264,6 +264,7 @@ impl TurnBrain {
             trimmed: false,
             reloading: false,
             retried_empty: false,
+            repair_retry: false,
             emitted: false,
             rounds: 0,
             refused: false,
@@ -348,6 +349,7 @@ struct TurnState {
     trimmed: bool,
     reloading: bool,
     retried_empty: bool,
+    repair_retry: bool,
     emitted: bool,
     rounds: usize,
     refused: bool,
@@ -418,10 +420,10 @@ fn build_request(ctx: &TurnCtx<'_>, state: &TurnState, history: &[LlmTurn]) -> L
         &ctx.known.facts,
         &ctx.known.summary,
     );
-    let temperature = if state.offered.is_empty() {
-        ctx.opts.temperature
-    } else {
+    let temperature = if state.repair_retry {
         ctx.opts.temperature.min(TOOL_CALL_MAX_TEMPERATURE)
+    } else {
+        ctx.opts.temperature
     };
     if state.exchange.is_empty() {
         LlmRequest {
@@ -672,13 +674,18 @@ fn handle_tool_call(ctx: &TurnCtx<'_>, state: &mut TurnState, call: ToolCall, sh
             *last = fed(limit);
         }
     }
+    refit_turns(ctx, state);
+    state.retried_empty = false;
+    state.repair_retry = false;
+    true
+}
+
+fn refit_turns(ctx: &TurnCtx<'_>, state: &mut TurnState) {
     let prev_turns = std::mem::take(&mut state.turns);
     state.turns = fit(prev_turns, ctx.window, ctx.config.max_tokens, |h| {
         build_request(ctx, state, h)
     })
     .unwrap_or_default();
-    state.retried_empty = false;
-    true
 }
 
 fn finish_no_call(
@@ -697,6 +704,7 @@ fn finish_no_call(
     if !state.retried_empty {
         state.retried_empty = true;
         if malformed_call {
+            state.repair_retry = true;
             state.exchange.push(LlmTurn {
                 role: LlmRole::Model,
                 text: "(malformed tool call)".to_string(),
@@ -707,11 +715,7 @@ fn finish_no_call(
                 text: TOOL_PARSE_REPAIR_HINT.to_string(),
                 tool: None,
             });
-            let prev_turns = std::mem::take(&mut state.turns);
-            state.turns = fit(prev_turns, ctx.window, ctx.config.max_tokens, |h| {
-                build_request(ctx, state, h)
-            })
-            .unwrap_or_default();
+            refit_turns(ctx, state);
         }
         return true;
     }
@@ -2579,9 +2583,14 @@ mod tests {
     }
 
     #[test]
-    fn tool_calling_request_caps_temperature() {
+    fn repair_retry_caps_temperature_while_normal_turn_keeps_setting() {
         let brain = TurnBrain::new();
-        let llm = ScriptedLlm::new(vec![Ok(vec!["Ok.".into()])]);
+        let llm = ScriptedLlm::new(vec![
+            Err(LlmError::ToolCallParse {
+                raw: "{bad_json".into(),
+            }),
+            Ok(vec!["Recovered.".into()]),
+        ]);
         let host = FakeHost::new(vec![]);
         let listener = Arc::new(CollectListener::default());
         let cancel = Arc::new(AtomicBool::new(false));
@@ -2598,29 +2607,10 @@ mod tests {
         );
 
         let reqs = llm.requests.lock().unwrap();
-        assert_eq!(reqs.len(), 1);
+        assert_eq!(reqs.len(), 2);
         assert!(!reqs[0].tools.is_empty());
-        assert!(reqs[0].temperature <= TOOL_CALL_MAX_TEMPERATURE);
-
-        let llm_no_tools = ScriptedLlm::new(vec![Ok(vec!["Hi.".into()])]);
-        let no_tool_cfg = TurnConfig {
-            specs: Vec::new(),
-            ..Default::default()
-        };
-        brain.run_turn(
-            2,
-            "hello".into(),
-            vec![],
-            no_tool_cfg,
-            &host,
-            &llm_no_tools,
-            Arc::clone(&listener) as Arc<dyn TurnListener>,
-            Arc::clone(&cancel),
-        );
-        let no_tool_reqs = llm_no_tools.requests.lock().unwrap();
-        assert_eq!(no_tool_reqs.len(), 1);
-        assert!(no_tool_reqs[0].tools.is_empty());
-        assert!((no_tool_reqs[0].temperature - LlmOptions::default().temperature).abs() < 1e-6);
+        assert!((reqs[0].temperature - LlmOptions::default().temperature).abs() < 1e-6);
+        assert!(reqs[1].temperature <= TOOL_CALL_MAX_TEMPERATURE);
     }
 
     #[test]
