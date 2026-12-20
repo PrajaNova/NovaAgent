@@ -58,6 +58,7 @@ interface ScreenControl {
     fun press(button: String): Boolean
     fun submit(id: Int): Boolean = false
     fun bounds(id: Int): ScreenRect? = null
+    fun frontPackage(): String? = null
     fun appOpened() {}
 }
 

@@ -87,7 +87,9 @@ pub fn may_use_hosted(source: TurnSource) -> bool {
 
 /// Decides whether a tool call may run, must ask first, or is refused.
 ///
-/// All sources (`Brain`, `Local`, `Voice`, `Bubble`) follow this same table.
+/// All sources follow this same table, except `use_app` in an untainted `Bubble` turn:
+/// the spoken bubble command is permission for ordinary taps, typing, and scrolling in the
+/// app in front (risky taps still ask via `screen_confirm`).
 pub fn decide(tool: &str, ctx: TurnContext) -> Decision {
     let Some(class) = classify_tool(tool) else {
         return Decision::Refuse;
@@ -108,7 +110,13 @@ pub fn decide(tool: &str, ctx: TurnContext) -> Decision {
                 Decision::Run
             }
         }
-        ToolClass::Outward => Decision::AskFirst,
+        ToolClass::Outward => {
+            if tool == "use_app" && ctx.source == TurnSource::Bubble && !ctx.tainted {
+                Decision::Run
+            } else {
+                Decision::AskFirst
+            }
+        }
     }
 }
 
@@ -342,6 +350,37 @@ mod tests {
         assert!(!may_use_hosted(TurnSource::Voice));
         assert!(!may_use_hosted(TurnSource::Bubble));
         assert!(!may_use_hosted(TurnSource::Task));
+    }
+
+    #[test]
+    fn bubble_use_app_runs_only_when_untainted() {
+        assert_eq!(
+            decide("use_app", ctx(false, false, TurnSource::Bubble)),
+            Decision::Run
+        );
+        assert_eq!(
+            decide("use_app", ctx(true, false, TurnSource::Bubble)),
+            Decision::AskFirst
+        );
+        for source in [
+            TurnSource::Brain,
+            TurnSource::Local,
+            TurnSource::Voice,
+            TurnSource::Task,
+        ] {
+            assert_eq!(
+                decide("use_app", ctx(false, false, source)),
+                Decision::AskFirst,
+                "use_app must ask for {source:?}"
+            );
+        }
+        for tool in ["message", "screen_confirm", "delete_note"] {
+            assert_eq!(
+                decide(tool, ctx(false, false, TurnSource::Bubble)),
+                Decision::AskFirst,
+                "{tool} must still ask in Bubble"
+            );
+        }
     }
 
     #[test]

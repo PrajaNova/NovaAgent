@@ -78,7 +78,6 @@ import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.prajanova.agent.R
 import com.prajanova.agent.platform.bubble.BubbleController
 import com.prajanova.agent.platform.bubble.BubbleLook
-import com.prajanova.agent.platform.bubble.Outline
 import com.prajanova.agent.host.phone.ScreenOutline
 import com.prajanova.agent.ui.design.GlassIcons
 import com.prajanova.agent.ui.design.NovaColors
@@ -100,8 +99,8 @@ import kotlinx.coroutines.launch
 import com.prajanova.agent.platform.accessibility.NovaAccessibilityService
 
 /**
- * Hosts the two `TYPE_ACCESSIBILITY_OVERLAY` windows (full-screen element outlines and the draggable
- * voice bubble) inside `NovaAccessibilityService`. Must only be called on the main thread.
+ * Hosts the draggable voice bubble `TYPE_ACCESSIBILITY_OVERLAY` window inside
+ * `NovaAccessibilityService`. Must only be called on the main thread.
  */
 class BubbleOverlay(
     private val context: Context,
@@ -120,15 +119,11 @@ class BubbleOverlay(
     private val density = context.resources.displayMetrics.density
 
     private val bubbleOwner = OverlayOwner()
-    private val outlineOwner = OverlayOwner()
     private var bubbleView: ComposeView? = null
-    private var outlineView: ComposeView? = null
-    private var outlinesJob: Job? = null
 
     private var on = false
     private var frontPkg: String? = null
     private var bubbleAdded = false
-    private var outlineAdded = false
 
     private var centerX = 0
     private var centerY = 0
@@ -165,19 +160,6 @@ class BubbleOverlay(
         gravity = Gravity.TOP or Gravity.START
     }
 
-    private val outlineParams = WindowManager.LayoutParams(
-        WindowManager.LayoutParams.MATCH_PARENT,
-        WindowManager.LayoutParams.MATCH_PARENT,
-        WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-        WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-        PixelFormat.TRANSLUCENT,
-    ).apply {
-        layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-    }
-
     override fun onAppOpened(currentFrontPackage: String?) {
         on = true
         if (currentFrontPackage != null) frontPkg = currentFrontPackage
@@ -206,14 +188,11 @@ class BubbleOverlay(
         syncVisibility()
         scope.cancel()
         bubbleOwner.destroy()
-        outlineOwner.destroy()
         closeOwner.destroy()
         closeView?.disposeComposition()
         closeView = null
         bubbleView?.disposeComposition()
-        outlineView?.disposeComposition()
         bubbleView = null
-        outlineView = null
     }
 
     private fun shouldShow(): Boolean {
@@ -238,45 +217,16 @@ class BubbleOverlay(
             } catch (_: IllegalStateException) {
             }
         }
-        if (outlinesJob?.isActive != true) {
-            outlinesJob = scope.launch {
-                controller.outlines.collect { list ->
-                    if (list.isNotEmpty() && bubbleAdded) showOutlines(controller) else hideOutlines()
-                }
-            }
-        }
     }
 
     private fun hideBubble() {
         endDrag()
-        outlinesJob?.cancel()
-        outlinesJob = null
-        hideOutlines()
         if (bubbleAdded) {
             bubbleView?.let { runCatching { windowManager.removeViewImmediate(it) } }
             bubbleOwner.pause()
             bubbleAdded = false
         }
         bubbleIfCreated()?.detach()
-    }
-
-    private fun showOutlines(controller: BubbleController) {
-        if (outlineAdded) return
-        val view = outlineView ?: createOutlineView(controller).also { outlineView = it }
-        outlineOwner.resume()
-        try {
-            windowManager.addView(view, outlineParams)
-            outlineAdded = true
-        } catch (_: WindowManager.BadTokenException) {
-        } catch (_: IllegalStateException) {
-        }
-    }
-
-    private fun hideOutlines() {
-        if (!outlineAdded) return
-        outlineView?.let { runCatching { windowManager.removeViewImmediate(it) } }
-        outlineOwner.pause()
-        outlineAdded = false
     }
 
     private fun createBubbleView(controller: BubbleController): ComposeView = ComposeView(context).apply {
@@ -308,16 +258,6 @@ class BubbleOverlay(
                     onCancel = controller::cancel,
                 )
             }
-        }
-    }
-
-    private fun createOutlineView(controller: BubbleController): ComposeView = ComposeView(context).apply {
-        setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
-        setViewTreeLifecycleOwner(outlineOwner)
-        setViewTreeSavedStateRegistryOwner(outlineOwner)
-        setContent {
-            val outlines by controller.outlines.collectAsState()
-            OutlineLayer(outlines)
         }
     }
 
@@ -439,42 +379,6 @@ class BubbleOverlay(
             if (registry.currentState != Lifecycle.State.DESTROYED) {
                 registry.currentState = Lifecycle.State.DESTROYED
             }
-        }
-    }
-}
-
-@Composable
-private fun OutlineLayer(outlines: List<Outline>) {
-    val view = LocalView.current
-    Canvas(Modifier.fillMaxSize()) {
-        val loc = IntArray(2)
-        view.getLocationOnScreen(loc)
-        val strokePx = 2.dp.toPx()
-        val haloPx = 5.dp.toPx()
-        val maxRadius = 16.dp.toPx()
-        for (item in outlines) {
-            val left = (item.rect.left - loc[0]).toFloat()
-            val top = (item.rect.top - loc[1]).toFloat()
-            val w = (item.rect.right - item.rect.left).toFloat()
-            val h = (item.rect.bottom - item.rect.top).toFloat()
-            if (w <= 0f || h <= 0f) continue
-            val r = minOf(maxRadius, minOf(w, h) / 2f)
-            if (item.strong) {
-                drawRoundRect(
-                    color = NovaColors.accent.copy(alpha = 0.25f),
-                    topLeft = Offset(left - 2.dp.toPx(), top - 2.dp.toPx()),
-                    size = Size(w + 4.dp.toPx(), h + 4.dp.toPx()),
-                    cornerRadius = CornerRadius(r + 2.dp.toPx(), r + 2.dp.toPx()),
-                    style = Stroke(width = haloPx),
-                )
-            }
-            drawRoundRect(
-                color = if (item.strong) NovaColors.accent else NovaColors.accent.copy(alpha = 0.6f),
-                topLeft = Offset(left, top),
-                size = Size(w, h),
-                cornerRadius = CornerRadius(r, r),
-                style = Stroke(width = strokePx),
-            )
         }
     }
 }

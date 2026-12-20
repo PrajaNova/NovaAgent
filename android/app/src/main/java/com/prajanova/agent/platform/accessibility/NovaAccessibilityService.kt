@@ -134,6 +134,8 @@ class NovaAccessibilityService : AccessibilityService() {
             if (button == "home") GLOBAL_ACTION_HOME else GLOBAL_ACTION_BACK,
         ) ?: false
 
+        override fun frontPackage(): String? = service?.frontPackage(null)
+
         override fun appOpened() {
             mainHandler.post {
                 val s = service ?: return@post

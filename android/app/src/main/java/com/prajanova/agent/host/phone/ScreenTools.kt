@@ -44,7 +44,7 @@ object UseApp : AgentTool {
         val app = findApp(name, env.apps.apps.value) ?: return PreparedStep.Unavailable(ToolTexts.noAppCalled(name))
         if (ScreenOutline.denied(app.packageName)) return PreparedStep.Unavailable(ToolTexts.SCREEN_DENIED)
         return PreparedStep.Ready(ToolTexts.useAppDesc(app.label, call.args.getValue("task"))) {
-            env.appActions.launch(app)
+            if (env.screen.frontPackage() != app.packageName) env.appActions.launch(app)
             ToolTexts.opening(app.label)
         }
     }

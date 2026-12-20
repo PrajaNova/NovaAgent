@@ -87,6 +87,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import com.prajanova.agent.BuildConfig
 import com.prajanova.agent.DebugAgent
+import com.prajanova.agent.core.BuiltInModels
+import com.prajanova.agent.ui.chat.ChatViewModel
 
 private val Application.settingsDataStore by preferencesDataStore(name = "launcher_settings")
 private val Application.phoneBrainModelsDataStore by preferencesDataStore(name = "phone_brain_models")
@@ -167,6 +169,7 @@ object AppGraph {
             screenTask = screenTask,
             source = uniffi.nova_ffi.TurnSource.BRAIN,
             hostedConfig = ::hostedConfig,
+            frontPackage = { com.prajanova.agent.platform.accessibility.NovaAccessibilityService.Bridge.frontPackage() },
         )
     }
 
@@ -284,6 +287,12 @@ object AppGraph {
     /** Floating voice bubble controller; created lazily when the bubble is shown. */
     val bubbleController: BubbleController
         get() = bubbleControllerFactory!!.value
+
+    private var chatViewModelFactory: Lazy<ChatViewModel>? = null
+
+    /** The single chat ViewModel shared by [MainActivity] and [bubbleController]. */
+    val chatViewModel: ChatViewModel
+        get() = chatViewModelFactory!!.value
 
     fun bubbleControllerIfCreated(): BubbleController? =
         bubbleControllerFactory?.takeIf { it.isInitialized() }?.value
@@ -523,18 +532,22 @@ object AppGraph {
         voiceControllerFactory = lazy {
             VoiceController(app, modelManager, scope, onListeningStarted = ::warmPhoneBrain)
         }
+        chatViewModelFactory = lazy {
+            ChatViewModel(
+                settingsRepository = settingsRepository,
+                toolExecutor = toolExecutor,
+                engine = turnEngine,
+                phoneBrainMissing = phoneBrainMissing,
+                useDefaultModel = { useModel(BuiltInModels.QWEN.id) },
+                attachments = attachments,
+                chatStore = chats,
+            )
+        }
         bubbleControllerFactory?.takeIf { it.isInitialized() }?.value?.detach()
         bubbleControllerFactory = lazy {
             BubbleController(
-                screen = com.prajanova.agent.platform.accessibility.NovaAccessibilityService.Bridge,
-                apps = { appRepository.apps.value },
-                launch = appLauncher::launch,
-                screenTask = screenTask,
-                engine = turnEngine,
-                tools = toolExecutor,
-                matchesSkill = { skills.forApp(it) != null },
+                chat = chatViewModel,
                 voiceProvider = { voiceController },
-                settings = { latestSettings.value },
                 hasMicPermission = {
                     ContextCompat.checkSelfPermission(appContext, Manifest.permission.RECORD_AUDIO) ==
                         PackageManager.PERMISSION_GRANTED

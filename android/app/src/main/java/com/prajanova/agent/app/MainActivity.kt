@@ -10,7 +10,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.activity.viewModels
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -66,7 +65,7 @@ import com.prajanova.agent.core.ScheduledTask
 import com.prajanova.agent.ui.chat.VoiceSettings
 
 class MainActivity : ComponentActivity() {
-    private val vm: ChatViewModel by viewModels { ChatViewModel.Factory }
+    private val vm: ChatViewModel get() = AppGraph.chatViewModel
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

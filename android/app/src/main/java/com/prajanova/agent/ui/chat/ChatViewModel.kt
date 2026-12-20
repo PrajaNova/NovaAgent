@@ -49,6 +49,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.prajanova.agent.core.ChatEntity
+import uniffi.nova_ffi.TurnSource
 
 class ChatViewModel(
     private val settingsRepository: SettingsRepository,
@@ -87,6 +88,12 @@ class ChatViewModel(
 
     private val voice = HomeVoiceHost(chat, uptimeMs, confirm = ::onConfirm, cancel = ::onCancelCard)
     override val speechTurns: Flow<SpeechTurnEvent> = voice.speechTurns
+
+    private var bubbleActive = false
+
+    fun setBubbleActive(active: Boolean) {
+        bubbleActive = active
+    }
 
     /** One job per turn, so stopping one card never strands another turn's work (Stage 1 finding). */
     private val turnJobs = mutableMapOf<Long, Job>()
@@ -225,11 +232,14 @@ class ChatViewModel(
         }
         _inputResets.update { it + 1 }
         voice.announce(turnId, fromVoice)
-        runTurn(turnId, text, history, fromVoice = fromVoice)
+        runTurn(turnId, text, history, fromVoice = fromVoice, source = if (bubbleActive && fromVoice) TurnSource.BUBBLE else null)
         return turnId
     }
 
-    override fun currentSettings(): LauncherSettings = state.value.settings
+    override fun currentSettings(): LauncherSettings {
+        val s = state.value.settings
+        return if (bubbleActive) s.copy(voiceReply = true, voiceAlwaysSpeak = false, voiceHandsFree = false) else s
+    }
 
     override fun speechFlowFor(turnId: Long): Flow<String>? = voice.speechFlowFor(turnId)
 
@@ -355,7 +365,13 @@ class ChatViewModel(
     }
 
     /** Runs [input] through the engine and folds its events into this turn's card. */
-    internal fun runTurn(turnId: Long, input: String, history: List<ChatTurn>, fromVoice: Boolean = false) {
+    internal fun runTurn(
+        turnId: Long,
+        input: String,
+        history: List<ChatTurn>,
+        fromVoice: Boolean = false,
+        source: TurnSource? = null,
+    ) {
         markdown.clearMarkdownState(turnId)
         engineTurns += turnId
         val hosted = state.value.chatBrain == ChatStore.BRAIN_HOSTED
@@ -363,7 +379,7 @@ class ChatViewModel(
             try {
                 switchJob?.join()
                 val from = attachmentTurns[turnId]
-                val events = if (from == null) engine.run(turnId, input, history, hosted = hosted, fromVoice = fromVoice)
+                val events = if (from == null) engine.run(turnId, input, history, hosted = hosted, fromVoice = fromVoice, source = source)
                 else engine.runAttachment(turnId, input, historyAbout(from.attachment, turnId), from.attachment, from.isNew)
                 events.collect { ev ->
                     onTurnEvent(turnId, input, ev)

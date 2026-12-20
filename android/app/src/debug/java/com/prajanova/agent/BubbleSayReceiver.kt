@@ -19,8 +19,10 @@ class BubbleSayReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val said = intent.getStringExtra("say") ?: return
         val bubble = AppGraph.bubbleController
-        val id = bubble.submitFromVoice(said) ?: return
-        val reply = bubble.speechFlowFor(id) ?: return
+        val chat = AppGraph.chatViewModel
+        chat.setBubbleActive(true)
+        val id = chat.submitFromVoice(said) ?: return
+        val reply = chat.speechFlowFor(id) ?: return
         val t0 = System.nanoTime()
         CoroutineScope(Dispatchers.Main).launch {
             val text = reply.toList().joinToString("")

@@ -61,8 +61,23 @@ fun interface PhoneTurns {
     fun run(turnId: Long, input: String, history: List<ChatTurn>): Flow<TurnEvent>
     fun run(turnId: Long, input: String, history: List<ChatTurn>, hosted: Boolean, fromVoice: Boolean): Flow<TurnEvent> =
         run(turnId, input, history)
-    fun run(turnId: Long, input: String, history: List<ChatTurn>, hosted: Boolean, fromVoice: Boolean, parse: Boolean): Flow<TurnEvent> =
-        run(turnId, input, history, hosted, fromVoice)
+    fun run(
+        turnId: Long,
+        input: String,
+        history: List<ChatTurn>,
+        hosted: Boolean,
+        fromVoice: Boolean,
+        parse: Boolean,
+    ): Flow<TurnEvent> = run(turnId, input, history, hosted, fromVoice)
+    fun run(
+        turnId: Long,
+        input: String,
+        history: List<ChatTurn>,
+        hosted: Boolean,
+        fromVoice: Boolean,
+        parse: Boolean,
+        source: uniffi.nova_ffi.TurnSource?,
+    ): Flow<TurnEvent> = run(turnId, input, history, hosted, fromVoice, parse)
 }
 
 /** What the chat needs from [AgentEngine]; a seam for UI tests and the debug fake engine. */
@@ -72,6 +87,15 @@ interface TurnEngine {
 
     fun run(turnId: Long, input: String, history: List<ChatTurn>, hosted: Boolean, fromVoice: Boolean): Flow<TurnEvent> =
         run(turnId, input, history)
+
+    fun run(
+        turnId: Long,
+        input: String,
+        history: List<ChatTurn>,
+        hosted: Boolean,
+        fromVoice: Boolean,
+        source: uniffi.nova_ffi.TurnSource?,
+    ): Flow<TurnEvent> = run(turnId, input, history, hosted, fromVoice)
 
     /**
      * Like [run], but answers from [attachment]. [isNew]: this message brought it, so it isn't a plain command;
@@ -128,8 +152,17 @@ class AgentEngine(
 
     override fun run(
         turnId: Long, input: String, history: List<ChatTurn>, hosted: Boolean, fromVoice: Boolean,
+    ): Flow<TurnEvent> = run(turnId, input, history, hosted, fromVoice, source = null)
+
+    override fun run(
+        turnId: Long,
+        input: String,
+        history: List<ChatTurn>,
+        hosted: Boolean,
+        fromVoice: Boolean,
+        source: uniffi.nova_ffi.TurnSource?,
     ): Flow<TurnEvent> =
-        timed(turnId, runUntimed(turnId, input, history, phoneBrain, parse = true, hosted = hosted, fromVoice = fromVoice))
+        timed(turnId, runUntimed(turnId, input, history, phoneBrain, parse = true, hosted = hosted, fromVoice = fromVoice, source = source))
 
     override fun runAttachment(
         turnId: Long, input: String, history: List<ChatTurn>, attachment: Attachment, isNew: Boolean,
@@ -166,11 +199,12 @@ class AgentEngine(
         parse: Boolean,
         hosted: Boolean = false,
         fromVoice: Boolean = false,
+        source: uniffi.nova_ffi.TurnSource? = null,
     ): Flow<TurnEvent> = channelFlow {
         val ctx = TurnCtx(turnId)
         register(turnId, ctx)
         try {
-            val work = launch { runPhone(this@channelFlow, ctx, input, history, brain, hosted, fromVoice, parse) }
+            val work = launch { runPhone(this@channelFlow, ctx, input, history, brain, hosted, fromVoice, parse, source) }
             ctx.work = work
             if (ctx.cancelled.get()) work.cancel()
             work.join()
@@ -210,9 +244,10 @@ class AgentEngine(
         hosted: Boolean,
         fromVoice: Boolean,
         parse: Boolean,
+        source: uniffi.nova_ffi.TurnSource?,
     ) {
         try {
-            brain.run(ctx.turnId, input, history, hosted, fromVoice, parse).collect { ev ->
+            brain.run(ctx.turnId, input, history, hosted, fromVoice, parse, source).collect { ev ->
                 when (ev) {
                     is TurnEvent.Done, is TurnEvent.Failed -> sendTerminal(out, ctx, ev)
                     else -> if (!ctx.terminalSent.get()) out.send(ev)

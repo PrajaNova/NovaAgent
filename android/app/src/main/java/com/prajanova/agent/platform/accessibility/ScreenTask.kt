@@ -49,7 +49,7 @@ class ScreenTask(
     @Volatile var lastOk: Boolean = false
         private set
 
-    /** [app] is already opening. [approve] shows a tap-only card in NovaAgent. Returns the reply for the user. */
+    /** [app] is already opening (or already in front). [approve] shows a tap-only card in NovaAgent. Returns the reply for the user. */
     suspend fun run(
         app: String,
         goal: String,
@@ -58,7 +58,8 @@ class ScreenTask(
     ): String {
         lastOk = false
         val target = findApp(app, apps()) ?: return "No app called $app"
-        return run(target, goal, status, approve, inPlace = false)
+        val inPlace = screen.frontPackage() == target.packageName
+        return run(target, goal, status, approve, inPlace = inPlace)
     }
 
     /** Runs in [target], either freshly opened (`inPlace = false`) or already in front (`inPlace = true`). */

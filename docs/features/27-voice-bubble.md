@@ -8,31 +8,21 @@ Whenever NovaAgent is not in front, a small bubble stays on top. The user taps i
 ## Approaches
 - **A. Code only:** instant, but fails on "open the second video".
 - **B. Gemma decides everything:** flexible, but slow for "scroll down" and it picks wrong items.
-- **C. Code first, Gemma for the rest: chosen by the owner, 2026-12-17.**
+- **C. Code first, Gemma for the rest:** chosen 2026-12-17, replaced 2026-12-20.
+- **D. One assistant (`TurnEngine` via `ChatViewModel`):** chosen by the owner, 2026-12-20. The bubble and the chat share one turn loop, one history, one `nova-policy` table, and one chat history on disk.
 
 ## Behaviour
-| Said | Done by |
-|---|---|
-| scroll up/down, go back, go home | code |
-| tap X | code finds the label; several matches get outlines and a spoken "which one?"; no match is spoken |
-| open the second video, tap the last result | code: counts the wide items on screen, top to bottom |
-| what is 12 plus 7, 45 x 6 | code, when a calculator keypad is on screen: clear, the keys, equals; then speaks the display |
-| type X | code, into the selected or only text box |
-| search X | code: search box, or the search button and then the box; then submit; says so when there is no search box |
-| open X | an exact label on screen, else the app with that name |
-| anything else | a skill match goes through the shared turn loop (`AgentEngine.run`, `fromVoice = true`), speaking the final reply; anything else runs `ScreenTask` in the app in front |
-
-- Tap the bubble: talk. Tap while working: stop. Tap while speaking: interrupt. Drag: move. Close only by dragging it onto the ✕ that appears at the bottom while dragging (owner, 2026-12-18); it stays closed until the user next leaves NovaAgent. Voice ("bye") and long press never close it. Screen readers get a "Close bubble" action instead.
-- Simple commands that worked show a tick and stay silent. Questions, answers and failures are spoken.
-- For "which one?", the user says "the second one" or taps the real button.
+- Every spoken bubble command submits through `ChatViewModel.submitFromVoice` with `TurnSource.BUBBLE` into the open chat (or starts a new chat if none is open) and speaks its reply aloud.
+- The model receives `"The app in front is <label>."` in its known context for bubble turns, and screen work in the app in front runs through `use_app` (`ScreenTask` with `inPlace = true` when the target app is already in front, without relaunching it).
+- Tap the bubble: talk. Tap while working: stop. Tap while speaking: interrupt. Drag: move. Close only by dragging it onto the ✕ that appears at the bottom while dragging (owner, 2026-12-18); it stays closed until the user next leaves NovaAgent (resetting to its default position). Voice ("bye") and long press never close it. Screen readers get a "Close bubble" action instead.
 - Hidden inside NovaAgent and in denied apps (payments, banking, permission and system screens).
 
 ## Safety
-- **Rule change (owner, 2026-12-17):** a command to the bubble is permission for ordinary taps, typing and scrolling. The chat's `use_app` card is unchanged.
-- Risky taps (`ScreenTask.needsApproval`) are spoken and need a tap on the tick. A spoken "yes" never approves; "no" cancels; no tap within 25 s means no.
+- **Rule (owner, 2026-12-17 & 2026-12-20):** in `nova-policy`, `decide("use_app", ctx)` with `TurnSource.Bubble` and an untainted turn returns `Run`, because the spoken bubble command is permission for ordinary taps, typing and scrolling in the app in front. Every other source and every tainted turn still ask.
+- Risky taps (`screen_confirm`) and other outward tools show a confirm card on the bubble (tick / cross), backed by `ChatViewModel.onConfirm` / `ChatViewModel.onCancelCard`.
 - After approval the screen is read again: the same item and the same typed text must still be there.
 - Passwords, codes and denied apps are never read or typed into.
-- The microphone is open only after a tap on the bubble, or to hear the answer to a question.
+- The microphone is open only after a tap on the bubble.
 
 ## Not included
 Screenshots for apps without labels, a wake word, typed commands, and the bubble during a chat `use_app` task.
