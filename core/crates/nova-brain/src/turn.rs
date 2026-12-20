@@ -1102,6 +1102,14 @@ fn clean(turns: Vec<LlmTurn>) -> Vec<LlmTurn> {
     merged
 }
 
+fn has_bubble_front_app(config: &TurnConfig) -> bool {
+    config.source == TurnSource::Bubble
+        && config
+            .front_app
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+}
+
 fn fallback_tools(
     now: &str,
     window: i32,
@@ -1112,6 +1120,9 @@ fn fallback_tools(
     let mut names: Vec<&str> = Vec::new();
     if include_schedule {
         names.push("schedule_task");
+    }
+    if has_bubble_front_app(config) {
+        names.push("use_app");
     }
     names.push("open_app");
     names.push("web_search");
@@ -1166,9 +1177,13 @@ fn with_skill_tools(
     config: &TurnConfig,
 ) -> Vec<ToolSpec> {
     let mut specs = Vec::new();
-    for name in skills
-        .iter()
-        .flat_map(|s| s.tools.iter().map(String::as_str))
+    for name in std::iter::once("use_app")
+        .filter(|_| has_bubble_front_app(config))
+        .chain(
+            skills
+                .iter()
+                .flat_map(|s| s.tools.iter().map(String::as_str)),
+        )
         .chain(["use_app", "open_app"])
     {
         if specs.iter().any(|s: &ToolSpec| s.name == name) {
@@ -2487,5 +2502,44 @@ mod tests {
             "I didn't turn Wi-Fi off: it's not allowed."
         );
         assert_eq!(events.last(), Some(&TurnEvent::Done));
+    }
+
+    #[test]
+    fn bubble_turn_with_front_app_offers_use_app_when_no_skill_matches() {
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![Ok(vec!["Scrolling down.".into()])]);
+        let host = FakeHost::new(vec![]);
+        let listener = Arc::new(CollectListener::default());
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut cfg = test_config();
+        cfg.source = TurnSource::Bubble;
+        cfg.front_app = Some("YouTube".into());
+        cfg.skills = vec![Skill {
+            id: "notes".into(),
+            name: "Notes".into(),
+            description: "Save a note".into(),
+            tools: vec!["save_note".into()],
+            body: "Use save_note.".into(),
+            triggers: vec!["note".into()],
+        }];
+
+        brain.run_turn(
+            1,
+            "scroll down".into(),
+            vec![],
+            cfg,
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::clone(&cancel),
+        );
+
+        let reqs = llm.requests.lock().unwrap();
+        assert_eq!(reqs.len(), 1);
+        let offered_names: Vec<&str> = reqs[0].tools.iter().map(|t| t.name.as_str()).collect();
+        assert!(
+            offered_names.contains(&"use_app"),
+            "expected use_app in {offered_names:?}"
+        );
     }
 }

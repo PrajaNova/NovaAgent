@@ -122,7 +122,9 @@ class PhoneBrain(
                     val ktHistory = history.map { it.toKt() }
                     val (notes, unsummarised) = memory?.split(ktHistory) ?: ("" to ktHistory)
                     val baseFacts = memory?.facts(input, maxFactsChars).orEmpty()
-                    val frontLine = frontLabel?.let { "The app in front is $it." }
+                    val frontLine = frontLabel?.let {
+                        "The app in front is $it. To tap, type, scroll or search in it, call use_app with app=$it and task=<what the user asked>."
+                    }
                     val facts = listOfNotNull(frontLine, baseFacts.takeIf { it.isNotBlank() }).joinToString("\n")
                     FfiKnownContext(facts, notes, unsummarised.map { it.toFfi() })
                 }
