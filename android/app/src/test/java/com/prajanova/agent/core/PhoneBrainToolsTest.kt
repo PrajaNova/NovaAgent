@@ -224,24 +224,25 @@ class PhoneBrainToolsTest {
     }
 
     @Test
-    fun deniedCardFeedsTheCancelBack() = runTest {
-        val llm = llm(call("""{"name": "toggle", "arguments": {"setting": "wifi", "state": "off"}}"""), listOf("Okay, left it on."))
+    fun deniedCardEndsTurnWithCodeReply() = runTest {
+        val llm = llm(call("""{"name": "toggle", "arguments": {"setting": "wifi", "state": "off"}}"""), listOf("I have turned off Wi-Fi."))
         val events = runTurn(brain(llm), "turn off wifi") { ToolResult(AgentEngine.USER_CANCELLED, isError = true) }
         settle()
-        assertEquals("Error: ${AgentEngine.USER_CANCELLED}", llm.requests[1].user)
-        assertEquals("Okay, left it on.", events.text())
+        assertEquals(1, llm.requests.size)
+        assertEquals("I didn't do that: you didn't approve it.", events.text())
     }
 
     @Test
-    fun unansweredCardTimesOutAndTheReplyIsClosedSoALateTapCannotRunIt() = runTest {
-        val llm = llm(call("""{"name": "toggle", "arguments": {"setting": "wifi", "state": "off"}}"""), listOf("I didn't change it."))
+    fun unansweredCardTimesOutAndEndsTurnWithCodeReply() = runTest {
+        val llm = llm(call("""{"name": "toggle", "arguments": {"setting": "wifi", "state": "off"}}"""), listOf("I have turned off Wi-Fi."))
         val events = runTurn(brain(llm, toolTimeoutMs = 5_000), "turn off wifi") { null }
         advanceTimeBy(6_000)
         runCurrent()
         val req = events.requests().single()
         assertEquals(ToolResult(AgentEngine.TOOL_TIMED_OUT, isError = true), req.reply.getCompleted())
         settle()
-        assertTrue(llm.requests[1].user.contains(AgentEngine.TOOL_TIMED_OUT))
+        assertEquals(1, llm.requests.size)
+        assertEquals("I didn't do that: you didn't approve it.", events.text())
     }
 
     @Test
@@ -591,7 +592,8 @@ class PhoneBrainToolsTest {
         val refused = llm(use, listOf("Okay, I won't."))
         val after = runTurn(brain(refused, registry = ToolRegistry(), screenTask = task()), "open Nope and tap 5") { ToolResult("User cancelled", isError = true) }
         settle()
-        assertEquals("Okay, I won't.", after.text())
+        assertEquals(1, refused.requests.size)
+        assertEquals("I didn't do that: you didn't approve it.", after.text())
     }
 
     // ---- Minor fixes ----
@@ -640,7 +642,8 @@ class PhoneBrainToolsTest {
         assertTrue("backstop expired", req.reply.isCompleted)
         assertEquals(ToolResult(AgentEngine.TOOL_TIMED_OUT, isError = true), req.reply.getCompleted())
         settle()
-        assertTrue(llm.requests[1].user.contains(AgentEngine.TOOL_TIMED_OUT))
+        assertEquals(1, llm.requests.size)
+        assertEquals("I didn't do that: you didn't approve it.", events.text())
     }
 
     @Test

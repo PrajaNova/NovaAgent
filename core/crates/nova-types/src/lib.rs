@@ -185,11 +185,23 @@ pub enum LlmError {
     },
 }
 
+/// Outcome of running one tool step on the host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ToolOutcome {
+    #[default]
+    Completed,
+    Declined,
+    TimedOut,
+    Refused,
+}
+
 /// Result of running one tool step on the host.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ToolResult {
     pub text: String,
     pub is_error: bool,
+    pub outcome: ToolOutcome,
+    pub description: Option<String>,
 }
 
 /// Optional button on a failed turn's card.

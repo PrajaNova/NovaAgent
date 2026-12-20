@@ -826,10 +826,31 @@ impl From<FfiLlmError> for nova_types::LlmError {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum ToolOutcome {
+    Completed,
+    Declined,
+    TimedOut,
+    Refused,
+}
+
+impl From<ToolOutcome> for nova_types::ToolOutcome {
+    fn from(v: ToolOutcome) -> Self {
+        match v {
+            ToolOutcome::Completed => Self::Completed,
+            ToolOutcome::Declined => Self::Declined,
+            ToolOutcome::TimedOut => Self::TimedOut,
+            ToolOutcome::Refused => Self::Refused,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ToolResult {
     pub text: String,
     pub is_error: bool,
+    pub outcome: ToolOutcome,
+    pub description: Option<String>,
 }
 
 impl From<ToolResult> for nova_types::ToolResult {
@@ -837,6 +858,8 @@ impl From<ToolResult> for nova_types::ToolResult {
         Self {
             text: v.text,
             is_error: v.is_error,
+            outcome: v.outcome.into(),
+            description: v.description,
         }
     }
 }

@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use nova_policy::{decide, taints_turn};
 use nova_types::{
     AppSearchItem, ChatTurn, Decision, LlmError, LlmOptions, LlmRequest, LlmRole, LlmTurn, Skill,
-    ToolCall, ToolResult, ToolSpec, TurnAction, TurnContext, TurnEvent, TurnSource,
+    ToolCall, ToolOutcome, ToolResult, ToolSpec, TurnAction, TurnContext, TurnEvent, TurnSource,
 };
 use regex::Regex;
 
@@ -816,6 +816,12 @@ fn execute_validated_call(
             target_app: call.args.get("app").cloned(),
         },
     );
+    if decision == Decision::Refuse {
+        let reply = cancelled_tool_reply(ToolOutcome::Refused, None, Some(&call.tool));
+        state.say(ctx, &reply);
+        state.final_event = Some(TurnEvent::Done);
+        return None;
+    }
     let confirm = decision != Decision::Run;
     let normalized = tool_registry::normalize(&ctx.config.specs, call);
     let r = ctx.host.run_step(ctx.turn_id, normalized, confirm);
@@ -823,6 +829,12 @@ fn execute_validated_call(
         return None;
     }
     state.ran_tool = true;
+    if r.outcome != ToolOutcome::Completed {
+        let reply = cancelled_tool_reply(r.outcome, r.description.as_deref(), Some(&call.tool));
+        state.say(ctx, &reply);
+        state.final_event = Some(TurnEvent::Done);
+        return None;
+    }
 
     if call.tool == "use_app" && !r.is_error {
         if let (Some(app), Some(goal)) = (call.args.get("app"), call.args.get("task")) {
@@ -894,6 +906,41 @@ fn execute_validated_call(
     } else {
         r.text
     })
+}
+
+fn lower_first(s: &str) -> String {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_uppercase() => {
+            format!("{}{}", c.to_ascii_lowercase(), chars.as_str())
+        }
+        _ => s.to_string(),
+    }
+}
+
+fn cancelled_tool_reply(
+    outcome: ToolOutcome,
+    description: Option<&str>,
+    tool: Option<&str>,
+) -> String {
+    let action = description
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(lower_first);
+    match outcome {
+        ToolOutcome::Declined | ToolOutcome::TimedOut => match action {
+            Some(a) => format!("I didn't {a}: you didn't approve it."),
+            None => "I didn't do that: you didn't approve it.".to_string(),
+        },
+        ToolOutcome::Refused => match action {
+            Some(a) => format!("I didn't {a}: it's not allowed."),
+            None => match tool.map(str::trim).filter(|s| !s.is_empty()) {
+                Some(t) => format!("I didn't run {t}: it's not allowed."),
+                None => "I didn't do that: it's not allowed.".to_string(),
+            },
+        },
+        ToolOutcome::Completed => String::new(),
+    }
 }
 
 struct StreamState {
@@ -1473,6 +1520,7 @@ mod tests {
                 .unwrap_or_else(|| ToolResult {
                     text: "ok".to_string(),
                     is_error: false,
+                    ..Default::default()
                 })
         }
         fn run_screen_task(
@@ -1553,6 +1601,7 @@ mod tests {
         let host = FakeHost::new(vec![ToolResult {
             text: "Battery 80%".into(),
             is_error: false,
+            ..Default::default()
         }]);
         let listener = Arc::new(CollectListener::default());
         let cancel = Arc::new(AtomicBool::new(false));
@@ -1592,6 +1641,7 @@ mod tests {
         let host = FakeHost::new(vec![ToolResult {
             text: "Sent".into(),
             is_error: false,
+            ..Default::default()
         }]);
         let listener = Arc::new(CollectListener::default());
         let cancel = Arc::new(AtomicBool::new(false));
@@ -1609,13 +1659,12 @@ mod tests {
         assert_eq!(text_of(&listener.events.lock().unwrap()), "Sent.");
 
         // Cancel
-        let llm2 = ScriptedLlm::new(vec![
-            Ok(vec![call_chunk.into()]),
-            Ok(vec!["Okay, cancelled.".into()]),
-        ]);
+        let llm2 = ScriptedLlm::new(vec![Ok(vec![call_chunk.into()]), Ok(vec!["Sent!".into()])]);
         let host2 = FakeHost::new(vec![ToolResult {
             text: "User cancelled".into(),
             is_error: true,
+            outcome: ToolOutcome::Declined,
+            description: Some("Email Mom: hi".into()),
         }]);
         let listener2 = Arc::new(CollectListener::default());
         brain.run_turn(
@@ -1629,10 +1678,13 @@ mod tests {
             Arc::clone(&cancel),
         );
         assert!(host2.step_calls.lock().unwrap()[0].1);
+        assert_eq!(llm2.requests.lock().unwrap().len(), 1);
+        let events2 = listener2.events.lock().unwrap();
         assert_eq!(
-            llm2.requests.lock().unwrap()[1].user,
-            "Error: User cancelled"
+            text_of(&events2),
+            "I didn't email Mom: hi: you didn't approve it."
         );
+        assert_eq!(events2.last(), Some(&TurnEvent::Done));
     }
 
     #[test]
@@ -1651,10 +1703,12 @@ mod tests {
             ToolResult {
                 text: "file contents".into(),
                 is_error: false,
+                ..Default::default()
             },
             ToolResult {
                 text: "Alarm set".into(),
                 is_error: false,
+                ..Default::default()
             },
         ]);
         let listener = Arc::new(CollectListener::default());
@@ -1909,6 +1963,7 @@ mod tests {
         let host = FakeHost::new(vec![ToolResult {
             text: "1. Find it.".into(),
             is_error: false,
+            ..Default::default()
         }]);
         let listener = Arc::new(CollectListener::default());
 
@@ -2105,6 +2160,7 @@ mod tests {
         let host = FakeHost::new(vec![ToolResult {
             text: "Flashlight on".into(),
             is_error: false,
+            ..Default::default()
         }]);
         let listener = Arc::new(CollectListener::default());
         let history = vec![
@@ -2172,6 +2228,7 @@ mod tests {
         let host = FakeHost::new(vec![ToolResult {
             text: "Flashlight on".into(),
             is_error: false,
+            ..Default::default()
         }]);
         let listener = Arc::new(CollectListener::default());
         let history = vec![
@@ -2220,6 +2277,7 @@ mod tests {
         let host = FakeHost::new(vec![ToolResult {
             text: "Results".into(),
             is_error: false,
+            ..Default::default()
         }]);
         let listener = Arc::new(CollectListener::default());
         let history = vec![
@@ -2323,6 +2381,7 @@ mod tests {
         let host = FakeHost::new(vec![ToolResult {
             text: "secret note".into(),
             is_error: false,
+            ..Default::default()
         }]);
         let listener = Arc::new(CollectListener::default());
 
@@ -2356,5 +2415,77 @@ mod tests {
         assert!(tainted_idx < text_idx);
         assert_eq!(text_of(&events), "Your file says ");
         assert!(!events.iter().any(|e| matches!(e, TurnEvent::Done)));
+    }
+
+    #[test]
+    fn timed_out_tool_ends_turn_with_code_reply_and_blocks_model_reply() {
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc("toggle", r#"{"setting":"wifi","on":"false"}"#)]),
+            Ok(vec!["I have turned off Wi-Fi.".into()]),
+        ]);
+        let host = FakeHost::new(vec![ToolResult {
+            text: "Timed out waiting for the user".into(),
+            is_error: true,
+            outcome: ToolOutcome::TimedOut,
+            description: Some("Turn Wi-Fi off".into()),
+        }]);
+        let listener = Arc::new(CollectListener::default());
+        let cancel = Arc::new(AtomicBool::new(false));
+
+        brain.run_turn(
+            1,
+            "turn off wifi".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::clone(&cancel),
+        );
+
+        assert_eq!(llm.requests.lock().unwrap().len(), 1);
+        let events = listener.events.lock().unwrap();
+        assert_eq!(
+            text_of(&events),
+            "I didn't turn Wi-Fi off: you didn't approve it."
+        );
+        assert_eq!(events.last(), Some(&TurnEvent::Done));
+    }
+
+    #[test]
+    fn refused_tool_ends_turn_with_code_reply_and_blocks_model_reply() {
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc("toggle", r#"{"setting":"wifi","on":"false"}"#)]),
+            Ok(vec!["I have turned off Wi-Fi.".into()]),
+        ]);
+        let host = FakeHost::new(vec![ToolResult {
+            text: "Refused".into(),
+            is_error: true,
+            outcome: ToolOutcome::Refused,
+            description: Some("Turn Wi-Fi off".into()),
+        }]);
+        let listener = Arc::new(CollectListener::default());
+        let cancel = Arc::new(AtomicBool::new(false));
+
+        brain.run_turn(
+            1,
+            "turn off wifi".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::clone(&cancel),
+        );
+
+        assert_eq!(llm.requests.lock().unwrap().len(), 1);
+        let events = listener.events.lock().unwrap();
+        assert_eq!(
+            text_of(&events),
+            "I didn't turn Wi-Fi off: it's not allowed."
+        );
+        assert_eq!(events.last(), Some(&TurnEvent::Done));
     }
 }

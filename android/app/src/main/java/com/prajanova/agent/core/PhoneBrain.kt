@@ -3,6 +3,7 @@ package com.prajanova.agent.core
 import java.time.LocalDateTime
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
@@ -18,6 +19,7 @@ import uniffi.nova_ffi.FfiHostedConfig
 import uniffi.nova_ffi.KnownContext as FfiKnownContext
 import uniffi.nova_ffi.LlmOptions as FfiLlmOptions
 import uniffi.nova_ffi.PhoneHost as FfiPhoneHost
+import uniffi.nova_ffi.ToolOutcome as FfiToolOutcome
 import uniffi.nova_ffi.ToolResult as FfiToolResult
 import uniffi.nova_ffi.TurnAction as FfiTurnAction
 import uniffi.nova_ffi.TurnBrain as RustTurnBrain
@@ -125,10 +127,17 @@ class PhoneBrain(
                     FfiKnownContext(facts, notes, unsummarised.map { it.toFfi() })
                 }
             override fun runStep(turnId: Long, call: uniffi.nova_ffi.ToolCall, requireConfirm: Boolean): FfiToolResult {
+                val stepDesc = AtomicReference<String?>(null)
                 val r = runOnCaller({ ToolResult(AgentEngine.USER_CANCELLED, isError = true) }) {
-                    runTool(events, turnId, call.toKt(), requireConfirm)
+                    runTool(events, turnId, call.toKt(), requireConfirm) { stepDesc.set(it) }
                 }
-                return FfiToolResult(r.text, r.isError)
+                val outcome = when {
+                    !r.isError -> FfiToolOutcome.COMPLETED
+                    r.text == AgentEngine.TOOL_TIMED_OUT -> FfiToolOutcome.TIMED_OUT
+                    r.text == AgentEngine.USER_CANCELLED -> FfiToolOutcome.DECLINED
+                    else -> FfiToolOutcome.COMPLETED
+                }
+                return FfiToolResult(r.text, r.isError, outcome, stepDesc.get())
             }
             override fun runScreenTask(turnId: Long, app: String, goal: String): FfiToolResult? {
                 val task = screenTask ?: return null
@@ -139,7 +148,7 @@ class PhoneBrain(
                         status = { events.trySend(TurnEvent.Status(it)) },
                         approve = { !runTool(events, turnId, ToolCall("screen_confirm", mapOf("what" to it)), true).isError },
                     )
-                    FfiToolResult(text, !task.lastOk)
+                    FfiToolResult(text, !task.lastOk, FfiToolOutcome.COMPLETED, null)
                 }
             }
             override fun afterTurn(input: String, history: List<FfiChatTurn>, maxTurns: Int) {
@@ -215,11 +224,12 @@ class PhoneBrain(
         turnId: Long,
         call: ToolCall,
         requireConfirm: Boolean,
+        onDescription: ((String) -> Unit)? = null,
     ): ToolResult {
         val reply = CompletableDeferred<ToolResult>()
         val accepted = CompletableDeferred<Unit>()
         try {
-            out.send(TurnEvent.ToolRequest(turnId, call, reply, requireConfirm, accepted, decidedByCore = true))
+            out.send(TurnEvent.ToolRequest(turnId, call, reply, requireConfirm, accepted, decidedByCore = true, onDescription = onDescription))
             withTimeoutOrNull(toolTimeoutMs) {
                 select<Unit> {
                     reply.onAwait {}
