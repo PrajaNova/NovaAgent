@@ -365,15 +365,36 @@ pub(crate) fn any_trigger(text: &str) -> bool {
     ALL_TOOL_NAMES.iter().any(|n| matches_trigger(n, text))
 }
 
-/// Splits `text` at `JOINER_RE` matches when both the segment since the last cut and the rest match a tool trigger,
-/// unless the segment since the last cut is a bare app opener (e.g. "open YouTube").
+/// Tools whose work happens inside the app just opened, so "open X and <this>" stays one request.
+const IN_APP_TOOLS: &[&str] = &[
+    "open_app",
+    "use_app",
+    "open_link",
+    "media",
+    "web_search",
+    "navigate",
+    "message",
+    "send_email",
+];
+
+/// True when `clause` asks for a tool that runs outside any app (timer, brightness, flashlight…).
+fn needs_own_task(clause: &str) -> bool {
+    ALL_TOOL_NAMES
+        .iter()
+        .any(|n| !IN_APP_TOOLS.contains(n) && matches_trigger(n, clause))
+}
+
+/// Splits `text` at `JOINER_RE` matches when both the segment since the last cut and the rest match a tool trigger.
+/// After a bare app opener (e.g. "open YouTube") it splits only when the next clause needs its own task.
 pub fn split_parts(text: &str) -> Vec<String> {
     let mut parts = Vec::new();
     let mut start = 0;
     for m in JOINER_RE.find_iter(text) {
         let left = &text[start..m.start()];
         let right = &text[m.end()..];
-        if !BARE_APP_OPENER_RE.is_match(left) && any_trigger(left) && any_trigger(right) {
+        let next_clause = JOINER_RE.find(right).map_or(right, |j| &right[..j.start()]);
+        let keep_with_opener = BARE_APP_OPENER_RE.is_match(left) && !needs_own_task(next_clause);
+        if !keep_with_opener && any_trigger(left) && any_trigger(right) {
             let trimmed = left.trim().trim_end_matches(',').trim();
             if !trimmed.is_empty() {
                 parts.push(trimmed.to_string());
@@ -683,6 +704,10 @@ mod tests {
         assert_eq!(
             split_parts("open Nope and tap 5"),
             vec!["open Nope and tap 5"]
+        );
+        assert_eq!(
+            split_parts("open calculator and then set brightness to 60 percent and then set a 2 minute timer"),
+            vec!["open calculator", "set brightness to 60 percent", "set a 2 minute timer"]
         );
     }
 }

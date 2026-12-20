@@ -370,7 +370,9 @@ class ChatViewModel(
                 val from = attachmentTurns[turnId]
                 val events = if (from == null) engine.run(turnId, input, history, hosted = hosted, fromVoice = fromVoice)
                 else engine.runAttachment(turnId, input, historyAbout(from.attachment, turnId), from.attachment, from.isNew)
-                events.collect { ev -> onTurnEvent(turnId, input, ev) }
+                events.collect { ev ->
+                    if (ev is TurnEvent.TaskStarted) startTaskMessage(turnId, input, fromVoice) else onTurnEvent(turnId, input, ev)
+                }
             } finally {
                 // Not if a retry already replaced this turn's job.
                 val current = turnJobs[turnId]
@@ -380,6 +382,20 @@ class ChatViewModel(
                 }
             }
         }
+    }
+
+    /** Ends the current task's message and starts a new one; the first task reuses the empty card. */
+    private suspend fun startTaskMessage(turnId: Long, input: String, fromVoice: Boolean) {
+        val card = chat.agentCard(turnId)
+        val hasText = !markdown.bufferedText(turnId).isNullOrBlank() || (card as? AgentCard.Stream)?.text?.isNotBlank() == true
+        if (!hasText) return
+        val tainted = turnId in taintedTurns
+        onTurnEvent(turnId, input, TurnEvent.Done)
+        // ponytail: the moved message has no user line, so Retry on it does nothing; fine until someone asks.
+        chat.splitAgentCard(turnId, nextTurnId++, AgentCard.Working(THINKING_TEXT, canStop = true))
+        if (tainted) taintedTurns += turnId
+        voice.open(turnId)
+        voice.announce(turnId, fromVoice)
     }
 
     /** Replaces this turn's job. LAZY so the map holds it before the body runs (Main.immediate). */
@@ -423,6 +439,7 @@ class ChatViewModel(
                 }
             }
             is TurnEvent.ToolRequest -> cards.onToolRequest(turnId, input, ev)
+            is TurnEvent.TaskStarted -> Unit // handled in runTurn
             is TurnEvent.ReplyTainted -> {
                 taintedTurns += turnId
             }

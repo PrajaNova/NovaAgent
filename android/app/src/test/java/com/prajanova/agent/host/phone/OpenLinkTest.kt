@@ -21,6 +21,11 @@ class OpenLinkTest {
         assertNull(OpenLink.clean("https://wa.me/1 and then"))
     }
 
+    @Test fun encodesSpacesInTheQuery() {
+        assertEquals("https://www.youtube.com/results?search_query=Hollywood+Sound", OpenLink.clean("https://www.youtube.com/results?search_query=Hollywood Sound"))
+        assertNull(OpenLink.clean("https://evil.com ?x=youtube.com"))
+    }
+
     @Test fun refusesOtherHostsSchemesAndTricks() {
         assertNull(OpenLink.clean("https://evil.com/youtube.com"))
         assertNull(OpenLink.clean("https://youtube.com.evil.com/x"))

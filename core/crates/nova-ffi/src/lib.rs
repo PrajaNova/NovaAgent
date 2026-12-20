@@ -871,6 +871,9 @@ pub enum TurnEvent {
     Status {
         text: String,
     },
+    TaskStarted {
+        task: String,
+    },
     TextDelta {
         text: String,
     },
@@ -890,6 +893,7 @@ impl From<nova_types::TurnEvent> for TurnEvent {
     fn from(v: nova_types::TurnEvent) -> Self {
         match v {
             nova_types::TurnEvent::Status { text } => Self::Status { text },
+            nova_types::TurnEvent::TaskStarted { task } => Self::TaskStarted { task },
             nova_types::TurnEvent::TextDelta { text } => Self::TextDelta { text },
             nova_types::TurnEvent::LocalOutcome { calls } => Self::LocalOutcome {
                 calls: calls.into_iter().map(Into::into).collect(),
@@ -1007,7 +1011,7 @@ pub trait PhoneHost: Send + Sync {
         max_facts_chars: i32,
     ) -> KnownContext;
     fn run_step(&self, turn_id: i64, call: ToolCall, require_confirm: bool) -> ToolResult;
-    fn run_screen_task(&self, turn_id: i64, app: String, goal: String) -> Option<String>;
+    fn run_screen_task(&self, turn_id: i64, app: String, goal: String) -> Option<ToolResult>;
     fn after_turn(&self, input: String, history: Vec<ChatTurn>, max_turns: i32);
     fn trace(&self, msg: String);
 }
@@ -1135,8 +1139,13 @@ impl nova_brain::turn::PhoneHost for HostAdapter {
             .run_step(turn_id, call.into(), require_confirm)
             .into()
     }
-    fn run_screen_task(&self, turn_id: i64, app: String, goal: String) -> Option<String> {
-        self.0.run_screen_task(turn_id, app, goal)
+    fn run_screen_task(
+        &self,
+        turn_id: i64,
+        app: String,
+        goal: String,
+    ) -> Option<nova_types::ToolResult> {
+        self.0.run_screen_task(turn_id, app, goal).map(Into::into)
     }
     fn after_turn(&self, input: String, history: Vec<nova_types::ChatTurn>, max_turns: i32) {
         self.0.after_turn(

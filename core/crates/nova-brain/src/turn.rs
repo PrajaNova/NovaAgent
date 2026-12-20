@@ -100,7 +100,8 @@ pub trait PhoneHost: Send + Sync {
         max_facts_chars: i32,
     ) -> KnownContext;
     fn run_step(&self, turn_id: i64, call: ToolCall, require_confirm: bool) -> ToolResult;
-    fn run_screen_task(&self, turn_id: i64, app: String, goal: String) -> Option<String>;
+    /// `is_error` is true when the screen task did not finish its goal.
+    fn run_screen_task(&self, turn_id: i64, app: String, goal: String) -> Option<ToolResult>;
     fn after_turn(&self, input: String, history: Vec<ChatTurn>, max_turns: i32);
     fn trace(&self, msg: String);
 }
@@ -856,7 +857,7 @@ fn execute_validated_call(
                     return None;
                 }
                 state.mark_tainted(ctx);
-                state.say(ctx, &screen_reply);
+                state.say(ctx, &screen_reply.text);
                 state.final_event = Some(TurnEvent::Done);
                 return None;
             }
@@ -1484,7 +1485,12 @@ mod tests {
                     is_error: false,
                 })
         }
-        fn run_screen_task(&self, _turn_id: i64, _app: String, _goal: String) -> Option<String> {
+        fn run_screen_task(
+            &self,
+            _turn_id: i64,
+            _app: String,
+            _goal: String,
+        ) -> Option<ToolResult> {
             None
         }
         fn after_turn(&self, input: String, _history: Vec<ChatTurn>, _max_turns: i32) {
@@ -1905,6 +1911,17 @@ mod tests {
             .collect();
         assert!(statuses.contains(&"Task 1 of 2: please turn on the torch"));
         assert!(statuses.contains(&"Task 2 of 2: start a 5 minute timer"));
+        let started: Vec<&str> = events
+            .iter()
+            .filter_map(|e| match e {
+                TurnEvent::TaskStarted { task } => Some(task.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            started,
+            ["please turn on the torch", "start a 5 minute timer"]
+        );
 
         let reply = text_of(&events);
         assert!(
@@ -2010,6 +2027,51 @@ mod tests {
             "reply: {reply}"
         );
         assert_eq!(events.last(), Some(&TurnEvent::Done));
+    }
+
+    #[test]
+    fn task_fails_when_its_last_step_failed_after_an_earlier_success() {
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc(
+                "display_sound",
+                r#"{"action":"volume_set","level":"30"}"#,
+            )]),
+            Ok(vec![tc(
+                "display_sound",
+                r#"{"action":"volume_set","level":"40"}"#,
+            )]),
+            Ok(vec!["All done.".into()]),
+        ]);
+        let host = FakeHost::new(vec![
+            ToolResult {
+                text: "Approved".into(),
+                is_error: false,
+            },
+            ToolResult {
+                text: "Media volume at 30%".into(),
+                is_error: false,
+            },
+            ToolResult {
+                text: "Error: not allowed".into(),
+                is_error: true,
+            },
+        ]);
+        let listener = Arc::new(CollectListener::default());
+
+        brain.run_turn(
+            1,
+            "set volume to 30% and then turn on the torch".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let reply = text_of(&listener.events.lock().unwrap());
+        assert!(reply.contains("✗ set volume to 30%"), "reply: {reply}");
     }
 
     #[test]
@@ -2172,11 +2234,26 @@ mod tests {
         let llm = ScriptedLlm::new(vec![Ok(vec!["Ok.".into()])]);
         let host = FakeHost::new(vec![]);
         let listener = Arc::new(CollectListener::default());
-        let seven_parts = "please turn on the torch and then set an alarm and then check battery and then read my notes and then check weather and then turn on wifi and then set a timer";
+        let seven = [
+            "please turn on the torch",
+            "set an alarm",
+            "check battery",
+            "read my notes",
+            "check weather",
+            "turn on wifi",
+            "set a timer",
+        ];
+        let too_many = seven
+            .iter()
+            .cycle()
+            .take(task_list::MAX_TASKS + 1)
+            .copied()
+            .collect::<Vec<_>>()
+            .join(" and then ");
 
         brain.run_turn(
             1,
-            seven_parts.into(),
+            too_many,
             vec![],
             test_config(),
             &host,
@@ -2346,7 +2423,7 @@ mod tests {
                     is_error: true,
                 }
             }
-            fn run_screen_task(&self, _: i64, _: String, _: String) -> Option<String> {
+            fn run_screen_task(&self, _: i64, _: String, _: String) -> Option<ToolResult> {
                 None
             }
             fn after_turn(&self, _: String, _: Vec<ChatTurn>, _: i32) {}

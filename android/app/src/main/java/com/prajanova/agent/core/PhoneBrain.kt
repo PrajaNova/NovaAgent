@@ -131,15 +131,16 @@ class PhoneBrain(
                 }
                 return FfiToolResult(r.text, r.isError)
             }
-            override fun runScreenTask(turnId: Long, app: String, goal: String): String? {
+            override fun runScreenTask(turnId: Long, app: String, goal: String): FfiToolResult? {
                 val task = screenTask ?: return null
                 return runOnCaller({ null }) {
-                    task.run(
+                    val text = task.run(
                         app = app,
                         goal = goal,
                         status = { events.trySend(TurnEvent.Status(it)) },
                         approve = { !runTool(events, turnId, ToolCall("screen_confirm", mapOf("what" to it)), true).isError },
                     )
+                    FfiToolResult(text, !task.lastOk)
                 }
             }
             override fun afterTurn(input: String, history: List<FfiChatTurn>, maxTurns: Int) {
@@ -287,6 +288,7 @@ private fun FfiChatTurn.toKt(): ChatTurn = ChatTurn(fromUser, text, tainted, fro
 private fun FfiTurnEvent.toKt(): TurnEvent = when (this) {
     is FfiTurnEvent.Status -> TurnEvent.Status(text)
     is FfiTurnEvent.TextDelta -> TurnEvent.TextDelta(text)
+    is FfiTurnEvent.TaskStarted -> TurnEvent.TaskStarted(task)
     is FfiTurnEvent.LocalOutcome -> TurnEvent.LocalOutcome(AgentOutcome.Actions(calls.map { it.toKt() }, Source.LOCAL))
     is FfiTurnEvent.ReplyTainted -> TurnEvent.ReplyTainted
     is FfiTurnEvent.Done -> TurnEvent.Done

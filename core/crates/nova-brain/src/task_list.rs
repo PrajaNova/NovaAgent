@@ -9,6 +9,8 @@ use crate::turn::{
 };
 
 pub const MAX_TASKS: usize = 6;
+/// Finished tasks a sub-turn sees, so long lists fit the small model's context.
+pub const MAX_TASK_HISTORY: usize = 3;
 pub const MAX_TASK_CHARS: usize = 120;
 pub const MAX_TASK_RESULT_CHARS: usize = 300;
 
@@ -71,7 +73,7 @@ impl TaskListener {
 impl TurnListener for TaskListener {
     fn on_event(&self, event: TurnEvent) {
         match event {
-            TurnEvent::Status { .. } => self.parent.on_event(event),
+            TurnEvent::Status { .. } | TurnEvent::TaskStarted { .. } => self.parent.on_event(event),
             TurnEvent::TextDelta { text } => {
                 self.buf.lock().unwrap().push_str(&text);
             }
@@ -137,6 +139,8 @@ impl PhoneHost for TaskHost<'_> {
             self.tainted.store(true, Ordering::Release);
         }
         if res.is_error {
+            // A task counts as done only when its last step worked.
+            self.succeeded.store(false, Ordering::Release);
             if !self.cancel.load(Ordering::Acquire)
                 && (res.text == "User cancelled" || res.text == "Timed out waiting for the user")
             {
@@ -148,12 +152,12 @@ impl PhoneHost for TaskHost<'_> {
         }
         res
     }
-    fn run_screen_task(&self, turn_id: i64, app: String, goal: String) -> Option<String> {
+    fn run_screen_task(&self, turn_id: i64, app: String, goal: String) -> Option<ToolResult> {
         let out = self.inner.run_screen_task(turn_id, app, goal);
-        if let Some(ref s) = out {
+        if let Some(ref r) = out {
             self.tainted.store(true, Ordering::Release);
-            self.succeeded.store(true, Ordering::Release);
-            *self.last_result.lock().unwrap() = s.clone();
+            self.succeeded.store(!r.is_error, Ordering::Release);
+            *self.last_result.lock().unwrap() = r.text.clone();
         }
         out
     }
@@ -223,6 +227,7 @@ pub fn run_task_list(
         if cancel.load(Ordering::Acquire) {
             return;
         }
+        listener.on_event(TurnEvent::TaskStarted { task: task.clone() });
         listener.on_event(TurnEvent::Status {
             text: format!("Task {} of {}: {task}", i + 1, tasks.len()),
         });
@@ -234,6 +239,7 @@ pub fn run_task_list(
         sub_config.learns = false;
 
         let sub_history: Vec<ChatTurn> = finished
+            [finished.len().saturating_sub(MAX_TASK_HISTORY)..]
             .iter()
             .flat_map(|(t, res)| {
                 let capped: String = res.chars().take(MAX_TASK_RESULT_CHARS).collect();

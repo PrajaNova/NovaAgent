@@ -202,6 +202,10 @@ pub enum TurnEvent {
     Status {
         text: String,
     },
+    /// A task of a task list starts; the chat shows each task's reply as its own message.
+    TaskStarted {
+        task: String,
+    },
     TextDelta {
         text: String,
     },

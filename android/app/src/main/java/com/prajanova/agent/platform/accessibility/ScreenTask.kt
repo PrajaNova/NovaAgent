@@ -42,6 +42,13 @@ class ScreenTask(
     private val options: suspend () -> LlmOptions,
     private val trace: (String) -> Unit = {},
 ) {
+    /**
+     * True when the last [run] finished its goal.
+     * ponytail: one field, not a result type, because only one screen task can drive the screen at a time.
+     */
+    @Volatile var lastOk: Boolean = false
+        private set
+
     /** [app] is already opening. [approve] shows a tap-only card in NovaAgent. Returns the reply for the user. */
     suspend fun run(
         app: String,
@@ -49,6 +56,7 @@ class ScreenTask(
         status: suspend (String) -> Unit,
         approve: suspend (String) -> Boolean,
     ): String {
+        lastOk = false
         val target = findApp(app, apps()) ?: return "No app called $app"
         return run(target, goal, status, approve, inPlace = false)
     }
@@ -61,6 +69,7 @@ class ScreenTask(
         approve: suspend (String) -> Boolean,
         inPlace: Boolean = true,
     ): String {
+        lastOk = false
         val done = ArrayList<String>()
         val result = try {
             steps(target, goal, done, status, approve, inPlace)
@@ -75,13 +84,14 @@ class ScreenTask(
             }
             End(msg)
         }
+        lastOk = result.ok
         // NovaAgent is the home screen: Home shows the answer. Someone who left the app themselves isn't pulled back.
         if (!inPlace && result.goHome) screen.press("home")
         val steps = if (done.isEmpty()) "I didn't change anything in ${target.label}." else "Steps in ${target.label}: ${done.joinToString(", ")}."
         return "${result.text}\n$steps"
     }
 
-    private class End(val text: String, val goHome: Boolean = true)
+    private class End(val text: String, val goHome: Boolean = true, val ok: Boolean = false)
 
     private suspend fun steps(
         target: AppEntry,
@@ -123,8 +133,10 @@ class ScreenTask(
             }
             if (call.tool == "finish") {
                 val answer = call.args["answer"].orEmpty().trim()
+                val finished = call.args["done"].equals("yes", ignoreCase = true) && !lastFailed
                 return End(
                     goHome = inFront,
+                    ok = finished,
                     text = when {
                         !call.args["done"].equals("yes", ignoreCase = true) -> "I couldn't finish. $answer"
                         lastFailed -> "I'm not sure this worked, because the last step failed. $answer"

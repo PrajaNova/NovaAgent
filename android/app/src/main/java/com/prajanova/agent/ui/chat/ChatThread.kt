@@ -116,6 +116,23 @@ internal class ChatThread(
         onCardSet(turnId, shown)
     }
 
+    /**
+     * Moves the finished card of [turnId] to [newId] and adds [next] for [turnId] at the end, so each task of a
+     * task list gets its own message while the engine, Stop and tool cards keep using [turnId].
+     */
+    fun splitAgentCard(turnId: Long, newId: Long, next: AgentCard) {
+        local.update { l ->
+            val idx = findAgentIndex(l.thread, turnId)
+            if (idx < 0) return@update l
+            val old = l.thread[idx] as ThreadItem.AgentItem
+            val nextThread = l.thread.toMutableList().apply {
+                this[idx] = old.copy(turnId = newId)
+                add(ThreadItem.AgentItem(turnId, next))
+            }
+            l.copy(thread = nextThread)
+        }
+    }
+
     fun scheduleDoneCollapse(turnId: Long, card: AgentCard) {
         if (card !is AgentCard.Done || card.collapsed) return
         dismissJobs.remove(turnId)?.cancel()
