@@ -21,6 +21,8 @@ export const config: WebdriverIO.Config = {
       'appium:forceAppLaunch': true,
       'appium:shouldTerminateApp': true,
       'appium:autoGrantPermissions': false,
+      // Keep NovaAgent's accessibility service on: UiAutomator2 suppresses other services by default.
+      'appium:disableSuppressAccessibilityService': true,
     },
   ],
   onPrepare() {

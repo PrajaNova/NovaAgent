@@ -48,5 +48,6 @@ npm run prepare:android
 - Add one `*.spec.ts` file per feature under `specs/android/`.
 - Start it with `before(ensureOnboarded);`: each spec file gets a fresh session with the app restarted, and files may run in any order after `smoke.spec.ts`.
 - Reuse `byText`, `byExactText`, `byDesc`, `tapIfPresent`, `openMarketplace` and `allowPermissionIfAsked` from `specs/android/helpers.ts`.
+- Use `say()` from `specs/android/helpers.ts` for voice-bubble specs (requires a debug build with `BubbleSayReceiver`).
 - The app is cleared once per run, not per file: a spec that changes state (installs, settings) must undo it or not rely on it.
 - Never tap **Allow**, **Always**, or **Do it** on app action confirms—tap **Deny** or **Cancel** only. **Allow** is only for Android runtime permission dialogs (`allowPermissionIfAsked`).

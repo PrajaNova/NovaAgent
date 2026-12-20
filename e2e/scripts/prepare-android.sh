@@ -52,9 +52,23 @@ else
 fi
 
 echo "Using device: $SERIAL"
+if [[ -z "$(adb -s "$SERIAL" shell pm path com.google.android.youtube 2>/dev/null | tr -d '\r')" ]]; then
+  echo "YouTube (com.google.android.youtube) is not installed on $SERIAL." >&2
+  exit 1
+fi
 adb -s "$SERIAL" install -r "$APK_PATH"
 adb -s "$SERIAL" shell pm clear "$APP_ID"
 adb -s "$SERIAL" push "$MODEL_PATH" "$TMP_REMOTE"
 adb -s "$SERIAL" shell "run-as $APP_ID sh -c 'mkdir -p $REMOTE_DIR && cp $TMP_REMOTE $REMOTE_DIR/$FILE_NAME && printf %s $EXPECTED_SHA > $REMOTE_DIR/.verified'"
 adb -s "$SERIAL" shell rm -f "$TMP_REMOTE"
+
+A11Y_SVC="$APP_ID/com.prajanova.agent.platform.accessibility.NovaAccessibilityService"
+CURRENT_A11Y="$(adb -s "$SERIAL" shell settings get secure enabled_accessibility_services | tr -d '\r')"
+if [[ -z "$CURRENT_A11Y" || "$CURRENT_A11Y" == "null" ]]; then
+  adb -s "$SERIAL" shell settings put secure enabled_accessibility_services "$A11Y_SVC"
+elif [[ ":$CURRENT_A11Y:" != *":$A11Y_SVC:"* ]]; then
+  adb -s "$SERIAL" shell settings put secure enabled_accessibility_services "$CURRENT_A11Y:$A11Y_SVC"
+fi
+adb -s "$SERIAL" shell settings put secure accessibility_enabled 1
+
 echo "Prepared $APP_ID with $FILE_NAME"
