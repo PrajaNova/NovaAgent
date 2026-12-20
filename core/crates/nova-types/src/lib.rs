@@ -13,11 +13,15 @@ pub enum TurnSource {
 }
 
 /// Turn-level state that affects whether a tool may run without asking.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TurnContext {
     pub tainted: bool,
     pub holds_attachment: bool,
     pub source: TurnSource,
+    /// App currently in front (label), when known.
+    pub front_app: Option<String>,
+    /// Target app argument for `use_app`, when present.
+    pub target_app: Option<String>,
 }
 
 /// Policy decision for a tool call.

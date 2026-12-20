@@ -39,6 +39,7 @@ class BubbleController(
     private var voicePhaseJob: Job? = null
     private var outcomeJob: Job? = null
     private var activeTurnId: Long? = null
+    private var pickerPromptedTurnId: Long? = null
 
     init {
         scope.launch {
@@ -50,8 +51,17 @@ class BubbleController(
                     outcomeJob?.cancel()
                     outcomeJob = null
                     _outcome.value = null
+                    if (needsChatPicker(card)) {
+                        if (pickerPromptedTurnId != item.turnId) {
+                            pickerPromptedTurnId = item.turnId
+                            attachedVoice?.readAloud(PICK_IN_APP_SPEECH)
+                        }
+                    } else {
+                        pickerPromptedTurnId = null
+                    }
                 } else if (item != null && item.turnId == activeTurnId) {
                     activeTurnId = null
+                    pickerPromptedTurnId = null
                     when {
                         card is AgentCard.Fallback || (card is AgentCard.Stream && card.failed != null) ->
                             showOutcome(BubbleLook.Failed)
@@ -60,6 +70,7 @@ class BubbleController(
                     }
                 } else if (item == null) {
                     activeTurnId = null
+                    pickerPromptedTurnId = null
                 }
             }
         }
@@ -133,8 +144,8 @@ class BubbleController(
     }
 
     fun detach() {
-        stop()
         chat.setBubbleActive(false)
+        pickerPromptedTurnId = null
         val v = attachedVoice ?: return
         attachedVoice = null
         voicePhaseJob?.cancel()
@@ -173,11 +184,17 @@ class BubbleController(
     private fun isWorkingCard(card: AgentCard?): Boolean =
         card is AgentCard.Working || (card is AgentCard.Stream && card.running)
 
+    private fun needsChatPicker(card: AgentCard?): Boolean {
+        val inner = if (card is AgentCard.Stream && card.running) card.toolCard else card
+        return inner is AgentCard.ChooseContact || inner is AgentCard.NeedsPermission
+    }
+
     private fun isCardActive(card: AgentCard?): Boolean =
-        isConfirmCard(card) || isWorkingCard(card)
+        isConfirmCard(card) || isWorkingCard(card) || needsChatPicker(card)
 
     companion object {
         const val OUTCOME_HOLD_MS = 1_500L
         const val MIC_PERMISSION_SPEECH = "Open NovaAgent and allow the microphone first."
+        const val PICK_IN_APP_SPEECH = "Open NovaAgent to pick one."
     }
 }

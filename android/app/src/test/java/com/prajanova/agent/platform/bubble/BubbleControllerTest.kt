@@ -19,7 +19,22 @@ import com.prajanova.agent.host.phone.StepExecutor
 import com.prajanova.agent.platform.accessibility.ScreenTask
 import com.prajanova.agent.platform.apps.AppEntry
 import com.prajanova.agent.core.LlmOptions
+import com.prajanova.agent.ui.chat.AgentCard
 import com.prajanova.agent.ui.chat.ChatViewModel
+import com.prajanova.agent.voice.VoiceController
+import com.prajanova.agent.voice.VoiceFallback
+import com.prajanova.agent.voice.VoiceUiState
+import com.prajanova.agent.voice.asr.SpeechToText
+import com.prajanova.agent.voice.asr.Transcript
+import com.prajanova.agent.voice.audio.MicStream
+import com.prajanova.agent.voice.models.ModelState
+import com.prajanova.agent.voice.models.VoiceModelId
+import com.prajanova.agent.voice.models.VoiceModelStore
+import com.prajanova.agent.voice.tts.AudioSink
+import com.prajanova.agent.voice.tts.TtsEngine
+import com.prajanova.agent.voice.vad.VadEngine
+import kotlinx.coroutines.flow.StateFlow
+import java.io.File
 import java.time.LocalDateTime
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -70,22 +85,13 @@ class BubbleControllerTest {
 
     private val engine = object : TurnEngine {
         override fun run(turnId: Long, input: String, history: List<ChatTurn>): Flow<TurnEvent> =
-            run(turnId, input, history, hosted = false, fromVoice = false, source = null)
+            run(turnId, input, history, hosted = false, source = null)
 
         override fun run(
             turnId: Long,
             input: String,
             history: List<ChatTurn>,
             hosted: Boolean,
-            fromVoice: Boolean,
-        ): Flow<TurnEvent> = run(turnId, input, history, hosted, fromVoice, source = null)
-
-        override fun run(
-            turnId: Long,
-            input: String,
-            history: List<ChatTurn>,
-            hosted: Boolean,
-            fromVoice: Boolean,
             source: TurnSource?,
         ): Flow<TurnEvent> {
             sources += source
@@ -97,14 +103,18 @@ class BubbleControllerTest {
         }
     }
 
+    private var nextPrepare: (List<ToolCall>) -> List<PreparedStep> = { calls ->
+        calls.map { c ->
+            PreparedStep.Ready("${c.tool} ${c.args}") {
+                log += "tool:${c.tool}"
+                "Ran ${c.tool}"
+            }
+        }
+    }
+
     private val tools = object : StepExecutor {
         override suspend fun prepare(calls: List<ToolCall>, now: LocalDateTime): List<PreparedStep> =
-            calls.map { c ->
-                PreparedStep.Ready("${c.tool} ${c.args}") {
-                    log += "tool:${c.tool}"
-                    "Ran ${c.tool}"
-                }
-            }
+            nextPrepare(calls)
 
         override fun prepareChosen(call: ToolCall, option: ContactOption): PreparedStep =
             PreparedStep.Unavailable("unused")
@@ -251,9 +261,174 @@ class BubbleControllerTest {
         assertFalse(chat.currentSettings().voiceReply)
         chat.submitFromVoice("hello")
         runCurrent()
-        assertEquals(listOf<TurnSource?>(null), sources)
+        assertEquals(listOf<TurnSource?>(TurnSource.VOICE), sources)
         chat.setBubbleActive(true)
         assertTrue(chat.currentSettings().voiceReply)
+    }
+
+    @Test fun detachDoesNotCancelRunningTurn() = runTest(main) {
+        val repo = SettingsRepository(MemoryPrefs())
+        repo.setVoiceReply(false)
+        val chat = ChatViewModel(
+            settingsRepository = repo,
+            toolExecutor = tools,
+            engine = engine,
+            compute = main,
+            io = main,
+            uptimeMs = { now },
+            parseMarkdown = { emptyList() },
+        )
+        val b = bubble(chat)
+        runCurrent()
+
+        val gate = CompletableDeferred<Unit>()
+        engineFlow = { _, _ ->
+            flow {
+                emit(TurnEvent.Status("Working..."))
+                gate.await()
+                emit(TurnEvent.TextDelta("All done."))
+                emit(TurnEvent.Done)
+            }
+        }
+
+        chat.setBubbleActive(true)
+        chat.submitFromVoice("scroll down")
+        runCurrent()
+        assertEquals(BubbleLook.Working, b.look.value)
+
+        b.detach()
+        runCurrent()
+        assertEquals(0, cancelCalls)
+        assertFalse(chat.currentSettings().voiceReply)
+
+        gate.complete(Unit)
+        runCurrent()
+        val card = chat.state.value.card as AgentCard.Stream
+        assertFalse(card.running)
+        assertEquals("All done.", card.text)
+    }
+
+    @Test fun chooseContactAndNeedsPermissionSpeakOnceAndStayInChat() = runTest(main) {
+        val spoken = ArrayList<String>()
+        val store = object : VoiceModelStore {
+            private val m = VoiceModelId.entries.associateWith { id ->
+                MutableStateFlow<ModelState>(ModelState.Missing)
+            }
+            override fun state(id: VoiceModelId): StateFlow<ModelState> = m.getValue(id)
+            override suspend fun ready(id: VoiceModelId): File? = null
+        }
+        val tts = object : TtsEngine {
+            override val sampleRate = 24000
+            override suspend fun synth(text: String, onChunk: (FloatArray) -> Boolean) {
+                spoken += text
+                onChunk(FloatArray(240) { 0.1f })
+            }
+        }
+        val sink = object : AudioSink {
+            override fun begin() = 1
+            override fun write(epoch: Int, samples: FloatArray, sampleRate: Int) {}
+            override fun drain(epoch: Int) {}
+            override fun stop() {}
+            override fun stop(epoch: Int) {}
+            override fun release() {}
+        }
+        val mic = object : MicStream {
+            override val aecActive = false
+            override fun frames() = MutableStateFlow(FloatArray(0))
+        }
+        val fallback = object : VoiceFallback {
+            override val state = MutableStateFlow(VoiceUiState())
+            override fun startListening(onPartial: (String) -> Unit, onResult: (String) -> Unit, onError: (String) -> Unit) {}
+            override fun stopListening() {}
+            override fun speak(text: String, onDone: (String?) -> Unit) {
+                spoken += text
+                onDone(null)
+            }
+            override fun stopSpeaking() {}
+            override fun shutdown() {}
+        }
+        val voice = VoiceController(
+            models = store,
+            scope = backgroundScope,
+            initialHost = null,
+            vadFactory = {
+                object : VadEngine {
+                    override fun accept(samples: FloatArray) = false
+                    override fun reset() {}
+                }
+            },
+            sttFactory = { _, _ ->
+                object : SpeechToText {
+                    override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript("", "en")
+                }
+            },
+            pocketFactory = { _, _, _ -> tts },
+            systemTtsFactory = { _ -> tts },
+            audioSinkFactory = { sink },
+            micFactory = { _, _ -> mic },
+            fallback = fallback,
+            hasMicPermission = { true },
+            requestMicPermission = {},
+            uptimeMs = { now },
+            synthDispatcher = main,
+            audioDispatcher = main,
+            vadDispatcher = main,
+            clockMs = { now },
+        )
+        val chat = vm()
+        val b = BubbleController(
+            chat = chat,
+            voiceProvider = { voice },
+            scope = backgroundScope,
+            trace = {},
+        )
+        runCurrent()
+
+        b.onBubbleTap()
+        runCurrent()
+
+        // 1. ChooseContact speaks once and stays waiting in chat.
+        val chooseReply = CompletableDeferred<ToolResult>()
+        nextPrepare = { calls ->
+            listOf(PreparedStep.ChooseContact(calls.first(), listOf(ContactOption("Mom", "+123", "mobile"))))
+        }
+        engineFlow = { turnId, _ ->
+            flow {
+                emit(TurnEvent.ToolRequest(turnId, ToolCall("message", mapOf("to" to "Mom")), chooseReply, requireConfirm = true, decidedByCore = true))
+                chooseReply.await()
+                emit(TurnEvent.Done)
+            }
+        }
+        chat.submitFromVoice("text mom")
+        runCurrent()
+        assertEquals(listOf(BubbleController.PICK_IN_APP_SPEECH), spoken)
+        val chooseCard = (chat.state.value.card as AgentCard.Stream).toolCard
+        assertTrue(chooseCard is AgentCard.ChooseContact)
+        assertFalse(chooseReply.isCompleted)
+
+        // Subsequent state update for the same turn does not repeat the prompt.
+        chooseReply.complete(ToolResult(AgentEngine.USER_CANCELLED, isError = true))
+        runCurrent()
+        assertEquals(listOf(BubbleController.PICK_IN_APP_SPEECH), spoken)
+
+        // 2. NeedsPermission speaks once and stays waiting in chat.
+        val permReply = CompletableDeferred<ToolResult>()
+        nextPrepare = { _ ->
+            listOf(PreparedStep.Unavailable("Need contacts", permission = android.Manifest.permission.READ_CONTACTS))
+        }
+        engineFlow = { turnId, _ ->
+            flow {
+                emit(TurnEvent.ToolRequest(turnId, ToolCall("message", mapOf("to" to "Mom")), permReply, requireConfirm = true, decidedByCore = true))
+                permReply.await()
+                emit(TurnEvent.Done)
+            }
+        }
+        chat.submitFromVoice("text mom again")
+        runCurrent()
+        assertEquals(listOf(BubbleController.PICK_IN_APP_SPEECH, BubbleController.PICK_IN_APP_SPEECH), spoken)
+        val permCard = (chat.state.value.card as AgentCard.Stream).toolCard
+        assertTrue(permCard is AgentCard.NeedsPermission)
+        assertFalse(permReply.isCompleted)
     }
 
     @Test fun screenTaskRunsInPlaceWhenFrontPackageMatches() = runTest(main) {

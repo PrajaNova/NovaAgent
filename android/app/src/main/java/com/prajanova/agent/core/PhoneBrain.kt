@@ -61,31 +61,13 @@ class PhoneBrain(
     private val rustBrain = RustTurnBrain()
 
     override fun run(turnId: Long, input: String, history: List<ChatTurn>): Flow<TurnEvent> =
-        run(turnId, input, history, hosted = false, fromVoice = false, parse = true, source = null)
+        run(turnId, input, history, hosted = false, parse = true, source = null)
 
     override fun run(
         turnId: Long,
         input: String,
         history: List<ChatTurn>,
         hosted: Boolean,
-        fromVoice: Boolean,
-    ): Flow<TurnEvent> = run(turnId, input, history, hosted, fromVoice, parse = true, source = null)
-
-    override fun run(
-        turnId: Long,
-        input: String,
-        history: List<ChatTurn>,
-        hosted: Boolean,
-        fromVoice: Boolean,
-        parse: Boolean,
-    ): Flow<TurnEvent> = run(turnId, input, history, hosted, fromVoice, parse, source = null)
-
-    override fun run(
-        turnId: Long,
-        input: String,
-        history: List<ChatTurn>,
-        hosted: Boolean,
-        fromVoice: Boolean,
         parse: Boolean,
         source: FfiTurnSource?,
     ): Flow<TurnEvent> = channelFlow {
@@ -111,8 +93,13 @@ class PhoneBrain(
                 block = block,
             )
 
-        val effectiveSource = source ?: if (fromVoice && this@PhoneBrain.source == FfiTurnSource.BRAIN) FfiTurnSource.VOICE else this@PhoneBrain.source
+        val effectiveSource = source ?: this@PhoneBrain.source
         val activeHosted = if (hosted && effectiveSource == FfiTurnSource.BRAIN) hostedConfig() else null
+        val frontLabel = if (effectiveSource == FfiTurnSource.BUBBLE) {
+            frontPackage()?.let { p -> this@PhoneBrain.apps().firstOrNull { it.packageName == p }?.label }
+        } else {
+            null
+        }
 
         val host = object : FfiPhoneHost {
             override fun nowLocal(): String = clock().toString()
@@ -133,13 +120,7 @@ class PhoneBrain(
                     val ktHistory = history.map { it.toKt() }
                     val (notes, unsummarised) = memory?.split(ktHistory) ?: ("" to ktHistory)
                     val baseFacts = memory?.facts(input, maxFactsChars).orEmpty()
-                    val frontLine = if (effectiveSource == FfiTurnSource.BUBBLE) {
-                        val pkg = frontPackage()
-                        val label = pkg?.let { p -> this@PhoneBrain.apps().firstOrNull { it.packageName == p }?.label }
-                        label?.let { "The app in front is $it." }
-                    } else {
-                        null
-                    }
+                    val frontLine = frontLabel?.let { "The app in front is $it." }
                     val facts = listOfNotNull(frontLine, baseFacts.takeIf { it.isNotBlank() }).joinToString("\n")
                     FfiKnownContext(facts, notes, unsummarised.map { it.toFfi() })
                 }
@@ -182,6 +163,7 @@ class PhoneBrain(
             skills = skills.skills.map { it.toFfi() },
             learns = learns,
             parse = parse && parseLocal,
+            frontApp = frontLabel,
         )
         val ffiHistory = history.map { it.toFfi() }
 

@@ -114,6 +114,8 @@ pub struct TurnConfig {
     pub learns: bool,
     pub parse: bool,
     pub initial_tainted: bool,
+    pub source: TurnSource,
+    pub front_app: Option<String>,
 }
 
 impl Default for TurnConfig {
@@ -126,6 +128,8 @@ impl Default for TurnConfig {
             learns: true,
             parse: true,
             initial_tainted: false,
+            source: TurnSource::Brain,
+            front_app: None,
         }
     }
 }
@@ -807,7 +811,9 @@ fn execute_validated_call(
         TurnContext {
             tainted: state.tainted,
             holds_attachment: ctx.holds_attachment,
-            source: TurnSource::Brain,
+            source: ctx.config.source,
+            front_app: ctx.config.front_app.clone(),
+            target_app: call.args.get("app").cloned(),
         },
     );
     let confirm = decision != Decision::Run;

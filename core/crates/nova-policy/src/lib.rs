@@ -111,12 +111,23 @@ pub fn decide(tool: &str, ctx: TurnContext) -> Decision {
             }
         }
         ToolClass::Outward => {
-            if tool == "use_app" && ctx.source == TurnSource::Bubble && !ctx.tainted {
+            if tool == "use_app"
+                && ctx.source == TurnSource::Bubble
+                && !ctx.tainted
+                && is_front_app(ctx.front_app.as_deref(), ctx.target_app.as_deref())
+            {
                 Decision::Run
             } else {
                 Decision::AskFirst
             }
         }
+    }
+}
+
+fn is_front_app(front: Option<&str>, target: Option<&str>) -> bool {
+    match (front.map(str::trim), target.map(str::trim)) {
+        (Some(f), Some(t)) => !f.is_empty() && f.eq_ignore_ascii_case(t),
+        _ => false,
     }
 }
 
@@ -165,6 +176,23 @@ mod tests {
             tainted,
             holds_attachment,
             source,
+            front_app: None,
+            target_app: None,
+        }
+    }
+
+    fn bubble_use_app_ctx(
+        tainted: bool,
+        source: TurnSource,
+        front_app: Option<&str>,
+        target_app: Option<&str>,
+    ) -> TurnContext {
+        TurnContext {
+            tainted,
+            holds_attachment: false,
+            source,
+            front_app: front_app.map(str::to_string),
+            target_app: target_app.map(str::to_string),
         }
     }
 
@@ -353,13 +381,47 @@ mod tests {
     }
 
     #[test]
-    fn bubble_use_app_runs_only_when_untainted() {
+    fn bubble_use_app_runs_only_for_front_app_when_untainted() {
         assert_eq!(
-            decide("use_app", ctx(false, false, TurnSource::Bubble)),
+            decide(
+                "use_app",
+                bubble_use_app_ctx(false, TurnSource::Bubble, Some("YouTube"), Some("YouTube"))
+            ),
             Decision::Run
         );
         assert_eq!(
-            decide("use_app", ctx(true, false, TurnSource::Bubble)),
+            decide(
+                "use_app",
+                bubble_use_app_ctx(false, TurnSource::Bubble, Some("YouTube"), Some("youtube"))
+            ),
+            Decision::Run
+        );
+        assert_eq!(
+            decide(
+                "use_app",
+                bubble_use_app_ctx(false, TurnSource::Bubble, Some("YouTube"), Some("WhatsApp"))
+            ),
+            Decision::AskFirst
+        );
+        assert_eq!(
+            decide(
+                "use_app",
+                bubble_use_app_ctx(false, TurnSource::Bubble, None, Some("YouTube"))
+            ),
+            Decision::AskFirst
+        );
+        assert_eq!(
+            decide(
+                "use_app",
+                bubble_use_app_ctx(false, TurnSource::Bubble, Some("YouTube"), None)
+            ),
+            Decision::AskFirst
+        );
+        assert_eq!(
+            decide(
+                "use_app",
+                bubble_use_app_ctx(true, TurnSource::Bubble, Some("YouTube"), Some("YouTube"))
+            ),
             Decision::AskFirst
         );
         for source in [
@@ -369,7 +431,10 @@ mod tests {
             TurnSource::Task,
         ] {
             assert_eq!(
-                decide("use_app", ctx(false, false, source)),
+                decide(
+                    "use_app",
+                    bubble_use_app_ctx(false, source, Some("YouTube"), Some("YouTube"))
+                ),
                 Decision::AskFirst,
                 "use_app must ask for {source:?}"
             );
