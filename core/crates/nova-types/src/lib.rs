@@ -13,11 +13,15 @@ pub enum TurnSource {
 }
 
 /// Turn-level state that affects whether a tool may run without asking.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TurnContext {
     pub tainted: bool,
     pub holds_attachment: bool,
     pub source: TurnSource,
+    /// App currently in front (label), when known.
+    pub front_app: Option<String>,
+    /// Target app argument for `use_app`, when present.
+    pub target_app: Option<String>,
 }
 
 /// Policy decision for a tool call.
@@ -181,11 +185,23 @@ pub enum LlmError {
     },
 }
 
+/// Outcome of running one tool step on the host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ToolOutcome {
+    #[default]
+    Completed,
+    Declined,
+    TimedOut,
+    Refused,
+}
+
 /// Result of running one tool step on the host.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ToolResult {
     pub text: String,
     pub is_error: bool,
+    pub outcome: ToolOutcome,
+    pub description: Option<String>,
 }
 
 /// Optional button on a failed turn's card.

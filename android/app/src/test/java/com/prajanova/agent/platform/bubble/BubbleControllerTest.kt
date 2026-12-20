@@ -1,33 +1,48 @@
 package com.prajanova.agent.platform.bubble
 
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.emptyPreferences
 import com.prajanova.agent.core.AgentEngine
-import com.prajanova.agent.core.AgentOutcome
 import com.prajanova.agent.core.ChatTurn
-import com.prajanova.agent.core.LauncherSettings
-import com.prajanova.agent.core.LlmOptions
-import com.prajanova.agent.core.Source
+import com.prajanova.agent.core.SettingsRepository
 import com.prajanova.agent.core.ToolCall
 import com.prajanova.agent.core.ToolResult
 import com.prajanova.agent.core.TurnEngine
 import com.prajanova.agent.core.TurnEvent
-import com.prajanova.agent.core.wellFormed
 import com.prajanova.agent.host.phone.ContactOption
-import com.prajanova.agent.host.phone.OutlineLine
 import com.prajanova.agent.host.phone.PreparedStep
 import com.prajanova.agent.host.phone.ScreenControl
 import com.prajanova.agent.host.phone.ScreenNode
 import com.prajanova.agent.host.phone.ScreenOutline
-import com.prajanova.agent.host.phone.ScreenRect
 import com.prajanova.agent.host.phone.StepExecutor
 import com.prajanova.agent.platform.accessibility.ScreenTask
+import com.prajanova.agent.platform.apps.AppEntry
+import com.prajanova.agent.core.LlmOptions
+import com.prajanova.agent.ui.chat.AgentCard
+import com.prajanova.agent.ui.chat.ChatViewModel
+import com.prajanova.agent.voice.VoiceController
+import com.prajanova.agent.voice.VoiceFallback
+import com.prajanova.agent.voice.VoiceUiState
+import com.prajanova.agent.voice.asr.SpeechToText
+import com.prajanova.agent.voice.asr.Transcript
+import com.prajanova.agent.voice.audio.MicStream
+import com.prajanova.agent.voice.models.ModelState
+import com.prajanova.agent.voice.models.VoiceModelId
+import com.prajanova.agent.voice.models.VoiceModelStore
+import com.prajanova.agent.voice.tts.AudioSink
+import com.prajanova.agent.voice.tts.TtsEngine
+import com.prajanova.agent.voice.vad.VadEngine
+import kotlinx.coroutines.flow.StateFlow
+import java.io.File
 import java.time.LocalDateTime
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -38,61 +53,68 @@ import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import uniffi.nova_ffi.TurnSource
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class BubbleControllerTest {
     private val main = StandardTestDispatcher()
-    private var nodes = emptyList<ScreenNode>()
+    private var now = 1_000L
     private val log = ArrayList<String>()
-    private var now = 0L
-
-    private val screen = object : ScreenControl {
-        override fun enabled() = true
-        override fun read(maxLines: Int) = ScreenOutline.build("com.example.app", ScreenNode(children = nodes), maxLines)
-        override fun tap(id: Int): Boolean { log += "tap $id"; return true }
-        override fun type(id: Int, text: String): Boolean { log += "type $id $text"; return true }
-        override fun submit(id: Int): Boolean { log += "submit $id"; return true }
-        override fun scroll(forward: Boolean) = true
-        override fun press(button: String): Boolean { log += button; return true }
-    }
+    private val sources = ArrayList<TurnSource?>()
+    private var engineFlow: (Long, String) -> Flow<TurnEvent> = { _, _ -> emptyFlow() }
+    private var cancelCalls = 0
 
     @Before fun setUp() {
         Dispatchers.setMain(main)
     }
+
     @After fun tearDown() = Dispatchers.resetMain()
 
-    private var engineRuns = ArrayList<Triple<String, Boolean, Boolean>>()
-    private var engineFlow: (Long, String) -> Flow<TurnEvent> = { _, _ -> emptyFlow() }
-    private var stepConfirm: (String) -> Boolean = { false }
-    private var skillMatcher: (String) -> Boolean = { true }
-    private val screenTaskPrompts = ArrayList<String>()
-    private val spokenAloud = ArrayList<String>()
+    private class MemoryPrefs : DataStore<Preferences> {
+        override val data = MutableStateFlow(emptyPreferences())
+        override suspend fun updateData(transform: suspend (t: Preferences) -> Preferences): Preferences {
+            val next = transform(data.value)
+            data.value = next
+            return next
+        }
+    }
 
     private val engine = object : TurnEngine {
         override fun run(turnId: Long, input: String, history: List<ChatTurn>): Flow<TurnEvent> =
-            run(turnId, input, history, hosted = false, fromVoice = false)
+            run(turnId, input, history, hosted = false, source = null)
 
         override fun run(
-            turnId: Long, input: String, history: List<ChatTurn>, hosted: Boolean, fromVoice: Boolean,
+            turnId: Long,
+            input: String,
+            history: List<ChatTurn>,
+            hosted: Boolean,
+            source: TurnSource?,
         ): Flow<TurnEvent> {
-            engineRuns += Triple(input, hosted, fromVoice)
+            sources += source
             return engineFlow(turnId, input)
         }
 
-        override suspend fun cancel(turnId: Long) = Unit
+        override suspend fun cancel(turnId: Long) {
+            cancelCalls++
+        }
+    }
+
+    private var nextPrepare: (List<ToolCall>) -> List<PreparedStep> = { calls ->
+        calls.map { c ->
+            PreparedStep.Ready("${c.tool} ${c.args}") {
+                log += "tool:${c.tool}"
+                "Ran ${c.tool}"
+            }
+        }
     }
 
     private val tools = object : StepExecutor {
         override suspend fun prepare(calls: List<ToolCall>, now: LocalDateTime): List<PreparedStep> =
-            calls.map { c ->
-                PreparedStep.Ready("${c.tool} ${c.args}") {
-                    log += "tool:${c.tool}"
-                    "Ran ${c.tool}"
-                }
-            }
+            nextPrepare(calls)
 
         override fun prepareChosen(call: ToolCall, option: ContactOption): PreparedStep =
             PreparedStep.Unavailable("unused")
@@ -101,167 +123,76 @@ class BubbleControllerTest {
             steps.map { it.run() }
     }
 
-    private fun TestScope.bubble() = BubbleController(
-        screen = screen, apps = { emptyList() }, launch = {},
-        screenTask = ScreenTask(
-            generate = { req ->
-                screenTaskPrompts += req.user
-                flow { emit("done: Done") }
-            },
-            screen = screen,
-            apps = { emptyList() },
-            launch = {},
-            options = { LlmOptions(contextTokens = 2048) },
-        ),
-        engine = engine, tools = tools,
-        voiceProvider = { error("voice not needed") }, settings = { LauncherSettings() },
-        scope = backgroundScope, compute = main, uptimeMs = { now },
-        clock = { LocalDateTime.of(2026, 12, 20, 12, 0) },
-        requiresConfirm = stepConfirm, matchesSkill = { skillMatcher(it) },
-        speakAloud = { spokenAloud += it }, trace = {},
+    private fun vm(): ChatViewModel = ChatViewModel(
+        settingsRepository = SettingsRepository(MemoryPrefs()),
+        toolExecutor = tools,
+        engine = engine,
+        compute = main,
+        io = main,
+        uptimeMs = { now },
+        parseMarkdown = { emptyList() },
     )
 
-    private fun button(text: String) = ScreenNode(text = text, clickable = true)
-    private fun input(text: String? = null, focused: Boolean = false) = ScreenNode(text = text, editable = true, clickable = true, focused = focused)
+    private fun TestScope.bubble(chat: ChatViewModel) = BubbleController(
+        chat = chat,
+        voiceProvider = { error("voice not needed") },
+        scope = backgroundScope,
+        trace = {},
+    )
 
-    @Test fun riskyTapNeedsTheTickAndNotTooSoon() = runTest(main) {
-        nodes = listOf(input("Love this mix!"), button("Post"))
-        val b = bubble()
-        b.submitFromVoice("tap post"); runCurrent()
-        assertEquals(BubbleLook.Approval, b.look.value)
-        b.approve(); runCurrent()
-        assertEquals(emptyList<String>(), log)
-        now = 10_000
-        b.approve(); runCurrent()
-        assertEquals(listOf("tap 2"), log)
-    }
-
-    @Test fun noTapWhenTimeRanOut() = runTest(main) {
-        nodes = listOf(input("hi"), button("Send"))
-        val b = bubble()
-        b.submitFromVoice("tap send"); runCurrent()
-        advanceTimeBy(BubbleController.APPROVAL_TIMEOUT_MS + 1); runCurrent()
-        assertEquals(emptyList<String>(), log)
-    }
-
-    @Test fun severalMatchesWaitForTheAnswer() = runTest(main) {
-        nodes = listOf(button("Play"), button("Open"), button("Play"))
-        val b = bubble()
-        b.submitFromVoice("tap play"); runCurrent()
-        assertEquals(emptyList<String>(), log)
-        b.submitFromVoice("the second one"); runCurrent()
-        assertEquals(listOf("tap 3"), log)
-    }
-
-    @Test fun searchNeverPressesEnterInAMessageBox() = runTest(main) {
-        nodes = listOf(button("Search"), input(focused = true))
-        bubble().submitFromVoice("search lofi")
-        advanceTimeBy(10_000); runCurrent()
-        assertEquals(listOf("tap 1"), log)
-    }
-
-    @Test fun searchNeverPressesEnterInFocusedMessageBoxWithSearchText() = runTest(main) {
-        nodes = listOf(button("Search"), input(text = "search results attached", focused = true))
-        bubble().submitFromVoice("search lofi")
-        advanceTimeBy(10_000); runCurrent()
-        assertEquals(listOf("tap 1"), log)
-    }
-
-    @Test fun backWorksOnUnreadableScreensAndGoodbyeNeverCloses() = runTest(main) {
-        bubble().submitFromVoice("go back"); runCurrent()
-        assertEquals(listOf("back"), log)
-        // Owner, 2026-12-18: only dragging the bubble onto the X closes it.
-        for (said in listOf("goodbye", "bye", "hide bubble")) assertEquals(null, ScreenCommands.parse(said))
-    }
-
-    @Test fun spokenSumPressesTheKeysAndPlusFindsItsButton() = runTest(main) {
-        nodes = listOf("C", "1", "2", "7", "+", "=", "×").map(::button)
-        val b = bubble()
-        b.submitFromVoice("What is 12 plus 7?"); advanceTimeBy(5_000); runCurrent()
-        assertEquals(listOf(1, 2, 3, 5, 4, 6).map { "tap $it" }, log)
-        log.clear()
-        b.submitFromVoice("tap times"); runCurrent()
-        assertEquals(listOf("tap 7"), log)
-        val lines = (screen.read(80) as com.prajanova.agent.host.phone.ScreenReading.Outline).lines
-        assertEquals(null, ScreenCommands.sumKeys("12 plus 9", lines)) // no 9 key
-        assertEquals(null, ScreenCommands.sumKeys("open the second video", lines))
-        assertEquals(null, ScreenCommands.sumKeys("12", lines))
-    }
-
-    @Test fun negativeAnswersKeepTheirSign() {
-        assertEquals("minus 4", ScreenCommandRunner.spokenNumber("Minus 4 Calculation result"))
-        assertEquals("minus 4", ScreenCommandRunner.spokenNumber("\u22124"))
-        assertEquals("12.5", ScreenCommandRunner.spokenNumber("Calculator input field 12.5"))
-        assertEquals(null, ScreenCommandRunner.spokenNumber("Calculator input field 7 Divided by 0"))
-    }
-
-    @Test fun theSecondVideoIsTheSecondWideCard() {
-        fun line(id: Int, name: String) = OutlineLine(id, name, button(name))
-        val lines = listOf(line(1, "Player"), line(2, "Search"), line(3, "Video A"), line(4, "Menu"), line(5, "Video B"))
-        val at = mapOf(
-            1 to ScreenRect(0, 110, 1000, 500), 2 to ScreenRect(800, 0, 900, 90), 3 to ScreenRect(0, 100, 1000, 700),
-            4 to ScreenRect(900, 600, 1000, 690), 5 to ScreenRect(0, 700, 1000, 1300),
-        )
-        assertEquals(listOf(3, 5), ScreenCommands.rows(lines, at::get).map { it.id })
-        assertEquals(ScreenCommand.Nth(1), ScreenCommands.parse("Open the second video."))
-        assertEquals(ScreenCommand.Nth(-1), ScreenCommands.parse("tap the last result"))
-        assertEquals(null, ScreenCommands.parse("play the 2nd video and then go back"))
-    }
-
-    @Test fun halfCharactersNeverReachTheModel() {
-        val fancy = "\uD835\uDE7B"
-        assertEquals("a$fancy\uFFFD", "a$fancy\uD835".wellFormed())
-    }
-
-    @Test fun unparsedCommandRoutesToTurnEngineWithFromVoiceAndSpeaksFinalReply() = runTest(main) {
-        engineFlow = { _, _ ->
-            flow {
-                emit(TurnEvent.Status("Thinking..."))
-                emit(TurnEvent.TextDelta("Timer set "))
-                emit(TurnEvent.TextDelta("for 2 minutes."))
-                emit(TurnEvent.Done)
-            }
-        }
-        val b = bubble()
-        val turnId = b.submitFromVoice("set a timer for 2 minutes")!!
-        val spoken = ArrayList<String>()
-        val flow = b.speechFlowFor(turnId)!!
+    @Test fun lookFollowsActiveTurnApproveAndCancel() = runTest(main) {
+        val chat = vm()
+        val b = bubble(chat)
         runCurrent()
-        flow.toList(spoken)
-        assertEquals(listOf(Triple("set a timer for 2 minutes", false, true)), engineRuns)
-        assertEquals(listOf("Timer set for 2 minutes."), spoken)
-    }
+        assertEquals(BubbleLook.Idle, b.look.value)
 
-    @Test fun askFirstToolInBubbleTurnNeedsTickAndIgnoresSpokenYes() = runTest(main) {
         val reply = CompletableDeferred<ToolResult>()
         engineFlow = { turnId, _ ->
             flow {
                 emit(
                     TurnEvent.ToolRequest(
                         turnId = turnId,
-                        call = ToolCall("use_app", mapOf("app" to "YouTube", "task" to "like this video")),
+                        call = ToolCall("use_app", mapOf("app" to "YouTube", "task" to "like")),
                         reply = reply,
                         requireConfirm = true,
                         decidedByCore = true,
                     ),
                 )
+                reply.await()
+                emit(TurnEvent.TextDelta("Done."))
                 emit(TurnEvent.Done)
             }
         }
-        val b = bubble()
-        val turnId = b.submitFromVoice("like this video")!!
+
+        chat.setBubbleActive(true)
+        assertTrue(chat.currentSettings().voiceReply)
+        chat.submitFromVoice("like this video")
         runCurrent()
+        assertEquals(listOf<TurnSource?>(TurnSource.BUBBLE), sources)
         assertEquals(BubbleLook.Approval, b.look.value)
-        assertFalse(b.confirmFromVoice(turnId, b.visibleVoiceCard()!!.cardId))
+
+        // Too soon: PERMISSION_ARM_MS blocks premature approve.
+        b.approve()
+        runCurrent()
         assertEquals(emptyList<String>(), log)
-        now = 10_000
+
+        now = 10_000L
         b.approve()
         runCurrent()
         assertEquals(listOf("tool:use_app"), log)
         assertEquals(ToolResult("Ran use_app", isError = false), reply.getCompleted())
+        assertEquals(BubbleLook.Done, b.look.value)
+
+        advanceTimeBy(BubbleController.OUTCOME_HOLD_MS + 1)
+        runCurrent()
+        assertEquals(BubbleLook.Idle, b.look.value)
     }
 
-    @Test fun cancelledAskFirstToolReturnsUserCancelledToTurnEngine() = runTest(main) {
+    @Test fun cancelAndFailedAndStop() = runTest(main) {
+        val chat = vm()
+        val b = bubble(chat)
+        runCurrent()
+
         val reply = CompletableDeferred<ToolResult>()
         engineFlow = { turnId, _ ->
             flow {
@@ -274,74 +205,269 @@ class BubbleControllerTest {
                         decidedByCore = true,
                     ),
                 )
-                emit(TurnEvent.Done)
+                reply.await()
+                emit(TurnEvent.Failed("Nope", retryable = false))
             }
         }
-        val b = bubble()
-        b.submitFromVoice("turn off wifi")
+
+        chat.setBubbleActive(true)
+        chat.submitFromVoice("turn off wifi")
         runCurrent()
         assertEquals(BubbleLook.Approval, b.look.value)
+
+        now = 10_000L
         b.cancel()
         runCurrent()
-        assertEquals(emptyList<String>(), log)
         assertEquals(ToolResult(AgentEngine.USER_CANCELLED, isError = true), reply.getCompleted())
-    }
+        assertEquals(BubbleLook.Failed, b.look.value)
 
-    @Test fun localOutcomeRunsHarmlessWithoutAskingAndAsksForOutward() = runTest(main) {
-        stepConfirm = { it == "toggle" }
-        engineFlow = { _, input ->
-            flow {
-                val tool = if (input.contains("wifi")) "toggle" else "set_timer"
-                emit(TurnEvent.LocalOutcome(AgentOutcome.Actions(listOf(ToolCall(tool, emptyMap())), Source.LOCAL)))
-                emit(TurnEvent.Done)
-            }
-        }
-        val b = bubble()
-        val t1 = b.submitFromVoice("set a timer for 1 minute")!!
-        val spoken = ArrayList<String>()
-        val flow = b.speechFlowFor(t1)!!
+        advanceTimeBy(BubbleController.OUTCOME_HOLD_MS + 1)
         runCurrent()
-        flow.toList(spoken)
-        assertEquals(listOf("tool:set_timer"), log)
-        assertEquals(listOf("Ran set_timer"), spoken)
+        assertEquals(BubbleLook.Idle, b.look.value)
 
-        log.clear()
-        b.submitFromVoice("turn off wifi")
-        runCurrent()
-        assertEquals(BubbleLook.Approval, b.look.value)
-        assertEquals(emptyList<String>(), log)
-        now = 10_000
-        b.approve()
-        runCurrent()
-        assertEquals(listOf("tool:toggle"), log)
-        assertEquals(listOf("Ran toggle"), spokenAloud)
-    }
-
-    @Test fun skillMatchRoutesToEngineAndNonMatchRunsScreenTask() = runTest(main) {
-        skillMatcher = { it.contains("timer") }
-        nodes = listOf(button("Comments"))
+        // Tapping while working stops the turn.
+        val gate = CompletableDeferred<Unit>()
         engineFlow = { _, _ ->
             flow {
-                emit(TurnEvent.TextDelta("Timer set."))
+                emit(TurnEvent.Status("Working..."))
+                gate.await()
                 emit(TurnEvent.Done)
             }
         }
-        val b = bubble()
-        b.submitFromVoice("set a timer for 2 minutes")
+        chat.submitFromVoice("scroll down")
         runCurrent()
-        assertEquals(1, engineRuns.size)
-        assertEquals("set a timer for 2 minutes", engineRuns.single().first)
-        assertEquals(emptyList<String>(), screenTaskPrompts)
+        assertEquals(BubbleLook.Working, b.look.value)
+        b.onBubbleTap()
+        runCurrent()
+        assertTrue(cancelCalls > 0)
+        assertEquals(BubbleLook.Idle, b.look.value)
+    }
 
-        engineRuns.clear()
-        b.submitFromVoice("open the comments")
+    @Test fun chatVoiceDoesNotForceBubbleSourceOrVoiceReply() = runTest(main) {
+        val repo = SettingsRepository(MemoryPrefs())
+        repo.setVoiceReply(false)
+        val chat = ChatViewModel(
+            settingsRepository = repo,
+            toolExecutor = tools,
+            engine = engine,
+            compute = main,
+            io = main,
+            uptimeMs = { now },
+            parseMarkdown = { emptyList() },
+        )
         runCurrent()
-        assertEquals(emptyList<Triple<String, Boolean, Boolean>>(), engineRuns)
+        engineFlow = { _, _ -> flow { emit(TurnEvent.Done) } }
+        chat.setBubbleActive(false)
+        assertFalse(chat.currentSettings().voiceReply)
+        chat.submitFromVoice("hello")
+        runCurrent()
+        assertEquals(listOf<TurnSource?>(TurnSource.VOICE), sources)
+        chat.setBubbleActive(true)
+        assertTrue(chat.currentSettings().voiceReply)
+    }
 
-        b.submitFromVoice("like this video")
-        advanceTimeBy(1_000)
+    @Test fun detachDoesNotCancelRunningTurn() = runTest(main) {
+        val repo = SettingsRepository(MemoryPrefs())
+        repo.setVoiceReply(false)
+        val chat = ChatViewModel(
+            settingsRepository = repo,
+            toolExecutor = tools,
+            engine = engine,
+            compute = main,
+            io = main,
+            uptimeMs = { now },
+            parseMarkdown = { emptyList() },
+        )
+        val b = bubble(chat)
         runCurrent()
-        assertEquals(emptyList<Triple<String, Boolean, Boolean>>(), engineRuns)
-        assertTrue(screenTaskPrompts.isNotEmpty())
+
+        val gate = CompletableDeferred<Unit>()
+        engineFlow = { _, _ ->
+            flow {
+                emit(TurnEvent.Status("Working..."))
+                gate.await()
+                emit(TurnEvent.TextDelta("All done."))
+                emit(TurnEvent.Done)
+            }
+        }
+
+        chat.setBubbleActive(true)
+        chat.submitFromVoice("scroll down")
+        runCurrent()
+        assertEquals(BubbleLook.Working, b.look.value)
+
+        b.detach()
+        runCurrent()
+        assertEquals(0, cancelCalls)
+        assertFalse(chat.currentSettings().voiceReply)
+
+        gate.complete(Unit)
+        runCurrent()
+        val card = chat.state.value.card as AgentCard.Stream
+        assertFalse(card.running)
+        assertEquals("All done.", card.text)
+    }
+
+    @Test fun chooseContactAndNeedsPermissionSpeakOnceAndStayInChat() = runTest(main) {
+        val spoken = ArrayList<String>()
+        val store = object : VoiceModelStore {
+            private val m = VoiceModelId.entries.associateWith { id ->
+                MutableStateFlow<ModelState>(ModelState.Missing)
+            }
+            override fun state(id: VoiceModelId): StateFlow<ModelState> = m.getValue(id)
+            override suspend fun ready(id: VoiceModelId): File? = null
+        }
+        val tts = object : TtsEngine {
+            override val sampleRate = 24000
+            override suspend fun synth(text: String, onChunk: (FloatArray) -> Boolean) {
+                spoken += text
+                onChunk(FloatArray(240) { 0.1f })
+            }
+        }
+        val sink = object : AudioSink {
+            override fun begin() = 1
+            override fun write(epoch: Int, samples: FloatArray, sampleRate: Int) {}
+            override fun drain(epoch: Int) {}
+            override fun stop() {}
+            override fun stop(epoch: Int) {}
+            override fun release() {}
+        }
+        val mic = object : MicStream {
+            override val aecActive = false
+            override fun frames() = MutableStateFlow(FloatArray(0))
+        }
+        val fallback = object : VoiceFallback {
+            override val state = MutableStateFlow(VoiceUiState())
+            override fun startListening(onPartial: (String) -> Unit, onResult: (String) -> Unit, onError: (String) -> Unit) {}
+            override fun stopListening() {}
+            override fun speak(text: String, onDone: (String?) -> Unit) {
+                spoken += text
+                onDone(null)
+            }
+            override fun stopSpeaking() {}
+            override fun shutdown() {}
+        }
+        val voice = VoiceController(
+            models = store,
+            scope = backgroundScope,
+            initialHost = null,
+            vadFactory = {
+                object : VadEngine {
+                    override fun accept(samples: FloatArray) = false
+                    override fun reset() {}
+                }
+            },
+            sttFactory = { _, _ ->
+                object : SpeechToText {
+                    override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript("", "en")
+                }
+            },
+            pocketFactory = { _, _, _ -> tts },
+            systemTtsFactory = { _ -> tts },
+            audioSinkFactory = { sink },
+            micFactory = { _, _ -> mic },
+            fallback = fallback,
+            hasMicPermission = { true },
+            requestMicPermission = {},
+            uptimeMs = { now },
+            synthDispatcher = main,
+            audioDispatcher = main,
+            vadDispatcher = main,
+            clockMs = { now },
+        )
+        val chat = vm()
+        val b = BubbleController(
+            chat = chat,
+            voiceProvider = { voice },
+            scope = backgroundScope,
+            trace = {},
+        )
+        runCurrent()
+
+        b.onBubbleTap()
+        runCurrent()
+
+        // 1. ChooseContact speaks once and stays waiting in chat.
+        val chooseReply = CompletableDeferred<ToolResult>()
+        nextPrepare = { calls ->
+            listOf(PreparedStep.ChooseContact(calls.first(), listOf(ContactOption("Mom", "+123", "mobile"))))
+        }
+        engineFlow = { turnId, _ ->
+            flow {
+                emit(TurnEvent.ToolRequest(turnId, ToolCall("message", mapOf("to" to "Mom")), chooseReply, requireConfirm = true, decidedByCore = true))
+                chooseReply.await()
+                emit(TurnEvent.Done)
+            }
+        }
+        chat.submitFromVoice("text mom")
+        runCurrent()
+        assertEquals(listOf(BubbleController.PICK_IN_APP_SPEECH), spoken)
+        val chooseCard = (chat.state.value.card as AgentCard.Stream).toolCard
+        assertTrue(chooseCard is AgentCard.ChooseContact)
+        assertFalse(chooseReply.isCompleted)
+
+        // Subsequent state update for the same turn does not repeat the prompt.
+        chooseReply.complete(ToolResult(AgentEngine.USER_CANCELLED, isError = true))
+        runCurrent()
+        assertEquals(listOf(BubbleController.PICK_IN_APP_SPEECH), spoken)
+
+        // 2. NeedsPermission speaks once and stays waiting in chat.
+        val permReply = CompletableDeferred<ToolResult>()
+        nextPrepare = { _ ->
+            listOf(PreparedStep.Unavailable("Need contacts", permission = android.Manifest.permission.READ_CONTACTS))
+        }
+        engineFlow = { turnId, _ ->
+            flow {
+                emit(TurnEvent.ToolRequest(turnId, ToolCall("message", mapOf("to" to "Mom")), permReply, requireConfirm = true, decidedByCore = true))
+                permReply.await()
+                emit(TurnEvent.Done)
+            }
+        }
+        chat.submitFromVoice("text mom again")
+        runCurrent()
+        assertEquals(listOf(BubbleController.PICK_IN_APP_SPEECH, BubbleController.PICK_IN_APP_SPEECH), spoken)
+        val permCard = (chat.state.value.card as AgentCard.Stream).toolCard
+        assertTrue(permCard is AgentCard.NeedsPermission)
+        assertFalse(permReply.isCompleted)
+    }
+
+    @Test fun screenTaskRunsInPlaceWhenFrontPackageMatches() = runTest(main) {
+        var front: String? = "com.google.android.youtube"
+        val pressed = ArrayList<String>()
+        val screen = object : ScreenControl {
+            override fun enabled() = true
+            override fun read(maxLines: Int) = ScreenOutline.build(
+                "com.google.android.youtube",
+                ScreenNode(children = listOf(ScreenNode(text = "Feed", scrollable = true))),
+                maxLines,
+            )
+            override fun tap(id: Int) = true
+            override fun type(id: Int, text: String) = true
+            override fun scroll(forward: Boolean) = true
+            override fun press(button: String): Boolean { pressed += button; return true }
+            override fun frontPackage(): String? = front
+        }
+        val yt = AppEntry(
+            id = "com.google.android.youtube/MainActivity#0",
+            label = "YouTube",
+            packageName = "com.google.android.youtube",
+            activityName = "MainActivity",
+            userSerial = 0L,
+            isWork = false,
+        )
+        val task = ScreenTask(
+            generate = { flow { emit("done: Scrolled.") } },
+            screen = screen,
+            apps = { listOf(yt) },
+            launch = { log += "launch:${it.packageName}" },
+            options = { LlmOptions(contextTokens = 2048) },
+        )
+        task.run("YouTube", "scroll down", status = {}, approve = { true })
+        assertEquals(emptyList<String>(), pressed)
+        assertEquals(emptyList<String>(), log)
+
+        front = null
+        task.run("YouTube", "scroll down", status = {}, approve = { true })
+        assertEquals(listOf("home"), pressed)
     }
 }

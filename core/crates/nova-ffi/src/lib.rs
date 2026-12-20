@@ -25,11 +25,13 @@ impl From<TurnSource> for nova_types::TurnSource {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct TurnContext {
     pub tainted: bool,
     pub holds_attachment: bool,
     pub source: TurnSource,
+    pub front_app: Option<String>,
+    pub target_app: Option<String>,
 }
 
 impl From<TurnContext> for nova_types::TurnContext {
@@ -38,6 +40,8 @@ impl From<TurnContext> for nova_types::TurnContext {
             tainted: v.tainted,
             holds_attachment: v.holds_attachment,
             source: v.source.into(),
+            front_app: v.front_app,
+            target_app: v.target_app,
         }
     }
 }
@@ -822,10 +826,31 @@ impl From<FfiLlmError> for nova_types::LlmError {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum ToolOutcome {
+    Completed,
+    Declined,
+    TimedOut,
+    Refused,
+}
+
+impl From<ToolOutcome> for nova_types::ToolOutcome {
+    fn from(v: ToolOutcome) -> Self {
+        match v {
+            ToolOutcome::Completed => Self::Completed,
+            ToolOutcome::Declined => Self::Declined,
+            ToolOutcome::TimedOut => Self::TimedOut,
+            ToolOutcome::Refused => Self::Refused,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ToolResult {
     pub text: String,
     pub is_error: bool,
+    pub outcome: ToolOutcome,
+    pub description: Option<String>,
 }
 
 impl From<ToolResult> for nova_types::ToolResult {
@@ -833,6 +858,8 @@ impl From<ToolResult> for nova_types::ToolResult {
         Self {
             text: v.text,
             is_error: v.is_error,
+            outcome: v.outcome.into(),
+            description: v.description,
         }
     }
 }
@@ -920,6 +947,7 @@ pub struct TurnConfig {
     pub skills: Vec<Skill>,
     pub learns: bool,
     pub parse: bool,
+    pub front_app: Option<String>,
 }
 
 impl From<TurnConfig> for nova_brain::turn::TurnConfig {
@@ -932,6 +960,8 @@ impl From<TurnConfig> for nova_brain::turn::TurnConfig {
             learns: v.learns,
             parse: v.parse,
             initial_tainted: false,
+            source: nova_types::TurnSource::Brain,
+            front_app: v.front_app,
         }
     }
 }
@@ -1310,13 +1340,15 @@ impl TurnBrain {
         let host_adapter = HostAdapter(host);
         let listener_adapter: Arc<dyn nova_brain::turn::TurnListener> =
             Arc::new(ListenerAdapter(listener));
+        let mut brain_config: nova_brain::turn::TurnConfig = config.into();
+        brain_config.source = source.into();
         if let Some(cfg) = hosted.filter(|_| nova_policy::may_use_hosted(source.into())) {
             let llm = HostedLlmEngine::new(cfg.into(), Arc::clone(&handle.cancel));
             self.inner.run_turn(
                 turn_id,
                 input,
                 history.into_iter().map(Into::into).collect(),
-                config.into(),
+                brain_config,
                 &host_adapter,
                 &llm,
                 listener_adapter,
@@ -1331,7 +1363,7 @@ impl TurnBrain {
                 turn_id,
                 input,
                 history.into_iter().map(Into::into).collect(),
-                config.into(),
+                brain_config,
                 &host_adapter,
                 &llm,
                 listener_adapter,

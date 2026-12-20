@@ -36,6 +36,8 @@ sealed interface TurnEvent {
         val accepted: CompletableDeferred<Unit>? = null,
         /** True when nova-policy already decided [requireConfirm] (phone-brain turns); the UI then follows it as is. */
         val decidedByCore: Boolean = false,
+        /** Called once the tool step is prepared with its human-readable description. */
+        val onDescription: ((String) -> Unit)? = null,
     ) : TurnEvent
 
     /** Local-parser results (tool calls), shown with the action cards. */
@@ -59,10 +61,14 @@ enum class TurnAction { OPEN_PHONE_BRAIN_SETTINGS, USE_DEFAULT_MODEL }
  */
 fun interface PhoneTurns {
     fun run(turnId: Long, input: String, history: List<ChatTurn>): Flow<TurnEvent>
-    fun run(turnId: Long, input: String, history: List<ChatTurn>, hosted: Boolean, fromVoice: Boolean): Flow<TurnEvent> =
-        run(turnId, input, history)
-    fun run(turnId: Long, input: String, history: List<ChatTurn>, hosted: Boolean, fromVoice: Boolean, parse: Boolean): Flow<TurnEvent> =
-        run(turnId, input, history, hosted, fromVoice)
+    fun run(
+        turnId: Long,
+        input: String,
+        history: List<ChatTurn>,
+        hosted: Boolean,
+        parse: Boolean,
+        source: uniffi.nova_ffi.TurnSource?,
+    ): Flow<TurnEvent> = run(turnId, input, history)
 }
 
 /** What the chat needs from [AgentEngine]; a seam for UI tests and the debug fake engine. */
@@ -70,8 +76,13 @@ interface TurnEngine {
     /** Streams one turn; ends with exactly one [TurnEvent.Done] or [TurnEvent.Failed]. */
     fun run(turnId: Long, input: String, history: List<ChatTurn>): Flow<TurnEvent>
 
-    fun run(turnId: Long, input: String, history: List<ChatTurn>, hosted: Boolean, fromVoice: Boolean): Flow<TurnEvent> =
-        run(turnId, input, history)
+    fun run(
+        turnId: Long,
+        input: String,
+        history: List<ChatTurn>,
+        hosted: Boolean = false,
+        source: uniffi.nova_ffi.TurnSource? = null,
+    ): Flow<TurnEvent> = run(turnId, input, history)
 
     /**
      * Like [run], but answers from [attachment]. [isNew]: this message brought it, so it isn't a plain command;
@@ -124,12 +135,16 @@ class AgentEngine(
     val awaitingApproval: StateFlow<Boolean> = _awaitingApproval.asStateFlow()
 
     override fun run(turnId: Long, input: String, history: List<ChatTurn>): Flow<TurnEvent> =
-        run(turnId, input, history, hosted = false, fromVoice = false)
+        run(turnId, input, history, hosted = false, source = null)
 
     override fun run(
-        turnId: Long, input: String, history: List<ChatTurn>, hosted: Boolean, fromVoice: Boolean,
+        turnId: Long,
+        input: String,
+        history: List<ChatTurn>,
+        hosted: Boolean,
+        source: uniffi.nova_ffi.TurnSource?,
     ): Flow<TurnEvent> =
-        timed(turnId, runUntimed(turnId, input, history, phoneBrain, parse = true, hosted = hosted, fromVoice = fromVoice))
+        timed(turnId, runUntimed(turnId, input, history, phoneBrain, parse = true, hosted = hosted, source = source))
 
     override fun runAttachment(
         turnId: Long, input: String, history: List<ChatTurn>, attachment: Attachment, isNew: Boolean,
@@ -165,12 +180,12 @@ class AgentEngine(
         brain: PhoneTurns,
         parse: Boolean,
         hosted: Boolean = false,
-        fromVoice: Boolean = false,
+        source: uniffi.nova_ffi.TurnSource? = null,
     ): Flow<TurnEvent> = channelFlow {
         val ctx = TurnCtx(turnId)
         register(turnId, ctx)
         try {
-            val work = launch { runPhone(this@channelFlow, ctx, input, history, brain, hosted, fromVoice, parse) }
+            val work = launch { runPhone(this@channelFlow, ctx, input, history, brain, hosted, parse, source) }
             ctx.work = work
             if (ctx.cancelled.get()) work.cancel()
             work.join()
@@ -208,11 +223,11 @@ class AgentEngine(
         history: List<ChatTurn>,
         brain: PhoneTurns,
         hosted: Boolean,
-        fromVoice: Boolean,
         parse: Boolean,
+        source: uniffi.nova_ffi.TurnSource?,
     ) {
         try {
-            brain.run(ctx.turnId, input, history, hosted, fromVoice, parse).collect { ev ->
+            brain.run(ctx.turnId, input, history, hosted, parse, source).collect { ev ->
                 when (ev) {
                     is TurnEvent.Done, is TurnEvent.Failed -> sendTerminal(out, ctx, ev)
                     else -> if (!ctx.terminalSent.get()) out.send(ev)

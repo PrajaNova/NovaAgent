@@ -3,6 +3,7 @@ package com.prajanova.agent.core
 import java.time.LocalDateTime
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
@@ -18,6 +19,7 @@ import uniffi.nova_ffi.FfiHostedConfig
 import uniffi.nova_ffi.KnownContext as FfiKnownContext
 import uniffi.nova_ffi.LlmOptions as FfiLlmOptions
 import uniffi.nova_ffi.PhoneHost as FfiPhoneHost
+import uniffi.nova_ffi.ToolOutcome as FfiToolOutcome
 import uniffi.nova_ffi.ToolResult as FfiToolResult
 import uniffi.nova_ffi.TurnAction as FfiTurnAction
 import uniffi.nova_ffi.TurnBrain as RustTurnBrain
@@ -56,27 +58,20 @@ class PhoneBrain(
     private val learns: Boolean = true,
     private val source: FfiTurnSource = FfiTurnSource.BRAIN,
     private val hostedConfig: suspend () -> FfiHostedConfig? = { null },
+    private val frontPackage: () -> String? = { null },
 ) : PhoneTurns {
     private val rustBrain = RustTurnBrain()
 
     override fun run(turnId: Long, input: String, history: List<ChatTurn>): Flow<TurnEvent> =
-        run(turnId, input, history, hosted = false, fromVoice = false, parse = true)
+        run(turnId, input, history, hosted = false, parse = true, source = null)
 
     override fun run(
         turnId: Long,
         input: String,
         history: List<ChatTurn>,
         hosted: Boolean,
-        fromVoice: Boolean,
-    ): Flow<TurnEvent> = run(turnId, input, history, hosted, fromVoice, parse = true)
-
-    override fun run(
-        turnId: Long,
-        input: String,
-        history: List<ChatTurn>,
-        hosted: Boolean,
-        fromVoice: Boolean,
         parse: Boolean,
+        source: FfiTurnSource?,
     ): Flow<TurnEvent> = channelFlow {
 
         val events = Channel<TurnEvent>(Channel.UNLIMITED)
@@ -100,8 +95,13 @@ class PhoneBrain(
                 block = block,
             )
 
-        val effectiveSource = if (fromVoice && source == FfiTurnSource.BRAIN) FfiTurnSource.VOICE else source
+        val effectiveSource = source ?: this@PhoneBrain.source
         val activeHosted = if (hosted && effectiveSource == FfiTurnSource.BRAIN) hostedConfig() else null
+        val frontLabel = if (effectiveSource == FfiTurnSource.BUBBLE) {
+            frontPackage()?.let { p -> this@PhoneBrain.apps().firstOrNull { it.packageName == p }?.label }
+        } else {
+            null
+        }
 
         val host = object : FfiPhoneHost {
             override fun nowLocal(): String = clock().toString()
@@ -121,14 +121,25 @@ class PhoneBrain(
                 runOnCaller({ FfiKnownContext("", "", emptyList()) }) {
                     val ktHistory = history.map { it.toKt() }
                     val (notes, unsummarised) = memory?.split(ktHistory) ?: ("" to ktHistory)
-                    val facts = memory?.facts(input, maxFactsChars).orEmpty()
+                    val baseFacts = memory?.facts(input, maxFactsChars).orEmpty()
+                    val frontLine = frontLabel?.let {
+                        "The app in front is $it. To tap, type, scroll or search in it, call use_app with app=$it and task=<what the user asked>."
+                    }
+                    val facts = listOfNotNull(frontLine, baseFacts.takeIf { it.isNotBlank() }).joinToString("\n")
                     FfiKnownContext(facts, notes, unsummarised.map { it.toFfi() })
                 }
             override fun runStep(turnId: Long, call: uniffi.nova_ffi.ToolCall, requireConfirm: Boolean): FfiToolResult {
+                val stepDesc = AtomicReference<String?>(null)
                 val r = runOnCaller({ ToolResult(AgentEngine.USER_CANCELLED, isError = true) }) {
-                    runTool(events, turnId, call.toKt(), requireConfirm)
+                    runTool(events, turnId, call.toKt(), requireConfirm) { stepDesc.set(it) }
                 }
-                return FfiToolResult(r.text, r.isError)
+                val outcome = when {
+                    !r.isError -> FfiToolOutcome.COMPLETED
+                    r.text == AgentEngine.TOOL_TIMED_OUT -> FfiToolOutcome.TIMED_OUT
+                    r.text == AgentEngine.USER_CANCELLED -> FfiToolOutcome.DECLINED
+                    else -> FfiToolOutcome.COMPLETED
+                }
+                return FfiToolResult(r.text, r.isError, outcome, stepDesc.get())
             }
             override fun runScreenTask(turnId: Long, app: String, goal: String): FfiToolResult? {
                 val task = screenTask ?: return null
@@ -139,7 +150,7 @@ class PhoneBrain(
                         status = { events.trySend(TurnEvent.Status(it)) },
                         approve = { !runTool(events, turnId, ToolCall("screen_confirm", mapOf("what" to it)), true).isError },
                     )
-                    FfiToolResult(text, !task.lastOk)
+                    FfiToolResult(text, !task.lastOk, FfiToolOutcome.COMPLETED, null)
                 }
             }
             override fun afterTurn(input: String, history: List<FfiChatTurn>, maxTurns: Int) {
@@ -163,6 +174,7 @@ class PhoneBrain(
             skills = skills.skills.map { it.toFfi() },
             learns = learns,
             parse = parse && parseLocal,
+            frontApp = frontLabel,
         )
         val ffiHistory = history.map { it.toFfi() }
 
@@ -214,11 +226,12 @@ class PhoneBrain(
         turnId: Long,
         call: ToolCall,
         requireConfirm: Boolean,
+        onDescription: ((String) -> Unit)? = null,
     ): ToolResult {
         val reply = CompletableDeferred<ToolResult>()
         val accepted = CompletableDeferred<Unit>()
         try {
-            out.send(TurnEvent.ToolRequest(turnId, call, reply, requireConfirm, accepted, decidedByCore = true))
+            out.send(TurnEvent.ToolRequest(turnId, call, reply, requireConfirm, accepted, decidedByCore = true, onDescription = onDescription))
             withTimeoutOrNull(toolTimeoutMs) {
                 select<Unit> {
                     reply.onAwait {}

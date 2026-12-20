@@ -77,7 +77,7 @@ class PhoneBrainTest {
         assertEquals(ToolCall("open_app", mapOf("name" to "Spotify")), outcome.calls.single())
         assertEquals(0, llm.loads)
 
-        val skipped = b.run(2L, "timer 5 min", emptyList(), hosted = false, fromVoice = false, parse = false).toList()
+        val skipped = b.run(2L, "timer 5 min", emptyList(), hosted = false, parse = false, source = null).toList()
         assertTrue(skipped.none { it is TurnEvent.LocalOutcome })
         assertEquals(1, llm.loads)
     }

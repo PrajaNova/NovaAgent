@@ -29,15 +29,15 @@ class AgentEngineTest {
         val parseFlags = mutableListOf<Boolean>()
 
         override fun run(turnId: Long, input: String, history: List<ChatTurn>): Flow<TurnEvent> =
-            run(turnId, input, history, hosted = false, fromVoice = false, parse = true)
+            run(turnId, input, history, hosted = false, parse = true, source = null)
 
         override fun run(
             turnId: Long,
             input: String,
             history: List<ChatTurn>,
             hosted: Boolean,
-            fromVoice: Boolean,
             parse: Boolean,
+            source: uniffi.nova_ffi.TurnSource?,
         ): Flow<TurnEvent> = flow {
             routeCalls += input to history
             parseFlags += parse
