@@ -167,7 +167,6 @@ object AppGraph {
             screenTask = screenTask,
             source = uniffi.nova_ffi.TurnSource.BRAIN,
             hostedConfig = ::hostedConfig,
-            listsPreapproved = { settingsRepository.settings.first().autoApproveTaskLists },
         )
     }
 

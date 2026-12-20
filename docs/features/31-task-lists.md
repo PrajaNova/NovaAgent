@@ -1,3 +1,5 @@
+Removed 2026-12-20: the normal turn loop handles multi-part requests; see docs/superpowers/plans/2026-12-20-slm-simplify.md
+
 # Feature 31: Task lists for requests with several parts
 
 Status: **design** (2026-12-19). Owner decisions, 2026-12-19: the model decides whether a request needs several tasks and writes the list; code stores it and runs the tasks one by one until all are done. The task instructions are injected only when a request looks like it has several parts, and each task runs with a clean, short context.

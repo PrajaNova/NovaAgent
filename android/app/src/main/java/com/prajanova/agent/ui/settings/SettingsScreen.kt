@@ -132,12 +132,6 @@ internal fun SettingsScreen(
                         leadingIcon = GlassIcons.Smartphone,
                         onClick = onOpenPhoneControls,
                     )
-                    NovaDivider()
-                    SettingsToggleRow(
-                        label = "Approve task lists automatically",
-                        checked = settings.autoApproveTaskLists,
-                        onCheckedChange = { scope.launch { repo.setAutoApproveTaskLists(it) } },
-                    )
                 }
             }
 

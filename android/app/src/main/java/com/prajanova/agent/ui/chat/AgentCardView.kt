@@ -124,7 +124,6 @@ fun AgentCardView(
     onPickContact: (ContactOption) -> Unit,
     onRequestPermission: (String) -> Unit,
     modifier: Modifier = Modifier,
-    onAlwaysAllow: () -> Unit = {},
     onRetry: () -> Unit = {},
     onFailureAction: (TurnAction) -> Unit = {},
     inChat: Boolean = false,
@@ -137,7 +136,7 @@ fun AgentCardView(
     when (card) {
         is AgentCard.Confirm -> GlassCard(modifier = modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp)) {
-                ConfirmBody(card, actionable, onConfirm, onCancel, onAlwaysAllow = onAlwaysAllow, armed = rememberTapArmed(card, card.shownAtMs))
+                ConfirmBody(card, actionable, onConfirm, onCancel, armed = rememberTapArmed(card, card.shownAtMs))
             }
         }
 
@@ -266,7 +265,6 @@ fun AgentCardView(
                 actionable = actionable,
                 onConfirm = onConfirm,
                 onCancel = onCancel,
-                onAlwaysAllow = onAlwaysAllow,
                 onPickContact = onPickContact,
                 onRequestPermission = onRequestPermission,
                 onRetry = onRetry,
@@ -397,19 +395,14 @@ private fun ConfirmBody(
     actionable: Boolean,
     onConfirm: () -> Unit,
     onCancel: () -> Unit,
-    onAlwaysAllow: () -> Unit = {},
     armed: Boolean = true,
 ) {
     val g = LocalGlass.current
     Text(card.title, color = g.fg, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
     Spacer(Modifier.height(6.dp))
-    card.lines.forEachIndexed { index, line ->
+    card.lines.forEach { line ->
         Text(
-            when {
-                card.allowAlways -> "${index + 1}. $line"
-                card.lines.size > 1 -> "• $line"
-                else -> line
-            },
+            if (card.lines.size > 1) "• $line" else line,
             color = g.fg,
             fontSize = 15.sp,
             lineHeight = 21.sp,
@@ -422,14 +415,8 @@ private fun ConfirmBody(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (card.allowAlways) {
-                PillButton("Reject", onClick = { if (armed) onCancel() }, modifier = buttons, primary = false)
-                PillButton("Allow", onClick = { if (armed) onConfirm() }, modifier = buttons, primary = true)
-                PillButton("Always allow", onClick = { if (armed) onAlwaysAllow() }, modifier = buttons, primary = false)
-            } else {
-                PillButton("Do it", onClick = { if (armed) onConfirm() }, modifier = buttons, primary = !card.cancelPrimary)
-                PillButton("Cancel", onClick = { if (armed) onCancel() }, modifier = buttons, primary = card.cancelPrimary)
-            }
+            PillButton("Do it", onClick = { if (armed) onConfirm() }, modifier = buttons, primary = !card.cancelPrimary)
+            PillButton("Cancel", onClick = { if (armed) onCancel() }, modifier = buttons, primary = card.cancelPrimary)
         }
     }
 }
@@ -491,7 +478,6 @@ private fun StreamCardBody(
     actionable: Boolean,
     onConfirm: () -> Unit,
     onCancel: () -> Unit,
-    onAlwaysAllow: () -> Unit,
     onPickContact: (ContactOption) -> Unit,
     onRequestPermission: (String) -> Unit,
     onRetry: () -> Unit,
@@ -535,7 +521,7 @@ private fun StreamCardBody(
             val toolActionable = actionable && card.running
             val armed = rememberTapArmed(tool, card.toolCardShownAtMs)
             when (tool) {
-                is AgentCard.Confirm -> ConfirmBody(tool, toolActionable, onConfirm, onCancel, onAlwaysAllow = onAlwaysAllow, armed = armed)
+                is AgentCard.Confirm -> ConfirmBody(tool, toolActionable, onConfirm, onCancel, armed = armed)
                 is AgentCard.ChooseContact -> ChooseContactBody(tool, toolActionable, onPickContact, onCancel, armed = armed)
                 is AgentCard.NeedsPermission -> NeedsPermissionBody(tool, toolActionable, onRequestPermission, onCancel, armed = armed)
                 else -> Unit

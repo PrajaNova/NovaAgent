@@ -30,7 +30,6 @@ sealed interface AgentCard {
         /** [permissionClockMs] when shown standalone; taps count from [PERMISSION_ARM_MS] later. */
         val shownAtMs: Long = 0L,
         val title: String = "Confirm",
-        val allowAlways: Boolean = false,
     ) : AgentCard
     data class ChooseContact(
         val call: ToolCall,

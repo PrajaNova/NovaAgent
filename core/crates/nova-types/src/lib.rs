@@ -18,7 +18,6 @@ pub struct TurnContext {
     pub tainted: bool,
     pub holds_attachment: bool,
     pub source: TurnSource,
-    pub list_approved: bool,
 }
 
 /// Policy decision for a tool call.
@@ -201,10 +200,6 @@ pub enum TurnAction {
 pub enum TurnEvent {
     Status {
         text: String,
-    },
-    /// A task of a task list starts; the chat shows each task's reply as its own message.
-    TaskStarted {
-        task: String,
     },
     TextDelta {
         text: String,

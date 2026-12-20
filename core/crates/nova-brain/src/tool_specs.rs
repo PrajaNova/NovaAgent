@@ -527,13 +527,12 @@ mod tests {
     fn every_spec_is_in_policy_table_and_vice_versa() {
         let specs = all_specs();
         let spec_names: HashSet<&str> = specs.iter().map(|s| s.name.as_str()).collect();
-        let mut policy_names: HashSet<&str> = TOOL_TABLE.iter().map(|(name, _)| *name).collect();
-        assert!(policy_names.remove("make_tasks"));
+        let policy_names: HashSet<&str> = TOOL_TABLE.iter().map(|(name, _)| *name).collect();
 
         assert_eq!(spec_names.len(), specs.len(), "duplicate tool spec names");
         assert_eq!(
             spec_names, policy_names,
-            "tool_specs::all_specs() and nova_policy::TOOL_TABLE (excluding make_tasks) must match"
+            "tool_specs::all_specs() and nova_policy::TOOL_TABLE must match"
         );
     }
 }

@@ -23,9 +23,6 @@ sealed interface TurnEvent {
     data class Status(val text: String) : TurnEvent
     data class TextDelta(val text: String) : TurnEvent
 
-    /** A task of a task list starts; the chat gives each task's reply its own message. */
-    data class TaskStarted(val task: String) : TurnEvent
-
     /**
      * Phone action from the phone brain; the UI must complete [reply] (or cancel).
      * [requireConfirm]: always show a Cancel-primary Confirm card, even for a tool that normally runs

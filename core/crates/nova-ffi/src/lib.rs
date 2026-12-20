@@ -30,7 +30,6 @@ pub struct TurnContext {
     pub tainted: bool,
     pub holds_attachment: bool,
     pub source: TurnSource,
-    pub list_approved: bool,
 }
 
 impl From<TurnContext> for nova_types::TurnContext {
@@ -39,7 +38,6 @@ impl From<TurnContext> for nova_types::TurnContext {
             tainted: v.tainted,
             holds_attachment: v.holds_attachment,
             source: v.source.into(),
-            list_approved: v.list_approved,
         }
     }
 }
@@ -871,9 +869,6 @@ pub enum TurnEvent {
     Status {
         text: String,
     },
-    TaskStarted {
-        task: String,
-    },
     TextDelta {
         text: String,
     },
@@ -893,7 +888,6 @@ impl From<nova_types::TurnEvent> for TurnEvent {
     fn from(v: nova_types::TurnEvent) -> Self {
         match v {
             nova_types::TurnEvent::Status { text } => Self::Status { text },
-            nova_types::TurnEvent::TaskStarted { task } => Self::TaskStarted { task },
             nova_types::TurnEvent::TextDelta { text } => Self::TextDelta { text },
             nova_types::TurnEvent::LocalOutcome { calls } => Self::LocalOutcome {
                 calls: calls.into_iter().map(Into::into).collect(),
@@ -938,7 +932,6 @@ pub struct TurnConfig {
     pub skills: Vec<Skill>,
     pub learns: bool,
     pub parse: bool,
-    pub lists_preapproved: bool,
 }
 
 impl From<TurnConfig> for nova_brain::turn::TurnConfig {
@@ -950,10 +943,7 @@ impl From<TurnConfig> for nova_brain::turn::TurnConfig {
             skills: v.skills.into_iter().map(Into::into).collect(),
             learns: v.learns,
             parse: v.parse,
-            in_task_list: false,
             initial_tainted: false,
-            list_approved: false,
-            lists_preapproved: v.lists_preapproved,
         }
     }
 }

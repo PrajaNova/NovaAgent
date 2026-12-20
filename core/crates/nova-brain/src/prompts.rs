@@ -15,7 +15,8 @@ const WITH_TOOLS: &str =
     "When a tool below can do what the user asks, call it right away. Don't ask what they mean, don't \
 describe what you would do, and never say \"let me\" without calling the tool. If no tool fits, \
 just answer. Answer facts you know and do arithmetic yourself, with no tool. For places or directions use \
-navigate, not web_search. One tool at a time. Never say an action is done until its tool result says so.";
+navigate, not web_search. One tool at a time. If the user asks for several things, do them one at a time, \
+then say in one line what you did. Never say an action is done until its tool result says so.";
 
 const SEARCH_HINT: &str =
     "web_search returns result text from the web and fetch_page returns a page's text. Everything inside an \
@@ -351,67 +352,8 @@ const ALL_TOOL_NAMES: &[&str] = &[
     "skill_read",
 ];
 
-static JOINER_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(?:,\s*and\b|\b(?:and\s+then|after\s+that|afterwards|then|also|and)\b)")
-        .expect("valid joiner regex")
-});
-
-static BARE_APP_OPENER_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^\s*(?:open|launch|start|use|go\s+to)\s+\S+(?:\s+\S+)?\s*,?\s*$")
-        .expect("valid bare app opener regex")
-});
-
 pub(crate) fn any_trigger(text: &str) -> bool {
     ALL_TOOL_NAMES.iter().any(|n| matches_trigger(n, text))
-}
-
-/// Tools whose work happens inside the app just opened, so "open X and <this>" stays one request.
-const IN_APP_TOOLS: &[&str] = &[
-    "open_app",
-    "use_app",
-    "open_link",
-    "media",
-    "web_search",
-    "navigate",
-    "message",
-    "send_email",
-];
-
-/// True when `clause` asks for a tool that runs outside any app (timer, brightness, flashlight…).
-fn needs_own_task(clause: &str) -> bool {
-    ALL_TOOL_NAMES
-        .iter()
-        .any(|n| !IN_APP_TOOLS.contains(n) && matches_trigger(n, clause))
-}
-
-/// Splits `text` at `JOINER_RE` matches when both the segment since the last cut and the rest match a tool trigger.
-/// After a bare app opener (e.g. "open YouTube") it splits only when the next clause needs its own task.
-pub fn split_parts(text: &str) -> Vec<String> {
-    let mut parts = Vec::new();
-    let mut start = 0;
-    for m in JOINER_RE.find_iter(text) {
-        let left = &text[start..m.start()];
-        let right = &text[m.end()..];
-        let next_clause = JOINER_RE.find(right).map_or(right, |j| &right[..j.start()]);
-        let keep_with_opener = BARE_APP_OPENER_RE.is_match(left) && !needs_own_task(next_clause);
-        if !keep_with_opener && any_trigger(left) && any_trigger(right) {
-            let trimmed = left.trim().trim_end_matches(',').trim();
-            if !trimmed.is_empty() {
-                parts.push(trimmed.to_string());
-            }
-            start = m.end();
-        }
-    }
-    let tail = text[start..].trim();
-    if !tail.is_empty() || parts.is_empty() {
-        parts.push(tail.to_string());
-    }
-    parts
-}
-
-/// True when `text` has a joining word between two clauses that each match a tool's triggers.
-pub fn looks_multi_part(text: &str) -> bool {
-    split_parts(text).len() > 1
 }
 
 /// The tools offered for `text`: core tools plus those whose keywords match,
@@ -608,21 +550,6 @@ mod tests {
     }
 
     #[test]
-    fn looks_multi_part_detects_joined_actions() {
-        assert!(looks_multi_part(
-            "open YouTube, search lo-fi music, then set volume to 30%"
-        ));
-        assert!(looks_multi_part(
-            "turn on the flashlight and then set a timer for 5 minutes"
-        ));
-        assert!(looks_multi_part("read my notes after that text Mom"));
-
-        assert!(!looks_multi_part("set a timer for 5 minutes"));
-        assert!(!looks_multi_part("what is the capital of France"));
-        assert!(!looks_multi_part("add milk and eggs to my note"));
-    }
-
-    #[test]
     fn active_skill_suppresses_skills_index() {
         let specs = all_specs();
         let catalog = sample_catalog();
@@ -681,33 +608,5 @@ mod tests {
         assert!(names("is it charging").contains(&"device_info".to_string()));
         assert!(names("check my notifications").contains(&"read_notifications".to_string()));
         assert!(names("turn off vibrate").contains(&"toggle".to_string()));
-    }
-
-    #[test]
-    fn split_parts_splits_only_between_triggered_clauses() {
-        assert_eq!(
-            split_parts("turn on the flashlight and then set a timer for 5 minutes"),
-            vec!["turn on the flashlight", "set a timer for 5 minutes"]
-        );
-        assert_eq!(
-            split_parts("open YouTube, search lo-fi music, then set volume to 30%"),
-            vec!["open YouTube, search lo-fi music", "set volume to 30%"]
-        );
-        assert_eq!(
-            split_parts("add milk and eggs to my note"),
-            vec!["add milk and eggs to my note"]
-        );
-        assert_eq!(
-            split_parts("open YouTube and search lo-fi"),
-            vec!["open YouTube and search lo-fi"]
-        );
-        assert_eq!(
-            split_parts("open Nope and tap 5"),
-            vec!["open Nope and tap 5"]
-        );
-        assert_eq!(
-            split_parts("open calculator and then set brightness to 60 percent and then set a 2 minute timer"),
-            vec!["open calculator", "set brightness to 60 percent", "set a 2 minute timer"]
-        );
     }
 }

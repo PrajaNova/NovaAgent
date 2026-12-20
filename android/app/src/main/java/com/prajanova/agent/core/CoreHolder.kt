@@ -23,14 +23,12 @@ object CoreHolder {
         tainted: Boolean = false,
         holdsAttachment: Boolean = false,
         source: TurnSource = TurnSource.BRAIN,
-        listApproved: Boolean = false,
     ): Decision = core.decide(
         tool,
         TurnContext(
             tainted = tainted,
             holdsAttachment = holdsAttachment,
             source = source,
-            listApproved = listApproved,
         ),
     )
 
@@ -39,8 +37,7 @@ object CoreHolder {
         tainted: Boolean = false,
         holdsAttachment: Boolean = false,
         source: TurnSource = TurnSource.BRAIN,
-        listApproved: Boolean = false,
-    ): Boolean = decide(tool, tainted, holdsAttachment, source, listApproved) != Decision.RUN
+    ): Boolean = decide(tool, tainted, holdsAttachment, source) != Decision.RUN
 
     fun taintsTurn(tool: String): Boolean = core.taintsTurn(tool)
 

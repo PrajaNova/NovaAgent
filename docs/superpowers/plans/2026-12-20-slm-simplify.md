@@ -73,3 +73,11 @@ The normal loop already runs one tool after another. Delete the code-run task li
 13. directions to the nearest pharmacy
 14. what is 17 times 23
 15. read my notifications
+
+### Task 4: One brain for the voice bubble (owner question, 2026-12-20)
+Today `ScreenCommandRunner.execute` sends everything code can't parse to `ScreenTask` (screen taps in the app in front), so "set a timer" said to the bubble tries to tap the screen instead of calling `set_timer`.
+- Keep the code-first screen commands as they are (scroll, back, home, tap X, ordinal, type X, search X, calculator keys, open X).
+- "Anything else" goes through the normal turn loop (`AgentEngine.run` with `fromVoice = true`, the same skills and tools as chat). `use_app` (ScreenTask) stays one of the tools, so "open the comments" still works in the app in front.
+- Keep the voice-bubble permission rule exactly (AGENTS.md, 2026-12-17): the spoken command permits ordinary taps; risky taps and every ask-first tool still need the tick; a spoken yes never counts. Ask/run stays in `nova-policy`.
+- The bubble speaks the turn's final reply text (no cards).
+- Update `docs/features/27-voice-bubble.md` "anything else" row.

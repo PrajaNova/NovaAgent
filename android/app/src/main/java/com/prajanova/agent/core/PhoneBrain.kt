@@ -56,7 +56,6 @@ class PhoneBrain(
     private val learns: Boolean = true,
     private val source: FfiTurnSource = FfiTurnSource.BRAIN,
     private val hostedConfig: suspend () -> FfiHostedConfig? = { null },
-    private val listsPreapproved: suspend () -> Boolean = { false },
 ) : PhoneTurns {
     private val rustBrain = RustTurnBrain()
 
@@ -164,7 +163,6 @@ class PhoneBrain(
             skills = skills.skills.map { it.toFfi() },
             learns = learns,
             parse = parse && parseLocal,
-            listsPreapproved = listsPreapproved(),
         )
         val ffiHistory = history.map { it.toFfi() }
 
@@ -288,7 +286,6 @@ private fun FfiChatTurn.toKt(): ChatTurn = ChatTurn(fromUser, text, tainted, fro
 private fun FfiTurnEvent.toKt(): TurnEvent = when (this) {
     is FfiTurnEvent.Status -> TurnEvent.Status(text)
     is FfiTurnEvent.TextDelta -> TurnEvent.TextDelta(text)
-    is FfiTurnEvent.TaskStarted -> TurnEvent.TaskStarted(task)
     is FfiTurnEvent.LocalOutcome -> TurnEvent.LocalOutcome(AgentOutcome.Actions(calls.map { it.toKt() }, Source.LOCAL))
     is FfiTurnEvent.ReplyTainted -> TurnEvent.ReplyTainted
     is FfiTurnEvent.Done -> TurnEvent.Done

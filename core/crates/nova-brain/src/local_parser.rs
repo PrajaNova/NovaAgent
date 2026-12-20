@@ -13,8 +13,10 @@ const TIME: &str = r"(\d{1,2})(?::(\d{2}))?\s*(am|pm)?";
 const DUR: &str = r"((?:\d+\s*(?:hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\s*)+)";
 
 static WS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+").expect("valid WS"));
-static LEADING_JOINER: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)^(?:then|also)\b[\s,]*").expect("valid LEADING_JOINER"));
+static PART_JOINER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:,\s*(?:and\s+then|then|and)\b|\s*,\s*|\b(?:and\s+then|then|and)\b)")
+        .expect("valid PART_JOINER")
+});
 
 static SETTINGS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(&format!(r"(?i)^(?:open\s+)?({PAGES})\s+settings?$")).unwrap());
@@ -77,20 +79,27 @@ pub fn parse(
     if text.is_empty() {
         return None;
     }
-    let parts = prompts::split_parts(&text);
-    if parts.len() == 1 {
-        return parse_one(&text, now_iso, apps, specs);
+    if let Some(calls) = parse_parts(&text, now_iso, apps, specs) {
+        return Some(calls);
+    }
+    parse_one(&text, now_iso, apps, specs)
+}
+
+fn parse_parts(
+    text: &str,
+    now_iso: &str,
+    apps: &[AppSearchItem],
+    specs: &[ToolSpec],
+) -> Option<Vec<ToolCall>> {
+    let parts: Vec<&str> = PART_JOINER.split(text).map(str::trim).collect();
+    if parts.len() < 2 || parts.iter().any(|p| p.is_empty()) {
+        return None;
     }
     let mut out = Vec::new();
     for part in parts {
-        let cleaned = LEADING_JOINER.replace(&part, "");
-        out.extend(parse_one(cleaned.trim(), now_iso, apps, specs)?);
+        out.extend(parse_one(part, now_iso, apps, specs)?);
     }
-    if out.is_empty() {
-        None
-    } else {
-        Some(out)
-    }
+    Some(out)
 }
 
 fn parse_one(
@@ -126,7 +135,8 @@ fn parse_one(
     } else if let Some(c) = ALARM_B.captures(text) {
         alarm(&c, now_iso, true)
     } else if let Some(c) = CALL.captures(text) {
-        Some(one("phone_call", &[("who", c[1].trim())]))
+        let who = c[1].trim();
+        (!PART_JOINER.is_match(who)).then(|| one("phone_call", &[("who", who)]))
     } else if let Some(c) = MESSAGE.captures(text) {
         Some(one("message", &[("who", &c[1]), ("text", c[2].trim())]))
     } else if let Some(c) = NOTE.captures(text) {
