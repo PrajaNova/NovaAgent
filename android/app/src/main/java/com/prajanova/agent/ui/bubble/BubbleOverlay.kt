@@ -197,6 +197,7 @@ class BubbleOverlay(
 
     fun hideByUser() {
         on = false
+        positioned = false
         syncVisibility()
     }
 
