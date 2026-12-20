@@ -1,17 +1,33 @@
 package com.prajanova.agent.platform.bubble
 
+import com.prajanova.agent.core.AgentEngine
+import com.prajanova.agent.core.AgentOutcome
+import com.prajanova.agent.core.ChatTurn
+import com.prajanova.agent.core.LauncherSettings
+import com.prajanova.agent.core.LlmOptions
+import com.prajanova.agent.core.Source
+import com.prajanova.agent.core.ToolCall
+import com.prajanova.agent.core.ToolResult
+import com.prajanova.agent.core.TurnEngine
+import com.prajanova.agent.core.TurnEvent
+import com.prajanova.agent.core.wellFormed
+import com.prajanova.agent.host.phone.ContactOption
 import com.prajanova.agent.host.phone.OutlineLine
+import com.prajanova.agent.host.phone.PreparedStep
 import com.prajanova.agent.host.phone.ScreenControl
 import com.prajanova.agent.host.phone.ScreenNode
 import com.prajanova.agent.host.phone.ScreenOutline
 import com.prajanova.agent.host.phone.ScreenRect
+import com.prajanova.agent.host.phone.StepExecutor
 import com.prajanova.agent.platform.accessibility.ScreenTask
-import com.prajanova.agent.core.LlmOptions
-import com.prajanova.agent.core.wellFormed
-import com.prajanova.agent.core.LauncherSettings
+import java.time.LocalDateTime
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -21,6 +37,8 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
@@ -46,11 +64,61 @@ class BubbleControllerTest {
     }
     @After fun tearDown() = Dispatchers.resetMain()
 
+    private var engineRuns = ArrayList<Triple<String, Boolean, Boolean>>()
+    private var engineFlow: (Long, String) -> Flow<TurnEvent> = { _, _ -> emptyFlow() }
+    private var stepConfirm: (String) -> Boolean = { false }
+    private var skillMatcher: (String) -> Boolean = { true }
+    private val screenTaskPrompts = ArrayList<String>()
+    private val spokenAloud = ArrayList<String>()
+
+    private val engine = object : TurnEngine {
+        override fun run(turnId: Long, input: String, history: List<ChatTurn>): Flow<TurnEvent> =
+            run(turnId, input, history, hosted = false, fromVoice = false)
+
+        override fun run(
+            turnId: Long, input: String, history: List<ChatTurn>, hosted: Boolean, fromVoice: Boolean,
+        ): Flow<TurnEvent> {
+            engineRuns += Triple(input, hosted, fromVoice)
+            return engineFlow(turnId, input)
+        }
+
+        override suspend fun cancel(turnId: Long) = Unit
+    }
+
+    private val tools = object : StepExecutor {
+        override suspend fun prepare(calls: List<ToolCall>, now: LocalDateTime): List<PreparedStep> =
+            calls.map { c ->
+                PreparedStep.Ready("${c.tool} ${c.args}") {
+                    log += "tool:${c.tool}"
+                    "Ran ${c.tool}"
+                }
+            }
+
+        override fun prepareChosen(call: ToolCall, option: ContactOption): PreparedStep =
+            PreparedStep.Unavailable("unused")
+
+        override suspend fun runAll(steps: List<PreparedStep.Ready>): List<String> =
+            steps.map { it.run() }
+    }
+
     private fun TestScope.bubble() = BubbleController(
         screen = screen, apps = { emptyList() }, launch = {},
-        screenTask = ScreenTask({ emptyFlow() }, screen, { emptyList() }, {}, { LlmOptions() }),
+        screenTask = ScreenTask(
+            generate = { req ->
+                screenTaskPrompts += req.user
+                flow { emit("done: Done") }
+            },
+            screen = screen,
+            apps = { emptyList() },
+            launch = {},
+            options = { LlmOptions(contextTokens = 2048) },
+        ),
+        engine = engine, tools = tools,
         voiceProvider = { error("voice not needed") }, settings = { LauncherSettings() },
-        scope = backgroundScope, compute = main, uptimeMs = { now }, trace = {},
+        scope = backgroundScope, compute = main, uptimeMs = { now },
+        clock = { LocalDateTime.of(2026, 12, 20, 12, 0) },
+        requiresConfirm = stepConfirm, matchesSkill = { skillMatcher(it) },
+        speakAloud = { spokenAloud += it }, trace = {},
     )
 
     private fun button(text: String) = ScreenNode(text = text, clickable = true)
@@ -143,5 +211,137 @@ class BubbleControllerTest {
     @Test fun halfCharactersNeverReachTheModel() {
         val fancy = "\uD835\uDE7B"
         assertEquals("a$fancy\uFFFD", "a$fancy\uD835".wellFormed())
+    }
+
+    @Test fun unparsedCommandRoutesToTurnEngineWithFromVoiceAndSpeaksFinalReply() = runTest(main) {
+        engineFlow = { _, _ ->
+            flow {
+                emit(TurnEvent.Status("Thinking..."))
+                emit(TurnEvent.TextDelta("Timer set "))
+                emit(TurnEvent.TextDelta("for 2 minutes."))
+                emit(TurnEvent.Done)
+            }
+        }
+        val b = bubble()
+        val turnId = b.submitFromVoice("set a timer for 2 minutes")!!
+        val spoken = ArrayList<String>()
+        val flow = b.speechFlowFor(turnId)!!
+        runCurrent()
+        flow.toList(spoken)
+        assertEquals(listOf(Triple("set a timer for 2 minutes", false, true)), engineRuns)
+        assertEquals(listOf("Timer set for 2 minutes."), spoken)
+    }
+
+    @Test fun askFirstToolInBubbleTurnNeedsTickAndIgnoresSpokenYes() = runTest(main) {
+        val reply = CompletableDeferred<ToolResult>()
+        engineFlow = { turnId, _ ->
+            flow {
+                emit(
+                    TurnEvent.ToolRequest(
+                        turnId = turnId,
+                        call = ToolCall("use_app", mapOf("app" to "YouTube", "task" to "like this video")),
+                        reply = reply,
+                        requireConfirm = true,
+                        decidedByCore = true,
+                    ),
+                )
+                emit(TurnEvent.Done)
+            }
+        }
+        val b = bubble()
+        val turnId = b.submitFromVoice("like this video")!!
+        runCurrent()
+        assertEquals(BubbleLook.Approval, b.look.value)
+        assertFalse(b.confirmFromVoice(turnId, b.visibleVoiceCard()!!.cardId))
+        assertEquals(emptyList<String>(), log)
+        now = 10_000
+        b.approve()
+        runCurrent()
+        assertEquals(listOf("tool:use_app"), log)
+        assertEquals(ToolResult("Ran use_app", isError = false), reply.getCompleted())
+    }
+
+    @Test fun cancelledAskFirstToolReturnsUserCancelledToTurnEngine() = runTest(main) {
+        val reply = CompletableDeferred<ToolResult>()
+        engineFlow = { turnId, _ ->
+            flow {
+                emit(
+                    TurnEvent.ToolRequest(
+                        turnId = turnId,
+                        call = ToolCall("toggle", mapOf("setting" to "wifi", "state" to "off")),
+                        reply = reply,
+                        requireConfirm = true,
+                        decidedByCore = true,
+                    ),
+                )
+                emit(TurnEvent.Done)
+            }
+        }
+        val b = bubble()
+        b.submitFromVoice("turn off wifi")
+        runCurrent()
+        assertEquals(BubbleLook.Approval, b.look.value)
+        b.cancel()
+        runCurrent()
+        assertEquals(emptyList<String>(), log)
+        assertEquals(ToolResult(AgentEngine.USER_CANCELLED, isError = true), reply.getCompleted())
+    }
+
+    @Test fun localOutcomeRunsHarmlessWithoutAskingAndAsksForOutward() = runTest(main) {
+        stepConfirm = { it == "toggle" }
+        engineFlow = { _, input ->
+            flow {
+                val tool = if (input.contains("wifi")) "toggle" else "set_timer"
+                emit(TurnEvent.LocalOutcome(AgentOutcome.Actions(listOf(ToolCall(tool, emptyMap())), Source.LOCAL)))
+                emit(TurnEvent.Done)
+            }
+        }
+        val b = bubble()
+        val t1 = b.submitFromVoice("set a timer for 1 minute")!!
+        val spoken = ArrayList<String>()
+        val flow = b.speechFlowFor(t1)!!
+        runCurrent()
+        flow.toList(spoken)
+        assertEquals(listOf("tool:set_timer"), log)
+        assertEquals(listOf("Ran set_timer"), spoken)
+
+        log.clear()
+        b.submitFromVoice("turn off wifi")
+        runCurrent()
+        assertEquals(BubbleLook.Approval, b.look.value)
+        assertEquals(emptyList<String>(), log)
+        now = 10_000
+        b.approve()
+        runCurrent()
+        assertEquals(listOf("tool:toggle"), log)
+        assertEquals(listOf("Ran toggle"), spokenAloud)
+    }
+
+    @Test fun skillMatchRoutesToEngineAndNonMatchRunsScreenTask() = runTest(main) {
+        skillMatcher = { it.contains("timer") }
+        nodes = listOf(button("Comments"))
+        engineFlow = { _, _ ->
+            flow {
+                emit(TurnEvent.TextDelta("Timer set."))
+                emit(TurnEvent.Done)
+            }
+        }
+        val b = bubble()
+        b.submitFromVoice("set a timer for 2 minutes")
+        runCurrent()
+        assertEquals(1, engineRuns.size)
+        assertEquals("set a timer for 2 minutes", engineRuns.single().first)
+        assertEquals(emptyList<String>(), screenTaskPrompts)
+
+        engineRuns.clear()
+        b.submitFromVoice("open the comments")
+        runCurrent()
+        assertEquals(emptyList<Triple<String, Boolean, Boolean>>(), engineRuns)
+
+        b.submitFromVoice("like this video")
+        advanceTimeBy(1_000)
+        runCurrent()
+        assertEquals(emptyList<Triple<String, Boolean, Boolean>>(), engineRuns)
+        assertTrue(screenTaskPrompts.isNotEmpty())
     }
 }

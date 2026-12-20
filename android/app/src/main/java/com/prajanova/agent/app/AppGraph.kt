@@ -528,6 +528,9 @@ object AppGraph {
                 apps = { appRepository.apps.value },
                 launch = appLauncher::launch,
                 screenTask = screenTask,
+                engine = turnEngine,
+                tools = toolExecutor,
+                matchesSkill = { skills.forApp(it) != null },
                 voiceProvider = { voiceController },
                 settings = { latestSettings.value },
                 hasMicPermission = {

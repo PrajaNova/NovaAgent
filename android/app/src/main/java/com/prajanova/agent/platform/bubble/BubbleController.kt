@@ -2,12 +2,15 @@ package com.prajanova.agent.platform.bubble
 
 import android.util.Log
 import com.prajanova.agent.BuildConfig
+import com.prajanova.agent.core.CoreHolder
+import com.prajanova.agent.core.LauncherSettings
+import com.prajanova.agent.core.TurnEngine
 import com.prajanova.agent.host.phone.OutlineLine
 import com.prajanova.agent.host.phone.ScreenControl
 import com.prajanova.agent.host.phone.ScreenRect
-import com.prajanova.agent.platform.apps.AppEntry
+import com.prajanova.agent.host.phone.StepExecutor
 import com.prajanova.agent.platform.accessibility.ScreenTask
-import com.prajanova.agent.core.LauncherSettings
+import com.prajanova.agent.platform.apps.AppEntry
 import com.prajanova.agent.voice.permissionClockMs
 import com.prajanova.agent.voice.PERMISSION_ARM_MS
 import com.prajanova.agent.voice.SpeechTurnEvent
@@ -35,6 +38,9 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
+import java.time.LocalDateTime
+import uniffi.nova_ffi.TurnSource
+
 enum class BubbleLook { Idle, Listening, Working, Speaking, Approval, Done, Failed }
 
 data class Outline(val rect: ScreenRect, val strong: Boolean = false)
@@ -48,12 +54,18 @@ class BubbleController(
     private val apps: () -> List<AppEntry>,
     private val launch: (AppEntry) -> Unit,
     private val screenTask: ScreenTask,
+    private val engine: TurnEngine,
+    private val tools: StepExecutor,
     private val voiceProvider: () -> VoiceController,
     private val settings: () -> LauncherSettings,
     private val hasMicPermission: () -> Boolean = { true },
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
     private val compute: CoroutineDispatcher = Dispatchers.Default,
     private val uptimeMs: () -> Long = ::permissionClockMs,
+    private val clock: () -> LocalDateTime = LocalDateTime::now,
+    private val requiresConfirm: (String) -> Boolean = { CoreHolder.requiresConfirm(it, source = TurnSource.BUBBLE) },
+    private val matchesSkill: (String) -> Boolean = { false },
+    private val speakAloud: ((String) -> Unit)? = null,
     private val trace: (String) -> Unit = { if (BuildConfig.DEBUG) Log.d("NovaBubble", it) },
 ) : VoiceChatHost {
     private class PendingApproval(
@@ -75,6 +87,8 @@ class BubbleController(
         apps = apps,
         launch = launch,
         screenTask = screenTask,
+        engine = engine,
+        tools = tools,
         compute = compute,
         trace = trace,
         outlines = _outlines,
@@ -82,6 +96,9 @@ class BubbleController(
         showOutcome = ::showOutcome,
         closeChannel = ::closeChannel,
         awaitApproval = ::awaitApproval,
+        clock = clock,
+        requiresConfirm = requiresConfirm,
+        matchesSkill = matchesSkill,
     )
     private var pendingChoices: List<OutlineLine>?
         get() = runner.pendingChoices
@@ -111,7 +128,7 @@ class BubbleController(
     private var voicePhaseJob: Job? = null
     private var workJob: Job? = null
     private var outcomeJob: Job? = null
-    private var nextTurnId = 1L
+    private var nextTurnId = 1_000_000_000L
     private var approvalSeq = 0L
     private val speechChannels = mutableMapOf<Long, Channel<String>>()
 
@@ -292,6 +309,8 @@ class BubbleController(
         if (ch != null) {
             ch.trySend(text)
             ch.close()
+        } else if (speakAloud != null) {
+            speakAloud.invoke(text)
         } else {
             val v = attachVoice()
             v.onAppForeground()

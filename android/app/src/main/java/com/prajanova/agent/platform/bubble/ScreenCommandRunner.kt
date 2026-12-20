@@ -1,29 +1,43 @@
 package com.prajanova.agent.platform.bubble
 
+import com.prajanova.agent.core.AgentEngine
+import com.prajanova.agent.core.AgentOutcome
+import com.prajanova.agent.core.CoreHolder
 import com.prajanova.agent.core.LlmError
 import com.prajanova.agent.core.PhoneBrain
+import com.prajanova.agent.core.ToolResult
+import com.prajanova.agent.core.TurnEngine
+import com.prajanova.agent.core.TurnEvent
 import com.prajanova.agent.host.phone.OutlineLine
+import com.prajanova.agent.host.phone.PreparedStep
 import com.prajanova.agent.host.phone.ScreenControl
 import com.prajanova.agent.host.phone.ScreenOutline
 import com.prajanova.agent.host.phone.ScreenReading
 import com.prajanova.agent.host.phone.ScreenRect
+import com.prajanova.agent.host.phone.StepExecutor
 import com.prajanova.agent.host.phone.findApp
 import com.prajanova.agent.platform.accessibility.ScreenTask
 import com.prajanova.agent.platform.apps.AppEntry
+import java.time.LocalDateTime
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.withContext
+import uniffi.nova_ffi.TurnSource
 
 /**
- * Runs one spoken screen command for the bubble: instant local [ScreenCommands] first (find, type, tap, scroll),
- * risky taps only after [awaitApproval], and [ScreenTask] (`inPlace = true`) for anything else.
+ * Runs one spoken command for the bubble: instant local [ScreenCommands] first (find, type, tap, scroll),
+ * risky taps only after [awaitApproval], the shared [TurnEngine] (`fromVoice = true`) when a skill matches,
+ * and [ScreenTask] (`inPlace = true`) for anything else.
  */
 internal class ScreenCommandRunner(
     private val screen: ScreenControl,
     private val apps: () -> List<AppEntry>,
     private val launch: (AppEntry) -> Unit,
     private val screenTask: ScreenTask,
+    private val engine: TurnEngine,
+    private val tools: StepExecutor,
     private val compute: CoroutineDispatcher,
     private val trace: (String) -> Unit,
     private val outlines: MutableStateFlow<List<Outline>>,
@@ -31,6 +45,9 @@ internal class ScreenCommandRunner(
     private val showOutcome: (BubbleLook) -> Unit,
     private val closeChannel: (Long) -> Unit,
     private val awaitApproval: suspend (Long, String) -> Boolean,
+    private val clock: () -> LocalDateTime = LocalDateTime::now,
+    private val requiresConfirm: (String) -> Boolean = { CoreHolder.requiresConfirm(it, source = TurnSource.BUBBLE) },
+    private val matchesSkill: (String) -> Boolean = { false },
 ) {
     private enum class TapResult { Tapped, Cancelled, Changed, Failed }
 
@@ -45,10 +62,12 @@ internal class ScreenCommandRunner(
 
     suspend fun execute(turnId: Long, said: String, choices: List<OutlineLine>?) {
         val pickedIndex = choices?.let { ScreenCommands.ordinal(said, it.size) }
-        val cmd = if (pickedIndex != null) null else ScreenCommands.parse(said)
+        val pickedChoice = if (pickedIndex != null && choices != null) choices[pickedIndex] else null
+        val cmd = if (pickedChoice != null) null else ScreenCommands.parse(said)
         val cmdName = when {
-            pickedIndex != null -> "Ordinal"
+            pickedChoice != null -> "Ordinal"
             cmd != null -> cmd.javaClass.simpleName
+            matchesSkill(said) -> "Turn"
             else -> "Gemma"
         }
 
@@ -60,10 +79,25 @@ internal class ScreenCommandRunner(
             return
         }
 
+        // Anything code can't parse may be a calculator sum on screen; a skill match goes to the shared turn loop.
+        if (pickedChoice == null && cmd == null) {
+            val reading = withContext(compute) { screen.read(MAX_LINES) } as? ScreenReading.Outline
+            if (reading != null && !ScreenTask.asksForSecret(reading)) {
+                ScreenCommands.sumKeys(said, reading.lines)?.takeIf { keys -> keys.none(ScreenTask::needsApproval) }?.let { keys ->
+                    pressSum(turnId, keys)
+                    return
+                }
+            }
+            if (matchesSkill(said)) {
+                runTurn(turnId, said)
+                return
+            }
+        }
+
         val reading = readOutline(turnId, cmdName) ?: return
 
-        if (pickedIndex != null && choices != null) {
-            val freshLine = ScreenTask.sameItem(choices[pickedIndex], reading)
+        if (pickedChoice != null) {
+            val freshLine = ScreenTask.sameItem(pickedChoice, reading)
             if (freshLine == null) {
                 trace("cmd=Ordinal result=changed")
                 fail(turnId, SCREEN_CHANGED_SPEECH)
@@ -72,11 +106,6 @@ internal class ScreenCommandRunner(
                 trace("cmd=Ordinal result=$res")
                 finishTap(turnId, res)
             }
-            return
-        }
-
-        ScreenCommands.sumKeys(said, reading.lines)?.takeIf { keys -> keys.none(ScreenTask::needsApproval) }?.let { keys ->
-            pressSum(turnId, keys)
             return
         }
 
@@ -131,7 +160,7 @@ internal class ScreenCommandRunner(
                     finishTap(turnId, res)
                 }
             }
-            ScreenCommand.Back, ScreenCommand.Home -> Unit // done above
+            ScreenCommand.Back, ScreenCommand.Home -> Unit // handled above
             null -> {
                 trace("cmd=Gemma result=start")
                 runGemma(turnId, said, reading)
@@ -338,6 +367,111 @@ internal class ScreenCommandRunner(
         return PollResult.TimedOut
     }
 
+    private suspend fun runTurn(turnId: Long, said: String) {
+        trace("cmd=Turn result=start")
+        val reply = StringBuilder()
+        var outcomeHandled = false
+        var outcomeFailed = false
+
+        engine.run(turnId, said, emptyList(), hosted = false, fromVoice = true).collect { ev ->
+            when (ev) {
+                is TurnEvent.Status, TurnEvent.ReplyTainted -> Unit
+                is TurnEvent.TextDelta -> reply.append(ev.text)
+                is TurnEvent.LocalOutcome -> {
+                    outcomeHandled = true
+                    outcomeFailed = !handleLocalOutcome(turnId, ev.outcome)
+                }
+                is TurnEvent.ToolRequest -> handleToolRequest(turnId, ev)
+                is TurnEvent.Done -> {
+                    if (!outcomeHandled) {
+                        val text = reply.toString().trim()
+                        trace("cmd=Turn result=done")
+                        if (text.isNotEmpty()) {
+                            showOutcome(BubbleLook.Done)
+                            say(turnId, text)
+                        } else {
+                            succeed(turnId)
+                        }
+                    } else {
+                        trace("cmd=Turn result=${if (outcomeFailed) "local_failed" else "local_done"}")
+                    }
+                }
+                is TurnEvent.Failed -> {
+                    val text = reply.toString().trim().ifEmpty { ev.message }
+                    trace("cmd=Turn result=failed")
+                    fail(turnId, text)
+                }
+            }
+        }
+    }
+
+    private suspend fun handleLocalOutcome(turnId: Long, outcome: AgentOutcome): Boolean = when (outcome) {
+        is AgentOutcome.Answer -> {
+            showOutcome(BubbleLook.Done)
+            say(turnId, outcome.text)
+            true
+        }
+        is AgentOutcome.Failure -> {
+            fail(turnId, outcome.message)
+            false
+        }
+        is AgentOutcome.Actions -> {
+            val steps = tools.prepare(outcome.calls, clock())
+            val unavail = steps.filterIsInstance<PreparedStep.Unavailable>().firstOrNull()
+            if (unavail != null) {
+                fail(turnId, unavail.message)
+                false
+            } else if (steps.any { it is PreparedStep.ChooseContact }) {
+                fail(turnId, MULTIPLE_CONTACTS_SPEECH)
+                false
+            } else {
+                val ready = steps.filterIsInstance<PreparedStep.Ready>()
+                val needsConfirm = outcome.calls.any { requiresConfirm(it.tool) }
+                if (needsConfirm && !awaitApproval(turnId, "Tap the tick to ${ready.joinToString(", ") { it.description }}.")) {
+                    closeChannel(turnId)
+                    true
+                } else {
+                    val text = tools.runAll(ready).filter { it.isNotBlank() }.joinToString(". ")
+                    if (text.isNotEmpty()) {
+                        showOutcome(BubbleLook.Done)
+                        say(turnId, text)
+                    } else {
+                        succeed(turnId)
+                    }
+                    true
+                }
+            }
+        }
+    }
+
+    private suspend fun handleToolRequest(turnId: Long, ev: TurnEvent.ToolRequest) {
+        try {
+            when (val step = tools.prepare(listOf(ev.call), clock()).firstOrNull() ?: PreparedStep.Unavailable("Can't do that")) {
+                is PreparedStep.Unavailable -> ev.reply.complete(ToolResult(step.message, isError = true))
+                is PreparedStep.ChooseContact -> {
+                    val names = step.options.joinToString { it.name }
+                    ev.reply.complete(ToolResult("Multiple contacts matched: $names. Please specify which one.", isError = true))
+                }
+                is PreparedStep.Ready -> {
+                    val needsConfirm = if (ev.decidedByCore) ev.requireConfirm else ev.requireConfirm || requiresConfirm(ev.call.tool)
+                    if (needsConfirm) {
+                        val approved = awaitApproval(turnId, "Tap the tick to ${step.description}.")
+                        if (!approved) {
+                            ev.reply.complete(ToolResult(AgentEngine.USER_CANCELLED, isError = true))
+                            return
+                        }
+                        ev.accepted?.complete(Unit)
+                    }
+                    val text = tools.runAll(listOf(step)).firstOrNull()?.ifBlank { step.description } ?: step.description
+                    ev.reply.complete(ToolResult(text, isError = false))
+                }
+            }
+        } catch (e: CancellationException) {
+            ev.reply.complete(ToolResult(AgentEngine.USER_CANCELLED, isError = true))
+            throw e
+        }
+    }
+
     private suspend fun runGemma(turnId: Long, said: String, reading: ScreenReading.Outline) {
         val target = apps().firstOrNull { it.packageName == reading.pkg && !it.isWork }
             ?: apps().firstOrNull { it.packageName == reading.pkg }
@@ -443,6 +577,7 @@ internal class ScreenCommandRunner(
         const val NO_ANSWER_SPEECH = "The calculator didn't show an answer."
         const val NO_SEARCH_SPEECH = "I can't find a search box here."
         const val FAILED_SPEECH = "That didn't work."
+        const val MULTIPLE_CONTACTS_SPEECH = "Multiple contacts matched. Open NovaAgent to pick one."
 
         private val GEMMA_FAIL_PREFIXES = listOf(
             "I couldn't",
