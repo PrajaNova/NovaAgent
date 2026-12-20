@@ -28,6 +28,6 @@ object SendEmail : AgentTool {
             if (subject != null) putExtra(Intent.EXTRA_SUBJECT, subject)
             putExtra(Intent.EXTRA_TEXT, call.args.getValue("body"))
         }
-        return env.intentStep(intent, ToolTexts.emailDesc(to, subject), ToolTexts.emailing(to), needsConfirm = true)
+        return env.intentStep(intent, ToolTexts.emailDesc(to, subject), ToolTexts.emailing(to))
     }
 }

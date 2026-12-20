@@ -13,7 +13,9 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.work.Configuration
 import androidx.work.WorkManager
 import androidx.work.testing.WorkManagerTestInitHelper
+import com.prajanova.agent.core.CoreHolder
 import com.prajanova.agent.core.ToolCall
+import uniffi.nova_ffi.TurnSource
 import com.prajanova.agent.core.ToolRegistry
 import com.prajanova.agent.host.phone.PreparedStep.ChooseContact
 import com.prajanova.agent.host.phone.PreparedStep.Ready
@@ -115,7 +117,7 @@ class ToolExecutorTest {
     @Test fun timerFiresIntentWithoutConfirm() = runTest {
         handles(AlarmClock.ACTION_SET_TIMER)
         val s = one("set_timer", "seconds" to "600") as Ready
-        assertFalse(s.needsConfirm)
+        assertFalse(CoreHolder.requiresConfirm("set_timer", source = TurnSource.LOCAL))
         assertEquals(listOf("Timer set for 10 min"), exec.runAll(listOf(s)))
         val i = nextStarted()
         assertEquals(AlarmClock.ACTION_SET_TIMER, i.action)
@@ -145,7 +147,7 @@ class ToolExecutorTest {
         FakeContactsProvider.rows = listOf("Mom" to "+911")
         handles(Intent.ACTION_SENDTO, "smsto")
         val s = one("message", "who" to "Mom", "text" to "on my way") as Ready
-        assertTrue(s.needsConfirm)
+        assertTrue(CoreHolder.requiresConfirm("message", source = TurnSource.LOCAL))
         assertEquals("Text Mom (+911): on my way", s.description)
         exec.runAll(listOf(s))
         val i = nextStarted()
@@ -158,7 +160,7 @@ class ToolExecutorTest {
     @Test fun emailNeedsConfirmAndOpensTheMailComposerWithTheDraft() = runTest {
         handles(Intent.ACTION_SENDTO, "mailto")
         val s = one("send_email", "to" to "boss@example.com", "subject" to "Late", "body" to "Running 10 min late") as Ready
-        assertTrue(s.needsConfirm)
+        assertTrue(CoreHolder.requiresConfirm("send_email", source = TurnSource.LOCAL))
         assertEquals("Email boss@example.com: Late", s.description)
         exec.runAll(listOf(s))
         val i = nextStarted()
@@ -180,7 +182,7 @@ class ToolExecutorTest {
         FakeContactsProvider.rows = listOf("Mom" to "+911")
         handles(Intent.ACTION_DIAL, "tel")
         val s = one("phone_call", "who" to "Mom") as Ready
-        assertTrue(s.needsConfirm)
+        assertTrue(CoreHolder.requiresConfirm("phone_call", source = TurnSource.LOCAL))
         assertEquals(listOf("Calling Mom"), exec.runAll(listOf(s)))
         val i = nextStarted()
         assertEquals(Intent.ACTION_DIAL, i.action)
@@ -234,7 +236,7 @@ class ToolExecutorTest {
     @Test fun deleteNoteConfirms() = runTest {
         val id = notes.add("milk")
         val s = one("delete_note", "id" to id.toString()) as Ready
-        assertTrue(s.needsConfirm)
+        assertTrue(CoreHolder.requiresConfirm("delete_note", source = TurnSource.LOCAL))
         assertEquals(listOf("Note deleted"), exec.runAll(listOf(s)))
         assertTrue(notes.list().isEmpty())
     }
@@ -314,7 +316,7 @@ class ToolExecutorTest {
         // No token is built into tests, so BraveSearch reports it isn't set up; the point here is that
         // web_search returns text (a read) and never needs a tap. Hits and parsing are covered by BraveSearchTest.
         val s = one("web_search", "query" to "kotlin") as Ready
-        assertFalse(s.needsConfirm)
+        assertFalse(CoreHolder.requiresConfirm("web_search", source = TurnSource.LOCAL))
         assertEquals(ToolTexts.SEARCH_NOT_SET_UP, exec.runAll(listOf(s)).single())
     }
 

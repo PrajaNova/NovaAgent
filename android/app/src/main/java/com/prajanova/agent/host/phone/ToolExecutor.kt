@@ -37,7 +37,7 @@ import kotlinx.coroutines.withContext
 
 sealed interface PreparedStep {
     /** [run] performs the action and returns the done text (or a failure text). */
-    data class Ready(val description: String, val needsConfirm: Boolean, val run: suspend () -> String) : PreparedStep
+    data class Ready(val description: String, val run: suspend () -> String) : PreparedStep
     data class ChooseContact(val call: ToolCall, val options: List<ContactOption>) : PreparedStep
     data class Unavailable(val message: String, val permission: String? = null) : PreparedStep
 }

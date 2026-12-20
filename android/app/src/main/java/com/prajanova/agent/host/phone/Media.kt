@@ -10,7 +10,7 @@ object Media : AgentTool {
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
         val action = call.args.getValue("action")
-        return PreparedStep.Ready(ToolTexts.media(action), needsConfirm = false) {
+        return PreparedStep.Ready(ToolTexts.media(action)) {
             env.system.mediaKey(action)
             ToolTexts.media(action)
         }

@@ -94,7 +94,7 @@ pub(crate) fn parse_iso_local_datetime(s: &str) -> Option<(i32, u32, u32, u32, u
     Some((y, m, d, hh, mm))
 }
 
-fn day_of_week(y: i32, m: u32, d: u32) -> usize {
+pub(crate) fn day_of_week(y: i32, m: u32, d: u32) -> usize {
     const T: [i32; 12] = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
     let y = if m < 3 { y - 1 } else { y };
     ((y + y / 4 - y / 100 + y / 400 + T[(m - 1) as usize] + d as i32).rem_euclid(7)) as usize
@@ -138,9 +138,6 @@ Now: {}.",
         return chat;
     }
 
-    if tools.iter().any(|t| t.name == "make_tasks") {
-        chat.push_str("\nCall make_tasks with each part of the request as a short task, in order, separated by '; '. Each task is a short sentence in the user's words that names its app.");
-    }
     if tools.iter().any(|t| t.name == "find_files") {
         chat.push('\n');
         chat.push_str(&file_hints());
@@ -152,7 +149,7 @@ Now: {}.",
         chat.push('\n');
         chat.push_str(SEARCH_HINT);
     }
-    if !skills.is_empty() && tools.iter().any(|t| t.name == "skill_read") {
+    if active.is_none() && !skills.is_empty() && tools.iter().any(|t| t.name == "skill_read") {
         chat.push_str("\nSkills: for these tasks call the tool skill_read with id set to the skill id (not a tool of its own), then follow its steps:\n");
         let index = skills
             .iter()
@@ -171,7 +168,7 @@ Now: {}.",
 }
 
 fn words_re(pattern: &str) -> Regex {
-    Regex::new(&format!(r"(?i)\b({pattern})")).expect("valid trigger regex")
+    Regex::new(&format!(r"(?i)\b({pattern})\b")).expect("valid trigger regex")
 }
 
 struct ToolTriggerTable {
@@ -209,49 +206,49 @@ struct ToolTriggerTable {
 
 static TRIGGERS: LazyLock<ToolTriggerTable> = LazyLock::new(|| {
     ToolTriggerTable {
-    open_app: words_re("open|launch|start|app"),
+    open_app: words_re("open|launch|start|apps?"),
     use_app: Regex::new(
         r"(?i)\b(tap\b|click|scroll|swipe|press\b|type in|(open|use|launch|start|go to)\b.+\b(and|then|to)\b|in (the )?\w+ app\b)",
     )
     .expect("valid use_app"),
-    phone_call: words_re("call|ring|dial|phone"),
-    message: words_re("text|message|sms|whatsapp|send"),
-    send_email: words_re("email|e-mail|mail|gmail"),
-    set_alarm: words_re("alarm|wake"),
-    set_timer: words_re("timer|countdown"),
-    add_event: words_re("calendar|event|meeting|appointment|schedule"),
+    phone_call: words_re("calls?|ring|dials?|phones?"),
+    message: words_re("text(s|ing)?|messag(e|es|ed|ing)|sms|whatsapp|send(s|ing)?"),
+    send_email: words_re("e-?mail(s|ed|ing)?|mails?|gmail"),
+    set_alarm: words_re("alarms?|wake"),
+    set_timer: words_re("timers?|countdowns?"),
+    add_event: words_re("calendars?|events?|meetings?|appointments?|schedul(e|es|ed|ing)"),
     read_calendar: words_re(
-        "calendar|schedule|agenda|what's on|whats on|meeting|appointment|event|today|tomorrow",
+        "calendars?|schedules?|agendas?|what's on|whats on|meetings?|appointments?|events?|today|tomorrow",
     ),
-    web_search: words_re("search|google|look up|web|news|weather|price|latest|score"),
+    web_search: words_re("search(es|ed|ing)?|google|look up|web|news|weather|pric(e|es|ing)|latest|scores?"),
     navigate: words_re(
-        "navigat|direction|route|drive|walk|map|take me|go to|near|nearest|nearby|petrol|atm|restaurant|hospital|pharmacy|cafe",
+        "navigat\\w*|directions?|routes?|drive|driving|walk|walking|maps?|take me|go to|near|nearest|nearby|petrol|atms?|restaurants?|hospitals?|pharmac(y|ies)|cafes?",
     ),
-    open_link: words_re("youtube|whatsapp|video|watch"),
-    media: words_re("play|pause|music|song|track|skip|next|previous|resume"),
+    open_link: words_re("youtube|whatsapp|videos?|watch(ing)?"),
+    media: words_re("play(s|ed|ing)?|paus(e|ed|ing)|music|songs?|tracks?|skip|next|previous|resum(e|ed|ing)"),
     open_settings: words_re(
-        "setting|wifi|wi-fi|bluetooth|dark|mobile data|data|airplane|hotspot|rotat|turn on|turn off|switch",
+        "settings?|wifi|wi-fi|bluetooth|dark|mobile data|data|airplane|hotspots?|rotat\\w*|turn on|turn off|switch",
     ),
-    flashlight: words_re("flashlight|torch|light"),
+    flashlight: words_re("flashlight|torch|lights?"),
     display_sound: words_re(
-        "bright|dim|screen light|volume|louder|quieter|softer|mute|unmute",
+        "bright(er|est|ness|en)?|dimm(ing|er)?|dim|screen light|volume|louder|quieter|softer|mut(e|ed)|unmute",
     ),
-    note_group: words_re("note|jot|write down"),
+    note_group: words_re("notes?|jot|write down"),
     forget: words_re("forget"),
-    remind: words_re("remind"),
+    remind: words_re("remind(s|ed|ing|ers?)?"),
     schedule_task: Regex::new(
         r"(?i)\b((every|each)\s+(single\s+)?(day|morning|afternoon|evening|night|week|mon|tue|wed|thu|fri|sat|sun)\w*|daily\b|(on|at)\s+week(day|end)s)",
     )
     .expect("valid schedule_task"),
-    file_group: words_re("file|pdf|doc|photo|picture|image|download|read|csv|txt|screenshot"),
-    delete_files: words_re("delete|remove|clear|trash|erase|clean"),
-    create_file: words_re("create|make|save|write|export"),
-    device_info: words_re("battery|storage|space|charg|temperature|android version|phone"),
+    file_group: words_re("files?|pdfs?|docs?|documents?|photos?|pictures?|images?|downloads?|read(s|ing)?|csvs?|txt|screenshots?"),
+    delete_files: words_re("delet(e|es|ed|ing)|remov(e|es|ed|ing)|clear(s|ed|ing)?|trash|erase|clean(s|ed|ing)?"),
+    create_file: words_re("creat(e|es|ed|ing)|mak(e|es|ing)|sav(e|es|ed|ing)|writ(e|es|ing)|export(s|ed|ing)?"),
+    device_info: words_re("battery|storage|space|charg\\w*|temperature|android version|phone"),
     toggle: words_re(
-        "wifi|wi-fi|bluetooth|dark|mobile data|data|airplane|hotspot|rotat|do not disturb|dnd|silent|vibrat|turn on|turn off|switch",
+        "wifi|wi-fi|bluetooth|dark|mobile data|data|airplane|hotspots?|rotat\\w*|do not disturb|dnd|silent|vibrat\\w*|turn on|turn off|switch",
     ),
     read_notifications: words_re(
-        "notification|notif|whatsapp|messages|new message|unread|who messaged|missed",
+        "notifications?|notif\\w*|whatsapp|messages|new message|unread|who messaged|missed",
     ),
     reply_notification: words_re("reply|respond|answer|tell him|tell her|tell them"),
     compare_routes: Regex::new(
@@ -259,14 +256,18 @@ static TRIGGERS: LazyLock<ToolTriggerTable> = LazyLock::new(|| {
     )
     .expect("valid compare_routes"),
     fetch_page: words_re(
-        "fetch|http|www|webpage|web page|article|url|link|website|summarize this|contents of",
+        "fetch|https?|www|webpages?|web pages?|articles?|urls?|links?|websites?|summarize this|contents of",
     ),
     read_screen: Regex::new(r"(?i)\bscreen").expect("valid read_screen"),
 }
 });
 
+pub(crate) fn schedule_trigger_re() -> &'static Regex {
+    &TRIGGERS.schedule_task
+}
+
 fn is_core(name: &str) -> bool {
-    matches!(name, "open_app" | "set_alarm" | "set_timer" | "skill_read")
+    matches!(name, "open_app" | "skill_read")
 }
 
 fn matches_trigger(name: &str, text: &str) -> bool {
@@ -348,7 +349,6 @@ const ALL_TOOL_NAMES: &[&str] = &[
     "read_screen",
     "screen_confirm",
     "skill_read",
-    "make_tasks",
 ];
 
 static JOINER_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -356,19 +356,45 @@ static JOINER_RE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("valid joiner regex")
 });
 
+static BARE_APP_OPENER_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^\s*(?:open|launch|start|use|go\s+to)\s+\S+(?:\s+\S+)?\s*,?\s*$")
+        .expect("valid bare app opener regex")
+});
+
+pub(crate) fn any_trigger(text: &str) -> bool {
+    ALL_TOOL_NAMES.iter().any(|n| matches_trigger(n, text))
+}
+
+/// Splits `text` at `JOINER_RE` matches when both the segment since the last cut and the rest match a tool trigger,
+/// unless the segment since the last cut is a bare app opener (e.g. "open YouTube").
+pub fn split_parts(text: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    for m in JOINER_RE.find_iter(text) {
+        let left = &text[start..m.start()];
+        let right = &text[m.end()..];
+        if !BARE_APP_OPENER_RE.is_match(left) && any_trigger(left) && any_trigger(right) {
+            let trimmed = left.trim().trim_end_matches(',').trim();
+            if !trimmed.is_empty() {
+                parts.push(trimmed.to_string());
+            }
+            start = m.end();
+        }
+    }
+    let tail = text[start..].trim();
+    if !tail.is_empty() || parts.is_empty() {
+        parts.push(tail.to_string());
+    }
+    parts
+}
+
 /// True when `text` has a joining word between two clauses that each match a tool's triggers.
 pub fn looks_multi_part(text: &str) -> bool {
-    JOINER_RE.find_iter(text).any(|m| {
-        let left = &text[..m.start()];
-        let right = &text[m.end()..];
-        ALL_TOOL_NAMES.iter().any(|n| matches_trigger(n, left))
-            && ALL_TOOL_NAMES.iter().any(|n| matches_trigger(n, right))
-    })
+    split_parts(text).len() > 1
 }
 
 /// The tools offered for `text`: core tools plus those whose keywords match,
 /// keyword-matched first, in registry order. `skill_read` is offered only when `skills` is non-empty.
-/// When `looks_multi_part(text)` is true, `make_tasks` is offered first.
 pub fn tools_for(specs: &[ToolSpec], text: &str, skills: &[Skill]) -> Vec<ToolSpec> {
     let wanted: HashSet<&str> = ALL_TOOL_NAMES
         .iter()
@@ -386,12 +412,6 @@ pub fn tools_for(specs: &[ToolSpec], text: &str, skills: &[Skill]) -> Vec<ToolSp
         .cloned()
         .collect();
 
-    // Small models skip a split they are only told about, so a multi-part request gets make_tasks alone.
-    if looks_multi_part(text) {
-        if let Some(mt) = usable.iter().find(|s| s.name == "make_tasks") {
-            return vec![mt.clone()];
-        }
-    }
     let mut out = Vec::with_capacity(usable.len());
     for spec in &usable {
         if wanted.contains(spec.name.as_str()) {
@@ -582,23 +602,87 @@ mod tests {
     }
 
     #[test]
-    fn make_tasks_offered_and_prompted_only_when_multi_part() {
+    fn active_skill_suppresses_skills_index() {
         let specs = all_specs();
-        let multi = tools_for(
-            &specs,
-            "turn on the flashlight and then set a timer for 5 minutes",
-            &[],
+        let catalog = sample_catalog();
+        let p = system(NOW, &specs, &catalog, Some(&catalog[0]), "", "");
+        assert!(!p.contains("Skills:"), "{p}");
+        assert!(
+            p.contains("Follow these steps for this request (skill find_my_file):"),
+            "{p}"
         );
-        let names: Vec<&str> = multi.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(names, vec!["make_tasks"]);
+    }
 
-        let single = tools_for(&specs, "set a timer for 5 minutes", &[]);
-        assert!(!single.iter().any(|t| t.name == "make_tasks"));
+    #[test]
+    fn inflected_trigger_forms_match() {
+        let specs = all_specs();
+        let has = |prompt: &str, tool: &str| {
+            tools_for(&specs, prompt, &[])
+                .iter()
+                .any(|t| t.name == tool)
+        };
+        assert!(has("I deleted that screenshot", "delete_files"));
+        assert!(has("removing old photos", "delete_files"));
+        assert!(has("cleared downloads", "delete_files"));
+        assert!(has("cleaning up files", "delete_files"));
+        assert!(has("creating a pdf", "create_file"));
+        assert!(has("making a markdown note", "create_file"));
+        assert!(has("saved the report", "create_file"));
+        assert!(has("writing a txt file", "create_file"));
+        assert!(has("exported as pdf", "create_file"));
+        assert!(has("playing jazz", "media"));
+        assert!(has("paused the song", "media"));
+        assert!(has("resuming playback", "media"));
+        assert!(has("pricing for pixel 9", "web_search"));
+        assert!(has("dimming the screen", "display_sound"));
+        assert!(has("dimmer screen", "display_sound"));
+        assert!(has("muted media", "display_sound"));
+    }
 
-        let sys_with = system(NOW, &multi, &[], None, "", "");
-        assert!(sys_with.contains("Call make_tasks with each part of the request"));
+    #[test]
+    fn word_ends_avoid_false_prefixes_and_keep_stems() {
+        let specs = all_specs();
+        let names = |prompt: &str| -> Vec<String> {
+            tools_for(&specs, prompt, &[])
+                .into_iter()
+                .map(|t| t.name)
+                .collect()
+        };
+        assert!(!names("are you ready").contains(&"read_file".to_string()));
+        assert!(names("open apple music").contains(&"open_app".to_string()));
+        assert!(!names("lightning bolt").contains(&"flashlight".to_string()));
+        assert!(!names("hello").contains(&"set_alarm".to_string()));
+        assert!(!names("hello").contains(&"set_timer".to_string()));
+        assert!(names("set a timer for 5 minutes").contains(&"set_timer".to_string()));
+        assert!(names("set an alarm for 7am").contains(&"set_alarm".to_string()));
+        assert!(names("navigate to office").contains(&"navigate".to_string()));
+        assert!(names("turn off auto-rotate").contains(&"toggle".to_string()));
+        assert!(names("is it charging").contains(&"device_info".to_string()));
+        assert!(names("check my notifications").contains(&"read_notifications".to_string()));
+        assert!(names("turn off vibrate").contains(&"toggle".to_string()));
+    }
 
-        let sys_without = system(NOW, &single, &[], None, "", "");
-        assert!(!sys_without.contains("Call make_tasks with each part of the request"));
+    #[test]
+    fn split_parts_splits_only_between_triggered_clauses() {
+        assert_eq!(
+            split_parts("turn on the flashlight and then set a timer for 5 minutes"),
+            vec!["turn on the flashlight", "set a timer for 5 minutes"]
+        );
+        assert_eq!(
+            split_parts("open YouTube, search lo-fi music, then set volume to 30%"),
+            vec!["open YouTube, search lo-fi music", "set volume to 30%"]
+        );
+        assert_eq!(
+            split_parts("add milk and eggs to my note"),
+            vec!["add milk and eggs to my note"]
+        );
+        assert_eq!(
+            split_parts("open YouTube and search lo-fi"),
+            vec!["open YouTube and search lo-fi"]
+        );
+        assert_eq!(
+            split_parts("open Nope and tap 5"),
+            vec!["open Nope and tap 5"]
+        );
     }
 }

@@ -71,6 +71,8 @@ sealed interface AgentCard {
         val failed: Failure? = null,
         val running: Boolean = true,
         val moreOnScreen: Boolean = false,
+        val tainted: Boolean = false,
+        val fromFile: Boolean = false,
     ) : AgentCard {
         data class Failure(val message: String, val retryable: Boolean, val action: TurnAction? = null)
 

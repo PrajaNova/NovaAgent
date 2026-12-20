@@ -19,7 +19,7 @@ object CreateFile : AgentTool {
         val kind = fileKind(call.args.getValue("kind"))
         val content = call.args.getValue("content")
         if (contentTooLong(content)) return PreparedStep.Unavailable(ToolTexts.FILE_TOO_LONG)
-        return PreparedStep.Ready(ToolTexts.createFileDesc(name, kind.ext), needsConfirm = false) {
+        return PreparedStep.Ready(ToolTexts.createFileDesc(name, kind.ext)) {
             when (val r = withContext(env.io) { env.fileCreator.create(name, kind, content) }) {
                 is CreateResult.Saved -> ToolTexts.fileSaved(r.displayName, r.location, r.path)
                 CreateResult.Failed -> ToolTexts.FILE_FAILED

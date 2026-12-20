@@ -11,7 +11,7 @@ object Forget : AgentTool {
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
         val what = call.args.getValue("what")
         val memory = env.memory?.find(what) ?: return PreparedStep.Unavailable(ToolTexts.noMemory(what))
-        return PreparedStep.Ready(ToolTexts.forgetDesc(memory.text), needsConfirm = true) {
+        return PreparedStep.Ready(ToolTexts.forgetDesc(memory.text)) {
             env.memory.forget(memory.key)
             ToolTexts.FORGOTTEN
         }

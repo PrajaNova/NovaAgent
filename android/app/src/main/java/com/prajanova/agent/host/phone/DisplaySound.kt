@@ -16,7 +16,7 @@ private fun brightnessStep(env: ToolEnv, desc: String, target: () -> Int): Prepa
     if (!env.system.canWriteSettings()) {
         return PreparedStep.Unavailable(ToolTexts.NEED_WRITE_SETTINGS, WRITE_SETTINGS_GRANT)
     }
-    return PreparedStep.Ready(desc, needsConfirm = false) {
+    return PreparedStep.Ready(desc) {
         val level = target().coerceIn(0, 100)
         if (env.system.setBrightness(level)) ToolTexts.brightnessDone(level) else ToolTexts.brightnessFailed
     }
@@ -28,7 +28,7 @@ private fun volumeStep(
     stream: Int,
     apply: () -> Boolean,
     env: ToolEnv,
-): PreparedStep = PreparedStep.Ready(desc, needsConfirm = false) {
+): PreparedStep = PreparedStep.Ready(desc) {
     if (apply()) ToolTexts.volumeDone(label, env.system.volume(stream)) else ToolTexts.volumeFailed(label)
 }
 
@@ -74,7 +74,7 @@ internal val DISPLAY_SOUND_ACTIONS: Map<String, suspend (ToolCall, ToolEnv) -> P
     },
     "mute" to { call, env ->
         val (stream, label) = streamFor(call)
-        PreparedStep.Ready(ToolTexts.muteDesc(label), needsConfirm = false) {
+        PreparedStep.Ready(ToolTexts.muteDesc(label)) {
             if (env.system.setVolume(stream, 0)) ToolTexts.muteDone(label) else ToolTexts.volumeFailed(label)
         }
     },

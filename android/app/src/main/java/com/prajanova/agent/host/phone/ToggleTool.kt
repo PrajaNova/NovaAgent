@@ -23,7 +23,7 @@ object ToggleTool : AgentTool {
         directStep(setting, on, label, env)?.let { return it }
 
         return when (env.shizuku.state()) {
-            ShizukuState.READY -> PreparedStep.Ready(ToolTexts.toggleDesc(label, on), needsConfirm = true) {
+            ShizukuState.READY -> PreparedStep.Ready(ToolTexts.toggleDesc(label, on)) {
                 val ok = withContext(env.io) { env.shizuku.run(toggleCommand(setting, on)) }
                 if (ok) ToolTexts.toggleDone(label, on) else ToolTexts.toggleFailed(label)
             }
@@ -32,7 +32,6 @@ object ToggleTool : AgentTool {
                 toggleSettingsIntent(setting),
                 ToolTexts.toggleSettingsDesc(label, on),
                 ToolTexts.toggleSettingsDone(label, on),
-                needsConfirm = true,
             )
         }
     }
@@ -61,7 +60,7 @@ object ToggleTool : AgentTool {
         }
 
     private fun directReady(label: String, on: Boolean, apply: () -> Boolean): PreparedStep =
-        PreparedStep.Ready(ToolTexts.toggleDesc(label, on), needsConfirm = true) {
+        PreparedStep.Ready(ToolTexts.toggleDesc(label, on)) {
             if (apply()) ToolTexts.toggleDone(label, on) else ToolTexts.toggleFailed(label)
         }
 }

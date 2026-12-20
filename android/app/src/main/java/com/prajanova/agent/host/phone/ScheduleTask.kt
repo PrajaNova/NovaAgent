@@ -37,7 +37,7 @@ object ScheduleTask : AgentTool {
             time = call.args.getValue("time"),
             days = call.args.getValue("days"),
         )
-        return PreparedStep.Ready(ToolTexts.scheduleDesc(task), needsConfirm = true) {
+        return PreparedStep.Ready(ToolTexts.scheduleDesc(task)) {
             tasks.add(task)
             ToolTexts.scheduled(task)
         }

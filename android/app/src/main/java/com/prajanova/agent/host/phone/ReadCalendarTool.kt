@@ -26,7 +26,7 @@ object ReadCalendar : AgentTool {
         val range = calRange(call.args["range"])
         val zone = ZoneId.systemDefault()
         val (from, to) = calendarWindow(range, now, zone)
-        return PreparedStep.Ready(ToolTexts.calendarDesc(range), needsConfirm = false) {
+        return PreparedStep.Ready(ToolTexts.calendarDesc(range)) {
             val events = withContext(env.io) { env.calendar.events(from, to) }
             if (events.isEmpty()) ToolTexts.noEvents(range) else formatCalendar(events, zone)
         }

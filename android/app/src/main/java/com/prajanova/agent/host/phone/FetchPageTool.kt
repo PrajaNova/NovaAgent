@@ -20,10 +20,10 @@ object FetchPage : AgentTool {
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
         val rawUrl = call.args.getValue("url")
         urlBlockReason(rawUrl)?.let { reason ->
-            return PreparedStep.Ready(ToolTexts.fetchDesc(rawUrl), needsConfirm = false) { reason }
+            return PreparedStep.Ready(ToolTexts.fetchDesc(rawUrl)) { reason }
         }
         val url = upgradeToHttps(rawUrl)
-        return PreparedStep.Ready(ToolTexts.fetchDesc(url), needsConfirm = false) {
+        return PreparedStep.Ready(ToolTexts.fetchDesc(url)) {
             when (val r = withContext(env.io) { env.pageFetcher.fetch(url) }) {
                 is FetchResult.Text -> formatPage(url, r.content, r.truncated)
                 is FetchResult.Blocked -> r.reason

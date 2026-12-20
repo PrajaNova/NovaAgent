@@ -23,6 +23,7 @@ pub struct MessageRecord {
     pub text: String,
     pub attachment: Option<String>,
     pub from_file: bool,
+    pub tainted: bool,
 }
 
 const CHATS_V1_TABLE: TableSpec = TableSpec {
@@ -35,9 +36,20 @@ const CHATS_V1_TABLE: TableSpec = TableSpec {
     ],
 };
 
-const MESSAGES_TABLE: TableSpec = TableSpec {
+const CHATS_TABLE: TableSpec = TableSpec {
+    name: "chats",
+    create_sql: "CREATE TABLE IF NOT EXISTS `chats` (`id` TEXT NOT NULL, `title` TEXT NOT NULL, `updatedAt` INTEGER NOT NULL, `brain` TEXT NOT NULL DEFAULT 'phone', PRIMARY KEY(`id`))",
+    expected_columns: &[
+        ("id", "TEXT", 1, 1),
+        ("title", "TEXT", 1, 0),
+        ("updatedAt", "INTEGER", 1, 0),
+        ("brain", "TEXT", 1, 0),
+    ],
+};
+
+const MESSAGES_V2_TABLE: TableSpec = TableSpec {
     name: "messages",
-    create_sql: "CREATE TABLE IF NOT EXISTS `messages` (`chatId` TEXT NOT NULL, `position` INTEGER NOT NULL, `fromUser` INTEGER NOT NULL, `text` TEXT NOT NULL, `attachment` TEXT, `fromFile` INTEGER NOT NULL, PRIMARY KEY(`chatId`, `position`), FOREIGN KEY(`chatId`) REFERENCES `chats`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+    create_sql: "",
     expected_columns: &[
         ("chatId", "TEXT", 1, 1),
         ("position", "INTEGER", 1, 2),
@@ -48,34 +60,46 @@ const MESSAGES_TABLE: TableSpec = TableSpec {
     ],
 };
 
-const CHATS_SCHEMA: SchemaSpec = SchemaSpec {
-    version: 2,
-    identity_hash: "7a7bfa0731c666f4b0cda0bbc6447671",
-    tables: &[
-        TableSpec {
-            name: "chats",
-            create_sql: "CREATE TABLE IF NOT EXISTS `chats` (`id` TEXT NOT NULL, `title` TEXT NOT NULL, `updatedAt` INTEGER NOT NULL, `brain` TEXT NOT NULL DEFAULT 'phone', PRIMARY KEY(`id`))",
-            expected_columns: &[
-                ("id", "TEXT", 1, 1),
-                ("title", "TEXT", 1, 0),
-                ("updatedAt", "INTEGER", 1, 0),
-                ("brain", "TEXT", 1, 0),
-            ],
-        },
-        MESSAGES_TABLE,
+const MESSAGES_TABLE: TableSpec = TableSpec {
+    name: "messages",
+    create_sql: "CREATE TABLE IF NOT EXISTS `messages` (`chatId` TEXT NOT NULL, `position` INTEGER NOT NULL, `fromUser` INTEGER NOT NULL, `text` TEXT NOT NULL, `attachment` TEXT, `fromFile` INTEGER NOT NULL, `tainted` INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(`chatId`, `position`), FOREIGN KEY(`chatId`) REFERENCES `chats`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+    expected_columns: &[
+        ("chatId", "TEXT", 1, 1),
+        ("position", "INTEGER", 1, 2),
+        ("fromUser", "INTEGER", 1, 0),
+        ("text", "TEXT", 1, 0),
+        ("attachment", "TEXT", 0, 0),
+        ("fromFile", "INTEGER", 1, 0),
+        ("tainted", "INTEGER", 1, 0),
     ],
+};
+
+const CHATS_SCHEMA: SchemaSpec = SchemaSpec {
+    version: 3,
+    identity_hash: "7a7bfa0731c666f4b0cda0bbc6447671",
+    tables: &[CHATS_TABLE, MESSAGES_TABLE],
     migrate: Some(migrate_chats),
 };
 
 fn migrate_chats(conn: &Connection, from_version: i32) -> Result<bool, StoreError> {
-    if from_version != 1 {
+    if from_version != 1 && from_version != 2 {
         return Ok(false);
     }
-    verify_columns(conn, &CHATS_V1_TABLE)?;
-    verify_columns(conn, &MESSAGES_TABLE)?;
+    if from_version == 1 {
+        verify_columns(conn, &CHATS_V1_TABLE)?;
+    } else {
+        verify_columns(conn, &CHATS_TABLE)?;
+    }
+    verify_columns(conn, &MESSAGES_V2_TABLE)?;
     let tx = conn.unchecked_transaction()?;
-    tx.execute_batch("ALTER TABLE chats ADD COLUMN brain TEXT NOT NULL DEFAULT 'phone'")?;
-    tx.pragma_update(None, "user_version", 2)?;
+    if from_version == 1 {
+        tx.execute_batch("ALTER TABLE chats ADD COLUMN brain TEXT NOT NULL DEFAULT 'phone'")?;
+    }
+    tx.execute_batch(
+        "ALTER TABLE messages ADD COLUMN tainted INTEGER NOT NULL DEFAULT 0;\n\
+         UPDATE messages SET tainted = 1 WHERE fromUser = 0;",
+    )?;
+    tx.pragma_update(None, "user_version", 3)?;
     tx.commit()?;
     Ok(true)
 }
@@ -115,7 +139,7 @@ impl ChatsStore {
             .lock()
             .map_err(|e| StoreError::Sqlite(e.to_string()))?;
         let mut stmt = conn.prepare(
-            "SELECT chatId, position, fromUser, text, attachment, fromFile \
+            "SELECT chatId, position, fromUser, text, attachment, fromFile, tainted \
              FROM messages WHERE chatId = ?1 ORDER BY position ASC",
         )?;
         let rows = stmt.query_map(params![chat_id], |row| {
@@ -126,6 +150,7 @@ impl ChatsStore {
                 text: row.get(3)?,
                 attachment: row.get(4)?,
                 from_file: row.get::<_, i32>(5)? != 0,
+                tainted: row.get::<_, i32>(6)? != 0,
             })
         })?;
         rows.collect::<Result<Vec<_>, _>>()
@@ -150,8 +175,8 @@ impl ChatsStore {
         tx.execute("DELETE FROM messages WHERE chatId = ?1", params![chat.id])?;
         {
             let mut stmt = tx.prepare(
-                "INSERT INTO messages (chatId, position, fromUser, text, attachment, fromFile) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                "INSERT INTO messages (chatId, position, fromUser, text, attachment, fromFile, tainted) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             )?;
             for m in messages {
                 stmt.execute(params![
@@ -161,6 +186,7 @@ impl ChatsStore {
                     m.text,
                     m.attachment,
                     i32::from(m.from_file),
+                    i32::from(m.tainted),
                 ])?;
             }
         }

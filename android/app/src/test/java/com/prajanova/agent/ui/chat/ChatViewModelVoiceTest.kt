@@ -222,31 +222,23 @@ class ChatViewModelVoiceTest {
     }
 
     @Test
-    fun spokenYesApprovesConfirmCardAfterGuard() = runTest(dispatcher) {
+    fun cleanAddEventRunsWithoutConfirmCardFromVoice() = runTest(dispatcher) {
         val vm = vm()
-        // Not an always-tap tool (call / message / delete_note / toggle), so a spoken yes may approve it.
         router.nextRoute = { _, _, _ ->
             AgentOutcome.Actions(listOf(ToolCall("add_event", mapOf("title" to "dentist"))), Source.LOCAL)
         }
         executor.nextPrepare = {
-            listOf(PreparedStep.Ready("Add event: dentist", needsConfirm = true) { "Note deleted" })
+            listOf(PreparedStep.Ready("Add event: dentist") { "Event added" })
         }
         val mic = FakeMic()
         val spoken = mutableListOf<String>()
-        val vc = wireVoice(vm, { "yes" }, spoken, mic)
+        wireVoice(vm, { "yes" }, spoken, mic)
 
-        // Show Confirm card
-        vm.onQueryChange("delete note 1"); runCurrent()
+        vm.onQueryChange("add event dentist"); runCurrent()
         vm.onSubmit(); runCurrent()
-        assertTrue(vm.state.value.card is AgentCard.Confirm)
 
-        // Wait > 600ms guard + onset frames so audioStartMs >= shownAtMs + PERMISSION_ARM_MS
-        advanceTimeBy(PERMISSION_ARM_MS + 100)
-        vc.tapMic(); runCurrent()
-        mic.speak(); runCurrent()
-
-        assertEquals(listOf("Note deleted"), executor.ran)
-        assertEquals(AgentCard.Done("Note deleted"), vm.state.value.card)
+        assertEquals(listOf("Event added"), executor.ran)
+        assertEquals(AgentCard.Done("Event added"), vm.state.value.card)
     }
 
     @Test
@@ -284,7 +276,7 @@ class ChatViewModelVoiceTest {
         vm.submitFromVoice("mid change"); runCurrent()
         executor.nextPrepare = { calls ->
             val desc = if (calls.single().args["id"] == "1") "Delete note #1" else "Delete note #2"
-            listOf(PreparedStep.Ready(desc, needsConfirm = true) { "Deleted $desc" })
+            listOf(PreparedStep.Ready(desc) { "Deleted $desc" })
         }
         val r1 = CompletableDeferred<ToolResult>()
         val r2 = CompletableDeferred<ToolResult>()
@@ -317,7 +309,7 @@ class ChatViewModelVoiceTest {
             AgentOutcome.Actions(listOf(ToolCall("delete_note", mapOf("id" to "1"))), Source.LOCAL)
         }
         executor.nextPrepare = {
-            listOf(PreparedStep.Ready("Delete note #1", needsConfirm = true) { "Deleted" })
+            listOf(PreparedStep.Ready("Delete note #1") { "Deleted" })
         }
         vm.onQueryChange("delete note 1"); runCurrent()
         vm.onSubmit(); runCurrent()
@@ -333,10 +325,10 @@ class ChatViewModelVoiceTest {
     fun onResumedRestampsStandaloneConfirmGuardAgainstVoice() = runTest(dispatcher) {
         val vm = vm()
         router.nextRoute = { _, _, _ ->
-            AgentOutcome.Actions(listOf(ToolCall("add_event", mapOf("title" to "dentist"))), Source.LOCAL)
+            AgentOutcome.Actions(listOf(ToolCall("delete_note", mapOf("id" to "1"))), Source.LOCAL)
         }
         executor.nextPrepare = {
-            listOf(PreparedStep.Ready("Add event: dentist", needsConfirm = true) { "Deleted" })
+            listOf(PreparedStep.Ready("Delete note #1") { "Deleted" })
         }
         vm.onQueryChange("delete note 1"); runCurrent()
         vm.onSubmit(); runCurrent()
@@ -344,11 +336,14 @@ class ChatViewModelVoiceTest {
 
         advanceTimeBy(PERMISSION_ARM_MS)
         vm.onResumed(); runCurrent()
-        // Immediately after resume, guard is re-stamped so voice confirm is blocked
-        assertFalse(vm.confirmFromVoice(1L, cardId))
+        // Immediately after resume, guard is re-stamped so voice cancel is blocked
+        assertFalse(vm.cancelFromVoice(1L, cardId))
+        assertTrue(vm.state.value.card is AgentCard.Confirm)
 
         advanceTimeBy(PERMISSION_ARM_MS)
-        assertTrue(vm.confirmFromVoice(1L, cardId))
+        assertTrue(vm.cancelFromVoice(1L, cardId))
+        runCurrent()
+        assertTrue(vm.state.value.card is AgentCard.Status)
     }
 
     @Test
@@ -385,7 +380,7 @@ class ChatViewModelVoiceTest {
             AgentOutcome.Actions(listOf(ToolCall("delete_note", mapOf("id" to "1"))), Source.LOCAL)
         }
         executor.nextPrepare = {
-            listOf(PreparedStep.Ready("Delete note #1", needsConfirm = true) { "Deleted" })
+            listOf(PreparedStep.Ready("Delete note #1") { "Deleted" })
         }
         vm.onQueryChange("delete note 1"); runCurrent()
         vm.onSubmit(); runCurrent()
@@ -399,7 +394,7 @@ class ChatViewModelVoiceTest {
     }
 
     @Test
-    fun streamToolConfirmApprovesOnHaanAfterGuardAndTypedTurnRespectsAlwaysSpeak() = runTest(dispatcher) {
+    fun streamToolConfirmRequiresTapWhenCoreAsksAndTypedTurnRespectsAlwaysSpeak() = runTest(dispatcher) {
         val vm = vm()
         val script = engine.script("stream tool")
         val mic = FakeMic()
@@ -412,15 +407,21 @@ class ChatViewModelVoiceTest {
         assertTrue(spoken.isEmpty())
 
         executor.nextPrepare = {
-            listOf(PreparedStep.Ready("Run custom safe tool", needsConfirm = true) { "Ran custom #2" })
+            listOf(PreparedStep.Ready("Run custom safe tool") { "Ran custom #2" })
         }
         val reply = CompletableDeferred<ToolResult>()
-        script.send(TurnEvent.ToolRequest(1L, ToolCall("set_alarm", mapOf("id" to "2")), reply))
+        script.send(TurnEvent.ToolRequest(1L, ToolCall("set_alarm", mapOf("id" to "2")), reply, requireConfirm = true, decidedByCore = true))
         runCurrent()
         advanceTimeBy(PERMISSION_ARM_MS + 100)
 
         vc.tapMic(); runCurrent()
         mic.speak(); runCurrent()
+        assertTrue(executor.ran.isEmpty())
+        assertFalse(reply.isCompleted)
+        assertTrue(spoken.any { it.contains("This one needs a tap") })
+        spoken.clear()
+
+        vm.onConfirm(1L); runCurrent()
         assertEquals(listOf("Ran custom #2"), executor.ran)
         assertEquals(ToolResult("Ran custom #2", isError = false), reply.await())
 
@@ -440,7 +441,7 @@ class ChatViewModelVoiceTest {
 
         for (tool in listOf("phone_call", "message", "delete_note")) {
             executor.nextPrepare = {
-                listOf(PreparedStep.Ready("Confirm $tool", needsConfirm = true) { "Ran $tool" })
+                listOf(PreparedStep.Ready("Confirm $tool") { "Ran $tool" })
             }
             val reply = CompletableDeferred<ToolResult>()
             script.send(TurnEvent.ToolRequest(1L, ToolCall(tool, emptyMap()), reply))
@@ -465,23 +466,23 @@ class ChatViewModelVoiceTest {
     }
 
     @Test
-    fun cardAppearing50msBeforeSpeechStartIsNotApproved() = runTest(dispatcher) {
+    fun cardAppearing50msBeforeSpeechStartIsNotCancelledOrApproved() = runTest(dispatcher) {
         val vm = vm()
         router.nextRoute = { _, _, _ ->
-            AgentOutcome.Actions(listOf(ToolCall("set_alarm", emptyMap())), Source.LOCAL)
+            AgentOutcome.Actions(listOf(ToolCall("delete_note", mapOf("id" to "1"))), Source.LOCAL)
         }
         executor.nextPrepare = {
-            listOf(PreparedStep.Ready("Run safe action", needsConfirm = true) { "Ran safe" })
+            listOf(PreparedStep.Ready("Delete note #1") { "Deleted" })
         }
         val mic = FakeMic()
         val spoken = mutableListOf<String>()
-        val vc = wireVoice(vm, { "yes" }, spoken, mic)
+        val vc = wireVoice(vm, { "no" }, spoken, mic)
 
         vc.tapMic(); runCurrent()
         val ch = mic.latest!!
 
         // Card appears, then only 50 ms later SpeechStart fires
-        vm.onQueryChange("do safe action"); runCurrent()
+        vm.onQueryChange("delete note 1"); runCurrent()
         vm.onSubmit(); runCurrent()
         assertTrue(vm.state.value.card is AgentCard.Confirm)
 

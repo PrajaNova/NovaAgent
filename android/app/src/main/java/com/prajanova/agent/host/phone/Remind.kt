@@ -22,7 +22,7 @@ object Remind : AgentTool {
         ) {
             return PreparedStep.Unavailable(ToolTexts.NEED_NOTIFICATIONS, Manifest.permission.POST_NOTIFICATIONS)
         }
-        return PreparedStep.Ready(ToolTexts.remindDesc(text, at), needsConfirm = false) {
+        return PreparedStep.Ready(ToolTexts.remindDesc(text, at)) {
             if (env.reminders().schedule(text, at, now)) ToolTexts.remindDone(at) else ToolTexts.TIME_PASSED
         }
     }

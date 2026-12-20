@@ -27,6 +27,7 @@ import uniffi.nova_ffi.TurnHandle as RustTurnHandle
 import uniffi.nova_ffi.TurnListener as FfiTurnListener
 import uniffi.nova_ffi.TurnSource as FfiTurnSource
 import com.prajanova.agent.platform.accessibility.ScreenTask
+import com.prajanova.agent.platform.apps.AppEntry
 
 /**
  * Thin Kotlin adapter over `nova-brain::turn::TurnBrain`.
@@ -34,9 +35,10 @@ import com.prajanova.agent.platform.accessibility.ScreenTask
  * [ToolRequest] cards, [ChatMemory], [ScreenTask]) across UniFFI foreign traits.
  */
 class PhoneBrain(
-    private val parser: LocalParser,
     private val slot: ModelSlot,
     private val clock: () -> LocalDateTime,
+    private val apps: () -> List<AppEntry> = { emptyList() },
+    private val parseLocal: Boolean = true,
     /** Read once per turn. */
     private val options: suspend () -> LlmOptions = { LlmOptions() },
     private val maxTokens: Int = MAX_REPLY_TOKENS,
@@ -59,7 +61,7 @@ class PhoneBrain(
     private val rustBrain = RustTurnBrain()
 
     override fun run(turnId: Long, input: String, history: List<ChatTurn>): Flow<TurnEvent> =
-        run(turnId, input, history, hosted = false, fromVoice = false)
+        run(turnId, input, history, hosted = false, fromVoice = false, parse = true)
 
     override fun run(
         turnId: Long,
@@ -67,13 +69,16 @@ class PhoneBrain(
         history: List<ChatTurn>,
         hosted: Boolean,
         fromVoice: Boolean,
+    ): Flow<TurnEvent> = run(turnId, input, history, hosted, fromVoice, parse = true)
+
+    override fun run(
+        turnId: Long,
+        input: String,
+        history: List<ChatTurn>,
+        hosted: Boolean,
+        fromVoice: Boolean,
+        parse: Boolean,
     ): Flow<TurnEvent> = channelFlow {
-        val now = clock()
-        parser.parse(input, now)?.let { calls ->
-            send(TurnEvent.LocalOutcome(AgentOutcome.Actions(calls, Source.LOCAL)))
-            send(TurnEvent.Done)
-            return@channelFlow
-        }
 
         val events = Channel<TurnEvent>(Channel.UNLIMITED)
         val sync = RustSync()
@@ -101,7 +106,8 @@ class PhoneBrain(
 
         val host = object : FfiPhoneHost {
             override fun nowLocal(): String = clock().toString()
-            override fun apps(): List<FfiAppSearchItem> = emptyList()
+            override fun apps(): List<FfiAppSearchItem> =
+                this@PhoneBrain.apps().map { FfiAppSearchItem(it.id, it.label, it.searchKey, it.isWork) }
             override fun options(): FfiLlmOptions = if (activeHosted != null) {
                 FfiLlmOptions(HOSTED_CONTEXT_TOKENS, 0.7, 0)
             } else {
@@ -114,10 +120,10 @@ class PhoneBrain(
                 ?: runOnCaller({ "" }) { this@PhoneBrain.modelId() }
             override fun knownContext(input: String, history: List<FfiChatTurn>, maxFactsChars: Int): FfiKnownContext =
                 runOnCaller({ FfiKnownContext("", "", emptyList()) }) {
-                    val ktHistory = history.map { ChatTurn(it.fromUser, it.text) }
+                    val ktHistory = history.map { it.toKt() }
                     val (notes, unsummarised) = memory?.split(ktHistory) ?: ("" to ktHistory)
                     val facts = memory?.facts(input, maxFactsChars).orEmpty()
-                    FfiKnownContext(facts, notes, unsummarised.map { FfiChatTurn(it.fromUser, it.text) })
+                    FfiKnownContext(facts, notes, unsummarised.map { it.toFfi() })
                 }
             override fun runStep(turnId: Long, call: uniffi.nova_ffi.ToolCall, requireConfirm: Boolean): FfiToolResult {
                 val r = runOnCaller({ ToolResult(AgentEngine.USER_CANCELLED, isError = true) }) {
@@ -137,8 +143,8 @@ class PhoneBrain(
                 }
             }
             override fun afterTurn(input: String, history: List<FfiChatTurn>, maxTurns: Int) {
-                val ktHistory = history.map { ChatTurn(it.fromUser, it.text) }
-                memory?.afterTurn(input, ktHistory, maxTurns) { rustBrain.shouldSkipSummary(it) }
+                val ktHistory = history.map { it.toKt() }
+                memory?.afterTurn(input, ktHistory, maxTurns) { rustBrain.shouldSkipSummary(it.toFfi()) }
             }
             override fun trace(msg: String) = this@PhoneBrain.trace(msg)
         }
@@ -156,9 +162,10 @@ class PhoneBrain(
             specs = registry.specs.map { it.toFfi() },
             skills = skills.skills.map { it.toFfi() },
             learns = learns,
+            parse = parse && parseLocal,
             listsPreapproved = listsPreapproved(),
         )
-        val ffiHistory = history.map { FfiChatTurn(it.fromUser, it.text) }
+        val ffiHistory = history.map { it.toFfi() }
 
         // Re-register this classloader's callback vtables in case a Robolectric SandboxClassLoader
         // initialized UniffiLib in the same JVM test worker and overwrote the global Rust vtable.
@@ -245,11 +252,6 @@ class PhoneBrain(
             TurnEvent.Failed(GENERATION_FAILED, retryable = true)
     }
 
-    internal fun rememberTaintedReply(text: String) = rustBrain.rememberTaintedReply(text)
-
-    /** [text] was answered from an attachment ([com.prajanova.agent.platform.attach.AttachmentTurn]): tainted, and not to leave the phone unasked. */
-    internal fun rememberAttachmentReply(text: String) = rustBrain.rememberAttachmentReply(text)
-
     companion object {
         const val HISTORY_TURNS = 6
         const val MAX_REPLY_TOKENS = 256
@@ -278,10 +280,15 @@ class PhoneBrain(
     }
 }
 
+private fun ChatTurn.toFfi(): FfiChatTurn = FfiChatTurn(fromUser, text, tainted, fromFile)
+
+private fun FfiChatTurn.toKt(): ChatTurn = ChatTurn(fromUser, text, tainted, fromFile)
+
 private fun FfiTurnEvent.toKt(): TurnEvent = when (this) {
     is FfiTurnEvent.Status -> TurnEvent.Status(text)
     is FfiTurnEvent.TextDelta -> TurnEvent.TextDelta(text)
     is FfiTurnEvent.LocalOutcome -> TurnEvent.LocalOutcome(AgentOutcome.Actions(calls.map { it.toKt() }, Source.LOCAL))
+    is FfiTurnEvent.ReplyTainted -> TurnEvent.ReplyTainted
     is FfiTurnEvent.Done -> TurnEvent.Done
     is FfiTurnEvent.Failed -> TurnEvent.Failed(
         message = message,

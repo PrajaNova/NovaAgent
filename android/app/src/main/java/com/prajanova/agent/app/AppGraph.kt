@@ -19,7 +19,6 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.prajanova.agent.core.AgentEngine
 import com.prajanova.agent.core.TurnEngine
 import com.prajanova.agent.host.phone.ContactResolver
-import com.prajanova.agent.core.LocalParser
 import com.prajanova.agent.core.ToolRegistry
 import com.prajanova.agent.platform.security.KeystoreSecretStore
 import com.prajanova.agent.platform.security.SecretStore
@@ -156,9 +155,9 @@ object AppGraph {
     /** The only brain: local parser → the active phone-brain model (or hosted model when active). */
     val phoneBrain: PhoneBrain by lazy {
         PhoneBrain(
-            parser = LocalParser({ appRepository.apps.value }, toolRegistry),
             slot = modelSlot,
             clock = { LocalDateTime.now() },
+            apps = { appRepository.apps.value },
             registry = toolRegistry,
             trace = { if (BuildConfig.DEBUG) Log.d("NovaBrain", it) },
             modelId = { modelRegistry.active.first().id },
@@ -178,9 +177,9 @@ object AppGraph {
      */
     val unattendedBrain: PhoneBrain by lazy {
         PhoneBrain(
-            parser = LocalParser({ emptyList() }, ToolRegistry(emptyList())),
             slot = modelSlot,
             clock = { LocalDateTime.now() },
+            parseLocal = false,
             registry = ToolRegistry(emptyList()),
             trace = { if (BuildConfig.DEBUG) Log.d("NovaBrain", it) },
             modelId = { modelRegistry.active.first().id },
@@ -191,20 +190,14 @@ object AppGraph {
         )
     }
 
-    /** Runs every chat turn (local parser, then the phone brain). */
+    /** Runs every chat turn on the phone brain. */
     val agentEngine: AgentEngine by lazy {
         AgentEngine(
-            localParser = LocalParser({ appRepository.apps.value }, toolRegistry),
             phoneBrain = phoneBrain,
-            clock = { LocalDateTime.now() },
             scope = agentScope,
             onTurnStarted = { TurnService.start(appContext) },
             debugLog = if (BuildConfig.DEBUG) { tag, msg -> Log.d(tag, msg) } else null,
             attachmentTurns = { attachmentTurn.about(it) },
-            onRememberReopened = { text, fromFile ->
-                if (fromFile) phoneBrain.rememberAttachmentReply(text)
-                else phoneBrain.rememberTaintedReply(text)
-            },
         )
     }
 
@@ -230,7 +223,6 @@ object AppGraph {
             loading = { modelSlot.state.value !is SlotState.Ready },
             failure = phoneBrain::unavailable,
             reload = modelSlot::requestReload,
-            onReply = phoneBrain::rememberAttachmentReply,
         )
     }
 

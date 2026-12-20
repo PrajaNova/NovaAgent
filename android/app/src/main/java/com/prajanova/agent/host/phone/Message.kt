@@ -5,7 +5,6 @@ import java.time.LocalDateTime
 import android.content.Intent
 import android.net.Uri
 import com.prajanova.agent.core.CoreHolder
-import uniffi.nova_ffi.TurnSource
 
 /** Writes a text message (opens the composer; the user taps send). */
 object Message : ContactTool {
@@ -16,7 +15,7 @@ object Message : ContactTool {
         val text = call.args["text"].orEmpty()
         return env.intentStep(
             Intent(Intent.ACTION_SENDTO, Uri.fromParts("smsto", option.number, null)).putExtra("sms_body", text),
-            ToolTexts.textDesc(option, text), ToolTexts.texting(option), needsConfirm = CoreHolder.requiresConfirm(spec.name, source = TurnSource.LOCAL),
+            ToolTexts.textDesc(option, text), ToolTexts.texting(option),
         )
     }
 }

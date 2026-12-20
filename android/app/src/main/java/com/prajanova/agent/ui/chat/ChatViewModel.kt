@@ -94,6 +94,7 @@ class ChatViewModel(
 
     /** Turns whose engine flow is still being collected (until its Done/Failed). */
     private val engineTurns = mutableSetOf<Long>()
+    private val taintedTurns = mutableSetOf<Long>()
     private val markdown = ReplyMarkdown(chat, viewModelScope, compute, uptimeMs, parseMarkdown)
     private val cards = ToolCardQueue(this, chat, toolExecutor, clock, io, uptimeMs, viewModelScope)
 
@@ -111,7 +112,7 @@ class ChatViewModel(
             derive(settings, l).copy(phoneBrainNudge = missing)
         }.flowOn(compute).stateIn(viewModelScope, SharingStarted.Eagerly, HomeUiState())
 
-    private val persistence = ChatPersistence(chatStore, engine, chat, viewModelScope, compute, parseMarkdown) {
+    private val persistence = ChatPersistence(chatStore, chat, viewModelScope, compute, parseMarkdown) {
         attachmentTurns.containsKey(it)
     }
 
@@ -269,7 +270,7 @@ class ChatViewModel(
         clearJobs()
         removeAttachment()
         attachmentTurns.clear()
-        persistence.setReopenedFileTurns(emptySet())
+        taintedTurns.clear()
         local.update {
             it.copy(
                 chatId = null,
@@ -286,12 +287,12 @@ class ChatViewModel(
         if (local.value.chatId == id) return
         openChatJob?.cancel()
         val job = viewModelScope.launch {
-            val (items, fileTurns) = persistence.load(id) { nextTurnId++ } ?: return@launch
+            val items = persistence.load(id) { nextTurnId++ } ?: return@launch
             val loadedBrain = persistence.chats.value.find { it.id == id }?.brain ?: ChatStore.BRAIN_PHONE
             clearJobs()
             removeAttachment()
             attachmentTurns.clear()
-            persistence.setReopenedFileTurns(fileTurns)
+            taintedTurns.clear()
             local.update {
                 it.copy(
                     chatId = id,
@@ -321,6 +322,7 @@ class ChatViewModel(
         val historyEnd = if (idx > 0 && thread[idx - 1] is ThreadItem.UserMsg) idx - 1 else idx
         val history = historyFrom(thread.subList(0, historyEnd))
         supersedeInFlight()
+        taintedTurns.remove(turnId)
         chat.setAgentCard(turnId, AgentCard.Working(THINKING_TEXT), actionable = turnId)
         runTurn(turnId, stream.input, history)
     }
@@ -372,7 +374,10 @@ class ChatViewModel(
             } finally {
                 // Not if a retry already replaced this turn's job.
                 val current = turnJobs[turnId]
-                if (current == null || current === coroutineContext[Job]) engineTurns -= turnId
+                if (current == null || current === coroutineContext[Job]) {
+                    engineTurns -= turnId
+                    taintedTurns -= turnId
+                }
             }
         }
     }
@@ -418,6 +423,9 @@ class ChatViewModel(
                 }
             }
             is TurnEvent.ToolRequest -> cards.onToolRequest(turnId, input, ev)
+            is TurnEvent.ReplyTainted -> {
+                taintedTurns += turnId
+            }
             is TurnEvent.Done -> {
                 cards.cancelTurnTools(turnId)
                 val alreadyParsed = markdown.parsedText(turnId)
@@ -432,6 +440,8 @@ class ChatViewModel(
                     val finalBlocks = markdown.resolveFinalBlocks(finalText, alreadyParsed, stream?.blocks)
                     val textFiles = withContext(io) { extractFileCardsFromText(finalText) }
                     markdown.dropBuffer(turnId)
+                    val tainted = taintedTurns.remove(turnId)
+                    val fromFile = turnId in attachmentTurns
                     chat.updateStream(turnId, input) { s ->
                         if (!s.running) return@updateStream s
                         val existingPaths = s.media.mapNotNull {
@@ -448,6 +458,8 @@ class ChatViewModel(
                             toolCard = null,
                             queuedTools = 0,
                             media = s.media + appended,
+                            tainted = s.tainted || tainted || fromFile,
+                            fromFile = s.fromFile || fromFile,
                         )
                     }
                     chat.clearActionable(turnId)
@@ -465,6 +477,8 @@ class ChatViewModel(
                 markdown.dropBuffer(turnId)
                 if (finalText.isEmpty()) voice.send(turnId, ev.message)
                 voice.close(turnId)
+                val tainted = taintedTurns.remove(turnId)
+                val fromFile = turnId in attachmentTurns
                 chat.updateStream(turnId, input) {
                     if (!it.running) return@updateStream it
                     it.copy(
@@ -475,6 +489,8 @@ class ChatViewModel(
                         toolCard = null,
                         queuedTools = 0,
                         failed = AgentCard.Stream.Failure(ev.message, ev.retryable, ev.action),
+                        tainted = it.tainted || tainted || fromFile,
+                        fromFile = it.fromFile || fromFile,
                     )
                 }
                 chat.clearActionable(turnId)
@@ -489,7 +505,13 @@ class ChatViewModel(
         val alreadyParsed = markdown.parsedText(turnId)
         val buffered = markdown.takeBufferedText(turnId)
         markdown.cancelMarkdownParse(turnId)
-        chat.markStopped(turnId, buffered, alreadyParsed)
+        chat.markStopped(
+            turnId,
+            buffered,
+            alreadyParsed,
+            tainted = taintedTurns.remove(turnId),
+            fromFile = turnId in attachmentTurns,
+        )
     }
 
     /** Stops these turns' cards now and their work: engine turns via cancel(), others by cancelling the job. */
@@ -533,25 +555,31 @@ class ChatViewModel(
     }
 
     internal fun finishTurn(turnId: Long, card: AgentCard) {
+        val tainted = taintedTurns.remove(turnId)
+        val resolvedCard = if (tainted && card is AgentCard.Stream && !card.tainted) {
+            card.copy(tainted = true)
+        } else {
+            card
+        }
         markdown.clearMarkdownState(turnId)
-        val spoken = when (card) {
-            is AgentCard.Answer -> card.text
-            is AgentCard.Done -> card.text
+        val spoken = when (resolvedCard) {
+            is AgentCard.Answer -> resolvedCard.text
+            is AgentCard.Done -> resolvedCard.text
             // A tap-only card says so, rather than inviting a spoken "yes" it would refuse.
-            is AgentCard.Confirm -> (if (card.voiceConfirmable) "Confirm: " else "Tap to confirm: ") +
-                card.lines.joinToString(", ")
-            is AgentCard.Fallback -> card.message
+            is AgentCard.Confirm -> (if (resolvedCard.voiceConfirmable) "Confirm: " else "Tap to confirm: ") +
+                resolvedCard.lines.joinToString(", ")
+            is AgentCard.Fallback -> resolvedCard.message
             else -> null
         }
         if (!spoken.isNullOrBlank()) voice.send(turnId, spoken)
         voice.close(turnId)
         chat.setAgentCard(
             turnId = turnId,
-            card = card,
-            actionable = if (card.isPending()) turnId else null,
-            clearActionableIfTerminal = !card.isPending(),
+            card = resolvedCard,
+            actionable = if (resolvedCard.isPending()) turnId else null,
+            clearActionableIfTerminal = !resolvedCard.isPending(),
         )
-        chat.scheduleDoneCollapse(turnId, card)
+        chat.scheduleDoneCollapse(turnId, resolvedCard)
     }
 
     /**

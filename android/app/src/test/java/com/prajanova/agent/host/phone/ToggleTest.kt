@@ -6,7 +6,9 @@ import android.content.Context
 import android.media.AudioManager
 import android.provider.Settings
 import androidx.test.core.app.ApplicationProvider
+import com.prajanova.agent.core.CoreHolder
 import com.prajanova.agent.core.NotesRepository
+import uniffi.nova_ffi.TurnSource
 import com.prajanova.agent.core.ToolCall
 import com.prajanova.agent.core.ToolRegistry
 import com.prajanova.agent.host.phone.PreparedStep.Ready
@@ -117,12 +119,11 @@ class ToggleTest {
     @Test fun silentOnAndOffSetsRingerMode() = runTest {
         val audio = app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val onStep = prep("silent", true) as Ready
-        assertTrue(onStep.needsConfirm)
+        assertTrue(CoreHolder.requiresConfirm("toggle", source = TurnSource.LOCAL))
         onStep.run()
         assertEquals(AudioManager.RINGER_MODE_SILENT, audio.ringerMode)
 
         val offStep = prep("silent", false) as Ready
-        assertTrue(offStep.needsConfirm)
         offStep.run()
         assertEquals(AudioManager.RINGER_MODE_NORMAL, audio.ringerMode)
         assertTrue(shizuku.ran.isEmpty())
@@ -131,7 +132,7 @@ class ToggleTest {
     @Test fun vibrateOnSetsRingerModeVibrate() = runTest {
         val audio = app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val step = prep("vibrate", true) as Ready
-        assertTrue(step.needsConfirm)
+        assertTrue(CoreHolder.requiresConfirm("toggle", source = TurnSource.LOCAL))
         step.run()
         assertEquals(AudioManager.RINGER_MODE_VIBRATE, audio.ringerMode)
         assertTrue(shizuku.ran.isEmpty())
@@ -146,7 +147,7 @@ class ToggleTest {
 
     @Test fun rotationOnSetsAccelerometerRotationAndAlwaysConfirms() = runTest {
         val step = prep("rotation", false) as Ready
-        assertTrue(step.needsConfirm)
+        assertTrue(CoreHolder.requiresConfirm("toggle", source = TurnSource.LOCAL))
         step.run()
         assertEquals(0, Settings.System.getInt(app.contentResolver, Settings.System.ACCELEROMETER_ROTATION))
         assertTrue(shizuku.ran.isEmpty())
@@ -155,7 +156,7 @@ class ToggleTest {
     @Test fun dndOnAlwaysConfirmsAndDoesNotUseShizuku() = runTest {
         val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val step = prep("dnd", true) as Ready
-        assertTrue(step.needsConfirm)
+        assertTrue(CoreHolder.requiresConfirm("toggle", source = TurnSource.LOCAL))
         step.run()
         assertEquals(NotificationManager.INTERRUPTION_FILTER_PRIORITY, nm.currentInterruptionFilter)
         assertTrue(shizuku.ran.isEmpty())
@@ -163,7 +164,7 @@ class ToggleTest {
 
     @Test fun wifiStillUsesShizukuPath() = runTest {
         val step = prep("wifi", true) as Ready
-        assertTrue(step.needsConfirm)
+        assertTrue(CoreHolder.requiresConfirm("toggle", source = TurnSource.LOCAL))
         step.run()
         assertEquals(listOf(listOf("svc", "wifi", "enable")), shizuku.ran)
     }

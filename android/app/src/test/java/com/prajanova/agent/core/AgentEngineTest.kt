@@ -18,8 +18,6 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class AgentEngineTest {
     private val now = LocalDateTime.parse("2026-12-14T09:00")
-    private val registry = ToolRegistry()
-    private val localParser = LocalParser({ emptyList() }, registry)
 
     /** Stands in for the phone brain: records turns, answers with [outcome] (or [events] when set). */
     private class FakeRouter(
@@ -28,9 +26,21 @@ class AgentEngineTest {
         var failWith: Exception? = null,
     ) : PhoneTurns {
         val routeCalls = mutableListOf<Pair<String, List<ChatTurn>>>()
+        val parseFlags = mutableListOf<Boolean>()
 
-        override fun run(turnId: Long, input: String, history: List<ChatTurn>): Flow<TurnEvent> = flow {
+        override fun run(turnId: Long, input: String, history: List<ChatTurn>): Flow<TurnEvent> =
+            run(turnId, input, history, hosted = false, fromVoice = false, parse = true)
+
+        override fun run(
+            turnId: Long,
+            input: String,
+            history: List<ChatTurn>,
+            hosted: Boolean,
+            fromVoice: Boolean,
+            parse: Boolean,
+        ): Flow<TurnEvent> = flow {
             routeCalls += input to history
+            parseFlags += parse
             failWith?.let { throw it }
             (events ?: listOf(TurnEvent.LocalOutcome(outcome), TurnEvent.Done)).forEach { emit(it) }
         }
@@ -41,35 +51,31 @@ class AgentEngineTest {
         onTurnStarted: () -> Unit = {},
         debugLog: ((String, String) -> Unit)? = null,
     ) = AgentEngine(
-        localParser = localParser,
         phoneBrain = router,
-        clock = { now },
         scope = backgroundScope,
         onTurnStarted = onTurnStarted,
         debugLog = debugLog,
     )
 
-    @Test fun localParserRunsBeforePhoneBrain() = runTest {
+    @Test fun regularTurnsPassParseTrueToPhoneBrain() = runTest {
         val router = FakeRouter()
-        val events = newEngine(router).run(1L, "timer 5 min", emptyList()).toList()
+        newEngine(router).run(1L, "timer 5 min", emptyList()).toList()
 
-        assertTrue(router.routeCalls.isEmpty())
-        assertEquals(2, events.size)
-        val local = events[0] as TurnEvent.LocalOutcome
-        assertEquals(Source.LOCAL, (local.outcome as AgentOutcome.Actions).source)
-        assertEquals(TurnEvent.Done, events[1])
+        assertEquals(listOf("timer 5 min"), router.routeCalls.map { it.first })
+        assertEquals(listOf(true), router.parseFlags)
     }
 
-    @Test fun attachmentTurnsSkipTheLocalParserOnlyForTheMessageThatBringsTheFile() = runTest {
+    @Test fun attachmentTurnsSkipParseOnlyForTheMessageThatBringsTheFile() = runTest {
         val router = FakeRouter()
         val about = FakeRouter(events = listOf(TurnEvent.TextDelta("a bill"), TurnEvent.Done))
         val file = com.prajanova.agent.platform.attach.Attachment("a.pdf", com.prajanova.agent.platform.attach.Attachment.Kind.PDF, java.io.File("a"))
-        val engine = AgentEngine(localParser, router, { now }, backgroundScope, attachmentTurns = { about })
+        val engine = AgentEngine(router, backgroundScope, attachmentTurns = { about })
 
         assertEquals(TurnEvent.TextDelta("a bill"), engine.runAttachment(1L, "timer 5 min", emptyList(), file, isNew = true).toList().first())
-        assertTrue(engine.runAttachment(2L, "timer 5 min", emptyList(), file, isNew = false).toList().first() is TurnEvent.LocalOutcome)
+        engine.runAttachment(2L, "timer 5 min", emptyList(), file, isNew = false).toList()
         engine.runAttachment(3L, "how much is it", emptyList(), file, isNew = false).toList()
-        assertEquals(listOf("timer 5 min", "how much is it"), about.routeCalls.map { it.first })
+        assertEquals(listOf("timer 5 min", "timer 5 min", "how much is it"), about.routeCalls.map { it.first })
+        assertEquals(listOf(false, true, true), about.parseFlags)
         assertTrue(router.routeCalls.isEmpty())
     }
 
@@ -135,7 +141,7 @@ class AgentEngineTest {
             foreground = true,
             io = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler),
         )
-        val engine = newEngine(com.prajanova.agent.core.PhoneBrain(parser = localParser, slot = slot, clock = { now }))
+        val engine = newEngine(com.prajanova.agent.core.PhoneBrain(slot = slot, clock = { now }))
         val events = mutableListOf<TurnEvent>()
         val job = launch { engine.run(1L, "tell me a long story", emptyList()).collect { events += it } }
         advanceTimeBy(400)

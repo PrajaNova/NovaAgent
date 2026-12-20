@@ -13,7 +13,7 @@ object OpenFile : AgentTool {
         val file = gateSharedFile(call.args.getValue("path"), env.sharedRoot()) ?: return PreparedStep.Unavailable(ToolTexts.NOT_SHARED)
         if (!file.isFile) return PreparedStep.Unavailable(ToolTexts.FILE_NOT_FOUND)
         val mime = viewableMime(file.name) ?: return PreparedStep.Unavailable(ToolTexts.CANT_OPEN_KIND)
-        return PreparedStep.Ready(ToolTexts.openDesc(file.path), needsConfirm = false) {
+        return PreparedStep.Ready(ToolTexts.openDesc(file.path)) {
             if (env.openFile(file, mime)) ToolTexts.opened(file.path) else ToolTexts.NO_APP_FOR_INTENT
         }
     }

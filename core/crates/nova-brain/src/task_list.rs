@@ -19,60 +19,6 @@ pub enum TaskState {
     NotDone,
 }
 
-/// Parses and validates `make_tasks`'s `tasks` argument (2..=6 non-empty items, <=120 chars each).
-pub fn parse_tasks(call: &ToolCall) -> Result<Vec<String>, String> {
-    let raw = call
-        .args
-        .get("tasks")
-        .ok_or_else(|| "Missing required parameter 'tasks' for make_tasks".to_string())?;
-    // Small models often send one string instead of a JSON array: split it on new lines or ';'.
-    let parsed: Vec<String> = match serde_json::from_str::<serde_json::Value>(raw) {
-        Ok(serde_json::Value::Array(items)) => items.iter().filter_map(task_text).collect(),
-        _ => split_plain(raw),
-    };
-
-    if !(1..=MAX_TASKS).contains(&parsed.len()) {
-        return Err(format!(
-            "Parameter 'tasks' must contain 1 to {MAX_TASKS} tasks"
-        ));
-    }
-    let mut out = Vec::with_capacity(parsed.len());
-    for item in parsed {
-        let trimmed = item.trim();
-        if trimmed.is_empty() || trimmed.chars().count() > MAX_TASK_CHARS {
-            return Err(format!(
-                "Each task must be non-empty and at most {MAX_TASK_CHARS} characters"
-            ));
-        }
-        out.push(trimmed.to_string());
-    }
-    Ok(out)
-}
-
-fn split_plain(raw: &str) -> Vec<String> {
-    raw.split(['\n', ';'])
-        .map(str::to_string)
-        .filter(|t| !t.trim().is_empty())
-        .collect()
-}
-
-/// A task is a string, or an object like {"task": "play first item", "app": "YouTube"} small models send.
-fn task_text(item: &serde_json::Value) -> Option<String> {
-    match item {
-        serde_json::Value::String(t) => Some(t.clone()),
-        serde_json::Value::Object(o) => {
-            let task = o.get("task").and_then(|v| v.as_str())?.trim().to_string();
-            match o.get("app").and_then(|v| v.as_str()) {
-                Some(app) if !task.to_lowercase().contains(&app.to_lowercase()) => {
-                    Some(format!("{task} in {app}"))
-                }
-                _ => Some(task),
-            }
-        }
-        _ => None,
-    }
-}
-
 fn format_entry(task: &str, state: TaskState, text: &str) -> String {
     match state {
         TaskState::NotDone => format!("– {task} (not done)"),
@@ -104,14 +50,16 @@ struct TaskListener {
     parent: Arc<dyn TurnListener>,
     buf: Mutex<String>,
     ended_done: AtomicBool,
+    tainted_sent: Arc<AtomicBool>,
 }
 
 impl TaskListener {
-    fn new(parent: Arc<dyn TurnListener>) -> Self {
+    fn new(parent: Arc<dyn TurnListener>, tainted_sent: Arc<AtomicBool>) -> Self {
         Self {
             parent,
             buf: Mutex::new(String::new()),
             ended_done: AtomicBool::new(false),
+            tainted_sent,
         }
     }
 
@@ -129,6 +77,11 @@ impl TurnListener for TaskListener {
             }
             TurnEvent::Done => {
                 self.ended_done.store(true, Ordering::Release);
+            }
+            TurnEvent::ReplyTainted => {
+                if !self.tainted_sent.swap(true, Ordering::AcqRel) {
+                    self.parent.on_event(TurnEvent::ReplyTainted);
+                }
             }
             TurnEvent::Failed { .. } | TurnEvent::LocalOutcome { .. } => {}
         }
@@ -234,6 +187,10 @@ pub fn run_task_list(
     initial_tainted: bool,
 ) {
     let mut list_tainted = initial_tainted;
+    let tainted_sent = Arc::new(AtomicBool::new(false));
+    if list_tainted && !tainted_sent.swap(true, Ordering::AcqRel) {
+        listener.on_event(TurnEvent::ReplyTainted);
+    }
     let mut finished: Vec<(String, String)> = Vec::new();
     let mut whole_reply = String::new();
 
@@ -275,30 +232,33 @@ pub fn run_task_list(
         sub_config.initial_tainted = list_tainted;
         sub_config.list_approved = true;
         sub_config.learns = false;
-        sub_config.specs.retain(|s| s.name != "make_tasks");
 
         let sub_history: Vec<ChatTurn> = finished
             .iter()
             .flat_map(|(t, res)| {
                 let capped: String = res.chars().take(MAX_TASK_RESULT_CHARS).collect();
                 let line = format!("Done: {t} → {capped}");
-                if list_tainted {
-                    brain.remember_tainted_reply(&line);
-                }
                 [
                     ChatTurn {
                         from_user: true,
                         text: t.clone(),
+                        tainted: false,
+                        from_file: false,
                     },
                     ChatTurn {
                         from_user: false,
                         text: line,
+                        tainted: list_tainted,
+                        from_file: false,
                     },
                 ]
             })
             .collect();
 
-        let task_listener = Arc::new(TaskListener::new(Arc::clone(&listener)));
+        let task_listener = Arc::new(TaskListener::new(
+            Arc::clone(&listener),
+            Arc::clone(&tainted_sent),
+        ));
         let task_host = TaskHost::new(host, &cancel);
 
         brain.run_turn(
@@ -318,6 +278,9 @@ pub fn run_task_list(
 
         if task_host.tainted.load(Ordering::Acquire) {
             list_tainted = true;
+            if !tainted_sent.swap(true, Ordering::AcqRel) {
+                listener.on_event(TurnEvent::ReplyTainted);
+            }
         }
 
         let collected = task_listener.take_text();
@@ -354,9 +317,5 @@ pub fn run_task_list(
             }
             break;
         }
-    }
-
-    if list_tainted && !whole_reply.trim().is_empty() {
-        brain.remember_tainted_reply(&whole_reply);
     }
 }

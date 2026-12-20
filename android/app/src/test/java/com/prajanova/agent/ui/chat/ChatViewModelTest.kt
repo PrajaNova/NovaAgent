@@ -296,4 +296,230 @@ class ChatViewModelTest {
         assertEquals(listOf("what is the capital of France"), engine.runs.map { it.second })
         assertEquals(emptyList<ChatTurn>(), engine.runs.single().third)
     }
+
+    @Test fun replyTaintedPersistsAndReopenedHistoryCarriesTaintFlags() = runTest(dispatcher) {
+        val chatsDb = uniffi.nova_ffi.ChatsStore.openInMemory()
+        val vmStore = androidx.lifecycle.ViewModelStore()
+        try {
+            val store = com.prajanova.agent.core.ChatStore(chatsDb, clock = { 1_000L })
+            val recordedHistories = mutableListOf<List<ChatTurn>>()
+            var nextReply = "Battery is 80%."
+            var emitTainted = false
+            val fakeEngine = object : TurnEngine {
+                override fun run(turnId: Long, input: String, history: List<ChatTurn>): Flow<TurnEvent> = flow {
+                    recordedHistories += history
+                    emit(TurnEvent.TextDelta(nextReply))
+                    if (emitTainted) emit(TurnEvent.ReplyTainted)
+                    emit(TurnEvent.Done)
+                }
+                override suspend fun cancel(turnId: Long) = Unit
+            }
+
+            suspend fun waitSaved(id: String, count: Int) {
+                for (i in 0 until 200) {
+                    runCurrent()
+                    val saved = kotlinx.coroutines.withContext(Dispatchers.IO) { store.messages(id) }
+                    if (saved.size >= count) return
+                    Thread.sleep(5)
+                }
+            }
+
+            val factory = object : androidx.lifecycle.ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T =
+                    ChatViewModel(
+                        settings, StubExecutor(), engine = fakeEngine,
+                        compute = dispatcher, io = dispatcher, chatStore = store,
+                    ) as T
+            }
+
+            val vm1 = androidx.lifecycle.ViewModelProvider(vmStore, factory)["vm1", ChatViewModel::class.java]
+            runCurrent()
+            vm1.onQueryChange("battery"); vm1.onSubmit(); runCurrent()
+            val cleanChatId = vm1.state.value.chatId!!
+            waitSaved(cleanChatId, 2)
+            assertFalse(kotlinx.coroutines.withContext(Dispatchers.IO) { store.messages(cleanChatId)[1].tainted })
+
+            vm1.closeThread(); runCurrent()
+            emitTainted = true
+            nextReply = "Your note says hello."
+            vm1.onQueryChange("read notes"); vm1.onSubmit(); runCurrent()
+            val taintedChatId = vm1.state.value.chatId!!
+            waitSaved(taintedChatId, 2)
+            assertTrue(kotlinx.coroutines.withContext(Dispatchers.IO) { store.messages(taintedChatId)[1].tainted })
+
+            // Reopen both chats in a fresh ViewModel and confirm history carries the saved tainted flags.
+            val vm2 = androidx.lifecycle.ViewModelProvider(vmStore, factory)["vm2", ChatViewModel::class.java]
+            runCurrent()
+            vm2.openChat(cleanChatId)
+            for (i in 0 until 200) {
+                runCurrent()
+                if (vm2.state.value.chatId == cleanChatId) break
+                Thread.sleep(5)
+            }
+            emitTainted = false
+            vm2.onQueryChange("turn the torch on please"); vm2.onSubmit(); runCurrent()
+            assertEquals(
+                listOf(ChatTurn(true, "battery", false, false), ChatTurn(false, "Battery is 80%.", false, false)),
+                recordedHistories.last(),
+            )
+            waitSaved(cleanChatId, 4)
+
+            vm2.openChat(taintedChatId)
+            for (i in 0 until 200) {
+                runCurrent()
+                if (vm2.state.value.chatId == taintedChatId) break
+                Thread.sleep(5)
+            }
+            vm2.onQueryChange("turn the torch on please"); vm2.onSubmit(); runCurrent()
+            assertEquals(
+                listOf(ChatTurn(true, "read notes", false, false), ChatTurn(false, "Your note says hello.", true, false)),
+                recordedHistories.last(),
+            )
+            waitSaved(taintedChatId, 4)
+        } finally {
+            vmStore.clear()
+            runCurrent()
+            chatsDb.close()
+        }
+    }
+
+    @Test fun stoppedTaintedTurnSavesReplyWithTaintedTrue() = runTest(dispatcher) {
+        val chatsDb = uniffi.nova_ffi.ChatsStore.openInMemory()
+        val vmStore = androidx.lifecycle.ViewModelStore()
+        try {
+            val store = com.prajanova.agent.core.ChatStore(chatsDb, clock = { 1_000L })
+            val events = kotlinx.coroutines.channels.Channel<TurnEvent>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+            val recordedHistories = mutableListOf<List<ChatTurn>>()
+            val fakeEngine = object : TurnEngine {
+                override fun run(turnId: Long, input: String, history: List<ChatTurn>): Flow<TurnEvent> =
+                    kotlinx.coroutines.flow.channelFlow {
+                        recordedHistories += history
+                        if (input == "read notes") {
+                            for (ev in events) {
+                                send(ev)
+                                if (ev is TurnEvent.Done || ev is TurnEvent.Failed) break
+                            }
+                        } else {
+                            send(TurnEvent.Done)
+                        }
+                    }
+                override suspend fun cancel(turnId: Long) = Unit
+            }
+
+            val factory = object : androidx.lifecycle.ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T =
+                    ChatViewModel(
+                        settings, StubExecutor(), engine = fakeEngine,
+                        compute = dispatcher, io = dispatcher, chatStore = store,
+                    ) as T
+            }
+            val vm = androidx.lifecycle.ViewModelProvider(vmStore, factory)[ChatViewModel::class.java]
+            runCurrent()
+            vm.onQueryChange("read notes"); vm.onSubmit(); runCurrent()
+            val turnId = (vm.state.value.thread.last() as ThreadItem.AgentItem).turnId
+            val chatId = vm.state.value.chatId!!
+
+            events.send(TurnEvent.ReplyTainted)
+            events.send(TurnEvent.TextDelta("Your note says "))
+            runCurrent()
+
+            vm.onCancelCard(turnId); runCurrent()
+            events.close(); runCurrent()
+
+            val stoppedCard = (vm.state.value.thread.last() as ThreadItem.AgentItem).card as AgentCard.Stream
+            assertFalse(stoppedCard.running)
+            assertEquals("Stopped", stoppedCard.status)
+            assertTrue(stoppedCard.tainted)
+
+            for (i in 0 until 200) {
+                runCurrent()
+                val saved = kotlinx.coroutines.withContext(Dispatchers.IO) { store.messages(chatId) }
+                if (saved.size >= 2) {
+                    assertEquals("Your note says ", saved[1].text)
+                    assertTrue(saved[1].tainted)
+                    break
+                }
+                Thread.sleep(5)
+            }
+            assertEquals(2, kotlinx.coroutines.withContext(Dispatchers.IO) { store.messages(chatId) }.size)
+
+            vm.onQueryChange("turn on torch"); vm.onSubmit(); runCurrent()
+            assertEquals(
+                listOf(ChatTurn(true, "read notes", false, false), ChatTurn(false, "Your note says ", true, false)),
+                recordedHistories.last(),
+            )
+            for (i in 0 until 200) {
+                runCurrent()
+                if (kotlinx.coroutines.withContext(Dispatchers.IO) { store.messages(chatId) }.size >= 3) break
+                Thread.sleep(5)
+            }
+        } finally {
+            vmStore.clear()
+            runCurrent()
+            chatsDb.close()
+        }
+    }
+
+    @Test fun replyTaintedBeforeTextKeepsWorkingCardAndSavesTaintedOnDone() = runTest(dispatcher) {
+        val chatsDb = uniffi.nova_ffi.ChatsStore.openInMemory()
+        val vmStore = androidx.lifecycle.ViewModelStore()
+        try {
+            val store = com.prajanova.agent.core.ChatStore(chatsDb, clock = { 1_000L })
+            val events = kotlinx.coroutines.channels.Channel<TurnEvent>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+            val fakeEngine = object : TurnEngine {
+                override fun run(turnId: Long, input: String, history: List<ChatTurn>): Flow<TurnEvent> =
+                    kotlinx.coroutines.flow.channelFlow {
+                        for (ev in events) {
+                            send(ev)
+                            if (ev is TurnEvent.Done || ev is TurnEvent.Failed) break
+                        }
+                    }
+                override suspend fun cancel(turnId: Long) = Unit
+            }
+
+            val factory = object : androidx.lifecycle.ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T =
+                    ChatViewModel(
+                        settings, StubExecutor(), engine = fakeEngine,
+                        compute = dispatcher, io = dispatcher, chatStore = store,
+                    ) as T
+            }
+            val vm = androidx.lifecycle.ViewModelProvider(vmStore, factory)[ChatViewModel::class.java]
+            runCurrent()
+            vm.onQueryChange("read notes"); vm.onSubmit(); runCurrent()
+            val chatId = vm.state.value.chatId!!
+
+            events.send(TurnEvent.ReplyTainted)
+            runCurrent()
+            assertTrue((vm.state.value.thread.last() as ThreadItem.AgentItem).card is AgentCard.Working)
+
+            events.send(TurnEvent.TextDelta("Secret answer."))
+            events.send(TurnEvent.Done)
+            runCurrent()
+
+            val doneCard = (vm.state.value.thread.last() as ThreadItem.AgentItem).card as AgentCard.Stream
+            assertFalse(doneCard.running)
+            assertEquals("Secret answer.", doneCard.text)
+            assertTrue(doneCard.tainted)
+
+            for (i in 0 until 200) {
+                runCurrent()
+                val saved = kotlinx.coroutines.withContext(Dispatchers.IO) { store.messages(chatId) }
+                if (saved.size >= 2) {
+                    assertEquals("Secret answer.", saved[1].text)
+                    assertTrue(saved[1].tainted)
+                    break
+                }
+                Thread.sleep(5)
+            }
+            assertEquals(2, kotlinx.coroutines.withContext(Dispatchers.IO) { store.messages(chatId) }.size)
+        } finally {
+            vmStore.clear()
+            runCurrent()
+            chatsDb.close()
+        }
+    }
 }

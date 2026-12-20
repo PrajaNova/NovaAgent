@@ -4,7 +4,6 @@ import android.content.Intent
 import android.net.Uri
 import com.prajanova.agent.core.ToolCall
 import com.prajanova.agent.core.CoreHolder
-import uniffi.nova_ffi.TurnSource
 import java.time.LocalDateTime
 import kotlinx.coroutines.delay
 
@@ -36,7 +35,6 @@ object CompareRoutes : AgentTool {
         if (!env.resolves(maps)) return PreparedStep.Unavailable(ToolTexts.NO_MAPS)
         return PreparedStep.Ready(
             ToolTexts.routesDesc(dest),
-            needsConfirm = CoreHolder.requiresConfirm(spec.name, source = TurnSource.LOCAL),
         ) {
             try {
                 env.ctx.startActivity(maps)

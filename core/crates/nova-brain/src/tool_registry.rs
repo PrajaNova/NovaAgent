@@ -54,6 +54,10 @@ pub fn normalize(specs: &[ToolSpec], call: &ToolCall) -> ToolCall {
     }
 }
 
+pub(crate) fn is_valid_param(p: &ParamSpec, value: &str) -> bool {
+    check_value(p, value).is_none()
+}
+
 fn check_value(p: &ParamSpec, value: &str) -> Option<String> {
     match p.param_type {
         ParamType::String => {
@@ -211,12 +215,12 @@ mod tests {
     }
 
     #[test]
-    fn has_37_unique_tools() {
+    fn has_36_unique_tools() {
         let specs = all_specs();
-        assert_eq!(specs.len(), 37);
+        assert_eq!(specs.len(), 36);
         let names: std::collections::HashSet<&str> =
             specs.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names.len(), 37);
+        assert_eq!(names.len(), 36);
     }
 
     #[test]

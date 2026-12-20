@@ -19,7 +19,7 @@ object OpenApp : AgentTool {
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
         val name = call.args.getValue("name")
         val app = findApp(name, env.apps.apps.value) ?: return PreparedStep.Unavailable(ToolTexts.noAppCalled(name))
-        return PreparedStep.Ready(ToolTexts.openApp(app.label), needsConfirm = false) {
+        return PreparedStep.Ready(ToolTexts.openApp(app.label)) {
             env.appActions.launch(app)
             env.screen.appOpened()
             ToolTexts.opening(app.label)

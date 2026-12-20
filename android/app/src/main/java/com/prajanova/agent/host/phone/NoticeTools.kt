@@ -19,7 +19,7 @@ object ReadNotifications : AgentTool {
         }
         val app = call.args["app"]
         val limit = (call.args["limit"]?.toIntOrNull() ?: DEFAULT_LIMIT).coerceIn(1, MAX_LIMIT)
-        return PreparedStep.Ready(ToolTexts.readNoticesDesc(app), needsConfirm = false) {
+        return PreparedStep.Ready(ToolTexts.readNoticesDesc(app)) {
             val items = env.notices.recent(app, limit)
             if (items.isEmpty()) ToolTexts.noNotices(app) else describeNotices(items, System.currentTimeMillis())
         }
@@ -47,7 +47,7 @@ object ReplyNotification : AgentTool {
         val text = call.args.getValue("text")
         val n = env.notices.find(id) ?: return PreparedStep.Unavailable(ToolTexts.noNotice(id))
         if (!n.canReply) return PreparedStep.Unavailable(ToolTexts.cantReply(n.app))
-        return PreparedStep.Ready(ToolTexts.replyDesc(n, text), needsConfirm = true) {
+        return PreparedStep.Ready(ToolTexts.replyDesc(n, text)) {
             if (env.notices.reply(id, text)) ToolTexts.replied(n) else ToolTexts.replyFailed(n.app)
         }
     }

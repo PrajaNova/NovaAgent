@@ -12,9 +12,11 @@ import androidx.work.WorkerParameters
 import com.prajanova.agent.app.AppGraph
 import com.prajanova.agent.app.MainActivity
 import com.prajanova.agent.R
+import com.prajanova.agent.core.CoreHolder
 import com.prajanova.agent.core.PhoneTurns
 import com.prajanova.agent.core.ToolCall
 import com.prajanova.agent.core.TurnEvent
+import uniffi.nova_ffi.TurnSource
 import com.prajanova.agent.host.phone.PreparedStep
 import com.prajanova.agent.host.phone.StepExecutor
 import com.prajanova.agent.host.phone.ToolTexts
@@ -91,11 +93,17 @@ class TaskWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
  * which has no tools, only writes the answer: a small model asked to call four tools in a row described doing it instead,
  * and messages or web text that try to steer the model find nothing it could do.
  */
-suspend fun runUnattended(brain: PhoneTurns, tools: StepExecutor, request: String, now: LocalDateTime): String {
+suspend fun runUnattended(
+    brain: PhoneTurns,
+    tools: StepExecutor,
+    request: String,
+    now: LocalDateTime,
+    requiresConfirm: (String) -> Boolean = { CoreHolder.requiresConfirm(it, source = TurnSource.TASK) },
+): String {
     // Nothing to work out, and the model claimed to have set a reminder instead of giving it.
     REMINDER.find(request)?.let { return it.groupValues[1].replaceFirstChar(Char::uppercase) }
     suspend fun read(call: ToolCall): String? = when (val step = tools.prepare(listOf(call), now).single()) {
-        is PreparedStep.Ready -> if (step.needsConfirm) null else tools.runAll(listOf(step)).single()
+        is PreparedStep.Ready -> if (requiresConfirm(call.tool)) null else tools.runAll(listOf(step)).single()
         is PreparedStep.Unavailable -> step.message
         is PreparedStep.ChooseContact -> null
     }

@@ -87,10 +87,10 @@ class ChatMemory(
 
     /**
      * Learns from a finished turn: [input] is the user's message, [history] the chat before it. Once the next turn would
-     * have more than [maxTurns] messages to send, the older half is folded into the summary. Replies that [skip] accepts
-     * (they quote files, screens or the web) are left out of it.
+     * have more than [maxTurns] messages to send, the older half is folded into the summary. Replies that are tainted,
+     * from an attachment, or matched by [skip] are left out of it.
      */
-    fun afterTurn(input: String, history: List<ChatTurn>, maxTurns: Int, skip: (String) -> Boolean): Job = scope.launch {
+    fun afterTurn(input: String, history: List<ChatTurn>, maxTurns: Int, skip: (ChatTurn) -> Boolean): Job = scope.launch {
         updating.withLock {
             attempt("learn") { learn(input) }
             attempt("summarise") { summarise(history, maxTurns, skip) }
@@ -121,7 +121,7 @@ class ChatMemory(
             .first { k -> saved[k]?.let { old -> (topicWords(old.text) - FEELINGS).any { it in subject } } ?: true }
     }
 
-    private suspend fun summarise(history: List<ChatTurn>, maxTurns: Int, skip: (String) -> Boolean) {
+    private suspend fun summarise(history: List<ChatTurn>, maxTurns: Int, skip: (ChatTurn) -> Boolean) {
         val before = summaryOf(history)
         val rest = history.drop(before?.covered?.size ?: 0)
         if (rest.size + 2 <= maxTurns) return
@@ -129,7 +129,7 @@ class ChatMemory(
         var cut = rest.size - (maxTurns / 2 - 2).coerceAtLeast(1)
         while (cut > 0 && !rest[cut].fromUser) cut--
         if (cut == 0) return
-        val lines = rest.take(cut).filter { it.fromUser || !skip(it.text) }.takeLast(MAX_FOLDED)
+        val lines = rest.take(cut).filter { it.fromUser || (!it.tainted && !it.fromFile && !skip(it)) }.takeLast(MAX_FOLDED)
             .joinToString("\n") { (if (it.fromUser) "User: " else "NovaAgent: ") + it.text.take(MAX_FOLDED_CHARS) }
         val text = reply(
             LlmRequest(

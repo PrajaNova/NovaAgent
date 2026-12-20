@@ -13,6 +13,6 @@ object SkillRead : AgentTool {
         val id = call.args.getValue("id").trim()
         val skill = env.skills.get(id)
         val text = skill?.body ?: "No skill '$id'. Skills: ${env.skills.ids.joinToString(", ")}"
-        return PreparedStep.Ready("Read skill $id", needsConfirm = false) { text }
+        return PreparedStep.Ready("Read skill $id") { text }
     }
 }

@@ -5,7 +5,6 @@ import java.time.LocalDateTime
 import android.content.Intent
 import android.net.Uri
 import com.prajanova.agent.core.CoreHolder
-import uniffi.nova_ffi.TurnSource
 
 object Navigate : AgentTool {
     override val spec = CoreHolder.spec("navigate")
@@ -29,7 +28,6 @@ object Navigate : AgentTool {
             intent,
             ToolTexts.navDesc(dest),
             ToolTexts.navigating(dest),
-            needsConfirm = CoreHolder.requiresConfirm(spec.name, source = TurnSource.LOCAL),
         )
     }
 }

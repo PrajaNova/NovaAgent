@@ -3,7 +3,6 @@ package com.prajanova.agent.host.phone
 import com.prajanova.agent.core.ToolCall
 import java.time.LocalDateTime
 import com.prajanova.agent.core.CoreHolder
-import uniffi.nova_ffi.TurnSource
 
 object DeleteNote : AgentTool {
     override val spec = CoreHolder.spec("delete_note")
@@ -12,7 +11,7 @@ object DeleteNote : AgentTool {
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
         val id = call.args.getValue("id").toLong()
         val note = env.notes.list().firstOrNull { it.id == id } ?: return PreparedStep.Unavailable(ToolTexts.noNote(id))
-        return PreparedStep.Ready(ToolTexts.deleteNoteDesc(id, note.text), needsConfirm = CoreHolder.requiresConfirm(spec.name, source = TurnSource.LOCAL)) {
+        return PreparedStep.Ready(ToolTexts.deleteNoteDesc(id, note.text)) {
             if (env.notes.delete(id)) ToolTexts.NOTE_DELETED else ToolTexts.noNote(id)
         }
     }

@@ -37,7 +37,7 @@ class AttachmentTurn(
     private val failure: suspend (LlmError) -> TurnEvent.Failed,
     private val reload: () -> Unit,
     /** Gets every shown reply: it quotes the attachment, so later turns must treat it with care. */
-    private val onReply: (String) -> Unit,
+    private val onReply: (String) -> Unit = {},
 ) {
     private class Read(val attachment: Attachment, val doc: DocText)
 

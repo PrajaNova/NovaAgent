@@ -204,7 +204,7 @@ class ChatViewModelAgentTest {
             AgentOutcome.Actions(listOf(ToolCall("message", mapOf("who" to "mom", "text" to "hi"))), Source.LOCAL)
         }
         executor.nextPrepare = {
-            listOf(PreparedStep.Ready("Text Mom (+123): hi", needsConfirm = true) { "Texting Mom" })
+            listOf(PreparedStep.Ready("Text Mom (+123): hi") { "Texting Mom" })
         }
         val vm = vm()
         vm.onQueryChange("text mom hi"); runCurrent()
@@ -221,7 +221,7 @@ class ChatViewModelAgentTest {
         router.nextRoute = { _, _, _ ->
             AgentOutcome.Actions(listOf(ToolCall("message", mapOf("who" to "mom", "text" to "hi"))), Source.LOCAL)
         }
-        executor.nextPrepare = { listOf(PreparedStep.Ready("Text Mom: hi", needsConfirm = true) { "Texting Mom" }) }
+        executor.nextPrepare = { listOf(PreparedStep.Ready("Text Mom: hi") { "Texting Mom" }) }
         val vm = vm()
         vm.onQueryChange("text mom hi"); runCurrent()
         vm.onSubmit(); runCurrent()
@@ -241,7 +241,7 @@ class ChatViewModelAgentTest {
         router.nextRoute = { _, _, _ ->
             AgentOutcome.Actions(listOf(ToolCall("message", mapOf("who" to "mom", "text" to "hi"))), Source.LOCAL)
         }
-        executor.nextPrepare = { listOf(PreparedStep.Ready("Text Mom: hi", needsConfirm = true) { "Texting Mom" }) }
+        executor.nextPrepare = { listOf(PreparedStep.Ready("Text Mom: hi") { "Texting Mom" }) }
         val vm = vm()
         vm.onQueryChange("text mom hi"); runCurrent()
         vm.onSubmit(); runCurrent()
@@ -263,7 +263,7 @@ class ChatViewModelAgentTest {
         }
         executor.nextPrepare = { calls -> listOf(PreparedStep.ChooseContact(calls.first(), listOf(momWork))) }
         executor.nextChosen = { _, opt ->
-            PreparedStep.Ready("Text ${opt.name}: hi", needsConfirm = true) { "Texting ${opt.name}" }
+            PreparedStep.Ready("Text ${opt.name}: hi") { "Texting ${opt.name}" }
         }
         val vm = vm()
         vm.onQueryChange("text mom hi"); runCurrent()
@@ -287,7 +287,7 @@ class ChatViewModelAgentTest {
         }
         executor.nextPrepare = { calls -> listOf(PreparedStep.ChooseContact(calls.first(), listOf(momWork))) }
         executor.nextChosen = { _, opt ->
-            PreparedStep.Ready("Text ${opt.name}: hi", needsConfirm = true) { "Texting ${opt.name}" }
+            PreparedStep.Ready("Text ${opt.name}: hi") { "Texting ${opt.name}" }
         }
         val vm = vm()
         vm.onQueryChange("text mom hi"); runCurrent()
@@ -322,7 +322,7 @@ class ChatViewModelAgentTest {
             AgentOutcome.Actions(listOf(ToolCall("message", mapOf("who" to "mom", "text" to "hi"))), Source.LOCAL)
         }
         executor.nextPrepare = {
-            listOf(PreparedStep.Ready("Text Mom: hi", needsConfirm = true) { "Texting Mom" })
+            listOf(PreparedStep.Ready("Text Mom: hi") { "Texting Mom" })
         }
         val vm = vm()
         vm.onQueryChange("text mom hi"); runCurrent()
@@ -350,7 +350,7 @@ class ChatViewModelAgentTest {
             if (!granted) {
                 listOf(PreparedStep.Unavailable("Allow contacts", "android.permission.READ_CONTACTS"))
             } else {
-                listOf(PreparedStep.Ready("Text Mom: hi", needsConfirm = true) { "Texting Mom" })
+                listOf(PreparedStep.Ready("Text Mom: hi") { "Texting Mom" })
             }
         }
         val vm = vm()
@@ -397,7 +397,7 @@ class ChatViewModelAgentTest {
             AgentOutcome.Actions(listOf(ToolCall("set_timer", mapOf("seconds" to "60"))), Source.LOCAL)
         }
         executor.nextPrepare = {
-            listOf(PreparedStep.Ready("Set timer for 1 min", needsConfirm = false) { "Timer set for 1 min" })
+            listOf(PreparedStep.Ready("Set timer for 1 min") { "Timer set for 1 min" })
         }
         val vm = vm()
         vm.onQueryChange("timer 1 min"); runCurrent()
@@ -470,11 +470,11 @@ class ChatViewModelAgentTest {
         executor.nextPrepare = { calls ->
             calls.map { c ->
                 if (c.tool == "message") PreparedStep.ChooseContact(c, listOf(momWork, momMobile))
-                else PreparedStep.Ready("Set timer for 1 min", needsConfirm = false) { "Timer set for 1 min" }
+                else PreparedStep.Ready("Set timer for 1 min") { "Timer set for 1 min" }
             }
         }
         executor.nextChosen = { _, opt ->
-            PreparedStep.Ready("Text ${opt.name} (${opt.number}): hi", needsConfirm = true) { "Texting ${opt.name}" }
+            PreparedStep.Ready("Text ${opt.name} (${opt.number}): hi") { "Texting ${opt.name}" }
         }
         val vm = vm()
         vm.onQueryChange("text mom hi and timer 1 min"); runCurrent()
@@ -555,7 +555,7 @@ class ChatViewModelAgentTest {
         }
         executor.nextPrepare = { calls ->
             val who = calls.first().args["who"].orEmpty()
-            listOf(PreparedStep.Ready("Text $who: hi", needsConfirm = true) { "Texting $who" })
+            listOf(PreparedStep.Ready("Text $who: hi") { "Texting $who" })
         }
         val vm = vm()
         vm.onQueryChange("capital of peru"); runCurrent()
@@ -586,7 +586,7 @@ class ChatViewModelAgentTest {
             AgentOutcome.Actions(listOf(ToolCall("message", mapOf("who" to "mom", "text" to "hi"))), Source.LOCAL)
         }
         executor.nextPrepare = {
-            listOf(PreparedStep.Ready("Text Mom: hi", needsConfirm = true) {
+            listOf(PreparedStep.Ready("Text Mom: hi") {
                 runs++
                 gate.await()
             })
@@ -629,13 +629,13 @@ class ChatViewModelAgentTest {
                 when (c.args["who"]) {
                     "mom" -> PreparedStep.ChooseContact(c, listOf(momWork, momMobile))
                     "dad" -> PreparedStep.ChooseContact(c, listOf(dadHome, dadCell))
-                    else -> PreparedStep.Ready("Set timer for 1 min", needsConfirm = false) { "Timer set for 1 min" }
+                    else -> PreparedStep.Ready("Set timer for 1 min") { "Timer set for 1 min" }
                 }
             }
         }
         executor.nextChosen = { call, opt ->
             val text = call.args["text"].orEmpty()
-            PreparedStep.Ready("Text ${opt.name} (${opt.number}): $text", needsConfirm = true) { "Texting ${opt.name}" }
+            PreparedStep.Ready("Text ${opt.name} (${opt.number}): $text") { "Texting ${opt.name}" }
         }
         val vm = vm()
         vm.onQueryChange("timer 1 min and text mom hi and text dad yo"); runCurrent()
@@ -672,9 +672,9 @@ class ChatViewModelAgentTest {
         }
         executor.nextPrepare = { calls ->
             if (calls.first().tool == "message") {
-                listOf(PreparedStep.Ready("Text Mom: hi", needsConfirm = true) { "Texting Mom" })
+                listOf(PreparedStep.Ready("Text Mom: hi") { "Texting Mom" })
             } else {
-                listOf(PreparedStep.Ready("Set timer for 1 min", needsConfirm = false) { "Timer set for 1 min" })
+                listOf(PreparedStep.Ready("Set timer for 1 min") { "Timer set for 1 min" })
             }
         }
         val vm = vm()
@@ -827,7 +827,7 @@ class ChatViewModelAgentTest {
         router.nextRoute = { _, _, _ ->
             AgentOutcome.Actions(listOf(ToolCall("set_timer", mapOf("seconds" to "60"))), Source.LOCAL)
         }
-        executor.nextPrepare = { listOf(PreparedStep.Ready("Set timer", needsConfirm = false) { "Timer set" }) }
+        executor.nextPrepare = { listOf(PreparedStep.Ready("Set timer") { "Timer set" }) }
         val vm = vm()
         val turn = send(vm, "timer 1 min")
         assertEquals(AgentCard.Done("Timer set"), vm.cardOf(turn))
@@ -850,7 +850,7 @@ class ChatViewModelAgentTest {
         val call = ToolCall("message", mapOf("who" to "Mom", "text" to "hi"))
         executor.nextPrepare = { calls ->
             assertEquals(listOf(call), calls)
-            listOf(PreparedStep.Ready("Text Mom (+911): hi", needsConfirm = true) { "Texting Mom" })
+            listOf(PreparedStep.Ready("Text Mom (+911): hi") { "Texting Mom" })
         }
         val reply = CompletableDeferred<ToolResult>()
         script.send(TurnEvent.ToolRequest(turn, call, reply)); runCurrent()
@@ -880,8 +880,8 @@ class ChatViewModelAgentTest {
         val deleteReq = ToolCall("delete_note", mapOf("id" to "1"))
         executor.nextPrepare = { calls ->
             when (calls.single().tool) {
-                "phone_call" -> listOf(PreparedStep.Ready("Call Mom", needsConfirm = false) { "Calling Mom" })
-                else -> listOf(PreparedStep.Ready("Delete note #1", needsConfirm = false) { "Note deleted" })
+                "phone_call" -> listOf(PreparedStep.Ready("Call Mom") { "Calling Mom" })
+                else -> listOf(PreparedStep.Ready("Delete note #1") { "Note deleted" })
             }
         }
         val r1 = CompletableDeferred<ToolResult>()
@@ -908,7 +908,7 @@ class ChatViewModelAgentTest {
         val script = engine.script("text mom")
         val vm = vm()
         val turn = send(vm, "text mom")
-        executor.nextPrepare = { listOf(PreparedStep.Ready("Text Mom: hi", needsConfirm = true) { "Texting Mom" }) }
+        executor.nextPrepare = { listOf(PreparedStep.Ready("Text Mom: hi") { "Texting Mom" }) }
         val reply = CompletableDeferred<ToolResult>()
         script.send(TurnEvent.ToolRequest(turn, ToolCall("message", mapOf("who" to "Mom", "text" to "hi")), reply))
         runCurrent()
@@ -930,7 +930,7 @@ class ChatViewModelAgentTest {
         val script = engine.script("text mom")
         val vm = vm()
         val turn = send(vm, "text mom")
-        executor.nextPrepare = { listOf(PreparedStep.Ready("Text Mom: hi", needsConfirm = true) { "Texting Mom" }) }
+        executor.nextPrepare = { listOf(PreparedStep.Ready("Text Mom: hi") { "Texting Mom" }) }
         val r1 = CompletableDeferred<ToolResult>()
         val r2 = CompletableDeferred<ToolResult>()
         script.send(TurnEvent.ToolRequest(turn, ToolCall("message", mapOf("who" to "Mom", "text" to "hi")), r1))
@@ -947,7 +947,7 @@ class ChatViewModelAgentTest {
         val script = engine.script("timer 10 min")
         val vm = vm()
         val turn = send(vm, "timer 10 min")
-        executor.nextPrepare = { listOf(PreparedStep.Ready("Set timer for 10 min", needsConfirm = false) { "Timer set for 10 min" }) }
+        executor.nextPrepare = { listOf(PreparedStep.Ready("Set timer for 10 min") { "Timer set for 10 min" }) }
         val reply = CompletableDeferred<ToolResult>()
         script.send(TurnEvent.ToolRequest(turn, ToolCall("set_timer", mapOf("seconds" to "600")), reply))
         runCurrent()
@@ -961,7 +961,7 @@ class ChatViewModelAgentTest {
         val script = engine.script("search songs in youtube")
         val vm = vm()
         val turn = send(vm, "search songs in youtube")
-        executor.nextPrepare = { listOf(PreparedStep.Ready("Use YouTube", needsConfirm = true) { "Searched" }) }
+        executor.nextPrepare = { listOf(PreparedStep.Ready("Use YouTube") { "Searched" }) }
         val reply = CompletableDeferred<ToolResult>()
         script.send(TurnEvent.ToolRequest(turn, ToolCall("use_app", mapOf("app" to "YouTube", "task" to "search songs")), reply, requireConfirm = false, decidedByCore = true))
         runCurrent()
@@ -974,7 +974,7 @@ class ChatViewModelAgentTest {
         val script = engine.script("search songs in youtube")
         val vm = vm()
         val turn = send(vm, "search songs in youtube")
-        executor.nextPrepare = { listOf(PreparedStep.Ready("Use YouTube", needsConfirm = true) { "Searched" }) }
+        executor.nextPrepare = { listOf(PreparedStep.Ready("Use YouTube") { "Searched" }) }
         val reply = CompletableDeferred<ToolResult>()
         script.send(TurnEvent.ToolRequest(turn, ToolCall("use_app", mapOf("app" to "YouTube", "task" to "search songs")), reply, requireConfirm = true, decidedByCore = true))
         runCurrent()
@@ -992,7 +992,7 @@ class ChatViewModelAgentTest {
         val momHome = ContactOption("Mom", "555-0100", "Home")
         val momWork = ContactOption("Mom", "555-0199", "Work")
         executor.nextPrepare = { listOf(PreparedStep.ChooseContact(call, listOf(momHome, momWork))) }
-        executor.nextChosen = { _, opt -> PreparedStep.Ready("Call ${opt.name} (${opt.number})", needsConfirm = false) { "Calling ${opt.name}" } }
+        executor.nextChosen = { _, opt -> PreparedStep.Ready("Call ${opt.name} (${opt.number})") { "Calling ${opt.name}" } }
 
         val reply = CompletableDeferred<ToolResult>()
         script.send(TurnEvent.ToolRequest(turn, call, reply)); runCurrent()
@@ -1017,7 +1017,7 @@ class ChatViewModelAgentTest {
         var granted = false
         executor.nextPrepare = {
             if (!granted) listOf(PreparedStep.Unavailable("Allow contacts access to find people", Manifest.permission.READ_CONTACTS))
-            else listOf(PreparedStep.Ready("Call Mom", needsConfirm = false) { "Calling Mom" })
+            else listOf(PreparedStep.Ready("Call Mom") { "Calling Mom" })
         }
         val r1 = CompletableDeferred<ToolResult>()
         script.send(TurnEvent.ToolRequest(turn, call, r1)); runCurrent()
@@ -1047,9 +1047,9 @@ class ChatViewModelAgentTest {
         var granted = false
         executor.nextPrepare = { calls ->
             when (calls.single().tool) {
-                "message" -> listOf(PreparedStep.Ready("Text Mom: hi", needsConfirm = true) { "Texting Mom" })
-                "delete_note" -> listOf(PreparedStep.Ready("Delete note #1", needsConfirm = true) { "Deleted note" })
-                "set_alarm" -> listOf(PreparedStep.Ready("Run custom", needsConfirm = true) { "Ran custom" })
+                "message" -> listOf(PreparedStep.Ready("Text Mom: hi") { "Texting Mom" })
+                "delete_note" -> listOf(PreparedStep.Ready("Delete note #1") { "Deleted note" })
+                "set_alarm" -> listOf(PreparedStep.Ready("Run custom") { "Ran custom" })
                 else -> {
                     if (!granted) listOf(PreparedStep.Unavailable("Allow contacts", Manifest.permission.READ_CONTACTS))
                     else listOf(PreparedStep.ChooseContact(call, listOf(momHome, momWork)))
@@ -1057,7 +1057,7 @@ class ChatViewModelAgentTest {
             }
         }
         executor.nextChosen = { _, opt ->
-            PreparedStep.Ready("Call ${opt.name} (${opt.number})", needsConfirm = false) { "Calling ${opt.name}" }
+            PreparedStep.Ready("Call ${opt.name} (${opt.number})") { "Calling ${opt.name}" }
         }
 
         // 1. NeedsPermission inside Stream: Cancel guarded for 600 ms; OS callback still works immediately.
@@ -1121,8 +1121,7 @@ class ChatViewModelAgentTest {
         val rCustom = CompletableDeferred<ToolResult>()
         script.send(TurnEvent.ToolRequest(turn, ToolCall("set_alarm", emptyMap()), rCustom))
         runCurrent()
-        assertFalse(((vm.cardOf(turn) as AgentCard.Stream).toolCard as AgentCard.Confirm).cancelPrimary)
-        confirmTool(vm, turn); runCurrent()
+        assertNull((vm.cardOf(turn) as AgentCard.Stream).toolCard)
         assertEquals(ToolResult("Ran custom", isError = false), rCustom.await())
     }
 
@@ -1140,7 +1139,7 @@ class ChatViewModelAgentTest {
                 "phone_call" -> when {
                     !contactsGranted -> listOf(PreparedStep.Unavailable("Need contacts", Manifest.permission.READ_CONTACTS))
                     !callPhoneGranted -> listOf(PreparedStep.Unavailable("Need phone", Manifest.permission.CALL_PHONE))
-                    else -> listOf(PreparedStep.Ready("Call Mom", needsConfirm = true) { "Calling Mom" })
+                    else -> listOf(PreparedStep.Ready("Call Mom") { "Calling Mom" })
                 }
                 else -> listOf(PreparedStep.Unavailable("Need contacts again", Manifest.permission.READ_CONTACTS))
             }
@@ -1331,7 +1330,7 @@ class ChatViewModelAgentTest {
 
         // The tool card's tap guard survives a throttled markdown update.
         executor.nextPrepare = {
-            listOf(PreparedStep.Ready("Send SMS", needsConfirm = true) { "Sent SMS" })
+            listOf(PreparedStep.Ready("Send SMS") { "Sent SMS" })
         }
         script.send(TurnEvent.TextDelta(" Preparing ")); runCurrent()
         advanceTimeBy(20)
@@ -1450,7 +1449,7 @@ class ChatViewModelAgentTest {
         val vm = vm()
         val turn = send(vm, "completed reply confirm")
         executor.nextPrepare = {
-            listOf(PreparedStep.Ready("Text Mom: hi", needsConfirm = true) { "Texting Mom" })
+            listOf(PreparedStep.Ready("Text Mom: hi") { "Texting Mom" })
         }
         val reply = CompletableDeferred<ToolResult>()
         script.send(TurnEvent.ToolRequest(turn, ToolCall("message", mapOf("who" to "Mom", "text" to "hi")), reply))
@@ -1474,8 +1473,8 @@ class ChatViewModelAgentTest {
         val turn = send(vm, "external completion")
         executor.nextPrepare = { calls ->
             when (calls.single().tool) {
-                "message" -> listOf(PreparedStep.Ready("Text Mom: hi", needsConfirm = true) { "Texting Mom" })
-                else -> listOf(PreparedStep.Ready("Call Dad", needsConfirm = true) { "Calling Dad" })
+                "message" -> listOf(PreparedStep.Ready("Text Mom: hi") { "Texting Mom" })
+                else -> listOf(PreparedStep.Ready("Call Dad") { "Calling Dad" })
             }
         }
         val r1 = CompletableDeferred<ToolResult>()
@@ -1510,9 +1509,9 @@ class ChatViewModelAgentTest {
         val vm = vm()
         val turn = send(vm, "safe vs confirm awaiting")
 
-        // Safe tool (needsConfirm = false, e.g. list_notes) never sets awaitingApproval.
+        // Safe tool (e.g. list_notes) never sets awaitingApproval.
         executor.nextPrepare = {
-            listOf(PreparedStep.Ready("Show notes", needsConfirm = false) { "Notes: none" })
+            listOf(PreparedStep.Ready("Show notes") { "Notes: none" })
         }
         val rSafe = CompletableDeferred<ToolResult>()
         script.send(TurnEvent.ToolRequest(turn, ToolCall("list_notes", emptyMap()), rSafe))
@@ -1524,7 +1523,7 @@ class ChatViewModelAgentTest {
         val execGate = CompletableDeferred<Unit>()
         executor.nextPrepare = {
             listOf(
-                PreparedStep.Ready("Text Mom: hi", needsConfirm = true) {
+                PreparedStep.Ready("Text Mom: hi") {
                     execGate.await()
                     "Texting Mom"
                 },
@@ -1554,7 +1553,7 @@ class ChatViewModelAgentTest {
 
         // A visible tool card arms        // 2. Visible tool card arms after PERMISSION_ARM_MS, then onResumed() re-stamps it.
         executor.nextPrepare = {
-            listOf(PreparedStep.Ready("Text Mom: hi", needsConfirm = true) { "Texting Mom" })
+            listOf(PreparedStep.Ready("Text Mom: hi") { "Texting Mom" })
         }
         val reply = CompletableDeferred<ToolResult>()
         script.send(TurnEvent.ToolRequest(turn, ToolCall("message", mapOf("who" to "Mom", "text" to "hi")), reply))
@@ -1580,7 +1579,7 @@ class ChatViewModelAgentTest {
 
     @Test fun phoneBrainToggleRequestIsCancelPrimaryConfirmEvenIfExecutorSaysNoConfirm() = runTest(dispatcher) {
         val script = engine.script("turn off wifi")
-        executor.nextPrepare = { listOf(PreparedStep.Ready("Turn Wi-Fi off", needsConfirm = false) { "Wi-Fi off" }) }
+        executor.nextPrepare = { listOf(PreparedStep.Ready("Turn Wi-Fi off") { "Wi-Fi off" }) }
         val vm = vm()
         val turn = send(vm, "turn off wifi")
         val reply = CompletableDeferred<ToolResult>()
@@ -1599,7 +1598,7 @@ class ChatViewModelAgentTest {
 
     @Test fun phoneBrainRequireConfirmShowsACardEvenForAHarmlessTool() = runTest(dispatcher) {
         val script = engine.script("read my file")
-        executor.nextPrepare = { listOf(PreparedStep.Ready("Search the web for secret", needsConfirm = false) { "Searching" }) }
+        executor.nextPrepare = { listOf(PreparedStep.Ready("Search the web for secret") { "Searching" }) }
         val vm = vm()
         val turn = send(vm, "read my file")
         val reply = CompletableDeferred<ToolResult>()
@@ -1622,7 +1621,7 @@ class ChatViewModelAgentTest {
 
     @Test fun phoneBrainHarmlessToolWithoutRequireConfirmRunsSilently() = runTest(dispatcher) {
         val script = engine.script("alarm at 7")
-        executor.nextPrepare = { listOf(PreparedStep.Ready("Set alarm 07:00", needsConfirm = false) { "Alarm set" }) }
+        executor.nextPrepare = { listOf(PreparedStep.Ready("Set alarm 07:00") { "Alarm set" }) }
         val vm = vm()
         val turn = send(vm, "alarm at 7")
         val reply = CompletableDeferred<ToolResult>()
@@ -1651,7 +1650,7 @@ class ChatViewModelAgentTest {
         router.nextRoute = { _, _, _ ->
             AgentOutcome.Actions(listOf(ToolCall("message", mapOf("who" to "mom", "text" to "hi"))), Source.LOCAL)
         }
-        executor.nextPrepare = { listOf(PreparedStep.Ready("Text Mom: hi", needsConfirm = true) { "Texting Mom" }) }
+        executor.nextPrepare = { listOf(PreparedStep.Ready("Text Mom: hi") { "Texting Mom" }) }
         val vm = vm()
         val turn = send(vm, "text mom hi")
         assertTrue(vm.cardOf(turn) is AgentCard.Confirm)
@@ -1672,7 +1671,7 @@ class ChatViewModelAgentTest {
         val script = engine.script("wifi off")
         val vm = vm()
         val turn = send(vm, "wifi off")
-        executor.nextPrepare = { listOf(PreparedStep.Ready("Turn Wi-Fi off", needsConfirm = true) { "Wi-Fi off" }) }
+        executor.nextPrepare = { listOf(PreparedStep.Ready("Turn Wi-Fi off") { "Wi-Fi off" }) }
         val reply = CompletableDeferred<ToolResult>()
         script.send(TurnEvent.ToolRequest(turn, ToolCall("toggle", mapOf("setting" to "wifi", "on" to "false")), reply))
         runCurrent()
@@ -1688,7 +1687,7 @@ class ChatViewModelAgentTest {
         router.nextRoute = { _, _, _ ->
             AgentOutcome.Actions(listOf(ToolCall("toggle", mapOf("setting" to "wifi", "on" to "false"))), Source.LOCAL)
         }
-        executor.nextPrepare = { listOf(PreparedStep.Ready("Turn Wi-Fi off", needsConfirm = true) { "Wi-Fi off" }) }
+        executor.nextPrepare = { listOf(PreparedStep.Ready("Turn Wi-Fi off") { "Wi-Fi off" }) }
         val vm = vm()
         vm.onQueryChange("wifi off"); runCurrent()
         vm.onSubmit(); runCurrent()
@@ -1701,7 +1700,7 @@ class ChatViewModelAgentTest {
         val vm = vm()
         val turn = send(vm, "find pdf")
         val found = "Found 1 file:\n• a.pdf — /storage/emulated/0/Download/a.pdf (2 KB)"
-        executor.nextPrepare = { listOf(PreparedStep.Ready("Find files", needsConfirm = false) { found }) }
+        executor.nextPrepare = { listOf(PreparedStep.Ready("Find files") { found }) }
         val reply = CompletableDeferred<ToolResult>()
         script.send(TurnEvent.ToolRequest(turn, ToolCall("find_files", mapOf("query" to "a")), reply))
         runCurrent()
@@ -1715,7 +1714,7 @@ class ChatViewModelAgentTest {
         val vm = vm()
         val turn = send(vm, "find")
         val found = "Found 2 files:\n• a.pdf — /storage/emulated/0/Android/data/x/a.pdf\n• b.pdf — /storage/emulated/0/Download/b.pdf"
-        executor.nextPrepare = { listOf(PreparedStep.Ready("Find files", needsConfirm = false) { found }) }
+        executor.nextPrepare = { listOf(PreparedStep.Ready("Find files") { found }) }
         val r1 = CompletableDeferred<ToolResult>()
         script.send(TurnEvent.ToolRequest(turn, ToolCall("find_files", mapOf("query" to "pdf")), r1))
         runCurrent()
@@ -1726,7 +1725,7 @@ class ChatViewModelAgentTest {
         )
 
         val text = "see /storage/emulated/0/Documents/c.pdf"
-        executor.nextPrepare = { listOf(PreparedStep.Ready("Read file", needsConfirm = false) { text }) }
+        executor.nextPrepare = { listOf(PreparedStep.Ready("Read file") { text }) }
         val r2 = CompletableDeferred<ToolResult>()
         script.send(TurnEvent.ToolRequest(turn, ToolCall("read_file", mapOf("path" to "/storage/emulated/0/Download/b.txt")), r2))
         runCurrent()

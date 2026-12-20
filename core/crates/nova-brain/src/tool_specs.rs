@@ -130,7 +130,13 @@ pub fn all_specs() -> Vec<ToolSpec> {
             "set_alarm",
             "Set an alarm at a time of day.",
             vec![
-                s("time", ParamType::TimeHhmm, "Time as 24h HH:mm", true, &[]),
+                s(
+                    "time",
+                    ParamType::TimeHhmm,
+                    "Time, e.g. 7am or 19:30",
+                    true,
+                    &[],
+                ),
                 str_p("label", "Alarm label", false),
             ],
             false,
@@ -140,7 +146,7 @@ pub fn all_specs() -> Vec<ToolSpec> {
             "set_timer",
             "Start a countdown timer.",
             vec![
-                int_p("seconds", "Duration in seconds", true),
+                int_p("seconds", "Duration, e.g. 5 minutes", true),
                 str_p("label", "Timer label", false),
             ],
             false,
@@ -154,14 +160,14 @@ pub fn all_specs() -> Vec<ToolSpec> {
                 s(
                     "start",
                     ParamType::Datetime,
-                    "Start as yyyy-MM-ddTHH:mm local time",
+                    "When, in the user's words, e.g. tomorrow 9am",
                     true,
                     &[],
                 ),
                 s(
                     "end",
                     ParamType::Datetime,
-                    "End as yyyy-MM-ddTHH:mm local time",
+                    "When, in the user's words, e.g. tomorrow 9am",
                     false,
                     &[],
                 ),
@@ -328,7 +334,7 @@ pub fn all_specs() -> Vec<ToolSpec> {
                 s(
                     "at",
                     ParamType::Datetime,
-                    "When, as yyyy-MM-ddTHH:mm local time",
+                    "When, in the user's words, e.g. tomorrow 9am",
                     true,
                     &[],
                 ),
@@ -506,17 +512,6 @@ pub fn all_specs() -> Vec<ToolSpec> {
             false,
             false,
         ),
-        spec(
-            "make_tasks",
-            "Split a request with several parts into 1 to 6 short tasks, in order.",
-            vec![str_p(
-                "tasks",
-                "The tasks in order as one line, separated by '; '. Example: open YouTube and search songs; set media volume to 50%",
-                true,
-            )],
-            false,
-            false,
-        ),
     ]
 }
 
@@ -532,12 +527,13 @@ mod tests {
     fn every_spec_is_in_policy_table_and_vice_versa() {
         let specs = all_specs();
         let spec_names: HashSet<&str> = specs.iter().map(|s| s.name.as_str()).collect();
-        let policy_names: HashSet<&str> = TOOL_TABLE.iter().map(|(name, _)| *name).collect();
+        let mut policy_names: HashSet<&str> = TOOL_TABLE.iter().map(|(name, _)| *name).collect();
+        assert!(policy_names.remove("make_tasks"));
 
         assert_eq!(spec_names.len(), specs.len(), "duplicate tool spec names");
         assert_eq!(
             spec_names, policy_names,
-            "tool_specs::all_specs() and nova_policy::TOOL_TABLE must match"
+            "tool_specs::all_specs() and nova_policy::TOOL_TABLE (excluding make_tasks) must match"
         );
     }
 }

@@ -17,7 +17,7 @@ object ReadScreen : AgentTool {
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
         if (!env.screen.enabled()) return needAccessibility()
-        return PreparedStep.Ready(ToolTexts.READ_SCREEN, needsConfirm = false) {
+        return PreparedStep.Ready(ToolTexts.READ_SCREEN) {
             when (val r = env.screen.read()) {
                 is ScreenReading.Outline -> r.text
                 is ScreenReading.Denied -> ToolTexts.SCREEN_DENIED
@@ -43,7 +43,7 @@ object UseApp : AgentTool {
         val name = call.args.getValue("app")
         val app = findApp(name, env.apps.apps.value) ?: return PreparedStep.Unavailable(ToolTexts.noAppCalled(name))
         if (ScreenOutline.denied(app.packageName)) return PreparedStep.Unavailable(ToolTexts.SCREEN_DENIED)
-        return PreparedStep.Ready(ToolTexts.useAppDesc(app.label, call.args.getValue("task")), needsConfirm = true) {
+        return PreparedStep.Ready(ToolTexts.useAppDesc(app.label, call.args.getValue("task"))) {
             env.appActions.launch(app)
             ToolTexts.opening(app.label)
         }
@@ -55,5 +55,5 @@ object ScreenConfirm : AgentTool {
     override val spec = CoreHolder.spec("screen_confirm")
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep =
-        PreparedStep.Ready(call.args.getValue("what"), needsConfirm = true) { ToolTexts.APPROVED }
+        PreparedStep.Ready(call.args.getValue("what")) { ToolTexts.APPROVED }
 }

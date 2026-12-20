@@ -7,7 +7,9 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.provider.Settings
 import androidx.test.core.app.ApplicationProvider
+import com.prajanova.agent.core.CoreHolder
 import com.prajanova.agent.core.ToolCall
+import uniffi.nova_ffi.TurnSource
 import com.prajanova.agent.core.ToolRegistry
 import com.prajanova.agent.host.phone.PreparedStep.Ready
 import com.prajanova.agent.host.phone.PreparedStep.Unavailable
@@ -106,7 +108,7 @@ class PhoneToolsExecutorTest {
 
     @Test fun findFilesRunsWithoutConfirm() = runTest {
         val s = one("find_files", "query" to "invoice") as Ready
-        assertFalse(s.needsConfirm)
+        assertFalse(CoreHolder.requiresConfirm("find_files", source = TurnSource.LOCAL))
         assertTrue(exec.runAll(listOf(s)).single().contains("No files"))
     }
 
@@ -131,7 +133,7 @@ class PhoneToolsExecutorTest {
         val asked = mutableListOf<String>()
         val e = execShowing { path, q -> asked += q; if ("TV_Guide" in path) "Yes, a schedule." else "No." }
         val s = e.prepare(listOf(ToolCall("find_files", mapOf("kind" to "screenshot", "showing" to "a TV guide"))), now).single() as Ready
-        assertFalse(s.needsConfirm)
+        assertFalse(CoreHolder.requiresConfirm("find_files", source = TurnSource.LOCAL))
         val text = e.runAll(listOf(s)).single()
         assertTrue(text, text.contains("Freeview_TV_Guide_Schedule") && text.contains("Freeview_TV_Guide_Loading"))
         assertFalse(text, text.contains("Weather"))
@@ -171,7 +173,7 @@ class PhoneToolsExecutorTest {
         val trashed = mutableListOf<File>()
         val e = execDeleting { trashed += it; it.size }
         val s = e.prepare(listOf(ToolCall("delete_files", mapOf("kind" to "screenshot"))), now).single() as Ready
-        assertTrue(s.needsConfirm)
+        assertTrue(CoreHolder.requiresConfirm("delete_files", source = TurnSource.LOCAL))
         assertTrue(s.description, s.description.contains("3 screenshots"))
         assertTrue(trashed.isEmpty())
         assertTrue(e.runAll(listOf(s)).single().startsWith("Moved 3 to the trash"))
@@ -216,7 +218,7 @@ class PhoneToolsExecutorTest {
     @Test fun readNotificationsListsThemWithIdsWithoutConfirm() = runTest {
         val e = execNotices(board())
         val s = e.prepare(listOf(ToolCall("read_notifications", mapOf("app" to "whatsapp"))), now).single() as Ready
-        assertFalse(s.needsConfirm)
+        assertFalse(CoreHolder.requiresConfirm("read_notifications", source = TurnSource.LOCAL))
         val text = e.runAll(listOf(s)).single()
         assertTrue(text, text.contains("WhatsApp · Mom: call me") && !text.contains("Boss"))
     }
@@ -235,7 +237,7 @@ class PhoneToolsExecutorTest {
         val id = b.recent("WhatsApp", 1).single().id
         val e = execNotices(b)
         val s = e.prepare(listOf(ToolCall("reply_notification", mapOf("id" to "$id", "text" to "running late"))), now).single() as Ready
-        assertTrue(s.needsConfirm)
+        assertTrue(CoreHolder.requiresConfirm("reply_notification", source = TurnSource.LOCAL))
         assertEquals("Reply to Mom on WhatsApp: running late", s.description)
         assertTrue(sent.isEmpty())
         assertEquals("Replied to Mom on WhatsApp", e.runAll(listOf(s)).single())
@@ -279,7 +281,7 @@ class PhoneToolsExecutorTest {
     @Test fun readScreenNeedsNoTapAndReturnsTheOutline() = runTest {
         val e = execScreen(FakeScreen())
         val s = e.prepare(listOf(ToolCall("read_screen", emptyMap())), now).single() as Ready
-        assertFalse(s.needsConfirm)
+        assertFalse(CoreHolder.requiresConfirm("read_screen", source = TurnSource.LOCAL))
         assertTrue(e.runAll(listOf(s)).single().contains("2. button \"Fastest\""))
     }
 
@@ -294,7 +296,7 @@ class PhoneToolsExecutorTest {
     @Test fun useAppNamesTheAppAndTaskOnItsCardAndRefusesPrivateApps() = runTest {
         val e = execScreen(FakeScreen(), listOf("Clock" to "com.clock", "MyBank" to "com.mybank.app"))
         val s = e.prepare(listOf(ToolCall("use_app", mapOf("app" to "clock", "task" to "start a 5 minute timer"))), now).single() as Ready
-        assertTrue(s.needsConfirm)
+        assertTrue(CoreHolder.requiresConfirm("use_app", source = TurnSource.LOCAL))
         assertEquals("Use Clock to: start a 5 minute timer", s.description)
         assertTrue(e.prepare(listOf(ToolCall("use_app", mapOf("app" to "MyBank", "task" to "pay"))), now).single() is Unavailable)
         assertTrue(e.prepare(listOf(ToolCall("use_app", mapOf("app" to "Nope", "task" to "x"))), now).single() is Unavailable)
@@ -302,7 +304,7 @@ class PhoneToolsExecutorTest {
 
     @Test fun findFilesWithoutQueryListsByKind() = runTest {
         val s = one("find_files", "kind" to "image") as Ready
-        assertFalse(s.needsConfirm)
+        assertFalse(CoreHolder.requiresConfirm("find_files", source = TurnSource.LOCAL))
         assertTrue(exec.runAll(listOf(s)).single().contains("No"))
     }
 
@@ -310,7 +312,7 @@ class PhoneToolsExecutorTest {
         File(root, "DCIM/Screenshots").mkdirs()
         val f = File(root, "DCIM/Screenshots/Screenshot_1.jpg").apply { writeText("x") }
         val s = one("open_file", "path" to f.path) as Ready
-        assertFalse(s.needsConfirm)
+        assertFalse(CoreHolder.requiresConfirm("open_file", source = TurnSource.LOCAL))
         assertTrue(exec.runAll(listOf(s)).single().startsWith("Opened"))
         assertEquals(listOf(f.canonicalPath), opened)
     }
@@ -332,7 +334,7 @@ class PhoneToolsExecutorTest {
         File(root, "Documents").mkdirs()
         val f = File(root, "Documents/a.md").apply { writeText("# hi") }
         val s = one("read_file", "path" to f.path) as Ready
-        assertFalse(s.needsConfirm)
+        assertFalse(CoreHolder.requiresConfirm("read_file", source = TurnSource.LOCAL))
         assertEquals("# hi", exec.runAll(listOf(s)).single())
     }
 
@@ -372,7 +374,7 @@ class PhoneToolsExecutorTest {
 
     @Test fun deviceInfoRunsWithoutConfirm() = runTest {
         val s = one("device_info") as Ready
-        assertFalse(s.needsConfirm)
+        assertFalse(CoreHolder.requiresConfirm("device_info", source = TurnSource.LOCAL))
         assertTrue(exec.runAll(listOf(s)).single().contains("50%"))
     }
 
@@ -380,7 +382,7 @@ class PhoneToolsExecutorTest {
 
     @Test fun toggleWithShizukuConfirmsThenRunsCommand() = runTest {
         val s = one("toggle", "setting" to "wifi", "on" to "false") as Ready
-        assertTrue(s.needsConfirm)
+        assertTrue(CoreHolder.requiresConfirm("toggle", source = TurnSource.LOCAL))
         assertTrue(shizuku.ran.isEmpty()) // nothing runs before the tap
         assertEquals("Wi-Fi off", exec.runAll(listOf(s)).single())
         assertEquals(listOf(listOf("svc", "wifi", "disable")), shizuku.ran)
@@ -396,7 +398,7 @@ class PhoneToolsExecutorTest {
         shizuku.state = ShizukuState.UNAVAILABLE
         handles(Settings.Panel.ACTION_WIFI)
         val s = one("toggle", "setting" to "wifi", "on" to "true") as Ready
-        assertTrue(s.needsConfirm)
+        assertTrue(CoreHolder.requiresConfirm("toggle", source = TurnSource.LOCAL))
         val out = exec.runAll(listOf(s)).single()
         assertTrue(out, out.contains("Shizuku"))
         assertEquals(Settings.Panel.ACTION_WIFI, shadowOf(app).nextStartedActivity.action)

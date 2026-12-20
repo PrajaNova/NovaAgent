@@ -10,7 +10,7 @@ object Flashlight : AgentTool {
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
         val on = call.args.getValue("state") == "on"
-        return PreparedStep.Ready(ToolTexts.torch(on), needsConfirm = false) {
+        return PreparedStep.Ready(ToolTexts.torch(on)) {
             if (env.system.setTorch(on)) ToolTexts.torch(on) else ToolTexts.TORCH_FAILED
         }
     }

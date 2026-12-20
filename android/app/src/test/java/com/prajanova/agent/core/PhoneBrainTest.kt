@@ -19,7 +19,6 @@ import org.junit.Test
 class PhoneBrainTest {
     private val now = LocalDateTime.parse("2026-12-15T09:30")
     private val registry = ToolRegistry()
-    private val parser = LocalParser({ emptyList() }, registry)
     private val modelFile = File("/models/qwen.litertlm")
 
     private fun TestScope.brain(
@@ -29,6 +28,8 @@ class PhoneBrainTest {
         maxTokens: Int = 512,
         gate: suspend (File, Boolean) -> LlmError? = { _, _ -> null },
         modelId: suspend () -> String = { BuiltInModels.QWEN.id },
+        toolRegistry: ToolRegistry = ToolRegistry(emptyList()),
+        apps: () -> List<com.prajanova.agent.platform.apps.AppEntry> = { emptyList() },
     ): PhoneBrain {
         val slot = ModelSlot(
             modelFile = { file },
@@ -39,13 +40,13 @@ class PhoneBrainTest {
             gate = gate,
         )
         return PhoneBrain(
-            parser = parser,
             slot = slot,
             clock = { now },
+            apps = apps,
             options = { com.prajanova.agent.core.LlmOptions(contextTokens = contextTokens) },
             maxTokens = maxTokens,
             // Chat-only: tool schema budgets are covered in PhoneBrainToolsTest.
-            registry = ToolRegistry(emptyList()),
+            registry = toolRegistry,
             modelId = modelId,
         )
     }
@@ -56,13 +57,29 @@ class PhoneBrainTest {
     @Test
     fun localParserHitRunsInstantlyWithoutTheModel() = runTest {
         val llm = FakeLlm()
-        val events = brain(llm).run(1L, "timer 5 min", emptyList()).toList()
+        val events = brain(llm, toolRegistry = registry).run(1L, "timer 5 min", emptyList()).toList()
 
         assertEquals(2, events.size)
         val outcome = (events[0] as TurnEvent.LocalOutcome).outcome as AgentOutcome.Actions
         assertEquals(Source.LOCAL, outcome.source)
         assertEquals(TurnEvent.Done, events[1])
         assertEquals(0, llm.loads)
+    }
+
+    @Test
+    fun hostAppsReachRustLocalParserAndParseFalseSkipsIt() = runTest {
+        val llm = FakeLlm()
+        val spotify = com.prajanova.agent.platform.apps.appEntryOf("Spotify", "com.spotify", "Main", 0L, false)
+        val b = brain(llm, toolRegistry = registry, apps = { listOf(spotify) })
+
+        val local = b.run(1L, "open spotify", emptyList()).toList()
+        val outcome = (local[0] as TurnEvent.LocalOutcome).outcome as AgentOutcome.Actions
+        assertEquals(ToolCall("open_app", mapOf("name" to "Spotify")), outcome.calls.single())
+        assertEquals(0, llm.loads)
+
+        val skipped = b.run(2L, "timer 5 min", emptyList(), hosted = false, fromVoice = false, parse = false).toList()
+        assertTrue(skipped.none { it is TurnEvent.LocalOutcome })
+        assertEquals(1, llm.loads)
     }
 
     @Test
@@ -167,7 +184,7 @@ class PhoneBrainTest {
     @Test
     fun localParserStillWorksWithoutModel() = runTest {
         val llm = FakeLlm()
-        val events = brain(llm, file = null).run(1L, "set a timer for 1 minute", emptyList()).toList()
+        val events = brain(llm, file = null, toolRegistry = registry).run(1L, "set a timer for 1 minute", emptyList()).toList()
 
         val outcome = (events[0] as TurnEvent.LocalOutcome).outcome as AgentOutcome.Actions
         assertEquals("set_timer", outcome.calls.single().tool)
@@ -420,7 +437,6 @@ class PhoneBrainTest {
             io = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler),
         )
         val phoneBrain = PhoneBrain(
-            parser = parser,
             slot = slot,
             clock = { now },
             registry = ToolRegistry(emptyList()),
@@ -461,7 +477,6 @@ class PhoneBrainTest {
             io = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler),
         )
         val phoneBrain = PhoneBrain(
-            parser = parser,
             slot = slot,
             clock = { now },
             registry = ToolRegistry(emptyList()),
@@ -498,7 +513,6 @@ class PhoneBrainTest {
             io = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler),
         )
         val phoneBrain = PhoneBrain(
-            parser = parser,
             slot = slot,
             clock = { now },
             registry = ToolRegistry(emptyList()),
@@ -573,7 +587,7 @@ class PhoneBrainTest {
             loadMs = 0,
             script = { TokenScript(listOf("Once ", "upon ", "a ", "time "), gapMs = 100, endless = true) },
         )
-        val engine = AgentEngine(parser, brain(llm), { now }, scope = backgroundScope)
+        val engine = AgentEngine(brain(llm), scope = backgroundScope)
         val events = mutableListOf<TurnEvent>()
         val job = launch { engine.run(1L, "write a story", emptyList()).collect { events += it } }
 

@@ -13,7 +13,7 @@ object ReadFileTool : AgentTool {
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
         val path = call.args.getValue("path")
         return when (val r = withContext(env.io) { env.readFile.read(path) }) {
-            is ReadResult.Text -> PreparedStep.Ready(ToolTexts.readDesc(path), needsConfirm = false) {
+            is ReadResult.Text -> PreparedStep.Ready(ToolTexts.readDesc(path)) {
                 if (r.truncated) r.text + ToolTexts.TRUNCATED else r.text
             }
             ReadResult.Blocked -> PreparedStep.Unavailable(ToolTexts.NOT_SHARED)

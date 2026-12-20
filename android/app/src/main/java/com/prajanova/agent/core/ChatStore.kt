@@ -28,6 +28,7 @@ data class MessageEntity(
     val text: String,
     val attachment: String? = null,
     val fromFile: Boolean = false,
+    val tainted: Boolean = false,
 )
 
 /** One persisted message in a saved chat. */
@@ -36,6 +37,7 @@ data class ChatMessage(
     val text: String,
     val attachment: String? = null,
     val fromFile: Boolean = false,
+    val tainted: Boolean = false,
 )
 
 /**
@@ -95,7 +97,8 @@ class ChatStore(
                         m.fromUser == next.fromUser &&
                             m.text == next.text &&
                             m.attachment == next.attachment &&
-                            m.fromFile == next.fromFile
+                            m.fromFile == next.fromFile &&
+                            m.tainted == next.tainted
                     }
                 ) {
                     return
@@ -109,6 +112,7 @@ class ChatStore(
                         text = m.text,
                         attachment = m.attachment,
                         fromFile = m.fromFile,
+                        tainted = m.tainted,
                     )
                 }
                 withContext(Dispatchers.IO) {
@@ -190,4 +194,5 @@ private fun MessageRecord.toEntity(): MessageEntity =
         text = text,
         attachment = attachment,
         fromFile = fromFile,
+        tainted = tainted,
     )

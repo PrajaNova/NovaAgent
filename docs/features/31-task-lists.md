@@ -2,6 +2,8 @@
 
 Status: **design** (2026-12-19). Owner decisions, 2026-12-19: the model decides whether a request needs several tasks and writes the list; code stores it and runs the tasks one by one until all are done. The task instructions are injected only when a request looks like it has several parts, and each task runs with a clean, short context.
 
+> **Changed 2026-12-20 (SLM audit, `docs/superpowers/plans/2026-12-20-slm-audit-fixes.md`):** code now splits the list, not the model. `split_parts()` in `nova-brain/src/prompts.rs` cuts a request at joining words ("and", "then", ", and"…) when each part matches tool trigger words; 2–6 parts of at most 120 chars go straight to `run_task_list` with no model round. "Open X and do Y" stays one request inside that app. `make_tasks` is no longer a tool the model can call; the name lives on only as the one approval card and its `nova-policy` row. Everything below about the card, sub-turns, ✓/✗ and stop rules still holds; the parts about offering `make_tasks` to the model are history.
+
 ## Why
 "Open YouTube, search lo-fi music, then set volume to 30%" stops after "Opened YouTube" today. If the local parser can't parse every part, the whole request goes to the model; small models make one call, reply, and stop, and nothing tracks the rest. A turn is also capped at `MAX_TOOL_ROUNDS = 3` (`turn.rs:36`).
 

@@ -55,7 +55,7 @@ object FindFilesTool : AgentTool {
         }) {
             FindResult.NeedsPermission ->
                 PreparedStep.Unavailable(ToolTexts.NEED_ALL_FILES, Manifest.permission.MANAGE_EXTERNAL_STORAGE)
-            is FindResult.Found -> PreparedStep.Ready(ToolTexts.findDesc(label), needsConfirm = false) {
+            is FindResult.Found -> PreparedStep.Ready(ToolTexts.findDesc(label)) {
                 if (showing == null) describeFound(label, r.files) else checkPictures(r.files, showing, label, env)
             }
         }

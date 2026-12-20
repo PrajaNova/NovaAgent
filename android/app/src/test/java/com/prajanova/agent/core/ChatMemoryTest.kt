@@ -85,7 +85,7 @@ class ChatMemoryTest {
         m.afterTurn("why", chat(10), 12) { false }.join()
         assertEquals("" to chat(10), m.split(chat(10)))
 
-        m.afterTurn("why", chat(12), 12) { it == "m2" }.join()
+        m.afterTurn("why", chat(12), 12) { it.text == "m2" }.join()
         val (summary, rest) = m.split(chat(14))
         assertEquals("they talked", summary)
         assertEquals(chat(14).drop(8), rest)
@@ -93,6 +93,21 @@ class ChatMemoryTest {
         assertFalse(requests.last().user.contains("m2"))
         // Another chat never sees this one's summary.
         assertEquals("", m.split(listOf(ChatTurn(true, "new")) + chat(14)).first)
+    }
+
+    @Test fun taintedAndFromFileRepliesAreSkippedInSummary() = test { m ->
+        answer = "summary"
+        val turns = (1..12).map { i ->
+            when (i) {
+                2 -> ChatTurn(fromUser = false, text = "tainted secret", tainted = true)
+                4 -> ChatTurn(fromUser = false, text = "doc quote", fromFile = true)
+                else -> ChatTurn(fromUser = i % 2 == 1, text = "m$i")
+            }
+        }
+        m.afterTurn("why", turns, 12) { false }.join()
+        assertFalse(requests.last().user.contains("tainted secret"))
+        assertFalse(requests.last().user.contains("doc quote"))
+        assertTrue(requests.last().user.contains("User: m1"))
     }
 
     @Test fun aFailingModelLeavesTheChatAlone() = runBlocking {

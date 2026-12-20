@@ -164,7 +164,13 @@ internal class ChatThread(
         if (stream.toolCard != null) stream.copy(toolCardShownAtMs = now) else stream
 
     /** Marks a running card stopped: Working shows "Stopped"; a stream keeps its text with status "Stopped". */
-    fun markStopped(turnId: Long, buffered: String?, alreadyParsed: String?) {
+    fun markStopped(
+        turnId: Long,
+        buffered: String?,
+        alreadyParsed: String?,
+        tainted: Boolean = false,
+        fromFile: Boolean = false,
+    ) {
         when (val c = agentCard(turnId)) {
             is AgentCard.Working -> {
                 if (buffered.isNullOrEmpty()) {
@@ -181,6 +187,8 @@ internal class ChatThread(
                             blocks = MdBlockList(),
                             running = false,
                             status = ChatViewModel.STOPPED_TEXT,
+                            tainted = tainted || fromFile,
+                            fromFile = fromFile,
                         ),
                     )
                 }
@@ -198,6 +206,8 @@ internal class ChatThread(
                         status = ChatViewModel.STOPPED_TEXT,
                         toolCard = null,
                         queuedTools = 0,
+                        tainted = c.tainted || tainted || fromFile,
+                        fromFile = c.fromFile || fromFile,
                     ),
                 )
             }
@@ -268,7 +278,9 @@ internal fun historyFrom(items: List<ThreadItem>): List<ChatTurn> = items.mapNot
         is ThreadItem.AgentItem -> when (val c = item.card) {
             is AgentCard.Answer -> ChatTurn(fromUser = false, text = c.text)
             is AgentCard.Done -> ChatTurn(fromUser = false, text = c.text)
-            is AgentCard.Stream -> c.text.takeIf { !c.running && it.isNotBlank() }?.let { ChatTurn(fromUser = false, text = it) }
+            is AgentCard.Stream -> c.text.takeIf { !c.running && it.isNotBlank() }?.let {
+                ChatTurn(fromUser = false, text = it, tainted = c.tainted || c.fromFile, fromFile = c.fromFile)
+            }
             else -> null
         }
     }

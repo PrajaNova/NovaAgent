@@ -89,10 +89,10 @@ class ToolEnv(
     fun resolves(intent: Intent) = intent.resolveActivity(ctx.packageManager) != null
 
     /** Unavailable if nothing handles [intent]; otherwise a step that starts it as a new task. */
-    fun intentStep(intent: Intent, description: String, done: String, needsConfirm: Boolean = false): PreparedStep {
+    fun intentStep(intent: Intent, description: String, done: String): PreparedStep {
         if (!resolves(intent)) return PreparedStep.Unavailable(ToolTexts.NO_APP_FOR_INTENT)
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        return PreparedStep.Ready(description, needsConfirm) {
+        return PreparedStep.Ready(description) {
             try {
                 ctx.startActivity(intent)
                 done

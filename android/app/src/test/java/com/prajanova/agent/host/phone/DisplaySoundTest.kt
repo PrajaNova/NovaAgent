@@ -5,7 +5,9 @@ import android.content.Context
 import android.media.AudioManager
 import android.provider.Settings
 import androidx.test.core.app.ApplicationProvider
+import com.prajanova.agent.core.CoreHolder
 import com.prajanova.agent.core.NotesRepository
+import uniffi.nova_ffi.TurnSource
 import com.prajanova.agent.core.ToolCall
 import com.prajanova.agent.core.ToolRegistry
 import com.prajanova.agent.host.phone.PreparedStep.Ready
@@ -101,7 +103,7 @@ class DisplaySoundTest {
             Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC,
         )
         val step = prep("action" to "brightness_set", "level" to "30") as Ready
-        assertFalse(step.needsConfirm)
+        assertFalse(CoreHolder.requiresConfirm("display_sound", source = TurnSource.LOCAL))
         step.run()
         val mode = Settings.System.getInt(app.contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE)
         assertEquals(Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL, mode)
@@ -134,7 +136,7 @@ class DisplaySoundTest {
     @Test
     fun volumeSet150ClampsTo100() = runTest {
         val step = prep("action" to "volume_set", "level" to "150") as Ready
-        assertFalse(step.needsConfirm)
+        assertFalse(CoreHolder.requiresConfirm("display_sound", source = TurnSource.LOCAL))
         step.run()
         val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
         assertEquals(max, audio.getStreamVolume(AudioManager.STREAM_MUSIC))
@@ -153,7 +155,7 @@ class DisplaySoundTest {
     @Test
     fun displaySoundRunsWithoutConfirm() = runTest {
         val step = prep("action" to "mute") as Ready
-        assertFalse(step.needsConfirm)
+        assertFalse(CoreHolder.requiresConfirm("display_sound", source = TurnSource.LOCAL))
         step.run()
         assertEquals(0, audio.getStreamVolume(AudioManager.STREAM_MUSIC))
     }

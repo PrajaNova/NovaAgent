@@ -2,7 +2,9 @@ package com.prajanova.agent.host.phone
 
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
+import com.prajanova.agent.core.CoreHolder
 import com.prajanova.agent.core.ToolCall
+import uniffi.nova_ffi.TurnSource
 import com.prajanova.agent.core.ToolRegistry
 import com.prajanova.agent.host.phone.PreparedStep.Ready
 import com.prajanova.agent.platform.apps.AppActions
@@ -58,7 +60,7 @@ class SkillReadTest {
 
     private suspend fun read(id: String): String {
         val step = exec.prepare(listOf(ToolCall("skill_read", mapOf("id" to id))), now).single() as Ready
-        assertFalse(step.needsConfirm)
+        assertFalse(CoreHolder.requiresConfirm("skill_read", source = TurnSource.LOCAL))
         return exec.runAll(listOf(step)).single()
     }
 

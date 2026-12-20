@@ -10,7 +10,7 @@ object Note : AgentTool {
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
         val text = call.args.getValue("text")
-        return PreparedStep.Ready(ToolTexts.noteDesc(text), needsConfirm = false) {
+        return PreparedStep.Ready(ToolTexts.noteDesc(text)) {
             env.notes.add(text)
             ToolTexts.NOTE_SAVED
         }

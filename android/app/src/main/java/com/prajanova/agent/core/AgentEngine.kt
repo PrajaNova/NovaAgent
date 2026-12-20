@@ -1,7 +1,6 @@
 package com.prajanova.agent.core
 
 import com.prajanova.agent.platform.attach.Attachment
-import java.time.LocalDateTime
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
@@ -42,6 +41,9 @@ sealed interface TurnEvent {
     /** Local-parser results (tool calls), shown with the action cards. */
     data class LocalOutcome(val outcome: AgentOutcome) : TurnEvent
 
+    /** Marks the current turn's reply tainted because a read/web/screen tool ran or history was tainted. */
+    data object ReplyTainted : TurnEvent
+
     data object Done : TurnEvent
 
     /** [action], when set, is a button on the failure card (e.g. open Settings → Phone brain). */
@@ -59,6 +61,8 @@ fun interface PhoneTurns {
     fun run(turnId: Long, input: String, history: List<ChatTurn>): Flow<TurnEvent>
     fun run(turnId: Long, input: String, history: List<ChatTurn>, hosted: Boolean, fromVoice: Boolean): Flow<TurnEvent> =
         run(turnId, input, history)
+    fun run(turnId: Long, input: String, history: List<ChatTurn>, hosted: Boolean, fromVoice: Boolean, parse: Boolean): Flow<TurnEvent> =
+        run(turnId, input, history, hosted, fromVoice)
 }
 
 /** What the chat needs from [AgentEngine]; a seam for UI tests and the debug fake engine. */
@@ -81,25 +85,17 @@ interface TurnEngine {
 
     /** Reports whether [turnId] currently shows a tool card waiting for a user tap. */
     fun setToolAwaitingApproval(turnId: Long, awaiting: Boolean) {}
-
-    /**
-     * Marks a restored reply from a reopened chat as tainted (and from an attached file when [fromFile]),
-     * so later actions in that chat still ask first.
-     */
-    fun rememberReopened(text: String, fromFile: Boolean) {}
 }
 
 /** What the user's tap on a tool card returns to the phone brain. */
 data class ToolResult(val text: String, val isError: Boolean = false)
 
 /**
- * Runs chat turns: the local parser first, then the phone brain.
+ * Runs chat turns on the phone brain.
  * [activeTurns] drives the foreground service ([TurnService]).
  */
 class AgentEngine(
-    private val localParser: LocalParser,
     private val phoneBrain: PhoneTurns,
-    private val clock: () -> LocalDateTime,
     private val scope: CoroutineScope,
     /** Called each time a turn registers; starts the foreground service. */
     private val onTurnStarted: () -> Unit = {},
@@ -108,8 +104,6 @@ class AgentEngine(
     private val nanoTime: () -> Long = System::nanoTime,
     /** Turns that answer from an attachment; see [com.prajanova.agent.platform.attach.AttachmentTurn.about]. */
     private val attachmentTurns: (Attachment) -> PhoneTurns = { phoneBrain },
-    /** Marks a restored reply from a reopened chat as tainted (and from an attachment when `fromFile`). */
-    private val onRememberReopened: (text: String, fromFile: Boolean) -> Unit = { _, _ -> },
 ) : TurnEngine {
     private class TurnCtx(val turnId: Long) {
         @Volatile var work: Job? = null
@@ -173,15 +167,10 @@ class AgentEngine(
         hosted: Boolean = false,
         fromVoice: Boolean = false,
     ): Flow<TurnEvent> = channelFlow {
-        if (parse) localParser.parse(input, clock())?.let { calls ->
-            send(TurnEvent.LocalOutcome(AgentOutcome.Actions(calls, Source.LOCAL)))
-            send(TurnEvent.Done)
-            return@channelFlow
-        }
         val ctx = TurnCtx(turnId)
         register(turnId, ctx)
         try {
-            val work = launch { runPhone(this@channelFlow, ctx, input, history, brain, hosted, fromVoice) }
+            val work = launch { runPhone(this@channelFlow, ctx, input, history, brain, hosted, fromVoice, parse) }
             ctx.work = work
             if (ctx.cancelled.get()) work.cancel()
             work.join()
@@ -207,10 +196,6 @@ class AgentEngine(
         refreshAwaitingApproval()
     }
 
-    override fun rememberReopened(text: String, fromFile: Boolean) {
-        onRememberReopened(text, fromFile)
-    }
-
     suspend fun cancelAll() {
         turns.keys.toList().forEach { cancel(it) }
     }
@@ -224,9 +209,10 @@ class AgentEngine(
         brain: PhoneTurns,
         hosted: Boolean,
         fromVoice: Boolean,
+        parse: Boolean,
     ) {
         try {
-            brain.run(ctx.turnId, input, history, hosted, fromVoice).collect { ev ->
+            brain.run(ctx.turnId, input, history, hosted, fromVoice, parse).collect { ev ->
                 when (ev) {
                     is TurnEvent.Done, is TurnEvent.Failed -> sendTerminal(out, ctx, ev)
                     else -> if (!ctx.terminalSent.get()) out.send(ev)

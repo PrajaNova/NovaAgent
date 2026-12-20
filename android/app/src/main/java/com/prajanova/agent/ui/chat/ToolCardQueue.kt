@@ -233,7 +233,7 @@ internal class ToolCardQueue(
             completeActiveTool(turnId, input, pending, ToolResult("Approved", isError = false))
             return
         }
-        val step = PreparedStep.Ready("Approved", needsConfirm = true) { "Approved" }
+        val step = PreparedStep.Ready("Approved") { "Approved" }
         showToolCard(
             turnId,
             input,
@@ -295,7 +295,7 @@ internal class ToolCardQueue(
                 } else {
                     CoreHolder.requiresConfirm(pending.call.tool, source = TurnSource.LOCAL) || pending.requireConfirm
                 }
-                val needsConfirm = if (pending.decidedByCore) pending.requireConfirm else step.needsConfirm || cancelPrimary
+                val needsConfirm = if (pending.decidedByCore) pending.requireConfirm else cancelPrimary
                 if (needsConfirm) {
                     showToolCard(
                         turnId,
@@ -461,7 +461,7 @@ internal class ToolCardQueue(
             )
         }
         val ready = steps.filterIsInstance<PreparedStep.Ready>()
-        if (cancelPrimary || ready.any { it.needsConfirm }) {
+        if (cancelPrimary) {
             return AgentCard.Confirm(ready.map { it.description }, ready, cancelPrimary = cancelPrimary, id = ++cardSeq)
         }
         val texts = toolExecutor.runAll(ready)

@@ -17,7 +17,7 @@ object WebSearch : AgentTool {
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
         val q = call.args.getValue("query")
-        return PreparedStep.Ready(ToolTexts.searchDesc(q), needsConfirm = false) {
+        return PreparedStep.Ready(ToolTexts.searchDesc(q)) {
             when (val r = withContext(env.io) { env.search.search(q) }) {
                 is SearchResult.Hits -> formatWebResults(r.results)
                 SearchResult.None -> ToolTexts.NO_RESULTS

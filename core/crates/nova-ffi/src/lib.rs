@@ -599,6 +599,8 @@ impl Core {
 pub struct ChatTurn {
     pub from_user: bool,
     pub text: String,
+    pub tainted: bool,
+    pub from_file: bool,
 }
 
 impl From<ChatTurn> for nova_types::ChatTurn {
@@ -606,6 +608,8 @@ impl From<ChatTurn> for nova_types::ChatTurn {
         Self {
             from_user: v.from_user,
             text: v.text,
+            tainted: v.tainted,
+            from_file: v.from_file,
         }
     }
 }
@@ -615,6 +619,8 @@ impl From<nova_types::ChatTurn> for ChatTurn {
         Self {
             from_user: v.from_user,
             text: v.text,
+            tainted: v.tainted,
+            from_file: v.from_file,
         }
     }
 }
@@ -871,6 +877,7 @@ pub enum TurnEvent {
     LocalOutcome {
         calls: Vec<ToolCall>,
     },
+    ReplyTainted,
     Done,
     Failed {
         message: String,
@@ -887,6 +894,7 @@ impl From<nova_types::TurnEvent> for TurnEvent {
             nova_types::TurnEvent::LocalOutcome { calls } => Self::LocalOutcome {
                 calls: calls.into_iter().map(Into::into).collect(),
             },
+            nova_types::TurnEvent::ReplyTainted => Self::ReplyTainted,
             nova_types::TurnEvent::Done => Self::Done,
             nova_types::TurnEvent::Failed {
                 message,
@@ -925,6 +933,7 @@ pub struct TurnConfig {
     pub specs: Vec<ToolSpec>,
     pub skills: Vec<Skill>,
     pub learns: bool,
+    pub parse: bool,
     pub lists_preapproved: bool,
 }
 
@@ -936,6 +945,7 @@ impl From<TurnConfig> for nova_brain::turn::TurnConfig {
             specs: v.specs.into_iter().map(Into::into).collect(),
             skills: v.skills.into_iter().map(Into::into).collect(),
             learns: v.learns,
+            parse: v.parse,
             in_task_list: false,
             initial_tainted: false,
             list_approved: false,
@@ -1291,16 +1301,9 @@ impl TurnBrain {
         })
     }
 
-    pub fn remember_tainted_reply(&self, text: String) {
-        self.inner.remember_tainted_reply(&text);
-    }
-
-    pub fn remember_attachment_reply(&self, text: String) {
-        self.inner.remember_attachment_reply(&text);
-    }
-
-    pub fn should_skip_summary(&self, text: String) -> bool {
-        self.inner.should_skip_summary(&text)
+    pub fn should_skip_summary(&self, turn: ChatTurn) -> bool {
+        let turn: nova_types::ChatTurn = turn.into();
+        self.inner.should_skip_summary(&turn)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1675,6 +1678,7 @@ pub struct MessageRecord {
     pub text: String,
     pub attachment: Option<String>,
     pub from_file: bool,
+    pub tainted: bool,
 }
 
 impl From<nova_store::MessageRecord> for MessageRecord {
@@ -1686,6 +1690,7 @@ impl From<nova_store::MessageRecord> for MessageRecord {
             text: v.text,
             attachment: v.attachment,
             from_file: v.from_file,
+            tainted: v.tainted,
         }
     }
 }
@@ -1699,6 +1704,7 @@ impl From<&MessageRecord> for nova_store::MessageRecord {
             text: v.text.clone(),
             attachment: v.attachment.clone(),
             from_file: v.from_file,
+            tainted: v.tainted,
         }
     }
 }

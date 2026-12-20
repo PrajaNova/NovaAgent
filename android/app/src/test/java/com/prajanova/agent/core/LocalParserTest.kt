@@ -16,10 +16,9 @@ class LocalParserTest {
         appEntryOf("Gmail", "com.gmail", "Main", 0, false),
     )
     private val registry = ToolRegistry()
-    private val parser = LocalParser({ apps }, registry)
 
     private fun c(tool: String, vararg a: Pair<String, String>) = listOf(ToolCall(tool, mapOf(*a)))
-    private fun p(input: String) = parser.parse(input, now)
+    private fun p(input: String) = CoreHolder.localParserParse(input, now.toString(), apps, registry.specs)
 
     @Test fun asciiDigitsUnderArabicLocale() {
         val old = java.util.Locale.getDefault()

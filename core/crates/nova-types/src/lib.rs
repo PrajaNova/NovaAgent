@@ -137,6 +137,8 @@ pub struct AppSearchHit {
 pub struct ChatTurn {
     pub from_user: bool,
     pub text: String,
+    pub tainted: bool,
+    pub from_file: bool,
 }
 
 /// Model runtime options read once per turn.
@@ -206,6 +208,7 @@ pub enum TurnEvent {
     LocalOutcome {
         calls: Vec<ToolCall>,
     },
+    ReplyTainted,
     Done,
     Failed {
         message: String,

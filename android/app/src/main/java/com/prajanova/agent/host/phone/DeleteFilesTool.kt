@@ -47,7 +47,6 @@ object DeleteFilesTool : AgentTool {
             .joinToString(" ").ifEmpty { "files" }
         return PreparedStep.Ready(
             ToolTexts.deleteDesc(files.size, formatFileSize(files.sumOf { it.size }), what),
-            needsConfirm = true,
         ) {
             val moved = withContext(env.io) { env.trash(files.map { File(it.path) }) }
             ToolTexts.deleted(moved, files.size)

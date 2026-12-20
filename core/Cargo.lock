@@ -861,7 +861,6 @@ dependencies = [
  "nova-types",
  "regex",
  "serde_json",
- "sha2",
 ]
 
 [[package]]
