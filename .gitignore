@@ -19,3 +19,7 @@ android/app/src/main/jniLibs/**/*.so
 
 # Rust build output
 /core/target/
+
+# Appium e2e
+/e2e/models/
+/e2e/node_modules/
