@@ -32,13 +32,15 @@ private fun startSearch(env: ToolEnv, query: String): Boolean = try {
 
 private val VERIFIED_SUFFIX_RE = Regex(""",\s*verified$""", RegexOption.IGNORE_CASE)
 
+private fun shortTitle(title: String): String = title.substringBefore(" | ").trim().take(60)
+
 private fun formatVideoLine(index: Int, title: String, card: OutlineLine): String {
-    val shortTitle = title.substringBefore(" | ").trim().take(60)
+    val short = shortTitle(title)
     val channel = card.parts.getOrNull(1)
         ?.replace(VERIFIED_SUFFIX_RE, "")
         ?.trim()
         ?.takeIf { it.isNotEmpty() && !title.contains(it, ignoreCase = true) }
-    val item = if (channel != null) "$shortTitle | $channel" else shortTitle
+    val item = if (channel != null) "$short | $channel" else short
     return "${index + 1}. $item"
 }
 
@@ -90,7 +92,13 @@ object SearchYouTube : AgentTool {
             val entries = collected.entries.toList()
             YouTubeResults.query = query
             YouTubeResults.titles = entries.map { it.key }
-            entries.mapIndexed { i, (title, card) -> formatVideoLine(i, title, card) }.joinToString("\n")
+            val opening = if (entries.size == 1) {
+                "I found ${shortTitle(entries[0].key)}. Should I play it?"
+            } else {
+                "Top two: ${shortTitle(entries[0].key)}, and ${shortTitle(entries[1].key)}. Which one should I play?"
+            }
+            val list = entries.mapIndexed { i, (title, card) -> formatVideoLine(i, title, card) }.joinToString("\n")
+            "$opening\n$list"
         }
     }
 }

@@ -163,7 +163,10 @@ class YouTubeToolsTest {
         val screen = FakeYouTubeScreen(pages = listOf(cards))
         val step = exec(screen).prepare(listOf(ToolCall("search_youtube", mapOf("query" to "lofi"))), now).single() as Ready
         val result = exec(screen).runAll(listOf(step)).single()
-        assertEquals("1. A | ch\n2. B | ch\n3. C | ch\n4. D | ch\n5. E | ch", result)
+        assertEquals(
+            "Top two: A, and B. Which one should I play?\n1. A | ch\n2. B | ch\n3. C | ch\n4. D | ch\n5. E | ch",
+            result,
+        )
         assertEquals(listOf("A", "B", "C", "D", "E"), YouTubeResults.titles)
         assertEquals("lofi", YouTubeResults.query)
         assertEquals(0, screen.scrolls)
@@ -175,7 +178,10 @@ class YouTubeToolsTest {
         val screen = FakeYouTubeScreen(pages = listOf(listOf(queryBox("long"), videoCard(longTitle, "Demo Channel", top = 160))))
         val step = exec(screen).prepare(listOf(ToolCall("search_youtube", mapOf("query" to "long"))), now).single() as Ready
         val result = exec(screen).runAll(listOf(step)).single()
-        assertEquals("1. ${longTitle.take(60)} | Demo Channel", result)
+        assertEquals(
+            "I found ${longTitle.take(60)}. Should I play it?\n1. ${longTitle.take(60)} | Demo Channel",
+            result,
+        )
         assertEquals(listOf(longTitle), YouTubeResults.titles)
     }
 
@@ -189,7 +195,10 @@ class YouTubeToolsTest {
         )))
         val step = exec(screen).prepare(listOf(ToolCall("search_youtube", mapOf("query" to "arijit"))), now).single() as Ready
         val result = exec(screen).runAll(listOf(step)).single()
-        assertEquals("1. Best Of Arijit Singh 2024 | T-Series\n2. Another Mix", result)
+        assertEquals(
+            "Top two: Best Of Arijit Singh 2024, and Another Mix. Which one should I play?\n1. Best Of Arijit Singh 2024 | T-Series\n2. Another Mix",
+            result,
+        )
         assertEquals(listOf(pipeTitle, "Another Mix | Part 2"), YouTubeResults.titles)
     }
 
@@ -202,7 +211,10 @@ class YouTubeToolsTest {
         ))
         val e1 = exec(reachesFive)
         val s1 = e1.prepare(listOf(ToolCall("search_youtube", mapOf("query" to "five"))), now).single() as Ready
-        assertEquals("1. A | ch\n2. B | ch\n3. C | ch\n4. D | ch\n5. E | ch", e1.runAll(listOf(s1)).single())
+        assertEquals(
+            "Top two: A, and B. Which one should I play?\n1. A | ch\n2. B | ch\n3. C | ch\n4. D | ch\n5. E | ch",
+            e1.runAll(listOf(s1)).single(),
+        )
         assertEquals(2, reachesFive.scrolls)
 
         val capsAtThree = FakeYouTubeScreen(pages = listOf(
@@ -214,7 +226,10 @@ class YouTubeToolsTest {
         ))
         val e2 = exec(capsAtThree)
         val s2 = e2.prepare(listOf(ToolCall("search_youtube", mapOf("query" to "few"))), now).single() as Ready
-        assertEquals("1. A | ch\n2. B | ch\n3. C | ch\n4. D | ch", e2.runAll(listOf(s2)).single())
+        assertEquals(
+            "Top two: A, and B. Which one should I play?\n1. A | ch\n2. B | ch\n3. C | ch\n4. D | ch",
+            e2.runAll(listOf(s2)).single(),
+        )
         assertEquals(3, capsAtThree.scrolls)
     }
 
@@ -311,7 +326,10 @@ class YouTubeToolsTest {
         val e = exec(screen)
         val step = e.prepare(listOf(ToolCall("search_youtube", mapOf("query" to "new query"))), now).single() as Ready
         val result = e.runAll(listOf(step)).single()
-        assertEquals("1. Fresh A | newCh\n2. Fresh B | newCh", result)
+        assertEquals(
+            "Top two: Fresh A, and Fresh B. Which one should I play?\n1. Fresh A | newCh\n2. Fresh B | newCh",
+            result,
+        )
         assertEquals(listOf("Fresh A", "Fresh B"), YouTubeResults.titles)
         assertTrue("expected at least 3 reads, got $reads", reads >= 3)
     }
