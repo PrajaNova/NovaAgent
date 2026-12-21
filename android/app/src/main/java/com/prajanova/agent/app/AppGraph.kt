@@ -182,7 +182,6 @@ object AppGraph {
         PhoneBrain(
             slot = modelSlot,
             clock = { LocalDateTime.now() },
-            parseLocal = false,
             registry = ToolRegistry(emptyList()),
             trace = { if (BuildConfig.DEBUG) Log.d("NovaBrain", it) },
             modelId = { modelRegistry.active.first().id },

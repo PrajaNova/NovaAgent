@@ -535,19 +535,6 @@ impl Core {
         nova_brain::prompts::system(&now_iso, &t, &s, &a, &facts, &summary, false)
     }
 
-    pub fn local_parser_parse(
-        &self,
-        input: String,
-        now_iso: String,
-        apps: Vec<AppSearchItem>,
-        specs: Vec<ToolSpec>,
-    ) -> Option<Vec<ToolCall>> {
-        let a: Vec<nova_types::AppSearchItem> = apps.into_iter().map(Into::into).collect();
-        let sp: Vec<nova_types::ToolSpec> = specs.into_iter().map(Into::into).collect();
-        nova_brain::local_parser::parse(&input, &now_iso, &a, &sp)
-            .map(|calls| calls.into_iter().map(Into::into).collect())
-    }
-
     pub fn all_tool_specs(&self) -> Vec<ToolSpec> {
         nova_brain::tool_specs::all_specs()
             .into_iter()
@@ -890,9 +877,6 @@ pub enum TurnEvent {
     TextDelta {
         text: String,
     },
-    LocalOutcome {
-        calls: Vec<ToolCall>,
-    },
     ReplyTainted,
     Done,
     Failed {
@@ -908,9 +892,6 @@ impl From<nova_types::TurnEvent> for TurnEvent {
             nova_types::TurnEvent::Status { text } => Self::Status { text },
             nova_types::TurnEvent::Routed { thinking } => Self::Routed { thinking },
             nova_types::TurnEvent::TextDelta { text } => Self::TextDelta { text },
-            nova_types::TurnEvent::LocalOutcome { calls } => Self::LocalOutcome {
-                calls: calls.into_iter().map(Into::into).collect(),
-            },
             nova_types::TurnEvent::ReplyTainted => Self::ReplyTainted,
             nova_types::TurnEvent::Done => Self::Done,
             nova_types::TurnEvent::Failed {
@@ -950,7 +931,6 @@ pub struct TurnConfig {
     pub specs: Vec<ToolSpec>,
     pub skills: Vec<Skill>,
     pub learns: bool,
-    pub parse: bool,
     pub front_app: Option<String>,
 }
 
@@ -962,7 +942,6 @@ impl From<TurnConfig> for nova_brain::turn::TurnConfig {
             specs: v.specs.into_iter().map(Into::into).collect(),
             skills: v.skills.into_iter().map(Into::into).collect(),
             learns: v.learns,
-            parse: v.parse,
             initial_tainted: false,
             source: nova_types::TurnSource::Brain,
             front_app: v.front_app,

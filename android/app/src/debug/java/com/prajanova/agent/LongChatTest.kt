@@ -129,7 +129,6 @@ internal object LongChatTest {
                     text.append("[tool ${ev.call.tool} ${ev.call.args}]")
                     ev.reply.complete(ToolResult("Not available right now. Answer in words.", isError = true))
                 }
-                is TurnEvent.LocalOutcome -> text.append("[local ${ev.outcome}]")
                 is TurnEvent.Failed -> text.append("[failed ${ev.message}]")
                 else -> Unit
             }

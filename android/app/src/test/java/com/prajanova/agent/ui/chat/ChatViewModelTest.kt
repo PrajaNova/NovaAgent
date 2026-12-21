@@ -77,8 +77,8 @@ class ChatViewModelTest {
         val runs = mutableListOf<Triple<Long, String, List<ChatTurn>>>()
         override fun run(turnId: Long, input: String, history: List<ChatTurn>): Flow<TurnEvent> = flow {
             runs += Triple(turnId, input, history)
-            emit(TurnEvent.LocalOutcome(router.route(input)))
-            emit(TurnEvent.Done)
+            router.route(input)
+            emit(TurnEvent.Failed("stub", retryable = false))
         }
         override suspend fun cancel(turnId: Long) = Unit
     }

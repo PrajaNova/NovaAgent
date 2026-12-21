@@ -10,7 +10,6 @@ use nova_types::{
 };
 use regex::Regex;
 
-use crate::local_parser;
 use crate::native_tools::to_open_api_json;
 use crate::prompts;
 use crate::router;
@@ -19,6 +18,7 @@ use crate::think_filter::ThinkFilter;
 use crate::tool_call_parser::ToolCallFilter;
 use crate::tool_registry;
 use crate::tool_wire;
+use crate::when_args;
 
 pub const HISTORY_TURNS: usize = 6;
 pub const MAX_REPLY_TOKENS: i32 = 256;
@@ -147,7 +147,6 @@ pub struct TurnConfig {
     pub specs: Vec<ToolSpec>,
     pub skills: Vec<Skill>,
     pub learns: bool,
-    pub parse: bool,
     pub initial_tainted: bool,
     pub source: TurnSource,
     pub front_app: Option<String>,
@@ -161,7 +160,6 @@ impl Default for TurnConfig {
             specs: Vec::new(),
             skills: Vec::new(),
             learns: true,
-            parse: true,
             initial_tainted: false,
             source: TurnSource::Brain,
             front_app: None,
@@ -195,14 +193,6 @@ impl TurnBrain {
         cancel: Arc<AtomicBool>,
     ) {
         let now = host.now_local();
-        let apps = host.apps();
-        if config.parse {
-            if let Some(calls) = local_parser::parse(&input, &now, &apps, &config.specs) {
-                listener.on_event(TurnEvent::LocalOutcome { calls });
-                listener.on_event(TurnEvent::Done);
-                return;
-            }
-        }
 
         llm.await_switch();
         if cancel.load(Ordering::Acquire) {
@@ -635,7 +625,7 @@ fn parse_and_trace_call(ctx: &TurnCtx<'_>, call_body: Option<&str>) -> Option<To
     let parsed_call = call_body
         .and_then(tool_wire::parse_call)
         .map(|c| normalize_model_call(c, ctx.input, ctx.config))
-        .map(|c| local_parser::normalize_when(&c, &ctx.config.specs, ctx.now));
+        .map(|c| when_args::normalize_when(&c, &ctx.config.specs, ctx.now));
 
     if let Some(body) = call_body {
         let preview: String = body.chars().take(200).collect();
@@ -2323,19 +2313,18 @@ mod tests {
     }
 
     #[test]
-    fn parse_false_skips_local_parser() {
+    fn no_model_reports_unavailable_for_alarm() {
         let brain = TurnBrain::new();
-        let llm = ScriptedLlm::new(vec![Ok(vec!["Got it.".into()])]);
+        let mut llm = ScriptedLlm::new(vec![]);
+        llm.available = false;
         let host = FakeHost::new(vec![]);
         let listener = Arc::new(CollectListener::default());
-        let mut config = test_config();
-        config.parse = false;
 
         brain.run_turn(
             1,
-            "timer 5 min".into(),
+            "set an alarm at 7".into(),
             vec![],
-            config,
+            test_config(),
             &host,
             &llm,
             Arc::clone(&listener) as Arc<dyn TurnListener>,
@@ -2343,10 +2332,11 @@ mod tests {
         );
 
         let events = listener.events.lock().unwrap();
-        assert!(!events
-            .iter()
-            .any(|e| matches!(e, TurnEvent::LocalOutcome { .. })));
-        assert_eq!(text_of(&events), "Got it.");
+        assert_eq!(
+            events.as_slice(),
+            &[unavailable(LlmError::NotDownloaded, QWEN_MODEL_ID)]
+        );
+        assert!(host.step_calls.lock().unwrap().is_empty());
     }
 
     #[test]
@@ -3104,14 +3094,12 @@ mod tests {
         );
         let host = FakeHost::new(vec![]);
         let listener = Arc::new(CollectListener::default());
-        let mut cfg = test_config();
-        cfg.parse = false;
 
         brain.run_turn(
             1,
             "search Arijit Singh on Spotify".into(),
             vec![],
-            cfg,
+            test_config(),
             &host,
             &llm,
             Arc::clone(&listener) as Arc<dyn TurnListener>,
@@ -3128,7 +3116,6 @@ mod tests {
             vec![Ok(vec!["Opening.".into()])],
         );
         let mut cfg2 = test_config();
-        cfg2.parse = false;
         cfg2.source = TurnSource::Bubble;
         cfg2.front_app = Some("Spotify".into());
         brain2.run_turn(

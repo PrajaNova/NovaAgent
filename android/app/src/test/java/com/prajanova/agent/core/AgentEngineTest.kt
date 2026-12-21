@@ -21,28 +21,24 @@ class AgentEngineTest {
 
     /** Stands in for the phone brain: records turns, answers with [outcome] (or [events] when set). */
     private class FakeRouter(
-        var outcome: AgentOutcome = AgentOutcome.Answer("on-device reply", Source.LOCAL),
         var events: List<TurnEvent>? = null,
         var failWith: Exception? = null,
     ) : PhoneTurns {
         val routeCalls = mutableListOf<Pair<String, List<ChatTurn>>>()
-        val parseFlags = mutableListOf<Boolean>()
 
         override fun run(turnId: Long, input: String, history: List<ChatTurn>): Flow<TurnEvent> =
-            run(turnId, input, history, hosted = false, parse = true, source = null)
+            run(turnId, input, history, hosted = false, source = null)
 
         override fun run(
             turnId: Long,
             input: String,
             history: List<ChatTurn>,
             hosted: Boolean,
-            parse: Boolean,
             source: uniffi.nova_ffi.TurnSource?,
         ): Flow<TurnEvent> = flow {
             routeCalls += input to history
-            parseFlags += parse
             failWith?.let { throw it }
-            (events ?: listOf(TurnEvent.LocalOutcome(outcome), TurnEvent.Done)).forEach { emit(it) }
+            (events ?: listOf(TurnEvent.TextDelta("on-device reply"), TurnEvent.Done)).forEach { emit(it) }
         }
     }
 
@@ -57,28 +53,6 @@ class AgentEngineTest {
         debugLog = debugLog,
     )
 
-    @Test fun regularTurnsPassParseTrueToPhoneBrain() = runTest {
-        val router = FakeRouter()
-        newEngine(router).run(1L, "timer 5 min", emptyList()).toList()
-
-        assertEquals(listOf("timer 5 min"), router.routeCalls.map { it.first })
-        assertEquals(listOf(true), router.parseFlags)
-    }
-
-    @Test fun attachmentTurnsSkipParseOnlyForTheMessageThatBringsTheFile() = runTest {
-        val router = FakeRouter()
-        val about = FakeRouter(events = listOf(TurnEvent.TextDelta("a bill"), TurnEvent.Done))
-        val file = com.prajanova.agent.platform.attach.Attachment("a.pdf", com.prajanova.agent.platform.attach.Attachment.Kind.PDF, java.io.File("a"))
-        val engine = AgentEngine(router, backgroundScope, attachmentTurns = { about })
-
-        assertEquals(TurnEvent.TextDelta("a bill"), engine.runAttachment(1L, "timer 5 min", emptyList(), file, isNew = true).toList().first())
-        engine.runAttachment(2L, "timer 5 min", emptyList(), file, isNew = false).toList()
-        engine.runAttachment(3L, "how much is it", emptyList(), file, isNew = false).toList()
-        assertEquals(listOf("timer 5 min", "timer 5 min", "how much is it"), about.routeCalls.map { it.first })
-        assertEquals(listOf(false, true, true), about.parseFlags)
-        assertTrue(router.routeCalls.isEmpty())
-    }
-
     @Test fun phoneTurnStartsTheTurnService() = runTest {
         var started = 0
         val engine = newEngine(onTurnStarted = { started++ })
@@ -90,14 +64,13 @@ class AgentEngineTest {
     }
 
     @Test fun phoneBrainGetsInputAndHistory() = runTest {
-        val expected = AgentOutcome.Answer("On-device answer", Source.LOCAL)
-        val router = FakeRouter(expected)
+        val router = FakeRouter(events = listOf(TurnEvent.TextDelta("On-device answer"), TurnEvent.Done))
         val history = listOf(ChatTurn(true, "hi"), ChatTurn(false, "hello"))
 
         val events = newEngine(router).run(1L, "what is the capital of france", history).toList()
 
         assertEquals(listOf("what is the capital of france" to history), router.routeCalls)
-        assertEquals(listOf(TurnEvent.LocalOutcome(expected), TurnEvent.Done), events)
+        assertEquals(listOf(TurnEvent.TextDelta("On-device answer"), TurnEvent.Done), events)
     }
 
     @Test fun phoneStreamedTextAndDownloadCardPassThrough() = runTest {

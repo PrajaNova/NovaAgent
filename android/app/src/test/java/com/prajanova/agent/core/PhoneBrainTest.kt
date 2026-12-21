@@ -55,34 +55,6 @@ class PhoneBrainTest {
         (1..n).map { i -> ChatTurn(fromUser = i % 2 == 1, text = "t$i:" + "x".repeat(len)) }
 
     @Test
-    fun localParserHitRunsInstantlyWithoutTheModel() = runTest {
-        val llm = FakeLlm()
-        val events = brain(llm, toolRegistry = registry).run(1L, "timer 5 min", emptyList()).toList()
-
-        assertEquals(2, events.size)
-        val outcome = (events[0] as TurnEvent.LocalOutcome).outcome as AgentOutcome.Actions
-        assertEquals(Source.LOCAL, outcome.source)
-        assertEquals(TurnEvent.Done, events[1])
-        assertEquals(0, llm.loads)
-    }
-
-    @Test
-    fun hostAppsReachRustLocalParserAndParseFalseSkipsIt() = runTest {
-        val llm = FakeLlm()
-        val spotify = com.prajanova.agent.platform.apps.appEntryOf("Spotify", "com.spotify", "Main", 0L, false)
-        val b = brain(llm, toolRegistry = registry, apps = { listOf(spotify) })
-
-        val local = b.run(1L, "open spotify", emptyList()).toList()
-        val outcome = (local[0] as TurnEvent.LocalOutcome).outcome as AgentOutcome.Actions
-        assertEquals(ToolCall("open_app", mapOf("name" to "Spotify")), outcome.calls.single())
-        assertEquals(0, llm.loads)
-
-        val skipped = b.run(2L, "timer 5 min", emptyList(), hosted = false, parse = false, source = null).toList()
-        assertTrue(skipped.none { it is TurnEvent.LocalOutcome })
-        assertEquals(1, llm.loads)
-    }
-
-    @Test
     fun otherInputStreamsFromQwenWithLoadingStatusWhenCold() = runTest {
         val llm = FakeLlm()
         val brain = brain(llm)
@@ -178,17 +150,6 @@ class PhoneBrainTest {
             ),
             events,
         )
-        assertEquals(0, llm.loads)
-    }
-
-    @Test
-    fun localParserStillWorksWithoutModel() = runTest {
-        val llm = FakeLlm()
-        val events = brain(llm, file = null, toolRegistry = registry).run(1L, "set a timer for 1 minute", emptyList()).toList()
-
-        val outcome = (events[0] as TurnEvent.LocalOutcome).outcome as AgentOutcome.Actions
-        assertEquals("set_timer", outcome.calls.single().tool)
-        assertEquals(TurnEvent.Done, events.last())
         assertEquals(0, llm.loads)
     }
 

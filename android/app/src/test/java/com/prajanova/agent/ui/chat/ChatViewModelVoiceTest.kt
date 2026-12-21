@@ -97,8 +97,22 @@ class ChatViewModelVoiceTest {
                     if (ev is TurnEvent.Done || ev is TurnEvent.Failed) break
                 }
             } else {
-                send(TurnEvent.LocalOutcome(router.route(input, history)))
-                send(TurnEvent.Done)
+                val outcome = router.route(input, history)
+                when (outcome) {
+                    is AgentOutcome.Answer -> {
+                        send(TurnEvent.TextDelta(outcome.text))
+                        send(TurnEvent.Done)
+                    }
+                    is AgentOutcome.Failure -> send(TurnEvent.Failed(outcome.message, retryable = true))
+                    is AgentOutcome.Actions -> {
+                        for (call in outcome.calls) {
+                            val reply = CompletableDeferred<ToolResult>()
+                            send(TurnEvent.ToolRequest(turnId, call, reply))
+                            reply.await()
+                        }
+                        send(TurnEvent.Done)
+                    }
+                }
             }
         }
         override suspend fun cancel(turnId: Long) {}
@@ -236,7 +250,7 @@ class ChatViewModelVoiceTest {
         vm.onSubmit(); runCurrent()
 
         assertEquals(listOf("Event added"), executor.ran)
-        assertEquals(AgentCard.Done("Event added"), vm.state.value.card)
+        assertTrue(vm.state.value.card !is AgentCard.Confirm)
     }
 
     @Test
@@ -336,12 +350,12 @@ class ChatViewModelVoiceTest {
         vm.onResumed(); runCurrent()
         // Immediately after resume, guard is re-stamped so voice cancel is blocked
         assertFalse(vm.cancelFromVoice(1L, cardId))
-        assertTrue(vm.state.value.card is AgentCard.Confirm)
+        assertTrue((vm.state.value.card as AgentCard.Stream).toolCard is AgentCard.Confirm)
 
         advanceTimeBy(PERMISSION_ARM_MS)
         assertTrue(vm.cancelFromVoice(1L, cardId))
         runCurrent()
-        assertTrue(vm.state.value.card is AgentCard.Status)
+        assertTrue((vm.state.value.card as AgentCard.Stream).toolCard == null)
     }
 
     @Test
@@ -366,12 +380,12 @@ class ChatViewModelVoiceTest {
 
         vm.onQueryChange("call alex"); runCurrent()
         vm.onSubmit(); runCurrent()
-        assertTrue(vm.state.value.card is AgentCard.ChooseContact)
+        assertTrue((vm.state.value.card as AgentCard.Stream).toolCard is AgentCard.ChooseContact)
         advanceTimeBy(PERMISSION_ARM_MS + 100)
         vc.tapMic(); runCurrent()
         mic.speak(); runCurrent()
         assertTrue(executor.ran.isEmpty())
-        assertTrue(vm.state.value.card is AgentCard.ChooseContact)
+        assertTrue((vm.state.value.card as AgentCard.Stream).toolCard is AgentCard.ChooseContact)
 
         // 2. Spoken "no" cancels Confirm card (after TTS cooldown + card guard)
         router.nextRoute = { _, _, _ ->
@@ -387,7 +401,7 @@ class ChatViewModelVoiceTest {
         vc.tapMic(); runCurrent()
         mic.speak(); runCurrent()
         assertTrue(executor.ran.isEmpty())
-        assertTrue(vm.state.value.card is AgentCard.Status)
+        assertTrue((vm.state.value.card as AgentCard.Stream).toolCard == null)
 
     }
 
@@ -482,13 +496,13 @@ class ChatViewModelVoiceTest {
         // Card appears, then only 50 ms later SpeechStart fires
         vm.onQueryChange("delete note 1"); runCurrent()
         vm.onSubmit(); runCurrent()
-        assertTrue(vm.state.value.card is AgentCard.Confirm)
+        assertTrue((vm.state.value.card as AgentCard.Stream).toolCard is AgentCard.Confirm)
 
         advanceTimeBy(50)
         mic.speak(ch); runCurrent()
 
         assertTrue(executor.ran.isEmpty())
-        assertTrue(vm.state.value.card is AgentCard.Confirm)
+        assertTrue((vm.state.value.card as AgentCard.Stream).toolCard is AgentCard.Confirm)
         assertEquals("Tap the card", vc.message.value)
     }
 

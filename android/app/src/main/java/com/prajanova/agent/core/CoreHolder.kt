@@ -109,18 +109,6 @@ object CoreHolder {
         summary,
     )
 
-    fun localParserParse(
-        input: String,
-        nowIso: String,
-        apps: List<AppEntry>,
-        specs: List<ToolSpec>,
-    ): List<ToolCall>? = core.localParserParse(
-        input,
-        nowIso,
-        apps.map { AppSearchItem(it.id, it.label, it.searchKey, it.isWork) },
-        specs.map { it.toFfi() },
-    )?.map { it.toKt() }
-
     private val toolSpecsByName: Map<String, ToolSpec> by lazy {
         core.allToolSpecs().associate { it.name to it.toKt() }
     }

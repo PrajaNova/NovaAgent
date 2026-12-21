@@ -381,16 +381,6 @@ internal class ToolCardQueue(
         }
     }
 
-    suspend fun resolveOutcome(input: String, outcome: AgentOutcome): AgentCard = when (outcome) {
-        is AgentOutcome.Answer -> AgentCard.Answer(outcome.text, outcome.source, input)
-        is AgentOutcome.Failure -> AgentCard.Fallback(outcome.message, input)
-        is AgentOutcome.Actions -> resolveSteps(
-            input,
-            toolExecutor.prepare(outcome.calls, clock()),
-            cancelPrimary = outcome.calls.any { CoreHolder.requiresConfirm(it.tool, source = TurnSource.LOCAL) },
-        )
-    }
-
     private suspend fun resolveSteps(
         input: String,
         steps: List<PreparedStep>,

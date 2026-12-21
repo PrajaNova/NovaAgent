@@ -420,12 +420,6 @@ class ChatViewModel(
         val live = card is AgentCard.Working || (card is AgentCard.Stream && card.running)
         if (!live) return
         when (ev) {
-            is TurnEvent.LocalOutcome -> {
-                markdown.clearMarkdownState(turnId)
-                val resolved = cards.resolveOutcome(input, ev.outcome)
-                val now = chat.agentCard(turnId)
-                if (now is AgentCard.Working || (now is AgentCard.Stream && now.running)) finishTurn(turnId, resolved)
-            }
             is TurnEvent.Routed -> Unit
             is TurnEvent.Status -> when {
                 ev.text == STOPPED_TEXT -> markStopped(turnId)
