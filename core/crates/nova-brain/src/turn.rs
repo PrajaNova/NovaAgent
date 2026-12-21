@@ -896,6 +896,11 @@ fn execute_validated_call(
     if taints_turn(&call.tool) {
         state.mark_tainted(ctx);
     }
+    if matches!(call.tool.as_str(), "search_youtube" | "play_youtube") {
+        state.say(ctx, &r.text);
+        state.final_event = Some(TurnEvent::Done);
+        return None;
+    }
     if call.tool == "skill_read" && !r.is_error {
         let id = call.args.get("id").map(|s| s.trim()).unwrap_or("");
         if let Some(skill) = ctx.config.skills.iter().find(|s| s.id == id) {
@@ -2506,6 +2511,77 @@ mod tests {
             text_of(&events),
             "I didn't turn Wi-Fi off: you didn't approve it."
         );
+        assert_eq!(events.last(), Some(&TurnEvent::Done));
+    }
+
+    #[test]
+    fn search_youtube_returns_tool_result_directly_and_taints_turn() {
+        let brain = TurnBrain::new();
+        let reply =
+            "Top two: Song A, and Song B. Which one should I play?\n1. Song A | Ch\n2. Song B | Ch";
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc("search_youtube", r#"{"query":"lofi"}"#)]),
+            Ok(vec!["I found a few videos for you.".into()]),
+        ]);
+        let host = FakeHost::new(vec![ToolResult {
+            text: reply.into(),
+            is_error: false,
+            outcome: ToolOutcome::Completed,
+            description: Some("Search YouTube for lofi".into()),
+        }]);
+        let listener = Arc::new(CollectListener::default());
+        let cancel = Arc::new(AtomicBool::new(false));
+
+        brain.run_turn(
+            1,
+            "search youtube for lofi".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::clone(&cancel),
+        );
+
+        assert_eq!(llm.requests.lock().unwrap().len(), 1);
+        let events = listener.events.lock().unwrap();
+        assert_eq!(text_of(&events), reply);
+        assert!(events.contains(&TurnEvent::ReplyTainted));
+        assert_eq!(events.last(), Some(&TurnEvent::Done));
+    }
+
+    #[test]
+    fn play_youtube_error_returns_tool_result_directly_without_taint() {
+        let brain = TurnBrain::new();
+        let err_text = "I couldn't start Song A.";
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc("play_youtube", r#"{"index":1}"#)]),
+            Ok(vec!["I'm playing Song A.".into()]),
+        ]);
+        let host = FakeHost::new(vec![ToolResult {
+            text: err_text.into(),
+            is_error: true,
+            outcome: ToolOutcome::Completed,
+            description: Some("Play Song A".into()),
+        }]);
+        let listener = Arc::new(CollectListener::default());
+        let cancel = Arc::new(AtomicBool::new(false));
+
+        brain.run_turn(
+            1,
+            "play the first one".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::clone(&cancel),
+        );
+
+        assert_eq!(llm.requests.lock().unwrap().len(), 1);
+        let events = listener.events.lock().unwrap();
+        assert_eq!(text_of(&events), err_text);
+        assert!(!events.contains(&TurnEvent::ReplyTainted));
         assert_eq!(events.last(), Some(&TurnEvent::Done));
     }
 
