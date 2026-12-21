@@ -108,13 +108,21 @@ pub fn parse(text: &str, skills: &[Skill], apps: &[AppSearchItem]) -> Option<Rou
         Some(line[idx + 6..].trim())
     })?;
 
-    let mut targets: Vec<Target> = route_val
+    let mut targets: Vec<Target> = Vec::new();
+    for item in route_val
         .split(',')
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .filter_map(|item| parse_target(item, skills, apps))
-        .take(MAX_TARGETS)
-        .collect();
+    {
+        if let Some(target) = parse_target(item, skills, apps) {
+            if !targets.contains(&target) {
+                targets.push(target);
+                if targets.len() == MAX_TARGETS {
+                    break;
+                }
+            }
+        }
+    }
 
     if targets.is_empty() {
         targets.push(Target::Chat);
@@ -198,24 +206,29 @@ fn find_named_app<'a>(input: &str, apps: &'a [AppSearchItem]) -> Option<&'a AppS
 }
 
 fn parse_target(item: &str, skills: &[Skill], apps: &[AppSearchItem]) -> Option<Target> {
-    if item.eq_ignore_ascii_case("chat")
-        || item.eq_ignore_ascii_case("none")
-        || item.eq_ignore_ascii_case("no tool")
-        || item.eq_ignore_ascii_case("no_tool")
-    {
-        return Some(Target::Chat);
-    }
-    if item.eq_ignore_ascii_case("schedule") {
-        return Some(Target::Schedule);
-    }
     if let Some((prefix, name)) = item.split_once(':') {
         if prefix.trim().eq_ignore_ascii_case("app") {
             let trimmed = name.trim();
             return (!trimmed.is_empty()).then(|| Target::App(trimmed.to_string()));
         }
+    }
+    if item.eq_ignore_ascii_case("no tool") || item.eq_ignore_ascii_case("no_tool") {
+        return Some(Target::Chat);
+    }
+    let word = item
+        .split(|c: char| c == ':' || c.is_whitespace())
+        .next()
+        .unwrap_or("");
+    if word.is_empty() {
         return None;
     }
-    if let Some(skill) = skills.iter().find(|s| s.id.eq_ignore_ascii_case(item)) {
+    if word.eq_ignore_ascii_case("chat") || word.eq_ignore_ascii_case("none") {
+        return Some(Target::Chat);
+    }
+    if word.eq_ignore_ascii_case("schedule") {
+        return Some(Target::Schedule);
+    }
+    if let Some(skill) = skills.iter().find(|s| s.id.eq_ignore_ascii_case(word)) {
         return Some(Target::Skill(skill.id.clone()));
     }
     app_search::filter(item, apps)
@@ -272,6 +285,51 @@ mod tests {
         let route = parse("route: youtube", &sample_skills(), &[]).expect("should parse");
         assert_eq!(route.targets, vec![Target::Skill("youtube".to_string())]);
         assert_eq!(route.raw, "route: youtube");
+    }
+
+    #[test]
+    fn skill_id_with_colon_suffix() {
+        let skills = vec![skill("phone_settings", "Change phone settings.")];
+        let route = parse("route: phone_settings: Flashlight", &skills, &[]).expect("should parse");
+        assert_eq!(
+            route.targets,
+            vec![Target::Skill("phone_settings".to_string())]
+        );
+    }
+
+    #[test]
+    fn skill_id_with_words() {
+        let route =
+            parse("route: web, weather in Delhi", &sample_skills(), &[]).expect("should parse");
+        assert_eq!(route.targets, vec![Target::Skill("web".to_string())]);
+    }
+
+    #[test]
+    fn schedule_with_words() {
+        let route = parse(
+            "route: web, schedule for doing something later",
+            &sample_skills(),
+            &[],
+        )
+        .expect("should parse");
+        assert_eq!(
+            route.targets,
+            vec![Target::Skill("web".to_string()), Target::Schedule]
+        );
+    }
+
+    #[test]
+    fn bare_colon() {
+        let skills = vec![skill("device", "Read device status.")];
+        let route = parse("route: device:", &skills, &[]).expect("should parse");
+        assert_eq!(route.targets, vec![Target::Skill("device".to_string())]);
+    }
+
+    #[test]
+    fn youtube_colon_no_space() {
+        let route =
+            parse("route: youtube:play arijit singh", &sample_skills(), &[]).expect("should parse");
+        assert_eq!(route.targets, vec![Target::Skill("youtube".to_string())]);
     }
 
     #[test]
