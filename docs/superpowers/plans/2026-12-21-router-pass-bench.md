@@ -38,3 +38,39 @@ Right 16, partly 4, wrong 4 (of 24). Warm router: median ~1.75 s, range 1.43–3
 5. Unrelated to the router: twice the directions confirm card was approved within ~5 s with no tap. Cause not found; confirm code unchanged from main.
 
 Not run yet: route-only output (no `ask:`/`why:`), "two" follow-up, two-skill request with a message (needs a Cancel tap), typed chat.
+
+# Run 3: route-only router (commit 0c9e819)
+
+| Request | Route | Outcome | Router ms |
+|---|---|---|---|
+| hello | notes | ✓ greeting | 15086 (cold) |
+| what is 2 plus 2 | research | ✓ 4 | 705 |
+| what is the capital of France | research | ✓ | 752 |
+| search Arijit Singh on Spotify | youtube | ✗ searched YouTube | 758 |
+| search arijit singh songs on youtube | youtube | ✓ | 1796 |
+| two | youtube (`youtube, search`, `search` dropped) | ✓ played item 2 | 777 |
+| play arijit singh | youtube | ✓ | 943 |
+| search the news about India | research | route ✓, search found nothing | 1133 |
+| what is the weather in Delhi | web | route ✓, search found nothing | 746 |
+| set a timer for 10 seconds | alarms_timers | ✓ | 1083 |
+| turn on the flashlight | device | ✗ (flashlight is in phone_settings) | 1798 |
+| turn off the flashlight | device | ✗ | 1008 |
+| open camera | device | ✓ | 999 |
+| how much battery do I have | device | ✓ | 1652 |
+| what is on my calendar today | calendar | ✓ | 1135 |
+| show my notes | notes | ✓ | 986 |
+| what are my unread notifications | device,gmail | ~ no notification access | 978 |
+| find my latest screenshot | find_my_file | ✓ | 1930 |
+| pause the music | media | ✓ | 823 |
+| tell me a joke | notes | ✓ told a joke anyway | 859 |
+| what time is it | alarms_timers | ✓ told the time | 823 |
+| remind me to stretch in 2 hours | alarms_timers | ✓ | 830 |
+| every day at 8 am tell me the weather | `route: 1 targets` → chat | ✗ not scheduled | 950 |
+
+Outcome right 18 of 23, route exactly right ~14 of 23. Warm router median ~0.95 s (run 2: ~2 s).
+
+## Findings
+1. Route-only halves router time and stops bad rewrites; "two" now works.
+2. Still copies the placeholder (`route: 1 targets` from `<1-2 targets>`).
+3. A named app with no skill (Spotify) still goes to the nearest skill.
+4. Overlapping skill descriptions confuse a 2B model: device vs phone_settings (flashlight), research vs web.
