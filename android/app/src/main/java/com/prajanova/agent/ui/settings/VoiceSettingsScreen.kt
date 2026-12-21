@@ -32,32 +32,38 @@ import com.prajanova.agent.core.MAX_VOICE_SPEED
 import com.prajanova.agent.core.MIN_VOICE_SPEED
 import com.prajanova.agent.core.SettingsRepository
 import com.prajanova.agent.ui.design.GlassIcons
+import com.prajanova.agent.ui.design.NovaColors
+import com.prajanova.agent.ui.design.NovaType
+import com.prajanova.agent.ui.models.ModelDownloadProgress
+import com.prajanova.agent.ui.models.ModelsHeader
+import com.prajanova.agent.ui.models.ModelsScaffold
 import com.prajanova.agent.ui.models.NovaButtonStyle
+import com.prajanova.agent.ui.models.NovaDialog
 import com.prajanova.agent.ui.models.NovaDivider
 import com.prajanova.agent.ui.models.NovaPillButton
 import com.prajanova.agent.ui.models.NovaSlider
-import com.prajanova.agent.ui.models.ModelsHeader
-import com.prajanova.agent.ui.models.ModelsScaffold
-import com.prajanova.agent.ui.design.NovaColors
-import com.prajanova.agent.ui.design.NovaType
-import com.prajanova.agent.voice.tts.PocketVoices
+import com.prajanova.agent.voice.ListenSensitivity
+import com.prajanova.agent.voice.VoicePacing
+import com.prajanova.agent.voice.models.PackState
+import com.prajanova.agent.voice.tts.SupertonicVoices
 import java.util.Locale
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
-import com.prajanova.agent.voice.ListenSensitivity
-import com.prajanova.agent.voice.VoicePacing
 
 @Composable
 internal fun VoiceSettingsScreen(
     settings: LauncherSettings,
     repo: SettingsRepository,
+    packState: PackState = PackState.Missing,
+    onDownloadPack: () -> Unit = {},
+    onDeletePack: () -> Unit = {},
     onPreviewVoice: suspend (LauncherSettings) -> Unit,
     onBack: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     var voiceMenuOpen by remember { mutableStateOf(false) }
-    val selectedVoiceIndex = settings.voiceSpeakerId.coerceIn(0, PocketVoices.ids.lastIndex)
-    val selectedVoice = PocketVoices.byId(selectedVoiceIndex)
+    var confirmRemovePack by remember { mutableStateOf(false) }
+    val selectedVoiceIndex = SupertonicVoices.clamp(settings.voiceSpeakerId)
 
     ModelsScaffold {
         ModelsHeader(title = "Voice settings", onBack = onBack)
@@ -71,6 +77,14 @@ internal fun VoiceSettingsScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             SettingsCard {
+                VoicePackRow(
+                    packState = packState,
+                    onDownload = onDownloadPack,
+                    onRequestRemove = { confirmRemovePack = true },
+                )
+            }
+
+            SettingsCard {
                 SettingsToggleRow(
                     label = "Speak replies",
                     checked = settings.voiceReply,
@@ -78,21 +92,9 @@ internal fun VoiceSettingsScreen(
                 )
                 NovaDivider()
                 SettingsToggleRow(
-                    label = "Always speak replies",
-                    checked = settings.voiceAlwaysSpeak,
-                    onCheckedChange = { scope.launch { repo.setVoiceAlwaysSpeak(it) } },
-                )
-                NovaDivider()
-                SettingsToggleRow(
                     label = "Hands-free",
                     checked = settings.voiceHandsFree,
                     onCheckedChange = { scope.launch { repo.setVoiceHandsFree(it) } },
-                )
-                NovaDivider()
-                SettingsToggleRow(
-                    label = "Hindi speech",
-                    checked = settings.voiceHindi,
-                    onCheckedChange = { scope.launch { repo.setVoiceHindi(it) } },
                 )
                 NovaDivider()
                 Box(Modifier.fillMaxWidth()) {
@@ -112,7 +114,7 @@ internal fun VoiceSettingsScreen(
                                 color = NovaColors.onSurface,
                             )
                             Text(
-                                text = PocketVoices.label(selectedVoice),
+                                text = SupertonicVoices.label(selectedVoiceIndex),
                                 style = NovaType.labelSm,
                                 color = NovaColors.onSurfaceVariant,
                             )
@@ -127,9 +129,9 @@ internal fun VoiceSettingsScreen(
                     SettingsRadioMenu(
                         expanded = voiceMenuOpen,
                         onDismiss = { voiceMenuOpen = false },
-                        options = PocketVoices.ids.indices.toList(),
+                        options = SupertonicVoices.indices,
                         selected = selectedVoiceIndex,
-                        label = { PocketVoices.label(PocketVoices.byId(it)) },
+                        label = { SupertonicVoices.label(it) },
                         onSelect = { index -> scope.launch { repo.setVoiceSpeakerId(index) } },
                     )
                 }
@@ -170,6 +172,108 @@ internal fun VoiceSettingsScreen(
                     onCheckedChange = { scope.launch { repo.setVoiceNoiseReduction(it) } },
                 )
             }
+        }
+    }
+
+    if (confirmRemovePack) {
+        NovaDialog(
+            title = "Remove voice pack?",
+            message = "You can download it again later.",
+            onDismiss = { confirmRemovePack = false },
+            dismissText = "Cancel",
+            confirmText = "Remove",
+            onConfirm = {
+                confirmRemovePack = false
+                onDeletePack()
+            },
+            destructiveConfirm = true,
+        )
+    }
+}
+
+@Composable
+private fun VoicePackRow(
+    packState: PackState,
+    onDownload: () -> Unit,
+    onRequestRemove: () -> Unit,
+) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "Voice pack",
+                    style = NovaType.bodyMd,
+                    color = NovaColors.onSurface,
+                )
+                when (packState) {
+                    PackState.Missing, PackState.UpdateAvailable -> Text(
+                        text = "Offline speech and voice (≈ 245 MB)",
+                        style = NovaType.labelSm,
+                        color = NovaColors.onSurfaceVariant,
+                    )
+                    is PackState.Downloading -> {
+                        val pct = if (packState.total > 0L) {
+                            ((packState.bytes * 100L) / packState.total).toInt().coerceIn(0, 100)
+                        } else {
+                            null
+                        }
+                        Text(
+                            text = if (pct != null) "Downloading… $pct%" else "Downloading…",
+                            style = NovaType.labelSm.copy(fontFeatureSettings = "tnum"),
+                            color = NovaColors.onSurfaceVariant,
+                        )
+                    }
+                    PackState.Ready -> Text(
+                        text = "Ready",
+                        style = NovaType.labelSm,
+                        color = NovaColors.accent,
+                    )
+                    is PackState.Failed -> Text(
+                        text = packState.reason.userMessage(),
+                        style = NovaType.labelSm,
+                        color = NovaColors.destructive,
+                    )
+                }
+            }
+
+            when (packState) {
+                PackState.Missing, PackState.UpdateAvailable -> NovaPillButton(
+                    text = "Download (≈ 245 MB)",
+                    onClick = onDownload,
+                    style = NovaButtonStyle.Primary,
+                    leadingIcon = GlassIcons.Download,
+                )
+                is PackState.Downloading -> Unit
+                PackState.Ready -> NovaPillButton(
+                    text = "Remove",
+                    onClick = onRequestRemove,
+                    style = NovaButtonStyle.DestructiveInCard,
+                    leadingIcon = GlassIcons.Delete,
+                )
+                is PackState.Failed -> NovaPillButton(
+                    text = "Retry",
+                    onClick = onDownload,
+                    style = NovaButtonStyle.Outlined,
+                )
+            }
+        }
+
+        if (packState is PackState.Downloading) {
+            val pct = if (packState.total > 0L) {
+                ((packState.bytes * 100L) / packState.total).toInt().coerceIn(0, 100)
+            } else {
+                null
+            }
+            ModelDownloadProgress(percent = pct)
         }
     }
 }

@@ -122,4 +122,66 @@ class SpeechTextTest {
         assertEquals(true, SpeechText.isHindi("यह Wi-Fi सेटिंग है"))
         assertEquals(false, SpeechText.isHindi("12345"))
     }
+
+    @Test
+    fun opening_shortReplyNotCut() {
+        val op = SpeechText.opening("It is 22 degrees outside. Bring a light jacket.", final = true, maxSentences = 2)
+        assertEquals(listOf("It is 22 degrees outside.", "Bring a light jacket."), op.sentences)
+        assertEquals(false, op.cut)
+    }
+
+    @Test
+    fun opening_stopsAtList() {
+        val md = "Here are three spots.\n- Cafe One\n- Cafe Two\n- Cafe Three"
+        val op = SpeechText.opening(md, final = true, maxSentences = 2)
+        assertEquals(listOf("Here are three spots."), op.sentences)
+        assertEquals(true, op.cut)
+    }
+
+    @Test
+    fun opening_replyStartingWithListIsEmptyAndCut() {
+        val md = "- First item\n- Second item"
+        val op = SpeechText.opening(md, final = true, maxSentences = 2)
+        assertEquals(emptyList<String>(), op.sentences)
+        assertEquals(true, op.cut)
+    }
+
+    @Test
+    fun opening_capsAtMaxSentences() {
+        val text = "One. Two. Three. Four."
+        val op = SpeechText.opening(text, final = true, maxSentences = 2)
+        assertEquals(listOf("One.", "Two."), op.sentences)
+        assertEquals(true, op.cut)
+    }
+
+    @Test
+    fun opening_streamingHoldsUnfinishedAndStopsAtCodeFence() {
+        val partial = SpeechText.opening("Here is the fix.\n```kotlin\nval x = 1", final = false, maxSentences = 2)
+        assertEquals(listOf("Here is the fix."), partial.sentences)
+        assertEquals(true, partial.cut)
+    }
+
+    @Test
+    fun splitFirst_leavesShortSentenceWhole() {
+        val s = "It is twenty two degrees outside."
+        assertEquals(listOf(s), SpeechText.splitFirst(s, maxChars = 60))
+    }
+
+    @Test
+    fun splitFirst_splitsLongSentenceAtComma() {
+        val s = "I checked your calendar for tomorrow, and you have three meetings before lunch."
+        assertEquals(
+            listOf("I checked your calendar for tomorrow,", "and you have three meetings before lunch."),
+            SpeechText.splitFirst(s, maxChars = 60),
+        )
+    }
+
+    @Test
+    fun splitFirst_fallsBackToWordBoundaryWithoutComma() {
+        val s = "The weather forecast calls for sunny skies across the entire valley all afternoon."
+        val parts = SpeechText.splitFirst(s, maxChars = 50)
+        assertEquals(2, parts.size)
+        assertEquals(true, parts[0].length <= 50)
+        assertEquals(s, parts.joinToString(" "))
+    }
 }

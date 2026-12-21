@@ -26,7 +26,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 
 /**
- * Speaks replies for [VoiceController]: bridges a reply stream into Pocket TTS or the system fallback, one
+ * Speaks replies for [VoiceController]: bridges a reply stream into Supertonic TTS or the system fallback, one
  * speak turn at a time, and watches the mic while speaking so the user can talk over it (barge-in).
  */
 internal class Speaker(
@@ -133,7 +133,13 @@ internal class Speaker(
 
     fun speakNotice(mySession: Long, text: String, preferFallback: Boolean) {
         if (c.sessionId != mySession || !c.inForeground) return
-        startSpeakTurn(turnId = -1L, textFlow = flowOf(text), allowHandsFree = false, preferFallback = preferFallback)
+        startSpeakTurn(
+            turnId = -1L,
+            textFlow = flowOf(text),
+            allowHandsFree = false,
+            preferFallback = preferFallback,
+            openingOnly = false,
+        )
     }
 
     fun startSpeakTurn(
@@ -141,9 +147,10 @@ internal class Speaker(
         textFlow: Flow<String>,
         allowHandsFree: Boolean,
         preferFallback: Boolean = false,
-        maxSentences: Int = if (c._talkMode.value) VoiceController.TALK_MAX_SENTENCES else VoiceController.SINGLE_MAX_SENTENCES,
+        maxSentences: Int = VoiceController.VOICE_MAX_SENTENCES,
         maxSeconds: Float = if (c._talkMode.value) VoiceController.TALK_MAX_SECONDS else VoiceController.SINGLE_MAX_SECONDS,
         allowBargeIn: Boolean = true,
+        openingOnly: Boolean = true,
     ): Job {
         c.listener.stopListeningNow()
         val prevSpeak = speakJob
@@ -181,10 +188,10 @@ internal class Speaker(
 
                 val settings = c.host?.currentSettings() ?: LauncherSettings()
 
-                val pocketReadyDir = if (preferFallback) null else models.ready(VoiceModelId.TTS_POCKET_EN)
-                if (pocketReadyDir != null) {
+                val ttsReadyDir = if (preferFallback) null else models.ready(VoiceModelId.TTS_SUPERTONIC_EN)
+                if (ttsReadyDir != null) {
                     val speechPlayer = engines.ensurePlayer(
-                        pocketReadyDir,
+                        ttsReadyDir,
                         settings.voiceSpeakerId,
                         settings.voiceSpeed,
                         VoicePacing.fromName(settings.voicePacing).gapMs,
@@ -212,6 +219,9 @@ internal class Speaker(
                         trackedFlow,
                         maxSentences = maxSentences,
                         maxSeconds = maxSeconds,
+                        openingOnly = openingOnly,
+                        moreLine = VoiceController.MORE_ON_SCREEN,
+                        allLine = VoiceController.ALL_ON_SCREEN,
                     )
                     playWatcherJob.cancel()
                     levelWatcherJob.cancel()
@@ -225,7 +235,7 @@ internal class Speaker(
                     if (c.sessionId != mySession) return@launch
                     if (result.moreOnScreen && turnId > 0L) c.host?.markMoreOnScreen(turnId)
                     if (result.error != null) {
-                        if (result.error is TtsModelException) engines.releasePocket()
+                        if (result.error is TtsModelException) engines.releaseTts()
                         c._message.value = result.error.message
                     }
                     c.finishSpeaking(mySession, gotText, allowHandsFree)
@@ -238,13 +248,29 @@ internal class Speaker(
                         c.finishSpeaking(mySession, gotText = false, allowHandsFree = false)
                         return@launch
                     }
-                    val sentences = SpeechText.sentences(full)
-                    if (sentences.isEmpty()) {
-                        c.finishSpeaking(mySession, gotText = false, allowHandsFree = false)
-                        return@launch
+                    val toSpeak: String
+                    val moreOnScreen: Boolean
+                    if (openingOnly) {
+                        val opening = SpeechText.opening(full, final = true, maxSentences = maxSentences)
+                        if (opening.sentences.isEmpty() && !opening.cut) {
+                            c.finishSpeaking(mySession, gotText = false, allowHandsFree = false)
+                            return@launch
+                        }
+                        toSpeak = when {
+                            opening.sentences.isEmpty() -> VoiceController.ALL_ON_SCREEN
+                            opening.cut -> (opening.sentences + VoiceController.MORE_ON_SCREEN).joinToString(" ")
+                            else -> opening.sentences.joinToString(" ")
+                        }
+                        moreOnScreen = opening.cut
+                    } else {
+                        val sentences = SpeechText.sentences(full)
+                        if (sentences.isEmpty()) {
+                            c.finishSpeaking(mySession, gotText = false, allowHandsFree = false)
+                            return@launch
+                        }
+                        toSpeak = sentences.take(maxSentences).joinToString(" ")
+                        moreOnScreen = sentences.size > maxSentences
                     }
-                    val toSpeak = sentences.take(maxSentences).joinToString(" ")
-                    val moreOnScreen = sentences.size > maxSentences
                     playWatcherJob = launch {
                         fallback.state.map { it.speaking }.distinctUntilChanged().collect { playing ->
                             if (playing && c.sessionId == mySession && c.inForeground) {

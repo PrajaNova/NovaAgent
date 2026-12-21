@@ -52,6 +52,8 @@ import com.prajanova.agent.ui.settings.ScheduledTaskScreen
 import com.prajanova.agent.ui.settings.SettingsScreen
 import com.prajanova.agent.ui.settings.TurnOnScreenControlScreen
 import com.prajanova.agent.ui.settings.VoiceSettingsScreen
+import com.prajanova.agent.ui.settings.VoiceSetupScreen
+import com.prajanova.agent.voice.models.PackState
 import com.prajanova.agent.ui.settings.openAccessibilitySettings
 import com.prajanova.agent.ui.settings.openDndAccessSettings
 import com.prajanova.agent.ui.settings.openNotificationListenerSettings
@@ -101,6 +103,7 @@ class MainActivity : ComponentActivity() {
             var backStack by rememberSaveable(stateSaver = BackStackSaver) { mutableStateOf(emptyList<AppRoute>()) }
             var customiseTab by rememberSaveable { mutableStateOf(CustomiseTab.Connectors) }
             var openSidebarOnHome by rememberSaveable { mutableStateOf(false) }
+            var voiceSetupDismissed by rememberSaveable { mutableStateOf(false) }
 
             fun push(route: AppRoute) {
                 openSidebarOnHome = false
@@ -192,12 +195,30 @@ class MainActivity : ComponentActivity() {
                                 onSave = { AppGraph.setBrainOptions(route.modelId, it) },
                                 onBack = ::pop,
                             )
-                            AppRoute.VoiceSettings -> VoiceSettingsScreen(
-                                settings = state.settings,
-                                repo = AppGraph.settingsRepository,
-                                onPreviewVoice = { s -> AppGraph.voiceController.previewVoice(s) },
-                                onBack = ::pop,
-                            )
+                            AppRoute.VoiceSettings -> {
+                                val packState by AppGraph.modelManager.pack.collectAsState()
+                                VoiceSettingsScreen(
+                                    settings = state.settings,
+                                    repo = AppGraph.settingsRepository,
+                                    packState = packState,
+                                    onDownloadPack = { lifecycleScope.launch { AppGraph.modelManager.downloadPack() } },
+                                    onDeletePack = { lifecycleScope.launch { AppGraph.modelManager.deletePack() } },
+                                    onPreviewVoice = { s -> AppGraph.voiceController.previewVoice(s) },
+                                    onBack = ::pop,
+                                )
+                            }
+                            AppRoute.VoiceSetup -> {
+                                val packState by AppGraph.modelManager.pack.collectAsState()
+                                VoiceSetupScreen(
+                                    packState = packState,
+                                    onDownload = { lifecycleScope.launch { AppGraph.modelManager.downloadPack() } },
+                                    onReady = ::pop,
+                                    onNotNow = {
+                                        voiceSetupDismissed = true
+                                        pop()
+                                    },
+                                )
+                            }
                             AppRoute.Memory -> MemoryScreen(
                                 memory = AppGraph.memory,
                                 onBack = ::pop,
@@ -244,6 +265,8 @@ class MainActivity : ComponentActivity() {
                                 settings = state.settings,
                                 voiceProvider = { AppGraph.voiceController },
                                 voiceIfCreated = AppGraph::voiceControllerIfCreated,
+                                isVoicePackReady = { voiceSetupDismissed || AppGraph.modelManager.pack.value is PackState.Ready },
+                                onNeedVoiceSetup = { push(AppRoute.VoiceSetup) },
                                 onOpenSettings = { push(AppRoute.Settings) },
                                 onOpenModelSettings = { id -> push(AppRoute.ModelSettings(id)) },
                                 onOpenLibrary = { push(AppRoute.Library) },
@@ -341,6 +364,7 @@ private sealed interface AppRoute {
     data object ConnectLocalLlm : AppRoute
     data class ModelSettings(val modelId: String) : AppRoute
     data object VoiceSettings : AppRoute
+    data object VoiceSetup : AppRoute
     data object Memory : AppRoute
     data object PhoneControls : AppRoute
     data object Licenses : AppRoute
@@ -361,6 +385,7 @@ private val BackStackSaver = listSaver<List<AppRoute>, String>(
                 AppRoute.ConnectLocalLlm -> "connect_local_llm"
                 is AppRoute.ModelSettings -> "model_settings:${route.modelId}"
                 AppRoute.VoiceSettings -> "voice"
+                AppRoute.VoiceSetup -> "voice_setup"
                 AppRoute.Memory -> "memory"
                 AppRoute.PhoneControls -> "phone_controls"
                 AppRoute.Licenses -> "licenses"
@@ -381,6 +406,7 @@ private val BackStackSaver = listSaver<List<AppRoute>, String>(
                 entry == "connect_local_llm" -> AppRoute.ConnectLocalLlm
                 entry.startsWith("model_settings:") -> AppRoute.ModelSettings(entry.substringAfter(':'))
                 entry == "voice" -> AppRoute.VoiceSettings
+                entry == "voice_setup" -> AppRoute.VoiceSetup
                 entry == "memory" -> AppRoute.Memory
                 entry == "phone_controls" -> AppRoute.PhoneControls
                 entry == "licenses" -> AppRoute.Licenses

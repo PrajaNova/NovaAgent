@@ -73,6 +73,9 @@ class SpeechPlayer(
     private inner class Session(
         private val maxSentences: Int,
         private val maxSeconds: Float,
+        private val openingOnly: Boolean = false,
+        private val moreLine: String? = null,
+        private val allLine: String? = null,
     ) {
         @Volatile var stopped = false
         @Volatile var epoch = -1
@@ -106,6 +109,23 @@ class SpeechPlayer(
             var pushed = 0
             fun process(final: Boolean) {
                 val text = buffer.toString()
+                if (openingOnly) {
+                    val op = SpeechText.opening(text, final, maxSentences)
+                    while (pushed < op.sentences.size) {
+                        if (timeCapped.get()) {
+                            more.set(true)
+                            throw Done()
+                        }
+                        out.trySend(op.sentences[pushed++])
+                    }
+                    if (op.cut) {
+                        more.set(true)
+                        val line = if (pushed == 0) allLine else moreLine
+                        if (line != null && !timeCapped.get()) out.trySend(line)
+                        throw Done()
+                    }
+                    return
+                }
                 val done = SpeechText.completed(text, final)
                 while (pushed < done.size) {
                     if (pushed >= maxSentences || timeCapped.get()) {
@@ -135,6 +155,7 @@ class SpeechPlayer(
         private suspend fun synthesize(sentences: Channel<String>, audio: Channel<Chunk>) {
             var seconds = 0.0
             var spokeAny = false
+            var isFirst = true
             try {
                 for (sentence in sentences) {
                     if (stopped) break
@@ -143,6 +164,8 @@ class SpeechPlayer(
                         break
                     }
                     val lang = if (SpeechText.isHindi(sentence)) SpeechLang.HI else SpeechLang.EN
+                    val parts = if (isFirst && lang == SpeechLang.EN) SpeechText.splitFirst(sentence) else listOf(sentence)
+                    isFirst = false
                     try {
                         val engine = engines(lang)
                         // Let the reply breathe: a silent gap between sentences. It is not counted toward the
@@ -152,24 +175,27 @@ class SpeechPlayer(
                             if (gapSamples > 0) audio.trySend(Chunk(FloatArray(gapSamples), engine.sampleRate, silent = true))
                         }
                         spokeAny = true
-                        engine.synth(sentence) { chunk ->
-                            if (stopped) return@synth false
-                            val rate = engine.sampleRate
-                            val room = ((maxSeconds - seconds) * rate).toLong()
-                            if (room <= 0) {
-                                timeCapped.set(true)
-                                more.set(true)
-                                return@synth false
-                            }
-                            val out = if (chunk.size > room) chunk.copyOf(room.toInt()) else chunk
-                            seconds += out.size.toDouble() / rate
-                            audio.trySend(Chunk(out, rate))
-                            if (out.size < chunk.size) {
-                                timeCapped.set(true)
-                                more.set(true)
-                                false
-                            } else {
-                                true
+                        for (part in parts) {
+                            if (stopped || timeCapped.get()) break
+                            engine.synth(part) { chunk ->
+                                if (stopped) return@synth false
+                                val rate = engine.sampleRate
+                                val room = ((maxSeconds - seconds) * rate).toLong()
+                                if (room <= 0) {
+                                    timeCapped.set(true)
+                                    more.set(true)
+                                    return@synth false
+                                }
+                                val out = if (chunk.size > room) chunk.copyOf(room.toInt()) else chunk
+                                seconds += out.size.toDouble() / rate
+                                audio.trySend(Chunk(out, rate))
+                                if (out.size < chunk.size) {
+                                    timeCapped.set(true)
+                                    more.set(true)
+                                    false
+                                } else {
+                                    true
+                                }
                             }
                         }
                     } catch (e: CancellationException) {
@@ -304,6 +330,9 @@ class SpeechPlayer(
         textFlow: Flow<String>,
         maxSentences: Int = this.maxSentences,
         maxSeconds: Float = this.maxSeconds,
+        openingOnly: Boolean = false,
+        moreLine: String? = null,
+        allLine: String? = null,
     ): SpeechResult {
         val ticket = enterSeq.incrementAndGet()
         val stopSnapshot = stopSeq.get()
@@ -313,7 +342,7 @@ class SpeechPlayer(
                 return@withLock SpeechResult(moreOnScreen = true)
             }
             stopCurrent()
-            val s = Session(maxSentences, maxSeconds)
+            val s = Session(maxSentences, maxSeconds, openingOnly, moreLine, allLine)
             current = s
             afterRegister?.invoke()
             synchronized(s) { if (!s.stopped) s.epoch = sink.begin() }

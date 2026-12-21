@@ -4,9 +4,8 @@ package com.prajanova.agent.voice.models
 /** Identifiers for the on-device voice models managed by [ModelManager]. */
 enum class VoiceModelId {
     VAD,
-    ASR_WHISPER_BASE,
-    ASR_WHISPER_SMALL,
-    TTS_POCKET_EN,
+    ASR_MOONSHINE_BASE_EN,
+    TTS_SUPERTONIC_EN,
     /** Not a voice model: finds the right part of a long attached file (Settings → Phone brain). */
     DOC_SEARCH,
 }
@@ -31,10 +30,20 @@ data class VoiceModelSpec(
 
 /** Pinned catalog: voice models from k2-fsa/sherpa-onnx releases and Hugging Face (SHA-256 verified after download). */
 object VoiceModels {
-    val defaults: Set<VoiceModelId> = setOf(
+    /** The three models that make up NovaAgent's voice pack. */
+    val pack: Set<VoiceModelId> = setOf(
         VoiceModelId.VAD,
-        VoiceModelId.ASR_WHISPER_BASE,
-        VoiceModelId.TTS_POCKET_EN,
+        VoiceModelId.ASR_MOONSHINE_BASE_EN,
+        VoiceModelId.TTS_SUPERTONIC_EN,
+    )
+
+    val defaults: Set<VoiceModelId> = pack
+
+    /** Legacy directory names under `filesDir/voice/` from older releases, deleted on startup. */
+    val legacyDirs: Set<String> = setOf(
+        "asr_whisper_base",
+        "asr_whisper_small",
+        "tts_pocket_en",
     )
 
     val all: List<VoiceModelSpec> = listOf(
@@ -48,37 +57,31 @@ object VoiceModels {
             license = "MIT",
         ),
         VoiceModelSpec(
-            id = VoiceModelId.ASR_WHISPER_BASE,
-            url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-base.tar.bz2",
-            sha256 = "911b2083efd7c0dca2ac3b358b75222660dc09fb716d64fbfc417ba6c99ff3de",
+            id = VoiceModelId.ASR_MOONSHINE_BASE_EN,
+            url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-moonshine-base-en-quantized-2026-02-27.tar.bz2",
+            sha256 = "43232c1d13013d37317163baec3135bd771a186a4356f28c889bab453bb0e891",
             archive = true,
             keep = listOf(
-                Regex("""(?:^|/)base-(?:encoder|decoder)\.int8\.onnx$"""),
-                Regex("""(?:^|/)base-tokens\.txt$"""),
+                Regex("""(?:^|/)encoder_model\.ort$"""),
+                Regex("""(?:^|/)decoder_model_merged\.ort$"""),
+                Regex("""(?:^|/)tokens\.txt$"""),
             ),
-            approxBytes = 207_557_382L,
+            approxBytes = 111_266_225L,
             license = "MIT",
         ),
         VoiceModelSpec(
-            id = VoiceModelId.ASR_WHISPER_SMALL,
-            url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-small.tar.bz2",
-            sha256 = "486a46afbb7ba798507190ffe02fea2dd726049af212e774537efac6afb210a6",
+            id = VoiceModelId.TTS_SUPERTONIC_EN,
+            url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/sherpa-onnx-supertonic-3-tts-int8-2026-05-11.tar.bz2",
+            sha256 = "82fa96f91c4ef8abaae3a14a3f4153facf88bed821d1f7331cec2700f432c427",
             archive = true,
             keep = listOf(
-                Regex("""(?:^|/)small-(?:encoder|decoder)\.int8\.onnx$"""),
-                Regex("""(?:^|/)small-tokens\.txt$"""),
+                Regex("""(?:^|/)(?:duration_predictor|text_encoder|vector_estimator|vocoder)\.int8\.onnx$"""),
+                Regex("""(?:^|/)tts\.json$"""),
+                Regex("""(?:^|/)unicode_indexer\.bin$"""),
+                Regex("""(?:^|/)voice\.bin$"""),
             ),
-            approxBytes = 639_387_718L,
-            license = "MIT",
-        ),
-        VoiceModelSpec(
-            id = VoiceModelId.TTS_POCKET_EN,
-            url = "https://huggingface.co/litert-community/pocket-tts/resolve/03f949ec418ccd4d153008f7ef9c58c754cc0616/pocket_tts_en_int8.litertlm",
-            sha256 = "465e0083cd61188772aed76160b07af0dcf59057497d7659f43f3f2b13a174a1",
-            archive = false,
-            keep = listOf(Regex("""pocket_tts_en_int8\.litertlm$""")),
-            approxBytes = 162_766_856L,
-            license = "CC-BY-4.0",
+            approxBytes = 128_774_318L,
+            license = "OpenRAIL-M",
         ),
         VoiceModelSpec(
             id = VoiceModelId.DOC_SEARCH,

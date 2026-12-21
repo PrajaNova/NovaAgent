@@ -17,10 +17,52 @@ object SpeechText {
         "dr", "mr", "mrs", "ms", "st", "vs", "approx", "no", "etc", "e.g", "i.e", "u.s", "prof", "jr", "sr",
     )
 
+    data class Opening(val sentences: List<String>, val cut: Boolean)
+
     private class Parsed(val sentences: List<String>, val inFence: Boolean)
 
     /** Speakable sentences in order, terminators kept, markdown stripped. */
     fun sentences(markdown: String): List<String> = parse(markdown).sentences
+
+    /**
+     * Opening prose before the first list item, table row, code fence or heading, capped at [maxSentences].
+     * [Opening.cut] is true when anything was left unspoken. Non-final buffers hold back the last sentence
+     * unless a structured block has already started.
+     */
+    fun opening(buffer: String, final: Boolean, maxSentences: Int): Opening {
+        val logical = ArrayList<String>()
+        var stoppedAtStructure = false
+        for (raw in buffer.lines()) {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) continue
+            if (
+                trimmed.startsWith("```") ||
+                trimmed.startsWith("~~~") ||
+                trimmed.startsWith("|") ||
+                LIST_ITEM.containsMatchIn(raw) ||
+                HEADING.containsMatchIn(raw)
+            ) {
+                stoppedAtStructure = true
+                break
+            }
+            logical.add(raw)
+        }
+        val all = ArrayList<String>()
+        for (line in logical) splitLine(clean(line), all)
+        val ready = if (final || stoppedAtStructure || all.isEmpty()) {
+            all
+        } else {
+            val last = all.last()
+            val ended = buffer.last() == '\n' || when (last.trimEnd(*CLOSERS.toCharArray()).lastOrNull()) {
+                '!', '?', '।', '॥', '。' -> true
+                else -> false
+            }
+            if (ended) all else all.dropLast(1)
+        }
+        val capped = if (maxSentences <= 0) emptyList() else ready.take(maxSentences)
+        val cut = stoppedAtStructure || all.size > maxSentences
+        return Opening(capped, cut)
+    }
 
     private fun parse(markdown: String): Parsed {
         val logical = ArrayList<String>()
@@ -127,6 +169,49 @@ object SpeechText {
             else -> false
         }
         return if (ended) all else all.dropLast(1)
+    }
+
+    /**
+     * Splits a long opening sentence (> [maxChars]) into two halves so TTS can start speaking the first half
+     * sooner. Prefers a comma, semicolon, colon or dash break; falls back to a word boundary.
+     */
+    fun splitFirst(sentence: String, maxChars: Int = 60): List<String> {
+        val trimmed = sentence.trim()
+        if (trimmed.length <= maxChars || maxChars < 20) return listOf(trimmed)
+        val minHead = (maxChars / 4).coerceAtLeast(12)
+        val minTail = 10
+        val upper = minOf(maxChars, trimmed.length - minTail)
+        if (upper <= minHead) return listOf(trimmed)
+
+        var punctBreak = -1
+        for (i in upper downTo minHead) {
+            val c = trimmed[i]
+            if (c == ',' || c == ';' || c == ':' || c == '—' || c == '–') {
+                val after = i + 1
+                if (after >= trimmed.length || trimmed[after].isWhitespace()) {
+                    punctBreak = after
+                    break
+                }
+            }
+        }
+        val cut = if (punctBreak > 0) {
+            punctBreak
+        } else {
+            var spaceBreak = -1
+            val spaceMin = (maxChars / 2).coerceAtLeast(minHead)
+            for (i in upper downTo spaceMin) {
+                if (trimmed[i].isWhitespace()) {
+                    spaceBreak = i
+                    break
+                }
+            }
+            spaceBreak
+        }
+        if (cut <= 0) return listOf(trimmed)
+        val first = trimmed.substring(0, cut).trim()
+        val second = trimmed.substring(cut).trim()
+        if (first.isEmpty() || second.isEmpty()) return listOf(trimmed)
+        return listOf(first, second)
     }
 
     /** True if more than half of the letters in [sentence] are Devanagari (U+0900..U+097F). */

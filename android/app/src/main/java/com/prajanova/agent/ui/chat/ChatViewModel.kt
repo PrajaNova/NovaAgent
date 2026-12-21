@@ -244,7 +244,7 @@ class ChatViewModel(
 
     override fun currentSettings(): LauncherSettings {
         val s = state.value.settings
-        return if (bubbleActive) s.copy(voiceReply = true, voiceAlwaysSpeak = false, voiceHandsFree = false) else s
+        return if (bubbleActive) s.copy(voiceReply = true, voiceHandsFree = false) else s
     }
 
     override fun speechFlowFor(turnId: Long): Flow<String>? = voice.speechFlowFor(turnId)

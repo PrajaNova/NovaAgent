@@ -50,9 +50,8 @@ object VoiceSettings {
     ): List<VoiceModelRow> = catalog.map { spec ->
         val (title, subtitle) = when (spec.id) {
             VoiceModelId.VAD -> "Voice activity detection" to "Silero VAD · Default"
-            VoiceModelId.ASR_WHISPER_BASE -> "Speech recognition" to "Whisper base · Default"
-            VoiceModelId.ASR_WHISPER_SMALL -> "Better Hindi recognition" to "Whisper small · Optional"
-            VoiceModelId.TTS_POCKET_EN -> "English voice" to "Pocket TTS · Default"
+            VoiceModelId.ASR_MOONSHINE_BASE_EN -> "Speech recognition" to "Moonshine base · Default"
+            VoiceModelId.TTS_SUPERTONIC_EN -> "English voice" to "Supertonic 3 · Default"
             VoiceModelId.DOC_SEARCH -> "Search in long files" to "EmbeddingGemma 2 · Optional"
         }
         VoiceModelRow(
@@ -102,13 +101,11 @@ object VoiceSettings {
     fun licenses(catalog: List<VoiceModelSpec>): List<VoiceLicenseItem> = buildList {
         add(VoiceLicenseItem("sherpa-onnx", "Apache-2.0", "On-device speech runtime (k2-fsa)"))
         add(VoiceLicenseItem("ONNX Runtime", "MIT", "Neural network inference engine"))
-        add(VoiceLicenseItem("MediaPipe Tasks", "Apache-2.0", "Text-to-speech runtime (Google)"))
         for (spec in catalog) {
             val (name, detail) = when (spec.id) {
                 VoiceModelId.VAD -> "Silero VAD" to "Voice activity detection model"
-                VoiceModelId.ASR_WHISPER_BASE -> "OpenAI Whisper (base)" to "Multilingual speech recognition"
-                VoiceModelId.ASR_WHISPER_SMALL -> "OpenAI Whisper (small)" to "Optional larger speech recognition"
-                VoiceModelId.TTS_POCKET_EN -> "Pocket TTS (Kyutai)" to "English text-to-speech model, converted to LiteRT"
+                VoiceModelId.ASR_MOONSHINE_BASE_EN -> "Moonshine (base, en)" to "English speech recognition"
+                VoiceModelId.TTS_SUPERTONIC_EN -> "Supertonic 3" to "English text-to-speech model"
                 VoiceModelId.DOC_SEARCH -> "EmbeddingGemma 2 Text 270M" to "Finds the right part of long attached files"
             }
             add(VoiceLicenseItem(name, spec.license, detail))

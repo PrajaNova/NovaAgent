@@ -419,6 +419,7 @@ fn build_request(ctx: &TurnCtx<'_>, state: &TurnState, history: &[LlmTurn]) -> L
         &state.active_skills,
         &ctx.known.facts,
         &ctx.known.summary,
+        matches!(ctx.config.source, TurnSource::Voice | TurnSource::Bubble),
     );
     let temperature = if state.repair_retry {
         ctx.opts.temperature.min(TOOL_CALL_MAX_TEMPERATURE)
@@ -1194,6 +1195,7 @@ fn fits_with(
             active,
             &known.facts,
             &known.summary,
+            matches!(config.source, TurnSource::Voice | TurnSource::Bubble),
         )),
         history: Vec::new(),
         user: String::new(),
@@ -2720,6 +2722,7 @@ mod tests {
                 &active,
                 &known.facts,
                 &known.summary,
+                matches!(cfg.source, TurnSource::Voice | TurnSource::Bubble),
             )),
             history: Vec::new(),
             user: String::new(),
