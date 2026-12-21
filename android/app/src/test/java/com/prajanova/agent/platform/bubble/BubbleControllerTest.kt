@@ -14,7 +14,7 @@ import com.prajanova.agent.host.phone.ContactOption
 import com.prajanova.agent.host.phone.PreparedStep
 import com.prajanova.agent.host.phone.ScreenControl
 import com.prajanova.agent.host.phone.ScreenNode
-import com.prajanova.agent.host.phone.ScreenOutline
+import com.prajanova.agent.host.phone.ScreenReader
 import com.prajanova.agent.host.phone.StepExecutor
 import com.prajanova.agent.platform.accessibility.ScreenTask
 import com.prajanova.agent.platform.apps.AppEntry
@@ -435,7 +435,7 @@ class BubbleControllerTest {
         val pressed = ArrayList<String>()
         val screen = object : ScreenControl {
             override fun enabled() = true
-            override fun read(maxLines: Int) = ScreenOutline.build(
+            override fun read(maxLines: Int) = ScreenReader.build(
                 "com.google.android.youtube",
                 ScreenNode(children = listOf(ScreenNode(text = "Feed", scrollable = true))),
                 maxLines,

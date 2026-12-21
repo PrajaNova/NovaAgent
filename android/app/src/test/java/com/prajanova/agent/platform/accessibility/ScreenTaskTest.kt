@@ -2,7 +2,7 @@ package com.prajanova.agent.platform.accessibility
 
 import com.prajanova.agent.host.phone.ScreenControl
 import com.prajanova.agent.host.phone.ScreenNode
-import com.prajanova.agent.host.phone.ScreenOutline
+import com.prajanova.agent.host.phone.ScreenReader
 import com.prajanova.agent.host.phone.ScreenReading
 import com.prajanova.agent.platform.apps.AppEntry
 import com.prajanova.agent.core.LlmError
@@ -27,7 +27,7 @@ class ScreenTaskTest {
         val log = mutableListOf<String>()
         private var last: ScreenReading.Outline? = null
         override fun enabled() = true
-        override fun read(maxLines: Int) = ScreenOutline.build(pkg, ScreenNode(children = nodes), maxLines).also { last = it as? ScreenReading.Outline }
+        override fun read(maxLines: Int) = ScreenReader.build(pkg, ScreenNode(children = nodes), maxLines).also { last = it as? ScreenReading.Outline }
         override fun tap(id: Int): Boolean {
             val name = last!!.lines.first { it.id == id }.name
             log += "tap $name"
@@ -78,7 +78,7 @@ class ScreenTaskTest {
         assertEquals("It shows 5.\nSteps in Calculator: tapped \"5\".", run(app, tap(2), finish("It shows 5.")))
         assertEquals(listOf("tap 5", "home"), app.log)
         assertTrue(cards.isEmpty())
-        assertTrue(requests[1].user, requests[1].user.contains("1. input \"5\""))
+        assertTrue(requests[1].user, requests[1].user.contains("[1] (INPUT) 5"))
     }
 
     @Test fun aTapThatChangesNothingIsNeverReportedAsDone() = runTest {
@@ -125,7 +125,7 @@ class ScreenTaskTest {
 
     @Test fun somethingThatIsNotAButtonIsRefusedWithoutACard() = runTest {
         val app = FakeApp(listOf(ScreenNode(scrollable = true), ScreenNode(text = "Delete history"), button("5")))
-        run(app, tap(1), tap(2), finish("ok"))
+        run(app, tap(1), finish("ok"))
         assertTrue(cards.isEmpty())
         assertEquals(listOf("home"), app.log)
         assertTrue(requests[1].user, requests[1].user.contains("can't be tapped"))
@@ -170,7 +170,7 @@ class ScreenTaskTest {
     }
 
     @Test fun unlabelledAndUnreadableButtonsAndRiskyRowsAsk() {
-        fun asks(n: ScreenNode) = ScreenTask.needsApproval((ScreenOutline.build(PKG, n) as ScreenReading.Outline).lines.first())
+        fun asks(n: ScreenNode) = ScreenTask.needsApproval((ScreenReader.build(PKG, n) as ScreenReading.Outline).lines.first())
         assertTrue(asks(button(null)))
         assertTrue(asks(button("भेजें")))
         assertTrue(asks(ScreenNode(clickable = true, children = listOf(ScreenNode(text = "Delete")))))

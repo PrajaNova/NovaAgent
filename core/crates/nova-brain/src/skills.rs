@@ -93,7 +93,7 @@ fn trigger_regex(trigger: &str) -> Option<Regex> {
     Some(re)
 }
 
-/// Returns up to `MAX_ACTIVE_SKILLS` skills whose trigger appears in `text` as a whole word or phrase (any case), ordered by earliest matching trigger position in `text` (ties in catalog order).
+/// Returns up to `MAX_ACTIVE_SKILLS` skills whose trigger appears in `text` as a whole word or phrase (any case), ordered by earliest matching trigger position in `text` (ties in catalog order). Drops `web` when another matched skill's own name appears in `text`.
 pub fn for_request<'a>(skills: &'a [Skill], text: &str) -> Vec<&'a Skill> {
     let t = text.to_lowercase();
     let mut matched: Vec<(usize, usize, &'a Skill)> = skills
@@ -110,6 +110,11 @@ pub fn for_request<'a>(skills: &'a [Skill], text: &str) -> Vec<&'a Skill> {
             Some((earliest, idx, s))
         })
         .collect();
+    if matched.iter().any(|(_, _, s)| {
+        s.id != "web" && trigger_regex(&s.name.to_lowercase()).is_some_and(|re| re.is_match(&t))
+    }) {
+        matched.retain(|(_, _, s)| s.id != "web");
+    }
     matched.sort_by_key(|&(pos, idx, _)| (pos, idx));
     matched
         .into_iter()
@@ -384,5 +389,20 @@ mod tests {
         assert!(picks_maps("how long to drive to work"));
         assert!(picks_maps("which bus goes to Changi Airport"));
         assert!(!picks_maps("open camera"));
+    }
+
+    #[test]
+    fn named_app_skill_drops_web_search() {
+        let skills = load_shipped_skills();
+        let ids = |q: &str| -> Vec<String> {
+            for_request(&skills, q)
+                .into_iter()
+                .map(|s| s.id.clone())
+                .collect()
+        };
+
+        assert_eq!(ids("search volleyball song on youtube"), vec!["youtube"]);
+        assert_eq!(ids("search the news"), vec!["web"]);
+        assert_eq!(ids("play arijit songs"), vec!["youtube"]);
     }
 }

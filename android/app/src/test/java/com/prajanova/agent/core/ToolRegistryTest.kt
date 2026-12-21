@@ -8,9 +8,9 @@ import org.junit.Test
 class ToolRegistryTest {
     private val reg = ToolRegistry()
 
-    @Test fun has36Tools() { assertEquals(36, ToolRegistry().specs.size) }
+    @Test fun has40Tools() { assertEquals(40, ToolRegistry().specs.size) }
 
-    @Test fun uniqueToolNames() { assertEquals(36, reg.specs.map { it.name }.toSet().size) }
+    @Test fun uniqueToolNames() { assertEquals(40, reg.specs.map { it.name }.toSet().size) }
 
     @Test fun delegatesValidateAndNormalizeAcrossFfi() {
         assertNull(reg.validate(ToolCall("set_timer", mapOf("seconds" to "600"))))

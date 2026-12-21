@@ -130,6 +130,20 @@ class SpeechTextTest {
     }
 
     @Test
+    fun opening_youtubeSearchSpeaksTopTwoAndSkipsList() {
+        val reply = "Top two: Best Of Arijit Singh 2024, and Another Mix. Which one should I play?\n" +
+            "1. Best Of Arijit Singh 2024 | T-Series\n" +
+            "2. Another Mix\n" +
+            "3. Third Song | Label"
+        val op = SpeechText.opening(reply, final = true, maxSentences = 2)
+        assertEquals(
+            listOf("Top two: Best Of Arijit Singh 2024, and Another Mix.", "Which one should I play?"),
+            op.sentences,
+        )
+        assertEquals(true, op.cut)
+    }
+
+    @Test
     fun opening_replyStartingWithListIsEmptyAndCut() {
         val md = "- First item\n- Second item"
         val op = SpeechText.opening(md, final = true, maxSentences = 2)

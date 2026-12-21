@@ -33,6 +33,7 @@ pub const TOOL_TABLE: &[(&str, ToolClass)] = &[
     ("open_link", ToolClass::Harmless),
     ("add_event", ToolClass::Harmless),
     ("create_file", ToolClass::Harmless),
+    ("play_youtube", ToolClass::Harmless),
     // ReadOnly
     ("open_file", ToolClass::ReadOnly),
     ("skill_read", ToolClass::ReadOnly),
@@ -44,6 +45,8 @@ pub const TOOL_TABLE: &[(&str, ToolClass)] = &[
     ("read_notifications", ToolClass::ReadsUserData),
     ("read_screen", ToolClass::ReadsUserData),
     ("read_calendar", ToolClass::ReadsUserData),
+    ("search_youtube", ToolClass::ReadsUserData),
+    ("read_whatsapp_chat", ToolClass::ReadsUserData),
     // Web
     ("web_search", ToolClass::Web),
     ("fetch_page", ToolClass::Web),
@@ -61,6 +64,7 @@ pub const TOOL_TABLE: &[(&str, ToolClass)] = &[
     ("forget", ToolClass::Outward),
     ("schedule_task", ToolClass::Outward),
     ("screen_confirm", ToolClass::Outward),
+    ("send_whatsapp", ToolClass::Outward),
 ];
 
 /// Looks up a tool's policy class in `TOOL_TABLE`.
@@ -87,13 +91,20 @@ pub fn may_use_hosted(source: TurnSource) -> bool {
 
 /// Decides whether a tool call may run, must ask first, or is refused.
 ///
-/// All sources follow this same table, except `use_app` in an untainted `Bubble` turn:
-/// the spoken bubble command is permission for ordinary taps, typing, and scrolling in the
-/// app in front (risky taps still ask via `screen_confirm`).
+/// All sources follow this same table, with two exceptions:
+/// - `play_youtube` always runs, even in a tainted turn (owner decision, 2026-12-21): it can
+///   only play an item from the list `search_youtube` returned.
+/// - `use_app` in an untainted `Bubble` turn: the spoken bubble command is permission for
+///   ordinary taps, typing, and scrolling in the app in front (risky taps still ask via
+///   `screen_confirm`).
 pub fn decide(tool: &str, ctx: TurnContext) -> Decision {
     let Some(class) = classify_tool(tool) else {
         return Decision::Refuse;
     };
+    // Owner decision (2026-12-21): always run; play_youtube only plays from its own list.
+    if tool == "play_youtube" {
+        return Decision::Run;
+    }
     match class {
         ToolClass::ReadOnly | ToolClass::ReadsUserData => Decision::Run,
         ToolClass::Harmless => {
@@ -309,6 +320,7 @@ mod tests {
             "forget",
             "schedule_task",
             "screen_confirm",
+            "send_whatsapp",
         ] {
             assert_eq!(
                 decide(tool, ctx(false, false, TurnSource::Brain)),
@@ -451,5 +463,45 @@ mod tests {
     #[test]
     fn display_sound_is_harmless() {
         assert_eq!(classify_tool("display_sound"), Some(ToolClass::Harmless));
+    }
+
+    #[test]
+    fn play_youtube_runs_even_when_tainted() {
+        assert_eq!(
+            decide("play_youtube", ctx(true, false, TurnSource::Brain)),
+            Decision::Run
+        );
+        assert_eq!(
+            decide("play_youtube", ctx(true, false, TurnSource::Bubble)),
+            Decision::Run
+        );
+        assert_eq!(
+            decide("play_youtube", ctx(true, true, TurnSource::Brain)),
+            Decision::Run
+        );
+        assert_eq!(
+            decide("play_youtube", ctx(true, true, TurnSource::Bubble)),
+            Decision::Run
+        );
+    }
+
+    #[test]
+    fn search_and_read_taint() {
+        assert!(taints_turn("search_youtube"));
+        assert!(taints_turn("read_whatsapp_chat"));
+        assert!(!taints_turn("play_youtube"));
+    }
+
+    #[test]
+    fn send_whatsapp_always_asks() {
+        for tainted in [false, true] {
+            for source in [TurnSource::Brain, TurnSource::Bubble] {
+                assert_eq!(
+                    decide("send_whatsapp", ctx(tainted, false, source)),
+                    Decision::AskFirst,
+                    "send_whatsapp must ask (tainted={tainted}, source={source:?})"
+                );
+            }
+        }
     }
 }

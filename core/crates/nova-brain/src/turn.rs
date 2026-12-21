@@ -223,17 +223,20 @@ impl TurnBrain {
         let active_skills: Vec<Skill> = if has_schedule_task {
             Vec::new()
         } else {
-            let matched = skills::for_request(&config.skills, &input);
-            let matched = if matched.is_empty() {
-                history
+            let mut matched = skills::for_request(&config.skills, &input);
+            if matched.is_empty() && has_bubble_front_app(&config) {
+                if let Some(app) = config.front_app.as_deref() {
+                    matched = skills::for_request(&config.skills, app);
+                }
+            }
+            if matched.is_empty() {
+                matched = history
                     .iter()
                     .rev()
                     .find(|t| t.from_user)
                     .map(|t| skills::for_request(&config.skills, &t.text))
-                    .unwrap_or_default()
-            } else {
-                matched
-            };
+                    .unwrap_or_default();
+            }
             matched.into_iter().cloned().collect()
         };
         let offered = if active_skills.is_empty() {
@@ -895,6 +898,11 @@ fn execute_validated_call(
 
     if taints_turn(&call.tool) {
         state.mark_tainted(ctx);
+    }
+    if matches!(call.tool.as_str(), "search_youtube" | "play_youtube") {
+        state.say(ctx, &r.text);
+        state.final_event = Some(TurnEvent::Done);
+        return None;
     }
     if call.tool == "skill_read" && !r.is_error {
         let id = call.args.get("id").map(|s| s.trim()).unwrap_or("");
@@ -2510,6 +2518,77 @@ mod tests {
     }
 
     #[test]
+    fn search_youtube_returns_tool_result_directly_and_taints_turn() {
+        let brain = TurnBrain::new();
+        let reply =
+            "Top two: Song A, and Song B. Which one should I play?\n1. Song A | Ch\n2. Song B | Ch";
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc("search_youtube", r#"{"query":"lofi"}"#)]),
+            Ok(vec!["I found a few videos for you.".into()]),
+        ]);
+        let host = FakeHost::new(vec![ToolResult {
+            text: reply.into(),
+            is_error: false,
+            outcome: ToolOutcome::Completed,
+            description: Some("Search YouTube for lofi".into()),
+        }]);
+        let listener = Arc::new(CollectListener::default());
+        let cancel = Arc::new(AtomicBool::new(false));
+
+        brain.run_turn(
+            1,
+            "search youtube for lofi".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::clone(&cancel),
+        );
+
+        assert_eq!(llm.requests.lock().unwrap().len(), 1);
+        let events = listener.events.lock().unwrap();
+        assert_eq!(text_of(&events), reply);
+        assert!(events.contains(&TurnEvent::ReplyTainted));
+        assert_eq!(events.last(), Some(&TurnEvent::Done));
+    }
+
+    #[test]
+    fn play_youtube_error_returns_tool_result_directly_without_taint() {
+        let brain = TurnBrain::new();
+        let err_text = "I couldn't start Song A.";
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc("play_youtube", r#"{"index":1}"#)]),
+            Ok(vec!["I'm playing Song A.".into()]),
+        ]);
+        let host = FakeHost::new(vec![ToolResult {
+            text: err_text.into(),
+            is_error: true,
+            outcome: ToolOutcome::Completed,
+            description: Some("Play Song A".into()),
+        }]);
+        let listener = Arc::new(CollectListener::default());
+        let cancel = Arc::new(AtomicBool::new(false));
+
+        brain.run_turn(
+            1,
+            "play the first one".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::clone(&cancel),
+        );
+
+        assert_eq!(llm.requests.lock().unwrap().len(), 1);
+        let events = listener.events.lock().unwrap();
+        assert_eq!(text_of(&events), err_text);
+        assert!(!events.contains(&TurnEvent::ReplyTainted));
+        assert_eq!(events.last(), Some(&TurnEvent::Done));
+    }
+
+    #[test]
     fn refused_tool_ends_turn_with_code_reply_and_blocks_model_reply() {
         let brain = TurnBrain::new();
         let llm = ScriptedLlm::new(vec![
@@ -2581,6 +2660,89 @@ mod tests {
         assert!(
             offered_names.contains(&"use_app"),
             "expected use_app in {offered_names:?}"
+        );
+    }
+
+    fn whatsapp_skill() -> Skill {
+        Skill {
+            id: "whatsapp".into(),
+            name: "WhatsApp".into(),
+            description: "Read and send WhatsApp messages".into(),
+            tools: vec!["read_whatsapp_chat".into(), "send_whatsapp".into()],
+            body: "Use read_whatsapp_chat or send_whatsapp.".into(),
+            triggers: vec!["whatsapp".into()],
+        }
+    }
+
+    #[test]
+    fn bubble_turn_with_front_app_activates_matching_skill() {
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![Ok(vec!["Checking the chat.".into()])]);
+        let host = FakeHost::new(vec![]);
+        let listener = Arc::new(CollectListener::default());
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut cfg = test_config();
+        cfg.source = TurnSource::Bubble;
+        cfg.front_app = Some("WhatsApp Business".into());
+        cfg.skills = vec![whatsapp_skill()];
+
+        brain.run_turn(
+            1,
+            "What we have discussed in this chat".into(),
+            vec![],
+            cfg,
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::clone(&cancel),
+        );
+
+        let reqs = llm.requests.lock().unwrap();
+        assert_eq!(reqs.len(), 1);
+        let offered_names: Vec<&str> = reqs[0].tools.iter().map(|t| t.name.as_str()).collect();
+        assert!(
+            offered_names.contains(&"read_whatsapp_chat"),
+            "expected read_whatsapp_chat in {offered_names:?}"
+        );
+        assert!(
+            offered_names.contains(&"send_whatsapp"),
+            "expected send_whatsapp in {offered_names:?}"
+        );
+    }
+
+    #[test]
+    fn brain_turn_does_not_use_front_app_for_skill() {
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![Ok(vec!["Not sure.".into()])]);
+        let host = FakeHost::new(vec![]);
+        let listener = Arc::new(CollectListener::default());
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut cfg = test_config();
+        cfg.source = TurnSource::Brain;
+        cfg.front_app = Some("WhatsApp Business".into());
+        cfg.skills = vec![whatsapp_skill()];
+
+        brain.run_turn(
+            1,
+            "What we have discussed in this chat".into(),
+            vec![],
+            cfg,
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::clone(&cancel),
+        );
+
+        let reqs = llm.requests.lock().unwrap();
+        assert_eq!(reqs.len(), 1);
+        let offered_names: Vec<&str> = reqs[0].tools.iter().map(|t| t.name.as_str()).collect();
+        assert!(
+            !offered_names.contains(&"read_whatsapp_chat"),
+            "did not expect read_whatsapp_chat in {offered_names:?}"
+        );
+        assert!(
+            !offered_names.contains(&"send_whatsapp"),
+            "did not expect send_whatsapp in {offered_names:?}"
         );
     }
 

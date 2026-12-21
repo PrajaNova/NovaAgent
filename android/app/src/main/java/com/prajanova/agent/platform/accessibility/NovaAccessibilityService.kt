@@ -1,6 +1,8 @@
 package com.prajanova.agent.platform.accessibility
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.graphics.Path
 import android.graphics.Rect
 import android.os.Bundle
 import android.os.Handler
@@ -9,10 +11,11 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import com.prajanova.agent.app.AppGraph
+import com.prajanova.agent.host.phone.AppScreens
 import com.prajanova.agent.host.phone.OutlineLine
 import com.prajanova.agent.host.phone.ScreenControl
 import com.prajanova.agent.host.phone.ScreenNode
-import com.prajanova.agent.host.phone.ScreenOutline
+import com.prajanova.agent.host.phone.ScreenReader
 import com.prajanova.agent.host.phone.ScreenReading
 import com.prajanova.agent.host.phone.ScreenRect
 import com.prajanova.agent.platform.bubble.BubbleOverlayHandle
@@ -20,7 +23,7 @@ import com.prajanova.agent.platform.bubble.BubbleOverlayHandle
 /**
  * Lets the phone brain read the screen and tap, type and scroll, only when the user turned this service on in
  * Settings → Accessibility. It never acts on its own: every call comes from a tool the user approved.
- * Password fields and the apps in [ScreenOutline.DENIED_PACKAGES] are never read or typed into.
+ * Password fields and the apps in [ScreenReader.DENIED_PACKAGES] are never read or typed into.
  */
 class NovaAccessibilityService : AccessibilityService() {
     private var overlay: BubbleOverlayHandle? = null
@@ -56,7 +59,7 @@ class NovaAccessibilityService : AccessibilityService() {
         val winList = windows
         if (event != null && isOverlayOrImeEvent(event, winList)) return null
         val activePkg = rootInActiveWindow?.packageName?.toString()
-        if (activePkg != null && ScreenOutline.denied(activePkg)) return activePkg
+        if (activePkg != null && ScreenReader.denied(activePkg)) return activePkg
         val topAppPkg = winList
             ?.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
             ?.maxByOrNull { it.layer }
@@ -89,7 +92,14 @@ class NovaAccessibilityService : AccessibilityService() {
         override fun read(maxLines: Int): ScreenReading {
             val s = service ?: return ScreenReading.Empty
             val root = appRoot(s) ?: return ScreenReading.Empty
-            val reading = ScreenOutline.build(root.packageName?.toString().orEmpty(), toNode(root, 0, intArrayOf(0)), maxLines)
+            val pkg = root.packageName?.toString().orEmpty()
+            val reading = ScreenReader.build(
+                pkg,
+                toNode(root, 0, intArrayOf(0)),
+                maxLines,
+                density = s.resources.displayMetrics.density,
+                app = AppScreens.forPkg(pkg),
+            )
             lines = (reading as? ScreenReading.Outline)?.lines.orEmpty()
             return reading
         }
@@ -98,7 +108,14 @@ class NovaAccessibilityService : AccessibilityService() {
             var n = (lines.firstOrNull { it.id == id }?.node?.ref as? AccessibilityNodeInfo) ?: return false
             // The labelled text is often inside the clickable row: climb to the nearest tappable parent.
             while (!n.isClickable) n = n.parent ?: return false
-            return n.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            if (n.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+            val s = service ?: return false
+            val r = Rect().also(n::getBoundsInScreen)
+            val cx = r.exactCenterX()
+            val cy = r.exactCenterY()
+            if (r.isEmpty || cx < 0f || cy < 0f) return false
+            val stroke = GestureDescription.StrokeDescription(Path().apply { moveTo(cx, cy) }, 0L, 50L)
+            return s.dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
         }
 
         override fun type(id: Int, text: String): Boolean {
@@ -180,6 +197,7 @@ class NovaAccessibilityService : AccessibilityService() {
             val kids = if (depth >= MAX_DEPTH) emptyList() else (0 until n.childCount).mapNotNull { i ->
                 if (count[0] >= MAX_NODES) null else n.getChild(i)?.takeIf { it.isVisibleToUser }?.let { toNode(it, depth + 1, count) }
             }
+            val r = Rect().also(n::getBoundsInScreen)
             return ScreenNode(
                 text = n.text?.toString(), desc = n.contentDescription?.toString(), clickable = n.isClickable,
                 editable = n.isEditable, scrollable = n.isScrollable, password = n.isPassword, children = kids, ref = n,
@@ -187,6 +205,8 @@ class NovaAccessibilityService : AccessibilityService() {
                 moreAbove = if (n.isScrollable) AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD in n.actionList else null,
                 moreBelow = if (n.isScrollable) AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD in n.actionList else null,
                 focused = n.isFocused,
+                bounds = ScreenRect(r.left, r.top, r.right, r.bottom),
+                viewId = n.viewIdResourceName,
             )
         }
 
