@@ -522,7 +522,11 @@ pub fn all_specs() -> Vec<ToolSpec> {
         spec(
             "read_whatsapp_chat",
             "Open a WhatsApp chat with a person or group by name and read its last messages.",
-            vec![str_p("chat", "Person or group name", true)],
+            vec![str_p(
+                "chat",
+                "Chat name; leave out to read the chat open on screen",
+                false,
+            )],
             false,
             false,
         ),

@@ -100,29 +100,38 @@ suspend fun openWhatsAppChat(env: ToolEnv, name: String): ChatOpen {
     return ChatOpen.Opened(header, chatScreen)
 }
 
-/** Opens a WhatsApp chat by name and returns its last 10 visible messages. */
+private fun formatChat(wa: WhatsAppScreen, header: String, screen: ScreenReading.Outline): String {
+    val lines = wa.messages(screen).takeLast(MAX_MESSAGES)
+    return if (lines.isEmpty()) ToolTexts.whatsappChatEmpty(header) else "Chat: $header\n" + lines.joinToString("\n")
+}
+
+/** Reads the open WhatsApp chat, or opens one by name, and returns its last 10 visible messages. */
 object ReadWhatsAppChat : AgentTool {
     override val spec = CoreHolder.spec("read_whatsapp_chat")
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
         if (!env.screen.enabled()) return needAccessibility()
-        val chat = call.args.getValue("chat").trim()
-        if (chat.isEmpty()) return PreparedStep.Unavailable(ToolTexts.invalid("chat is empty"))
+        val chat = call.args["chat"]?.trim().orEmpty()
         if (findWhatsApp(env) == null) return PreparedStep.Unavailable(ToolTexts.NO_WHATSAPP)
         return PreparedStep.Ready(ToolTexts.whatsappReadDesc(chat)) {
-            when (val opened = openWhatsAppChat(env, chat)) {
-                is ChatOpen.Opened -> {
-                    val wa = AppScreens.forPkg(opened.screen.pkg) as WhatsAppScreen
-                    val lines = wa.messages(opened.screen).takeLast(MAX_MESSAGES)
-                    if (lines.isEmpty()) {
-                        ToolTexts.whatsappChatEmpty(opened.name)
-                    } else {
-                        "Chat: ${opened.name}\n" + lines.joinToString("\n")
+            if (chat.isEmpty()) {
+                val front = env.screen.frontPackage()
+                if (front != null && front !in WhatsAppScreen.PKGS) return@Ready ToolTexts.WHATSAPP_WHICH_CHAT
+                val screen = env.screen.read() as? ScreenReading.Outline ?: return@Ready ToolTexts.WHATSAPP_WHICH_CHAT
+                val pkg = screen.pkg.ifEmpty { front.orEmpty() }
+                val wa = AppScreens.forPkg(pkg) as? WhatsAppScreen ?: return@Ready ToolTexts.WHATSAPP_WHICH_CHAT
+                val header = wa.header(screen) ?: return@Ready ToolTexts.WHATSAPP_WHICH_CHAT
+                formatChat(wa, header, screen)
+            } else {
+                when (val opened = openWhatsAppChat(env, chat)) {
+                    is ChatOpen.Opened -> {
+                        val wa = AppScreens.forPkg(opened.screen.pkg) as WhatsAppScreen
+                        formatChat(wa, opened.name, opened.screen)
                     }
+                    is ChatOpen.Several -> ToolTexts.whatsappSeveral(opened.names)
+                    ChatOpen.NotFound -> ToolTexts.whatsappNotFound(chat)
+                    is ChatOpen.Failed -> opened.why
                 }
-                is ChatOpen.Several -> ToolTexts.whatsappSeveral(opened.names)
-                ChatOpen.NotFound -> ToolTexts.whatsappNotFound(chat)
-                is ChatOpen.Failed -> opened.why
             }
         }
     }

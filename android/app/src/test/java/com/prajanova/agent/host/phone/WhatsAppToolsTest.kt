@@ -349,6 +349,54 @@ class WhatsAppToolsTest {
         assertTrue(lines.last().contains("msg 14"))
     }
 
+    @Test fun readsTheOpenChatWhenNoNameIsGiven() = runTest {
+        val msgs = (1..14).map { i -> (i % 2 == 0) to "msg $i" }
+        for (pkg in WhatsAppScreen.PKGS) {
+            launched.clear()
+            val screen = FakeWhatsAppScreen(
+                front = pkg,
+                nodes = chatScreenNodes(pkg, "Rahul", msgs),
+            )
+            val e = exec(screen, apps = listOf(waEntry(pkg)))
+            val step = e.prepare(listOf(ToolCall("read_whatsapp_chat", emptyMap())), now).single() as Ready
+            val blankStep = ReadWhatsAppChat.prepare(
+                ToolCall("read_whatsapp_chat", mapOf("chat" to "   ")),
+                execEnv(screen, apps = listOf(waEntry(pkg))),
+                now,
+            ) as Ready
+            for (s in listOf(step, blankStep)) {
+                val lines = e.runAll(listOf(s)).single().lines()
+                assertEquals("Chat: Rahul", lines.first())
+                assertEquals(10, lines.size - 1)
+                assertTrue(lines[1].contains("msg 5"))
+                assertTrue(lines.last().contains("msg 14"))
+            }
+            assertTrue(launched.isEmpty())
+            assertTrue(screen.tappedIds.isEmpty())
+            assertTrue(screen.typed.isEmpty())
+        }
+    }
+
+    @Test fun asksWhichChatWhenNoneIsOpen() = runTest {
+        val otherApp = FakeWhatsAppScreen(
+            front = "com.android.launcher",
+            nodes = listOf(headerNode("com.whatsapp", "Rahul")),
+        )
+        val e1 = exec(otherApp)
+        val s1 = e1.prepare(listOf(ToolCall("read_whatsapp_chat", emptyMap())), now).single() as Ready
+        assertEquals("Which WhatsApp chat?", e1.runAll(listOf(s1)).single())
+
+        val chatList = FakeWhatsAppScreen(
+            front = "com.whatsapp",
+            nodes = listOf(searchBar("com.whatsapp"), chatRow("com.whatsapp", "Mom", 330)),
+        )
+        val e2 = exec(chatList)
+        val s2 = e2.prepare(listOf(ToolCall("read_whatsapp_chat", emptyMap())), now).single() as Ready
+        assertEquals("Which WhatsApp chat?", e2.runAll(listOf(s2)).single())
+        assertTrue(launched.isEmpty())
+        assertTrue(chatList.tappedIds.isEmpty())
+    }
+
     @Test fun sendCardShowsChatAndText() = runTest {
         val pkg = "com.whatsapp"
         val screen = searchFlowScreen(pkg = pkg)
