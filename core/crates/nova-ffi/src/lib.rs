@@ -636,6 +636,7 @@ impl Core {
         .ok()?;
         let raw = sink.take();
         nova_brain::router::parse(&raw, &sk, &app_items)
+            .map(|r| nova_brain::router::apply_named_app(r, &input, &sk, &app_items))
             .map(|r| r.targets.into_iter().map(|t| t.to_wire()).collect())
     }
 }

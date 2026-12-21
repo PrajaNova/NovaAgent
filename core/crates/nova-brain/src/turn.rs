@@ -287,6 +287,7 @@ impl TurnBrain {
             Ok(()) => {
                 let apps = host.apps();
                 router::parse(&raw_route, &config.skills, &apps)
+                    .map(|r| router::apply_named_app(r, &input, &config.skills, &apps))
             }
             Err(err) => {
                 host.trace(format!("turn={turn_id} router_err={err:?}"));

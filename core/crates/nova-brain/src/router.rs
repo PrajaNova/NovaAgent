@@ -10,6 +10,7 @@ pub use crate::prompts::ROUTER_MARKER;
 pub const MAX_ROUTER_TOKENS: i32 = 16;
 const MAX_TARGETS: usize = 2;
 const MAX_HISTORY_USER_TURNS: usize = 2;
+const APP_PREPOSITIONS: &[&str] = &["on", "in", "using", "with", "open", "launch", "start"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
@@ -118,6 +119,80 @@ pub fn parse(text: &str, skills: &[Skill], apps: &[AppSearchItem]) -> Option<Rou
     }
 
     Some(Route { targets, raw })
+}
+
+/// If the user names an installed app (with no skill of the same name) directly
+/// after a preposition/launch verb, drop Skill targets named after other apps
+/// and ensure `Target::App(label)` is included first (capped at `MAX_TARGETS`).
+pub fn apply_named_app(
+    mut route: Route,
+    input: &str,
+    skills: &[Skill],
+    apps: &[AppSearchItem],
+) -> Route {
+    let Some(named) = find_named_app(input, apps) else {
+        return route;
+    };
+    if skills
+        .iter()
+        .any(|s| s.name.eq_ignore_ascii_case(&named.label))
+    {
+        return route;
+    }
+
+    route.targets.retain(|target| {
+        let Target::Skill(id) = target else {
+            return true;
+        };
+        let Some(skill) = skills.iter().find(|s| s.id == *id) else {
+            return true;
+        };
+        !apps.iter().any(|app| {
+            !app.label.eq_ignore_ascii_case(&named.label)
+                && app.label.eq_ignore_ascii_case(&skill.name)
+        })
+    });
+
+    if !route
+        .targets
+        .iter()
+        .any(|t| matches!(t, Target::App(name) if name.eq_ignore_ascii_case(&named.label)))
+    {
+        route.targets.insert(0, Target::App(named.label.clone()));
+        route.targets.truncate(MAX_TARGETS);
+    }
+    route
+}
+
+fn find_named_app<'a>(input: &str, apps: &'a [AppSearchItem]) -> Option<&'a AppSearchItem> {
+    let words_str = app_search::normalize(input);
+    let words: Vec<&str> = words_str.split_whitespace().collect();
+    let app_words: Vec<(&AppSearchItem, Vec<String>)> = apps
+        .iter()
+        .filter_map(|app| {
+            let norm = app_search::normalize(&app.label);
+            let toks: Vec<String> = norm.split_whitespace().map(str::to_string).collect();
+            (!toks.is_empty()).then_some((app, toks))
+        })
+        .collect();
+
+    for (i, word) in words.iter().enumerate() {
+        if !APP_PREPOSITIONS.contains(word) {
+            continue;
+        }
+        let rest = &words[i + 1..];
+        let best = app_words
+            .iter()
+            .filter(|(_, toks)| {
+                rest.len() >= toks.len()
+                    && rest.iter().zip(toks.iter()).all(|(w, t)| *w == t.as_str())
+            })
+            .max_by_key(|(app, toks)| (toks.len(), !app.is_work));
+        if let Some((app, _)) = best {
+            return Some(app);
+        }
+    }
+    None
 }
 
 fn parse_target(item: &str, skills: &[Skill], apps: &[AppSearchItem]) -> Option<Target> {
@@ -434,5 +509,77 @@ mod tests {
         // 20 skills x 80-char descriptions alone exceed 450 estimated tokens (latin*2/7),
         // so assert the full router prompt stays well within a 2,048-token window.
         assert!(tokens <= 700, "estimated tokens = {tokens}");
+    }
+
+    fn named_skill(id: &str, name: &str, description: &str) -> Skill {
+        Skill {
+            id: id.to_string(),
+            name: name.to_string(),
+            description: description.to_string(),
+            tools: Vec::new(),
+            body: "1. Do it.".to_string(),
+        }
+    }
+
+    #[test]
+    fn spotify_replaces_youtube() {
+        let skills = vec![named_skill(
+            "youtube",
+            "YouTube",
+            "Search YouTube or play a video.",
+        )];
+        let apps = vec![app("YouTube"), app("Spotify")];
+        let route = Route {
+            targets: vec![Target::Skill("youtube".to_string())],
+            raw: "route: youtube".to_string(),
+        };
+        let out = apply_named_app(route, "search Arijit Singh on Spotify", &skills, &apps);
+        assert_eq!(out.targets, vec![Target::App("Spotify".to_string())]);
+    }
+
+    #[test]
+    fn app_with_skill_unchanged() {
+        let skills = vec![named_skill(
+            "youtube",
+            "YouTube",
+            "Search YouTube or play a video.",
+        )];
+        let apps = vec![app("YouTube"), app("Spotify")];
+        let route = Route {
+            targets: vec![Target::Skill("youtube".to_string())],
+            raw: "route: youtube".to_string(),
+        };
+        let out = apply_named_app(route, "search lofi on youtube", &skills, &apps);
+        assert_eq!(out.targets, vec![Target::Skill("youtube".to_string())]);
+    }
+
+    #[test]
+    fn app_word_without_preposition_unchanged() {
+        let skills = vec![named_skill("web", "Web", "Quick live facts.")];
+        let apps = vec![app("Weather")];
+        let route = Route {
+            targets: vec![Target::Skill("web".to_string())],
+            raw: "route: web".to_string(),
+        };
+        let out = apply_named_app(route, "tell me the weather", &skills, &apps);
+        assert_eq!(out.targets, vec![Target::Skill("web".to_string())]);
+    }
+
+    #[test]
+    fn open_app_adds_app() {
+        let skills = vec![named_skill("device", "Device", "Read only.")];
+        let apps = vec![app("Camera")];
+        let route = Route {
+            targets: vec![Target::Skill("device".to_string())],
+            raw: "route: device".to_string(),
+        };
+        let out = apply_named_app(route, "open camera", &skills, &apps);
+        assert_eq!(
+            out.targets,
+            vec![
+                Target::App("Camera".to_string()),
+                Target::Skill("device".to_string()),
+            ]
+        );
     }
 }
