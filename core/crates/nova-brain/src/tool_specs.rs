@@ -506,6 +506,37 @@ pub fn all_specs() -> Vec<ToolSpec> {
             false,
         ),
         spec(
+            "search_youtube",
+            "Search YouTube and list the top videos as 1. title | channel. Read them to the user and ask which to play, unless they already said.",
+            vec![str_p("query", "Search query", true)],
+            false,
+            false,
+        ),
+        spec(
+            "play_youtube",
+            "Play one video by its number from the list search_youtube returned.",
+            vec![int_p("index", "Number from the search_youtube list", true)],
+            false,
+            false,
+        ),
+        spec(
+            "read_whatsapp_chat",
+            "Open a WhatsApp chat with a person or group by name and read its last messages.",
+            vec![str_p("chat", "Person or group name", true)],
+            false,
+            false,
+        ),
+        spec(
+            "send_whatsapp",
+            "Send a WhatsApp message to a person or group by name. The user confirms first.",
+            vec![
+                str_p("chat", "Person or group name", true),
+                str_p("text", "Message text", true),
+            ],
+            false,
+            false,
+        ),
+        spec(
             "skill_read",
             "Read the steps of a skill from the skills list.",
             vec![str_p("id", "Skill id from the list", true)],
