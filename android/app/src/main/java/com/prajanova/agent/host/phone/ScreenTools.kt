@@ -5,15 +5,11 @@ import com.prajanova.agent.core.ToolCall
 import java.time.LocalDateTime
 import com.prajanova.agent.platform.accessibility.ScreenTask
 
-/** "screen" but not "screenshot(s)": those mean files. */
-private val SCREEN_TRIGGERS = Regex("\\bscreen(?!shot)", RegexOption.IGNORE_CASE)
-
 internal fun needAccessibility() = PreparedStep.Unavailable(ToolTexts.NEED_ACCESSIBILITY, ACCESSIBILITY_PERMISSION)
 
 /** Shows what is on the screen as a short numbered outline. The screen's text is untrusted. */
 object ReadScreen : AgentTool {
     override val spec = CoreHolder.spec("read_screen")
-    override val triggers = SCREEN_TRIGGERS
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
         if (!env.screen.enabled()) return needAccessibility()
@@ -33,10 +29,6 @@ object ReadScreen : AgentTool {
  */
 object UseApp : AgentTool {
     override val spec = CoreHolder.spec("use_app")
-    override val triggers = Regex(
-        "\\b(tap\\b|click|scroll|swipe|press\\b|type in|(open|use|launch|start|go to)\\b.+\\b(and|then|to)\\b|in (the )?\\w+ app\\b)",
-        RegexOption.IGNORE_CASE,
-    )
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
         if (!env.screen.enabled()) return needAccessibility()

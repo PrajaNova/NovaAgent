@@ -8,7 +8,6 @@ object ListNotes : AgentTool {
     private const val MAX_LISTED = 10
 
     override val spec = CoreHolder.spec("list_notes")
-    override val triggers = words("note", "jot", "write down")
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep =
         PreparedStep.Ready(ToolTexts.SHOW_NOTES) {

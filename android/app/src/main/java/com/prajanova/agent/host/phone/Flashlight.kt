@@ -6,7 +6,6 @@ import java.time.LocalDateTime
 
 object Flashlight : AgentTool {
     override val spec = CoreHolder.spec("flashlight")
-    override val triggers = words("flashlight", "torch", "light")
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
         val on = call.args.getValue("state") == "on"

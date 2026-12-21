@@ -110,10 +110,21 @@ class ScheduledTaskTest {
         val p = prompt("give me my morning briefing")
         for (t in listOf("read_calendar", "list_notes", "read_notifications", "device_info")) assertTrue(p, "result of $t" in p)
         assertEquals("only the wrapper's own end tag", 1, Regex("</untrusted>").findAll(p).count())
-        assertEquals(listOf(ToolCall("read_calendar", mapOf("range" to "tomorrow"))), readsFor("tell me my meetings tomorrow"))
-        assertEquals(listOf(ToolCall("web_search", mapOf("query" to "AI news"))), readsFor("AI news"))
-        assertEquals(listOf("read_notifications"), readsFor("check my gmail").map { it.tool })
+        assertEquals(listOf(ToolCall("read_calendar", mapOf("range" to "tomorrow"))), readsFor("tell me my meetings tomorrow", listOf("calendar")))
+        assertEquals(listOf(ToolCall("web_search", mapOf("query" to "AI news"))), readsFor("AI news", listOf("web")))
+        assertEquals(listOf("read_notifications"), readsFor("check my gmail", listOf("gmail")).map { it.tool })
         assertEquals(emptyList<ToolCall>(), readsFor("remind me to take my pills"))
+    }
+
+    @Test fun readsForUsesRoute() {
+        assertEquals(
+            listOf(
+                ToolCall("read_calendar", mapOf("range" to "today")),
+                ToolCall("web_search", mapOf("query" to "weather and meetings")),
+            ),
+            readsFor("weather and meetings", listOf("calendar", "web")),
+        )
+        assertEquals(emptyList<ToolCall>(), readsFor("something vague", emptyList()))
     }
 
     @Test fun aReminderIsShownWithoutTheModel() = runBlocking {
@@ -122,7 +133,7 @@ class ScheduledTaskTest {
 
     @Test fun aReadThatWouldNeedATapIsNotRun() = runBlocking {
         val tools = FakeTools()
-        runUnattended({ _, _, _ -> flow { emit(TurnEvent.Done) } }, tools, "give me my morning briefing", wed) { true }
+        runUnattended({ _, _, _ -> flow { emit(TurnEvent.Done) } }, tools, "give me my morning briefing", wed, requiresConfirm = { true })
         assertEquals(emptyList<ToolCall>(), tools.ran)
         for (c in readsFor("give me my morning briefing")) {
             assertFalse(CoreHolder.requiresConfirm(c.tool, source = uniffi.nova_ffi.TurnSource.TASK))
@@ -148,12 +159,5 @@ class ScheduledTaskTest {
         assertEquals("summarise my notes", w("summarise my notes every Monday at 9 in the morning"))
         assertEquals(null, w("make it 8 instead"))
         assertEquals(null, w("every day at 7"))
-    }
-
-    @Test fun offeredOnlyForRepeatingRequests() {
-        for (s in listOf("every morning at 7 give me my briefing", "on weekdays at 8 tell me my meetings", "each Monday at 9 summarise my notes", "daily news at 6pm"))
-            assertTrue(s, ScheduleTask.triggers.containsMatchIn(s))
-        for (s in listOf("tell me everything", "set an alarm for 7", "what's on my schedule today"))
-            assertFalse(s, ScheduleTask.triggers.containsMatchIn(s))
     }
 }

@@ -23,7 +23,6 @@ object DeleteFilesTool : AgentTool {
     const val MAX_DELETE = FindFiles.MAX_SCANNED
 
     override val spec = CoreHolder.spec("delete_files")
-    override val triggers = words("delete", "remove", "clear", "trash", "erase", "clean")
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
         val query = call.args["query"].orEmpty().trim()

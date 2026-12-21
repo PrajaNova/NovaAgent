@@ -129,6 +129,9 @@ object CoreHolder {
 
     fun skillsIndex(skills: List<Skill>): String =
         core.skillsIndex(skills.map { it.toFfi() })
+
+    fun route(input: String, skills: List<Skill>, slot: uniffi.nova_ffi.ModelSlot): List<String>? =
+        core.route(input, skills.map { it.toFfi() }, slot)
 }
 
 internal fun FfiToolCall.toKt() = ToolCall(tool, args)

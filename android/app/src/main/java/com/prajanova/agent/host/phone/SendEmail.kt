@@ -10,7 +10,6 @@ import kotlinx.coroutines.withContext
 /** Writes an email: opens the user's mail app with the draft filled in; the user taps send there. */
 object SendEmail : AgentTool {
     override val spec = CoreHolder.spec("send_email")
-    override val triggers = words("email", "e-mail", "mail", "gmail")
 
     private val ADDRESS = Regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$")
 

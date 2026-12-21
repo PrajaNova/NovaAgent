@@ -82,7 +82,6 @@ internal val DISPLAY_SOUND_ACTIONS: Map<String, suspend (ToolCall, ToolEnv) -> P
 
 object DisplaySound : AgentTool {
     override val spec = CoreHolder.spec("display_sound")
-    override val triggers = words("bright", "dim", "screen light", "volume", "louder", "quieter", "softer", "mute", "unmute")
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
         val action = call.args["action"].orEmpty()

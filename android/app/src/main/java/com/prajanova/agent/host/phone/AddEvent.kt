@@ -9,7 +9,6 @@ import java.time.ZoneId
 
 object AddEvent : AgentTool {
     override val spec = CoreHolder.spec("add_event")
-    override val triggers = words("calendar", "event", "meeting", "appointment", "schedule")
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
         val a = call.args

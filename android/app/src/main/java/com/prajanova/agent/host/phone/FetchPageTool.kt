@@ -13,9 +13,6 @@ import com.prajanova.agent.core.PhoneBrain
  */
 object FetchPage : AgentTool {
     override val spec = CoreHolder.spec("fetch_page")
-    override val triggers = words(
-        "fetch", "http", "www", "webpage", "web page", "article", "url", "link", "website", "summarize this", "contents of",
-    )
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
         val rawUrl = call.args.getValue("url")

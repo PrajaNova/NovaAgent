@@ -12,7 +12,6 @@ import kotlinx.coroutines.withContext
  */
 object CreateFile : AgentTool {
     override val spec = CoreHolder.spec("create_file")
-    override val triggers = words("create", "make", "save", "write", "export")
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
         val name = call.args.getValue("name")

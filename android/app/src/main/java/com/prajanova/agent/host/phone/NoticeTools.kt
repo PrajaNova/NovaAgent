@@ -11,7 +11,6 @@ object ReadNotifications : AgentTool {
     const val MAX_LIMIT = 10
 
     override val spec = CoreHolder.spec("read_notifications")
-    override val triggers = words("notification", "notif", "whatsapp", "messages", "new message", "unread", "who messaged", "missed")
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
         if (!env.notices.enabled()) {
@@ -37,7 +36,6 @@ fun describeNotices(items: List<NoticeView>, nowMs: Long): String =
 /** Answers a notification through its own Reply action, after a tap-only card showing the exact words. */
 object ReplyNotification : AgentTool {
     override val spec = CoreHolder.spec("reply_notification")
-    override val triggers = words("reply", "respond", "answer", "tell him", "tell her", "tell them")
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
         if (!env.notices.enabled()) {

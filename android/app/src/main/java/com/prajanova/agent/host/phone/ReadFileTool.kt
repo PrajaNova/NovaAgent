@@ -8,7 +8,6 @@ import kotlinx.coroutines.withContext
 
 object ReadFileTool : AgentTool {
     override val spec = CoreHolder.spec("read_file")
-    override val triggers = words("file", "pdf", "doc", "photo", "picture", "image", "download", "read", "csv", "txt", "screenshot")
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
         val path = call.args.getValue("path")

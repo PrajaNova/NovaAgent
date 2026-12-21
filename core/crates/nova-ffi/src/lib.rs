@@ -558,6 +558,32 @@ impl Core {
         let sk: Vec<nova_types::Skill> = skills.into_iter().map(Into::into).collect();
         nova_brain::skills::index(&sk)
     }
+
+    pub fn route(
+        &self,
+        input: String,
+        skills: Vec<Skill>,
+        slot: Arc<ModelSlot>,
+    ) -> Option<Vec<String>> {
+        use nova_brain::turn::LlmEngine;
+        let sk: Vec<nova_types::Skill> = skills.into_iter().map(Into::into).collect();
+        let req = nova_brain::router::request(&sk, None, &[], &input);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let llm = nova_brain::llm::SlotLlmEngine::new(Arc::clone(&slot.inner), cancel);
+        llm.await_switch();
+        if !llm.is_available() {
+            return None;
+        }
+        let sink = Arc::new(nova_brain::turn::CollectSink::default());
+        llm.generate(
+            req,
+            Arc::clone(&sink) as Arc<dyn nova_brain::turn::TokenSink>,
+        )
+        .ok()?;
+        let raw = sink.take();
+        nova_brain::router::parse(&raw, &sk)
+            .map(|r| r.targets.into_iter().map(|t| t.to_wire()).collect())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]

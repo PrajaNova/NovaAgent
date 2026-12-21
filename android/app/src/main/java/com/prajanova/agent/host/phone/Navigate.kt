@@ -8,7 +8,6 @@ import com.prajanova.agent.core.CoreHolder
 
 object Navigate : AgentTool {
     override val spec = CoreHolder.spec("navigate")
-    override val triggers = words("navigat", "direction", "route", "drive", "walk", "map", "take me", "go to", "near", "nearest", "nearby", "petrol", "atm", "restaurant", "hospital", "pharmacy", "cafe")
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
         val dest = call.args.getValue("destination")

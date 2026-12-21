@@ -12,7 +12,7 @@ import java.time.LocalDateTime
 /** Repeats a request at a set time; see [com.prajanova.agent.platform.schedule.TaskWorker] for what a run may do. */
 object ScheduleTask : AgentTool {
     override val spec = CoreHolder.spec("schedule_task")
-    override val triggers = Regex(
+    private val SCHEDULE = Regex(
         "\\b((every|each)\\s+(single\\s+)?(day|morning|afternoon|evening|night|week|mon|tue|wed|thu|fri|sat|sun)\\w*|daily\\b|(on|at)\\s+week(day|end)s)",
         RegexOption.IGNORE_CASE,
     )
@@ -21,8 +21,8 @@ object ScheduleTask : AgentTool {
 
     /** "every morning at 7 give me my briefing" -> "give me my briefing"; null when [text] isn't a repeating request. */
     fun withoutWhen(text: String): String? {
-        if (!triggers.containsMatchIn(text)) return null
-        return CLOCK.replaceFirst(triggers.replaceFirst(text, ""), "").replace(Regex("\\s+"), " ").trim(' ', ',', '.').ifEmpty { null }
+        if (!SCHEDULE.containsMatchIn(text)) return null
+        return CLOCK.replaceFirst(SCHEDULE.replaceFirst(text, ""), "").replace(Regex("\\s+"), " ").trim(' ', ',', '.').ifEmpty { null }
     }
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {

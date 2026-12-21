@@ -6,7 +6,6 @@ import java.time.LocalDateTime
 
 object Media : AgentTool {
     override val spec = CoreHolder.spec("media")
-    override val triggers = words("play", "pause", "music", "song", "track", "skip", "next", "previous", "resume")
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
         val action = call.args.getValue("action")

@@ -20,7 +20,6 @@ import uniffi.nova_ffi.TurnSource
 import com.prajanova.agent.host.phone.PreparedStep
 import com.prajanova.agent.host.phone.StepExecutor
 import com.prajanova.agent.host.phone.ToolTexts
-import com.prajanova.agent.host.phone.AgentTool
 import com.prajanova.agent.host.phone.DeviceInfoTool
 import com.prajanova.agent.host.phone.ListNotes
 import com.prajanova.agent.host.phone.ReadCalendar
@@ -32,6 +31,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 import com.prajanova.agent.core.ScheduledTask
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /** Runs one due [ScheduledTask] and shows the answer, or why there is none, as a notification. */
 class TaskWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
@@ -41,7 +42,17 @@ class TaskWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         val task = scheduler.get(inputData.getLong(KEY_ID, 0)) ?: return Result.success() // deleted meanwhile
         val text = try {
             withTimeoutOrNull(TIMEOUT_MS) {
-                runUnattended(AppGraph.unattendedBrain, AppGraph.toolExecutor, task.request, LocalDateTime.now())
+                runUnattended(
+                    AppGraph.unattendedBrain,
+                    AppGraph.toolExecutor,
+                    task.request,
+                    LocalDateTime.now(),
+                    route = { req ->
+                        withContext(Dispatchers.IO) {
+                            CoreHolder.route(req, AppGraph.skills.skills, AppGraph.modelSlot.rustSlot).orEmpty()
+                        }
+                    },
+                )
             } ?: TOO_SLOW
         } catch (e: CancellationException) {
             throw e
@@ -98,6 +109,7 @@ suspend fun runUnattended(
     tools: StepExecutor,
     request: String,
     now: LocalDateTime,
+    route: suspend (String) -> List<String> = { emptyList() },
     requiresConfirm: (String) -> Boolean = { CoreHolder.requiresConfirm(it, source = TurnSource.TASK) },
 ): String {
     // Nothing to work out, and the model claimed to have set a reminder instead of giving it.
@@ -107,7 +119,7 @@ suspend fun runUnattended(
         is PreparedStep.Unavailable -> step.message
         is PreparedStep.ChooseContact -> null
     }
-    val reads = readsFor(request)
+    val reads = readsFor(request, route(request))
     val found = reads.map { call ->
         var text = read(call)
         // A failed search also reads as "no results", and nobody is there to ask again: try once more, then say so.
@@ -136,16 +148,18 @@ private val REMINDER = Regex("^(?:please\\s+)?remind\\s+me\\s+(?:to\\s+|that\\s+
 private val MAIL = Regex("\\b(e-?mails?|g?mail|inbox)\\b", RegexOption.IGNORE_CASE)
 private val BRIEFING = Regex("\\b(briefing|brief me)\\b", RegexOption.IGNORE_CASE)
 
-/** What to read for [request]. Only tools that read; the one thing that leaves the phone is the user's own words, as a web search. */
-internal fun readsFor(request: String): List<ToolCall> {
+/** What to read for [request] given the router's [routes]. Only tools that read; the one thing that leaves the phone is the user's own words, as a web search. */
+internal fun readsFor(request: String, routes: List<String> = emptyList()): List<ToolCall> {
     val briefing = BRIEFING.containsMatchIn(request)
-    fun wants(tool: AgentTool) = tool.triggers?.containsMatchIn(request) == true
+    val ids = routes.map { it.lowercase() }.toSet()
     val range = listOf("tomorrow", "week").firstOrNull { Regex("\\b$it\\b", RegexOption.IGNORE_CASE).containsMatchIn(request) } ?: "today"
     return buildList {
-        if (briefing || wants(ReadCalendar)) add(ToolCall(ReadCalendar.spec.name, mapOf("range" to range)))
-        if (briefing || wants(ListNotes)) add(ToolCall(ListNotes.spec.name, emptyMap()))
-        if (briefing || wants(ReadNotifications) || MAIL.containsMatchIn(request)) add(ToolCall(ReadNotifications.spec.name, emptyMap()))
-        if (briefing || wants(DeviceInfoTool)) add(ToolCall(DeviceInfoTool.spec.name, emptyMap()))
-        if (wants(WebSearch)) add(ToolCall(WebSearch.spec.name, mapOf("query" to request)))
+        if (briefing || "calendar" in ids) add(ToolCall(ReadCalendar.spec.name, mapOf("range" to range)))
+        if (briefing || "notes" in ids) add(ToolCall(ListNotes.spec.name, emptyMap()))
+        if (briefing || "gmail" in ids || "messaging" in ids || "whatsapp" in ids || MAIL.containsMatchIn(request)) {
+            add(ToolCall(ReadNotifications.spec.name, emptyMap()))
+        }
+        if (briefing || "device" in ids) add(ToolCall(DeviceInfoTool.spec.name, emptyMap()))
+        if ("web" in ids || "research" in ids) add(ToolCall(WebSearch.spec.name, mapOf("query" to request)))
     }
 }

@@ -7,7 +7,6 @@ import kotlinx.coroutines.withContext
 
 object DeviceInfoTool : AgentTool {
     override val spec = CoreHolder.spec("device_info")
-    override val triggers = words("battery", "storage", "space", "charg", "temperature", "android version", "phone")
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep =
         PreparedStep.Ready(ToolTexts.DEVICE_INFO) {

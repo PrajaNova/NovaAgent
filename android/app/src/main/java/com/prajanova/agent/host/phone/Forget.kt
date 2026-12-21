@@ -6,7 +6,6 @@ import java.time.LocalDateTime
 
 object Forget : AgentTool {
     override val spec = CoreHolder.spec("forget")
-    override val triggers = words("forget")
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
         val what = call.args.getValue("what")
