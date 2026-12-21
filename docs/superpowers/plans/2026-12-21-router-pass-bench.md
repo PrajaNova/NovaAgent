@@ -83,3 +83,11 @@ Outcome right 18 of 23, route exactly right ~14 of 23. Warm router median ~0.95 
   - Wrong: hello → morning_briefing, tell me a joke → notes, what time is it → web, 2+2 → research (answer still right), notifications → morning_briefing.
   - "hello" → morning_briefing read phone data, which tainted the chat history, so every later harmless action (timer, flashlight, open app, pause) asked first and timed out. The history taint carrying into later turns is existing behaviour, not new; the wrong route triggered it.
   - "two" routed right but YouTube results could not be read that time ("couldn't read the search results").
+
+# Run 7 (f6d42c7, chat first in the skills list)
+
+Routes right ~20 of 23, warm router median ~0.85 s (0.72–1.83), cold 11.6 s.
+- Fixed: hello, 2 plus 2, tell me a joke, what time is it → chat, all answered right.
+- Wrong: remind me to stretch in 2 hours → calendar,schedule (made a daily task instead of a reminder; it asked first); every day at 8 am → web,calendar (no schedule target, but schedule_task still offered via calendar? it asked first).
+- From turn 4 on, harmless actions (open Spotify, timer, flashlight on, open camera, pause) asked first and timed out: an earlier web/YouTube read tainted the chat history, and tainted history taints later turns (`run_turn`: `unsummarised … t.tainted`). Existing behaviour on main, not caused by the router.
+- YouTube results could not be read in this run, so "two" had no list to pick from.
