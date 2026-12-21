@@ -11,6 +11,7 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import com.prajanova.agent.app.AppGraph
+import com.prajanova.agent.host.phone.AppScreens
 import com.prajanova.agent.host.phone.OutlineLine
 import com.prajanova.agent.host.phone.ScreenControl
 import com.prajanova.agent.host.phone.ScreenNode
@@ -91,12 +92,13 @@ class NovaAccessibilityService : AccessibilityService() {
         override fun read(maxLines: Int): ScreenReading {
             val s = service ?: return ScreenReading.Empty
             val root = appRoot(s) ?: return ScreenReading.Empty
+            val pkg = root.packageName?.toString().orEmpty()
             val reading = ScreenReader.build(
-                root.packageName?.toString().orEmpty(),
+                pkg,
                 toNode(root, 0, intArrayOf(0)),
                 maxLines,
                 density = s.resources.displayMetrics.density,
-                app = null,
+                app = AppScreens.forPkg(pkg),
             )
             lines = (reading as? ScreenReading.Outline)?.lines.orEmpty()
             return reading
