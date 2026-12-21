@@ -4,6 +4,7 @@ pub mod llm;
 pub mod local_parser;
 pub mod native_tools;
 pub mod prompts;
+pub mod router;
 pub mod skills;
 pub mod think_filter;
 pub mod tool_call_parser;

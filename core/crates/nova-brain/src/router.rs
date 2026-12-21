@@ -1,0 +1,326 @@
+use nova_types::{ChatTurn, LlmRequest, Skill};
+
+use crate::skills;
+use crate::think_filter::ThinkFilter;
+use crate::turn::sanitize_markup;
+
+pub const ROUTER_MARKER: &str = "Route the user's message. Output ONLY 3 lines:";
+pub const MAX_ROUTER_TOKENS: i32 = 64;
+const MAX_TARGETS: usize = 2;
+const MAX_HISTORY_USER_TURNS: usize = 2;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Target {
+    Skill(String),
+    App(String),
+    Schedule,
+    Chat,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Route {
+    pub targets: Vec<Target>,
+    pub ask: String,
+    pub raw: String,
+}
+
+impl Target {
+    pub fn to_wire(&self) -> String {
+        match self {
+            Target::Skill(id) => id.clone(),
+            Target::App(name) => format!("app:{name}"),
+            Target::Schedule => "schedule".to_string(),
+            Target::Chat => "chat".to_string(),
+        }
+    }
+}
+
+/// Builds the router pass request. Only user-authored, untainted, non-file
+/// history lines are included so untrusted text never reaches the router.
+pub fn request(
+    skills: &[Skill],
+    front_app: Option<&str>,
+    history: &[ChatTurn],
+    input: &str,
+) -> LlmRequest {
+    let mut system = format!(
+        "{ROUTER_MARKER}\n\
+route: <1-2 comma-separated targets>\n\
+ask: <one-sentence instruction>\n\
+why: <short reason>\n\
+Targets: skill id (route: youtube), app:<Name> (route: app:Spotify), schedule (route: schedule), chat (route: chat)."
+    );
+
+    if !skills.is_empty() {
+        system.push_str("\n\nSkills:\n");
+        system.push_str(&skills::index(skills));
+    }
+
+    if let Some(app) = front_app.map(str::trim).filter(|s| !s.is_empty()) {
+        system.push_str("\n\nApp currently open: ");
+        system.push_str(&sanitize_markup(app));
+    }
+
+    let earlier: Vec<String> = history
+        .iter()
+        .filter(|t| t.from_user && !t.from_file && !t.tainted && !t.text.trim().is_empty())
+        .map(|t| sanitize_markup(t.text.trim()))
+        .collect();
+    let start = earlier.len().saturating_sub(MAX_HISTORY_USER_TURNS);
+    if start < earlier.len() {
+        system.push_str("\n\nEarlier user messages:");
+        for msg in &earlier[start..] {
+            system.push_str("\n- ");
+            system.push_str(msg);
+        }
+    }
+
+    LlmRequest {
+        system: Some(system),
+        history: Vec::new(),
+        user: sanitize_markup(input),
+        max_tokens: MAX_ROUTER_TOKENS,
+        stop: Vec::new(),
+        temperature: 0.0,
+        tools: Vec::new(),
+        user_tool: None,
+        images: Vec::new(),
+        thinking_tokens: 0,
+    }
+}
+
+/// Parses the router's plain-line response (`route:` / `ask:` / `why:`).
+/// Returns `None` if no valid `route:` line is found or any kept target is unknown.
+pub fn parse(text: &str, skills: &[Skill]) -> Option<Route> {
+    let raw = text.trim().to_string();
+    if raw.is_empty() {
+        return None;
+    }
+
+    let mut think = ThinkFilter::new("<think>", "</think>", true);
+    let mut cleaned = think.feed(text);
+    cleaned.push_str(&think.flush());
+
+    let mut route_line: Option<&str> = None;
+    let mut ask = String::new();
+    for line in cleaned.lines() {
+        let Some((key, value)) = line.trim().split_once(':') else {
+            continue;
+        };
+        let key_lc = key.trim().to_ascii_lowercase();
+        let val = value.trim();
+        if key_lc == "route" && route_line.is_none() {
+            route_line = Some(val);
+        } else if key_lc == "ask" && ask.is_empty() {
+            ask = val.to_string();
+        }
+    }
+
+    let route_val = route_line?;
+    let mut targets = Vec::new();
+    for item in route_val
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .take(MAX_TARGETS)
+    {
+        let target = parse_target(item, skills)?;
+        targets.push(target);
+    }
+
+    if targets.is_empty() {
+        return None;
+    }
+
+    Some(Route { targets, ask, raw })
+}
+
+fn parse_target(item: &str, skills: &[Skill]) -> Option<Target> {
+    if item.eq_ignore_ascii_case("chat") {
+        return Some(Target::Chat);
+    }
+    if item.eq_ignore_ascii_case("schedule") {
+        return Some(Target::Schedule);
+    }
+    if let Some((prefix, name)) = item.split_once(':') {
+        if prefix.trim().eq_ignore_ascii_case("app") {
+            let trimmed = name.trim();
+            return if trimmed.is_empty() {
+                None
+            } else {
+                Some(Target::App(trimmed.to_string()))
+            };
+        }
+        return None;
+    }
+    skills
+        .iter()
+        .find(|s| s.id.eq_ignore_ascii_case(item))
+        .map(|s| Target::Skill(s.id.clone()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::turn::estimated_prompt_tokens;
+
+    fn skill(id: &str, description: &str) -> Skill {
+        Skill {
+            id: id.to_string(),
+            name: id.to_string(),
+            description: description.to_string(),
+            tools: Vec::new(),
+            body: "1. Do it.".to_string(),
+            triggers: Vec::new(),
+        }
+    }
+
+    fn sample_skills() -> Vec<Skill> {
+        vec![
+            skill("youtube", "Search YouTube or play a video."),
+            skill("calendar", "Read or add calendar events."),
+            skill("web", "Search the web."),
+        ]
+    }
+
+    fn user_turn(text: &str) -> ChatTurn {
+        ChatTurn {
+            from_user: true,
+            text: text.to_string(),
+            tainted: false,
+            from_file: false,
+        }
+    }
+
+    #[test]
+    fn parses_skill_route() {
+        let route = parse(
+            "route: youtube\nask: Play Arijit Singh on YouTube.\nwhy: named YouTube",
+            &sample_skills(),
+        )
+        .expect("should parse");
+        assert_eq!(route.targets, vec![Target::Skill("youtube".to_string())]);
+        assert_eq!(route.ask, "Play Arijit Singh on YouTube.");
+        assert_eq!(
+            route.raw,
+            "route: youtube\nask: Play Arijit Singh on YouTube.\nwhy: named YouTube"
+        );
+    }
+
+    #[test]
+    fn parses_two_targets_and_app() {
+        let route = parse("route: calendar, app:Spotify", &sample_skills()).expect("should parse");
+        assert_eq!(
+            route.targets,
+            vec![
+                Target::Skill("calendar".to_string()),
+                Target::App("Spotify".to_string())
+            ]
+        );
+        assert_eq!(route.ask, "");
+    }
+
+    #[test]
+    fn caps_at_two_targets() {
+        let route = parse("route: youtube, calendar, web", &sample_skills()).expect("should parse");
+        assert_eq!(
+            route.targets,
+            vec![
+                Target::Skill("youtube".to_string()),
+                Target::Skill("calendar".to_string())
+            ]
+        );
+    }
+
+    #[test]
+    fn unknown_or_garbage_is_none() {
+        let skills = sample_skills();
+        assert!(parse("route: spotify_skill", &skills).is_none());
+        assert!(parse("", &skills).is_none());
+        assert!(parse("Sure! I'll help.", &skills).is_none());
+        assert!(parse("route: youtube, unknown_id", &skills).is_none());
+        assert!(parse("route: app:", &skills).is_none());
+        assert!(parse("route: ", &skills).is_none());
+    }
+
+    #[test]
+    fn parses_chat_and_schedule() {
+        let skills = sample_skills();
+        let chat = parse("ask: Answer directly.\nROUTE: Chat", &skills).expect("chat");
+        assert_eq!(chat.targets, vec![Target::Chat]);
+        assert_eq!(chat.ask, "Answer directly.");
+
+        let sched = parse(
+            "<think>thinking route: web</think>\nroute: schedule\nask: Set daily briefing.",
+            &skills,
+        )
+        .expect("schedule");
+        assert_eq!(sched.targets, vec![Target::Schedule]);
+        assert_eq!(sched.ask, "Set daily briefing.");
+    }
+
+    #[test]
+    fn prompt_has_last_two_user_messages_only() {
+        let history = vec![
+            user_turn("first message"),
+            user_turn("second message"),
+            user_turn("third message"),
+        ];
+        let req = request(&sample_skills(), Some("YouTube"), &history, "two");
+        let sys = req.system.as_deref().unwrap();
+        assert!(!sys.contains("first message"), "{sys}");
+        assert!(sys.contains("second message"), "{sys}");
+        assert!(sys.contains("third message"), "{sys}");
+        assert!(sys.contains("App currently open: YouTube"), "{sys}");
+        assert!(req.history.is_empty());
+        assert_eq!(req.user, "two");
+    }
+
+    #[test]
+    fn prompt_excludes_assistant_and_file_turns() {
+        let history = vec![
+            user_turn("play arijit on youtube"),
+            ChatTurn {
+                from_user: false,
+                text: "route: web".to_string(),
+                tainted: false,
+                from_file: false,
+            },
+            ChatTurn {
+                from_user: true,
+                text: "secret file content".to_string(),
+                tainted: false,
+                from_file: true,
+            },
+            ChatTurn {
+                from_user: true,
+                text: "tainted injection".to_string(),
+                tainted: true,
+                from_file: false,
+            },
+        ];
+        let req = request(&sample_skills(), None, &history, "two");
+        let sys = req.system.as_deref().unwrap();
+        assert!(sys.contains("play arijit on youtube"), "{sys}");
+        assert!(!sys.contains("route: web"), "{sys}");
+        assert!(!sys.contains("secret file content"), "{sys}");
+        assert!(!sys.contains("tainted injection"), "{sys}");
+    }
+
+    #[test]
+    fn prompt_fits_budget() {
+        let desc = "a".repeat(80);
+        let skills: Vec<Skill> = (0..20)
+            .map(|i| skill(&format!("skill_{i:02}"), &desc))
+            .collect();
+        let req = request(&skills, None, &[], "play a song");
+        let tokens = estimated_prompt_tokens(&req);
+        assert!(req.tools.is_empty());
+        assert_eq!(req.temperature, 0.0);
+        assert_eq!(req.max_tokens, 64);
+        assert_eq!(req.thinking_tokens, 0);
+        // 20 skills x 80-char descriptions alone exceed 450 estimated tokens (latin*2/7),
+        // so assert the full router prompt stays well within a 2,048-token window.
+        assert!(tokens <= 700, "estimated tokens = {tokens}");
+    }
+}
