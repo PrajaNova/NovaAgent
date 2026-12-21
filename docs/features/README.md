@@ -11,6 +11,7 @@ Goal: Gemma 4 E2B operating the apps on the phone.
 | 03 | [Screen control](03-accessibility-screen-control.md) | **in progress** | the task loop is the core of the goal |
 | 27 | [Voice bubble over other apps](27-voice-bubble.md) | **in progress** | quick spoken commands in any app |
 | 32 | [Voice quality: short spoken replies, Moonshine, Supertonic, one voice pack](32-voice-quality.md) | **plan** | voice should feel like talking to a person |
+| 33 | [ScreenReader: clean screen list, YouTube search-and-pick, WhatsApp read-and-send](33-screen-reader.md) | **plan** | the model can't pick the right item on busy screens |
 | 11 | [Action gate and untrusted tags](11-risk-gate-and-untrusted-tags.md) | partly built | before the loop is used for real |
 | 18 | [Hand back to the user](18-hand-back-to-user.md) | with 03 | logins, OTPs, payments |
 | 21 | [Tool-loop limits](21-tool-loop-limits.md) | one item, with 03 | end with an answer |

@@ -30,7 +30,8 @@
 2. **The YouTube screen changed between search and "two"** (user scrolled, opened another video, left the app): `play_youtube` reopens the search and finds the card by title, not by its old number. Test: `YouTubeToolsTest.playFindsCardByTitleNotPosition`.
 3. **`play_youtube` with no list or a wrong number** ("play 7" after 5 results; first call in a fresh app run): refused with a plain message, nothing tapped. Test: `YouTubeToolsTest.badIndexOrNoListIsRefused`.
 4. **Screen control is off**: every new tool returns the existing "turn on screen control" step, not a crash. Test: `YouTubeToolsTest.needsAccessibility`, `WhatsAppToolsTest.needsAccessibility`.
-5. **WhatsApp send not visible afterwards** (slow network, emoji or line breaks in the text): reply says it tapped Send but can't confirm, never "sent". Test: `WhatsAppScreenTest.lastOutgoingMatchesTrimmedText`.
+5. **A bare "play" after pausing** routes to the YouTube skill (Media lost the trigger): it must resume, not search. Checked in Task 8 Step 2.
+6. **WhatsApp send not visible afterwards** (slow network, emoji or line breaks in the text): reply says it tapped Send but can't confirm, never "sent". Test: `WhatsAppScreenTest.lastOutgoingMatchesTrimmedText`.
 
 ---
 
@@ -118,11 +119,11 @@
   - `YouTubeScreenTest.keepsVideoCardsAsTitleChannelViews`: a card whose desc is `"Tum Hi Ho - 4 minutes, 22 seconds - Go to channel - T-Series - 500M views - 10 years ago - play video"` → label `"Tum Hi Ho | T-Series | 500M views · 10 years ago"`, `title(line) == "Tum Hi Ho"`.
   - `dropsShortsAdsChipsAndMenus`: lines "Shorts", "Sponsored …", chip BTNs "All", "Music", "Action menu" are gone.
   - `isPlayerTrueOnWatchPage`: true when the watch-page player id from the dump is present, false on results.
-  - `WhatsAppScreenTest.chatListRowsAreNameTimeLastMessage`, `chatMessagesBecomeSenderLines` (`"Rahul: See you at 6 | 9:12"`, own messages `"You: …"`), `headerReadsChatName`.
+  - `WhatsAppScreenTest.chatListRowsAreNameTimeLastMessage`, `chatMessagesBecomeSenderLines` (bubbles with no sender text: left-side → `"Rahul: See you at 6 | 9:12"`, right-side → `"You: …"`; text and time given as two separate non-tappable nodes become one line), `groupBubblesUseTheNameInside`, `headerReadsChatName`.
   - `severalMatchesAsk`: results "Rahul", "Rahul Sharma" for name "rahul" → `One("Rahul")`; results "Rahul Sharma", "Rahul's birthday" → `Several(...)`; none → `None`.
   - `lastOutgoingMatchesTrimmedText`: last `You:` bubble `"I'll be late 🙏\nsorry"` matches sent text after whitespace normalisation.
 - [ ] **Step 2: Run, expect FAIL.** `./gradlew :app:testDebugUnitTest --tests '*YouTubeScreenTest' --tests '*WhatsAppScreenTest'`
-- [ ] **Step 3: Implement.** YouTube `clean`: split card labels on `" - "`, drop parts matching durations, "Go to channel", "play video", "Action menu"; drop lines that are Shorts shelves, ads (Sponsored/Ad), chips and menus; relabel cards `title | channel | views · age`. WhatsApp `clean`: relabel bubbles and chat rows as in the tests. View ids for `SEARCH_ID`, `HEADER_ID` and the player come from the dumps. `pickChat`: exact (ignore case) first-part match among CARDs above the "Messages" section wins if exactly one; else a single partial match wins; else several → `Several`, zero → `None`.
+- [ ] **Step 3: Implement.** YouTube `clean`: split card labels on `" - "`, drop parts matching durations, "Go to channel", "play video", "Action menu"; drop lines that are Shorts shelves, ads (Sponsored/Ad), chips and menus; relabel cards `title | channel | views · age`. WhatsApp `clean`: relabel chat rows as in the tests. Bubbles: if the Task 2 dump shows a bubble's text and time as separate non-tappable lines, join lines whose `node.bounds` lie inside the same bubble container into one. Sender by side: screen width = the largest `right` among the lines; a bubble whose centre is right of the middle is `You:`, left is the chat's name (1-to-1) or the sender name shown inside the bubble (groups). View ids for `SEARCH_ID`, `HEADER_ID` and the player come from the dumps. `pickChat`: exact (ignore case) first-part match among CARDs above the "Messages" section wins if exactly one; else a single partial match wins; else several → `Several`, zero → `None`.
 - [ ] **Step 4: Wire `AppScreens.forPkg` into `Bridge.read`.** Run all unit tests, expect PASS.
 - [ ] **Step 5: Phone check:** `read_screen` on YouTube results and a WhatsApp chat shows the cleaned lines.
 - [ ] **Step 6: Commit.** `git commit -m "YouTube and WhatsApp screen modules"`
@@ -157,10 +158,10 @@
 
 **Interfaces:**
 - Consumes: Task 3 `YouTubeScreen`, Task 4 specs.
-- Produces: `suspend fun ScreenControl.readWhenReady(pkg: String, timeoutMs: Long = 6_000, pollMs: Long = 300): ScreenReading.Outline?` (null on timeout; ready when `pkg` matches and two reads in a row have the same `text`). `object YouTubeResults { @Volatile var query: String?; @Volatile var titles: List<String> }`.
+- Produces: `suspend fun ScreenControl.readWhenReady(pkg: String, timeoutMs: Long = 6_000, pollMs: Long = 300, until: ((ScreenReading.Outline) -> Boolean)? = null): ScreenReading.Outline?` (null on timeout). Without `until`: ready when `pkg` matches and two reads in a row have the same `text`. With `until`: ready the first read where `pkg` matches and `until` is true; screens that never stop changing (a playing video) must use `until`. `object YouTubeResults { @Volatile var query: String?; @Volatile var titles: List<String> }`.
 
 - [ ] **Step 1: Failing tests** (fake `ScreenControl`, the pattern in `ScreenTaskTest.FakeApp`; fake `ToolEnv` as in `PhoneToolsExecutorTest`):
-  - `readWhenReadyWaitsForTheAppAndAStableScreen`, `readWhenReadyGivesUpAfterTimeout`.
+  - `readWhenReadyWaitsForTheAppAndAStableScreen`, `readWhenReadyGivesUpAfterTimeout`, `readWhenReadyWithUntilReturnsOnAChangingScreen` (every read has a new timer text; `until` true on the 2nd read → returns it, no timeout).
   - `searchListsTopFive`: screen with 7 video cards → result `"1. A | ch\n…\n5. E | ch"`, `YouTubeResults.titles.size == 5`.
   - `searchScrollsOnceWhenFewerThanFive`.
   - `badIndexOrNoListIsRefused`: no list → `Unavailable`; index 0 or 6 with 5 titles → `Unavailable` naming "1 to 5".
@@ -169,7 +170,7 @@
   - `playSaysItFailedWhenNoPlayerOpens`.
   - `needsAccessibility`: `NoScreen` → the accessibility step for both tools.
 - [ ] **Step 2: Run, expect FAIL.**
-- [ ] **Step 3: Implement.** Search: open `https://www.youtube.com/results?search_query=<encoded>` with `setPackage(YouTubeScreen.PKG)` and `FLAG_ACTIVITY_NEW_TASK`, `readWhenReady`, take `YouTubeScreen.videos`, scroll once if < 5, store titles. Play: validate index; if YouTube is not in front or the card is not on screen, reopen `YouTubeResults.query`; find the card whose `title()` equals the remembered title (scroll once if missing); `tap`; `readWhenReady`; `isPlayer` → "Playing <title>", else "I couldn't start <title>." Both return `Unavailable` when YouTube isn't installed.
+- [ ] **Step 3: Implement.** Search: open `https://www.youtube.com/results?search_query=<encoded>` with `setPackage(YouTubeScreen.PKG)` and `FLAG_ACTIVITY_NEW_TASK`, `readWhenReady`, take `YouTubeScreen.videos`, scroll once if < 5, store titles. Build each list line from `parts` (`title | channel`), never from the 60-char shown label, so long titles keep the channel. Play: validate index; if YouTube is not in front or the card is not on screen, reopen `YouTubeResults.query`; find the card whose `title()` equals the remembered title (scroll once if missing); `tap`; `readWhenReady(PKG, until = YouTubeScreen::isPlayer)` (the watch page's timer changes every second, so never wait for a stable screen there); a result → "Playing <title>", null → "I couldn't start <title>." Both return `Unavailable` when YouTube isn't installed.
 - [ ] **Step 4: Run all unit tests, expect PASS.**
 - [ ] **Step 5: Commit.** `git commit -m "search_youtube and play_youtube"`
 
@@ -192,9 +193,11 @@
   - `readReturnsLastTenMessages`: 14 bubbles → `"Chat: Rahul\n"` + last 10 lines.
   - `sendCardShowsChatAndText`: `prepare` returns `Ready` whose description is `WhatsApp Rahul: "I'll be late"`; nothing touched before the run block.
   - `sendTypesIntoEntryAndTapsSendThenChecks`: after run, the entry got the text, SEND_ID was tapped, reply `"Sent to Rahul"`; when `lastOutgoing` doesn't match → `"I tapped Send but can't see the message in the chat yet."`
+  - `sendWaitsForSendToReplaceTheMic`: before typing the screen has only the mic; Send appears on the read after typing → Send is tapped; Send never appears → `Failed`, nothing tapped.
+  - `backPressesStopAtSearchAndNeverLeaveWhatsApp`: on the chat list already → no back press; a back press that lands on the launcher → one relaunch, then `Failed`.
   - `emptyTextIsRefused`, `whatsAppMissingIsUnavailable`, `needsAccessibility`.
 - [ ] **Step 2: Run, expect FAIL.**
-- [ ] **Step 3: Implement `openWhatsAppChat`:** `findApp("WhatsApp", …)` → launch → `readWhenReady(PKG)`; if `header` equals the name → `Opened`; press back up to 3 times until `byId(SEARCH_ID)` shows; tap it; type the name into the first INPUT; `readWhenReady`; `pickChat`; tap `One`; `readWhenReady`; header must match (ignore case) or `Failed`. Read: open, return `messages` (last 10). Send: `Ready(description)` and, in the run block, open the chat, `type` into `ENTRY_ID`, `tap` `SEND_ID`, `readWhenReady`, compare `lastOutgoing`.
+- [ ] **Step 3: Implement `openWhatsAppChat`:** `findApp("WhatsApp", …)` → launch → `readWhenReady(PKG)`; if `header` equals the name → `Opened`; if `byId(SEARCH_ID)` is already there, skip the back presses; otherwise press back at most 3 times, re-reading after each, and stop as soon as `SEARCH_ID` shows; if a read shows a package other than `WhatsAppScreen.PKG`, relaunch WhatsApp once and start over, and on a second time return `Failed`; tap it; type the name into the first INPUT; `readWhenReady`; `pickChat`; tap `One`; `readWhenReady`; header must match (ignore case) or `Failed`. Read: open, return `messages` (last 10). Send: `Ready(description)` and, in the run block, open the chat, `type` into `ENTRY_ID`, then `readWhenReady(PKG, timeoutMs = 2_000, until = { byId(it, SEND_ID) != null })` (Send only replaces the mic after text is in the box, and tap ids come from the latest read), `tap` that line, `readWhenReady`, compare `lastOutgoing`. No Send found → `Failed`, nothing tapped.
 - [ ] **Step 4: Run all unit tests, expect PASS.**
 - [ ] **Step 5: Commit.** `git commit -m "read_whatsapp_chat and send_whatsapp through WhatsApp search"`
 
@@ -204,7 +207,7 @@
 - Modify: `core/skills/youtube/SKILL.md`, `core/skills/whatsapp/SKILL.md`, `core/skills/messaging/SKILL.md`, `core/skills/media/SKILL.md`
 - Test: existing skill tests in `core/crates/nova-brain/src/skills.rs` (all shipped skills parse; body ≤ 1,200 chars)
 
-- [ ] **Step 1: YouTube:** tools `search_youtube, play_youtube, media, open_link`; triggers add `play, song, songs, video, videos`. Steps: "play X"/"search X" → `search_youtube` with 2–5 words; if the user already picked ("play the first") → `play_youtube` with that number; otherwise read the list and ask "Which one should I play?"; a number or title in the next message → `play_youtube`; pause/resume/next → `media`; a pasted youtube link → `open_link`. Never tap Subscribe, Join, Buy or sign-in.
+- [ ] **Step 1: YouTube:** tools `search_youtube, play_youtube, media, open_link`; triggers add `play, song, songs, video, videos`. Steps: "play X"/"search X" → `search_youtube` with 2–5 words; if the user already picked ("play the first") → `play_youtube` with that number; otherwise read the list and ask "Which one should I play?"; a number or title in the next message → `play_youtube`; pause/resume/next → `media`; if the user just says "play" with no song or video name, call `media` (play) to resume, not `search_youtube`; a pasted youtube link → `open_link`. Never tap Subscribe, Join, Buy or sign-in.
 - [ ] **Step 2: Media:** remove `play`, `song`, `songs`, `track`, `tracks` from triggers (YouTube owns "play X"); keep pause/next/previous/resume.
 - [ ] **Step 3: WhatsApp:** tools `read_whatsapp_chat, send_whatsapp, read_notifications, reply_notification, open_app`; no `open_link`, no `wa.me`, no asking for numbers. To send: `read_whatsapp_chat`, write a message in the user's words that fits the chat, then `send_whatsapp`; if several chats match, ask which; groups work by name. Never say sent unless the tool says so.
 - [ ] **Step 4: Messaging:** add `read_whatsapp_chat, send_whatsapp` to tools; new step: "If the user did not name an app, ask: WhatsApp or text message?".
@@ -215,6 +218,7 @@
 
 - [ ] **Step 1:** Tell the owner the phone is in use. `cd android && ./gradlew :app:installDebug`.
 - [ ] **Step 2: YouTube, chat:** type "play arijit songs" → a numbered list of 5 and "Which one should I play?" → type "two" → video 2 plays, no confirm card.
+- [ ] **Step 2b:** pause the video, say/type "play" → it resumes, no new search.
 - [ ] **Step 3: YouTube, bubble:** from another app, say "play lofi beats" → list spoken → say "the first one" → it plays.
 - [ ] **Step 4: YouTube, changed screen:** after the list, scroll YouTube yourself, then "three" → the right video plays.
 - [ ] **Step 5: WhatsApp:** "message Rahul on WhatsApp that I'll be late" (a test contact) → chat opens via search, messages read, confirm card shows the text → tap ✗. Repeat with a group name → card → ✗. Say "message Rahul" with no app → "WhatsApp or text message?".
