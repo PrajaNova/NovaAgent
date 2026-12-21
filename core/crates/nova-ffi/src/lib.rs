@@ -884,6 +884,9 @@ pub enum TurnEvent {
     Status {
         text: String,
     },
+    Routed {
+        thinking: String,
+    },
     TextDelta {
         text: String,
     },
@@ -903,6 +906,7 @@ impl From<nova_types::TurnEvent> for TurnEvent {
     fn from(v: nova_types::TurnEvent) -> Self {
         match v {
             nova_types::TurnEvent::Status { text } => Self::Status { text },
+            nova_types::TurnEvent::Routed { thinking } => Self::Routed { thinking },
             nova_types::TurnEvent::TextDelta { text } => Self::TextDelta { text },
             nova_types::TurnEvent::LocalOutcome { calls } => Self::LocalOutcome {
                 calls: calls.into_iter().map(Into::into).collect(),

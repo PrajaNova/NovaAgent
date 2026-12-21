@@ -21,6 +21,7 @@ import com.prajanova.agent.app.TurnService
 /** One streamed piece of a chat turn, produced by [AgentEngine.run]. Every turn ends with [Done] or [Failed]. */
 sealed interface TurnEvent {
     data class Status(val text: String) : TurnEvent
+    data class Routed(val thinking: String) : TurnEvent
     data class TextDelta(val text: String) : TurnEvent
 
     /**
