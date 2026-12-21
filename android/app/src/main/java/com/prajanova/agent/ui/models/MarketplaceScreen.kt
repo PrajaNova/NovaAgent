@@ -87,7 +87,6 @@ private enum class FeatureFilter(val label: String, val icon: ImageVector? = nul
 private enum class TypeFilter(val label: String) {
     All("All"),
     TextModel("Text model"),
-    VoiceModel("Voice model"),
     VisionModel("Vision model"),
 }
 
@@ -145,7 +144,7 @@ internal fun MarketplaceScreen(
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
 
-    val voiceCatalog = VoiceModels.all
+    val voiceCatalog = VoiceModels.all.filter { it.id !in VoiceModels.pack }
     val voiceStates = voiceCatalog.associate { spec ->
         val state by voiceModels.state(spec.id).collectAsState()
         spec.id to state
@@ -198,7 +197,6 @@ internal fun MarketplaceScreen(
             val typeOk = when (typeFilter) {
                 TypeFilter.All -> true
                 TypeFilter.TextModel -> !item.isVoice
-                TypeFilter.VoiceModel -> item.isVoice
                 TypeFilter.VisionModel -> FeatureChip.Image in item.chips || FeatureChip.Vision in item.chips
             }
             val statusOk = when (statusFilter) {
@@ -1051,7 +1049,7 @@ private fun buildMarketplaceItems(
             )
         }
 
-        // 4. Voice models.
+        // 4. Optional non-voice helper models (e.g. DOC_SEARCH); voice pack is managed in Voice settings.
         for (row in voiceRows) {
             val modelName = row.subtitle.substringBefore(" · ")
             val dlPct = VoiceSettings.progressFor(row.state)?.let { (it * 100).toInt().coerceIn(0, 100) }
@@ -1060,11 +1058,11 @@ private fun buildMarketplaceItems(
                     key = "voice:${row.id.name}",
                     name = modelName,
                     description = row.title,
-                    chips = listOf(FeatureChip.Voice),
+                    chips = listOf(FeatureChip.Text),
                     storageLine = "${row.sizeLabel} storage",
                     tooBig = false,
                     installed = row.state is ModelState.Ready,
-                    isVoice = true,
+                    isVoice = false,
                     downloadingPercent = dlPct,
                     isDownloading = row.state is ModelState.Downloading,
                     isExtracting = row.state is ModelState.Extracting,

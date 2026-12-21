@@ -60,31 +60,21 @@ class VoiceSettingsTest {
     }
 
     @Test
-    fun modelRowsReflectCatalogAndDropPiper() {
+    fun modelRowsReflectCatalog() {
         val states = VoiceModelId.entries.associateWith { ModelState.Missing }
         val rows = VoiceSettings.modelRows(VoiceModels.all, states)
 
-        // Piper was removed: no Light English voice row
         assertFalse(rows.any { it.title.contains("Light English", ignoreCase = true) })
-        // Whisper small is in catalog: Better Hindi recognition row is present
-        assertTrue(rows.any { it.id == VoiceModelId.ASR_WHISPER_SMALL && it.title.contains("Better Hindi", ignoreCase = true) })
         assertTrue(rows.any { it.id == VoiceModelId.VAD })
-        assertTrue(rows.any { it.id == VoiceModelId.ASR_WHISPER_BASE })
-        assertTrue(rows.any { it.id == VoiceModelId.TTS_POCKET_EN })
+        assertTrue(rows.any { it.id == VoiceModelId.ASR_MOONSHINE_BASE_EN })
+        assertTrue(rows.any { it.id == VoiceModelId.TTS_SUPERTONIC_EN })
         assertTrue(rows.all { it.sizeLabel.isNotBlank() })
-
-        // If Whisper small is absent from catalog, its row is omitted
-        val withoutSmall = VoiceSettings.modelRows(
-            VoiceModels.all.filterNot { it.id == VoiceModelId.ASR_WHISPER_SMALL },
-            states,
-        )
-        assertFalse(withoutSmall.any { it.id == VoiceModelId.ASR_WHISPER_SMALL })
     }
 
     @Test
     fun rowActionTriggersDownloadDeleteAndDefaults() = runTest {
         val actions = FakeModelActions()
-        val id = VoiceModelId.ASR_WHISPER_BASE
+        val id = VoiceModelId.ASR_MOONSHINE_BASE_EN
 
         assertEquals(ModelAction.DOWNLOAD, VoiceSettings.actionFor(ModelState.Missing))
         assertEquals(ModelAction.CANCEL, VoiceSettings.actionFor(ModelState.Downloading(50, 100)))
@@ -109,20 +99,17 @@ class VoiceSettingsTest {
         val defaults = repo.settings.first()
         assertTrue(defaults.voiceReply)
         assertFalse(defaults.voiceHandsFree)
-        assertFalse(defaults.voiceAlwaysSpeak)
         assertEquals(0, defaults.voiceSpeakerId)
         assertEquals(1.0f, defaults.voiceSpeed, 0.001f)
 
         repo.setVoiceReply(false)
         repo.setVoiceHandsFree(true)
-        repo.setVoiceAlwaysSpeak(true)
         repo.setVoiceSpeakerId(3)
         repo.setVoiceSpeed(1.15f)
 
         val updated = repo.settings.first()
         assertFalse(updated.voiceReply)
         assertTrue(updated.voiceHandsFree)
-        assertTrue(updated.voiceAlwaysSpeak)
         assertEquals(3, updated.voiceSpeakerId)
         assertEquals(1.15f, updated.voiceSpeed, 0.001f)
     }
@@ -130,9 +117,10 @@ class VoiceSettingsTest {
     @Test
     fun licensesAreValid() {
         val licenses = VoiceSettings.licenses(VoiceModels.all)
-        assertTrue(licenses.any { it.name.contains("Whisper", ignoreCase = true) && it.license == "MIT" })
-        assertTrue(licenses.any { it.name.contains("Pocket", ignoreCase = true) && it.license == "CC-BY-4.0" })
+        assertTrue(licenses.any { it.name.contains("Moonshine", ignoreCase = true) && it.license == "MIT" })
+        assertTrue(licenses.any { it.name.contains("Supertonic", ignoreCase = true) && it.license == "OpenRAIL-M" })
         assertTrue(licenses.any { it.name.contains("sherpa-onnx", ignoreCase = true) && it.license == "Apache-2.0" })
+        assertFalse(licenses.any { it.name.contains("MediaPipe", ignoreCase = true) })
         assertFalse(licenses.any { it.name.contains("Piper", ignoreCase = true) })
         assertTrue(licenses.any { it.name.contains("Qwen3", ignoreCase = true) && it.license == "Apache-2.0" })
     }

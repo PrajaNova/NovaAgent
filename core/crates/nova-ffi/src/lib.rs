@@ -532,7 +532,7 @@ impl Core {
         let t: Vec<nova_types::ToolSpec> = tools.into_iter().map(Into::into).collect();
         let s: Vec<nova_types::Skill> = skills.into_iter().map(Into::into).collect();
         let a: Vec<nova_types::Skill> = active.into_iter().map(Into::into).collect();
-        nova_brain::prompts::system(&now_iso, &t, &s, &a, &facts, &summary)
+        nova_brain::prompts::system(&now_iso, &t, &s, &a, &facts, &summary, false)
     }
 
     pub fn local_parser_parse(

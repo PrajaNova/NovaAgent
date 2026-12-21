@@ -30,6 +30,8 @@ private val RETIRED_KEYS = listOf(
     booleanPreferencesKey("use_cloud"),
     stringPreferencesKey("favorites"),
     stringSetPreferencesKey("hidden"),
+    booleanPreferencesKey("voice_always_speak"),
+    booleanPreferencesKey("voice_hindi"),
 )
 
 class SettingsRepository(private val dataStore: DataStore<Preferences>) {
@@ -39,8 +41,6 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
         val backgroundUri = stringPreferencesKey("background_uri")
         val voiceReply = booleanPreferencesKey("voice_reply")
         val voiceHandsFree = booleanPreferencesKey("voice_hands_free")
-        val voiceAlwaysSpeak = booleanPreferencesKey("voice_always_speak")
-        val voiceHindi = booleanPreferencesKey("voice_hindi")
         // Not "voice_speaker_id": that held Kokoro speaker numbers, which mean nothing for Pocket.
         val voiceSpeakerId = intPreferencesKey("voice_pocket_speaker_id")
         val voiceSpeed = floatPreferencesKey("voice_speed")
@@ -74,8 +74,6 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
             backgroundUri = p[Keys.backgroundUri],
             voiceReply = p[Keys.voiceReply] ?: true,
             voiceHandsFree = p[Keys.voiceHandsFree] ?: false,
-            voiceAlwaysSpeak = p[Keys.voiceAlwaysSpeak] ?: false,
-            voiceHindi = p[Keys.voiceHindi] ?: false,
             voiceSpeakerId = (p[Keys.voiceSpeakerId] ?: 0).coerceAtLeast(0),
             voiceSpeed = (p[Keys.voiceSpeed] ?: 1.0f).coerceIn(MIN_VOICE_SPEED, MAX_VOICE_SPEED),
             voicePacing = p[Keys.voicePacing] ?: "NATURAL",
@@ -113,8 +111,6 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
     suspend fun setFontScale(scale: FontScale) { edit { it[Keys.fontScale] = scale.name } }
     suspend fun setVoiceReply(enabled: Boolean) { edit { it[Keys.voiceReply] = enabled } }
     suspend fun setVoiceHandsFree(enabled: Boolean) { edit { it[Keys.voiceHandsFree] = enabled } }
-    suspend fun setVoiceAlwaysSpeak(enabled: Boolean) { edit { it[Keys.voiceAlwaysSpeak] = enabled } }
-    suspend fun setVoiceHindi(enabled: Boolean) { edit { it[Keys.voiceHindi] = enabled } }
     suspend fun setVoiceSpeakerId(id: Int) { edit { it[Keys.voiceSpeakerId] = id.coerceAtLeast(0) } }
     suspend fun setVoiceSpeed(speed: Float) {
         edit { it[Keys.voiceSpeed] = speed.coerceIn(MIN_VOICE_SPEED, MAX_VOICE_SPEED) }

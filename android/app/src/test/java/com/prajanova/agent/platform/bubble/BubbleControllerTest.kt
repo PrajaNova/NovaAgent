@@ -357,12 +357,12 @@ class BubbleControllerTest {
                     override fun reset() {}
                 }
             },
-            sttFactory = { _, _ ->
+            sttFactory = { _ ->
                 object : SpeechToText {
                     override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript("", "en")
                 }
             },
-            pocketFactory = { _, _, _ -> tts },
+            ttsFactory = { _, _, _ -> tts },
             systemTtsFactory = { _ -> tts },
             audioSinkFactory = { sink },
             micFactory = { _, _ -> mic },
@@ -469,5 +469,96 @@ class BubbleControllerTest {
         front = null
         task.run("YouTube", "scroll down", status = {}, approve = { true })
         assertEquals(listOf("home"), pressed)
+    }
+
+    @Test fun packMissingSpeaksNoticeOncePerSession() = runTest(main) {
+        val spoken = ArrayList<String>()
+        var listenCalls = 0
+        val store = object : VoiceModelStore {
+            private val m = VoiceModelId.entries.associateWith { MutableStateFlow<ModelState>(ModelState.Missing) }
+            override fun state(id: VoiceModelId): StateFlow<ModelState> = m.getValue(id)
+            override suspend fun ready(id: VoiceModelId): File? = null
+        }
+        val tts = object : TtsEngine {
+            override val sampleRate = 24000
+            override suspend fun synth(text: String, onChunk: (FloatArray) -> Boolean) {
+                spoken += text
+                onChunk(FloatArray(240) { 0.1f })
+            }
+        }
+        val sink = object : AudioSink {
+            override fun begin() = 1
+            override fun write(epoch: Int, samples: FloatArray, sampleRate: Int) {}
+            override fun drain(epoch: Int) {}
+            override fun stop() {}
+            override fun stop(epoch: Int) {}
+            override fun release() {}
+        }
+        val mic = object : MicStream {
+            override val aecActive = false
+            override fun frames() = MutableStateFlow(FloatArray(0))
+        }
+        val fallback = object : VoiceFallback {
+            override val state = MutableStateFlow(VoiceUiState())
+            override fun startListening(onPartial: (String) -> Unit, onResult: (String) -> Unit, onError: (String) -> Unit) {
+                listenCalls++
+            }
+            override fun stopListening() {}
+            override fun speak(text: String, onDone: (String?) -> Unit) {
+                spoken += text
+                onDone(null)
+            }
+            override fun stopSpeaking() {}
+            override fun shutdown() {}
+        }
+        val voice = VoiceController(
+            models = store,
+            scope = backgroundScope,
+            initialHost = null,
+            vadFactory = { object : VadEngine { override fun accept(samples: FloatArray) = false; override fun reset() {} } },
+            sttFactory = { _ -> object : SpeechToText { override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript("", "en") } },
+            ttsFactory = { _, _, _ -> tts },
+            systemTtsFactory = { _ -> tts },
+            audioSinkFactory = { sink },
+            micFactory = { _, _ -> mic },
+            fallback = fallback,
+            hasMicPermission = { true },
+            requestMicPermission = {},
+            uptimeMs = { now },
+            synthDispatcher = main,
+            audioDispatcher = main,
+            vadDispatcher = main,
+            clockMs = { now },
+        )
+        val chat = vm()
+        val b = BubbleController(
+            chat = chat,
+            voiceProvider = { voice },
+            isVoicePackReady = { false },
+            scope = backgroundScope,
+            trace = {},
+        )
+        runCurrent()
+
+        b.onBubbleTap()
+        runCurrent()
+        assertEquals(listOf(BubbleController.PACK_MISSING_SPEECH), spoken)
+        assertEquals(1, listenCalls)
+
+        // Stop listening so the next tap starts a fresh turn without repeating the notice.
+        b.stop()
+        runCurrent()
+        b.onBubbleTap()
+        runCurrent()
+        assertEquals(listOf(BubbleController.PACK_MISSING_SPEECH), spoken)
+        assertEquals(2, listenCalls)
+
+        // After detach, a new session speaks the notice once again and carries on listening.
+        b.detach()
+        runCurrent()
+        b.onBubbleTap()
+        runCurrent()
+        assertEquals(listOf(BubbleController.PACK_MISSING_SPEECH, BubbleController.PACK_MISSING_SPEECH), spoken)
+        assertEquals(3, listenCalls)
     }
 }

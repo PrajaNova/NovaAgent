@@ -5,15 +5,15 @@ import com.prajanova.agent.voice.asr.AsrDecoder
 import com.prajanova.agent.voice.asr.RawResult
 import com.prajanova.agent.voice.asr.SpeechToText
 import com.prajanova.agent.voice.asr.SttModelException
+import com.prajanova.agent.voice.asr.MoonshineStt
 import com.prajanova.agent.voice.asr.Transcript
-import com.prajanova.agent.voice.asr.WhisperStt
 import com.prajanova.agent.voice.audio.MicException
 import com.prajanova.agent.voice.audio.MicStream
 import com.prajanova.agent.voice.models.ModelState
 import com.prajanova.agent.voice.models.VoiceModelId
 import com.prajanova.agent.voice.models.VoiceModelStore
 import com.prajanova.agent.voice.tts.AudioSink
-import com.prajanova.agent.voice.tts.PocketTts
+import com.prajanova.agent.voice.tts.SupertonicTts
 import com.prajanova.agent.voice.tts.TtsGenerator
 import com.prajanova.agent.voice.tts.TtsEngine
 import com.prajanova.agent.voice.vad.VadEngine
@@ -257,8 +257,8 @@ class VoiceControllerTest {
     private fun readyAllModels(): FakeModelStore = FakeModelStore(
         mapOf(
             VoiceModelId.VAD to ModelState.Ready(File(tempDir, "vad").apply { mkdirs() }),
-            VoiceModelId.ASR_WHISPER_BASE to ModelState.Ready(File(tempDir, "whisper-base").apply { mkdirs() }),
-            VoiceModelId.TTS_POCKET_EN to ModelState.Ready(File(tempDir, "pocket").apply { mkdirs() }),
+            VoiceModelId.ASR_MOONSHINE_BASE_EN to ModelState.Ready(File(tempDir, "moonshine-base-en").apply { mkdirs() }),
+            VoiceModelId.TTS_SUPERTONIC_EN to ModelState.Ready(File(tempDir, "supertonic-en").apply { mkdirs() }),
         ),
     )
 
@@ -266,13 +266,14 @@ class VoiceControllerTest {
         models: FakeModelStore = readyAllModels(),
         host: VoiceChatHost = FakeChatHost(),
         mic: FakeMic = FakeMic(),
-        sttFactory: (File, Boolean) -> SpeechToText = { _, _ ->
+        sttFactory: (File) -> SpeechToText = { _ ->
             object : SpeechToText {
                 override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript("hello", "en")
             }
         },
         tts: TtsEngine = FakeTtsEngine(),
-        pocketFactory: (File, Int, Float) -> TtsEngine = { _, _, _ -> tts },
+        systemTts: TtsEngine = tts,
+        ttsFactory: (File, Int, Float) -> TtsEngine = { _, _, _ -> tts },
         onListeningStarted: () -> Unit = {},
         sink: FakeSink = FakeSink(),
         fallback: FakeFallback = FakeFallback(),
@@ -285,8 +286,8 @@ class VoiceControllerTest {
         initialHost = host,
         vadFactory = { FakeVad() },
         sttFactory = sttFactory,
-        pocketFactory = pocketFactory,
-        systemTtsFactory = { _ -> tts },
+        ttsFactory = ttsFactory,
+        systemTtsFactory = { _ -> systemTts },
         audioSinkFactory = { sink },
         micFactory = { _, _ -> mic },
         fallback = fallback,
@@ -305,14 +306,14 @@ class VoiceControllerTest {
         val host = FakeChatHost()
         val tts = FakeTtsEngine()
         val created = mutableListOf<Pair<Int, Float>>()
-        val vc = controller(host = host, tts = tts, pocketFactory = { _, id, speed -> created += id to speed; tts })
+        val vc = controller(host = host, tts = tts, ttsFactory = { _, id, speed -> created += id to speed; tts })
         // Settings replaces the home screen, so HomeScreen detaches the host while the preview button is used.
         vc.detach(host)
 
-        vc.previewVoice(LauncherSettings(voiceSpeakerId = 18, voiceSpeed = 1.2f))
+        vc.previewVoice(LauncherSettings(voiceSpeakerId = 5, voiceSpeed = 1.2f))
         runCurrent()
 
-        assertEquals(listOf(18 to 1.2f), created)
+        assertEquals(listOf(5 to 1.2f), created)
         assertEquals(
             listOf("Here's how I'll sound.", "I'll pause between sentences, like this."),
             tts.spoken.toList(),
@@ -320,27 +321,28 @@ class VoiceControllerTest {
     }
 
     @Test
-    fun changingVoiceBetweenPreviewsDoesNotReloadThePocketModel() = runTest(dispatcher) {
+    fun changingVoiceBetweenPreviewsDoesNotReloadTheSupertonicModel() = runTest(dispatcher) {
         var modelLoads = 0
         val speakersUsed = mutableListOf<Int>()
         val gen = object : TtsGenerator {
             override val sampleRate = 24000
+            override val numSpeakers = 10
             override fun generate(text: String, speakerId: Int, speed: Float, onChunk: (FloatArray) -> Boolean) {
                 speakersUsed += speakerId
                 onChunk(FloatArray(240) { 0.1f })
             }
             override fun release() {}
         }
-        val vc = controller(pocketFactory = { dir, id, speed ->
-            PocketTts(dir, id, speed, dispatcher) { _ -> modelLoads++; gen }
+        val vc = controller(ttsFactory = { dir, id, speed ->
+            SupertonicTts(dir, id, speed, dispatcher) { _ -> modelLoads++; gen }
         })
 
         vc.previewVoice(LauncherSettings(voiceSpeakerId = 1)); runCurrent()
-        vc.previewVoice(LauncherSettings(voiceSpeakerId = 18, voiceSpeed = 1.2f)); runCurrent()
+        vc.previewVoice(LauncherSettings(voiceSpeakerId = 5, voiceSpeed = 1.2f)); runCurrent()
 
-        assertEquals("the 114 MB model must load once, not on every voice change", 1, modelLoads)
-        // two sentences per preview: the first preview used speaker 1, the second speaker 18
-        assertEquals(listOf(1, 1, 18, 18), speakersUsed)
+        assertEquals("the voice model must load once, not on every voice change", 1, modelLoads)
+        // two sentences per preview: the first preview used speaker 1, the second speaker 5
+        assertEquals(listOf(1, 1, 5, 5), speakersUsed)
     }
 
     @Test
@@ -354,17 +356,18 @@ class VoiceControllerTest {
     }
 
     @Test
-    fun startingToListenLoadsPocketInTheBackgroundBeforeAnyReplyExists() = runTest(dispatcher) {
+    fun startingToListenLoadsSupertonicInTheBackgroundBeforeAnyReplyExists() = runTest(dispatcher) {
         var modelLoads = 0
         val gen = object : TtsGenerator {
             override val sampleRate = 24000
+            override val numSpeakers = 10
             override fun generate(text: String, speakerId: Int, speed: Float, onChunk: (FloatArray) -> Boolean) {
                 onChunk(FloatArray(240) { 0.1f })
             }
             override fun release() {}
         }
-        val vc = controller(pocketFactory = { dir, id, speed ->
-            PocketTts(dir, id, speed, dispatcher) { _ -> modelLoads++; gen }
+        val vc = controller(ttsFactory = { dir, id, speed ->
+            SupertonicTts(dir, id, speed, dispatcher) { _ -> modelLoads++; gen }
         })
 
         vc.tapMic(); runCurrent()
@@ -414,7 +417,7 @@ class VoiceControllerTest {
                 return Transcript("yes", "en")
             }
         }
-        val vc = controller(host = host, mic = mic, sttFactory = { _, _ -> stt })
+        val vc = controller(host = host, mic = mic, sttFactory = { _ -> stt })
         val ch = mic.queueChannel()
         vc.tapMic()
         runCurrent()
@@ -429,36 +432,16 @@ class VoiceControllerTest {
     }
 
     @Test
-    fun hindiOffUsesBaseWhisperForcedToEnglish() = runTest(dispatcher) {
-        val models = readyAllModels()
-        models.set(VoiceModelId.ASR_WHISPER_SMALL, ModelState.Ready(File(tempDir, "whisper-small").apply { mkdirs() }))
-        val mic = FakeMic()
-        val created = mutableListOf<Pair<String, Boolean>>()
-        val vc = controller(models = models, host = FakeChatHost(), mic = mic, sttFactory = { dir, englishOnly ->
-            created += dir.name to englishOnly
-            object : SpeechToText {
-                override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript("hello", "en")
-            }
-        })
-        val ch = mic.queueChannel()
-        vc.tapMic(); runCurrent()
-        mic.emitSpeechAndSilence(ch); runCurrent()
-        assertEquals(listOf("whisper-base" to true), created)
-    }
-
-    @Test
-    fun whisperSttCreatedLazilyAndRecreatedOnModelChangeOrUnusable() = runTest(dispatcher) {
+    fun moonshineSttCreatedLazilyAndRecreatedOnModelChangeOrUnusable() = runTest(dispatcher) {
         val models = readyAllModels()
         val host = FakeChatHost()
-        host.settingsState.value = LauncherSettings(voiceHindi = true)
         val mic = FakeMic()
         val createdDirs = mutableListOf<File>()
         val decodersReleased = mutableListOf<String>()
         var failNextCreate = false
-        val sttFactory: (File, Boolean) -> SpeechToText = { dir, englishOnly ->
-            assertEquals(false, englishOnly)
+        val sttFactory: (File) -> SpeechToText = { dir ->
             createdDirs += dir
-            WhisperStt(dir, 1, dispatcher) { _, _ ->
+            MoonshineStt(dir, 1, dispatcher) { _, _ ->
                 if (failNextCreate) throw SttModelException("corrupt", null)
                 object : AsrDecoder {
                     override fun decode(audio: FloatArray, sampleRate: Int) = RawResult("ok", "en")
@@ -470,29 +453,30 @@ class VoiceControllerTest {
         // Not created on construction
         assertTrue(createdDirs.isEmpty())
 
-        // First mic use creates WhisperStt lazily
+        // First mic use creates MoonshineStt lazily
         val ch1 = mic.queueChannel()
         vc.tapMic(); runCurrent()
         mic.emitSpeechAndSilence(ch1); runCurrent()
-        assertEquals(listOf("whisper-base"), createdDirs.map { it.name })
+        assertEquals(listOf("moonshine-base-en"), createdDirs.map { it.name })
 
-        // Download whisper-small -> old WhisperStt released, next mic use creates from whisper-small
-        val smallDir = File(tempDir, "whisper-small").apply { mkdirs() }
-        models.set(VoiceModelId.ASR_WHISPER_SMALL, ModelState.Ready(smallDir))
+        // Replace model dir -> old MoonshineStt released, next mic use creates from new dir
+        val nextDir = File(tempDir, "moonshine-base-en-v2").apply { mkdirs() }
+        models.set(VoiceModelId.ASR_MOONSHINE_BASE_EN, ModelState.Ready(nextDir))
         runCurrent()
-        assertEquals(listOf("whisper-base"), decodersReleased)
+        assertEquals(listOf("moonshine-base-en"), decodersReleased)
 
         val ch2 = mic.queueChannel()
         vc.tapMic(); runCurrent()
         mic.emitSpeechAndSilence(ch2); runCurrent()
-        assertEquals(listOf("whisper-base", "whisper-small"), createdDirs.map { it.name })
+        assertEquals(listOf("moonshine-base-en", "moonshine-base-en-v2"), createdDirs.map { it.name })
 
-        // Delete whisper-small -> released; fallback to base if base ready
-        models.set(VoiceModelId.ASR_WHISPER_SMALL, ModelState.Missing)
+        // If MoonshineStt hits SttModelException (!isUsable), it is dropped and recreated on next use
+        models.set(VoiceModelId.ASR_MOONSHINE_BASE_EN, ModelState.Missing)
         runCurrent()
-        assertEquals(listOf("whisper-base", "whisper-small"), decodersReleased)
+        assertEquals(listOf("moonshine-base-en", "moonshine-base-en-v2"), decodersReleased)
+        models.set(VoiceModelId.ASR_MOONSHINE_BASE_EN, ModelState.Ready(nextDir))
+        runCurrent()
 
-        // If WhisperStt hits SttModelException (!isUsable), it is dropped and recreated on next use
         failNextCreate = true
         val ch3 = mic.queueChannel()
         vc.tapMic(); runCurrent()
@@ -594,12 +578,12 @@ class VoiceControllerTest {
             scope = backgroundScope,
             initialHost = host,
             vadFactory = { FakeVad() },
-            sttFactory = { _, _ ->
+            sttFactory = { _ ->
                 object : SpeechToText {
                     override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript("hello", "en")
                 }
             },
-            pocketFactory = { _, _, _ -> tts },
+            ttsFactory = { _, _, _ -> tts },
             systemTtsFactory = { _ -> tts },
             audioSinkFactory = { sink },
             micFactory = { _, _ -> mic },
@@ -653,7 +637,7 @@ class VoiceControllerTest {
         val host = FakeChatHost()
         val mic = FakeMic()
         var replyText = "haan karo"
-        val vc = controller(host = host, mic = mic, sttFactory = { _, _ ->
+        val vc = controller(host = host, mic = mic, sttFactory = { _ ->
             object : SpeechToText {
                 override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript(replyText, "hi")
             }
@@ -682,7 +666,7 @@ class VoiceControllerTest {
         val host = FakeChatHost()
         val mic = FakeMic()
         var transcript = "yes maybe"
-        val vc = controller(host = host, mic = mic, sttFactory = { _, _ ->
+        val vc = controller(host = host, mic = mic, sttFactory = { _ ->
             object : SpeechToText {
                 override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript(transcript, "en")
             }
@@ -712,7 +696,7 @@ class VoiceControllerTest {
         val host = FakeChatHost()
         val mic = FakeMic()
         val tts = FakeTtsEngine()
-        val vc = controller(host = host, mic = mic, tts = tts, sttFactory = { _, _ ->
+        val vc = controller(host = host, mic = mic, tts = tts, sttFactory = { _ ->
             object : SpeechToText {
                 override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript("yes", "en")
             }
@@ -736,7 +720,7 @@ class VoiceControllerTest {
         val host = FakeChatHost()
         val mic = FakeMic()
         val tts = FakeTtsEngine()
-        val vc = controller(host = host, mic = mic, tts = tts, sttFactory = { _, _ ->
+        val vc = controller(host = host, mic = mic, tts = tts, sttFactory = { _ ->
             object : SpeechToText {
                 override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript("yes do it", "en")
             }
@@ -760,7 +744,7 @@ class VoiceControllerTest {
     fun cardChangingMidUtteranceApprovesNothing() = runTest(dispatcher) {
         val host = FakeChatHost()
         val mic = FakeMic()
-        val vc = controller(host = host, mic = mic, sttFactory = { _, _ ->
+        val vc = controller(host = host, mic = mic, sttFactory = { _ ->
             object : SpeechToText {
                 override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript("yes", "en")
             }
@@ -788,7 +772,7 @@ class VoiceControllerTest {
     fun emptyTranscriptShowsDidntCatchThatAndReturnsIdle() = runTest(dispatcher) {
         val host = FakeChatHost()
         val mic = FakeMic()
-        val vc = controller(host = host, mic = mic, sttFactory = { _, _ ->
+        val vc = controller(host = host, mic = mic, sttFactory = { _ ->
             object : SpeechToText {
                 override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript("   ", "")
             }
@@ -893,26 +877,21 @@ class VoiceControllerTest {
     }
 
     @Test
-    fun typedTurnIsSilentUnlessAlwaysSpeakIsOn() = runTest(dispatcher) {
-        val host = FakeChatHost(LauncherSettings(voiceReply = true, voiceAlwaysSpeak = false))
+    fun typedTurnIsAlwaysSilent() = runTest(dispatcher) {
+        val host = FakeChatHost(LauncherSettings(voiceReply = true))
         val tts = FakeTtsEngine()
         controller(host = host, tts = tts)
 
         host.submitTyped("hi", flowOf("Silent reply."))
         runCurrent()
         assertTrue(tts.spoken.isEmpty())
-
-        host.settingsState.value = LauncherSettings(voiceReply = true, voiceAlwaysSpeak = true)
-        host.submitTyped("hi 2", flowOf("Spoken reply."))
-        runCurrent()
-        assertEquals(listOf("Spoken reply."), tts.spoken)
     }
 
     @Test
     fun holdStartAndHoldEndTranscribesPushToTalk() = runTest(dispatcher) {
         val host = FakeChatHost()
         val mic = FakeMic()
-        val vc = controller(host = host, mic = mic, sttFactory = { _, _ ->
+        val vc = controller(host = host, mic = mic, sttFactory = { _ ->
             object : SpeechToText {
                 override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript("open camera", "en")
             }
@@ -933,7 +912,7 @@ class VoiceControllerTest {
     fun cardAppears50msBeforeSpeechStartIsNotApprovedAndShowsTapCardMessage() = runTest(dispatcher) {
         val host = FakeChatHost()
         val mic = FakeMic()
-        val vc = controller(host = host, mic = mic, sttFactory = { _, _ ->
+        val vc = controller(host = host, mic = mic, sttFactory = { _ ->
             object : SpeechToText {
                 override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript("yes", "en")
             }
@@ -1072,7 +1051,7 @@ class VoiceControllerTest {
         val vc = controller(
             host = host,
             mic = mic,
-            sttFactory = { _, _ ->
+            sttFactory = { _ ->
                 object : SpeechToText {
                     override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript(replyText, "en")
                 }
@@ -1130,12 +1109,12 @@ class VoiceControllerTest {
                     override fun close() {}
                 }
             },
-            sttFactory = { _, _ ->
+            sttFactory = { _ ->
                 object : SpeechToText {
                     override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript("ok", "en")
                 }
             },
-            pocketFactory = { _, _, _ -> FakeTtsEngine() },
+            ttsFactory = { _, _, _ -> FakeTtsEngine() },
             systemTtsFactory = { _ -> FakeTtsEngine() },
             audioSinkFactory = { FakeSink() },
             micFactory = { _, _ -> mic },
@@ -1178,22 +1157,23 @@ class VoiceControllerTest {
         assertEquals(VoicePhase.Idle, vc.phase.value)
         assertEquals("boom listen", vc.message.value)
 
-        // Throwable in speakJob (e.g. pocketFactory throws Error)
-        val host2 = FakeChatHost(LauncherSettings(voiceReply = true, voiceAlwaysSpeak = true))
+        // Throwable in speakJob (e.g. ttsFactory throws Error)
+        val host2 = FakeChatHost(LauncherSettings(voiceReply = true))
+        val mic2 = FakeMic()
         val vc2 = VoiceController(
             models = readyAllModels(),
             scope = backgroundScope,
             initialHost = host2,
             vadFactory = { FakeVad() },
-            sttFactory = { _, _ ->
+            sttFactory = { _ ->
                 object : SpeechToText {
                     override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript("hi", "en")
                 }
             },
-            pocketFactory = { _, _, _ -> throw AssertionError("boom speak") },
+            ttsFactory = { _, _, _ -> throw AssertionError("boom speak") },
             systemTtsFactory = { _ -> FakeTtsEngine() },
             audioSinkFactory = { FakeSink() },
-            micFactory = { _, _ -> mic },
+            micFactory = { _, _ -> mic2 },
             fallback = FakeFallback(),
             hasMicPermission = { true },
             requestMicPermission = {},
@@ -1203,8 +1183,10 @@ class VoiceControllerTest {
             vadDispatcher = dispatcher,
             clockMs = { testScheduler.currentTime },
         )
-        runCurrent()
-        host2.submitTyped("hi", flowOf("Speak me."))
+        val ch2 = mic2.queueChannel()
+        vc2.tapMic(); runCurrent()
+        mic2.emitSpeechAndSilence(ch2); runCurrent()
+        host2.sendReply(1L, "Speak me.")
         runCurrent()
         assertEquals(VoicePhase.Idle, vc2.phase.value)
         assertEquals("boom speak", vc2.message.value)
@@ -1275,7 +1257,7 @@ class VoiceControllerTest {
         vc = controller(
             host = checkingHost,
             mic = mic,
-            sttFactory = { _, _ ->
+            sttFactory = { _ ->
                 object : SpeechToText {
                     override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript(replyText, "en")
                 }
@@ -1306,7 +1288,7 @@ class VoiceControllerTest {
         val vc = controller(
             host = host,
             mic = mic,
-            sttFactory = { _, _ ->
+            sttFactory = { _ ->
                 object : SpeechToText {
                     override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript(transcript, "en")
                 }
@@ -1357,7 +1339,7 @@ class VoiceControllerTest {
 
     @Test
     fun bargeInMonitorDoesNotCreateStt() = runTest(dispatcher) {
-        val host = FakeChatHost(LauncherSettings(voiceReply = true, voiceAlwaysSpeak = true))
+        val host = FakeChatHost(LauncherSettings(voiceReply = true))
         var sttCreations = 0
         val ttsGate = CompletableDeferred<Unit>()
         val tts = object : TtsEngine {
@@ -1367,10 +1349,10 @@ class VoiceControllerTest {
                 ttsGate.await()
             }
         }
-        controller(
+        val vc = controller(
             host = host,
             tts = tts,
-            sttFactory = { _, _ ->
+            sttFactory = { _ ->
                 sttCreations++
                 object : SpeechToText {
                     override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript("", "")
@@ -1378,7 +1360,7 @@ class VoiceControllerTest {
             },
         )
 
-        host.submitTyped("typed", flowOf("Read this aloud."))
+        vc.readAloud("Read this aloud.")
         runCurrent()
 
         assertEquals(0, sttCreations)
@@ -1423,12 +1405,12 @@ class VoiceControllerTest {
             scope = backgroundScope,
             initialHost = host,
             vadFactory = { FakeVad() },
-            sttFactory = { _, _ ->
+            sttFactory = { _ ->
                 object : SpeechToText {
                     override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript("hello", "en")
                 }
             },
-            pocketFactory = { _, _, _ -> FakeTtsEngine() },
+            ttsFactory = { _, _, _ -> FakeTtsEngine() },
             systemTtsFactory = { _ -> FakeTtsEngine() },
             audioSinkFactory = { gatingSink },
             micFactory = { _, _ -> mic },
@@ -1560,12 +1542,12 @@ class VoiceControllerTest {
                     override fun reset() {}
                 }
             },
-            sttFactory = { _, _ ->
+            sttFactory = { _ ->
                 object : SpeechToText {
                     override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript("open camera", "en")
                 }
             },
-            pocketFactory = { _, _, _ -> FakeTtsEngine() },
+            ttsFactory = { _, _, _ -> FakeTtsEngine() },
             systemTtsFactory = { _ -> FakeTtsEngine() },
             audioSinkFactory = { FakeSink() },
             micFactory = { _, _ -> mic },
@@ -1670,7 +1652,7 @@ class VoiceControllerTest {
         val host = FakeChatHost()
         val mic = FakeMic()
         var text = "please stop the timer"
-        val vc = controller(host = host, mic = mic, sttFactory = { _, _ ->
+        val vc = controller(host = host, mic = mic, sttFactory = { _ ->
             object : SpeechToText {
                 override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript(text, "en")
             }
@@ -1771,28 +1753,31 @@ class VoiceControllerTest {
     }
 
     @Test
-    fun talkModeUses6SentenceCapWhileSingleQuestionUses4SentenceCap() = runTest(dispatcher) {
+    fun bothSingleAndTalkModeSpeakOpeningTwoSentencesAndCueMoreOnScreen() = runTest(dispatcher) {
         val host = FakeChatHost()
         val mic = FakeMic()
         val tts = FakeTtsEngine()
         val vc = controller(host = host, mic = mic, tts = tts)
 
         val sevenSentences = "One. Two. Three. Four. Five. Six. Seven."
+        val expected = listOf("One.", "Two.", VoiceController.MORE_ON_SCREEN)
 
-        // Single-question mode: 4 sentences spoken
+        // Single-question mode: opening 2 sentences + cue
         vc.tapMic(); runCurrent()
         mic.emitSpeechAndSilence(); runCurrent()
         host.sendReply(1L, sevenSentences)
         runCurrent()
-        assertEquals(listOf("One.", "Two.", "Three.", "Four."), tts.spoken.toList())
+        assertEquals(expected, tts.spoken.toList())
+        assertTrue(1L in host.moreOnScreenTurns)
         tts.spoken.clear()
 
-        // Talk mode: 6 sentences spoken
+        // Talk mode: opening 2 sentences + cue
         vc.startTalkMode(); runCurrent()
         mic.emitSpeechAndSilence(); runCurrent()
         host.sendReply(2L, sevenSentences)
         runCurrent()
-        assertEquals(listOf("One.", "Two.", "Three.", "Four.", "Five.", "Six."), tts.spoken.toList())
+        assertEquals(expected, tts.spoken.toList())
+        assertTrue(2L in host.moreOnScreenTurns)
         vc.endTalkMode(); runCurrent()
     }
 
@@ -1801,7 +1786,7 @@ class VoiceControllerTest {
         val host = FakeChatHost()
         val mic = FakeMic()
         val tts = FakeTtsEngine()
-        val vc = controller(host = host, mic = mic, tts = tts, sttFactory = { _, _ ->
+        val vc = controller(host = host, mic = mic, tts = tts, sttFactory = { _ ->
             object : SpeechToText {
                 override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript("yes", "en")
             }
@@ -1822,26 +1807,27 @@ class VoiceControllerTest {
 
     @Test
     fun pocketEngineRecreatedWhenSpeakerOrSpeedSettingChanges() = runTest(dispatcher) {
-        val host = FakeChatHost(LauncherSettings(voiceReply = true, voiceAlwaysSpeak = true, voiceSpeakerId = 0, voiceSpeed = 1.0f))
+        val host = FakeChatHost(LauncherSettings(voiceReply = true, voiceSpeakerId = 0, voiceSpeed = 1.0f))
         val created = mutableListOf<Pair<Int, Float>>()
         val tts = FakeTtsEngine()
+        val mic = FakeMic()
         val vc = VoiceController(
             models = readyAllModels(),
             scope = backgroundScope,
             initialHost = host,
             vadFactory = { FakeVad() },
-            sttFactory = { _, _ ->
+            sttFactory = { _ ->
                 object : SpeechToText {
                     override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript("hi", "en")
                 }
             },
-            pocketFactory = { _, speakerId, speed ->
+            ttsFactory = { _, speakerId, speed ->
                 created += speakerId to speed
                 tts
             },
             systemTtsFactory = { _ -> tts },
             audioSinkFactory = { FakeSink() },
-            micFactory = { _, _ -> FakeMic() },
+            micFactory = { _, _ -> mic },
             fallback = FakeFallback(),
             hasMicPermission = { true },
             requestMicPermission = {},
@@ -1852,13 +1838,18 @@ class VoiceControllerTest {
             clockMs = { testScheduler.currentTime },
         )
 
-        runCurrent()
-        host.submitTyped("one", flowOf("First."))
+        val ch1 = mic.queueChannel()
+        vc.tapMic(); runCurrent()
+        mic.emitSpeechAndSilence(ch1); runCurrent()
+        host.sendReply(1L, "First.")
         runCurrent()
         assertEquals(listOf(0 to 1.0f), created)
 
-        host.settingsState.value = LauncherSettings(voiceReply = true, voiceAlwaysSpeak = true, voiceSpeakerId = 3, voiceSpeed = 1.2f)
-        host.submitTyped("two", flowOf("Second."))
+        host.settingsState.value = LauncherSettings(voiceReply = true, voiceSpeakerId = 3, voiceSpeed = 1.2f)
+        val ch2 = mic.queueChannel()
+        vc.tapMic(); runCurrent()
+        mic.emitSpeechAndSilence(ch2); runCurrent()
+        host.sendReply(2L, "Second.")
         runCurrent()
         assertEquals(listOf(0 to 1.0f, 3 to 1.2f), created)
         vc.shutdown()
@@ -1900,12 +1891,12 @@ class VoiceControllerTest {
             scope = backgroundScope,
             initialHost = host,
             vadFactory = { FakeVad() },
-            sttFactory = { _, _ ->
+            sttFactory = { _ ->
                 object : SpeechToText {
                     override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript(replyText, "en")
                 }
             },
-            pocketFactory = { _, _, _ -> tts },
+            ttsFactory = { _, _, _ -> tts },
             systemTtsFactory = { _ -> tts },
             audioSinkFactory = { gatingSink },
             micFactory = { _, _ -> mic },
@@ -1952,7 +1943,7 @@ class VoiceControllerTest {
         val host = FakeChatHost()
         val mic = FakeMic()
         var replyText = "   "
-        val vc = controller(host = host, mic = mic, sttFactory = { _, _ ->
+        val vc = controller(host = host, mic = mic, sttFactory = { _ ->
             object : SpeechToText {
                 override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript(replyText, "en")
             }
@@ -1987,30 +1978,31 @@ class VoiceControllerTest {
     }
 
     @Test
-    fun fallbackTtsHonoursPerModeSentenceCaps() = runTest(dispatcher) {
+    fun fallbackTtsHonoursOpeningSentenceCap() = runTest(dispatcher) {
         val models = FakeModelStore() // fallback
         val host = FakeChatHost()
         val fallback = FakeFallback()
         val vc = controller(models = models, host = host, fallback = fallback)
         val seven = "One. Two. Three. Four. Five. Six. Seven."
+        val expected = listOf("One. Two. ${VoiceController.MORE_ON_SCREEN}")
 
-        // Single mode caps at 4 sentences
+        // Single mode caps at opening 2 sentences + cue
         vc.tapMic(); runCurrent()
         fallback.deliverResult("one")
         runCurrent()
         host.sendReply(1L, seven)
         runCurrent()
-        assertEquals(listOf("One. Two. Three. Four."), fallback.spoken)
+        assertEquals(expected, fallback.spoken)
         assertTrue(1L in host.moreOnScreenTurns)
         fallback.spoken.clear()
 
-        // Talk mode caps at 6 sentences
+        // Talk mode caps at opening 2 sentences + cue
         vc.startTalkMode(); runCurrent()
         fallback.deliverResult("two")
         runCurrent()
         host.sendReply(2L, seven)
         runCurrent()
-        assertEquals(listOf("One. Two. Three. Four. Five. Six."), fallback.spoken)
+        assertEquals(expected, fallback.spoken)
         assertTrue(2L in host.moreOnScreenTurns)
         vc.endTalkMode(); runCurrent()
     }
@@ -2193,5 +2185,40 @@ class VoiceControllerTest {
         assertEquals(VoicePhase.Listening, vc.phase.value)
         assertTrue(tts.spoken.isEmpty())
         vc.endTalkMode(); runCurrent()
+    }
+
+    @Test
+    fun replyStartingWithListSpeaksOnlyAllOnScreenLine() = runTest(dispatcher) {
+        val host = FakeChatHost()
+        val mic = FakeMic()
+        val tts = FakeTtsEngine()
+        val vc = controller(host = host, mic = mic, tts = tts)
+
+        vc.tapMic(); runCurrent()
+        mic.emitSpeechAndSilence(); runCurrent()
+        host.sendReply(1L, "- First item\n- Second item\n- Third item")
+        runCurrent()
+
+        assertEquals(listOf(VoiceController.ALL_ON_SCREEN), tts.spoken.toList())
+        assertTrue(1L in host.moreOnScreenTurns)
+        assertEquals(VoicePhase.Idle, vc.phase.value)
+    }
+
+    @Test
+    fun devanagariSentenceRoutesToSystemTtsNotSupertonic() = runTest(dispatcher) {
+        val host = FakeChatHost()
+        val mic = FakeMic()
+        val supertonic = FakeTtsEngine()
+        val systemTts = FakeTtsEngine()
+        val vc = controller(host = host, mic = mic, tts = supertonic, systemTts = systemTts)
+
+        vc.tapMic(); runCurrent()
+        mic.emitSpeechAndSilence(); runCurrent()
+        host.sendReply(1L, "नमस्ते दोस्त।")
+        runCurrent()
+
+        assertTrue(supertonic.spoken.isEmpty())
+        assertEquals(listOf("नमस्ते दोस्त।"), systemTts.spoken.toList())
+        assertEquals(VoicePhase.Idle, vc.phase.value)
     }
 }

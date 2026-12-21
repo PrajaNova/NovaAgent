@@ -410,6 +410,7 @@ fn build_request(ctx: &TurnCtx<'_>, state: &TurnState, history: &[LlmTurn]) -> L
         &state.active_skills,
         &ctx.known.facts,
         &ctx.known.summary,
+        matches!(ctx.config.source, TurnSource::Voice | TurnSource::Bubble),
     );
     if state.exchange.is_empty() {
         LlmRequest {
@@ -1155,6 +1156,7 @@ fn fits_with(
             active,
             &known.facts,
             &known.summary,
+            matches!(config.source, TurnSource::Voice | TurnSource::Bubble),
         )),
         history: Vec::new(),
         user: String::new(),

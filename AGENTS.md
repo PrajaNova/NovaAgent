@@ -29,6 +29,7 @@ The app was called Draco before. The designs still say "Draco": always write "No
 - **MCP server tools** (2026-12-19, `docs/features/29-mcp-servers.md`) always ask first and taint the turn.
 - **Replies are in English only:** small on-device models are too weak in other languages.
 - **Hindi speech** uses Android's built-in voice, offline only.
+- **Listening is English only** (2026-12-21, `docs/superpowers/specs/2026-12-21-voice-quality-design.md`): Moonshine replaces Whisper, and Supertonic 3 replaces Pocket for speaking.
 - **No location permission,** so no Wi-Fi name either.
 - **Always ask first** before sending a message, deleting a note, switching a system toggle, opening directions or acting in another app. Once a turn has read files, notes, notifications, the screen, the calendar or the web, every later action in it asks first too. The list is `TOOL_TABLE` in `core/crates/nova-policy/src/lib.rs`. An action the user saved with ✓✓ always allow skips the question, but only in a turn that has not read any of those.
 - **Chat and voice bubble are one assistant** (2026-12-20). Both send every request through the same turn loop (`TurnEngine`) with the same history and the same tool cards, and bubble turns are saved in chat history like typed ones. The bubble is voice only; the chat takes text and voice. No bubble-only command parser or second runner. This replaces "code first, Gemma for the rest" in `docs/features/27-voice-bubble.md`.

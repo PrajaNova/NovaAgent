@@ -42,6 +42,7 @@ import com.prajanova.agent.core.SettingsRepository
 import com.prajanova.agent.voice.VoiceController
 import com.prajanova.agent.voice.models.ModelManager
 import com.prajanova.agent.voice.models.ModelState
+import com.prajanova.agent.voice.models.PackState
 import com.prajanova.agent.core.LlmModels
 import com.prajanova.agent.core.ModelRegistry
 import com.prajanova.agent.core.folder
@@ -519,6 +520,7 @@ object AppGraph {
         )
         schedulerFactory = lazy { ReminderScheduler(app, WorkManager.getInstance(app)) }
         modelManagerFactory = lazy { ModelManager(app, Dispatchers.IO, requireHttps = true) }
+        scope.launch(Dispatchers.IO) { ModelManager.deleteLegacy(app.filesDir) }
         modelRegistry = ModelRegistry(app.phoneBrainModelsDataStore, secretStore)
         llmModelsFactory = lazy {
             LlmModels(
@@ -552,6 +554,7 @@ object AppGraph {
                     ContextCompat.checkSelfPermission(appContext, Manifest.permission.RECORD_AUDIO) ==
                         PackageManager.PERMISSION_GRANTED
                 },
+                isVoicePackReady = { modelManager.pack.value is PackState.Ready },
                 scope = scope,
             )
         }

@@ -30,6 +30,7 @@ class BubbleController(
     private val chat: ChatViewModel,
     private val voiceProvider: () -> VoiceController,
     private val hasMicPermission: () -> Boolean = { true },
+    private val isVoicePackReady: () -> Boolean = { true },
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
     private val trace: (String) -> Unit = { if (BuildConfig.DEBUG) Log.d("NovaBubble", it) },
 ) {
@@ -40,6 +41,7 @@ class BubbleController(
     private var outcomeJob: Job? = null
     private var activeTurnId: Long? = null
     private var pickerPromptedTurnId: Long? = null
+    private var packNoticeSpoken = false
 
     init {
         scope.launch {
@@ -115,6 +117,15 @@ class BubbleController(
             v.readAloud(MIC_PERMISSION_SPEECH)
             return
         }
+        if (!isVoicePackReady() && !packNoticeSpoken) {
+            packNoticeSpoken = true
+            trace("tap=pack_missing_notice")
+            v.onAppForeground()
+            v.readAloud(PACK_MISSING_SPEECH) {
+                if (attachedVoice === v) v.tapMic()
+            }
+            return
+        }
         v.onAppForeground()
         v.tapMic()
     }
@@ -146,6 +157,7 @@ class BubbleController(
     fun detach() {
         chat.setBubbleActive(false)
         pickerPromptedTurnId = null
+        packNoticeSpoken = false
         val v = attachedVoice ?: return
         attachedVoice = null
         voicePhaseJob?.cancel()
@@ -196,5 +208,6 @@ class BubbleController(
         const val OUTCOME_HOLD_MS = 1_500L
         const val MIC_PERMISSION_SPEECH = "Open NovaAgent and allow the microphone first."
         const val PICK_IN_APP_SPEECH = "Open NovaAgent to pick one."
+        const val PACK_MISSING_SPEECH = "Voice needs a download. Open NovaAgent to set it up."
     }
 }

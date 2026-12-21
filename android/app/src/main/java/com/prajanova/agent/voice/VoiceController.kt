@@ -8,15 +8,15 @@ import androidx.core.content.ContextCompat
 import com.prajanova.agent.BuildConfig
 import com.prajanova.agent.core.AgentEngine
 import com.prajanova.agent.core.LauncherSettings
+import com.prajanova.agent.voice.asr.MoonshineStt
 import com.prajanova.agent.voice.asr.SpeechToText
-import com.prajanova.agent.voice.asr.WhisperStt
 import com.prajanova.agent.voice.audio.MicCapture
 import com.prajanova.agent.voice.audio.MicStream
 import com.prajanova.agent.voice.models.VoiceModelId
 import com.prajanova.agent.voice.models.VoiceModelStore
 import com.prajanova.agent.voice.tts.AudioSink
 import com.prajanova.agent.voice.tts.AudioTrackSink
-import com.prajanova.agent.voice.tts.PocketTts
+import com.prajanova.agent.voice.tts.SupertonicTts
 import com.prajanova.agent.voice.tts.SystemTts
 import com.prajanova.agent.voice.tts.TtsEngine
 import com.prajanova.agent.voice.vad.SileroVad
@@ -44,8 +44,8 @@ class VoiceController internal constructor(
     private val scope: CoroutineScope,
     initialHost: VoiceChatHost? = null,
     private val vadFactory: (File) -> VadEngine,
-    private val sttFactory: (File, englishOnly: Boolean) -> SpeechToText,
-    private val pocketFactory: (File, Int, Float) -> TtsEngine,
+    private val sttFactory: (File) -> SpeechToText,
+    private val ttsFactory: (File, Int, Float) -> TtsEngine,
     private val systemTtsFactory: (Float) -> TtsEngine,
     private val audioSinkFactory: () -> AudioSink,
     private val micFactory: (echoCancel: Boolean, noiseReduction: Boolean) -> MicStream,
@@ -84,8 +84,8 @@ class VoiceController internal constructor(
         scope = scope,
         initialHost = null,
         vadFactory = { dir -> SileroVad(dir) },
-        sttFactory = { dir, englishOnly -> WhisperStt(dir, englishOnly = englishOnly) },
-        pocketFactory = { dir, speakerId, speed -> PocketTts(dir, speakerId = speakerId, speed = speed) },
+        sttFactory = { dir -> MoonshineStt(dir) },
+        ttsFactory = { dir, speakerId, speed -> SupertonicTts(dir, speakerId = speakerId, speed = speed) },
         systemTtsFactory = { speed -> SystemTts(context.applicationContext, speed = speed) },
         audioSinkFactory = { AudioTrackSink(context.applicationContext) },
         micFactory = { echoCancel, noiseReduction ->
@@ -127,12 +127,13 @@ class VoiceController internal constructor(
     @Volatile internal var sessionId = 0L
     internal var thinkingTimeoutJob: Job? = null
     private var consecutiveEmptyTranscripts = 0
+    private var readAloudOnDone: (() -> Unit)? = null
 
     internal val engines: VoiceEngines = VoiceEngines(
-        models, scope, vadFactory, sttFactory, pocketFactory, systemTtsFactory, audioSinkFactory,
+        models, scope, vadFactory, sttFactory, ttsFactory, systemTtsFactory, audioSinkFactory,
         synthDispatcher, audioDispatcher, vadDispatcher,
         settings = { host?.currentSettings() },
-        onPocketChanging = { if (_phase.value == VoicePhase.Speaking) speaker.stopSpeakingNow() },
+        onTtsChanging = { if (_phase.value == VoicePhase.Speaking) speaker.stopSpeakingNow() },
     )
     internal val speaker: Speaker = Speaker(
         this, engines, models, scope, fallback, micFactory, hasMicPermission, uptimeMs, vadDispatcher, clockMs, timingLog,
@@ -225,6 +226,7 @@ class VoiceController internal constructor(
     fun bargeIn() {
         if (_phase.value != VoicePhase.Speaking) return
         val stopOnly = speaker.readingAloudSession == sessionId
+        readAloudOnDone = null
         speaker.stopSpeakingNow()
         speaker.clearPendingVoiceTurn()
         if (stopOnly) return
@@ -280,13 +282,17 @@ class VoiceController internal constructor(
         stopAll(clearPendingTurn = true, clearPendingPerm = true)
     }
 
-    /** Reads [text] aloud in full without opening the microphone during or after playback. */
-    fun readAloud(text: String) {
+    /** Reads [text] aloud in full without opening the microphone during playback; runs [onDone] when finished. */
+    fun readAloud(text: String, onDone: (() -> Unit)? = null) {
         if (!inForeground) return
         val speakText = Markdown.speakable(text)
-        if (speakText.isBlank()) return
+        if (speakText.isBlank()) {
+            onDone?.invoke()
+            return
+        }
         speaker.stopSpeakingNow(clearReadingAloud = false)
         speaker.clearPendingVoiceTurn()
+        readAloudOnDone = onDone
         speaker.startSpeakTurn(
             turnId = -1L,
             textFlow = flowOf(speakText),
@@ -294,6 +300,7 @@ class VoiceController internal constructor(
             maxSentences = Int.MAX_VALUE,
             maxSeconds = Float.MAX_VALUE,
             allowBargeIn = false,
+            openingOnly = false,
         )
     }
 
@@ -311,18 +318,13 @@ class VoiceController internal constructor(
                     speaker.pendingVoiceTurnId == ev.turnId &&
                     speaker.pendingReplyTurnId != ev.turnId &&
                     (settings.voiceReply || _talkMode.value)
-                val shouldSpeak = isTargetVoiceTurn || (!ev.fromVoice && settings.voiceAlwaysSpeak)
-                if (!shouldSpeak || !inForeground) return@collect
+                if (!isTargetVoiceTurn || !inForeground) return@collect
                 val flow = chatHost.speechFlowFor(ev.turnId) ?: return@collect
-                if (isTargetVoiceTurn) {
-                    speaker.awaitAndSpeakReply(
-                        turnId = ev.turnId,
-                        textFlow = flow,
-                        allowHandsFree = settings.voiceHandsFree,
-                    )
-                } else {
-                    speaker.startSpeakTurn(ev.turnId, flow, allowHandsFree = false)
-                }
+                speaker.awaitAndSpeakReply(
+                    turnId = ev.turnId,
+                    textFlow = flow,
+                    allowHandsFree = settings.voiceHandsFree,
+                )
             }
         }
     }
@@ -496,6 +498,7 @@ class VoiceController internal constructor(
     internal fun finishSpeaking(mySession: Long, gotText: Boolean, allowHandsFree: Boolean) {
         if (sessionId != mySession) return
         val isReadingAloud = speaker.readingAloudSession == mySession
+        val onDone = if (isReadingAloud) { readAloudOnDone.also { readAloudOnDone = null } } else null
         if (isReadingAloud) {
             speaker.readingAloudSession = -1L
             speaker.readingAloud.value = false
@@ -508,6 +511,7 @@ class VoiceController internal constructor(
             listener.launchListen(ListenMode.TAP, timeoutMs = handsFreeTimeoutMs)
         } else {
             _phase.value = VoicePhase.Idle
+            onDone?.invoke()
         }
     }
 
@@ -515,10 +519,10 @@ class VoiceController internal constructor(
      * Speak a short fixed sample through the voice, speed and pacing in [settings] so Settings can audition a
      * choice without running a real turn. The caller passes the settings because no chat host is attached while
      * Settings is open (HomeScreen detaches it), so reading them through the host would play the defaults.
-     * No-op (returns) when the Pocket model is not downloaded.
+     * No-op (returns) when the voice model is not downloaded.
      */
     suspend fun previewVoice(settings: LauncherSettings) {
-        val dir = models.ready(VoiceModelId.TTS_POCKET_EN) ?: return
+        val dir = models.ready(VoiceModelId.TTS_SUPERTONIC_EN) ?: return
         val speechPlayer = engines.ensurePlayer(dir, settings.voiceSpeakerId, settings.voiceSpeed, VoicePacing.fromName(settings.voicePacing).gapMs)
         speechPlayer.speakStreaming(flowOf(VOICE_PREVIEW_SAMPLE), maxSentences = 4, maxSeconds = 12f)
     }
@@ -529,6 +533,7 @@ class VoiceController internal constructor(
         clearTalkMode: Boolean = true,
     ) {
         sessionId++
+        readAloudOnDone = null
         speaker.readingAloudSession = -1L
         speaker.readingAloud.value = false
         consecutiveEmptyTranscripts = 0
@@ -580,9 +585,10 @@ class VoiceController internal constructor(
         const val THINKING_TIMEOUT_MS = 120_000L
         const val MAX_EMPTY_TALK_TRANSCRIPTS = 3
         const val VOICE_PREVIEW_SAMPLE = "Here's how I'll sound. I'll pause between sentences, like this."
-        const val SINGLE_MAX_SENTENCES = 4
+        const val VOICE_MAX_SENTENCES = 2
+        const val MORE_ON_SCREEN = "The rest is on your screen."
+        const val ALL_ON_SCREEN = "It's on your screen."
         const val SINGLE_MAX_SECONDS = 30f
-        const val TALK_MAX_SENTENCES = 6
         const val TALK_MAX_SECONDS = 45f
         const val PENDING_PERM_TIMEOUT_MS = 10_000L
         const val TTS_CONFIRM_COOLDOWN_MS = 1_000L

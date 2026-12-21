@@ -18,31 +18,39 @@ class TtsEngineTest {
         }
 
     @Test
-    fun resolvesTheModelFileAndFailsWhenMissing() {
-        assertEquals("pocket_tts_en_int8.litertlm", PocketTts.resolveModel(dir("pocket_tts_en_int8.litertlm")).name)
-        assertThrows(TtsModelException::class.java) { PocketTts.resolveModel(dir("model.int8.onnx")) }
+    fun resolvesSupertonicModelFilesAndFailsWhenMissing() {
+        val full = dir(
+            "duration_predictor.int8.onnx",
+            "text_encoder.int8.onnx",
+            "vector_estimator.int8.onnx",
+            "vocoder.int8.onnx",
+            "tts.json",
+            "unicode_indexer.bin",
+            "voice.bin",
+        )
+        val files = SupertonicTts.resolveFiles(full)
+        assertEquals("duration_predictor.int8.onnx", files.durationPredictor.name)
+        assertEquals("vocoder.int8.onnx", files.vocoder.name)
+        assertEquals("voice.bin", files.voiceStyle.name)
+
+        assertThrows(TtsModelException::class.java) {
+            SupertonicTts.resolveFiles(dir("duration_predictor.int8.onnx", "tts.json"))
+        }
     }
 
     @Test
-    fun unknownVoiceIdFallsBackToTheDefault() {
-        assertEquals("marius", PocketVoices.byId(1))
-        assertEquals("alba", PocketVoices.byId(27))
+    fun savedPocketSpeakerIdsAndOutOfRangeIdsClampCleanly() {
+        for (oldPocketId in 0..7) {
+            val clamped = SupertonicVoices.clamp(oldPocketId)
+            assertTrue(clamped in 0 until SupertonicVoices.COUNT)
+        }
+        assertEquals(0, SupertonicVoices.clamp(-3))
+        assertEquals(SupertonicVoices.COUNT - 1, SupertonicVoices.clamp(99))
+        assertEquals("Voice 1", SupertonicVoices.label(0))
+        assertEquals("Voice 10", SupertonicVoices.label(99))
     }
 
-    @Test
-    fun startBufferHoldsTheFirstChunksAndFlushesShortSpeech() {
-        val sizes = mutableListOf<Int>()
-        val long = StartBuffer(300) { sizes += it.size; true }
-        listOf(80, 80, 160, 50).forEach { long.add(FloatArray(it)) }
-        long.flush()
-        assertEquals(listOf(320, 50), sizes)
-
-        sizes.clear()
-        StartBuffer(300) { sizes += it.size; true }.run { add(FloatArray(80)); flush() }
-        assertEquals(listOf(80), sizes)
-    }
-
-    private class FakeGen : TtsGenerator {
+    private class FakeGen(override val numSpeakers: Int = 10) : TtsGenerator {
         override val sampleRate = 24000
         var released = false
         override fun generate(text: String, speakerId: Int, speed: Float, onChunk: (FloatArray) -> Boolean) {
@@ -52,32 +60,33 @@ class TtsEngineTest {
     }
 
     @Test
-    fun changingVoiceAndSpeedReusesTheLoadedModelInsteadOfReloadingIt() = runBlocking<Unit> {
+    fun changingVoiceAndSpeedReusesTheLoadedModelAndClampsSpeaker() = runBlocking<Unit> {
         val used = mutableListOf<Pair<Int, Float>>()
         var loads = 0
         val gen = object : TtsGenerator {
             override val sampleRate = 24000
+            override val numSpeakers = 10
             override fun generate(text: String, speakerId: Int, speed: Float, onChunk: (FloatArray) -> Boolean) {
                 used += speakerId to speed
                 onChunk(floatArrayOf(1f))
             }
             override fun release() {}
         }
-        val tts = PocketTts(dir(), 3, 1.0f, Dispatchers.Default) { _ -> loads++; gen }
+        val tts = SupertonicTts(dir(), 3, 1.0f, Dispatchers.Default) { _ -> loads++; gen }
 
         tts.synth("one") { true }
         tts.configure(speakerId = 18, speed = 1.2f)
         tts.synth("two") { true }
 
         assertEquals(1, loads)
-        assertEquals(listOf(3 to 1.0f, 18 to 1.2f), used)
+        assertEquals(listOf(3 to 1.0f, 9 to 1.2f), used)
     }
 
     @Test
     fun warmUpLoadsTheModelOnceSoTheFirstSynthDoesNotPayForIt() = runBlocking<Unit> {
         var loads = 0
         val gen = FakeGen()
-        val tts = PocketTts(dir(), 0, 1f, Dispatchers.Default) { _ -> loads++; gen }
+        val tts = SupertonicTts(dir(), 0, 1f, Dispatchers.Default) { _ -> loads++; gen }
 
         tts.warmUp()
         tts.warmUp()
@@ -90,7 +99,7 @@ class TtsEngineTest {
 
     @Test
     fun warmUpFailureIsSwallowedAndSynthReportsIt() = runBlocking<Unit> {
-        val tts = PocketTts(dir(), 0, 1f, Dispatchers.Default) { _ -> throw TtsModelException("nope", null) }
+        val tts = SupertonicTts(dir(), 0, 1f, Dispatchers.Default) { _ -> throw TtsModelException("nope", null) }
         tts.warmUp() // must not throw: warming is best-effort
         assertFalse(tts.isUsable)
         assertThrows(TtsModelException::class.java) { runBlocking { tts.synth("hi") { true } } }
@@ -99,12 +108,12 @@ class TtsEngineTest {
     @Test
     fun missingModelIsCachedButTransientFailureIsNot() = runBlocking<Unit> {
         var calls = 0
-        val tts = PocketTts(dir(), 0, 1f, Dispatchers.Default) { _ -> calls++; throw OutOfMemoryError("x") }
+        val tts = SupertonicTts(dir(), 0, 1f, Dispatchers.Default) { _ -> calls++; throw OutOfMemoryError("x") }
         repeat(2) { assertThrows(TtsUnavailableException::class.java) { runBlocking { tts.synth("hi") { true } } } }
         assertEquals(2, calls)
         assertTrue(tts.isUsable)
 
-        val missing = PocketTts(dir(), 0, 1f, Dispatchers.Default) { _ -> throw TtsModelException("nope", null) }
+        val missing = SupertonicTts(dir(), 0, 1f, Dispatchers.Default) { _ -> throw TtsModelException("nope", null) }
         repeat(2) { assertThrows(TtsModelException::class.java) { runBlocking { missing.synth("hi") { true } } } }
         assertFalse(missing.isUsable)
     }
@@ -112,7 +121,7 @@ class TtsEngineTest {
     @Test
     fun synthStreamsChunksAndReleaseClosesIt() = runBlocking<Unit> {
         val gen = FakeGen()
-        val tts = PocketTts(dir(), 0, 1f, Dispatchers.Default) { _ -> gen }
+        val tts = SupertonicTts(dir(), 0, 1f, Dispatchers.Default) { _ -> gen }
         var n = 0
         tts.synth("hi") { n++; true }
         assertEquals(1, n)

@@ -161,8 +161,7 @@ class ChatViewModelVoiceTest {
         val store = object : VoiceModelStore {
             private val m = VoiceModelId.entries.associateWith { id ->
                 MutableStateFlow<ModelState>(
-                    if (id == VoiceModelId.ASR_WHISPER_SMALL) ModelState.Missing
-                    else ModelState.Ready(File(tempDir, id.name).apply { mkdirs() }),
+                    ModelState.Ready(File(tempDir, id.name).apply { mkdirs() }),
                 )
             }
             override fun state(id: VoiceModelId): StateFlow<ModelState> = m.getValue(id)
@@ -201,12 +200,12 @@ class ChatViewModelVoiceTest {
                     override fun reset() {}
                 }
             },
-            sttFactory = { _, _ ->
+            sttFactory = { _ ->
                 object : SpeechToText {
                     override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript(transcript(), "en")
                 }
             },
-            pocketFactory = { _, _, _ -> tts },
+            ttsFactory = { _, _, _ -> tts },
             systemTtsFactory = { _ -> tts },
             audioSinkFactory = { sink },
             micFactory = { _, _ -> mic },
@@ -259,8 +258,8 @@ class ChatViewModelVoiceTest {
         script.send(TurnEvent.Done)
         runCurrent()
 
-        // Single-question cap is 4 sentences; a fifth is left on screen.
-        assertEquals(listOf("Sentence one.", "Sentence two.", "Sentence three.", "Sentence four."), spoken)
+        // Voice cap is 2 opening sentences plus the on-screen line.
+        assertEquals(listOf("Sentence one.", "Sentence two.", VoiceController.MORE_ON_SCREEN), spoken)
         assertTrue((vm.state.value.card as AgentCard.Stream).moreOnScreen)
         assertEquals(VoicePhase.Idle, vc.phase.value)
     }
@@ -512,7 +511,7 @@ class ChatViewModelVoiceTest {
         script.send(TurnEvent.Done)
         runCurrent()
 
-        assertEquals(listOf("One.", "Two.", "Three.", "Four.", "Five.", "Six."), spoken)
+        assertEquals(listOf("One.", "Two.", VoiceController.MORE_ON_SCREEN), spoken)
         assertTrue((vm.state.value.card as AgentCard.Stream).moreOnScreen)
         assertTrue(vc.talkMode.value)
         assertEquals(VoicePhase.Listening, vc.phase.value)

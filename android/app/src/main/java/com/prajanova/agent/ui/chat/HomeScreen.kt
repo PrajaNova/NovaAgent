@@ -138,6 +138,8 @@ fun HomeScreen(
     settings: LauncherSettings = LauncherSettings(),
     voiceProvider: () -> VoiceController,
     voiceIfCreated: () -> VoiceController? = { null },
+    isVoicePackReady: () -> Boolean = { true },
+    onNeedVoiceSetup: (() -> Unit)? = null,
     onOpenSettings: () -> Unit,
     onOpenModelSettings: (String) -> Unit = {},
     onOpenLibrary: () -> Unit = {},
@@ -249,10 +251,6 @@ fun HomeScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    LaunchedEffect(state.settings.voiceAlwaysSpeak) {
-        if (state.settings.voiceAlwaysSpeak) ensureVoice()
-    }
-
     LaunchedEffect(voiceMessage) {
         if (voiceMessage != null) {
             delay(3_500)
@@ -263,12 +261,20 @@ fun HomeScreen(
     fun onMicTap() {
         keyboard?.hide()
         focusManager.clearFocus()
+        if (!isVoicePackReady() && onNeedVoiceSetup != null) {
+            onNeedVoiceSetup()
+            return
+        }
         ensureVoice().tapMic()
     }
 
     fun onTalkMode() {
         keyboard?.hide()
         focusManager.clearFocus()
+        if (!isVoicePackReady() && onNeedVoiceSetup != null) {
+            onNeedVoiceSetup()
+            return
+        }
         ensureVoice().startTalkMode()
     }
 

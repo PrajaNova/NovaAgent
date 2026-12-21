@@ -1,20 +1,21 @@
 package com.prajanova.agent.voice
 
 import com.prajanova.agent.core.LauncherSettings
+import com.prajanova.agent.voice.asr.MoonshineStt
 import com.prajanova.agent.voice.asr.SpeechToText
-import com.prajanova.agent.voice.asr.WhisperStt
 import com.prajanova.agent.voice.models.ModelState
 import com.prajanova.agent.voice.models.VoiceModelId
 import com.prajanova.agent.voice.models.VoiceModelStore
 import com.prajanova.agent.voice.tts.AudioSink
-import com.prajanova.agent.voice.tts.PocketTts
 import com.prajanova.agent.voice.tts.SpeechLang
 import com.prajanova.agent.voice.tts.SpeechPlayer
+import com.prajanova.agent.voice.tts.SupertonicTts
 import com.prajanova.agent.voice.tts.SystemTts
 import com.prajanova.agent.voice.tts.TtsEngine
 import com.prajanova.agent.voice.vad.VadEngine
 import java.io.File
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.drop
@@ -24,15 +25,15 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
- * Loads, reuses and releases the voice engines (Silero VAD, Whisper, Pocket and system TTS, the speech player),
+ * Loads, reuses and releases the voice engines (Silero VAD, Moonshine, Supertonic and system TTS, the speech player),
  * lazily on first voice use, and drops a cached engine when its model is replaced or deleted.
  */
 internal class VoiceEngines(
     private val models: VoiceModelStore,
     private val scope: CoroutineScope,
     private val vadFactory: (File) -> VadEngine,
-    private val sttFactory: (File, englishOnly: Boolean) -> SpeechToText,
-    private val pocketFactory: (File, Int, Float) -> TtsEngine,
+    private val sttFactory: (File) -> SpeechToText,
+    private val ttsFactory: (File, Int, Float) -> TtsEngine,
     private val systemTtsFactory: (Float) -> TtsEngine,
     private val audioSinkFactory: () -> AudioSink,
     private val synthDispatcher: CoroutineDispatcher,
@@ -40,8 +41,8 @@ internal class VoiceEngines(
     private val vadDispatcher: CoroutineDispatcher,
     /** The attached chat host's settings, or null when none is attached. */
     private val settings: () -> LauncherSettings?,
-    /** Called before the Pocket engine is dropped because its model changed. */
-    private val onPocketChanging: () -> Unit,
+    /** Called before the TTS engine is dropped because its model changed. */
+    private val onTtsChanging: () -> Unit,
 ) {
     private var cachedVad: VadEngine? = null
     private var cachedVadDir: File? = null
@@ -50,11 +51,10 @@ internal class VoiceEngines(
 
     private var stt: SpeechToText? = null
     private var sttDir: File? = null
-    private var sttEnglishOnly = false
-    private var pocket: TtsEngine? = null
-    private var pocketDir: File? = null
-    private var pocketSpeakerId: Int = 0
-    private var pocketSpeed: Float = 1.0f
+    private var tts: TtsEngine? = null
+    private var ttsDir: File? = null
+    private var ttsSpeakerId: Int = 0
+    private var ttsSpeed: Float = 1.0f
     private var playerGapMs: Int = -1
     private var systemTts: TtsEngine? = null
     private var systemTtsSpeed: Float = 1.0f
@@ -74,23 +74,20 @@ internal class VoiceEngines(
                     }
                 }
             }
-            for (id in listOf(VoiceModelId.ASR_WHISPER_BASE, VoiceModelId.ASR_WHISPER_SMALL)) {
-                launch {
-                    models.state(id).drop(1).collect {
-                        val desired = models.ready(VoiceModelId.ASR_WHISPER_SMALL)
-                            ?: models.ready(VoiceModelId.ASR_WHISPER_BASE)
-                        if (sttDir != null && desired != sttDir) {
-                            releaseStt()
-                        }
+            launch {
+                models.state(VoiceModelId.ASR_MOONSHINE_BASE_EN).drop(1).collect { st ->
+                    val desired = (st as? ModelState.Ready)?.dir
+                    if (sttDir != null && desired != sttDir) {
+                        releaseStt()
                     }
                 }
             }
             launch {
-                models.state(VoiceModelId.TTS_POCKET_EN).drop(1).collect { st ->
+                models.state(VoiceModelId.TTS_SUPERTONIC_EN).drop(1).collect { st ->
                     val desired = (st as? ModelState.Ready)?.dir
-                    if (pocketDir != null && desired != pocketDir) {
-                        onPocketChanging()
-                        releasePocket()
+                    if (ttsDir != null && desired != ttsDir) {
+                        onTtsChanging()
+                        releaseTts()
                     }
                 }
             }
@@ -123,56 +120,52 @@ internal class VoiceEngines(
     }
 
     suspend fun ensureStt(): SpeechToText? {
-        val hindi = settings()?.voiceHindi ?: false
-        val dir = (if (hindi) models.ready(VoiceModelId.ASR_WHISPER_SMALL) else null)
-            ?: models.ready(VoiceModelId.ASR_WHISPER_BASE)
-            ?: run {
-                releaseStt()
-                return null
-            }
+        val dir = models.ready(VoiceModelId.ASR_MOONSHINE_BASE_EN) ?: run {
+            releaseStt()
+            return null
+        }
         val cur = stt
-        if (cur != null && sttDir == dir && sttEnglishOnly == !hindi && isSttUsable(cur)) return cur
+        if (cur != null && sttDir == dir && isSttUsable(cur)) return cur
         releaseStt()
-        return sttFactory(dir, !hindi).also {
+        return sttFactory(dir).also {
             stt = it
             sttDir = dir
-            sttEnglishOnly = !hindi
         }
     }
 
     fun isSttUsable(engine: SpeechToText): Boolean =
-        (engine as? WhisperStt)?.isUsable ?: true
+        (engine as? MoonshineStt)?.isUsable ?: true
 
     suspend fun releaseStt() {
         val old = stt
         stt = null
         sttDir = null
-        (old as? WhisperStt)?.release()
+        (old as? MoonshineStt)?.release()
     }
 
     /**
-     * The English voice engine for [pocketReadyDir]: reuses the loaded one and only switches voice or speed in
+     * The English voice engine for [ttsReadyDir]: reuses the loaded one and only switches voice or speed in
      * place; builds a new engine when the model directory changes or the old one failed for good.
      */
-    private fun ensurePocket(pocketReadyDir: File, speakerId: Int, speed: Float): TtsEngine {
-        val engine = pocket
-        val modelChanged = pocketDir != pocketReadyDir || (engine as? PocketTts)?.isUsable == false
-        val voiceChanged = pocketSpeakerId != speakerId || pocketSpeed != speed
-        if (modelChanged || (voiceChanged && engine !is PocketTts)) {
-            val old = pocket
-            pocket = pocketFactory(pocketReadyDir, speakerId, speed)
-            pocketDir = pocketReadyDir
-            pocketSpeakerId = speakerId
-            pocketSpeed = speed
-            if (old is PocketTts) scope.launch { old.release() }
-        } else if (voiceChanged && engine is PocketTts) {
+    private fun ensureTts(ttsReadyDir: File, speakerId: Int, speed: Float): TtsEngine {
+        val engine = tts
+        val modelChanged = ttsDir != ttsReadyDir || (engine as? SupertonicTts)?.isUsable == false
+        val voiceChanged = ttsSpeakerId != speakerId || ttsSpeed != speed
+        if (modelChanged || (voiceChanged && engine !is SupertonicTts)) {
+            val old = tts
+            tts = ttsFactory(ttsReadyDir, speakerId, speed)
+            ttsDir = ttsReadyDir
+            ttsSpeakerId = speakerId
+            ttsSpeed = speed
+            if (old is SupertonicTts) scope.launch { old.release() }
+        } else if (voiceChanged && engine is SupertonicTts) {
             // Same model, different voice or speed: reuse the loaded model. Rebuilding the engine would reload
             // the model and delay the next reply.
             engine.configure(speakerId, speed)
-            pocketSpeakerId = speakerId
-            pocketSpeed = speed
+            ttsSpeakerId = speakerId
+            ttsSpeed = speed
         }
-        return checkNotNull(pocket)
+        return checkNotNull(tts)
     }
 
     /**
@@ -181,14 +174,20 @@ internal class VoiceEngines(
      */
     fun prewarmSpeech() {
         scope.launch {
-            val dir = models.ready(VoiceModelId.TTS_POCKET_EN) ?: return@launch
+            val dir = models.ready(VoiceModelId.TTS_SUPERTONIC_EN) ?: return@launch
             val s = settings() ?: LauncherSettings()
-            (ensurePocket(dir, s.voiceSpeakerId, s.voiceSpeed) as? PocketTts)?.warmUp()
+            // Best effort: a load failure surfaces on the next real synth, not here.
+            try {
+                (ensureTts(dir, s.voiceSpeakerId, s.voiceSpeed) as? SupertonicTts)?.warmUp()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+            }
         }
     }
 
-    fun ensurePlayer(pocketReadyDir: File, speakerId: Int, speed: Float, gapMs: Int): SpeechPlayer {
-        ensurePocket(pocketReadyDir, speakerId, speed)
+    fun ensurePlayer(ttsReadyDir: File, speakerId: Int, speed: Float, gapMs: Int): SpeechPlayer {
+        ensureTts(ttsReadyDir, speakerId, speed)
         if (systemTtsSpeed != speed) {
             val oldSys = systemTts
             systemTts = null
@@ -204,9 +203,9 @@ internal class VoiceEngines(
         return SpeechPlayer(
             engines = { lang ->
                 when (lang) {
-                    SpeechLang.EN -> pocket ?: pocketFactory(pocketReadyDir, pocketSpeakerId, pocketSpeed).also {
-                        pocket = it
-                        pocketDir = pocketReadyDir
+                    SpeechLang.EN -> tts ?: ttsFactory(ttsReadyDir, ttsSpeakerId, ttsSpeed).also {
+                        tts = it
+                        ttsDir = ttsReadyDir
                     }
                     SpeechLang.HI -> systemTts ?: systemTtsFactory(systemTtsSpeed).also { systemTts = it }
                 }
@@ -218,31 +217,31 @@ internal class VoiceEngines(
         ).also { player = it }
     }
 
-    fun releasePocket() {
-        val old = pocket
-        pocket = null
-        pocketDir = null
-        if (old is PocketTts) scope.launch { old.release() }
+    fun releaseTts() {
+        val old = tts
+        tts = null
+        ttsDir = null
+        if (old is SupertonicTts) scope.launch { old.release() }
     }
 
     fun shutdown() {
         modelObserverJob?.cancel()
         modelObserverJob = null
         val oldStt = stt
-        val oldPocket = pocket
+        val oldTts = tts
         val oldSys = systemTts
         stt = null
         sttDir = null
-        pocket = null
-        pocketDir = null
+        tts = null
+        ttsDir = null
         systemTts = null
         player?.release()
         player = null
         sink = null
         scope.launch {
             releaseVad()
-            (oldStt as? WhisperStt)?.release()
-            (oldPocket as? PocketTts)?.release()
+            (oldStt as? MoonshineStt)?.release()
+            (oldTts as? SupertonicTts)?.release()
             (oldSys as? SystemTts)?.release()
         }
     }
