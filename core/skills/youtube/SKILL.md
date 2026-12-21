@@ -1,14 +1,14 @@
 ---
 name: YouTube
-description: Search YouTube or play a video, song or channel in the YouTube app.
-tools: open_link, open_app, media, use_app
-triggers: youtube, you tube
+description: Search YouTube, pick and play a video or song, control playback, or open a YouTube link.
+tools: search_youtube, play_youtube, media, open_link
+triggers: youtube, you tube, play, song, songs, video, videos
 ---
-1. Pick 2 to 5 search words from the request. Leave out "on YouTube" and "play".
-2. Call open_link with url https://www.youtube.com/results?search_query=WORDS . Write spaces as + (lofi+beats).
-3. If the user gave a youtu.be or youtube.com link, open that exact link instead.
-4. The results page opens in the YouTube app. If the user did not ask to play, say "Opened YouTube results for WORDS" and stop.
-5. If the user asked to play (play, play the first, play it), next call use_app with app youtube and task "tap the first video in the search results". Say it is playing only if use_app says it worked.
-6. To pause or resume what is already playing, call media (pause or play). Do not search again.
-7. If the link is refused or YouTube is missing, say so. Never open other sites.
+1. For "play X" or "search X", call search_youtube with 2 to 5 search words. Leave out "play" and "on YouTube".
+2. If the user just says "play" with no song or video name, call media (play) to resume, not search_youtube.
+3. If the user already picked (e.g. "play the first"), call play_youtube with that number. Otherwise read the list back and ask "Which one should I play?".
+4. When the user picks a number or title in the next message, call play_youtube with that number from the list.
+5. For pause, resume, next or previous, call media. Do not search again.
+6. If the user gave a youtu.be or youtube.com link, call open_link with that exact link. Never open other sites.
+7. If YouTube is missing or play fails, say so.
 Never tap Subscribe, Join, Buy or a sign-in prompt.
