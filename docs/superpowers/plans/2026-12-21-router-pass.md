@@ -10,7 +10,7 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-21-router-pass-design.md`
 
-**Worktree:** `/Users/dracorunner/persnoal/prajanova/NovaAgent-router`, branch `router-pass`, from `main` (0dd325c). Work only there.
+**Worktree:** `/Users/dracorunner/persnoal/prajanova/NovaAgent-router`, branch `router-pass`, rebased on `main` 98c3afc (screen-reader merged). Work only there. Line numbers below are from the older main: find the code by name. Task 1 is done (commit `Router: prompt and parser for the routing pass`).
 
 ## Global Constraints
 
@@ -91,7 +91,7 @@ Flow in `run_turn`, after `llm.is_available()` and `known`:
 5. `state.instruction = Some(route.ask)` when `ask` is non-empty.
 6. `build_request`: `user` = `format!("{ask}\nUser's exact words: {input}")` when `instruction` is `Some`, else `input`. `ctx.input` stays the original everywhere else.
 
-Remove from `run_turn`: the `skills::for_request` calls and the previous-user-message fallback (~226–237), and the `has_schedule_task` routing (~220–224). Keep `schedule_trigger_re`/`schedule_without_when` for `normalize_model_call`.
+Remove from `run_turn`: the `skills::for_request` calls, the bubble front-app fallback (`for_request(&config.skills, app)`; the router already gets the front app name), and the previous-user-message fallback, and the `has_schedule_task` routing (~220–224). Keep `schedule_trigger_re`/`schedule_without_when` for `normalize_model_call`.
 
 Test fake LLM: make the existing test LLM answer router requests (detect them by a `pub const ROUTER_MARKER: &str` that `router::request` puts at the start of `system`) from a separate queue, default `""` (→ fallback path), so the other tests keep their reply queues.
 
