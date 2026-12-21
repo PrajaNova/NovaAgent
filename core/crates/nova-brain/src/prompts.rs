@@ -21,7 +21,7 @@ const VOICE_LINE: &str = "You are speaking out loud. Answer the way a person wou
 
 pub const ROUTER_MARKER: &str = "Route the user's message. Output ONLY one line:";
 pub const ROUTER_RULES: &str =
-    "Write route: followed by one or two targets separated by a comma.\n\
+    "Answer with one line that starts with route: then one or two targets separated by a comma.\n\
 Targets:\n\
 - a skill id from Skills\n\
 - app: and the installed app name, for an app with no skill\n\

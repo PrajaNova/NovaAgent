@@ -85,10 +85,11 @@ pub fn request(
     }
 }
 
-/// Parses the router's single-line response (`route:` followed by one or two targets).
+/// Parses the router's response by finding the first `route:` anywhere in the text
+/// (case-insensitive) and taking what follows on that line.
 /// Unknown targets are dropped; installed app labels (exact/prefix tier) map to
-/// `Target::App`. If a `route:` line is present but nothing usable remains, returns `[Chat]`.
-/// Returns `None` only when there is no `route:` line at all.
+/// `Target::App`. If `route:` is present but nothing usable remains, returns `[Chat]`.
+/// Returns `None` only when there is no `route:` anywhere.
 pub fn parse(text: &str, skills: &[Skill], apps: &[AppSearchItem]) -> Option<Route> {
     let raw = text.trim().to_string();
     if raw.is_empty() {
@@ -100,10 +101,11 @@ pub fn parse(text: &str, skills: &[Skill], apps: &[AppSearchItem]) -> Option<Rou
     cleaned.push_str(&think.flush());
 
     let route_val = cleaned.lines().find_map(|line| {
-        let (key, value) = line.trim().split_once(':')?;
-        key.trim()
-            .eq_ignore_ascii_case("route")
-            .then_some(value.trim())
+        let idx = line
+            .as_bytes()
+            .windows(6)
+            .position(|w| w.eq_ignore_ascii_case(b"route:"))?;
+        Some(line[idx + 6..].trim())
     })?;
 
     let mut targets: Vec<Target> = route_val
@@ -338,6 +340,28 @@ mod tests {
     }
 
     #[test]
+    fn parses_route_after_other_words() {
+        let skills = vec![skill("phone_settings", "Change phone settings.")];
+        let route =
+            parse("Write route: phone_settings, flashlight", &skills, &[]).expect("should parse");
+        assert_eq!(
+            route.targets,
+            vec![Target::Skill("phone_settings".to_string())]
+        );
+    }
+
+    #[test]
+    fn parses_route_mid_line() {
+        let route = parse("Sure. route: chat", &sample_skills(), &[]).expect("should parse");
+        assert_eq!(route.targets, vec![Target::Chat]);
+    }
+
+    #[test]
+    fn key_without_route_is_none() {
+        assert!(parse("web: Spotify", &sample_skills(), &[app("Spotify")]).is_none());
+    }
+
+    #[test]
     fn parses_chat_and_schedule() {
         let skills = sample_skills();
         let chat = parse("ROUTE: Chat", &skills, &[]).expect("chat");
@@ -483,7 +507,9 @@ mod tests {
         let sys = req.system.as_deref().unwrap();
         assert!(sys.starts_with(prompts::ROUTER_MARKER), "{sys}");
         assert!(
-            sys.contains("Write route: followed by one or two targets separated by a comma."),
+            sys.contains(
+                "Answer with one line that starts with route: then one or two targets separated by a comma."
+            ),
             "{sys}"
         );
         assert!(sys.contains("\n\nSkills:\n"), "{sys}");
