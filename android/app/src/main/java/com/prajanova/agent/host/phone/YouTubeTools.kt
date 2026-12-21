@@ -36,6 +36,17 @@ private fun formatVideoLine(index: Int, title: String, card: OutlineLine): Strin
     return "${index + 1}. $item"
 }
 
+private suspend fun waitForResults(env: ToolEnv, query: String): ScreenReading.Outline? {
+    val wanted = query.trim()
+    return env.screen.readWhenReady(
+        YouTubeScreen.PKG,
+        until = { r ->
+            r.lines.any { it.label.trim().equals(wanted, ignoreCase = true) } &&
+                YouTubeScreen.videos(r).isNotEmpty()
+        },
+    )
+}
+
 /** Searches YouTube directly and lists the top videos from [OutlineLine.parts] (never the 60-char shown label). */
 object SearchYouTube : AgentTool {
     override val spec = CoreHolder.spec("search_youtube")
@@ -47,7 +58,7 @@ object SearchYouTube : AgentTool {
         if (!env.resolves(youtubeSearchIntent(query))) return PreparedStep.Unavailable(ToolTexts.NO_YOUTUBE)
         return PreparedStep.Ready(ToolTexts.youtubeSearchDesc(query)) {
             if (!startSearch(env, query)) return@Ready ToolTexts.NO_YOUTUBE
-            val first = env.screen.readWhenReady(YouTubeScreen.PKG) ?: return@Ready ToolTexts.YOUTUBE_UNREADABLE
+            val first = waitForResults(env, query) ?: return@Ready ToolTexts.YOUTUBE_UNREADABLE
             val collected = LinkedHashMap<String, OutlineLine>()
             fun addVideos(screen: ScreenReading.Outline) {
                 for (card in YouTubeScreen.videos(screen)) {
@@ -102,11 +113,11 @@ object PlayYouTube : AgentTool {
                 if (query == null) return null
                 reopened = true
                 if (!startSearch(env, query)) return null
-                return env.screen.readWhenReady(YouTubeScreen.PKG)
+                return waitForResults(env, query)
             }
 
             var screen = if (env.screen.frontPackage() == YouTubeScreen.PKG) {
-                env.screen.readWhenReady(YouTubeScreen.PKG)
+                (env.screen.read() as? ScreenReading.Outline)?.takeIf { it.pkg == YouTubeScreen.PKG }
             } else {
                 reopenSearch()
             }

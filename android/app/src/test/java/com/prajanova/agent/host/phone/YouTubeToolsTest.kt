@@ -18,6 +18,7 @@ import java.io.File
 import java.time.LocalDateTime
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -47,6 +48,12 @@ class YouTubeToolsTest {
         override fun openInfo(app: AppEntry) = Unit
         override fun uninstall(app: AppEntry) = Unit
     }
+
+    private fun queryBox(query: String) = ScreenNode(
+        text = query,
+        clickable = true,
+        bounds = ScreenRect(0, 0, 1080, 120),
+    )
 
     private fun videoCard(title: String, channel: String, top: Int) = ScreenNode(
         clickable = true,
@@ -150,8 +157,8 @@ class YouTubeToolsTest {
 
     @Test fun searchListsTopFive() = runTest {
         installYouTube()
-        val cards = listOf("A", "B", "C", "D", "E", "F", "G").mapIndexed { i, title ->
-            videoCard(title, "ch", top = i * 320)
+        val cards = listOf(queryBox("lofi")) + listOf("A", "B", "C", "D", "E", "F", "G").mapIndexed { i, title ->
+            videoCard(title, "ch", top = 160 + i * 320)
         }
         val screen = FakeYouTubeScreen(pages = listOf(cards))
         val step = exec(screen).prepare(listOf(ToolCall("search_youtube", mapOf("query" to "lofi"))), now).single() as Ready
@@ -165,7 +172,7 @@ class YouTubeToolsTest {
     @Test fun searchKeepsChannelForLongTitlesFromParts() = runTest {
         installYouTube()
         val longTitle = "A very long song title that definitely exceeds sixty characters in length"
-        val screen = FakeYouTubeScreen(pages = listOf(listOf(videoCard(longTitle, "Demo Channel", top = 0))))
+        val screen = FakeYouTubeScreen(pages = listOf(listOf(queryBox("long"), videoCard(longTitle, "Demo Channel", top = 160))))
         val step = exec(screen).prepare(listOf(ToolCall("search_youtube", mapOf("query" to "long"))), now).single() as Ready
         val result = exec(screen).runAll(listOf(step)).single()
         assertEquals("1. $longTitle | Demo Channel", result)
@@ -174,9 +181,9 @@ class YouTubeToolsTest {
     @Test fun searchScrollsUntilFiveOrThreeScrolls() = runTest {
         installYouTube()
         val reachesFive = FakeYouTubeScreen(pages = listOf(
-            listOf(videoCard("A", "ch", 0), videoCard("B", "ch", 320)),
-            listOf(videoCard("B", "ch", 0), videoCard("C", "ch", 320), videoCard("D", "ch", 640)),
-            listOf(videoCard("E", "ch", 0), videoCard("F", "ch", 320)),
+            listOf(queryBox("five"), videoCard("A", "ch", 160), videoCard("B", "ch", 480)),
+            listOf(queryBox("five"), videoCard("B", "ch", 160), videoCard("C", "ch", 480), videoCard("D", "ch", 800)),
+            listOf(queryBox("five"), videoCard("E", "ch", 160), videoCard("F", "ch", 480)),
         ))
         val e1 = exec(reachesFive)
         val s1 = e1.prepare(listOf(ToolCall("search_youtube", mapOf("query" to "five"))), now).single() as Ready
@@ -184,11 +191,11 @@ class YouTubeToolsTest {
         assertEquals(2, reachesFive.scrolls)
 
         val capsAtThree = FakeYouTubeScreen(pages = listOf(
-            listOf(videoCard("A", "ch", 0)),
-            listOf(videoCard("B", "ch", 0)),
-            listOf(videoCard("C", "ch", 0)),
-            listOf(videoCard("D", "ch", 0)),
-            listOf(videoCard("E", "ch", 0)),
+            listOf(queryBox("few"), videoCard("A", "ch", 160)),
+            listOf(queryBox("few"), videoCard("B", "ch", 160)),
+            listOf(queryBox("few"), videoCard("C", "ch", 160)),
+            listOf(queryBox("few"), videoCard("D", "ch", 160)),
+            listOf(queryBox("few"), videoCard("E", "ch", 160)),
         ))
         val e2 = exec(capsAtThree)
         val s2 = e2.prepare(listOf(ToolCall("search_youtube", mapOf("query" to "few"))), now).single() as Ready
@@ -231,7 +238,7 @@ class YouTubeToolsTest {
         YouTubeResults.titles = listOf("First", "Second")
         val screen = FakeYouTubeScreen(
             front = "com.prajanova.agent",
-            pages = listOf(listOf(videoCard("First", "ch1", 0), videoCard("Second", "ch2", 320))),
+            pages = listOf(listOf(queryBox("lofi beats"), videoCard("First", "ch1", 160), videoCard("Second", "ch2", 480))),
         )
         screen.beforeRead = { if (shadowOf(app).peekNextStartedActivity() != null) screen.front = YouTubeScreen.PKG }
         val e = exec(screen)
@@ -272,6 +279,57 @@ class YouTubeToolsTest {
             val u = e.prepare(listOf(call), now).single() as Unavailable
             assertEquals(ACCESSIBILITY_PERMISSION, u.permission)
         }
+    }
+
+    @Test fun searchIgnoresAStaleScreenUntilTheQueryShows() = runTest {
+        installYouTube()
+        var reads = 0
+        val screen = FakeYouTubeScreen()
+        screen.beforeRead = {
+            reads++
+            screen.nodes = if (reads <= 2) {
+                listOf(videoCard("Old Video 1", "oldCh", 160), videoCard("Old Video 2", "oldCh", 480))
+            } else {
+                listOf(queryBox("New Query"), videoCard("Fresh A", "newCh", 160), videoCard("Fresh B", "newCh", 480))
+            }
+        }
+        val e = exec(screen)
+        val step = e.prepare(listOf(ToolCall("search_youtube", mapOf("query" to "new query"))), now).single() as Ready
+        val result = e.runAll(listOf(step)).single()
+        assertEquals("1. Fresh A | newCh\n2. Fresh B | newCh", result)
+        assertEquals(listOf("Fresh A", "Fresh B"), YouTubeResults.titles)
+        assertTrue("expected at least 3 reads, got $reads", reads >= 3)
+    }
+
+    @Test fun playDoesNotWaitOnAPlayingWatchPage() = runTest {
+        installYouTube()
+        YouTubeResults.query = "lofi beats"
+        YouTubeResults.titles = listOf("Target")
+        var reads = 0
+        var timeAtReopen: Long? = null
+        val screen = FakeYouTubeScreen(front = YouTubeScreen.PKG)
+        screen.beforeRead = {
+            reads++
+            if (shadowOf(app).peekNextStartedActivity() == null) {
+                screen.nodes = listOf(
+                    ScreenNode(desc = "Video player", clickable = true, bounds = ScreenRect(0, 0, 1080, 600), viewId = "com.google.android.youtube:id/watch_player"),
+                    ScreenNode(text = "0:0$reads", bounds = ScreenRect(0, 620, 200, 680)),
+                )
+            } else {
+                if (timeAtReopen == null) timeAtReopen = currentTime
+                if (screen.tapped.isEmpty()) {
+                    screen.nodes = listOf(queryBox("lofi beats"), videoCard("Target", "ch", 160))
+                }
+            }
+        }
+        val e = exec(screen)
+        val step = e.prepare(listOf(ToolCall("play_youtube", mapOf("index" to "1"))), now).single() as Ready
+        val result = e.runAll(listOf(step)).single()
+        assertEquals("Playing Target", result)
+        assertEquals(0L, timeAtReopen)
+        assertTrue("expected < 6000ms virtual time, got $currentTime", currentTime < 6_000L)
+        assertNotNull(shadowOf(app).nextStartedActivity)
+        assertEquals(listOf("Target"), screen.tappedTitles)
     }
 
     @Test fun youtubeMissingIsUnavailable() = runTest {
