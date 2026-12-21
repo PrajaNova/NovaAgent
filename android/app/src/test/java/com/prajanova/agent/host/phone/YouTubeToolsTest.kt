@@ -74,6 +74,8 @@ class YouTubeToolsTest {
         var pageIndex = 0
         var nodes: List<ScreenNode> = pages.firstOrNull().orEmpty()
         var scrolls = 0
+        var backScrolls = 0
+        val scrollDirs = mutableListOf<Boolean>()
         val tapped = mutableListOf<Int>()
         val tappedTitles = mutableListOf<String>()
         private var last: ScreenReading.Outline? = null
@@ -93,12 +95,20 @@ class YouTubeToolsTest {
         }
         override fun type(id: Int, text: String) = false
         override fun scroll(forward: Boolean): Boolean {
-            if (!forward) return false
-            scrolls++
-            if (pageIndex + 1 < pageList.size) {
-                pageIndex++
-                nodes = pageList[pageIndex]
+            scrollDirs += forward
+            if (forward) {
+                if (pageList.isNotEmpty() && pageIndex + 1 >= pageList.size) return false
+                scrolls++
+                if (pageIndex + 1 < pageList.size) {
+                    pageIndex++
+                    nodes = pageList[pageIndex]
+                }
+                return true
             }
+            if (pageIndex <= 0) return false
+            backScrolls++
+            pageIndex--
+            nodes = pageList[pageIndex]
             return true
         }
         override fun press(button: String) = false
@@ -363,6 +373,78 @@ class YouTubeToolsTest {
         assertTrue("expected < 6000ms virtual time, got $currentTime", currentTime < 6_000L)
         assertNotNull(shadowOf(app).nextStartedActivity)
         assertEquals(listOf("Target"), screen.tappedTitles)
+    }
+
+    @Test fun searchScrollsBackToTopAfterCollecting() = runTest {
+        installYouTube()
+        val screen = FakeYouTubeScreen(pages = listOf(
+            listOf(queryBox("mix"), videoCard("A", "ch", 160)),
+            listOf(queryBox("mix"), videoCard("B", "ch", 160)),
+            listOf(queryBox("mix"), videoCard("C", "ch", 160)),
+            listOf(queryBox("mix"), videoCard("D", "ch", 160), videoCard("E", "ch", 480)),
+        ))
+        val e = exec(screen)
+        val step = e.prepare(listOf(ToolCall("search_youtube", mapOf("query" to "mix"))), now).single() as Ready
+        val result = e.runAll(listOf(step)).single()
+        assertEquals(
+            "Top two: A, and B. Which one should I play?\n1. A | ch\n2. B | ch\n3. C | ch\n4. D | ch\n5. E | ch",
+            result,
+        )
+        assertEquals(3, screen.scrolls)
+        assertEquals(3, screen.backScrolls)
+        assertEquals(0, screen.pageIndex)
+        assertEquals(listOf(true, true, true, false, false, false), screen.scrollDirs)
+    }
+
+    @Test fun playScrollsBackToFindCardWhenReopenKeepsScrollPosition() = runTest {
+        installYouTube()
+        YouTubeResults.query = "mix"
+        YouTubeResults.titles = listOf("First", "Second", "Third", "Fourth")
+        val screen = FakeYouTubeScreen(
+            front = "com.prajanova.agent",
+            pages = listOf(
+                listOf(queryBox("mix"), videoCard("First", "ch", 160)),
+                listOf(queryBox("mix"), videoCard("Second", "ch", 160)),
+                listOf(queryBox("mix"), videoCard("Third", "ch", 160)),
+                listOf(queryBox("mix"), videoCard("Fourth", "ch", 160)),
+            ),
+        )
+        // Simulate YouTube keeping its scrolled position when the same search URL is reopened.
+        screen.pageIndex = 3
+        screen.nodes = screen.pageList[3]
+        screen.beforeRead = { if (shadowOf(app).peekNextStartedActivity() != null) screen.front = YouTubeScreen.PKG }
+
+        val e = exec(screen)
+        val step = e.prepare(listOf(ToolCall("play_youtube", mapOf("index" to "1"))), now).single() as Ready
+        assertEquals("Playing First", e.runAll(listOf(step)).single())
+        assertEquals(listOf(false, false, false), screen.scrollDirs)
+        assertEquals(3, screen.backScrolls)
+        assertEquals(0, screen.scrolls)
+        assertEquals(listOf("First"), screen.tappedTitles)
+    }
+
+    @Test fun playScrollsBackThenForwardToFindCardWhenReopenKeepsScrollPosition() = runTest {
+        installYouTube()
+        YouTubeResults.query = "mix"
+        YouTubeResults.titles = listOf("First", "Second", "Third", "Fourth")
+        val screen = FakeYouTubeScreen(
+            front = "com.prajanova.agent",
+            pages = listOf(
+                listOf(queryBox("mix"), videoCard("First", "ch", 160)),
+                listOf(queryBox("mix"), videoCard("Second", "ch", 160)),
+                listOf(queryBox("mix"), videoCard("Third", "ch", 160)),
+                listOf(queryBox("mix"), videoCard("Fourth", "ch", 160)),
+            ),
+        )
+        screen.pageIndex = 1
+        screen.nodes = screen.pageList[1]
+        screen.beforeRead = { if (shadowOf(app).peekNextStartedActivity() != null) screen.front = YouTubeScreen.PKG }
+
+        val e = exec(screen)
+        val step = e.prepare(listOf(ToolCall("play_youtube", mapOf("index" to "4"))), now).single() as Ready
+        assertEquals("Playing Fourth", e.runAll(listOf(step)).single())
+        assertEquals(listOf(false, false, true, true, true), screen.scrollDirs)
+        assertEquals(listOf("Fourth"), screen.tappedTitles)
     }
 
     @Test fun youtubeMissingIsUnavailable() = runTest {

@@ -10,6 +10,7 @@ import java.time.LocalDateTime
 
 private const val MAX_RESULTS = 5
 private const val MAX_SCROLLS = 3
+private const val MAX_PLAY_SCROLLS = 4
 
 /** Remembers the last YouTube search so [PlayYouTube] can find the chosen video by title and reopen the search. */
 object YouTubeResults {
@@ -84,6 +85,11 @@ object SearchYouTube : AgentTool {
                 scrolls++
                 val next = env.screen.readWhenReady(YouTubeScreen.PKG) ?: break
                 addVideos(next)
+            }
+            for (i in 0 until scrolls) {
+                val scrolled = env.screen.scroll(forward = false)
+                if (BuildConfig.DEBUG) android.util.Log.d("NovaYouTube", "search scrollBack step=${i + 1}/$scrolls ok=$scrolled")
+                if (!scrolled) break
             }
             if (collected.isEmpty()) {
                 YouTubeResults.query = query
@@ -177,18 +183,21 @@ object PlayYouTube : AgentTool {
                     android.util.Log.d("NovaYouTube", "findCard afterReopen found=${card != null} id=${card?.id} label=${card?.label}")
                 }
             }
-            if (card == null) {
-                val scrolled = env.screen.scroll(forward = true)
-                if (BuildConfig.DEBUG) android.util.Log.d("NovaYouTube", "scroll forward=$scrolled")
-                if (scrolled) {
+            for (forward in listOf(false, true)) {
+                var step = 0
+                while (card == null && step < MAX_PLAY_SCROLLS) {
+                    val scrolled = env.screen.scroll(forward = forward)
+                    if (BuildConfig.DEBUG) android.util.Log.d("NovaYouTube", "scroll forward=$forward step=${step + 1} ok=$scrolled")
+                    if (!scrolled) break
+                    step++
                     screen = env.screen.readWhenReady(YouTubeScreen.PKG) ?: run {
-                        if (BuildConfig.DEBUG) android.util.Log.d("NovaYouTube", "abort: readWhenReady after scroll returned null")
+                        if (BuildConfig.DEBUG) android.util.Log.d("NovaYouTube", "abort: readWhenReady after scroll forward=$forward step=$step returned null")
                         return@Ready ToolTexts.youtubeFailed(title)
                     }
                     card = findCard(screen)
                     if (BuildConfig.DEBUG) {
                         val titlesOnScreen = YouTubeScreen.videos(screen).map(YouTubeScreen::title)
-                        android.util.Log.d("NovaYouTube", "findCard afterScroll found=${card != null} id=${card?.id} label=${card?.label} titles=$titlesOnScreen")
+                        android.util.Log.d("NovaYouTube", "findCard afterScroll forward=$forward step=$step found=${card != null} id=${card?.id} label=${card?.label} titles=$titlesOnScreen")
                     }
                 }
             }
