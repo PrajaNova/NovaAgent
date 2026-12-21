@@ -91,14 +91,14 @@ interface AppScreen {
 
 If the user's request fits more than one installed app and names none, NovaAgent asks first: "Which app: YouTube or Spotify?" and waits for the answer. Then the named app's skill runs.
 
-My call on which apps are listed: the installed apps that have a module or a skill for that kind of request. For "play X": YouTube (this work), plus the apps the media skill already handles. For "tell/message X": WhatsApp (this work) and SMS (the existing `message` tool). If only one such app is installed, it is used without asking. Skill triggers change so that "play …" and "tell/message …" without an app reach this question instead of going straight to Media or Messaging.
+My call, done in skill text (no new code): for "play X", YouTube is the only app NovaAgent can search, so it is used without asking (the media skill keeps pause/next/previous). For "message/text X" with no app named, the Messaging skill asks "WhatsApp or text message?"; if WhatsApp is missing, `send_whatsapp` says so. ponytail: the question does not check what is installed; upgrade when a third messaging app gets a module. "tell X …" is not a trigger: "tell me a joke" would match it.
 
 ### 3. Policy
 
 | Tool | Class | Effect |
 |---|---|---|
 | `search_youtube` | ReadsUserData | runs; taints the turn (screen read) |
-| `play_youtube` | new rule | never asks (owner, 2026-12-21). New `nova-policy` rule: it runs even in a tainted turn, but only when its index points into the list `search_youtube` just returned and YouTube is in front; otherwise it is refused. |
+| `play_youtube` | special case in `decide` | never asks (owner, 2026-12-21): `decide` returns Run even in a tainted turn. It can only play an item from the list `search_youtube` returned (the tool refuses any other index or when no list is remembered). No "YouTube in front" check: in typed chat NovaAgent is in front when the user says "two", and the tool reopens the results itself. |
 | `read_whatsapp_chat` | ReadsUserData | runs; taints the turn |
 | `send_whatsapp` | Outward | always asks; ✓✓ never skips it in this flow because the read tainted the turn |
 
