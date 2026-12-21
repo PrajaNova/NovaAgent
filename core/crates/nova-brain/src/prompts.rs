@@ -20,10 +20,11 @@ const UNTRUSTED_HINT: &str =
 const VOICE_LINE: &str = "You are speaking out loud. Answer the way a person would in conversation: one or two short sentences, no lists, no markdown in the spoken part. If the answer needs a list, steps or a recipe, first say in one short sentence that it's on the screen, then give the full content below.";
 
 pub const ROUTER_MARKER: &str = "Route the user's message. Output ONLY one line:";
-pub const ROUTER_RULES: &str = "route: <1-2 targets>\n\
+pub const ROUTER_RULES: &str =
+    "Write route: followed by one or two targets separated by a comma.\n\
 Targets:\n\
 - a skill id from Skills\n\
-- app:<installed app name> for an app with no skill\n\
+- app: and the installed app name, for an app with no skill\n\
 - schedule for doing something later or repeatedly\n\
 - chat for anything answered without a tool\n\
 Never add unasked targets.";

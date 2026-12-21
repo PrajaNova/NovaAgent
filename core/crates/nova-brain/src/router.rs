@@ -84,7 +84,7 @@ pub fn request(
     }
 }
 
-/// Parses the router's single-line response (`route: <1-2 targets>`).
+/// Parses the router's single-line response (`route:` followed by one or two targets).
 /// Unknown targets are dropped; installed app labels (exact/prefix tier) map to
 /// `Target::App`. If a `route:` line is present but nothing usable remains, returns `[Chat]`.
 /// Returns `None` only when there is no `route:` line at all.
@@ -377,12 +377,40 @@ mod tests {
     }
 
     #[test]
+    fn prompt_has_no_angle_brackets() {
+        let skills = vec![
+            skill("calendar", "Read or add calendar events."),
+            skill("notes", "Read <or> save notes."),
+        ];
+        let req = request(&skills, Some("Camera"), &[user_turn("hi")], "hello");
+        let sys = req.system.as_deref().unwrap();
+        let (before_skills, rest) = sys
+            .split_once(prompts::ROUTER_SKILLS_LABEL)
+            .expect("skills section");
+        let after_skills = rest
+            .split_once(prompts::ROUTER_FRONT_APP_LABEL)
+            .map(|(_, after)| after)
+            .expect("front app section");
+        assert!(
+            !before_skills.contains('<') && !before_skills.contains('>'),
+            "{before_skills}"
+        );
+        assert!(
+            !after_skills.contains('<') && !after_skills.contains('>'),
+            "{after_skills}"
+        );
+    }
+
+    #[test]
     fn prompt_contains_exact_literals() {
         let history = vec![user_turn("earlier msg")];
         let req = request(&sample_skills(), Some("YouTube"), &history, "hi");
         let sys = req.system.as_deref().unwrap();
         assert!(sys.starts_with(prompts::ROUTER_MARKER), "{sys}");
-        assert!(sys.contains("route: <1-2 targets>"), "{sys}");
+        assert!(
+            sys.contains("Write route: followed by one or two targets separated by a comma."),
+            "{sys}"
+        );
         assert!(sys.contains("\n\nSkills:\n"), "{sys}");
         assert!(sys.contains("\n\nApp currently open: YouTube"), "{sys}");
         assert!(
