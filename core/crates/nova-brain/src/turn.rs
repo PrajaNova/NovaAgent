@@ -2722,6 +2722,7 @@ mod tests {
                 &active,
                 &known.facts,
                 &known.summary,
+                matches!(cfg.source, TurnSource::Voice | TurnSource::Bubble),
             )),
             history: Vec::new(),
             user: String::new(),
