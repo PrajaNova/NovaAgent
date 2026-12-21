@@ -2,7 +2,6 @@
 name: Find my file
 description: Find a photo, screenshot, PDF or document and show it.
 tools: find_files, open_file
-triggers: find my file
 ---
 1. Call find_files. Set kind. Put words from the name or an app name in query. Set period or date if the user said when. Use limit 1 for "the latest".
 2. To find a picture by what it shows (for example a TV guide), set showing.

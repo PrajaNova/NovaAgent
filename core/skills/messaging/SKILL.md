@@ -2,7 +2,6 @@
 name: Messaging
 description: Read messages and mail, find the right person, draft a reply and send it after a tap.
 tools: message, send_email, read_notifications, reply_notification, read_screen, read_whatsapp_chat, send_whatsapp
-triggers: text, texts, texting, message, messages, messaging, sms, reply, respond
 ---
 1. Work out what the user wants: read, draft, or send.
 2. To send a new message to a person and the user did not name an app, ask: WhatsApp or text message? Do not ask when reading or replying to a notification.

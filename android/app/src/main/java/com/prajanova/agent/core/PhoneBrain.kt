@@ -40,7 +40,6 @@ class PhoneBrain(
     private val slot: ModelSlot,
     private val clock: () -> LocalDateTime,
     private val apps: () -> List<AppEntry> = { emptyList() },
-    private val parseLocal: Boolean = true,
     /** Read once per turn. */
     private val options: suspend () -> LlmOptions = { LlmOptions() },
     private val maxTokens: Int = MAX_REPLY_TOKENS,
@@ -63,14 +62,13 @@ class PhoneBrain(
     private val rustBrain = RustTurnBrain()
 
     override fun run(turnId: Long, input: String, history: List<ChatTurn>): Flow<TurnEvent> =
-        run(turnId, input, history, hosted = false, parse = true, source = null)
+        run(turnId, input, history, hosted = false, source = null)
 
     override fun run(
         turnId: Long,
         input: String,
         history: List<ChatTurn>,
         hosted: Boolean,
-        parse: Boolean,
         source: FfiTurnSource?,
     ): Flow<TurnEvent> = channelFlow {
 
@@ -173,7 +171,6 @@ class PhoneBrain(
             specs = registry.specs.map { it.toFfi() },
             skills = skills.skills.map { it.toFfi() },
             learns = learns,
-            parse = parse && parseLocal,
             frontApp = frontLabel,
         )
         val ffiHistory = history.map { it.toFfi() }
@@ -298,8 +295,8 @@ private fun FfiChatTurn.toKt(): ChatTurn = ChatTurn(fromUser, text, tainted, fro
 
 private fun FfiTurnEvent.toKt(): TurnEvent = when (this) {
     is FfiTurnEvent.Status -> TurnEvent.Status(text)
+    is FfiTurnEvent.Routed -> TurnEvent.Routed(thinking)
     is FfiTurnEvent.TextDelta -> TurnEvent.TextDelta(text)
-    is FfiTurnEvent.LocalOutcome -> TurnEvent.LocalOutcome(AgentOutcome.Actions(calls.map { it.toKt() }, Source.LOCAL))
     is FfiTurnEvent.ReplyTainted -> TurnEvent.ReplyTainted
     is FfiTurnEvent.Done -> TurnEvent.Done
     is FfiTurnEvent.Failed -> TurnEvent.Failed(

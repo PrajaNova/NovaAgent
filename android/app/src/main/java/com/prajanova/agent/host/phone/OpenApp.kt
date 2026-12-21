@@ -13,7 +13,6 @@ fun findApp(name: String, apps: List<AppEntry>): AppEntry? =
 /** Opens an installed app by name. Top match must be exact, prefix or word-prefix. */
 object OpenApp : AgentTool {
     override val spec = CoreHolder.spec("open_app")
-    override val triggers = words("open", "launch", "start", "app")
     override val core = true
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {

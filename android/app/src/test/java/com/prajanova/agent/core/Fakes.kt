@@ -95,6 +95,7 @@ class FakeLlm(
     private val loadMs: Long = 1_000,
     var loadError: Throwable? = null,
     var script: () -> TokenScript = { TokenScript(listOf("Hi", " there")) },
+    var routerScript: () -> TokenScript = { TokenScript(emptyList()) },
     var supportsVision: Boolean = true,
 ) : LocalLlm {
     var loads = 0
@@ -107,6 +108,7 @@ class FakeLlm(
     var loadedFile: File? = null
         private set
     val requests = mutableListOf<LlmRequest>()
+    val routerRequests = mutableListOf<LlmRequest>()
 
     @Volatile override var loaded: Boolean = false
         private set
@@ -131,8 +133,16 @@ class FakeLlm(
     override fun generate(request: LlmRequest): Flow<String> {
         check(loaded) { "not loaded" }
         if (request.images.isNotEmpty() && !sees) throw LlmError.NoVision()
+        if (request.system?.startsWith(ROUTER_MARKER) == true) {
+            routerRequests += request
+            return routerScript().flow()
+        }
         requests += request
         return script().also { lastScript = it }.flow()
+    }
+
+    companion object {
+        const val ROUTER_MARKER = "Route the user's message. Output ONLY one line:"
     }
 
     override fun unload() {

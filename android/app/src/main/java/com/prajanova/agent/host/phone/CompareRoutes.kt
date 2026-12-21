@@ -19,10 +19,6 @@ object CompareRoutes : AgentTool {
     private const val MAX_WAIT_MS = 14_000L
 
     override val spec = CoreHolder.spec("compare_routes")
-    override val triggers = Regex(
-        "\\b((best|fastest|quickest|shortest|compare)\\b.*\\b(route|way|path)|traffic|\\b(bus|buses|train|mrt|metro|transit|subway)\\b|how long.*\\b(drive|take|get)|eta\\b)",
-        RegexOption.IGNORE_CASE,
-    )
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
         if (!env.screen.enabled()) return PreparedStep.Unavailable(ToolTexts.NEED_ACCESSIBILITY, ACCESSIBILITY_PERMISSION)

@@ -79,6 +79,16 @@ internal class ChatThread(
         setAgentCard(turnId, stampVisible(current, change(current)))
     }
 
+    fun setUserThinking(turnId: Long, thinking: String) {
+        local.update { l ->
+            val idx = l.thread.indexOfFirst { it is ThreadItem.UserMsg && it.turnId == turnId }
+            if (idx < 0) return@update l
+            val msg = l.thread[idx] as ThreadItem.UserMsg
+            val nextThread = l.thread.toMutableList().apply { this[idx] = msg.copy(thinking = thinking) }
+            l.copy(thread = nextThread)
+        }
+    }
+
     fun setActionable(turnId: Long) {
         local.update { it.copy(actionableTurnId = turnId) }
     }

@@ -9,7 +9,6 @@ import com.prajanova.agent.core.CoreHolder
 /** Writes a text message (opens the composer; the user taps send). */
 object Message : ContactTool {
     override val spec = CoreHolder.spec("message")
-    override val triggers = words("text", "message", "sms", "whatsapp", "send")
 
     override fun forContact(call: ToolCall, option: ContactOption, env: ToolEnv): PreparedStep {
         val text = call.args["text"].orEmpty()

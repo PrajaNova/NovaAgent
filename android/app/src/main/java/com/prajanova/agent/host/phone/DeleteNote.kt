@@ -6,7 +6,6 @@ import com.prajanova.agent.core.CoreHolder
 
 object DeleteNote : AgentTool {
     override val spec = CoreHolder.spec("delete_note")
-    override val triggers = words("note", "jot", "write down")
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
         val id = call.args.getValue("id").toLong()

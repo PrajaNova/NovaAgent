@@ -967,12 +967,7 @@ mod tests {
         }
     }
 
-    struct CollectSink(Mutex<String>);
-    impl TokenSink for CollectSink {
-        fn on_chunk(&self, chunk: String) {
-            self.0.lock().unwrap().push_str(&chunk);
-        }
-    }
+    use crate::turn::CollectSink;
 
     fn req(images: Vec<&str>) -> LlmRequest {
         LlmRequest {
@@ -1035,7 +1030,7 @@ mod tests {
 
         let s1 = Arc::clone(&slot);
         let t1 = std::thread::spawn(move || {
-            let sink = Arc::new(CollectSink(Mutex::new(String::new())));
+            let sink = Arc::new(CollectSink::default());
             s1.generate(req(vec![]), sink, None)
         });
         // Wait until load is in progress.
@@ -1046,7 +1041,7 @@ mod tests {
 
         let s2 = Arc::clone(&slot);
         let t2 = std::thread::spawn(move || {
-            let sink = Arc::new(CollectSink(Mutex::new(String::new())));
+            let sink = Arc::new(CollectSink::default());
             s2.generate(req(vec![]), sink, None)
         });
         std::thread::sleep(std::time::Duration::from_millis(20));
@@ -1074,7 +1069,7 @@ mod tests {
 
         let s1 = Arc::clone(&slot);
         let t1 = std::thread::spawn(move || {
-            let sink = Arc::new(CollectSink(Mutex::new(String::new())));
+            let sink = Arc::new(CollectSink::default());
             s1.generate(req(vec![]), sink, None)
         });
         while !engine.is_loaded() {
@@ -1106,7 +1101,7 @@ mod tests {
             false,
             BACKGROUND_UNLOAD_MS,
         );
-        let sink = Arc::new(CollectSink(Mutex::new(String::new())));
+        let sink = Arc::new(CollectSink::default());
         slot.generate(req(vec![]), sink, None).unwrap();
         let (_, token) = host.scheduled.lock().unwrap().unwrap();
         slot.on_unload_timer(token + 1);
@@ -1126,7 +1121,7 @@ mod tests {
             true,
             BACKGROUND_UNLOAD_MS,
         );
-        let sink = Arc::new(CollectSink(Mutex::new(String::new())));
+        let sink = Arc::new(CollectSink::default());
         slot.generate(req(vec![]), sink.clone(), None).unwrap();
         slot.generate(req(vec!["/a.jpg"]), sink, None).unwrap();
         assert_eq!(engine.unloads.load(Ordering::Acquire), 1);
@@ -1149,9 +1144,9 @@ mod tests {
             true,
             BACKGROUND_UNLOAD_MS,
         );
-        let sink = Arc::new(CollectSink(Mutex::new(String::new())));
+        let sink = Arc::new(CollectSink::default());
         slot.generate(req(vec![]), sink.clone(), None).unwrap();
-        assert_eq!(*sink.0.lock().unwrap(), "Hi");
+        assert_eq!(sink.contents(), "Hi");
         assert_eq!(engine.unloads.load(Ordering::Acquire), 1);
         assert_eq!(engine.loads.load(Ordering::Acquire), 2);
     }

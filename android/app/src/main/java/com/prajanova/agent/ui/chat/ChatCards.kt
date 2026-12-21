@@ -86,7 +86,12 @@ sealed interface AgentCard {
 sealed interface ThreadItem {
     val turnId: Long
     /** [attachment]: the name of the file this message brought, if any. */
-    data class UserMsg(override val turnId: Long, val text: String, val attachment: String? = null) : ThreadItem
+    data class UserMsg(
+        override val turnId: Long,
+        val text: String,
+        val attachment: String? = null,
+        val thinking: String? = null,
+    ) : ThreadItem
     data class AgentItem(override val turnId: Long, val card: AgentCard) : ThreadItem
 }
 

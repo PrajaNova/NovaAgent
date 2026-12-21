@@ -77,8 +77,8 @@ class ChatViewModelTest {
         val runs = mutableListOf<Triple<Long, String, List<ChatTurn>>>()
         override fun run(turnId: Long, input: String, history: List<ChatTurn>): Flow<TurnEvent> = flow {
             runs += Triple(turnId, input, history)
-            emit(TurnEvent.LocalOutcome(router.route(input)))
-            emit(TurnEvent.Done)
+            router.route(input)
+            emit(TurnEvent.Failed("stub", retryable = false))
         }
         override suspend fun cancel(turnId: Long) = Unit
     }
@@ -516,6 +516,64 @@ class ChatViewModelTest {
                 Thread.sleep(5)
             }
             assertEquals(2, kotlinx.coroutines.withContext(Dispatchers.IO) { store.messages(chatId) }.size)
+        } finally {
+            vmStore.clear()
+            runCurrent()
+            chatsDb.close()
+        }
+    }
+
+    @Test fun routedThinkingIsSavedOnUserMessageWithoutChangingVisibleMessages() = runTest(dispatcher) {
+        val chatsDb = uniffi.nova_ffi.ChatsStore.openInMemory()
+        val vmStore = androidx.lifecycle.ViewModelStore()
+        try {
+            val store = com.prajanova.agent.core.ChatStore(chatsDb, clock = { 1_000L })
+            val events = kotlinx.coroutines.channels.Channel<TurnEvent>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+            val fakeEngine = object : TurnEngine {
+                override fun run(turnId: Long, input: String, history: List<ChatTurn>): Flow<TurnEvent> =
+                    kotlinx.coroutines.flow.channelFlow {
+                        for (ev in events) {
+                            send(ev)
+                            if (ev is TurnEvent.Done || ev is TurnEvent.Failed) break
+                        }
+                    }
+                override suspend fun cancel(turnId: Long) = Unit
+            }
+
+            val factory = object : androidx.lifecycle.ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T =
+                    ChatViewModel(
+                        settings, StubExecutor(), engine = fakeEngine,
+                        compute = dispatcher, io = dispatcher, chatStore = store,
+                    ) as T
+            }
+            val vm = androidx.lifecycle.ViewModelProvider(vmStore, factory)[ChatViewModel::class.java]
+            runCurrent()
+            vm.onQueryChange("play arjit"); vm.onSubmit(); runCurrent()
+            val chatId = vm.state.value.chatId!!
+
+            events.send(TurnEvent.Routed("route: youtube"))
+            events.send(TurnEvent.TextDelta("Playing."))
+            events.send(TurnEvent.Done)
+            runCurrent()
+
+            val userMsg = vm.state.value.thread.first() as ThreadItem.UserMsg
+            assertEquals("play arjit", userMsg.text)
+            val doneCard = (vm.state.value.thread.last() as ThreadItem.AgentItem).card as AgentCard.Stream
+            assertEquals("Playing.", doneCard.text)
+
+            var saved = emptyList<com.prajanova.agent.core.MessageEntity>()
+            for (i in 0 until 200) {
+                runCurrent()
+                saved = kotlinx.coroutines.withContext(Dispatchers.IO) { store.messages(chatId) }
+                if (saved.size >= 2 && saved[0].thinking != null) break
+                Thread.sleep(5)
+            }
+            assertEquals(2, saved.size)
+            assertEquals("play arjit", saved[0].text)
+            assertEquals("route: youtube", saved[0].thinking)
+            assertEquals("Playing.", saved[1].text)
         } finally {
             vmStore.clear()
             runCurrent()

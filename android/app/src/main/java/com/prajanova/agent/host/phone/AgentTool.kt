@@ -22,16 +22,13 @@ import kotlinx.coroutines.withContext
 
 /**
  * One tool, everything about it in one file: its [spec] (what the model sees and what validation checks),
- * the words that make the phone brain offer it ([triggers], [core]) and what it does ([prepare]).
+ * whether it is offered on every turn ([core]) and what it does ([prepare]).
  * To add a tool: write one `object`, add it to [ALL_TOOLS]. Nothing else changes.
  */
 interface AgentTool {
     val spec: ToolSpec
 
-    /** Words (regex) in the user's message that make this tool available to the model; null = never by words. */
-    val triggers: Regex? get() = null
-
-    /** Offered on every turn, even when no trigger matched. */
+    /** Offered on every turn, even when no skill matched. */
     val core: Boolean get() = false
 
     /** Turns a validated, normalized [call] into what will happen (see [PreparedStep]). */
@@ -110,6 +107,3 @@ internal fun str(name: String, description: String, required: Boolean = true) =
 
 internal fun enumP(name: String, description: String, values: List<String>, required: Boolean = true) =
     ParamSpec(name, ParamType.ENUM, description, required, values)
-
-/** Trigger words as a regex: each is a word prefix, case-insensitive ("alarm" also matches "alarms"). */
-internal fun words(vararg w: String) = Regex("\\b(${w.joinToString("|")})", RegexOption.IGNORE_CASE)

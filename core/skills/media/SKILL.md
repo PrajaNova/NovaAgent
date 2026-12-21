@@ -2,7 +2,6 @@
 name: Media
 description: Control media playback (pause, resume, next, previous) or open a media link.
 tools: media, open_link
-triggers: playing, pause, paused, music, skip, next, previous, resume, resuming
 ---
 1. To control playback, call media with action (play, pause, next, or previous).
 2. To open a YouTube, WhatsApp or Google Maps link directly, call open_link with url.

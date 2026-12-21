@@ -2,7 +2,6 @@
 name: Morning briefing
 description: A short start-of-day summary: calendar, battery, notes, new messages, commute.
 tools: read_calendar, device_info, list_notes, read_notifications, compare_routes
-triggers: morning briefing, briefing
 ---
 1. Call read_calendar with range today. Give each event's time and title.
 2. Call device_info. Note the battery level and whether it is charging.

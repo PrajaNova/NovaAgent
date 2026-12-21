@@ -4,6 +4,8 @@ use std::sync::LazyLock;
 use nova_types::LlmRequest;
 use regex::Regex;
 
+use crate::prompts;
+
 pub const MAX_FACT_CHARS: usize = 160;
 const MAX_MESSAGE_CHARS: usize = 600;
 const MAX_KEYS: usize = 40;
@@ -67,24 +69,7 @@ pub fn request(message: &str, keys: &[String]) -> LlmRequest {
     };
     let clipped: String = message.chars().take(MAX_MESSAGE_CHARS).collect();
     LlmRequest {
-        system: Some(
-            concat!(
-                "You pick out lasting facts about the user from one message: who they are, family, pets, health, likes, dislikes, habits, plans with dates, where their things are, how they want answers.\n",
-                "Write one line per fact as key: fact. The key is a short topic in snake_case. Write the fact with the user's own words, starting with \"User\".\n",
-                "If a fact is about one of the known keys, use that same key.\n",
-                "Write NONE when the message is a request, a command, a question, small talk, or only true for a moment.\n",
-                "Message: I work night shifts and I hate coriander\n",
-                "job: User works night shifts\n",
-                "food_dislikes: User hates coriander\n",
-                "Message: my exam is on Friday at 9\n",
-                "exam: User's exam is on Friday at 9\n",
-                "Message: set my alarm for 7\n",
-                "NONE\n",
-                "Message: I am bored\n",
-                "NONE",
-            )
-            .to_string(),
-        ),
+        system: Some(prompts::FACT_FINDER_SYSTEM.to_string()),
         history: Vec::new(),
         user: format!("Known keys: {known}\nMessage: {clipped}"),
         max_tokens: 96,
@@ -215,6 +200,31 @@ pub fn stems(text: &str) -> HashSet<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn request_contains_exact_system_prompt() {
+        let req = request("I like tea", &[]);
+        assert_eq!(
+            req.system.as_deref(),
+            Some(
+                concat!(
+                    "You pick out lasting facts about the user from one message: who they are, family, pets, health, likes, dislikes, habits, plans with dates, where their things are, how they want answers.\n",
+                    "Write one line per fact as key: fact. The key is a short topic in snake_case. Write the fact with the user's own words, starting with \"User\".\n",
+                    "If a fact is about one of the known keys, use that same key.\n",
+                    "Write NONE when the message is a request, a command, a question, small talk, or only true for a moment.\n",
+                    "Message: I work night shifts and I hate coriander\n",
+                    "job: User works night shifts\n",
+                    "food_dislikes: User hates coriander\n",
+                    "Message: my exam is on Friday at 9\n",
+                    "exam: User's exam is on Friday at 9\n",
+                    "Message: set my alarm for 7\n",
+                    "NONE\n",
+                    "Message: I am bored\n",
+                    "NONE",
+                )
+            )
+        );
+    }
 
     #[test]
     fn filters_questions_forgets_and_secrets() {

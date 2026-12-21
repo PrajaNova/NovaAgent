@@ -283,12 +283,13 @@ class PhoneBrainToolsTest {
     }
 
     private val phoneSkills = SkillCatalog(
-        listOf(Skill("phone", "Phone", "Phone tools.", listOf("device_info", "toggle", "set_alarm"), "1. Use tool.", listOf("battery", "wifi", "alarm"))),
+        listOf(Skill("phone", "Phone", "Phone tools.", listOf("device_info", "toggle", "set_alarm"), "1. Use tool.")),
     )
 
     @Test
     fun theEngineIsOfferedEveryRegistryToolWithItsSchema() = runTest {
         val llm = llm(listOf("Hi."))
+        llm.routerScript = { TokenScript(listOf("route: phone")) }
         runTurn(brain(llm, skills = phoneSkills), "battery wifi alarm") // no joiner: a joined request splits into a task list
         settle()
         val offered = llm.requests.single().tools
@@ -322,6 +323,7 @@ class PhoneBrainToolsTest {
     @Test
     fun theToolSchemaIsBudgetedAndHistoryIsTrimmedToFit() = runTest {
         val llm = llm(listOf("Ok."))
+        llm.routerScript = { TokenScript(listOf("route: phone")) }
         // Room for the schema prompt, the reply and ~150 tokens of history: not all 6 history turns.
         val input = "battery wifi alarm"
         val bare = LlmRequest(system = Prompts.system(now, tools.specs), tools = tools.specs, user = input).estimatedPromptTokens()
@@ -348,8 +350,9 @@ class PhoneBrainToolsTest {
     }
 
     /** The system prompt the brain sends for [input] with the real (merged) registry and the real 2048 window. */
-    private fun TestScope.defaultRequestFor(input: String): LlmRequest {
+    private fun TestScope.defaultRequestFor(input: String, routeReply: String? = null): LlmRequest {
         val llm = llm(listOf("Ok."))
+        if (routeReply != null) llm.routerScript = { TokenScript(listOf(routeReply)) }
         val registry = ToolRegistry()
         val skills = shippedSkills(registry.specs.map { it.name }.toSet())
         runTurn(brain(llm, registry = registry, contextTokens = 2048, skills = skills), input)
@@ -380,7 +383,7 @@ class PhoneBrainToolsTest {
 
     @Test
     fun aFileRequestOffersTheFileTools() = runTest {
-        val names = defaultRequestFor("find my tax pdf to read").tools.map { it.name }
+        val names = defaultRequestFor("find my tax pdf to read", routeReply = "route: files").tools.map { it.name }
         assertTrue("find_files" in names)
         assertTrue("read_file" in names)
         assertFalse("no unrelated tools", "media" in names)
@@ -973,7 +976,7 @@ class PhoneBrainToolsTest {
 
     @Test
     fun aRepeatingRequestIsScheduledEvenWhenItNamesAnAppWithASkill() = runTest {
-        val gmail = SkillCatalog(listOf(Skill("gmail", "Gmail", "Mail.", listOf("read_notifications"), "1. Go.", listOf("gmail"))))
+        val gmail = SkillCatalog(listOf(Skill("gmail", "Gmail", "Mail.", listOf("read_notifications"), "1. Go.")))
         val llm = llm(
             call("""{"name": "schedule_task", "arguments": {"request": "a summary of mail", "time": "18:00", "days": "daily"}}"""),
             listOf("Done."),
@@ -1010,6 +1013,7 @@ class PhoneBrainToolsTest {
             call("""{"name": "toggle", "arguments": {"setting": "wifi", "state": "on"}}"""),
             listOf("Wi-Fi is on."),
         )
+        llm.routerScript = { TokenScript(listOf("route: wifi")) }
         val options = LlmOptions(contextTokens = 8_192, temperature = 0.25, thinkingTokens = 128)
         val brain = PhoneBrain(
             slot = ModelSlot(
@@ -1023,7 +1027,7 @@ class PhoneBrainToolsTest {
             options = { options },
             maxTokens = 321,
             registry = richTools,
-            skills = SkillCatalog(listOf(Skill("wifi", "Wi-Fi", "Toggle.", listOf("toggle"), "1. Toggle.", listOf("wifi")))),
+            skills = SkillCatalog(listOf(Skill("wifi", "Wi-Fi", "Toggle.", listOf("toggle"), "1. Toggle."))),
         )
         val history = listOf(
             ChatTurn(fromUser = true, text = "hello"),

@@ -13,7 +13,6 @@ import com.prajanova.agent.core.PhoneBrain
  */
 object WebSearch : AgentTool {
     override val spec = CoreHolder.spec("web_search")
-    override val triggers = words("search", "google", "look up", "web", "news", "weather", "price", "latest", "score")
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
         val q = call.args.getValue("query")

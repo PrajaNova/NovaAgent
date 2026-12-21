@@ -2,7 +2,6 @@
 name: Bedtime
 description: Wind down for the night: alarm, quiet settings, battery check.
 tools: set_alarm, toggle, device_info, list_notes
-triggers: bedtime, going to sleep, good night, wind down
 ---
 1. Ask for the wake-up time only if the user did not say it. Then call set_alarm.
 2. Call device_info. If the battery is under 30% and not charging, tell the user to plug in.

@@ -9,7 +9,6 @@ import java.time.LocalTime
 
 object SetAlarm : AgentTool {
     override val spec = CoreHolder.spec("set_alarm")
-    override val triggers = words("alarm", "wake")
     override val core = true
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {

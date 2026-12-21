@@ -307,7 +307,6 @@ pub struct Skill {
     pub description: String,
     pub tools: Vec<String>,
     pub body: String,
-    pub triggers: Vec<String>,
 }
 
 impl From<Skill> for nova_types::Skill {
@@ -318,7 +317,6 @@ impl From<Skill> for nova_types::Skill {
             description: v.description,
             tools: v.tools,
             body: v.body,
-            triggers: v.triggers,
         }
     }
 }
@@ -331,7 +329,6 @@ impl From<nova_types::Skill> for Skill {
             description: v.description,
             tools: v.tools,
             body: v.body,
-            triggers: v.triggers,
         }
     }
 }
@@ -535,17 +532,56 @@ impl Core {
         nova_brain::prompts::system(&now_iso, &t, &s, &a, &facts, &summary, false)
     }
 
-    pub fn local_parser_parse(
+    pub fn prompts_summary(&self) -> String {
+        nova_brain::prompts::SUMMARY_PROMPT.to_string()
+    }
+
+    pub fn prompts_attachment_default_ask(&self) -> String {
+        nova_brain::prompts::ATTACHMENT_DEFAULT_ASK.to_string()
+    }
+
+    pub fn prompts_attachment_system(&self) -> String {
+        nova_brain::prompts::ATTACHMENT_SYSTEM.to_string()
+    }
+
+    pub fn prompts_attachment_picture_summary(&self) -> String {
+        nova_brain::prompts::ATTACHMENT_PICTURE_SUMMARY.to_string()
+    }
+
+    pub fn prompts_attachment_document_summary(&self) -> String {
+        nova_brain::prompts::ATTACHMENT_DOCUMENT_SUMMARY.to_string()
+    }
+
+    pub fn prompts_attachment_part(&self) -> String {
+        nova_brain::prompts::ATTACHMENT_PART.to_string()
+    }
+
+    pub fn prompts_attachment_transcribe(&self) -> String {
+        nova_brain::prompts::ATTACHMENT_TRANSCRIBE.to_string()
+    }
+
+    pub fn prompts_screen_task_system(&self) -> String {
+        nova_brain::prompts::SCREEN_TASK_SYSTEM.to_string()
+    }
+
+    pub fn prompts_screen_task_user(
         &self,
-        input: String,
-        now_iso: String,
-        apps: Vec<AppSearchItem>,
-        specs: Vec<ToolSpec>,
-    ) -> Option<Vec<ToolCall>> {
-        let a: Vec<nova_types::AppSearchItem> = apps.into_iter().map(Into::into).collect();
-        let sp: Vec<nova_types::ToolSpec> = specs.into_iter().map(Into::into).collect();
-        nova_brain::local_parser::parse(&input, &now_iso, &a, &sp)
-            .map(|calls| calls.into_iter().map(Into::into).collect())
+        app: String,
+        task: String,
+        already_done: String,
+        note: String,
+        outline: String,
+        more: String,
+    ) -> String {
+        nova_brain::prompts::screen_task_user(&app, &task, &already_done, &note, &outline, &more)
+    }
+
+    pub fn prompts_task_input_plain(&self, request: String) -> String {
+        nova_brain::prompts::task_input_plain(&request)
+    }
+
+    pub fn prompts_task_input_with_reads(&self, request: String, reads: String) -> String {
+        nova_brain::prompts::task_input_with_reads(&request, &reads)
     }
 
     pub fn all_tool_specs(&self) -> Vec<ToolSpec> {
@@ -570,18 +606,38 @@ impl Core {
         nova_brain::skills::parse_skill(&id, &text, &known).map(Into::into)
     }
 
-    pub fn skills_for_app(&self, skills: Vec<Skill>, text: String) -> Option<Skill> {
-        let sk: Vec<nova_types::Skill> = skills.into_iter().map(Into::into).collect();
-        nova_brain::skills::for_request(&sk, &text)
-            .into_iter()
-            .next()
-            .cloned()
-            .map(Into::into)
-    }
-
     pub fn skills_index(&self, skills: Vec<Skill>) -> String {
         let sk: Vec<nova_types::Skill> = skills.into_iter().map(Into::into).collect();
         nova_brain::skills::index(&sk)
+    }
+
+    pub fn route(
+        &self,
+        input: String,
+        skills: Vec<Skill>,
+        apps: Vec<AppSearchItem>,
+        slot: Arc<ModelSlot>,
+    ) -> Option<Vec<String>> {
+        use nova_brain::turn::LlmEngine;
+        let sk: Vec<nova_types::Skill> = skills.into_iter().map(Into::into).collect();
+        let app_items: Vec<nova_types::AppSearchItem> = apps.into_iter().map(Into::into).collect();
+        let req = nova_brain::router::request(&sk, None, &[], &input);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let llm = nova_brain::llm::SlotLlmEngine::new(Arc::clone(&slot.inner), cancel);
+        llm.await_switch();
+        if !llm.is_available() {
+            return None;
+        }
+        let sink = Arc::new(nova_brain::turn::CollectSink::default());
+        llm.generate(
+            req,
+            Arc::clone(&sink) as Arc<dyn nova_brain::turn::TokenSink>,
+        )
+        .ok()?;
+        let raw = sink.take();
+        nova_brain::router::parse(&raw, &sk, &app_items)
+            .map(|r| nova_brain::router::apply_named_app(r, &input, &sk, &app_items))
+            .map(|r| r.targets.into_iter().map(|t| t.to_wire()).collect())
     }
 }
 
@@ -884,11 +940,11 @@ pub enum TurnEvent {
     Status {
         text: String,
     },
+    Routed {
+        thinking: String,
+    },
     TextDelta {
         text: String,
-    },
-    LocalOutcome {
-        calls: Vec<ToolCall>,
     },
     ReplyTainted,
     Done,
@@ -903,10 +959,8 @@ impl From<nova_types::TurnEvent> for TurnEvent {
     fn from(v: nova_types::TurnEvent) -> Self {
         match v {
             nova_types::TurnEvent::Status { text } => Self::Status { text },
+            nova_types::TurnEvent::Routed { thinking } => Self::Routed { thinking },
             nova_types::TurnEvent::TextDelta { text } => Self::TextDelta { text },
-            nova_types::TurnEvent::LocalOutcome { calls } => Self::LocalOutcome {
-                calls: calls.into_iter().map(Into::into).collect(),
-            },
             nova_types::TurnEvent::ReplyTainted => Self::ReplyTainted,
             nova_types::TurnEvent::Done => Self::Done,
             nova_types::TurnEvent::Failed {
@@ -946,7 +1000,6 @@ pub struct TurnConfig {
     pub specs: Vec<ToolSpec>,
     pub skills: Vec<Skill>,
     pub learns: bool,
-    pub parse: bool,
     pub front_app: Option<String>,
 }
 
@@ -958,7 +1011,6 @@ impl From<TurnConfig> for nova_brain::turn::TurnConfig {
             specs: v.specs.into_iter().map(Into::into).collect(),
             skills: v.skills.into_iter().map(Into::into).collect(),
             learns: v.learns,
-            parse: v.parse,
             initial_tainted: false,
             source: nova_types::TurnSource::Brain,
             front_app: v.front_app,
@@ -1698,6 +1750,7 @@ pub struct MessageRecord {
     pub attachment: Option<String>,
     pub from_file: bool,
     pub tainted: bool,
+    pub thinking: Option<String>,
 }
 
 impl From<nova_store::MessageRecord> for MessageRecord {
@@ -1710,6 +1763,7 @@ impl From<nova_store::MessageRecord> for MessageRecord {
             attachment: v.attachment,
             from_file: v.from_file,
             tainted: v.tainted,
+            thinking: v.thinking,
         }
     }
 }
@@ -1724,6 +1778,7 @@ impl From<&MessageRecord> for nova_store::MessageRecord {
             attachment: v.attachment.clone(),
             from_file: v.from_file,
             tainted: v.tainted,
+            thinking: v.thinking.clone(),
         }
     }
 }

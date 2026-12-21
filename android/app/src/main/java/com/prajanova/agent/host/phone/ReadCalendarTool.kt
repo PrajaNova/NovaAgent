@@ -15,9 +15,6 @@ import com.prajanova.agent.core.PhoneBrain
  */
 object ReadCalendar : AgentTool {
     override val spec = CoreHolder.spec("read_calendar")
-    override val triggers = words(
-        "calendar", "schedule", "agenda", "what's on", "whats on", "meeting", "appointment", "event", "today", "tomorrow",
-    )
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
         if (!env.calendar.hasPermission()) {

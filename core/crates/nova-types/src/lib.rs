@@ -115,10 +115,9 @@ pub struct Skill {
     pub description: String,
     pub tools: Vec<String>,
     pub body: String,
-    pub triggers: Vec<String>,
 }
 
-/// Minimal app metadata needed for `app_search` and `local_parser`.
+/// Minimal app metadata needed for `app_search`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppSearchItem {
     pub id: String,
@@ -217,11 +216,11 @@ pub enum TurnEvent {
     Status {
         text: String,
     },
+    Routed {
+        thinking: String,
+    },
     TextDelta {
         text: String,
-    },
-    LocalOutcome {
-        calls: Vec<ToolCall>,
     },
     ReplyTainted,
     Done,

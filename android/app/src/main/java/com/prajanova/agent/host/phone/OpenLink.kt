@@ -9,7 +9,6 @@ import java.time.LocalDateTime
 /** Opens a web link in the app that owns it (YouTube, WhatsApp, Maps). Only links to the hosts in [HOSTS] open. */
 object OpenLink : AgentTool {
     override val spec = CoreHolder.spec("open_link")
-    override val triggers = words("youtube", "whatsapp", "video", "watch")
 
     private val HOSTS = setOf(
         "youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be",

@@ -37,8 +37,7 @@ class OpenLinkTest {
         assertNull(OpenLink.clean(""))
     }
 
-    @Test fun isOfferedForLinkWordsAndIsNotCore() {
-        assertTrue(OpenLink.triggers!!.containsMatchIn("play lofi on youtube"))
+    @Test fun isNotCore() {
         assertTrue(!OpenLink.core)
         assertEquals("open_link", OpenLink.spec.name)
     }

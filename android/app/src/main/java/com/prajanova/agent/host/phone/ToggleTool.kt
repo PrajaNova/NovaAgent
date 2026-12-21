@@ -9,11 +9,6 @@ import kotlinx.coroutines.withContext
 /** Always a confirm card; direct Android APIs for DND/rotation/ringer, Shizuku for radio/dark mode. */
 object ToggleTool : AgentTool {
     override val spec = CoreHolder.spec("toggle")
-    override val triggers = words(
-        "wifi", "wi-fi", "bluetooth", "dark", "mobile data", "data",
-        "airplane", "hotspot", "rotat", "do not disturb", "dnd", "silent", "vibrat",
-        "turn on", "turn off", "switch",
-    )
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
         val setting = call.args.getValue("setting")

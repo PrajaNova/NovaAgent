@@ -2,7 +2,6 @@
 name: Calls
 description: Start a phone call or send a text message to a contact or number.
 tools: phone_call, message
-triggers: call, calls, ring, dial, dials, phone call
 ---
 1. To call someone, call phone_call with who (contact name or phone number).
 2. To text someone, call message with who and text.

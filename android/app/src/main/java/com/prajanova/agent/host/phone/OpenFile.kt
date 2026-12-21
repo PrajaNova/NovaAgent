@@ -7,7 +7,6 @@ import java.time.LocalDateTime
 /** Shows a photo, video, audio file or PDF in shared storage in its viewer. */
 object OpenFile : AgentTool {
     override val spec = CoreHolder.spec("open_file")
-    override val triggers = words("file", "pdf", "doc", "photo", "picture", "image", "download", "read", "csv", "txt", "screenshot")
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
         val file = gateSharedFile(call.args.getValue("path"), env.sharedRoot()) ?: return PreparedStep.Unavailable(ToolTexts.NOT_SHARED)

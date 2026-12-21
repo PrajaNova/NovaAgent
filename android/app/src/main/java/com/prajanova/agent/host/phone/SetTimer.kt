@@ -10,7 +10,6 @@ object SetTimer : AgentTool {
     private const val MAX_SECONDS = 86_400
 
     override val spec = CoreHolder.spec("set_timer")
-    override val triggers = words("timer", "countdown")
     override val core = true
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {

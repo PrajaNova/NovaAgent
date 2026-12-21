@@ -21,6 +21,7 @@ import com.prajanova.agent.app.TurnService
 /** One streamed piece of a chat turn, produced by [AgentEngine.run]. Every turn ends with [Done] or [Failed]. */
 sealed interface TurnEvent {
     data class Status(val text: String) : TurnEvent
+    data class Routed(val thinking: String) : TurnEvent
     data class TextDelta(val text: String) : TurnEvent
 
     /**
@@ -39,9 +40,6 @@ sealed interface TurnEvent {
         /** Called once the tool step is prepared with its human-readable description. */
         val onDescription: ((String) -> Unit)? = null,
     ) : TurnEvent
-
-    /** Local-parser results (tool calls), shown with the action cards. */
-    data class LocalOutcome(val outcome: AgentOutcome) : TurnEvent
 
     /** Marks the current turn's reply tainted because a read/web/screen tool ran or history was tainted. */
     data object ReplyTainted : TurnEvent
@@ -66,7 +64,6 @@ fun interface PhoneTurns {
         input: String,
         history: List<ChatTurn>,
         hosted: Boolean,
-        parse: Boolean,
         source: uniffi.nova_ffi.TurnSource?,
     ): Flow<TurnEvent> = run(turnId, input, history)
 }
@@ -84,10 +81,7 @@ interface TurnEngine {
         source: uniffi.nova_ffi.TurnSource? = null,
     ): Flow<TurnEvent> = run(turnId, input, history)
 
-    /**
-     * Like [run], but answers from [attachment]. [isNew]: this message brought it, so it isn't a plain command;
-     * later ones still go through the local parser first.
-     */
+    /** Like [run], but answers from [attachment]. */
     fun runAttachment(turnId: Long, input: String, history: List<ChatTurn>, attachment: Attachment, isNew: Boolean): Flow<TurnEvent> =
         run(turnId, input, history)
 
@@ -144,11 +138,11 @@ class AgentEngine(
         hosted: Boolean,
         source: uniffi.nova_ffi.TurnSource?,
     ): Flow<TurnEvent> =
-        timed(turnId, runUntimed(turnId, input, history, phoneBrain, parse = true, hosted = hosted, source = source))
+        timed(turnId, runUntimed(turnId, input, history, phoneBrain, hosted = hosted, source = source))
 
     override fun runAttachment(
         turnId: Long, input: String, history: List<ChatTurn>, attachment: Attachment, isNew: Boolean,
-    ): Flow<TurnEvent> = timed(turnId, runUntimed(turnId, input, history, attachmentTurns(attachment), parse = !isNew))
+    ): Flow<TurnEvent> = timed(turnId, runUntimed(turnId, input, history, attachmentTurns(attachment)))
 
     private fun timed(turnId: Long, turn: Flow<TurnEvent>): Flow<TurnEvent> {
         val log = debugLog ?: return turn
@@ -178,14 +172,13 @@ class AgentEngine(
         input: String,
         history: List<ChatTurn>,
         brain: PhoneTurns,
-        parse: Boolean,
         hosted: Boolean = false,
         source: uniffi.nova_ffi.TurnSource? = null,
     ): Flow<TurnEvent> = channelFlow {
         val ctx = TurnCtx(turnId)
         register(turnId, ctx)
         try {
-            val work = launch { runPhone(this@channelFlow, ctx, input, history, brain, hosted, parse, source) }
+            val work = launch { runPhone(this@channelFlow, ctx, input, history, brain, hosted, source) }
             ctx.work = work
             if (ctx.cancelled.get()) work.cancel()
             work.join()
@@ -223,11 +216,10 @@ class AgentEngine(
         history: List<ChatTurn>,
         brain: PhoneTurns,
         hosted: Boolean,
-        parse: Boolean,
         source: uniffi.nova_ffi.TurnSource?,
     ) {
         try {
-            brain.run(ctx.turnId, input, history, hosted, parse, source).collect { ev ->
+            brain.run(ctx.turnId, input, history, hosted, source).collect { ev ->
                 when (ev) {
                     is TurnEvent.Done, is TurnEvent.Failed -> sendTerminal(out, ctx, ev)
                     else -> if (!ctx.terminalSent.get()) out.send(ev)

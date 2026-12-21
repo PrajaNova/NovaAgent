@@ -41,7 +41,6 @@ internal val SETTINGS_PAGES: Map<String, (Context) -> Intent> = mapOf(
 
 object OpenSettings : AgentTool {
     override val spec = CoreHolder.spec("open_settings")
-    override val triggers = words("setting", "wifi", "wi-fi", "bluetooth", "dark", "mobile data", "data", "airplane", "hotspot", "rotat", "turn on", "turn off", "switch")
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
         val page = call.args.getValue("page")

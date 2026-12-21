@@ -6,7 +6,6 @@ import java.time.LocalDateTime
 
 object Note : AgentTool {
     override val spec = CoreHolder.spec("note")
-    override val triggers = words("note", "jot", "write down")
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
         val text = call.args.getValue("text")

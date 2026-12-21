@@ -66,7 +66,7 @@ internal class ChatPersistence(
                 val tid = newTurnId()
                 currentTurnId = tid
                 lastUserText = m.text
-                items += ThreadItem.UserMsg(tid, m.text, m.attachment)
+                items += ThreadItem.UserMsg(tid, m.text, m.attachment, m.thinking)
             } else {
                 val tid = currentTurnId ?: newTurnId().also { currentTurnId = it }
                 items += ThreadItem.AgentItem(
@@ -99,6 +99,7 @@ internal class ChatPersistence(
                 attachment = item.attachment,
                 fromFile = false,
                 tainted = false,
+                thinking = item.thinking,
             )
             is ThreadItem.AgentItem -> {
                 val c = item.card

@@ -10,7 +10,6 @@ import androidx.core.content.ContextCompat
 
 object Remind : AgentTool {
     override val spec = CoreHolder.spec("remind")
-    override val triggers = words("remind")
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
         val text = call.args.getValue("text")

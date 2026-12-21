@@ -36,7 +36,6 @@ data class FindWindow(val sinceMs: Long?, val untilMs: Long?) {
 
 object FindFilesTool : AgentTool {
     override val spec = CoreHolder.spec("find_files")
-    override val triggers = words("file", "pdf", "doc", "photo", "picture", "image", "download", "read", "csv", "txt", "screenshot")
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
         val query = call.args["query"].orEmpty().trim()

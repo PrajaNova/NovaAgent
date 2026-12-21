@@ -2,7 +2,6 @@
 name: Notes
 description: Save, list or delete notes, or forget a saved fact about the user.
 tools: note, list_notes, delete_note, forget
-triggers: note, notes, jot, write down, forget
 ---
 1. To save a note, call note with text.
 2. To view saved notes, call list_notes.

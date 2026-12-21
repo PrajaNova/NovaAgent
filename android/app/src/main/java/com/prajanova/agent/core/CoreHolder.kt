@@ -109,17 +109,35 @@ object CoreHolder {
         summary,
     )
 
-    fun localParserParse(
-        input: String,
-        nowIso: String,
-        apps: List<AppEntry>,
-        specs: List<ToolSpec>,
-    ): List<ToolCall>? = core.localParserParse(
-        input,
-        nowIso,
-        apps.map { AppSearchItem(it.id, it.label, it.searchKey, it.isWork) },
-        specs.map { it.toFfi() },
-    )?.map { it.toKt() }
+    fun promptsSummary(): String = core.promptsSummary()
+
+    fun promptsAttachmentDefaultAsk(): String = core.promptsAttachmentDefaultAsk()
+
+    fun promptsAttachmentSystem(): String = core.promptsAttachmentSystem()
+
+    fun promptsAttachmentPictureSummary(): String = core.promptsAttachmentPictureSummary()
+
+    fun promptsAttachmentDocumentSummary(): String = core.promptsAttachmentDocumentSummary()
+
+    fun promptsAttachmentPart(): String = core.promptsAttachmentPart()
+
+    fun promptsAttachmentTranscribe(): String = core.promptsAttachmentTranscribe()
+
+    fun promptsScreenTaskSystem(): String = core.promptsScreenTaskSystem()
+
+    fun promptsScreenTaskUser(
+        app: String,
+        task: String,
+        alreadyDone: String,
+        note: String,
+        outline: String,
+        more: String,
+    ): String = core.promptsScreenTaskUser(app, task, alreadyDone, note, outline, more)
+
+    fun promptsTaskInputPlain(request: String): String = core.promptsTaskInputPlain(request)
+
+    fun promptsTaskInputWithReads(request: String, reads: String): String =
+        core.promptsTaskInputWithReads(request, reads)
 
     private val toolSpecsByName: Map<String, ToolSpec> by lazy {
         core.allToolSpecs().associate { it.name to it.toKt() }
@@ -139,11 +157,21 @@ object CoreHolder {
     fun parseSkill(id: String, text: String, knownTools: Set<String>): Skill? =
         core.parseSkill(id, text, knownTools.toList())?.toKt()
 
-    fun skillsForApp(skills: List<Skill>, text: String): Skill? =
-        core.skillsForApp(skills.map { it.toFfi() }, text)?.toKt()
-
     fun skillsIndex(skills: List<Skill>): String =
         core.skillsIndex(skills.map { it.toFfi() })
+
+    fun route(
+        input: String,
+        skills: List<Skill>,
+        apps: List<AppEntry>,
+        slot: uniffi.nova_ffi.ModelSlot,
+    ): List<String>? =
+        core.route(
+            input,
+            skills.map { it.toFfi() },
+            apps.map { AppSearchItem(it.id, it.label, it.searchKey, it.isWork) },
+            slot,
+        )
 }
 
 internal fun FfiToolCall.toKt() = ToolCall(tool, args)
@@ -171,5 +199,5 @@ private fun FfiParamSpec.toKt() = ParamSpec(name, paramType.toKt(), description,
 internal fun ToolSpec.toFfi() = FfiToolSpec(name, description, params.map { it.toFfi() }, directReply, directText)
 internal fun FfiToolSpec.toKt() = ToolSpec(name, description, params.map { it.toKt() }, directReply, directText)
 
-internal fun Skill.toFfi() = FfiSkill(id, name, description, tools, body, triggers)
-internal fun FfiSkill.toKt() = Skill(id, name, description, tools, body, triggers)
+internal fun Skill.toFfi() = FfiSkill(id, name, description, tools, body)
+internal fun FfiSkill.toKt() = Skill(id, name, description, tools, body)

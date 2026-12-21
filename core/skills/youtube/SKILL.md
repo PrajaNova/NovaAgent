@@ -2,7 +2,6 @@
 name: YouTube
 description: Search YouTube, pick and play a video or song, control playback, or open a YouTube link.
 tools: search_youtube, play_youtube, media, open_link
-triggers: youtube, you tube, play, song, songs, video, videos
 ---
 1. For "play X" or "search X", call search_youtube with 2 to 5 search words. Leave out "play" and "on YouTube".
 2. If the user just says "play" with no song or video name, call media (play) to resume, not search_youtube.
