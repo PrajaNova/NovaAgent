@@ -11,7 +11,7 @@ import uniffi.nova_ffi.TapRisk
 import com.prajanova.agent.core.ToolSpec
 import com.prajanova.agent.host.phone.OutlineLine
 import com.prajanova.agent.host.phone.ScreenControl
-import com.prajanova.agent.host.phone.ScreenOutline
+import com.prajanova.agent.host.phone.ScreenReader
 import com.prajanova.agent.host.phone.ScreenReading
 import com.prajanova.agent.host.phone.enumP
 import com.prajanova.agent.host.phone.findApp
@@ -127,7 +127,7 @@ class ScreenTask(
                 return@repeat
             }
             if (call.tool == "screen_tap" && now.lines.find { it.id == call.args["id"]?.toInt() }?.tappable != true) {
-                note = "Error: item ${call.args["id"]} can't be tapped. Pick a button, or scroll up or down to find it."
+                note = "Error: item ${call.args["id"]} can't be tapped. Pick a BTN or CARD, or scroll up or down to find it."
                 lastFailed = true
                 if (++still == MAX_STILL) return End(STUCK)
                 return@repeat
@@ -233,7 +233,7 @@ class ScreenTask(
         target: AppEntry, goal: String, done: List<String>, note: String, now: ScreenReading.Outline, canScroll: Boolean,
     ): ToolCall? {
         // The innermost scroll area is the content; an outer one often only hides the header.
-        val list = now.lines.lastOrNull { it.node.scrollable }?.node
+        val list = now.scroll ?: now.lines.lastOrNull { it.node.scrollable }?.node
         val ways = listOfNotNull("up".takeIf { list?.moreAbove != false }, "down".takeIf { list?.moreBelow != false })
         val more = (if (list?.moreAbove == true) "More items above: scroll up to see them.\n" else "") +
             if (list?.moreBelow == true) "More items below: scroll down to see them.\n" else ""
@@ -349,7 +349,7 @@ class ScreenTask(
         } || (r.lines.any { it.node.editable } && r.lines.any { ASKS_FOR_CODE.containsMatchIn(it.label) })
 
         private fun nameOf(line: OutlineLine) =
-            if (line.name.isEmpty()) "a button with no label (item ${line.id})" else "\"${line.name.take(ScreenOutline.MAX_SHOWN)}\""
+            if (line.name.isEmpty()) "a button with no label (item ${line.id})" else "\"${line.name.take(ScreenReader.MAX_SHOWN)}\""
 
         /** [old] on the screen [now]: the same number with exactly the same words, else null. */
         internal fun sameItem(old: OutlineLine, now: ScreenReading.Outline): OutlineLine? = now.lines.find { it.id == old.id }?.takeIf {

@@ -12,7 +12,7 @@ import com.prajanova.agent.app.AppGraph
 import com.prajanova.agent.host.phone.OutlineLine
 import com.prajanova.agent.host.phone.ScreenControl
 import com.prajanova.agent.host.phone.ScreenNode
-import com.prajanova.agent.host.phone.ScreenOutline
+import com.prajanova.agent.host.phone.ScreenReader
 import com.prajanova.agent.host.phone.ScreenReading
 import com.prajanova.agent.host.phone.ScreenRect
 import com.prajanova.agent.platform.bubble.BubbleOverlayHandle
@@ -20,7 +20,7 @@ import com.prajanova.agent.platform.bubble.BubbleOverlayHandle
 /**
  * Lets the phone brain read the screen and tap, type and scroll, only when the user turned this service on in
  * Settings → Accessibility. It never acts on its own: every call comes from a tool the user approved.
- * Password fields and the apps in [ScreenOutline.DENIED_PACKAGES] are never read or typed into.
+ * Password fields and the apps in [ScreenReader.DENIED_PACKAGES] are never read or typed into.
  */
 class NovaAccessibilityService : AccessibilityService() {
     private var overlay: BubbleOverlayHandle? = null
@@ -56,7 +56,7 @@ class NovaAccessibilityService : AccessibilityService() {
         val winList = windows
         if (event != null && isOverlayOrImeEvent(event, winList)) return null
         val activePkg = rootInActiveWindow?.packageName?.toString()
-        if (activePkg != null && ScreenOutline.denied(activePkg)) return activePkg
+        if (activePkg != null && ScreenReader.denied(activePkg)) return activePkg
         val topAppPkg = winList
             ?.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
             ?.maxByOrNull { it.layer }
@@ -89,7 +89,7 @@ class NovaAccessibilityService : AccessibilityService() {
         override fun read(maxLines: Int): ScreenReading {
             val s = service ?: return ScreenReading.Empty
             val root = appRoot(s) ?: return ScreenReading.Empty
-            val reading = ScreenOutline.build(root.packageName?.toString().orEmpty(), toNode(root, 0, intArrayOf(0)), maxLines)
+            val reading = ScreenReader.build(root.packageName?.toString().orEmpty(), toNode(root, 0, intArrayOf(0)), maxLines)
             lines = (reading as? ScreenReading.Outline)?.lines.orEmpty()
             return reading
         }

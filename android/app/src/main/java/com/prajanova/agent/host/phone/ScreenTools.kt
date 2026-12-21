@@ -42,7 +42,7 @@ object UseApp : AgentTool {
         if (!env.screen.enabled()) return needAccessibility()
         val name = call.args.getValue("app")
         val app = findApp(name, env.apps.apps.value) ?: return PreparedStep.Unavailable(ToolTexts.noAppCalled(name))
-        if (ScreenOutline.denied(app.packageName)) return PreparedStep.Unavailable(ToolTexts.SCREEN_DENIED)
+        if (ScreenReader.denied(app.packageName)) return PreparedStep.Unavailable(ToolTexts.SCREEN_DENIED)
         return PreparedStep.Ready(ToolTexts.useAppDesc(app.label, call.args.getValue("task"))) {
             if (env.screen.frontPackage() != app.packageName) env.appActions.launch(app)
             ToolTexts.opening(app.label)

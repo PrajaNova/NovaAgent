@@ -78,7 +78,7 @@ import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.prajanova.agent.R
 import com.prajanova.agent.platform.bubble.BubbleController
 import com.prajanova.agent.platform.bubble.BubbleLook
-import com.prajanova.agent.host.phone.ScreenOutline
+import com.prajanova.agent.host.phone.ScreenReader
 import com.prajanova.agent.ui.design.GlassIcons
 import com.prajanova.agent.ui.design.NovaColors
 import com.prajanova.agent.voice.VoiceController
@@ -197,7 +197,7 @@ class BubbleOverlay(
 
     private fun shouldShow(): Boolean {
         val pkg = frontPkg ?: return false
-        return on && pkg != context.packageName && !ScreenOutline.denied(pkg)
+        return on && pkg != context.packageName && !ScreenReader.denied(pkg)
     }
 
     private fun syncVisibility() {
