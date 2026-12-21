@@ -11,6 +11,9 @@ object YouTubeScreen : AppScreen {
         """^(?:\d+\s+(?:hour|minute|second)s?(?:,\s*\d+\s+(?:hour|minute|second)s?)*|\d{1,2}:\d{2}(?::\d{2})?)$""",
         RegexOption.IGNORE_CASE,
     )
+    private const val SPOKEN_UNIT = """\d+\s+(?:hours?|minutes?|seconds?)"""
+    private const val SPOKEN_DURATION = """$SPOKEN_UNIT(?:\s+$SPOKEN_UNIT)*"""
+    private val PROGRESS_BAR_RE = Regex("""^$SPOKEN_DURATION\s+of\s+$SPOKEN_DURATION$""", RegexOption.IGNORE_CASE)
     private val PRODUCTS_RE = Regex("""^\d+\s+products?$""", RegexOption.IGNORE_CASE)
     private val VIEWS_RE = Regex("""\b(?:views?|watching)\b""", RegexOption.IGNORE_CASE)
     private val AGE_RE = Regex("""\bago\b|^(?:Streamed|Premiered)\b""", RegexOption.IGNORE_CASE)
@@ -69,7 +72,7 @@ object YouTubeScreen : AppScreen {
         line.parts.firstOrNull()?.takeIf { it.isNotBlank() } ?: line.label.substringBefore(" | ").trim()
 
     fun isPlayer(r: ScreenReading.Outline): Boolean =
-        r.lines.any { it.node.viewId == PLAYER_ID }
+        r.lines.any { it.node.viewId == PLAYER_ID || PROGRESS_BAR_RE.matches(it.label.trim()) }
 
     private fun shouldDrop(item: OutlineLine): Boolean {
         if (item.node.editable || item.node.password) return false

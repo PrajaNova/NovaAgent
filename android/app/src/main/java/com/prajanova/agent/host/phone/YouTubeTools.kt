@@ -30,9 +30,15 @@ private fun startSearch(env: ToolEnv, query: String): Boolean = try {
     false
 }
 
+private val VERIFIED_SUFFIX_RE = Regex(""",\s*verified$""", RegexOption.IGNORE_CASE)
+
 private fun formatVideoLine(index: Int, title: String, card: OutlineLine): String {
-    val channel = card.parts.getOrNull(1)?.takeIf { it.isNotBlank() }
-    val item = if (channel != null) "$title | $channel" else title
+    val shortTitle = title.substringBefore(" | ").trim().take(60)
+    val channel = card.parts.getOrNull(1)
+        ?.replace(VERIFIED_SUFFIX_RE, "")
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() && !title.contains(it, ignoreCase = true) }
+    val item = if (channel != null) "$shortTitle | $channel" else shortTitle
     return "${index + 1}. $item"
 }
 

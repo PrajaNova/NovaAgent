@@ -120,4 +120,23 @@ class YouTubeScreenTest {
         assertTrue(YouTubeScreen.isPlayer(watchPage))
         assertFalse(YouTubeScreen.isPlayer(resultsPage))
     }
+
+    @Test fun isPlayerTrueOnAPlayingVideosProgressBar() {
+        val playerPage = read(ScreenNode(children = listOf(
+            ScreenNode(
+                desc = "0 minutes 59 seconds of 1 hour 0 minutes 51 seconds",
+                clickable = true,
+                bounds = ScreenRect(0, 500, 1080, 560),
+            ),
+        )))
+        val resultsPage = read(ScreenNode(children = listOf(
+            ScreenNode(
+                clickable = true,
+                bounds = ScreenRect(0, 100, 1080, 500),
+                children = listOf(ScreenNode(text = "1 hour of relaxing rain"), ScreenNode(text = "Rain Sounds")),
+            ),
+        )))
+        assertTrue(YouTubeScreen.isPlayer(playerPage))
+        assertFalse(YouTubeScreen.isPlayer(resultsPage))
+    }
 }

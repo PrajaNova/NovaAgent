@@ -175,7 +175,22 @@ class YouTubeToolsTest {
         val screen = FakeYouTubeScreen(pages = listOf(listOf(queryBox("long"), videoCard(longTitle, "Demo Channel", top = 160))))
         val step = exec(screen).prepare(listOf(ToolCall("search_youtube", mapOf("query" to "long"))), now).single() as Ready
         val result = exec(screen).runAll(listOf(step)).single()
-        assertEquals("1. $longTitle | Demo Channel", result)
+        assertEquals("1. ${longTitle.take(60)} | Demo Channel", result)
+        assertEquals(listOf(longTitle), YouTubeResults.titles)
+    }
+
+    @Test fun searchShowsShortTitleAndCleanedChannelWhileKeepingFullTitle() = runTest {
+        installYouTube()
+        val pipeTitle = "Best Of Arijit Singh 2024 | Arijit Singh Hits Songs | Arijit Singh Jukebox Songs | Indian Songs"
+        val screen = FakeYouTubeScreen(pages = listOf(listOf(
+            queryBox("arijit"),
+            videoCard(pipeTitle, "T-Series, verified", top = 160),
+            videoCard("Another Mix | Part 2", "Another Mix, verified", top = 480),
+        )))
+        val step = exec(screen).prepare(listOf(ToolCall("search_youtube", mapOf("query" to "arijit"))), now).single() as Ready
+        val result = exec(screen).runAll(listOf(step)).single()
+        assertEquals("1. Best Of Arijit Singh 2024 | T-Series\n2. Another Mix", result)
+        assertEquals(listOf(pipeTitle, "Another Mix | Part 2"), YouTubeResults.titles)
     }
 
     @Test fun searchScrollsUntilFiveOrThreeScrolls() = runTest {
