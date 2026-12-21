@@ -1669,6 +1669,7 @@ pub struct MessageRecord {
     pub attachment: Option<String>,
     pub from_file: bool,
     pub tainted: bool,
+    pub thinking: Option<String>,
 }
 
 impl From<nova_store::MessageRecord> for MessageRecord {
@@ -1681,6 +1682,7 @@ impl From<nova_store::MessageRecord> for MessageRecord {
             attachment: v.attachment,
             from_file: v.from_file,
             tainted: v.tainted,
+            thinking: v.thinking,
         }
     }
 }
@@ -1695,6 +1697,7 @@ impl From<&MessageRecord> for nova_store::MessageRecord {
             attachment: v.attachment.clone(),
             from_file: v.from_file,
             tainted: v.tainted,
+            thinking: v.thinking.clone(),
         }
     }
 }

@@ -277,7 +277,7 @@ fn fresh_databases_match_room_fixture_schemas_byte_for_byte() {
                 (
                     t,
                     n,
-                    "CREATE TABLE `messages` (`chatId` TEXT NOT NULL, `position` INTEGER NOT NULL, `fromUser` INTEGER NOT NULL, `text` TEXT NOT NULL, `attachment` TEXT, `fromFile` INTEGER NOT NULL, `tainted` INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(`chatId`, `position`), FOREIGN KEY(`chatId`) REFERENCES `chats`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )".to_string(),
+                    "CREATE TABLE `messages` (`chatId` TEXT NOT NULL, `position` INTEGER NOT NULL, `fromUser` INTEGER NOT NULL, `text` TEXT NOT NULL, `attachment` TEXT, `fromFile` INTEGER NOT NULL, `tainted` INTEGER NOT NULL DEFAULT 0, `thinking` TEXT, PRIMARY KEY(`chatId`, `position`), FOREIGN KEY(`chatId`) REFERENCES `chats`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )".to_string(),
                 )
             } else {
                 (t, n, sql)
@@ -515,6 +515,7 @@ fn chats_fixture_reads_writes_cascades_and_searches() {
                 attachment: None,
                 from_file: false,
                 tainted: false,
+                thinking: None,
             },
             MessageRecord {
                 chat_id: "chat-1".to_string(),
@@ -524,6 +525,7 @@ fn chats_fixture_reads_writes_cascades_and_searches() {
                 attachment: Some("/tmp/list.txt".to_string()),
                 from_file: true,
                 tainted: true,
+                thinking: None,
             },
         ]
     );
@@ -549,6 +551,7 @@ fn chats_fixture_reads_writes_cascades_and_searches() {
                 attachment: None,
                 from_file: false,
                 tainted: false,
+                thinking: None,
             }],
         )
         .expect("save chat");
@@ -728,6 +731,7 @@ fn chats_v2_to_v3_migration_and_tainted_round_trip() {
                 attachment: None,
                 from_file: false,
                 tainted: false,
+                thinking: None,
             },
             MessageRecord {
                 chat_id: "c1".to_string(),
@@ -737,6 +741,7 @@ fn chats_v2_to_v3_migration_and_tainted_round_trip() {
                 attachment: None,
                 from_file: false,
                 tainted: true,
+                thinking: None,
             },
             MessageRecord {
                 chat_id: "c1".to_string(),
@@ -746,6 +751,7 @@ fn chats_v2_to_v3_migration_and_tainted_round_trip() {
                 attachment: Some("doc.pdf".to_string()),
                 from_file: false,
                 tainted: false,
+                thinking: None,
             },
             MessageRecord {
                 chat_id: "c1".to_string(),
@@ -755,6 +761,7 @@ fn chats_v2_to_v3_migration_and_tainted_round_trip() {
                 attachment: None,
                 from_file: true,
                 tainted: true,
+                thinking: None,
             },
         ]
     );
@@ -777,6 +784,7 @@ fn chats_v2_to_v3_migration_and_tainted_round_trip() {
                     attachment: None,
                     from_file: false,
                     tainted: false,
+                    thinking: None,
                 },
                 MessageRecord {
                     chat_id: "c2".to_string(),
@@ -786,6 +794,7 @@ fn chats_v2_to_v3_migration_and_tainted_round_trip() {
                     attachment: None,
                     from_file: false,
                     tainted: false,
+                    thinking: None,
                 },
                 MessageRecord {
                     chat_id: "c2".to_string(),
@@ -795,6 +804,7 @@ fn chats_v2_to_v3_migration_and_tainted_round_trip() {
                     attachment: None,
                     from_file: false,
                     tainted: false,
+                    thinking: None,
                 },
                 MessageRecord {
                     chat_id: "c2".to_string(),
@@ -804,6 +814,7 @@ fn chats_v2_to_v3_migration_and_tainted_round_trip() {
                     attachment: None,
                     from_file: false,
                     tainted: true,
+                    thinking: None,
                 },
             ],
         )
@@ -814,7 +825,7 @@ fn chats_v2_to_v3_migration_and_tainted_round_trip() {
     let user_version: i32 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .expect("user_version");
-    assert_eq!(user_version, 3);
+    assert_eq!(user_version, 4);
     let rows: Vec<(i32, i32)> = {
         let mut stmt = conn
             .prepare("SELECT fromUser, tainted FROM messages WHERE chatId = 'c1' ORDER BY position")
@@ -832,4 +843,74 @@ fn chats_v2_to_v3_migration_and_tainted_round_trip() {
     assert_eq!(c2_msgs.len(), 4);
     assert!(!c2_msgs[1].tainted);
     assert!(c2_msgs[3].tainted);
+}
+
+#[test]
+fn thinking_round_trips() {
+    let store = ChatsStore::open_in_memory().expect("open");
+    store
+        .save_chat(
+            &ChatRecord {
+                id: "c1".to_string(),
+                title: "Web search".to_string(),
+                updated_at: 100,
+                brain: "phone".to_string(),
+            },
+            &[MessageRecord {
+                chat_id: "c1".to_string(),
+                position: 0,
+                from_user: true,
+                text: "weather".to_string(),
+                attachment: None,
+                from_file: false,
+                tainted: false,
+                thinking: Some("route: web".to_string()),
+            }],
+        )
+        .expect("save");
+    let msgs = store.messages("c1").expect("read");
+    assert_eq!(msgs.len(), 1);
+    assert_eq!(msgs[0].thinking.as_deref(), Some("route: web"));
+}
+
+#[test]
+fn migrates_v3_to_v4_keeps_rows() {
+    let dir = TempDir::new("chats_v4");
+    let db_path = dir.path("chats_v3.db");
+    {
+        let conn = Connection::open(&db_path).expect("create v3");
+        conn.execute_batch(
+            "CREATE TABLE chats (id TEXT NOT NULL PRIMARY KEY, title TEXT NOT NULL, updatedAt INTEGER NOT NULL, brain TEXT NOT NULL DEFAULT 'phone'); \
+             CREATE TABLE messages (chatId TEXT NOT NULL, position INTEGER NOT NULL, fromUser INTEGER NOT NULL, text TEXT NOT NULL, attachment TEXT, fromFile INTEGER NOT NULL, tainted INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(chatId, position), FOREIGN KEY(chatId) REFERENCES chats(id) ON UPDATE NO ACTION ON DELETE CASCADE); \
+             CREATE TABLE room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT); \
+             INSERT INTO room_master_table (id,identity_hash) VALUES(42, '7a7bfa0731c666f4b0cda0bbc6447671'); \
+             INSERT INTO chats (id, title, updatedAt, brain) VALUES ('c1', 'Old chat', 100, 'phone'); \
+             INSERT INTO messages (chatId, position, fromUser, text, attachment, fromFile, tainted) VALUES ('c1', 0, 1, 'Hello', NULL, 0, 0); \
+             PRAGMA user_version = 3;",
+        )
+        .expect("seed v3");
+    }
+
+    let store = ChatsStore::open(&db_path).expect("migrate v3 to v4");
+    let msgs = store.messages("c1").expect("read");
+    assert_eq!(
+        msgs,
+        vec![MessageRecord {
+            chat_id: "c1".to_string(),
+            position: 0,
+            from_user: true,
+            text: "Hello".to_string(),
+            attachment: None,
+            from_file: false,
+            tainted: false,
+            thinking: None,
+        }]
+    );
+    drop(store);
+
+    let conn = Connection::open(&db_path).expect("reopen sqlite");
+    let user_version: i32 = conn
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .expect("user_version");
+    assert_eq!(user_version, 4);
 }

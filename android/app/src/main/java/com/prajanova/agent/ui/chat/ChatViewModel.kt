@@ -420,7 +420,7 @@ class ChatViewModel(
         val live = card is AgentCard.Working || (card is AgentCard.Stream && card.running)
         if (!live) return
         when (ev) {
-            is TurnEvent.Routed -> Unit
+            is TurnEvent.Routed -> chat.setUserThinking(turnId, ev.thinking)
             is TurnEvent.Status -> when {
                 ev.text == STOPPED_TEXT -> markStopped(turnId)
                 card is AgentCard.Stream -> chat.updateStream(turnId) { it.copy(status = ev.text) }
