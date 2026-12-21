@@ -38,3 +38,21 @@ Gemma picks what to tap from a numbered outline of the screen. On busy apps (You
 
 - 03 Screen control (the accessibility service and `ScreenTask`).
 - Accessibility service gets `canPerformGestures`; the user may have to switch NovaAgent's screen control off and on once after updating.
+
+## Known issues (found on the S22, 2026-12-21; fix later)
+
+From the owner's bubble chat over an open WhatsApp chat. The common cause: NovaAgent does not hold on to "we are in WhatsApp, in this chat".
+
+1. **The app in front only counts when the words pick no skill.** "Suggest me a reply to him" switched on the Messaging skill (trigger "reply"), and the next "Okay send this" sent an **SMS** (`message`) instead of WhatsApp. Fix: in a bubble turn, the front app's skill always loads first (`turn.rs`, active skills), with at most one word-matched skill after it.
+2. **A chat can't be named as "him", "her", "them", "this chat" or "current chat".** "Ask him to send a demo message" got "who?"; "reply him, I'm working on it" searched WhatsApp for a chat called "him"; "reply the current chat…" never sent. Fix: `send_whatsapp`'s `chat` becomes optional like `read_whatsapp_chat`'s, and those words (or no name) mean the chat open on screen; the WhatsApp skill says so.
+3. **"Ready to send." after a verified send.** The Messaging skill says to say "ready to send" until a tool says it is done, but Gemma said it even after `send_whatsapp` returned "Sent to …". Fix: the skill says to report "sent" when the tool result says "Sent to".
+4. **Install the latest build before retesting.** The chat ran on a build without the "app in front picks the skill" fix (`8065519`), so "What we have discussed in this chat" answered from saved test memories (Biscuit, pilot) instead of reading the chat.
+
+Other open items:
+
+- Summarise: Gemma asks "Would you like me to suggest a reply?" instead of giving one straight away (WhatsApp skill wording).
+- The "message appeared" check passes if the same text was sent earlier in that chat, even if this send failed.
+- Not yet checked on the phone: group chats (`name_in_group` is unverified), a bare "play" to resume, the SMS path.
+- The `NovaBrain` trace cuts tool results at about 250 characters, which makes long screen reads look truncated in logs.
+
+Retest with the owner's same sentences: "What we have discussed in this chat", "ask him to send a demo message", "suggest me a reply to him", "okay send this", "reply him, I'm working on it", "reply the current chat".
