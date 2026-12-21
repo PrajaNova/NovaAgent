@@ -45,10 +45,16 @@ pub fn request(
 ) -> LlmRequest {
     let mut system = format!(
         "{ROUTER_MARKER}\n\
-route: <1-2 comma-separated targets>\n\
-ask: <one-sentence instruction>\n\
-why: <short reason>\n\
-Targets: skill id (route: youtube), app:<Name> (route: app:Spotify), schedule (route: schedule), chat (route: chat)."
+route: <1-2 targets>\n\
+ask: <one sentence>\n\
+why: <reason>\n\
+One field per line.\n\
+Targets: <skill id>, app:<App name>, schedule, chat.\n\
+Rules:\n\
+- Pick skills only from Skills.\n\
+- App with no skill: app:<that app>, never another app's skill.\n\
+- Never add unasked targets.\n\
+- chat (answer directly, no tool): greetings, jokes, maths, time/date, known facts."
     );
 
     if !skills.is_empty() {
@@ -110,9 +116,17 @@ pub fn parse(text: &str, skills: &[Skill]) -> Option<Route> {
         let key_lc = key.trim().to_ascii_lowercase();
         let val = value.trim();
         if key_lc == "route" && route_line.is_none() {
-            route_line = Some(val);
+            let (route_part, tail) = split_at_field(val, &[" ask:", " why:"]);
+            route_line = Some(route_part.trim());
+            if ask.is_empty() {
+                if let Some((" ask:", after_ask)) = tail {
+                    let (ask_part, _) = split_at_field(after_ask, &[" why:"]);
+                    ask = ask_part.trim().to_string();
+                }
+            }
         } else if key_lc == "ask" && ask.is_empty() {
-            ask = val.to_string();
+            let (ask_part, _) = split_at_field(val, &[" why:"]);
+            ask = ask_part.trim().to_string();
         }
     }
 
@@ -135,8 +149,34 @@ pub fn parse(text: &str, skills: &[Skill]) -> Option<Route> {
     Some(Route { targets, ask, raw })
 }
 
+fn find_ascii_ci(haystack: &str, needle: &str) -> Option<usize> {
+    let h = haystack.as_bytes();
+    let n = needle.as_bytes();
+    if n.is_empty() || n.len() > h.len() {
+        return None;
+    }
+    h.windows(n.len()).position(|w| w.eq_ignore_ascii_case(n))
+}
+
+fn split_at_field<'a>(
+    val: &'a str,
+    markers: &[&'static str],
+) -> (&'a str, Option<(&'static str, &'a str)>) {
+    markers
+        .iter()
+        .filter_map(|&m| find_ascii_ci(val, m).map(|idx| (idx, m)))
+        .min_by_key(|&(idx, _)| idx)
+        .map_or((val, None), |(idx, m)| {
+            (&val[..idx], Some((m, &val[idx + m.len()..])))
+        })
+}
+
 fn parse_target(item: &str, skills: &[Skill]) -> Option<Target> {
-    if item.eq_ignore_ascii_case("chat") {
+    if item.eq_ignore_ascii_case("chat")
+        || item.eq_ignore_ascii_case("none")
+        || item.eq_ignore_ascii_case("no tool")
+        || item.eq_ignore_ascii_case("no_tool")
+    {
         return Some(Target::Chat);
     }
     if item.eq_ignore_ascii_case("schedule") {
@@ -256,6 +296,86 @@ mod tests {
         .expect("schedule");
         assert_eq!(sched.targets, vec![Target::Schedule]);
         assert_eq!(sched.ask, "Set daily briefing.");
+    }
+
+    #[test]
+    fn parses_none_as_chat() {
+        let skills = sample_skills();
+        for raw in [
+            "route: none",
+            "route: NONE",
+            "route: no tool",
+            "route: No Tool",
+            "route: no_tool",
+        ] {
+            let route = parse(raw, &skills).unwrap_or_else(|| panic!("should parse: {raw}"));
+            assert_eq!(route.targets, vec![Target::Chat], "{raw}");
+        }
+    }
+
+    #[test]
+    fn parses_single_line_fields() {
+        let skills = sample_skills();
+        let route = parse("route: none, ask: Say hi. why: greeting", &skills)
+            .expect("single-line route should parse");
+        assert_eq!(route.targets, vec![Target::Chat]);
+        assert_eq!(route.ask, "Say hi.");
+
+        let route_why = parse("route: calendar, why: agenda", &skills)
+            .expect("single-line route+why should parse");
+        assert_eq!(
+            route_why.targets,
+            vec![Target::Skill("calendar".to_string())]
+        );
+        assert_eq!(route_why.ask, "");
+
+        let route_ci = parse(
+            "route: youtube, app:Spotify ASK: Play it. WHY: both",
+            &skills,
+        )
+        .expect("case-insensitive single-line should parse");
+        assert_eq!(
+            route_ci.targets,
+            vec![
+                Target::Skill("youtube".to_string()),
+                Target::App("Spotify".to_string())
+            ]
+        );
+        assert_eq!(route_ci.ask, "Play it.");
+
+        let ask_line = parse("route: calendar\nask: Check today. why: schedule", &skills)
+            .expect("inline why on ask line should parse");
+        assert_eq!(
+            ask_line.targets,
+            vec![Target::Skill("calendar".to_string())]
+        );
+        assert_eq!(ask_line.ask, "Check today.");
+    }
+
+    #[test]
+    fn prompt_has_no_example_skill_ids() {
+        let skills = vec![
+            skill("calendar", "Read or add calendar events."),
+            skill("notes", "Read or save notes."),
+        ];
+        let req = request(&skills, None, &[], "hi");
+        let sys = req.system.as_deref().unwrap();
+        let sys_lc = sys.to_ascii_lowercase();
+        assert!(!sys_lc.contains("youtube"), "{sys}");
+        assert!(!sys_lc.contains("spotify"), "{sys}");
+    }
+
+    #[test]
+    fn prompt_explains_chat() {
+        let skills = vec![
+            skill("calendar", "Read or add calendar events."),
+            skill("notes", "Read or save notes."),
+        ];
+        let req = request(&skills, None, &[], "hi");
+        let sys = req.system.as_deref().unwrap();
+        let sys_lc = sys.to_ascii_lowercase();
+        assert!(sys_lc.contains("jokes"), "{sys}");
+        assert!(sys_lc.contains("time"), "{sys}");
     }
 
     #[test]
