@@ -3,6 +3,7 @@ package com.prajanova.agent.host.phone
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
+import com.prajanova.agent.BuildConfig
 import com.prajanova.agent.core.CoreHolder
 import com.prajanova.agent.core.ToolCall
 import java.time.LocalDateTime
@@ -92,6 +93,7 @@ object SearchYouTube : AgentTool {
             val entries = collected.entries.toList()
             YouTubeResults.query = query
             YouTubeResults.titles = entries.map { it.key }
+            if (BuildConfig.DEBUG) android.util.Log.d("NovaYouTube", "search stored query='$query' titles=${YouTubeResults.titles}")
             val opening = if (entries.size == 1) {
                 "I found ${shortTitle(entries[0].key)}. Should I play it?"
             } else {
@@ -122,33 +124,83 @@ object PlayYouTube : AgentTool {
             fun findCard(screen: ScreenReading.Outline): OutlineLine? =
                 YouTubeScreen.videos(screen).firstOrNull { YouTubeScreen.title(it) == title }
 
+            val front = env.screen.frontPackage()
+            if (BuildConfig.DEBUG) android.util.Log.d("NovaYouTube", "play want='$title' query='$query' front=$front")
+
             var reopened = false
             suspend fun reopenSearch(): ScreenReading.Outline? {
-                if (query == null) return null
+                if (query == null) {
+                    if (BuildConfig.DEBUG) android.util.Log.d("NovaYouTube", "reopenSearch skipped: query=null")
+                    return null
+                }
                 reopened = true
-                if (!startSearch(env, query)) return null
-                return waitForResults(env, query)
+                if (!startSearch(env, query)) {
+                    if (BuildConfig.DEBUG) android.util.Log.d("NovaYouTube", "reopenSearch startSearch=false")
+                    return null
+                }
+                val result = waitForResults(env, query)
+                if (BuildConfig.DEBUG) {
+                    val titlesOnScreen = result?.let { YouTubeScreen.videos(it).map(YouTubeScreen::title) }
+                    android.util.Log.d("NovaYouTube", "reopenSearch started=true returned=${result != null} pkg=${result?.pkg} titles=$titlesOnScreen")
+                }
+                return result
             }
 
-            var screen = if (env.screen.frontPackage() == YouTubeScreen.PKG) {
-                (env.screen.read() as? ScreenReading.Outline)?.takeIf { it.pkg == YouTubeScreen.PKG }
+            var screen = if (front == YouTubeScreen.PKG) {
+                val raw = env.screen.read()
+                val outline = (raw as? ScreenReading.Outline)?.takeIf { it.pkg == YouTubeScreen.PKG }
+                if (BuildConfig.DEBUG) {
+                    val titlesOnScreen = outline?.let { YouTubeScreen.videos(it).map(YouTubeScreen::title) }
+                    android.util.Log.d("NovaYouTube", "firstRead type=${raw::class.simpleName} pkg=${(raw as? ScreenReading.Outline)?.pkg} ok=${outline != null} titles=$titlesOnScreen")
+                }
+                outline
             } else {
                 reopenSearch()
             }
             if (screen == null && !reopened) screen = reopenSearch()
-            if (screen == null) return@Ready ToolTexts.youtubeFailed(title)
+            if (screen == null) {
+                if (BuildConfig.DEBUG) android.util.Log.d("NovaYouTube", "abort: screen=null reopened=$reopened")
+                return@Ready ToolTexts.youtubeFailed(title)
+            }
 
             var card = findCard(screen)
+            if (BuildConfig.DEBUG) {
+                android.util.Log.d("NovaYouTube", "findCard initial found=${card != null} id=${card?.id} label=${card?.label} reopened=$reopened")
+            }
             if (card == null && !reopened) {
-                screen = reopenSearch() ?: return@Ready ToolTexts.youtubeFailed(title)
+                screen = reopenSearch() ?: run {
+                    if (BuildConfig.DEBUG) android.util.Log.d("NovaYouTube", "abort: reopenSearch after missing card returned null")
+                    return@Ready ToolTexts.youtubeFailed(title)
+                }
                 card = findCard(screen)
+                if (BuildConfig.DEBUG) {
+                    android.util.Log.d("NovaYouTube", "findCard afterReopen found=${card != null} id=${card?.id} label=${card?.label}")
+                }
             }
-            if (card == null && env.screen.scroll(forward = true)) {
-                screen = env.screen.readWhenReady(YouTubeScreen.PKG) ?: return@Ready ToolTexts.youtubeFailed(title)
-                card = findCard(screen)
+            if (card == null) {
+                val scrolled = env.screen.scroll(forward = true)
+                if (BuildConfig.DEBUG) android.util.Log.d("NovaYouTube", "scroll forward=$scrolled")
+                if (scrolled) {
+                    screen = env.screen.readWhenReady(YouTubeScreen.PKG) ?: run {
+                        if (BuildConfig.DEBUG) android.util.Log.d("NovaYouTube", "abort: readWhenReady after scroll returned null")
+                        return@Ready ToolTexts.youtubeFailed(title)
+                    }
+                    card = findCard(screen)
+                    if (BuildConfig.DEBUG) {
+                        val titlesOnScreen = YouTubeScreen.videos(screen).map(YouTubeScreen::title)
+                        android.util.Log.d("NovaYouTube", "findCard afterScroll found=${card != null} id=${card?.id} label=${card?.label} titles=$titlesOnScreen")
+                    }
+                }
             }
-            if (card == null || !env.screen.tap(card.id)) return@Ready ToolTexts.youtubeFailed(title)
+            if (card == null) {
+                if (BuildConfig.DEBUG) android.util.Log.d("NovaYouTube", "abort: card not found")
+                return@Ready ToolTexts.youtubeFailed(title)
+            }
+            val tapped = env.screen.tap(card.id)
+            if (BuildConfig.DEBUG) android.util.Log.d("NovaYouTube", "tap id=${card.id} label=${card.label} result=$tapped")
+            if (!tapped) return@Ready ToolTexts.youtubeFailed(title)
             val player = env.screen.readWhenReady(YouTubeScreen.PKG, until = YouTubeScreen::isPlayer)
+            if (BuildConfig.DEBUG) android.util.Log.d("NovaYouTube", "playerWait returned=${player != null}")
             if (player != null) ToolTexts.youtubePlaying(title) else ToolTexts.youtubeFailed(title)
         }
     }
