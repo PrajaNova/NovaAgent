@@ -74,3 +74,12 @@ Outcome right 18 of 23, route exactly right ~14 of 23. Warm router median ~0.95 
 2. Still copies the placeholder (`route: 1 targets` from `<1-2 targets>`).
 3. A named app with no skill (Spotify) still goes to the nearest skill.
 4. Overlapping skill descriptions confuse a 2B model: device vs phone_settings (flashlight), research vs web.
+
+# Runs 4–6
+
+- Run 4 (13493b4..e6416b6): model wrote `Write route: …`; parser needed `route:` at line start → every turn fell back. Fixed in f933706.
+- Run 5 (f933706): model writes `phone_settings: Flashlight`, `device: battery`; unknown → chat. Spotify → `app:Spotify` ✓. Fixed in 22f53c3 (first word of each target).
+- Run 6 (22f53c3): routes right ~18 of 23, warm router median ~0.85 s (0.68–2.0).
+  - Wrong: hello → morning_briefing, tell me a joke → notes, what time is it → web, 2+2 → research (answer still right), notifications → morning_briefing.
+  - "hello" → morning_briefing read phone data, which tainted the chat history, so every later harmless action (timer, flashlight, open app, pause) asked first and timed out. The history taint carrying into later turns is existing behaviour, not new; the wrong route triggered it.
+  - "two" routed right but YouTube results could not be read that time ("couldn't read the search results").
