@@ -1,6 +1,8 @@
 package com.prajanova.agent.platform.accessibility
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.graphics.Path
 import android.graphics.Rect
 import android.os.Bundle
 import android.os.Handler
@@ -89,7 +91,13 @@ class NovaAccessibilityService : AccessibilityService() {
         override fun read(maxLines: Int): ScreenReading {
             val s = service ?: return ScreenReading.Empty
             val root = appRoot(s) ?: return ScreenReading.Empty
-            val reading = ScreenReader.build(root.packageName?.toString().orEmpty(), toNode(root, 0, intArrayOf(0)), maxLines)
+            val reading = ScreenReader.build(
+                root.packageName?.toString().orEmpty(),
+                toNode(root, 0, intArrayOf(0)),
+                maxLines,
+                density = s.resources.displayMetrics.density,
+                app = null,
+            )
             lines = (reading as? ScreenReading.Outline)?.lines.orEmpty()
             return reading
         }
@@ -98,7 +106,14 @@ class NovaAccessibilityService : AccessibilityService() {
             var n = (lines.firstOrNull { it.id == id }?.node?.ref as? AccessibilityNodeInfo) ?: return false
             // The labelled text is often inside the clickable row: climb to the nearest tappable parent.
             while (!n.isClickable) n = n.parent ?: return false
-            return n.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            if (n.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+            val s = service ?: return false
+            val r = Rect().also(n::getBoundsInScreen)
+            val cx = r.exactCenterX()
+            val cy = r.exactCenterY()
+            if (r.isEmpty || cx < 0f || cy < 0f) return false
+            val stroke = GestureDescription.StrokeDescription(Path().apply { moveTo(cx, cy) }, 0L, 50L)
+            return s.dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
         }
 
         override fun type(id: Int, text: String): Boolean {
@@ -180,6 +195,7 @@ class NovaAccessibilityService : AccessibilityService() {
             val kids = if (depth >= MAX_DEPTH) emptyList() else (0 until n.childCount).mapNotNull { i ->
                 if (count[0] >= MAX_NODES) null else n.getChild(i)?.takeIf { it.isVisibleToUser }?.let { toNode(it, depth + 1, count) }
             }
+            val r = Rect().also(n::getBoundsInScreen)
             return ScreenNode(
                 text = n.text?.toString(), desc = n.contentDescription?.toString(), clickable = n.isClickable,
                 editable = n.isEditable, scrollable = n.isScrollable, password = n.isPassword, children = kids, ref = n,
@@ -187,6 +203,8 @@ class NovaAccessibilityService : AccessibilityService() {
                 moreAbove = if (n.isScrollable) AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD in n.actionList else null,
                 moreBelow = if (n.isScrollable) AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD in n.actionList else null,
                 focused = n.isFocused,
+                bounds = ScreenRect(r.left, r.top, r.right, r.bottom),
+                viewId = n.viewIdResourceName,
             )
         }
 
