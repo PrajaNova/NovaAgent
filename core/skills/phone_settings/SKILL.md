@@ -1,6 +1,6 @@
 ---
 name: Phone settings
-description: Turn phone settings on or off, adjust brightness or volume, toggle the flashlight, or open a settings page.
+description: Flashlight, brightness, volume, and settings toggles on or off, or open a settings page.
 tools: toggle, display_sound, flashlight, open_settings
 ---
 1. For Wi-Fi, Bluetooth, dark mode, mobile data, DND, rotation, silent or vibrate, call toggle with setting and on (true or false).

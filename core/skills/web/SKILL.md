@@ -1,6 +1,6 @@
 ---
 name: Web
-description: Search the web for live information or fetch and read a web page by URL.
+description: Quick live facts (news, weather, prices, scores) or reading a web page by URL.
 tools: web_search, fetch_page
 ---
 1. For live or recent info (news, weather, prices, scores) or "search", call web_search with query (2 to 4 keywords).

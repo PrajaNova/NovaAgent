@@ -1,6 +1,6 @@
 ---
 name: Research
-description: Look something up on the web, prefer the original source, say where and when each fact is from.
+description: Deeper look-up when asked to research, compare, or explain with sources.
 tools: web_search, navigate, compare_routes
 ---
 1. If the subject could mean two things, ask once. Otherwise choose the common reading and say which one you used.
