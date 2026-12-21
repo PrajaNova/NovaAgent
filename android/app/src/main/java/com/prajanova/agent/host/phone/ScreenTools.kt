@@ -8,7 +8,7 @@ import com.prajanova.agent.platform.accessibility.ScreenTask
 /** "screen" but not "screenshot(s)": those mean files. */
 private val SCREEN_TRIGGERS = Regex("\\bscreen(?!shot)", RegexOption.IGNORE_CASE)
 
-private fun needAccessibility() = PreparedStep.Unavailable(ToolTexts.NEED_ACCESSIBILITY, ACCESSIBILITY_PERMISSION)
+internal fun needAccessibility() = PreparedStep.Unavailable(ToolTexts.NEED_ACCESSIBILITY, ACCESSIBILITY_PERMISSION)
 
 /** Shows what is on the screen as a short numbered outline. The screen's text is untrusted. */
 object ReadScreen : AgentTool {

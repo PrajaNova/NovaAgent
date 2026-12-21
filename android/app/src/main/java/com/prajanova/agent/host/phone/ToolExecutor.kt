@@ -92,6 +92,15 @@ object ToolTexts {
     fun routesDesc(dest: String) = "Check the routes to $dest in Maps"
     fun routesFound(dest: String, options: List<String>) =
         "Routes to $dest (Google Maps):\n" + options.joinToString("\n") { "• $it" }
+    const val NO_YOUTUBE = "YouTube isn't available on this phone"
+    const val YOUTUBE_UNREADABLE = "I opened YouTube but couldn't read the search results. Have a look at YouTube."
+    const val YOUTUBE_NO_LIST = "Search YouTube first so I know which video to play."
+    fun youtubeSearchDesc(query: String) = "Search YouTube for $query"
+    fun youtubeNoResults(query: String) = "I couldn't find any YouTube videos for \"$query\"."
+    fun youtubeBadIndex(count: Int) = "Pick a video number from 1 to $count"
+    fun youtubePlayDesc(title: String) = "Play $title on YouTube"
+    fun youtubePlaying(title: String) = "Playing $title"
+    fun youtubeFailed(title: String) = "I couldn't start $title."
     const val NEED_ACCESSIBILITY = "Turn on NovaAgent in Settings → Accessibility so I can use other apps for you"
     const val READ_SCREEN = "Read the screen"
     const val SCREEN_DENIED = "That screen is private (payments, passwords or security), so I won't read or touch it. You do it, then tell me."

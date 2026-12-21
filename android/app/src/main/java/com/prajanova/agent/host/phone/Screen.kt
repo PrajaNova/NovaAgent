@@ -1,5 +1,8 @@
 package com.prajanova.agent.host.phone
 
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
+
 /** Settings → Accessibility is a Settings page, not a runtime dialog; never asked automatically. */
 const val ACCESSIBILITY_PERMISSION = "com.prajanova.agent.permission.ACCESSIBILITY"
 
@@ -74,4 +77,34 @@ object NoScreen : ScreenControl {
     override fun type(id: Int, text: String) = false
     override fun scroll(forward: Boolean) = false
     override fun press(button: String) = false
+}
+
+/**
+ * Waits until [pkg] is on screen. Without [until], returns once two reads in a row have the same text.
+ * With [until], returns on the first read where [until] is true (use this on screens that never stop changing).
+ */
+suspend fun ScreenControl.readWhenReady(
+    pkg: String,
+    timeoutMs: Long = 6_000,
+    pollMs: Long = 300,
+    until: ((ScreenReading.Outline) -> Boolean)? = null,
+): ScreenReading.Outline? = withTimeoutOrNull(timeoutMs) {
+    var previous: String? = null
+    var ready: ScreenReading.Outline? = null
+    while (ready == null) {
+        val r = read()
+        if (r is ScreenReading.Outline && r.pkg == pkg) {
+            if (until != null) {
+                if (until(r)) ready = r
+            } else if (r.text == previous) {
+                ready = r
+            } else {
+                previous = r.text
+            }
+        } else {
+            previous = null
+        }
+        if (ready == null) delay(pollMs)
+    }
+    ready
 }

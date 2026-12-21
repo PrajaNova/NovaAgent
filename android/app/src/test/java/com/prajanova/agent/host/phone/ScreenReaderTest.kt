@@ -1,6 +1,8 @@
 package com.prajanova.agent.host.phone
 
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -211,5 +213,65 @@ class ScreenReaderTest {
 
     @Test fun anEmptyScreenIsEmpty() {
         assertEquals(ScreenReading.Empty, outline("com.example", ScreenNode(children = listOf(ScreenNode()))))
+    }
+
+    private class SequenceScreen(private val readings: List<ScreenReading>) : ScreenControl {
+        var reads = 0
+        override fun enabled() = true
+        override fun read(maxLines: Int): ScreenReading {
+            val r = readings[minOf(reads, readings.lastIndex)]
+            reads++
+            return r
+        }
+        override fun tap(id: Int) = false
+        override fun type(id: Int, text: String) = false
+        override fun scroll(forward: Boolean) = false
+        override fun press(button: String) = false
+    }
+
+    @Test fun readWhenReadyWaitsForTheAppAndAStableScreen() = runTest {
+        val screen = SequenceScreen(listOf(
+            ScreenReading.Outline("home", emptyList(), "com.other"),
+            ScreenReading.Outline("loading", emptyList(), "com.target"),
+            ScreenReading.Outline("done", emptyList(), "com.target"),
+            ScreenReading.Outline("done", emptyList(), "com.target"),
+        ))
+        val ready = screen.readWhenReady("com.target", timeoutMs = 5_000, pollMs = 100)
+        assertEquals("done", ready?.text)
+        assertEquals("com.target", ready?.pkg)
+        assertEquals(4, screen.reads)
+    }
+
+    @Test fun readWhenReadyGivesUpAfterTimeout() = runTest {
+        var i = 0
+        val screen = object : ScreenControl {
+            override fun enabled() = true
+            override fun read(maxLines: Int) = ScreenReading.Outline("tick ${i++}", emptyList(), "com.target")
+            override fun tap(id: Int) = false
+            override fun type(id: Int, text: String) = false
+            override fun scroll(forward: Boolean) = false
+            override fun press(button: String) = false
+        }
+        assertNull(screen.readWhenReady("com.target", timeoutMs = 500, pollMs = 100))
+    }
+
+    @Test fun readWhenReadyWithUntilReturnsOnAChangingScreen() = runTest {
+        var i = 0
+        val screen = object : ScreenControl {
+            override fun enabled() = true
+            override fun read(maxLines: Int): ScreenReading {
+                i++
+                val viewId = if (i == 2) "com.google.android.youtube:id/watch_player" else null
+                val line = OutlineLine(1, "0:0$i", ScreenNode(text = "0:0$i", viewId = viewId))
+                return ScreenReading.Outline("0:0$i", listOf(line), YouTubeScreen.PKG)
+            }
+            override fun tap(id: Int) = false
+            override fun type(id: Int, text: String) = false
+            override fun scroll(forward: Boolean) = false
+            override fun press(button: String) = false
+        }
+        val ready = screen.readWhenReady(YouTubeScreen.PKG, timeoutMs = 1_000, pollMs = 100, until = YouTubeScreen::isPlayer)
+        assertEquals("0:02", ready?.text)
+        assertEquals(2, i)
     }
 }
