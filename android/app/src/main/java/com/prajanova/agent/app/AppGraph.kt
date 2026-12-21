@@ -36,6 +36,7 @@ import uniffi.nova_ffi.ChatsStore
 import uniffi.nova_ffi.MemoryStore
 import uniffi.nova_ffi.NotesStore
 import uniffi.nova_ffi.TasksStore
+import uniffi.nova_ffi.TracesStore
 import com.prajanova.agent.platform.schedule.ReminderScheduler
 import com.prajanova.agent.platform.schedule.TaskScheduler
 import com.prajanova.agent.core.SettingsRepository
@@ -124,6 +125,9 @@ object AppGraph {
     lateinit var chats: ChatStore
         private set
 
+    lateinit var traces: TracesStore
+        private set
+
     /** Recent notifications, in memory; fed by [com.prajanova.agent.platform.notifications.NovaNotificationListener]. */
     val notices: NoticeStore by lazy {
         NoticeStore(enabled = {
@@ -171,6 +175,7 @@ object AppGraph {
             source = uniffi.nova_ffi.TurnSource.BRAIN,
             hostedConfig = ::hostedConfig,
             frontPackage = { com.prajanova.agent.platform.accessibility.NovaAccessibilityService.Bridge.frontPackage() },
+            traces = traces,
         )
     }
 
@@ -189,6 +194,7 @@ object AppGraph {
             options = ::brainOptions,
             learns = false,
             source = uniffi.nova_ffi.TurnSource.TASK,
+            traces = traces,
         )
     }
 
@@ -511,6 +517,10 @@ object AppGraph {
             ChatsStore.open(app.getDatabasePath("chats.db").absolutePath),
             clock = System::currentTimeMillis,
             log = { if (BuildConfig.DEBUG) Log.d("NovaChats", it) },
+        )
+        traces = TracesStore.open(
+            app.getDatabasePath("traces.db").absolutePath,
+            if (BuildConfig.DEBUG) 16_000u else 300u,
         )
         taskScheduler = TaskScheduler(
             app,
