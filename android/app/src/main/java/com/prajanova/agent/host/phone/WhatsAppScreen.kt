@@ -176,8 +176,20 @@ class WhatsAppScreen(override val pkg: String) : AppScreen {
         return null
     }
 
-    private fun chatName(line: OutlineLine): String =
+    internal fun chatName(line: OutlineLine): String =
         line.parts.firstOrNull()?.takeIf { it.isNotBlank() } ?: line.label.substringBefore(" | ").trim()
+
+    /** True when [actual] and [expected] name the same chat (case/whitespace-insensitive, or matching phone digits). */
+    fun matchesName(actual: String, expected: String): Boolean {
+        val a = normalize(actual)
+        val e = normalize(expected)
+        if (a.isEmpty() || e.isEmpty()) return false
+        if (a == e) return true
+        val aDigits = a.filter { it.isDigit() }
+        val eDigits = e.filter { it.isDigit() }
+        return (eDigits.length >= MIN_PHONE_DIGITS && aDigits.endsWith(eDigits)) ||
+            (aDigits.length >= MIN_PHONE_DIGITS && eDigits.endsWith(aDigits))
+    }
 
     private fun normalize(s: String): String = s.trim().replace(WHITESPACE_RE, " ").lowercase()
 
