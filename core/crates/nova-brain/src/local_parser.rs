@@ -58,7 +58,10 @@ static ALARM_B: LazyLock<Regex> = LazyLock::new(|| {
 });
 static CALL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(?:call|dial)\s+(.+)$").unwrap());
 static MESSAGE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)^(?:text|message|sms)\s+(\S+)\s+(.+)$").unwrap());
+    LazyLock::new(|| Regex::new(r"(?i)^sms\s+(\S+)\s+(.+)$").unwrap());
+static WHATSAPP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bwhatsapp\b").unwrap());
+static SKILL_APP: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\b(?:youtube|you tube|whatsapp)\b").unwrap());
 static NOTE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^note[:\s]\s*(.+)$").unwrap());
 static SEARCH: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^(?:search(?:\s+for)?|google)\s+(.+)$").unwrap());
@@ -138,7 +141,11 @@ fn parse_one(
         let who = c[1].trim();
         (!PART_JOINER.is_match(who)).then(|| one("phone_call", &[("who", who)]))
     } else if let Some(c) = MESSAGE.captures(text) {
-        Some(one("message", &[("who", &c[1]), ("text", c[2].trim())]))
+        if WHATSAPP.is_match(text) {
+            None
+        } else {
+            Some(one("message", &[("who", &c[1]), ("text", c[2].trim())]))
+        }
     } else if let Some(c) = NOTE.captures(text) {
         Some(one("note", &[("text", c[1].trim())]))
     } else if let Some(c) = SEARCH.captures(text) {
@@ -146,6 +153,7 @@ fn parse_one(
         if query
             .get(..3)
             .is_some_and(|p| p.eq_ignore_ascii_case("my "))
+            || SKILL_APP.is_match(query)
         {
             None
         } else {
@@ -625,17 +633,15 @@ mod tests {
             ("launch spot", Some(c("open_app", &[("name", "Spotify")]))),
             ("open gmail", Some(c("open_app", &[("name", "Gmail")]))),
             ("call mom", Some(c("phone_call", &[("who", "mom")]))),
+            ("text riya i'm late and sorry", None),
+            ("message +919876543210 hi", None),
+            ("message Rahul on WhatsApp that I am late", None),
+            ("message Rahul hi", None),
             (
-                "text riya i'm late and sorry",
-                Some(c(
-                    "message",
-                    &[("who", "riya"), ("text", "i'm late and sorry")],
-                )),
+                "sms Rahul hi",
+                Some(c("message", &[("who", "Rahul"), ("text", "hi")])),
             ),
-            (
-                "message +919876543210 hi",
-                Some(c("message", &[("who", "+919876543210"), ("text", "hi")])),
-            ),
+            ("sms Rahul on WhatsApp hi", None),
             ("timer 10 min", Some(c("set_timer", &[("seconds", "600")]))),
             (
                 "set a timer for 10 minutes",
@@ -660,6 +666,9 @@ mod tests {
             ("flashlight on", Some(c("flashlight", &[("state", "on")]))),
             ("torch off", Some(c("flashlight", &[("state", "off")]))),
             ("note Buy Milk", Some(c("note", &[("text", "Buy Milk")]))),
+            ("search volleyball song on youtube", None),
+            ("search you tube cats", None),
+            ("search whatsapp web", None),
             (
                 "search kotlin flows",
                 Some(c("web_search", &[("query", "kotlin flows")])),
