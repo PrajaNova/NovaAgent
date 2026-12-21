@@ -18,6 +18,7 @@ Gemma reads the screen as a numbered outline (`ScreenOutline` in `host/phone/Scr
 - Small **per-app modules** plug into `ScreenReader` and clean up one app's screen and add that app's jobs. First two: `YouTubeScreen`, `WhatsAppScreen`. Adding an app later means adding one file.
 - **YouTube:** "play Arijit songs" → NovaAgent replies "I found these: 1. Tum Hi Ho | T-Series, 2. … Which one should I play?" → "two" → it plays.
 - **WhatsApp:** "tell Rahul on WhatsApp I'll be late" → NovaAgent opens Rahul's chat inside WhatsApp (people and groups), reads the recent messages, writes a message that fits, shows the confirm card, and on yes types it and taps Send. No more `wa.me` links.
+- **Summarise and suggest (owner, 2026-12-21):** "summarise my chat with Rahul" → NovaAgent reads the last 10 messages, sums up what was talked about, suggests a reply and asks "Send it?"; a yes goes through `send_whatsapp` and its confirm card.
 - **No app named:** when a request could go to more than one app ("play Arijit songs", "tell Rahul I'm late"), NovaAgent lists the installed apps that can do it and asks which one.
 - Chat and bubble both get this (one turn loop, `TurnEngine`).
 
