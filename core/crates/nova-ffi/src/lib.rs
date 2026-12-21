@@ -532,6 +532,58 @@ impl Core {
         nova_brain::prompts::system(&now_iso, &t, &s, &a, &facts, &summary, false)
     }
 
+    pub fn prompts_summary(&self) -> String {
+        nova_brain::prompts::SUMMARY_PROMPT.to_string()
+    }
+
+    pub fn prompts_attachment_default_ask(&self) -> String {
+        nova_brain::prompts::ATTACHMENT_DEFAULT_ASK.to_string()
+    }
+
+    pub fn prompts_attachment_system(&self) -> String {
+        nova_brain::prompts::ATTACHMENT_SYSTEM.to_string()
+    }
+
+    pub fn prompts_attachment_picture_summary(&self) -> String {
+        nova_brain::prompts::ATTACHMENT_PICTURE_SUMMARY.to_string()
+    }
+
+    pub fn prompts_attachment_document_summary(&self) -> String {
+        nova_brain::prompts::ATTACHMENT_DOCUMENT_SUMMARY.to_string()
+    }
+
+    pub fn prompts_attachment_part(&self) -> String {
+        nova_brain::prompts::ATTACHMENT_PART.to_string()
+    }
+
+    pub fn prompts_attachment_transcribe(&self) -> String {
+        nova_brain::prompts::ATTACHMENT_TRANSCRIBE.to_string()
+    }
+
+    pub fn prompts_screen_task_system(&self) -> String {
+        nova_brain::prompts::SCREEN_TASK_SYSTEM.to_string()
+    }
+
+    pub fn prompts_screen_task_user(
+        &self,
+        app: String,
+        task: String,
+        already_done: String,
+        note: String,
+        outline: String,
+        more: String,
+    ) -> String {
+        nova_brain::prompts::screen_task_user(&app, &task, &already_done, &note, &outline, &more)
+    }
+
+    pub fn prompts_task_input_plain(&self, request: String) -> String {
+        nova_brain::prompts::task_input_plain(&request)
+    }
+
+    pub fn prompts_task_input_with_reads(&self, request: String, reads: String) -> String {
+        nova_brain::prompts::task_input_with_reads(&request, &reads)
+    }
+
     pub fn all_tool_specs(&self) -> Vec<ToolSpec> {
         nova_brain::tool_specs::all_specs()
             .into_iter()

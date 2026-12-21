@@ -3,6 +3,7 @@ package com.prajanova.agent.ui.chat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.prajanova.agent.core.ChatTurn
+import com.prajanova.agent.core.CoreHolder
 import com.prajanova.agent.core.TurnAction
 import com.prajanova.agent.core.TurnEngine
 import com.prajanova.agent.core.TurnEvent
@@ -204,7 +205,7 @@ class ChatViewModel(
     private fun submitHome(raw: String, fromVoice: Boolean): Long? {
         val attachment = local.value.attachment
         val isNew = attachment != null && local.value.attachmentIsNew
-        val text = raw.trim().ifEmpty { if (isNew) AttachmentTurn.DEFAULT_ASK else return null }
+        val text = raw.trim().ifEmpty { if (isNew) CoreHolder.promptsAttachmentDefaultAsk() else return null }
 
         val history = historyFrom(local.value.thread)
         val turnId = nextTurnId++

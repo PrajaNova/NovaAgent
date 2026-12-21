@@ -133,7 +133,7 @@ class ChatMemory(
             .joinToString("\n") { (if (it.fromUser) "User: " else "NovaAgent: ") + it.text.take(MAX_FOLDED_CHARS) }
         val text = reply(
             LlmRequest(
-                system = SUMMARY_PROMPT,
+                system = CoreHolder.promptsSummary(),
                 user = lines,
                 maxTokens = SUMMARY_TOKENS,
                 temperature = 0.0,
@@ -172,10 +172,6 @@ class ChatMemory(
         const val SUMMARY_TOKENS = 64
         const val MAX_NOTE_CHARS = 220
         const val MAX_NOTES = 4
-        val SUMMARY_PROMPT = """
-            Write one short note on this part of a chat, so it can go on later. Say what the user asked about and any names, numbers, dates or decisions. Don't repeat the explanations.
-            Plain text, at most 35 words, starting with "User".
-        """.trimIndent()
         val HEALTH = Regex("\\b(allerg|intoleran|diabet|asthma|coeliac|celiac|epilep|pregnan|medic|vegan|vegetarian|halal|kosher)", RegexOption.IGNORE_CASE)
         val RELATIVE = Regex("\\b(today|tonight|tomorrow|yesterday|now|next|this|last|ago|soon|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\\b", RegexOption.IGNORE_CASE)
         val DAY: DateTimeFormatter = DateTimeFormatter.ofPattern("EEE d MMM yyyy", Locale.ENGLISH)

@@ -109,6 +109,36 @@ object CoreHolder {
         summary,
     )
 
+    fun promptsSummary(): String = core.promptsSummary()
+
+    fun promptsAttachmentDefaultAsk(): String = core.promptsAttachmentDefaultAsk()
+
+    fun promptsAttachmentSystem(): String = core.promptsAttachmentSystem()
+
+    fun promptsAttachmentPictureSummary(): String = core.promptsAttachmentPictureSummary()
+
+    fun promptsAttachmentDocumentSummary(): String = core.promptsAttachmentDocumentSummary()
+
+    fun promptsAttachmentPart(): String = core.promptsAttachmentPart()
+
+    fun promptsAttachmentTranscribe(): String = core.promptsAttachmentTranscribe()
+
+    fun promptsScreenTaskSystem(): String = core.promptsScreenTaskSystem()
+
+    fun promptsScreenTaskUser(
+        app: String,
+        task: String,
+        alreadyDone: String,
+        note: String,
+        outline: String,
+        more: String,
+    ): String = core.promptsScreenTaskUser(app, task, alreadyDone, note, outline, more)
+
+    fun promptsTaskInputPlain(request: String): String = core.promptsTaskInputPlain(request)
+
+    fun promptsTaskInputWithReads(request: String, reads: String): String =
+        core.promptsTaskInputWithReads(request, reads)
+
     private val toolSpecsByName: Map<String, ToolSpec> by lazy {
         core.allToolSpecs().associate { it.name to it.toKt() }
     }

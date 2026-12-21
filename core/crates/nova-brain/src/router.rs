@@ -1,10 +1,11 @@
 use nova_types::{ChatTurn, LlmRequest, Skill};
 
+use crate::prompts;
 use crate::skills;
 use crate::think_filter::ThinkFilter;
 use crate::turn::sanitize_markup;
 
-pub const ROUTER_MARKER: &str = "Route the user's message. Output ONLY 3 lines:";
+pub use crate::prompts::ROUTER_MARKER;
 pub const MAX_ROUTER_TOKENS: i32 = 64;
 const MAX_TARGETS: usize = 2;
 const MAX_HISTORY_USER_TURNS: usize = 2;
@@ -43,27 +44,15 @@ pub fn request(
     history: &[ChatTurn],
     input: &str,
 ) -> LlmRequest {
-    let mut system = format!(
-        "{ROUTER_MARKER}\n\
-route: <1-2 targets>\n\
-ask: <one sentence>\n\
-why: <reason>\n\
-One field per line.\n\
-Targets: <skill id>, app:<App name>, schedule, chat.\n\
-Rules:\n\
-- Pick skills only from Skills.\n\
-- App with no skill: app:<that app>, never another app's skill.\n\
-- Never add unasked targets.\n\
-- chat (answer directly, no tool): greetings, jokes, maths, time/date, known facts."
-    );
+    let mut system = format!("{}\n{}", prompts::ROUTER_MARKER, prompts::ROUTER_RULES);
 
     if !skills.is_empty() {
-        system.push_str("\n\nSkills:\n");
+        system.push_str(prompts::ROUTER_SKILLS_LABEL);
         system.push_str(&skills::index(skills));
     }
 
     if let Some(app) = front_app.map(str::trim).filter(|s| !s.is_empty()) {
-        system.push_str("\n\nApp currently open: ");
+        system.push_str(prompts::ROUTER_FRONT_APP_LABEL);
         system.push_str(&sanitize_markup(app));
     }
 
@@ -74,7 +63,7 @@ Rules:\n\
         .collect();
     let start = earlier.len().saturating_sub(MAX_HISTORY_USER_TURNS);
     if start < earlier.len() {
-        system.push_str("\n\nEarlier user messages:");
+        system.push_str(prompts::ROUTER_EARLIER_LABEL);
         for msg in &earlier[start..] {
             system.push_str("\n- ");
             system.push_str(msg);
@@ -424,6 +413,35 @@ mod tests {
         assert!(!sys.contains("route: web"), "{sys}");
         assert!(!sys.contains("secret file content"), "{sys}");
         assert!(!sys.contains("tainted injection"), "{sys}");
+    }
+
+    #[test]
+    fn prompt_contains_exact_literals() {
+        let history = vec![user_turn("earlier msg")];
+        let req = request(&sample_skills(), Some("YouTube"), &history, "hi");
+        let sys = req.system.as_deref().unwrap();
+        assert!(
+            sys.starts_with(
+                "Route the user's message. Output ONLY 3 lines:\n\
+route: <1-2 targets>\n\
+ask: <one sentence>\n\
+why: <reason>\n\
+One field per line.\n\
+Targets: <skill id>, app:<App name>, schedule, chat.\n\
+Rules:\n\
+- Pick skills only from Skills.\n\
+- App with no skill: app:<that app>, never another app's skill.\n\
+- Never add unasked targets.\n\
+- chat (answer directly, no tool): greetings, jokes, maths, time/date, known facts."
+            ),
+            "{sys}"
+        );
+        assert!(sys.contains("\n\nSkills:\n"), "{sys}");
+        assert!(sys.contains("\n\nApp currently open: YouTube"), "{sys}");
+        assert!(
+            sys.contains("\n\nEarlier user messages:\n- earlier msg"),
+            "{sys}"
+        );
     }
 
     #[test]

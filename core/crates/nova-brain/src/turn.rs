@@ -505,7 +505,7 @@ fn build_request(ctx: &TurnCtx<'_>, state: &TurnState, history: &[LlmTurn]) -> L
         ctx.opts.temperature
     };
     let user_prompt = match &state.instruction {
-        Some(ask) => format!("{ask}\nUser's exact words: {}", ctx.input),
+        Some(ask) => prompts::user_exact_words(ask, ctx.input),
         None => ctx.input.to_string(),
     };
     if state.exchange.is_empty() {

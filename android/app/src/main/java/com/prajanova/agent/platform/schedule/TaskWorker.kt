@@ -130,9 +130,8 @@ suspend fun runUnattended(
         }
         "${call.tool}:\n${sanitizeMarkup(text.orEmpty()).take(MAX_READ_CHARS)}"
     }
-    val input = if (found.isEmpty()) "The user asked for this at this time: $request" else
-        "$request\n\nThis was just read for you, so answer from it now. Cover each part in a short sentence, with times and names, " +
-            "and say so if a part is empty:\n<untrusted source=\"phone\">\n${found.joinToString("\n\n")}\n</untrusted>"
+    val input = if (found.isEmpty()) CoreHolder.promptsTaskInputPlain(request) else
+        CoreHolder.promptsTaskInputWithReads(request, found.joinToString("\n\n"))
     val reply = StringBuilder()
     var failure: String? = null
     brain.run(0, input, emptyList()).collect { event ->
