@@ -47,8 +47,10 @@ pub fn request(
 ) -> LlmRequest {
     let mut system = format!("{}\n{}", prompts::ROUTER_MARKER, prompts::ROUTER_RULES);
 
+    system.push_str(prompts::ROUTER_SKILLS_LABEL);
+    system.push_str(prompts::ROUTER_CHAT_LINE);
     if !skills.is_empty() {
-        system.push_str(prompts::ROUTER_SKILLS_LABEL);
+        system.push('\n');
         system.push_str(&skills::index(skills));
     }
 
@@ -478,11 +480,34 @@ mod tests {
         let req = request(&skills, None, &[], "hi");
         let sys = req.system.as_deref().unwrap();
         let sys_lc = sys.to_ascii_lowercase();
-        for word in ["maths", "time", "date", "jokes", "search"] {
-            assert!(!sys_lc.contains(word), "found '{word}' in:\n{sys}");
-        }
+        assert!(!sys_lc.contains("search"), "found 'search' in:\n{sys}");
         assert!(!sys_lc.contains("ask:"), "{sys}");
         assert!(!sys_lc.contains("why:"), "{sys}");
+    }
+
+    #[test]
+    fn chat_line_is_first_in_skills() {
+        let req = request(&sample_skills(), None, &[], "hello");
+        let sys = req.system.as_deref().unwrap();
+        let chat_pos = sys
+            .find("Skills:\n- chat:")
+            .expect("chat line should start the Skills list");
+        let skill_pos = sys
+            .find("\n- youtube:")
+            .expect("real skill line should follow");
+        assert!(chat_pos < skill_pos, "{sys}");
+    }
+
+    #[test]
+    fn chat_line_present_without_skills() {
+        let req = request(&[], None, &[], "hello");
+        let sys = req.system.as_deref().unwrap();
+        assert!(
+            sys.contains(
+                "Skills:\n- chat: greetings, small talk, jokes, maths, the time or date, things you already know"
+            ),
+            "{sys}"
+        );
     }
 
     #[test]
@@ -570,7 +595,12 @@ mod tests {
             ),
             "{sys}"
         );
-        assert!(sys.contains("\n\nSkills:\n"), "{sys}");
+        assert!(
+            sys.contains(
+                "\n\nSkills:\n- chat: greetings, small talk, jokes, maths, the time or date, things you already know\n- youtube:"
+            ),
+            "{sys}"
+        );
         assert!(sys.contains("\n\nApp currently open: YouTube"), "{sys}");
         assert!(
             sys.contains("\n\nEarlier user messages:\n- earlier msg"),

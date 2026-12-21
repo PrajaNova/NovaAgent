@@ -29,6 +29,8 @@ Targets:\n\
 - chat for anything answered without a tool\n\
 Never add unasked targets.";
 pub const ROUTER_SKILLS_LABEL: &str = "\n\nSkills:\n";
+pub const ROUTER_CHAT_LINE: &str =
+    "- chat: greetings, small talk, jokes, maths, the time or date, things you already know";
 pub const ROUTER_FRONT_APP_LABEL: &str = "\n\nApp currently open: ";
 pub const ROUTER_EARLIER_LABEL: &str = "\n\nEarlier user messages:";
 
