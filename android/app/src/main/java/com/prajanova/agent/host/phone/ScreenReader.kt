@@ -121,10 +121,12 @@ object ScreenReader {
 
     private fun keep(item: OutlineLine, density: Float): Boolean {
         val b = item.node.bounds ?: return true
+        // Only filter controls by size; tiny TEXT nodes (e.g. WhatsApp times like "11:37") must stay.
+        if (!isControl(item.node)) return true
         val w = b.right - b.left
         val h = b.bottom - b.top
         if (w < MIN_WIDTH_DP * density || h < MIN_HEIGHT_DP * density) return false
-        if (isControl(item.node) && item.parts.isEmpty() && !item.node.editable && !item.node.password) return false
+        if (item.parts.isEmpty() && !item.node.editable && !item.node.password) return false
         return true
     }
 

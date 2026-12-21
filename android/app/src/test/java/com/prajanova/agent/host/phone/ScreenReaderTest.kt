@@ -103,6 +103,16 @@ class ScreenReaderTest {
         assertEquals("[1] (BTN) Keep", r.text)
     }
 
+    @Test fun keepsSmallTextItemsRegardlessOfSize() {
+        val root = ScreenNode(children = listOf(
+            ScreenNode(text = "11:37", bounds = ScreenRect(880, 350, 964, 396)), // 84x46 px at density 2.8125 (< 18 dp tall)
+            ScreenNode(desc = "Delivered", bounds = ScreenRect(970, 350, 1015, 386)),
+            ScreenNode(text = "x", clickable = true, bounds = ScreenRect(0, 0, 60, 40)), // control < 24x18 dp: still dropped
+        ))
+        val r = outline("com.example", root, density = 2.8125f) as ScreenReading.Outline
+        assertEquals(listOf("11:37", "Delivered"), r.lines.map { it.label })
+    }
+
     @Test fun sortsByRowThenLeft() {
         val root = ScreenNode(children = listOf(
             ScreenNode(text = "Right", clickable = true, bounds = ScreenRect(500, 100, 600, 140)),
