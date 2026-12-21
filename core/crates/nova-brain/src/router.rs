@@ -171,7 +171,6 @@ mod tests {
             description: description.to_string(),
             tools: Vec::new(),
             body: "1. Do it.".to_string(),
-            triggers: Vec::new(),
         }
     }
 

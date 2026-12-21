@@ -173,7 +173,6 @@ mod tests {
             description: "Find a file.".to_string(),
             tools: vec!["find_files".to_string()],
             body: "1. Go.".to_string(),
-            triggers: vec![],
         }]
     }
 

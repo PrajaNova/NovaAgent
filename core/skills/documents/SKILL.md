@@ -2,7 +2,6 @@
 name: Documents
 description: Find a PDF or document, read its text and quote it with the page.
 tools: find_files, read_file, open_file
-triggers: pdf, pdfs, document, documents, doc, docs, quote
 ---
 1. Call find_files with kind document or pdf. Use query for words from the name.
 2. Call read_file with the path. It returns the first part of the text, with page markers for PDFs.

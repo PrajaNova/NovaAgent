@@ -127,9 +127,6 @@ object CoreHolder {
     fun parseSkill(id: String, text: String, knownTools: Set<String>): Skill? =
         core.parseSkill(id, text, knownTools.toList())?.toKt()
 
-    fun skillsForApp(skills: List<Skill>, text: String): Skill? =
-        core.skillsForApp(skills.map { it.toFfi() }, text)?.toKt()
-
     fun skillsIndex(skills: List<Skill>): String =
         core.skillsIndex(skills.map { it.toFfi() })
 }
@@ -159,5 +156,5 @@ private fun FfiParamSpec.toKt() = ParamSpec(name, paramType.toKt(), description,
 internal fun ToolSpec.toFfi() = FfiToolSpec(name, description, params.map { it.toFfi() }, directReply, directText)
 internal fun FfiToolSpec.toKt() = ToolSpec(name, description, params.map { it.toKt() }, directReply, directText)
 
-internal fun Skill.toFfi() = FfiSkill(id, name, description, tools, body, triggers)
-internal fun FfiSkill.toKt() = Skill(id, name, description, tools, body, triggers)
+internal fun Skill.toFfi() = FfiSkill(id, name, description, tools, body)
+internal fun FfiSkill.toKt() = Skill(id, name, description, tools, body)

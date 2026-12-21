@@ -10,8 +10,6 @@ data class Skill(
     val description: String,
     val tools: List<String>,
     val body: String,
-    /** Lowercase words or phrases that activate this skill when the user's message contains one. */
-    val triggers: List<String> = emptyList(),
 )
 
 /** The skills the app ships, in order. The model sees [index] and reads a body with `skill_read`. */
@@ -21,9 +19,6 @@ class SkillCatalog(val skills: List<Skill>) {
     val ids: List<String> get() = skills.map { it.id }
 
     fun get(id: String): Skill? = byId[id]
-
-    /** The first skill whose trigger [text] contains (whole word or phrase, any case), or null. */
-    fun forApp(text: String): Skill? = CoreHolder.skillsForApp(skills, text)
 
     /** One line per skill, `- <id>: <description>`; empty when there are no skills. */
     fun index(): String = CoreHolder.skillsIndex(skills)

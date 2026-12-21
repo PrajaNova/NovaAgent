@@ -2151,7 +2151,6 @@ mod tests {
             description: "Play on YouTube.".into(),
             tools: vec!["open_link".into(), "open_app".into(), "media".into()],
             body: "SKILL BODY lofi".into(),
-            triggers: vec!["youtube".into()],
         };
         let other = Skill {
             id: "notes".into(),
@@ -2159,7 +2158,6 @@ mod tests {
             description: "Save a note.".into(),
             tools: vec!["note".into()],
             body: "Other".into(),
-            triggers: vec![],
         };
         let mut config = test_config();
         config.skills = vec![yt, other];
@@ -2201,7 +2199,6 @@ mod tests {
             description: "Find a file.".into(),
             tools: vec!["find_files".into(), "open_file".into()],
             body: "1. Find it.".into(),
-            triggers: vec![],
         };
         let mut config = test_config();
         config.skills = vec![s1];
@@ -2249,7 +2246,6 @@ mod tests {
                 description: "Settings.".into(),
                 tools: vec!["flashlight".into(), "toggle".into()],
                 body: "BODY_SETTINGS".into(),
-                triggers: vec!["torch".into()],
             },
             Skill {
                 id: "alarms_timers".into(),
@@ -2257,7 +2253,6 @@ mod tests {
                 description: "Timers.".into(),
                 tools: vec!["set_timer".into(), "toggle".into()],
                 body: "BODY_TIMERS".into(),
-                triggers: vec!["timer".into()],
             },
         ];
 
@@ -2772,7 +2767,6 @@ mod tests {
             description: "Save a note".into(),
             tools: vec!["save_note".into()],
             body: "Use save_note.".into(),
-            triggers: vec!["note".into()],
         }];
 
         brain.run_turn(
@@ -2802,7 +2796,6 @@ mod tests {
             description: "Read and send WhatsApp messages".into(),
             tools: vec!["read_whatsapp_chat".into(), "send_whatsapp".into()],
             body: "Use read_whatsapp_chat or send_whatsapp.".into(),
-            triggers: vec!["whatsapp".into()],
         }
     }
 
@@ -2996,7 +2989,6 @@ mod tests {
             description: "Demo skill.".into(),
             tools: vec!["big_tool".into(), "small_tool".into()],
             body: "Use a tool.".into(),
-            triggers: vec!["demo".into()],
         };
         let cfg = TurnConfig {
             specs: vec![big, small.clone()],
@@ -3044,7 +3036,6 @@ mod tests {
             description: "Search YouTube or play a video.".into(),
             tools: vec!["search_youtube".into(), "media".into()],
             body: "Use search_youtube or media.".into(),
-            triggers: Vec::new(),
         }
     }
 

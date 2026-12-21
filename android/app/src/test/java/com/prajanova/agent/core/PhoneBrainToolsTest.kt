@@ -283,7 +283,7 @@ class PhoneBrainToolsTest {
     }
 
     private val phoneSkills = SkillCatalog(
-        listOf(Skill("phone", "Phone", "Phone tools.", listOf("device_info", "toggle", "set_alarm"), "1. Use tool.", listOf("battery", "wifi", "alarm"))),
+        listOf(Skill("phone", "Phone", "Phone tools.", listOf("device_info", "toggle", "set_alarm"), "1. Use tool.")),
     )
 
     @Test
@@ -976,7 +976,7 @@ class PhoneBrainToolsTest {
 
     @Test
     fun aRepeatingRequestIsScheduledEvenWhenItNamesAnAppWithASkill() = runTest {
-        val gmail = SkillCatalog(listOf(Skill("gmail", "Gmail", "Mail.", listOf("read_notifications"), "1. Go.", listOf("gmail"))))
+        val gmail = SkillCatalog(listOf(Skill("gmail", "Gmail", "Mail.", listOf("read_notifications"), "1. Go.")))
         val llm = llm(
             call("""{"name": "schedule_task", "arguments": {"request": "a summary of mail", "time": "18:00", "days": "daily"}}"""),
             listOf("Done."),
@@ -1027,7 +1027,7 @@ class PhoneBrainToolsTest {
             options = { options },
             maxTokens = 321,
             registry = richTools,
-            skills = SkillCatalog(listOf(Skill("wifi", "Wi-Fi", "Toggle.", listOf("toggle"), "1. Toggle.", listOf("wifi")))),
+            skills = SkillCatalog(listOf(Skill("wifi", "Wi-Fi", "Toggle.", listOf("toggle"), "1. Toggle."))),
         )
         val history = listOf(
             ChatTurn(fromUser = true, text = "hello"),

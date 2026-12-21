@@ -2,7 +2,6 @@
 name: Device
 description: Check battery, storage or device info, read the current screen, or read notifications.
 tools: device_info, read_screen, read_notifications
-triggers: battery, storage, space, charging, charge, temperature, android version, screen, notifications, notification, notif, unread, missed
 ---
 1. For battery level, charging, temperature, free storage or Android version, call device_info.
 2. To read what is currently on screen, call read_screen.

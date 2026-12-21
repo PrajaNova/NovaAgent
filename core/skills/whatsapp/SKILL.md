@@ -2,7 +2,6 @@
 name: WhatsApp
 description: Read, summarise, reply to and send WhatsApp messages to people or groups by name.
 tools: read_whatsapp_chat, send_whatsapp, read_notifications, reply_notification, open_app
-triggers: whatsapp
 ---
 1. People and groups work by name. Never ask for a phone number and never use a link.
 2. "this chat", "this message", "current chat" or "here" means the chat open on screen: call read_whatsapp_chat with no chat name. Any question about what a chat says must call read_whatsapp_chat first and never be answered from memory.

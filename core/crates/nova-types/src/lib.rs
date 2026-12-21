@@ -115,7 +115,6 @@ pub struct Skill {
     pub description: String,
     pub tools: Vec<String>,
     pub body: String,
-    pub triggers: Vec<String>,
 }
 
 /// Minimal app metadata needed for `app_search`.

@@ -307,7 +307,6 @@ pub struct Skill {
     pub description: String,
     pub tools: Vec<String>,
     pub body: String,
-    pub triggers: Vec<String>,
 }
 
 impl From<Skill> for nova_types::Skill {
@@ -318,7 +317,6 @@ impl From<Skill> for nova_types::Skill {
             description: v.description,
             tools: v.tools,
             body: v.body,
-            triggers: v.triggers,
         }
     }
 }
@@ -331,7 +329,6 @@ impl From<nova_types::Skill> for Skill {
             description: v.description,
             tools: v.tools,
             body: v.body,
-            triggers: v.triggers,
         }
     }
 }
@@ -555,15 +552,6 @@ impl Core {
     pub fn parse_skill(&self, id: String, text: String, known_tools: Vec<String>) -> Option<Skill> {
         let known: std::collections::HashSet<String> = known_tools.into_iter().collect();
         nova_brain::skills::parse_skill(&id, &text, &known).map(Into::into)
-    }
-
-    pub fn skills_for_app(&self, skills: Vec<Skill>, text: String) -> Option<Skill> {
-        let sk: Vec<nova_types::Skill> = skills.into_iter().map(Into::into).collect();
-        nova_brain::skills::for_request(&sk, &text)
-            .into_iter()
-            .next()
-            .cloned()
-            .map(Into::into)
     }
 
     pub fn skills_index(&self, skills: Vec<Skill>) -> String {
