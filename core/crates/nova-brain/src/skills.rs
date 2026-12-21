@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::{Mutex, OnceLock};
 
 use nova_types::Skill;
 use regex::Regex;
@@ -76,6 +77,22 @@ pub fn parse_skill(id: &str, text: &str, known_tools: &HashSet<String>) -> Optio
     })
 }
 
+fn trigger_regex(trigger: &str) -> Option<Regex> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Regex>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = match cache.lock() {
+        Ok(g) => g,
+        Err(e) => e.into_inner(),
+    };
+    if let Some(re) = guard.get(trigger) {
+        return Some(re.clone());
+    }
+    let pattern = format!(r"\b{}\b", regex::escape(trigger));
+    let re = Regex::new(&pattern).ok()?;
+    guard.insert(trigger.to_string(), re.clone());
+    Some(re)
+}
+
 /// Returns up to `MAX_ACTIVE_SKILLS` skills whose trigger appears in `text` as a whole word or phrase (any case), ordered by earliest matching trigger position in `text` (ties in catalog order).
 pub fn for_request<'a>(skills: &'a [Skill], text: &str) -> Vec<&'a Skill> {
     let t = text.to_lowercase();
@@ -87,10 +104,7 @@ pub fn for_request<'a>(skills: &'a [Skill], text: &str) -> Vec<&'a Skill> {
                 .triggers
                 .iter()
                 .filter_map(|trigger| {
-                    let pattern = format!(r"\b{}\b", regex::escape(trigger));
-                    Regex::new(&pattern)
-                        .ok()
-                        .and_then(|re| re.find(&t).map(|m| m.start()))
+                    trigger_regex(trigger).and_then(|re| re.find(&t).map(|m| m.start()))
                 })
                 .min()?;
             Some((earliest, idx, s))
