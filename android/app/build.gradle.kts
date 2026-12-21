@@ -146,8 +146,13 @@ val buildRustCore = tasks.register<Exec>("buildRustCore") {
     description = "Builds the Rust core for arm64-v8a."
     workingDir = rootProject.file("..")
     commandLine("bash", "scripts/build-core-android.sh")
+    outputs.file(file("src/main/jniLibs/arm64-v8a/libnova_ffi.so"))
+    outputs.upToDateWhen { false }
 }
-tasks.matching { it.name.startsWith("merge") && it.name.endsWith("JniLibFolders") }.configureEach {
+tasks.matching {
+    (it.name.startsWith("merge") && (it.name.endsWith("JniLibFolders") || it.name.endsWith("NativeLibs"))) ||
+        (it.name.startsWith("strip") && it.name.endsWith("DebugSymbols"))
+}.configureEach {
     dependsOn(buildRustCore)
 }
 
