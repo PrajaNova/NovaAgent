@@ -22,15 +22,8 @@ open class TtsUnavailableException(message: String, cause: Throwable?) : TtsExce
 /** Model files are missing or the config is invalid. Permanent for this instance; rebuild it after a download. */
 class TtsModelException(message: String, cause: Throwable?) : TtsUnavailableException(message, cause)
 
-/** The device has no voice for this language (e.g. Hindi in the system TTS). Show the text only. */
-class TtsLanguageUnavailableException(val locale: String) :
-    TtsUnavailableException("No system voice installed for $locale", null)
-
 /** [SupertonicTts.release] was called; the instance can no longer synthesize. */
 class TtsClosedException : TtsException("Speech synthesizer was released")
-
-/** Which voice a sentence is spoken with. */
-enum class SpeechLang { EN, HI }
 
 /** An on-device synthesizer producing PCM float chunks. */
 interface TtsEngine {

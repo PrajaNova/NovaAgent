@@ -57,8 +57,7 @@ internal interface FocusControl {
 
 /**
  * [AudioSink] over streaming [AudioTrack]s: float PCM, assistant usage, speech content, transient
- * may-duck audio focus while speaking. When the sample rate changes (Pocket 24 kHz to the system Hindi
- * voice) the old track is drained to its end, with a deadline, before it is released, so no tail is cut;
+ * may-duck audio focus while speaking. When the sample rate changes (a new voice model) the old track is drained to its end, with a deadline, before it is released, so no tail is cut;
  * audio is not resampled.
  */
 class AudioTrackSink internal constructor(

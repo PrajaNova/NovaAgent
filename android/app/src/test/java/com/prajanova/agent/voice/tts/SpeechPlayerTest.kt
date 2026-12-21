@@ -58,13 +58,11 @@ class SpeechPlayerTest {
 
     private fun make(
         en: TtsEngine = FakeEngine(),
-        hi: TtsEngine = FakeEngine(),
         maxSentences: Int = 2,
         maxSeconds: Float = 20f,
         gapMs: Int = 0,
-        langs: MutableList<SpeechLang>? = null,
     ) = SpeechPlayer(
-        engines = { l -> langs?.add(l); if (l == SpeechLang.HI) hi else en },
+        engine = { en },
         sink = sink,
         maxSentences = maxSentences,
         maxSeconds = maxSeconds,
@@ -73,15 +71,6 @@ class SpeechPlayerTest {
 
     private fun <T> run(block: suspend kotlinx.coroutines.CoroutineScope.() -> T): T = runBlocking(Dispatchers.Default) { withTimeout(5000) { block() } }
     private fun text(s: String): Flow<String> = flowOf(s)
-
-    @Test
-    fun routesDevanagariToHindiAndOthersToEnglish() {
-        val en = FakeEngine(); val hi = FakeEngine()
-        val p = make(en, hi)
-        run { p.speakStreaming(text("Hello there. नमस्ते दुनिया।")) }
-        assertEquals(listOf("Hello there."), en.spoken)
-        assertEquals(listOf("नमस्ते दुनिया।"), hi.spoken)
-    }
 
     @Test
     fun insertsSilenceBetweenSentences() {
@@ -105,7 +94,7 @@ class SpeechPlayerTest {
                 onChunk(FloatArray(300) { if (it >= 200) 0.5f else 0f }) // silent start, loud end
             }
         }
-        p = SpeechPlayer(engines = { en }, sink = sink, gapMs = 0).also { player = it }
+        p = SpeechPlayer(engine = { en }, sink = sink, gapMs = 0).also { player = it }
         run { p.speakStreaming(text("One.")) }
         assertEquals(listOf(0.5f), seen.toList())
         assertEquals(0f, p.outputPeak)
@@ -123,7 +112,7 @@ class SpeechPlayerTest {
                 repeat(3) { onChunk(FloatArray(100) { 1f }); delay(40) }
             }
         }
-        val p = SpeechPlayer(engines = { en }, sink = sink, gapMs = 0).also { player = it }
+        val p = SpeechPlayer(engine = { en }, sink = sink, gapMs = 0).also { player = it }
         run { p.speakStreaming(text("One.")) }
         assertEquals(3, this.sink.writes.size)
         assertTrue("paused ${drains.get()} times", drains.get() <= 1) // only the one at the end
@@ -181,16 +170,6 @@ class SpeechPlayerTest {
     }
 
     @Test
-    fun elapsedTimeIsTrackedPerEngineRate() {
-        // 10 s at 1000 Hz (English) then Hindi at 4000 Hz: 10 s more fits, an extra chunk does not.
-        val en = FakeEngine(sampleRate = 1000, chunks = 1, chunkSize = 10_000)
-        val hi = FakeEngine(sampleRate = 4000, chunks = 2, chunkSize = 40_000)
-        val r = run { make(en, hi, maxSentences = 5).speakStreaming(text("Hello there. नमस्ते दुनिया।")) }
-        assertEquals(listOf(10_000, 40_000), sink.writes.map { it.second })
-        assertTrue(r.moreOnScreen)
-    }
-
-    @Test
     fun exactFitIsNotMore() {
         val en = FakeEngine(sampleRate = 1000, chunks = 2, chunkSize = 10_000)
         assertFalse(run { make(en).speakStreaming(text("One.")) }.moreOnScreen)
@@ -199,13 +178,14 @@ class SpeechPlayerTest {
 
     @Test
     fun engineFailureIsReportedNotThrown() {
-        val hi = object : FakeEngine() {
+        val en = object : FakeEngine() {
             override suspend fun synth(text: String, onChunk: (FloatArray) -> Boolean) {
-                throw TtsLanguageUnavailableException("hi-IN")
+                if (text == "World.") throw TtsUnavailableException("no voice", null)
+                super.synth(text, onChunk)
             }
         }
-        val r = run { make(hi = hi).speakStreaming(text("Hello. नमस्ते दुनिया।")) }
-        assertTrue(r.error is TtsLanguageUnavailableException)
+        val r = run { make(en).speakStreaming(text("Hello. World.")) }
+        assertTrue(r.error is TtsUnavailableException)
         assertTrue(r.moreOnScreen)
         assertEquals(2, sink.writes.size) // English sentence still spoken
     }

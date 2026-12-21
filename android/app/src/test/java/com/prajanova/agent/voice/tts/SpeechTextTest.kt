@@ -6,9 +6,9 @@ import com.prajanova.agent.R
 
 class SpeechTextTest {
     @Test
-    fun splitsMixedEnglishAndHindi() {
-        val s = SpeechText.sentences("Hello **world**. It costs 3.5 dollars! Really? नमस्ते।\nठीक है")
-        assertEquals(listOf("Hello world.", "It costs 3.5 dollars!", "Really?", "नमस्ते।", "ठीक है"), s)
+    fun splitsSentences() {
+        val s = SpeechText.sentences("Hello **world**. It costs 3.5 dollars! Really?\nOkay then")
+        assertEquals(listOf("Hello world.", "It costs 3.5 dollars!", "Really?", "Okay then"), s)
     }
 
     @Test
@@ -112,15 +112,6 @@ class SpeechTextTest {
     fun openFenceDoesNotBlockTheLastSentenceWhileStreaming() {
         assertEquals(listOf("Here is code."), SpeechText.completed("Here is code.\n```kotlin\nval x", false))
         assertEquals(listOf("Here is code."), SpeechText.completed("Here is code.\n```", false))
-    }
-
-    @Test
-    fun hindiRoutingNeedsHalfDevanagariLetters() {
-        assertEquals(true, SpeechText.isHindi("नमस्ते दुनिया।"))
-        assertEquals(false, SpeechText.isHindi("Open the Settings app now"))
-        assertEquals(false, SpeechText.isHindi("Say नमस्ते to the Hindi speaker today"))
-        assertEquals(true, SpeechText.isHindi("यह Wi-Fi सेटिंग है"))
-        assertEquals(false, SpeechText.isHindi("12345"))
     }
 
     @Test

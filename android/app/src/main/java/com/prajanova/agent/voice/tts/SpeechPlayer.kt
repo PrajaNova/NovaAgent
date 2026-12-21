@@ -26,8 +26,7 @@ import kotlinx.coroutines.sync.withLock
 
 /**
  * Outcome of [SpeechPlayer.speakStreaming]. [moreOnScreen] is true when text was left unspoken (caps, a
- * stop, or a failure); [error] is set if an engine failed (e.g. [TtsLanguageUnavailableException]: show
- * the text only).
+ * stop, or a failure); [error] is set if the engine failed (show the text only).
  */
 data class SpeechResult(val moreOnScreen: Boolean, val error: Throwable? = null, val spoke: Boolean = false)
 
@@ -35,11 +34,10 @@ data class SpeechResult(val moreOnScreen: Boolean, val error: Throwable? = null,
  * Speaks a streamed reply sentence by sentence. Synthesis runs on [synthDispatcher]; PCM is written to
  * [sink] from one dedicated audio thread, so synthesis of sentence N+1 overlaps playback of N. Speech stops
  * after [maxSentences] sentences or [maxSeconds] of audio (counted per chunk at each engine's own rate and
- * enforced inside a chunk). Sentences that are mostly Devanagari go to the [SpeechLang.HI] engine, the rest
- * to [SpeechLang.EN]. [engines] is called once per sentence and should return cached instances.
+ * enforced inside a chunk). [engine] is called once per sentence and should return a cached instance.
  */
 class SpeechPlayer(
-    private val engines: (SpeechLang) -> TtsEngine,
+    private val engine: () -> TtsEngine,
     private val sink: AudioSink,
     private val maxSentences: Int = 2,
     private val maxSeconds: Float = 20f,
@@ -163,11 +161,10 @@ class SpeechPlayer(
                         more.set(true)
                         break
                     }
-                    val lang = if (SpeechText.isHindi(sentence)) SpeechLang.HI else SpeechLang.EN
-                    val parts = if (isFirst && lang == SpeechLang.EN) SpeechText.splitFirst(sentence) else listOf(sentence)
+                    val parts = if (isFirst) SpeechText.splitFirst(sentence) else listOf(sentence)
                     isFirst = false
                     try {
-                        val engine = engines(lang)
+                        val engine = engine()
                         // Let the reply breathe: a silent gap between sentences. It is not counted toward the
                         // time cap and (being marked silent) does not register as spoken audio or move the meter.
                         if (spokeAny && gapMs > 0 && !stopped) {

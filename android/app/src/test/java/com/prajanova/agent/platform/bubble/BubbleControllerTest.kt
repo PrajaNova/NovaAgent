@@ -363,7 +363,6 @@ class BubbleControllerTest {
                 }
             },
             ttsFactory = { _, _, _ -> tts },
-            systemTtsFactory = { _ -> tts },
             audioSinkFactory = { sink },
             micFactory = { _, _ -> mic },
             fallback = fallback,
@@ -518,7 +517,6 @@ class BubbleControllerTest {
             vadFactory = { object : VadEngine { override fun accept(samples: FloatArray) = false; override fun reset() {} } },
             sttFactory = { _ -> object : SpeechToText { override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript("", "en") } },
             ttsFactory = { _, _, _ -> tts },
-            systemTtsFactory = { _ -> tts },
             audioSinkFactory = { sink },
             micFactory = { _, _ -> mic },
             fallback = fallback,

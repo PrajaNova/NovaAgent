@@ -206,7 +206,6 @@ class ChatViewModelVoiceTest {
                 }
             },
             ttsFactory = { _, _, _ -> tts },
-            systemTtsFactory = { _ -> tts },
             audioSinkFactory = { sink },
             micFactory = { _, _ -> mic },
             fallback = fallback,
@@ -374,7 +373,7 @@ class ChatViewModelVoiceTest {
         assertTrue(executor.ran.isEmpty())
         assertTrue(vm.state.value.card is AgentCard.ChooseContact)
 
-        // 2. Spoken "nahin" cancels Confirm card (after TTS cooldown + card guard)
+        // 2. Spoken "no" cancels Confirm card (after TTS cooldown + card guard)
         router.nextRoute = { _, _, _ ->
             AgentOutcome.Actions(listOf(ToolCall("delete_note", mapOf("id" to "1"))), Source.LOCAL)
         }
@@ -384,7 +383,7 @@ class ChatViewModelVoiceTest {
         vm.onQueryChange("delete note 1"); runCurrent()
         vm.onSubmit(); runCurrent()
         advanceTimeBy(PERMISSION_ARM_MS + 500)
-        utterance = "nahin"
+        utterance = "no"
         vc.tapMic(); runCurrent()
         mic.speak(); runCurrent()
         assertTrue(executor.ran.isEmpty())
@@ -398,7 +397,7 @@ class ChatViewModelVoiceTest {
         val script = engine.script("stream tool")
         val mic = FakeMic()
         val spoken = mutableListOf<String>()
-        val vc = wireVoice(vm, { "haan" }, spoken, mic)
+        val vc = wireVoice(vm, { "yes" }, spoken, mic)
 
         // Typed turn is silent when voiceAlwaysSpeak = false
         vm.onQueryChange("stream tool"); runCurrent()
