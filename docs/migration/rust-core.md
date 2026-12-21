@@ -8,7 +8,7 @@ Status: plan, 2026-12-18. Owner decision: keep Kotlin/Compose for Android, add S
  Android app (Kotlin)          iOS + macOS app (Swift)
  Compose UI                    SwiftUI
  Android-only features         Apple-only features
- LiteRT-LM model engine        (MLX / llama.cpp engine)
+ LiteRT-LM model engine        (LiteRT-LM Swift / MLX / llama.cpp)
         \                         /
          \   UniFFI bindings     /        generated, never edited by hand
           \                     /
@@ -35,7 +35,7 @@ Why not Flutter: we keep the 15k lines of Compose UI and all Android-only code, 
 | `brain/PhoneBrain.kt` (the turn loop), `agent/AgentEngine.kt` | Rust `nova-brain` | The heart of the app |
 | `memory/FactFinder.kt`, `memory/ChatMemory.kt` | Rust `nova-brain` + `nova-store` | Logic + storage |
 | `brain/llm/LocalLlm.kt` (interface), `ModelSlot.kt`, `MemoryGate.kt`, `GenTiming.kt` | Rust `nova-brain` (`llm` module) | Lease, evict and memory checks are shared rules |
-| `brain/llm/LiteRtLlm.kt`, `NativeTools.kt` | **Stays Kotlin**: implements the `LlmEngine` host trait | LiteRT-LM has a Kotlin SDK only |
+| `brain/llm/LiteRtLlm.kt`, `NativeTools.kt` | **Stays Kotlin**: implements the `LlmEngine` host trait | Android uses LiteRT-LM's Kotlin SDK; Apple can use LiteRT-LM's Swift SDK, MLX, or llama.cpp |
 | `brain/models/LlmModels.kt`, `ModelRegistry.kt`, `voice/models/ResumableFetch.kt`, `ModelManager.kt` (download + verify + unpack) | Rust `nova-net` | Downloads, SHA-256, resume and tar safety |
 | `agent/tools/BraveSearch.kt`, `PageFetch.kt` | Rust `nova-net` | HTTP is the same everywhere |
 | `chats/`, `memory/MemoryDb.kt`, `notes/NotesDb.kt`, `notes/NotesRepository.kt`, `schedule/ScheduledTask.kt` (Room) | Rust `nova-store` (SQLite) | Same files, see section 7 |
