@@ -5,7 +5,7 @@ tools: message, send_email, read_notifications, reply_notification, read_screen,
 triggers: text, texts, texting, message, messages, messaging, sms, reply, respond
 ---
 1. Work out what the user wants: read, draft, or send.
-2. If the user did not name an app, ask: WhatsApp or text message?
+2. To send a new message to a person and the user did not name an app, ask: WhatsApp or text message? Do not ask when reading or replying to a notification.
 3. To read, call read_notifications or read_whatsapp_chat. Give who wrote and the gist. Use read_screen only if the user has the chat open.
 4. Find the right person. If two contacts or chats match, let the user choose. Never guess a name or address.
 5. Write the draft in the user's words. If they only want a draft, show it and stop.
