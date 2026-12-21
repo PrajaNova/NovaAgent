@@ -7,10 +7,8 @@ import com.prajanova.agent.voice.models.ModelState
 import com.prajanova.agent.voice.models.VoiceModelId
 import com.prajanova.agent.voice.models.VoiceModelStore
 import com.prajanova.agent.voice.tts.AudioSink
-import com.prajanova.agent.voice.tts.SpeechLang
 import com.prajanova.agent.voice.tts.SpeechPlayer
 import com.prajanova.agent.voice.tts.SupertonicTts
-import com.prajanova.agent.voice.tts.SystemTts
 import com.prajanova.agent.voice.tts.TtsEngine
 import com.prajanova.agent.voice.vad.VadEngine
 import java.io.File
@@ -25,7 +23,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
- * Loads, reuses and releases the voice engines (Silero VAD, Moonshine, Supertonic and system TTS, the speech player),
+ * Loads, reuses and releases the voice engines (Silero VAD, Moonshine, Supertonic, the speech player),
  * lazily on first voice use, and drops a cached engine when its model is replaced or deleted.
  */
 internal class VoiceEngines(
@@ -34,7 +32,6 @@ internal class VoiceEngines(
     private val vadFactory: (File) -> VadEngine,
     private val sttFactory: (File) -> SpeechToText,
     private val ttsFactory: (File, Int, Float) -> TtsEngine,
-    private val systemTtsFactory: (Float) -> TtsEngine,
     private val audioSinkFactory: () -> AudioSink,
     private val synthDispatcher: CoroutineDispatcher,
     private val audioDispatcher: CoroutineDispatcher?,
@@ -56,8 +53,6 @@ internal class VoiceEngines(
     private var ttsSpeakerId: Int = 0
     private var ttsSpeed: Float = 1.0f
     private var playerGapMs: Int = -1
-    private var systemTts: TtsEngine? = null
-    private var systemTtsSpeed: Float = 1.0f
     private var sink: AudioSink? = null
     var player: SpeechPlayer? = null
         private set
@@ -188,12 +183,6 @@ internal class VoiceEngines(
 
     fun ensurePlayer(ttsReadyDir: File, speakerId: Int, speed: Float, gapMs: Int): SpeechPlayer {
         ensureTts(ttsReadyDir, speakerId, speed)
-        if (systemTtsSpeed != speed) {
-            val oldSys = systemTts
-            systemTts = null
-            systemTtsSpeed = speed
-            if (oldSys is SystemTts) scope.launch { oldSys.release() }
-        }
         val existing = player
         // The gap is a SpeechPlayer construction param, so a pacing change rebuilds the player (the shared
         // sink and the injected audio dispatcher are kept, so nothing native leaks).
@@ -201,13 +190,10 @@ internal class VoiceEngines(
         val audioSink = sink ?: audioSinkFactory().also { sink = it }
         playerGapMs = gapMs
         return SpeechPlayer(
-            engines = { lang ->
-                when (lang) {
-                    SpeechLang.EN -> tts ?: ttsFactory(ttsReadyDir, ttsSpeakerId, ttsSpeed).also {
-                        tts = it
-                        ttsDir = ttsReadyDir
-                    }
-                    SpeechLang.HI -> systemTts ?: systemTtsFactory(systemTtsSpeed).also { systemTts = it }
+            engine = {
+                tts ?: ttsFactory(ttsReadyDir, ttsSpeakerId, ttsSpeed).also {
+                    tts = it
+                    ttsDir = ttsReadyDir
                 }
             },
             sink = audioSink,
@@ -229,12 +215,10 @@ internal class VoiceEngines(
         modelObserverJob = null
         val oldStt = stt
         val oldTts = tts
-        val oldSys = systemTts
         stt = null
         sttDir = null
         tts = null
         ttsDir = null
-        systemTts = null
         player?.release()
         player = null
         sink = null
@@ -242,7 +226,6 @@ internal class VoiceEngines(
             releaseVad()
             (oldStt as? MoonshineStt)?.release()
             (oldTts as? SupertonicTts)?.release()
-            (oldSys as? SystemTts)?.release()
         }
     }
 }

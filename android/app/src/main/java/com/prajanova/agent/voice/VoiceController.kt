@@ -17,7 +17,6 @@ import com.prajanova.agent.voice.models.VoiceModelStore
 import com.prajanova.agent.voice.tts.AudioSink
 import com.prajanova.agent.voice.tts.AudioTrackSink
 import com.prajanova.agent.voice.tts.SupertonicTts
-import com.prajanova.agent.voice.tts.SystemTts
 import com.prajanova.agent.voice.tts.TtsEngine
 import com.prajanova.agent.voice.vad.SileroVad
 import com.prajanova.agent.voice.vad.VadEngine
@@ -46,7 +45,6 @@ class VoiceController internal constructor(
     private val vadFactory: (File) -> VadEngine,
     private val sttFactory: (File) -> SpeechToText,
     private val ttsFactory: (File, Int, Float) -> TtsEngine,
-    private val systemTtsFactory: (Float) -> TtsEngine,
     private val audioSinkFactory: () -> AudioSink,
     private val micFactory: (echoCancel: Boolean, noiseReduction: Boolean) -> MicStream,
     private val fallback: VoiceFallback,
@@ -86,7 +84,6 @@ class VoiceController internal constructor(
         vadFactory = { dir -> SileroVad(dir) },
         sttFactory = { dir -> MoonshineStt(dir) },
         ttsFactory = { dir, speakerId, speed -> SupertonicTts(dir, speakerId = speakerId, speed = speed) },
-        systemTtsFactory = { speed -> SystemTts(context.applicationContext, speed = speed) },
         audioSinkFactory = { AudioTrackSink(context.applicationContext) },
         micFactory = { echoCancel, noiseReduction ->
             MicCapture(context.applicationContext, echoCancel = echoCancel, noiseReduction = noiseReduction)
@@ -130,7 +127,7 @@ class VoiceController internal constructor(
     private var readAloudOnDone: (() -> Unit)? = null
 
     internal val engines: VoiceEngines = VoiceEngines(
-        models, scope, vadFactory, sttFactory, ttsFactory, systemTtsFactory, audioSinkFactory,
+        models, scope, vadFactory, sttFactory, ttsFactory, audioSinkFactory,
         synthDispatcher, audioDispatcher, vadDispatcher,
         settings = { host?.currentSettings() },
         onTtsChanging = { if (_phase.value == VoicePhase.Speaking) speaker.stopSpeakingNow() },

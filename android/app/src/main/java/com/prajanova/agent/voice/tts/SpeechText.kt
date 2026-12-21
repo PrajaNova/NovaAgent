@@ -213,19 +213,4 @@ object SpeechText {
         if (first.isEmpty() || second.isEmpty()) return listOf(trimmed)
         return listOf(first, second)
     }
-
-    /** True if more than half of the letters in [sentence] are Devanagari (U+0900..U+097F). */
-    fun isHindi(sentence: String): Boolean {
-        var dev = 0
-        var other = 0
-        for (c in sentence) {
-            val type = Character.getType(c)
-            val isMark = type == Character.NON_SPACING_MARK.toInt() || type == Character.COMBINING_SPACING_MARK.toInt()
-            if (c.code in 0x0900..0x097F) {
-                if (c.isLetter() || isMark) dev++
-            } else if (c.isLetter()) other++
-        }
-        val total = dev + other
-        return total > 0 && dev * 2 >= total
-    }
 }

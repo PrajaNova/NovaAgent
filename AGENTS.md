@@ -28,7 +28,7 @@ The app was called Draco before. The designs still say "Draco": always write "No
 - **The brain runs on the phone.** One exception (2026-12-19, `docs/features/28-hosted-models.md`): one hosted model (Claude with the user's own key, or an OpenAI-compatible server), off by default, typed chat only. It runs the same tool loop under the same `nova-policy` rules; never an outside agent runner.
 - **MCP server tools** (2026-12-19, `docs/features/29-mcp-servers.md`) always ask first and taint the turn.
 - **Replies are in English only:** small on-device models are too weak in other languages.
-- **Hindi speech** uses Android's built-in voice, offline only.
+- **No Hindi** (2026-12-21): the app listens and speaks in English only; no Hindi voice, no Hindi yes/no words. This replaces "Hindi speech uses Android's built-in voice".
 - **Listening is English only** (2026-12-21, `docs/superpowers/specs/2026-12-21-voice-quality-design.md`): Moonshine replaces Whisper, and Supertonic 3 replaces Pocket for speaking.
 - **No location permission,** so no Wi-Fi name either.
 - **Always ask first** before sending a message, deleting a note, switching a system toggle, opening directions or acting in another app. Once a turn has read files, notes, notifications, the screen, the calendar or the web, every later action in it asks first too. The list is `TOOL_TABLE` in `core/crates/nova-policy/src/lib.rs`. An action the user saved with ✓✓ always allow skips the question, but only in a turn that has not read any of those.

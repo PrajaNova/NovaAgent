@@ -30,7 +30,7 @@ Status: **plan** (2026-12-21). Branch: `voice-quality`. Builder: `agy`. Claude r
 2. **Pack download interrupted** (app killed, network lost) at any model: the pack is never reported ready unless all three models are verified; the next tap resumes. Test in Task 6.
 3. **Not enough storage:** the error names how many MB are needed; no model is left marked ready from a half-done pack. Test in Task 6.
 4. **Saved voice from Pocket** (`voiceSpeakerId` 0–7) after upgrade: maps to a valid Supertonic speaker (`coerceIn(0, numSpeakers - 1)`), never crashes. Test in Task 5.
-5. **Devanagari sentence in a reply:** still goes to `SystemTts` (Hindi system voice), not Supertonic. Test in Task 5.
+5. ~~**Devanagari sentence in a reply:** still goes to `SystemTts`.~~ Dropped 2026-12-21: no Hindi, every sentence goes to Supertonic.
 
 ---
 
@@ -190,4 +190,4 @@ Phone check (Claude): fresh install → mic tap → setup screen → one downloa
 
 - GTCRN noise cleanup: waits for the owner's real noise recording (spec, "GTCRN timing"). Pinned for later: `gtcrn_simple.onnx`, size 535638, sha256 `e77603ac0c23dac3227dd2d7135b3a585cbee2679048aecfa886657d3ae1b534`, `OnlineSpeechDenoiser`, VAD copy only.
 - Interrupt by voice (step 3 of the spec): own design later.
-- Deleting the Hindi `SystemTts` path: separate owner decision.
+- ~~Deleting the Hindi `SystemTts` path.~~ Done 2026-12-21 (owner: no Hindi).

@@ -272,7 +272,6 @@ class VoiceControllerTest {
             }
         },
         tts: TtsEngine = FakeTtsEngine(),
-        systemTts: TtsEngine = tts,
         ttsFactory: (File, Int, Float) -> TtsEngine = { _, _, _ -> tts },
         onListeningStarted: () -> Unit = {},
         sink: FakeSink = FakeSink(),
@@ -287,7 +286,6 @@ class VoiceControllerTest {
         vadFactory = { FakeVad() },
         sttFactory = sttFactory,
         ttsFactory = ttsFactory,
-        systemTtsFactory = { _ -> systemTts },
         audioSinkFactory = { sink },
         micFactory = { _, _ -> mic },
         fallback = fallback,
@@ -584,7 +582,6 @@ class VoiceControllerTest {
                 }
             },
             ttsFactory = { _, _, _ -> tts },
-            systemTtsFactory = { _ -> tts },
             audioSinkFactory = { sink },
             micFactory = { _, _ -> mic },
             fallback = FakeFallback(),
@@ -636,10 +633,10 @@ class VoiceControllerTest {
     fun spokenYesApprovesVoiceConfirmableCardAfter600msGuard() = runTest(dispatcher) {
         val host = FakeChatHost()
         val mic = FakeMic()
-        var replyText = "haan karo"
+        var replyText = "yes do it"
         val vc = controller(host = host, mic = mic, sttFactory = { _ ->
             object : SpeechToText {
-                override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript(replyText, "hi")
+                override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript(replyText, "en")
             }
         })
 
@@ -652,7 +649,7 @@ class VoiceControllerTest {
         runCurrent()
         assertTrue(host.confirmed.isEmpty())
 
-        // After 600ms guard: "haan karo" approves that card
+        // After 600ms guard: "yes do it" approves that card
         advanceTimeBy(600)
         val chOk = mic.queueChannel()
         vc.tapMic(); runCurrent()
@@ -684,7 +681,7 @@ class VoiceControllerTest {
         assertTrue(host.submitted.isEmpty())
 
         // Clear no -> cancels card
-        transcript = "nahin"
+        transcript = "no"
         val ch2 = mic.queueChannel()
         vc.tapMic(); runCurrent()
         mic.emitSpeechAndSilence(ch2); runCurrent()
@@ -1115,7 +1112,6 @@ class VoiceControllerTest {
                 }
             },
             ttsFactory = { _, _, _ -> FakeTtsEngine() },
-            systemTtsFactory = { _ -> FakeTtsEngine() },
             audioSinkFactory = { FakeSink() },
             micFactory = { _, _ -> mic },
             fallback = FakeFallback(),
@@ -1171,7 +1167,6 @@ class VoiceControllerTest {
                 }
             },
             ttsFactory = { _, _, _ -> throw AssertionError("boom speak") },
-            systemTtsFactory = { _ -> FakeTtsEngine() },
             audioSinkFactory = { FakeSink() },
             micFactory = { _, _ -> mic2 },
             fallback = FakeFallback(),
@@ -1320,16 +1315,15 @@ class VoiceControllerTest {
         val cases = listOf(
             "yes but wait" to null,
             "no yes" to null,
-            "haan nahin" to null,
+            "yes no" to null,
             "Thank you." to null,
             "you" to null,
             "Ha ha" to null,
             "Ha." to null,
-            "हाँ।" to SpokenDecision.YES,
-            "हाँ करो" to SpokenDecision.YES,
+            "haan" to null,
             "yes." to SpokenDecision.YES,
             "Yes, do it" to SpokenDecision.YES,
-            "haan ji" to SpokenDecision.YES,
+            "yeah" to SpokenDecision.YES,
             "cancel" to SpokenDecision.NO,
         )
         for ((input, expected) in cases) {
@@ -1411,7 +1405,6 @@ class VoiceControllerTest {
                 }
             },
             ttsFactory = { _, _, _ -> FakeTtsEngine() },
-            systemTtsFactory = { _ -> FakeTtsEngine() },
             audioSinkFactory = { gatingSink },
             micFactory = { _, _ -> mic },
             fallback = FakeFallback(),
@@ -1548,7 +1541,6 @@ class VoiceControllerTest {
                 }
             },
             ttsFactory = { _, _, _ -> FakeTtsEngine() },
-            systemTtsFactory = { _ -> FakeTtsEngine() },
             audioSinkFactory = { FakeSink() },
             micFactory = { _, _ -> mic },
             fallback = FakeFallback(),
@@ -1825,7 +1817,6 @@ class VoiceControllerTest {
                 created += speakerId to speed
                 tts
             },
-            systemTtsFactory = { _ -> tts },
             audioSinkFactory = { FakeSink() },
             micFactory = { _, _ -> mic },
             fallback = FakeFallback(),
@@ -1897,7 +1888,6 @@ class VoiceControllerTest {
                 }
             },
             ttsFactory = { _, _, _ -> tts },
-            systemTtsFactory = { _ -> tts },
             audioSinkFactory = { gatingSink },
             micFactory = { _, _ -> mic },
             fallback = FakeFallback(),
@@ -2201,24 +2191,6 @@ class VoiceControllerTest {
 
         assertEquals(listOf(VoiceController.ALL_ON_SCREEN), tts.spoken.toList())
         assertTrue(1L in host.moreOnScreenTurns)
-        assertEquals(VoicePhase.Idle, vc.phase.value)
-    }
-
-    @Test
-    fun devanagariSentenceRoutesToSystemTtsNotSupertonic() = runTest(dispatcher) {
-        val host = FakeChatHost()
-        val mic = FakeMic()
-        val supertonic = FakeTtsEngine()
-        val systemTts = FakeTtsEngine()
-        val vc = controller(host = host, mic = mic, tts = supertonic, systemTts = systemTts)
-
-        vc.tapMic(); runCurrent()
-        mic.emitSpeechAndSilence(); runCurrent()
-        host.sendReply(1L, "नमस्ते दोस्त।")
-        runCurrent()
-
-        assertTrue(supertonic.spoken.isEmpty())
-        assertEquals(listOf("नमस्ते दोस्त।"), systemTts.spoken.toList())
         assertEquals(VoicePhase.Idle, vc.phase.value)
     }
 }

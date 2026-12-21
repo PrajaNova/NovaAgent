@@ -89,7 +89,7 @@ Total ~280 MB, down from ~370 MB.
 
 **Speaking with Supertonic:** it is not streaming, so first-word time depends on the first chunk's length. `SpeechPlayer` already speaks sentence by sentence; the first chunk should be kept short (split a long first sentence at a comma) to keep the first word quick. **No fixed target for now** (owner decision): log the time from end of the user's speech to first audio, measure it on the phone with Gemma loaded, and tune from there. 4 steps by default (RTF 0.3); 8 steps only if the owner prefers the sound and speed allows. Voice choice: one default English voice from `voice.bin`; the existing voice picker in Voice settings lists Supertonic's voices instead of Pocket's.
 
-**Removed:** Pocket TTS engine and model, Whisper base and small, MediaPipe's TTS use (if nothing else uses it, drop the dependency). Hindi speech path (`voice/tts/SystemTts.kt`): kept for now; whether to delete it is a separate owner decision.
+**Removed:** Pocket TTS engine and model, Whisper base and small, MediaPipe's TTS use (if nothing else uses it, drop the dependency). Hindi speech path (`voice/tts/SystemTts.kt`): deleted 2026-12-21 (owner: no Hindi).
 
 **One switch:** "Turn on voice" downloads the whole pack in one go: one progress bar, resumable, SHA-256 verified (existing `ModelManager` / `nova-net` install code). Errors in plain words: not enough space (with how much is needed), no connection, download failed (retry). Voice settings shows one "Voice pack" row (on / downloading / ready / remove), not one row per model. Voice models never appear in the model marketplace. The first time the user taps the mic without the pack, they get the setup screen.
 
