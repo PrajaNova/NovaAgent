@@ -1,6 +1,6 @@
 # Feature 33: ScreenReader — a clean screen list, YouTube search-and-pick, WhatsApp read-and-send
 
-Status: **plan** (2026-12-21). Branch: `screen-reader`. Builder: `agy`; Claude briefs, reviews, builds and tests on the phone (AGENTS.md).
+Status: **built, tested on the S22** (2026-12-21). Branch: `screen-reader`. Still to check on the phone: group chats, bare "play" to resume, SMS path. Builder: `agy`; Claude briefs, reviews, builds and tests on the phone (AGENTS.md).
 
 - Design: [`docs/superpowers/specs/2026-12-21-screen-reader-design.md`](../superpowers/specs/2026-12-21-screen-reader-design.md)
 - Plan: [`docs/superpowers/plans/2026-12-21-screen-reader.md`](../superpowers/plans/2026-12-21-screen-reader.md)
