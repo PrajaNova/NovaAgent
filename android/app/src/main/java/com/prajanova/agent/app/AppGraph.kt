@@ -521,6 +521,7 @@ object AppGraph {
         traces = TracesStore.open(
             app.getDatabasePath("traces.db").absolutePath,
             if (BuildConfig.DEBUG) 16_000u else 300u,
+            if (BuildConfig.DEBUG) 8765u else null,
         )
         taskScheduler = TaskScheduler(
             app,

@@ -872,6 +872,7 @@ dependencies = [
  "nova-policy",
  "nova-store",
  "nova-types",
+ "serde_json",
  "uniffi",
 ]
 

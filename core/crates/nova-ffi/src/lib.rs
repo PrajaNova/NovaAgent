@@ -1433,7 +1433,20 @@ impl TurnBrain {
             return;
         };
 
-        let rec = Arc::new(trace::Recorder::new());
+        let model_name = match &hosted_cfg {
+            Some(cfg) => cfg.model.clone(),
+            None => host_adapter.model_id(),
+        };
+        let src_name = trace::source_name(source);
+        let live = store.live_port.map(live::Live::new);
+        let rec = Arc::new(trace::Recorder::start(
+            turn_id,
+            src_name,
+            &model_name,
+            &input,
+            store.text_cap,
+            live,
+        ));
         let tracing_host = trace::TracingHost {
             inner: &host_adapter,
             rec: &rec,
@@ -1443,12 +1456,11 @@ impl TurnBrain {
                 inner: listener_adapter,
                 rec: Arc::clone(&rec),
             });
-        let model_name = if let Some(cfg) = hosted_cfg {
-            let model = cfg.model.clone();
+        if let Some(cfg) = hosted_cfg {
             let llm = HostedLlmEngine::new(cfg.into(), Arc::clone(&handle.cancel));
             let tracing_llm = trace::TracingLlm {
                 inner: &llm,
-                rec: &rec,
+                rec: Arc::clone(&rec),
             };
             self.inner.run_turn(
                 turn_id,
@@ -1460,16 +1472,14 @@ impl TurnBrain {
                 tracing_listener,
                 Arc::clone(&handle.cancel),
             );
-            model
         } else {
-            let model = host_adapter.model_id();
             let llm = nova_brain::llm::SlotLlmEngine::new(
                 Arc::clone(&slot.inner),
                 Arc::clone(&handle.cancel),
             );
             let tracing_llm = trace::TracingLlm {
                 inner: &llm,
-                rec: &rec,
+                rec: Arc::clone(&rec),
             };
             self.inner.run_turn(
                 turn_id,
@@ -1481,19 +1491,13 @@ impl TurnBrain {
                 tracing_listener,
                 Arc::clone(&handle.cancel),
             );
-            model
-        };
+        }
         let cancelled = handle.cancel.load(Ordering::Acquire);
-        let (record, spans) = rec.finish(
-            turn_id,
-            trace::source_name(source),
-            &model_name,
-            &input,
-            cancelled,
-        );
-        trace::save_with(&record, &spans, turn_id, &host_adapter, |t, s| {
+        let (record, spans) = rec.finish(turn_id, src_name, &model_name, &input, cancelled);
+        let trace_id = trace::save_with(&record, &spans, turn_id, &host_adapter, |t, s| {
             store.inner.insert(t, s)
         });
+        rec.emit_turn_end(&record, trace_id);
     }
 }
 
@@ -1926,25 +1930,41 @@ impl ChatsStore {
 #[derive(uniffi::Object)]
 pub struct TracesStore {
     inner: nova_store::TracesStore,
+    text_cap: usize,
+    live_port: Option<u16>,
 }
 
 #[uniffi::export]
 impl TracesStore {
     #[uniffi::constructor]
-    pub fn open(path: String, text_cap: u32) -> Result<Arc<Self>, FfiStoreError> {
+    pub fn open(
+        path: String,
+        text_cap: u32,
+        live_port: Option<u16>,
+    ) -> Result<Arc<Self>, FfiStoreError> {
+        let cap = text_cap as usize;
         Ok(Arc::new(Self {
-            inner: nova_store::TracesStore::open(path, text_cap as usize)?,
+            inner: nova_store::TracesStore::open(path, cap)?,
+            text_cap: cap,
+            live_port,
         }))
     }
 
     #[uniffi::constructor]
-    pub fn open_in_memory(text_cap: u32) -> Result<Arc<Self>, FfiStoreError> {
+    pub fn open_in_memory(
+        text_cap: u32,
+        live_port: Option<u16>,
+    ) -> Result<Arc<Self>, FfiStoreError> {
+        let cap = text_cap as usize;
         Ok(Arc::new(Self {
-            inner: nova_store::TracesStore::open_in_memory(text_cap as usize)?,
+            inner: nova_store::TracesStore::open_in_memory(cap)?,
+            text_cap: cap,
+            live_port,
         }))
     }
 }
 
+mod live;
 mod net;
 mod trace;
 pub use net::*;

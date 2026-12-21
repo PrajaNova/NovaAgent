@@ -5,8 +5,22 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use nova_brain::turn::{LlmEngine, PhoneHost, TokenSink, TurnListener};
 use nova_store::{SpanRecord, TraceRecord};
 use nova_types::{LlmError, LlmRequest, ToolCall, ToolResult, TurnEvent};
+use serde_json::json;
 
+use crate::live::Live;
 use crate::TurnSource;
+
+fn cap_text(s: &str, cap: usize) -> String {
+    if s.len() <= cap || s.chars().count() <= cap {
+        return s.to_string();
+    }
+    if cap == 0 {
+        return String::new();
+    }
+    let mut out: String = s.chars().take(cap - 1).collect();
+    out.push('…');
+    out
+}
 
 pub(crate) fn source_name(source: TurnSource) -> &'static str {
     match source {
@@ -28,6 +42,9 @@ pub(crate) fn now_epoch_ms() -> i64 {
 pub(crate) struct Recorder {
     start: Instant,
     started_at_ms: i64,
+    key: String,
+    text_cap: usize,
+    live: Option<Live>,
     next_seq: AtomicI64,
     next_llm: AtomicUsize,
     spans: Mutex<Vec<SpanRecord>>,
@@ -37,10 +54,14 @@ pub(crate) struct Recorder {
 }
 
 impl Recorder {
+    #[cfg(test)]
     pub(crate) fn new() -> Self {
         Self {
             start: Instant::now(),
             started_at_ms: now_epoch_ms(),
+            key: String::new(),
+            text_cap: usize::MAX,
+            live: None,
             next_seq: AtomicI64::new(0),
             next_llm: AtomicUsize::new(1),
             spans: Mutex::new(Vec::new()),
@@ -48,6 +69,108 @@ impl Recorder {
             failed: Mutex::new(None),
             tainted: AtomicBool::new(false),
         }
+    }
+
+    pub(crate) fn start(
+        turn_id: i64,
+        source: &str,
+        model: &str,
+        input: &str,
+        text_cap: usize,
+        live: Option<Live>,
+    ) -> Self {
+        let started_at_ms = now_epoch_ms();
+        let rec = Self {
+            start: Instant::now(),
+            started_at_ms,
+            key: format!("{turn_id}-{started_at_ms}"),
+            text_cap,
+            live,
+            next_seq: AtomicI64::new(0),
+            next_llm: AtomicUsize::new(1),
+            spans: Mutex::new(Vec::new()),
+            output: Mutex::new(String::new()),
+            failed: Mutex::new(None),
+            tainted: AtomicBool::new(false),
+        };
+        rec.emit(json!({
+            "type": "turn_start",
+            "key": rec.key,
+            "t": 0,
+            "turn_id": turn_id,
+            "source": cap_text(source, text_cap),
+            "model": cap_text(model, text_cap),
+            "input": cap_text(input, text_cap),
+            "started_at_ms": started_at_ms,
+        }));
+        rec
+    }
+
+    fn emit(&self, event: serde_json::Value) {
+        if let Some(live) = &self.live {
+            live.send(event);
+        }
+    }
+
+    fn emit_span_start(&self, seq: i64, kind: &str, name: &str, input: &str, t: i64) {
+        self.emit(json!({
+            "type": "span_start",
+            "key": self.key,
+            "t": t,
+            "seq": seq,
+            "kind": cap_text(kind, self.text_cap),
+            "name": cap_text(name, self.text_cap),
+            "input": cap_text(input, self.text_cap),
+        }));
+    }
+
+    fn emit_tokens(&self, seq: i64, text: &str) {
+        self.emit(json!({
+            "type": "tokens",
+            "key": self.key,
+            "t": self.elapsed_ms(),
+            "seq": seq,
+            "text": cap_text(text, self.text_cap),
+        }));
+    }
+
+    fn emit_span_end(&self, span: &SpanRecord) {
+        self.emit(json!({
+            "type": "span_end",
+            "key": self.key,
+            "t": self.elapsed_ms(),
+            "seq": span.seq,
+            "kind": cap_text(&span.kind, self.text_cap),
+            "name": cap_text(&span.name, self.text_cap),
+            "offset_ms": span.offset_ms,
+            "duration_ms": span.duration_ms,
+            "input": cap_text(&span.input, self.text_cap),
+            "output": cap_text(&span.output, self.text_cap),
+            "is_error": span.is_error,
+        }));
+    }
+
+    fn emit_reply(&self, text: &str) {
+        self.emit(json!({
+            "type": "reply",
+            "key": self.key,
+            "t": self.elapsed_ms(),
+            "text": cap_text(text, self.text_cap),
+        }));
+    }
+
+    pub(crate) fn emit_turn_end(&self, trace: &TraceRecord, trace_id: Option<i64>) {
+        self.emit(json!({
+            "type": "turn_end",
+            "key": self.key,
+            "t": trace.duration_ms,
+            "status": cap_text(&trace.status, self.text_cap),
+            "error": trace.error.as_deref().map(|s| cap_text(s, self.text_cap)),
+            "tainted": trace.tainted,
+            "output": cap_text(&trace.output, self.text_cap),
+            "duration_ms": trace.duration_ms,
+            "trace_id": trace_id,
+        }));
     }
 
     fn alloc_seq(&self) -> i64 {
@@ -64,6 +187,7 @@ impl Recorder {
     }
 
     fn push_span(&self, span: SpanRecord) {
+        self.emit_span_end(&span);
         let mut guard = match self.spans.lock() {
             Ok(g) => g,
             Err(e) => e.into_inner(),
@@ -164,13 +288,17 @@ fn format_tool_input(call: &ToolCall, require_confirm: bool) -> String {
 
 struct TeeSink {
     inner: Arc<dyn TokenSink>,
+    rec: Arc<Recorder>,
+    seq: i64,
     buf: Mutex<String>,
 }
 
 impl TeeSink {
-    fn new(inner: Arc<dyn TokenSink>) -> Self {
+    fn new(inner: Arc<dyn TokenSink>, rec: Arc<Recorder>, seq: i64) -> Self {
         Self {
             inner,
+            rec,
+            seq,
             buf: Mutex::new(String::new()),
         }
     }
@@ -192,13 +320,14 @@ impl TokenSink for TeeSink {
             };
             guard.push_str(&chunk);
         }
+        self.rec.emit_tokens(self.seq, &chunk);
         self.inner.on_chunk(chunk);
     }
 }
 
 pub(crate) struct TracingLlm<'a> {
     pub(crate) inner: &'a dyn LlmEngine,
-    pub(crate) rec: &'a Recorder,
+    pub(crate) rec: Arc<Recorder>,
 }
 
 impl LlmEngine for TracingLlm<'_> {
@@ -223,8 +352,10 @@ impl LlmEngine for TracingLlm<'_> {
         let name = self.rec.alloc_llm_name();
         let input = format_llm_input(&req);
         let offset_ms = self.rec.elapsed_ms();
+        self.rec
+            .emit_span_start(seq, "llm", &name, &input, offset_ms);
         let span_start = Instant::now();
-        let tee = Arc::new(TeeSink::new(sink));
+        let tee = Arc::new(TeeSink::new(sink, Arc::clone(&self.rec), seq));
         let res = self
             .inner
             .generate(req, Arc::clone(&tee) as Arc<dyn TokenSink>);
@@ -293,6 +424,8 @@ impl PhoneHost for TracingHost<'_> {
         let name = call.tool.clone();
         let input = format_tool_input(&call, require_confirm);
         let offset_ms = self.rec.elapsed_ms();
+        self.rec
+            .emit_span_start(seq, "tool", &name, &input, offset_ms);
         let span_start = Instant::now();
         let result = self.inner.run_step(turn_id, call, require_confirm);
         let duration_ms = span_start.elapsed().as_millis() as i64;
@@ -314,6 +447,8 @@ impl PhoneHost for TracingHost<'_> {
         let name = app.clone();
         let input = goal.clone();
         let offset_ms = self.rec.elapsed_ms();
+        self.rec
+            .emit_span_start(seq, "screen", &name, &input, offset_ms);
         let span_start = Instant::now();
         let result = self.inner.run_screen_task(turn_id, app, goal);
         let duration_ms = span_start.elapsed().as_millis() as i64;
@@ -364,11 +499,14 @@ impl TurnListener for TracingListener {
     fn on_event(&self, event: TurnEvent) {
         match &event {
             TurnEvent::TextDelta { text } => {
-                let mut guard = match self.rec.output.lock() {
-                    Ok(g) => g,
-                    Err(e) => e.into_inner(),
-                };
-                guard.push_str(text);
+                {
+                    let mut guard = match self.rec.output.lock() {
+                        Ok(g) => g,
+                        Err(e) => e.into_inner(),
+                    };
+                    guard.push_str(text);
+                }
+                self.rec.emit_reply(text);
             }
             TurnEvent::Failed { message, .. } => {
                 let mut guard = match self.rec.failed.lock() {
@@ -576,7 +714,7 @@ mod tests {
         let llm_inner = FakeLlm::with_replies(vec![Ok(vec!["hi ".into(), "there".into()])]);
         let llm = TracingLlm {
             inner: &llm_inner,
-            rec: &rec,
+            rec: Arc::clone(&rec),
         };
         assert!(llm.is_available());
         assert!(llm.is_ready());
@@ -659,7 +797,7 @@ mod tests {
         ]);
         let llm = TracingLlm {
             inner: &llm_inner,
-            rec: &rec,
+            rec: Arc::clone(&rec),
         };
         let host_inner = FakeHost::default();
         let host = TracingHost {
@@ -801,5 +939,100 @@ mod tests {
         assert_eq!(traces.len(), 1);
         assert!(traces[0].contains("turn=9 trace_store_err="));
         assert!(traces[0].contains("disk full"));
+    }
+
+    #[test]
+    fn live_events_in_order() {
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let rec = Arc::new(Recorder::start(
+            42,
+            "brain",
+            "test-model",
+            "set timer",
+            16_000,
+            Some(Live::capturing(Arc::clone(&captured))),
+        ));
+        let llm_inner = FakeLlm::with_replies(vec![Ok(vec!["tok1 ".into(), "tok2".into()])]);
+        let llm = TracingLlm {
+            inner: &llm_inner,
+            rec: Arc::clone(&rec),
+        };
+        let host_inner = FakeHost::default();
+        let host = TracingHost {
+            inner: &host_inner,
+            rec: &rec,
+        };
+        let listener_inner = Arc::new(FakeListener::default());
+        let listener = TracingListener {
+            inner: Arc::clone(&listener_inner) as Arc<dyn TurnListener>,
+            rec: Arc::clone(&rec),
+        };
+
+        llm.generate(sample_req(), Arc::new(CollectSink::default()))
+            .unwrap();
+        host.trace("route=chat".into());
+        host.run_step(
+            42,
+            ToolCall {
+                tool: "set_timer".to_string(),
+                args: HashMap::new(),
+            },
+            true,
+        );
+        listener.on_event(TurnEvent::TextDelta {
+            text: "Done!".into(),
+        });
+        let (trace, _spans) = rec.finish(42, "brain", "test-model", "set timer", false);
+        rec.emit_turn_end(&trace, Some(7));
+
+        let evs = captured.lock().unwrap();
+        let types: Vec<&str> = evs.iter().map(|e| e["type"].as_str().unwrap()).collect();
+        assert_eq!(
+            types,
+            vec![
+                "turn_start",
+                "span_start",
+                "tokens",
+                "tokens",
+                "span_end",
+                "span_end",
+                "span_start",
+                "span_end",
+                "reply",
+                "turn_end",
+            ]
+        );
+        let key = evs[0]["key"].as_str().unwrap();
+        assert!(key.starts_with("42-"));
+        assert!(evs.iter().all(|e| e["key"].as_str() == Some(key)));
+        assert_eq!(evs[1]["name"], "llm#1");
+        assert_eq!(evs[1]["seq"], 0);
+        assert_eq!(evs[2]["seq"], 0);
+        assert_eq!(evs[2]["text"], "tok1 ");
+        assert_eq!(evs[3]["text"], "tok2");
+        assert_eq!(evs[4]["seq"], 0);
+        assert_eq!(evs[4]["output"], "tok1 tok2");
+        assert_eq!(evs[5]["kind"], "note");
+        assert_eq!(evs[6]["name"], "set_timer");
+        assert_eq!(evs[7]["name"], "set_timer");
+        assert_eq!(evs[8]["text"], "Done!");
+        assert_eq!(evs[9]["trace_id"], 7);
+        assert_eq!(evs[9]["status"], "ok");
+    }
+
+    #[test]
+    fn no_listener_does_not_block() {
+        let start = Instant::now();
+        let rec = Arc::new(Recorder::start(
+            1,
+            "brain",
+            "m",
+            "hi",
+            300,
+            Some(Live::new(1)),
+        ));
+        let (trace, _) = rec.finish(1, "brain", "m", "hi", false);
+        rec.emit_turn_end(&trace, None);
+        assert!(start.elapsed() < std::time::Duration::from_secs(1));
     }
 }
