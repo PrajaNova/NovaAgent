@@ -160,8 +160,18 @@ object CoreHolder {
     fun skillsIndex(skills: List<Skill>): String =
         core.skillsIndex(skills.map { it.toFfi() })
 
-    fun route(input: String, skills: List<Skill>, slot: uniffi.nova_ffi.ModelSlot): List<String>? =
-        core.route(input, skills.map { it.toFfi() }, slot)
+    fun route(
+        input: String,
+        skills: List<Skill>,
+        apps: List<AppEntry>,
+        slot: uniffi.nova_ffi.ModelSlot,
+    ): List<String>? =
+        core.route(
+            input,
+            skills.map { it.toFfi() },
+            apps.map { AppSearchItem(it.id, it.label, it.searchKey, it.isWork) },
+            slot,
+        )
 }
 
 internal fun FfiToolCall.toKt() = ToolCall(tool, args)

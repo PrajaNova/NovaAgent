@@ -615,10 +615,12 @@ impl Core {
         &self,
         input: String,
         skills: Vec<Skill>,
+        apps: Vec<AppSearchItem>,
         slot: Arc<ModelSlot>,
     ) -> Option<Vec<String>> {
         use nova_brain::turn::LlmEngine;
         let sk: Vec<nova_types::Skill> = skills.into_iter().map(Into::into).collect();
+        let app_items: Vec<nova_types::AppSearchItem> = apps.into_iter().map(Into::into).collect();
         let req = nova_brain::router::request(&sk, None, &[], &input);
         let cancel = Arc::new(AtomicBool::new(false));
         let llm = nova_brain::llm::SlotLlmEngine::new(Arc::clone(&slot.inner), cancel);
@@ -633,7 +635,7 @@ impl Core {
         )
         .ok()?;
         let raw = sink.take();
-        nova_brain::router::parse(&raw, &sk)
+        nova_brain::router::parse(&raw, &sk, &app_items)
             .map(|r| r.targets.into_iter().map(|t| t.to_wire()).collect())
     }
 }

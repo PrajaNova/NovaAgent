@@ -284,7 +284,10 @@ impl TurnBrain {
         let raw_route = router_sink.take();
         let raw_trimmed = raw_route.trim().to_string();
         let route = match &router_res {
-            Ok(()) => router::parse(&raw_route, &config.skills),
+            Ok(()) => {
+                let apps = host.apps();
+                router::parse(&raw_route, &config.skills, &apps)
+            }
             Err(err) => {
                 host.trace(format!("turn={turn_id} router_err={err:?}"));
                 None
@@ -315,7 +318,6 @@ impl TurnBrain {
                 fallback_tools(&now, window, &known, &config, false),
             ),
         };
-        let instruction = route.and_then(|r| (!r.ask.trim().is_empty()).then_some(r.ask));
 
         let model_id = host.model_id();
         if cancel.load(Ordering::Acquire) {
@@ -351,7 +353,6 @@ impl TurnBrain {
             active_skills,
             skill_reads: 0,
             offered,
-            instruction,
             exchange: Vec::new(),
             turns: Vec::new(),
             final_event: None,
@@ -437,7 +438,6 @@ struct TurnState {
     active_skills: Vec<Skill>,
     skill_reads: usize,
     offered: Vec<ToolSpec>,
-    instruction: Option<String>,
     exchange: Vec<LlmTurn>,
     turns: Vec<LlmTurn>,
     final_event: Option<TurnEvent>,
@@ -504,15 +504,11 @@ fn build_request(ctx: &TurnCtx<'_>, state: &TurnState, history: &[LlmTurn]) -> L
     } else {
         ctx.opts.temperature
     };
-    let user_prompt = match &state.instruction {
-        Some(ask) => prompts::user_exact_words(ask, ctx.input),
-        None => ctx.input.to_string(),
-    };
     if state.exchange.is_empty() {
         LlmRequest {
             system: Some(system),
             history: history.to_vec(),
-            user: user_prompt,
+            user: ctx.input.to_string(),
             max_tokens: ctx.config.max_tokens,
             stop: Vec::new(),
             temperature,
@@ -526,7 +522,7 @@ fn build_request(ctx: &TurnCtx<'_>, state: &TurnState, history: &[LlmTurn]) -> L
         full_history.extend_from_slice(history);
         full_history.push(LlmTurn {
             role: LlmRole::User,
-            text: user_prompt,
+            text: ctx.input.to_string(),
             tool: None,
         });
         full_history.extend_from_slice(&state.exchange[..state.exchange.len() - 1]);
@@ -3041,7 +3037,7 @@ mod tests {
 
     #[test]
     fn router_skill_route_offers_skill_tools() {
-        let router_text = "route: youtube\nask: Play Arijit Singh.";
+        let router_text = "route: youtube";
         let brain = TurnBrain::new();
         let llm = ScriptedLlm::with_router(
             vec![Ok(vec![router_text.into()])],
@@ -3078,9 +3074,7 @@ mod tests {
     fn app_route_offers_open_app() {
         let brain = TurnBrain::new();
         let llm = ScriptedLlm::with_router(
-            vec![Ok(vec![
-                "route: app:Spotify\nask: Open Spotify and search Arijit Singh.".into(),
-            ])],
+            vec![Ok(vec!["route: app:Spotify".into()])],
             vec![Ok(vec!["Opening Spotify.".into()])],
         );
         let host = FakeHost::new(vec![]);
@@ -3128,7 +3122,7 @@ mod tests {
     fn chat_route_offers_no_tools() {
         let brain = TurnBrain::new();
         let llm = ScriptedLlm::with_router(
-            vec![Ok(vec!["route: chat\nask: Answer directly.".into()])],
+            vec![Ok(vec!["route: chat".into()])],
             vec![Ok(vec!["4.".into()])],
         );
         let host = FakeHost::new(vec![]);
@@ -3177,10 +3171,10 @@ mod tests {
     }
 
     #[test]
-    fn main_loop_gets_ask_and_exact_words() {
+    fn main_loop_gets_exact_words() {
         let brain = TurnBrain::new();
         let llm = ScriptedLlm::with_router(
-            vec![Ok(vec!["route: youtube\nask: Play Arijit Singh.".into()])],
+            vec![Ok(vec!["route: youtube".into()])],
             vec![Ok(vec!["Playing.".into()])],
         );
         let host = FakeHost::new(vec![]);
@@ -3200,10 +3194,7 @@ mod tests {
         );
 
         let reqs = llm.requests.lock().unwrap();
-        assert_eq!(
-            reqs[1].user,
-            "Play Arijit Singh.\nUser's exact words: play arjit"
-        );
+        assert_eq!(reqs[1].user, "play arjit");
     }
 
     #[test]

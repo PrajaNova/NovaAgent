@@ -142,7 +142,7 @@ class FakeLlm(
     }
 
     companion object {
-        const val ROUTER_MARKER = "Route the user's message. Output ONLY 3 lines:"
+        const val ROUTER_MARKER = "Route the user's message. Output ONLY one line:"
     }
 
     override fun unload() {

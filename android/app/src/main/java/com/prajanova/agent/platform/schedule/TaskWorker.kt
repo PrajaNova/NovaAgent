@@ -49,7 +49,12 @@ class TaskWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
                     LocalDateTime.now(),
                     route = { req ->
                         withContext(Dispatchers.IO) {
-                            CoreHolder.route(req, AppGraph.skills.skills, AppGraph.modelSlot.rustSlot).orEmpty()
+                            CoreHolder.route(
+                                req,
+                                AppGraph.skills.skills,
+                                AppGraph.appRepository.apps.value,
+                                AppGraph.modelSlot.rustSlot,
+                            ).orEmpty()
                         }
                     },
                 )
