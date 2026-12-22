@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-Status: **planned** (2026-12-22). Branch: `mac-app` (from `main` at `96e003f`), worktree `../NovaAgent-mac-app`. Builder: `agy`. Claude writes the brief, reviews, builds and tests on the Mac (AGENTS.md).
+Status: **planned** (2026-12-22). Branch: `macos` (from `main` at `96e003f`), worktree `../NovaAgent-macos`. Builder: `agy`. Claude writes the brief, reviews, builds and tests on the Mac (AGENTS.md).
 
 **Goal:** A native macOS app, `NovaAgent.app`, that runs the same assistant as the Android app: the same Rust core (`nova-ffi`), the same turn loop (`TurnBrain`), the same ask-first rules (`nova-policy`), the same stores and downloads, with llama.cpp running the model on the Mac (Metal). This is phase 7 of `docs/migration/rust-core.md`, macOS first; iOS comes later on the same Swift package.
 
@@ -71,7 +71,7 @@ Not offered on Mac in this plan: `phone_call`, `message`, `send_whatsapp`, `read
 - Rust: if any Rust file changes, from the repo root `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` must pass, plus `LLAMA_CPP_DIR=$HOME/bench-llamacpp/llama.cpp cargo clippy -p runtime-llamacpp --features native --all-targets -- -D warnings`. `scripts/build-core-android.sh` must still build (the Android app must not break).
 - Toolchain PATH: `$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin:$HOME/.avm/tools/android/37.2/sdk/cmake/3.22.1/bin`. llama.cpp checkout: `LLAMA_CPP_DIR=$HOME/bench-llamacpp/llama.cpp` (never edit it).
 - Swift: `swift build` must finish with **no warnings** in hand-written code (Swift 6 strict concurrency). The UniFFI foreign-trait callbacks arrive on Rust worker threads: hop to `@MainActor` for UI state; never block the main thread waiting on Rust (see `docs/features` fix-main-thread-freeze and `RustSync.kt` for why).
-- Commit after each task on `mac-app`. Never push, merge or touch `main`. Never commit model files (`*.gguf`), generated bindings, `designs/`, keys, `.env`, `*.aar`, `.avm.json`.
+- Commit after each task on `macos`. Never push, merge or touch `main`. Never commit model files (`*.gguf`), generated bindings, `designs/`, keys, `.env`, `*.aar`, `.avm.json`.
 - `agy` does not drive the Mac UI for testing; Claude does that after review.
 
 ## Review Focus
