@@ -2022,12 +2022,82 @@ mod tests {
         assert_eq!(h[3].text, "Sent to MAHENDRA");
 
         let tool_names: Vec<&str> = reqs_b[0].tools.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(tool_names, vec!["search_tools", "get_time", "whatsapp"]);
+    }
+
+    #[test]
+    fn whatsapp_recall_offers_only_whatsapp() {
+        // 1. Recall from `whatsapp` offers only `whatsapp` (plus always-offered tools).
+        let brain = TurnBrain::new();
+        let host = FakeHost::new(vec![ToolResult {
+            text: "Sent to MAHENDRA".into(),
+            is_error: false,
+            ..Default::default()
+        }]);
+        run_send_whatsapp_turn(&brain, &host);
+
+        let llm_b = ScriptedLlm::new(vec![Ok(vec!["Checking.".into()])]);
+        let history = vec![
+            chat_turn(true, "send a WhatsApp to Mahendra saying test 1"),
+            chat_turn(false, "Sent to MAHENDRA"),
+        ];
+        brain.run_turn(
+            2,
+            "what did he say".into(),
+            history,
+            test_config(),
+            &host,
+            &llm_b,
+            Arc::new(CollectListener::default()),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let reqs_b = llm_b.requests.lock().unwrap();
+        let wa_tools: Vec<&str> = reqs_b[0].tools.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(wa_tools, vec!["search_tools", "get_time", "whatsapp"]);
+
+        // 2. Recall from `read_notifications` keeps notification tools.
+        let notif_brain = TurnBrain::new();
+        let notif_host = FakeHost::new(vec![ToolResult {
+            text: "#1 WhatsApp · Mahendra: Hi".into(),
+            is_error: false,
+            ..Default::default()
+        }]);
+        let llm_n1 = ScriptedLlm::new(vec![
+            Ok(vec![tc("read_notifications", r#"{"app":"WhatsApp"}"#)]),
+            Ok(vec!["Mahendra sent Hi.".into()]),
+        ]);
+        notif_brain.run_turn(
+            1,
+            "check notifications".into(),
+            vec![],
+            test_config(),
+            &notif_host,
+            &llm_n1,
+            Arc::new(CollectListener::default()),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let llm_n2 = ScriptedLlm::new(vec![Ok(vec!["Replying.".into()])]);
+        let notif_history = vec![
+            chat_turn(true, "check notifications"),
+            chat_turn(false, "Mahendra sent Hi."),
+        ];
+        notif_brain.run_turn(
+            2,
+            "reply to that".into(),
+            notif_history,
+            test_config(),
+            &notif_host,
+            &llm_n2,
+            Arc::new(CollectListener::default()),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let reqs_n2 = llm_n2.requests.lock().unwrap();
+        let notif_tools: Vec<&str> = reqs_n2[0].tools.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(
-            tool_names,
+            notif_tools,
             vec![
                 "search_tools",
                 "get_time",
-                "whatsapp",
                 "read_notifications",
                 "reply_notification",
             ]
@@ -2440,16 +2510,7 @@ mod tests {
             .iter()
             .any(|t| t.tool.as_deref() == Some("whatsapp")));
         let tool_names: Vec<&str> = reqs_c[0].tools.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(
-            tool_names,
-            vec![
-                "search_tools",
-                "get_time",
-                "whatsapp",
-                "read_notifications",
-                "reply_notification",
-            ]
-        );
+        assert_eq!(tool_names, vec!["search_tools", "get_time", "whatsapp"]);
     }
 
     #[test]

@@ -15,7 +15,7 @@ use super::claims::{asks_for_action, asks_to_send, claims_sent, is_refusal, NOT_
 use super::history::{clean, estimated_prompt_tokens, fit, recent, refit_turns};
 use super::recall::{
     asks_for_unread, asks_to_summarize, insert_into, is_follow_up, is_fresh, is_whatsapp_call,
-    trim_whatsapp_results, whatsapp_retry_hint, Remembered, RECALL_TOOLS,
+    recall_tools, trim_whatsapp_results, whatsapp_retry_hint, Remembered,
 };
 use super::taint::{is_history_tainted, sanitize_markup};
 use super::tools::{fallback_tools, handle_tool_call, join_tool_names, parse_and_trace_call};
@@ -142,7 +142,10 @@ impl TurnBrain {
         }
 
         let active_skills = Vec::new();
-        let extra: &[&str] = if used_recall { &RECALL_TOOLS } else { &[] };
+        let extra: &[&str] = match &kept_recall {
+            Some(r) if used_recall => recall_tools(&r.exchange),
+            _ => &[],
+        };
         let offered = fallback_tools(&now, window, &known, &config, extra);
 
         let model_id = host.model_id();

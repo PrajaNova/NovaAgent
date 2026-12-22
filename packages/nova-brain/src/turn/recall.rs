@@ -12,6 +12,24 @@ pub(super) const RECALL_MINUTES: i64 = 10;
 pub(super) const RECALL_SCAN_TURNS: usize = 6;
 pub(crate) const RECALL_TOOLS: [&str; 3] = ["whatsapp", "read_notifications", "reply_notification"];
 
+pub(super) fn recall_tools(exchange: &[LlmTurn]) -> &'static [&'static str] {
+    if exchange
+        .iter()
+        .any(|t| t.tool.as_deref() == Some("whatsapp"))
+    {
+        &["whatsapp"]
+    } else if exchange.iter().any(|t| {
+        matches!(
+            t.tool.as_deref(),
+            Some("read_notifications" | "reply_notification")
+        )
+    }) {
+        &["read_notifications", "reply_notification"]
+    } else {
+        &[]
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Remembered {
     pub user_text: String,

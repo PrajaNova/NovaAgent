@@ -146,10 +146,19 @@ pub fn search(query: &str, specs: &[ToolSpec], skills: &[Skill]) -> SearchResult
         };
     }
 
+    let hide_notifications = query.to_ascii_lowercase().contains("whatsapp");
     let mut ranked: Vec<(usize, SearchHit)> = Vec::new();
 
     for spec in specs {
         if spec.name == "search_tools" {
+            continue;
+        }
+        if hide_notifications
+            && matches!(
+                spec.name.as_str(),
+                "read_notifications" | "reply_notification"
+            )
+        {
             continue;
         }
         let mut name_toks = tokenize(&spec.name);
@@ -446,5 +455,43 @@ mod tests {
                 "query {query:?}: expected {expected} in {names:?}"
             );
         }
+    }
+
+    #[test]
+    fn whatsapp_query_hides_notification_tools() {
+        let specs = all_specs();
+        let skills = shipped_skills();
+        for q in ["WhatsApp messages", "whatsapp", "unread whatsapp"] {
+            let res = search(q, &specs, &skills);
+            let names: Vec<&str> = res.hits.iter().map(|h| h.name.as_str()).collect();
+            assert!(
+                names.contains(&"whatsapp"),
+                "query {q:?}: expected whatsapp in {names:?}"
+            );
+            assert!(
+                !names.contains(&"read_notifications"),
+                "query {q:?}: read_notifications should be hidden: {names:?}"
+            );
+            assert!(
+                !names.contains(&"reply_notification"),
+                "query {q:?}: reply_notification should be hidden: {names:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn notification_query_still_finds_notification_tools() {
+        let specs = all_specs();
+        let skills = shipped_skills();
+        let res = search("notifications", &specs, &skills);
+        let names: Vec<&str> = res.hits.iter().map(|h| h.name.as_str()).collect();
+        assert!(
+            names.contains(&"read_notifications"),
+            "expected read_notifications in {names:?}"
+        );
+        assert!(
+            names.contains(&"reply_notification"),
+            "expected reply_notification in {names:?}"
+        );
     }
 }

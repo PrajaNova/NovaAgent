@@ -88,6 +88,7 @@ Worktree `../NovaAgent-whatsapp-context`, branch `whatsapp-context`, on top of f
 - Task 14: Extracted `can_retry_reply(ctx, state)` in `loop_.rs` to match `finish_no_call`'s exact pre-reply retry condition and hold `StreamState` text into `GenOutput.held` while it is true. When the retry fires, `held` is dropped (not emitted, not added to `state.reply`, `state.emitted` left unchanged); otherwise `flush_held` emits it before handling errors, tool calls, or finishing. Updated `fake_send_claim_gets_correction` to script the fake send claim on the retry reply as well, since the retried first reply is no longer in `state.reply`.
 - Task 15: `prepareUnread` calls `memory.remember(items.first().title, nowMs())` when `items` is non-empty (`NoticeStore.recent` returns newest first). `prepareRead` already remembers `opened.name` for both `read` and `summarize`.
 - Task 16: Added a final `Done` guard in `run_turn` (`loop_.rs`) that emits `state.fallback_text` (when non-blank) or `COULDNT` whenever `!state.emitted || state.reply.trim().is_empty()` before sending `TurnEvent::Done` (using `emit_text` + `emitted = true` so an earlier empty `state.say` doesn't prepend a blank newline), and changed `finish_no_call` to use `state.say` so `state.emitted` is set there too (keeping `NO_ANSWER` for double-empty plain chat with no tool run). Note: in `nova-brain`, neither held `"Hi"` → retry → `search_tools` → empty nor shown `"Hi"` + `search_tools` → empty ended silently (they already emitted `fallback_text` and `"Hi"` respectively); the guard guarantees every `Done` path (including a final tool returning empty text) emits text.
+- Task 17: Added `recall_tools(exchange)` in `recall.rs` (returning `&["whatsapp"]`, `&["read_notifications", "reply_notification"]`, or `&[]`) while keeping `RECALL_TOOLS` for `prompts.rs`. Updated the two existing WhatsApp recall assertions in `turn/mod.rs` (`follow_up_sees_last_whatsapp_exchange` and `memory_survives_hello`) to expect `["search_tools", "get_time", "whatsapp"]`.
 
 ---
 
@@ -206,3 +207,15 @@ Also seen: a turn (22:18, input not from the test) whose model output was "Hi" t
 - If a turn ends with `Done` and no text was said (no tool result shown, nothing streamed), say `COULDNT` (or the last tool result if there was one). Find where the 22:18 turn ended silently and fix that path.
 - Test: `turn_after_search_with_no_answer_says_something` (fake LLM: "Hi" held or shown, then `search_tools`, then an empty reply → the turn's text is not empty).
 - Commit `brain: a turn never ends silently`.
+
+## Fix round 9 (phone test 2026-12-22 22:36, no cards)
+
+"any new WhatsApp messages?": `search_tools("WhatsApp messages")` → the model picked `read_notifications(app=WhatsApp)` instead of `whatsapp(unread)`; then "reply to that saying got it" → `reply_notification(id=1)`, which still asks, so the card timed out and nothing was sent. The general notification tools compete with `whatsapp` and the 2B picks either.
+
+### Task 17: For WhatsApp, offer only the whatsapp tool
+
+- `search_tools.rs`: when the query contains "whatsapp" (case-insensitive), leave `read_notifications` and `reply_notification` out of the results (they stay for every other app and for queries without "whatsapp").
+- `recall.rs`: when the remembered exchange's tool is `whatsapp`, offer only `whatsapp` (plus the always-offered `search_tools` and `get_time`); keep `read_notifications`/`reply_notification` only when the remembered tool was one of those.
+- `whatsapp` description: `… reply to the newest WhatsApp message, or list unread chats (new messages). …` (add "(new messages)").
+- Tests: `whatsapp_query_hides_notification_tools`, `notification_query_still_finds_notification_tools` ("notifications" → both found), `whatsapp_recall_offers_only_whatsapp`.
+- Commit `brain: for WhatsApp, offer only the whatsapp tool`.
