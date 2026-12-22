@@ -522,7 +522,7 @@ impl TurnListener for TracingListener {
             TurnEvent::ReplyTainted => {
                 self.rec.tainted.store(true, Ordering::Release);
             }
-            TurnEvent::Status { .. } | TurnEvent::Done => {}
+            TurnEvent::Status { .. } | TurnEvent::Stats { .. } | TurnEvent::Done => {}
         }
         self.inner.on_event(event);
     }

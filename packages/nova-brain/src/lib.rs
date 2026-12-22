@@ -3,6 +3,7 @@ pub mod fact_finder;
 pub mod llm;
 pub mod native_tools;
 pub mod prompts;
+pub mod reply_stats;
 pub mod search_tools;
 pub mod skills;
 pub mod think_filter;

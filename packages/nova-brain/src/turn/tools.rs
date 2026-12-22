@@ -330,7 +330,7 @@ fn execute_validated_call(
                 tool: Some(sanitize_markup(&call.tool)),
             });
             let reply = if action == "summarize" {
-                summarize_whatsapp(ctx, &r.text)?
+                summarize_whatsapp(ctx, state, &r.text)?
             } else {
                 r.text
             };
@@ -407,8 +407,10 @@ const SUMMARIZE_WHATSAPP_SYSTEM: &str =
 const SUMMARIZE_MAX_TOKENS: i32 = 160;
 const SUMMARIZE_TEMPERATURE: f64 = 0.3;
 
-fn summarize_whatsapp(ctx: &TurnCtx<'_>, messages: &str) -> Option<String> {
-    let sink = std::sync::Arc::new(super::CollectSink::default());
+fn summarize_whatsapp(ctx: &TurnCtx<'_>, state: &TurnState, messages: &str) -> Option<String> {
+    let sink = std::sync::Arc::new(super::CollectSink::with_stats(std::sync::Arc::clone(
+        &state.stats,
+    )));
     let req = LlmRequest {
         system: Some(SUMMARIZE_WHATSAPP_SYSTEM.to_string()),
         history: Vec::new(),

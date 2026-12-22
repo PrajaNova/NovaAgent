@@ -960,6 +960,9 @@ impl From<nova_types::TurnEvent> for TurnEvent {
             nova_types::TurnEvent::Status { text } => Self::Status { text },
             nova_types::TurnEvent::TextDelta { text } => Self::TextDelta { text },
             nova_types::TurnEvent::ReplyTainted => Self::ReplyTainted,
+            nova_types::TurnEvent::Stats { .. } => {
+                unreachable!("Stats is filtered in ListenerAdapter until Task 3")
+            }
             nova_types::TurnEvent::Done => Self::Done,
             nova_types::TurnEvent::Failed {
                 message,
@@ -1164,6 +1167,9 @@ struct ListenerAdapter(Arc<dyn TurnListener>);
 
 impl nova_ports::TurnListener for ListenerAdapter {
     fn on_event(&self, event: nova_types::TurnEvent) {
+        if matches!(event, nova_types::TurnEvent::Stats { .. }) {
+            return;
+        }
         self.0.on_event(event.into());
     }
 }

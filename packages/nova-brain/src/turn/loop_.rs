@@ -4,7 +4,8 @@ use std::sync::{Arc, Mutex};
 use nova_policy::{classify_tool, policy_key, taints_turn, ToolClass};
 use nova_ports::{LlmEngine, PhoneHost, TokenSink, TurnListener};
 use nova_types::{
-    ChatTurn, LlmError, LlmRequest, LlmRole, LlmTurn, TurnAction, TurnEvent, TurnSource,
+    ChatTurn, GenStats, LlmError, LlmRequest, LlmRole, LlmTurn, ReplyStats, TurnAction, TurnEvent,
+    TurnSource,
 };
 
 use crate::prompts;
@@ -184,6 +185,7 @@ impl TurnBrain {
             turns: Vec::new(),
             reply: String::new(),
             completed: Vec::new(),
+            stats: Arc::new(Mutex::new(ReplyStats::default())),
             final_event: None,
         };
         let ctx = TurnCtx {
@@ -305,6 +307,12 @@ impl TurnBrain {
                 *self.recall.lock().unwrap_or_else(|e| e.into_inner()) = next_recall;
             }
             if let Some(ev) = state.final_event {
+                if matches!(ev, TurnEvent::Done) {
+                    let stats = *state.stats.lock().unwrap_or_else(|e| e.into_inner());
+                    if stats.rounds > 0 {
+                        listener.on_event(TurnEvent::Stats { stats });
+                    }
+                }
                 listener.on_event(ev);
             }
         }
@@ -444,6 +452,7 @@ fn run_generation(ctx: &TurnCtx<'_>, state: &mut TurnState) -> Option<GenOutput>
 
     let sink = Arc::new(StreamSink {
         state: Arc::clone(&stream_state),
+        stats: Arc::clone(&state.stats),
         cancel: Arc::clone(ctx.cancel),
     });
     let req = build_request(ctx, state, &state.turns);
@@ -727,6 +736,7 @@ impl StreamState {
 
 struct StreamSink {
     state: Arc<Mutex<StreamState>>,
+    stats: Arc<Mutex<ReplyStats>>,
     cancel: Arc<AtomicBool>,
 }
 
@@ -744,6 +754,17 @@ impl TokenSink for StreamSink {
         let f = st.fake_results.feed(&t);
         let c = st.calls.feed(&f);
         st.show(&c);
+    }
+
+    fn on_stats(&self, stats: GenStats) {
+        if self.cancel.load(Ordering::Acquire) {
+            return;
+        }
+        let mut guard = match self.stats.lock() {
+            Ok(g) => g,
+            Err(e) => e.into_inner(),
+        };
+        guard.add(stats);
     }
 }
 
