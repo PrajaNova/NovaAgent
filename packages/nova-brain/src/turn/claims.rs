@@ -20,6 +20,12 @@ pub(super) fn claims_sent(reply: &str) -> bool {
     claim.is_match(&unquoted)
 }
 
+pub(super) fn asks_to_send(input: &str) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| Regex::new(r"(?i)\b(send|reply|text|tell|forward)\b").unwrap());
+    re.is_match(input)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -47,5 +53,18 @@ mod tests {
         assert!(!claims_sent("Got it"));
         assert!(!claims_sent("Which chat should I send it to?"));
         assert!(!claims_sent(NOT_SENT));
+    }
+
+    #[test]
+    fn asks_to_send_words() {
+        assert!(asks_to_send("send another one saying test 2"));
+        assert!(asks_to_send("reply to that saying got it"));
+        assert!(asks_to_send("tell him I'm late"));
+        assert!(asks_to_send("text Mom hello"));
+        assert!(asks_to_send("forward this to Rahul"));
+        assert!(!asks_to_send("summarize that chat"));
+        assert!(!asks_to_send("what did he say"));
+        assert!(!asks_to_send("hello"));
+        assert!(!asks_to_send("summarize my messages"));
     }
 }

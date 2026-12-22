@@ -11,7 +11,7 @@ use crate::prompts;
 use crate::think_filter::ThinkFilter;
 use crate::tool_call_parser::ToolCallFilter;
 
-use super::claims::{claims_sent, NOT_SENT};
+use super::claims::{asks_to_send, claims_sent, NOT_SENT};
 use super::history::{clean, estimated_prompt_tokens, fit, recent, refit_turns};
 use super::recall::{
     insert_into, is_follow_up, is_fresh, is_whatsapp_call, Remembered, RECALL_TOOLS,
@@ -230,7 +230,8 @@ impl TurnBrain {
                     .completed
                     .iter()
                     .any(|(c, _)| classify_tool(&c.tool) == Some(ToolClass::Outward));
-                let fake_claim = !sent_something && claims_sent(&state.reply);
+                let fake_claim =
+                    !sent_something && asks_to_send(&input) && claims_sent(&state.reply);
                 if fake_claim {
                     state.say(&ctx, NOT_SENT);
                 }

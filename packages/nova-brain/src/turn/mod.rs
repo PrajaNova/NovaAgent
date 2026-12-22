@@ -2440,4 +2440,28 @@ mod tests {
             .iter()
             .any(|t| t.tool.as_deref() == Some("send_whatsapp")));
     }
+
+    #[test]
+    fn summary_mentioning_sent_gets_no_correction() {
+        let brain = TurnBrain::new();
+        let host = FakeHost::new(vec![]);
+        let llm = ScriptedLlm::new(vec![Ok(vec!["I confirmed the message was sent.".into()])]);
+        let listener = Arc::new(CollectListener::default());
+
+        brain.run_turn(
+            1,
+            "summarize that chat".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let events = listener.events.lock().unwrap();
+        let text = text_of(&events);
+        assert_eq!(text, "I confirmed the message was sent.");
+        assert!(!text.contains(claims::NOT_SENT));
+    }
 }
