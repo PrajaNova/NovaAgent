@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::OnceLock;
 
-use nova_policy::taints_turn;
+use nova_policy::{policy_key, taints_turn};
 use nova_types::{
     LlmRequest, LlmRole, LlmTurn, Skill, ToolCall, ToolOutcome, ToolSpec, TurnEvent, TurnSource,
 };
@@ -30,7 +30,19 @@ pub(super) fn parse_and_trace_call(
     call_body: Option<&str>,
 ) -> Option<ToolCall> {
     let parsed_call = parsed_call
-        .map(|c| normalize_model_call(c, ctx.input, ctx.config))
+        .map(|c| {
+            let before = (c.tool == "whatsapp")
+                .then(|| c.args.get("contact").cloned())
+                .flatten();
+            let normalized = normalize_model_call(c, ctx.input, ctx.config);
+            if let Some(dropped) = before {
+                if !normalized.args.contains_key("contact") {
+                    ctx.host
+                        .trace(format!("turn={} contact_dropped={dropped}", ctx.turn_id));
+                }
+            }
+            normalized
+        })
         .map(|c| when_args::normalize_when(&c, &ctx.config.specs, ctx.now));
 
     if let Some(body) = call_body {
@@ -78,6 +90,7 @@ pub(super) fn handle_tool_call(
         }
     }
 
+    let call = tool_registry::normalize(&ctx.config.specs, &call);
     let rejection = if let Some(inv) = tool_registry::validate(&ctx.config.specs, &call) {
         Some(format!("Error: {inv}"))
     } else if !state.active_skills.is_empty()
@@ -202,13 +215,28 @@ fn execute_validated_call(
             query,
             join_tool_names(&state.offered)
         ));
-        state.fallback_text = Some(res.text.clone());
-        return Some(res.text);
+        let text = if ctx.known.front_app.is_empty() {
+            res.text
+        } else {
+            format!(
+                "{}\nThe app in front is {}. To tap, type, scroll or search in it, call use_app with app={} and task=<what the user asked>.",
+                res.text, ctx.known.front_app, ctx.known.front_app
+            )
+        };
+        state.fallback_text = Some(text.clone());
+        state.completed.push((call.clone(), text.clone()));
+        return Some(text);
+    }
+    if call.tool == "get_time" {
+        check_permission(ctx, state, call)?;
+        state.ran_tool = true;
+        let text = format!("It is {}.", prompts::format_time(ctx.now));
+        state.completed.push((call.clone(), text.clone()));
+        return Some(text);
     }
 
     let confirm = check_permission(ctx, state, call)?;
-    let normalized = tool_registry::normalize(&ctx.config.specs, call);
-    let r = ctx.host.run_step(ctx.turn_id, normalized, confirm);
+    let r = ctx.host.run_step(ctx.turn_id, call.clone(), confirm);
     if ctx.cancel.load(Ordering::Acquire) {
         return None;
     }
@@ -219,6 +247,7 @@ fn execute_validated_call(
         state.final_event = Some(TurnEvent::Done);
         return None;
     }
+    state.completed.push((call.clone(), r.text.clone()));
 
     if call.tool == "use_app" && !r.is_error {
         if let (Some(app), Some(goal)) = (call.args.get("app"), call.args.get("task")) {
@@ -237,8 +266,39 @@ fn execute_validated_call(
         }
     }
 
-    if taints_turn(&call.tool) {
+    let key = policy_key(&call.tool, call.args.get("action").map(String::as_str));
+    if taints_turn(&key) {
         state.mark_tainted(ctx);
+    }
+    if call.tool == "whatsapp" && !r.is_error {
+        let action = call
+            .args
+            .get("action")
+            .map(|a| a.trim().to_ascii_lowercase())
+            .unwrap_or_default();
+        if matches!(
+            action.as_str(),
+            "send" | "read" | "reply" | "unread" | "summarize"
+        ) {
+            state.exchange.push(LlmTurn {
+                role: LlmRole::Model,
+                text: replay_call(call),
+                tool: None,
+            });
+            state.exchange.push(LlmTurn {
+                role: LlmRole::User,
+                text: cap(&r.text, result_limit(&call.tool, ctx.opts.context_tokens)),
+                tool: Some(sanitize_markup(&call.tool)),
+            });
+            let reply = if action == "summarize" {
+                summarize_whatsapp(ctx, &r.text)?
+            } else {
+                r.text
+            };
+            state.say(ctx, &reply);
+            state.final_event = Some(TurnEvent::Done);
+            return None;
+        }
     }
     if matches!(call.tool.as_str(), "search_youtube" | "play_youtube") {
         state.say(ctx, &r.text);
@@ -297,6 +357,44 @@ fn execute_validated_call(
     })
 }
 
+const SUMMARIZE_WHATSAPP_SYSTEM: &str =
+    "Summarize this WhatsApp chat for the user in two or three short sentences. \"You\" is the user. Use only these messages.";
+const SUMMARIZE_MAX_TOKENS: i32 = 160;
+const SUMMARIZE_TEMPERATURE: f64 = 0.3;
+
+fn summarize_whatsapp(ctx: &TurnCtx<'_>, messages: &str) -> Option<String> {
+    let sink = std::sync::Arc::new(super::CollectSink::default());
+    let req = LlmRequest {
+        system: Some(SUMMARIZE_WHATSAPP_SYSTEM.to_string()),
+        history: Vec::new(),
+        user: sanitize_markup(messages),
+        max_tokens: SUMMARIZE_MAX_TOKENS,
+        stop: Vec::new(),
+        temperature: SUMMARIZE_TEMPERATURE,
+        tools: Vec::new(),
+        user_tool: None,
+        images: Vec::new(),
+        thinking_tokens: 0,
+    };
+    let res = ctx.llm.generate(req, sink.clone());
+    if ctx.cancel.load(Ordering::Acquire) {
+        return None;
+    }
+    let fallback = || messages.lines().next().unwrap_or(messages).to_string();
+    if res.is_err() {
+        return Some(fallback());
+    }
+    let raw = sink.take();
+    let mut filter = crate::think_filter::ThinkFilter::new("<think>", "</think>", true);
+    let cleaned = format!("{}{}", filter.feed(&raw), filter.flush());
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        Some(fallback())
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
 fn normalize_model_call(mut call: ToolCall, input: &str, config: &TurnConfig) -> ToolCall {
     let known_tool = config.specs.iter().any(|s| s.name == call.tool);
     if !known_tool && config.skills.iter().any(|s| s.id == call.tool) {
@@ -306,6 +404,14 @@ fn normalize_model_call(mut call: ToolCall, input: &str, config: &TurnConfig) ->
             tool: "skill_read".to_string(),
             args,
         };
+    }
+    if call.tool == "whatsapp" {
+        if let Some(contact) = call.args.get("contact") {
+            if !contact.trim().is_empty() && !contact_in_input(contact, input) {
+                call.args.remove("contact");
+            }
+        }
+        return call;
     }
     if call.tool == "use_app" {
         if let Some(app) = call.args.get("app") {
@@ -322,6 +428,23 @@ fn normalize_model_call(mut call: ToolCall, input: &str, config: &TurnConfig) ->
         }
     }
     call
+}
+
+fn contact_in_input(contact: &str, input: &str) -> bool {
+    let lower_input = input.to_lowercase();
+    if contact
+        .split_whitespace()
+        .filter(|w| w.chars().count() >= 3)
+        .any(|w| lower_input.contains(&w.to_lowercase()))
+    {
+        return true;
+    }
+    let contact_digits: String = contact.chars().filter(char::is_ascii_digit).collect();
+    if contact_digits.len() >= 8 {
+        let input_digits: String = input.chars().filter(char::is_ascii_digit).collect();
+        return input_digits.contains(&contact_digits[contact_digits.len() - 8..]);
+    }
+    false
 }
 
 fn schedule_trigger_re() -> &'static Regex {
@@ -375,13 +498,12 @@ pub(super) fn fallback_tools(
     window: i32,
     known: &Known,
     config: &TurnConfig,
+    extra: &[&str],
 ) -> Vec<ToolSpec> {
-    let mut specs: Vec<ToolSpec> = config
-        .specs
-        .iter()
-        .find(|s| s.name == "search_tools")
-        .cloned()
+    let mut specs: Vec<ToolSpec> = ["search_tools", "get_time"]
         .into_iter()
+        .chain(extra.iter().copied())
+        .filter_map(|name| config.specs.iter().find(|s| s.name == name).cloned())
         .collect();
     while !specs.is_empty() && !fits_with(now, &specs, &[], window, known, config) {
         specs.pop();
@@ -408,7 +530,7 @@ fn fits_with(
             matches!(config.source, TurnSource::Voice | TurnSource::Bubble),
         )),
         history: Vec::new(),
-        user: prompts::user_with_time(now, ""),
+        user: String::new(),
         max_tokens: config.max_tokens,
         stop: Vec::new(),
         temperature: 0.7,

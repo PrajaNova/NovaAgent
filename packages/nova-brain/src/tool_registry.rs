@@ -27,7 +27,7 @@ pub fn validate(specs: &[ToolSpec], call: &ToolCall) -> Option<String> {
     None
 }
 
-/// Normalizes enum parameter values (trimmed and lowercased) for a known tool.
+/// Drops blank optional parameters and normalizes enum values (trimmed and lowercased) for a known tool.
 pub fn normalize(specs: &[ToolSpec], call: &ToolCall) -> ToolCall {
     let Some(spec) = specs.iter().find(|s| s.name == call.tool) else {
         return call.clone();
@@ -35,17 +35,17 @@ pub fn normalize(specs: &[ToolSpec], call: &ToolCall) -> ToolCall {
     let args = call
         .args
         .iter()
-        .map(|(k, v)| {
-            let is_enum = spec
-                .params
-                .iter()
-                .any(|p| p.name == *k && p.param_type == ParamType::Enum);
-            let normalized = if is_enum {
+        .filter_map(|(k, v)| {
+            let param = spec.params.iter().find(|p| p.name == *k);
+            if param.is_some_and(|p| !p.required) && v.trim().is_empty() {
+                return None;
+            }
+            let normalized = if param.is_some_and(|p| p.param_type == ParamType::Enum) {
                 v.trim().to_lowercase()
             } else {
                 v.clone()
             };
-            (k.clone(), normalized)
+            Some((k.clone(), normalized))
         })
         .collect();
     ToolCall {
@@ -278,6 +278,30 @@ mod tests {
         let specs = all_specs();
         let n = normalize(&specs, &call("media", &[("action", "PAUSE")]));
         assert_eq!(n.args.get("action").map(String::as_str), Some("pause"));
+    }
+
+    #[test]
+    fn blank_optional_param_is_dropped() {
+        let specs = all_specs();
+        let n = normalize(
+            &specs,
+            &call(
+                "whatsapp",
+                &[("action", "send"), ("contact", "  "), ("text", "hi")],
+            ),
+        );
+        assert!(!n.args.contains_key("contact"));
+        assert_eq!(validate(&specs, &n), None);
+    }
+
+    #[test]
+    fn blank_required_param_still_fails() {
+        let specs = all_specs();
+        let n = normalize(&specs, &call("note", &[("text", "  ")]));
+        assert_eq!(
+            validate(&specs, &n),
+            Some("Parameter 'text' is empty".to_string())
+        );
     }
 
     #[test]

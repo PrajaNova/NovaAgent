@@ -15,6 +15,10 @@ Goal: Gemma 4 E2B operating the apps on the phone.
 | 34 | [Skill builder, hero routing, and edge-case learning](34-skill-builder-and-learning.md) | **draft** | user-authored playbooks, 2-tier routing, learn from corrections, prepare-and-ask triage |
 | 35 | [Native tool calling with llama.cpp](35-native-tool-calling.md) | **built** | the model's tool calls were dropped; llama.cpp parses them natively |
 | 36 | [Prompt reuse, stable system prompt, tool keywords](36-prompt-reuse.md) | **built** | stop re-reading the whole prompt on every model call |
+| 37 | [Today's date in the system prompt, `get_time` tool](37-date-and-get-time.md) | **built** | stop the model answering the `Now:` line instead of the user |
+| 38 | [WhatsApp that remembers the chat](38-whatsapp-context.md) | **built** | follow-ups without repeating the chat, newest-first reads, no fake send claims, 60 s confirm |
+| 39 | [App tools: one WhatsApp tool, the code does the work](39-app-tools.md) | **built** | send, read, summarize, reply and unread; the model only fills in parameters; WhatsApp send and reply run without asking for now |
+| 40 | [Send safety](40-send-safety.md) | planned | bring back a safe check for WhatsApp sends (undo window, per-contact allow, ...) |
 | 41 | [NovaAgent for macOS (SwiftUI on the Rust core)](41-mac-app.md) | **built** (Mac test pending) | native Mac app sharing the Rust core, policy, and stores |
 | 11 | [Action gate and untrusted tags](11-risk-gate-and-untrusted-tags.md) | partly built | before the loop is used for real |
 | 18 | [Hand back to the user](18-hand-back-to-user.md) | with 03 | logins, OTPs, payments |

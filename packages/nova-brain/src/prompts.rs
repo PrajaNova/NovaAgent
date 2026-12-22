@@ -5,7 +5,7 @@ pub const HOSTED_LINE: &str =
     "You run on a server the user connected; your tools act on this phone.";
 
 const SEARCH_TOOLS_HINT: &str =
-    "To do anything on the phone or get live information, call search_tools first with 1 to 3 keywords, then call the tool it finds. Never guess a tool name. Answer plain questions, maths and small talk directly with no tool. One tool at a time. Never say an action is done until its tool result says so.";
+    "To do anything on the phone or get live information, call search_tools first with 1 to 3 keywords, then call the tool it finds. You can send and read WhatsApp, SMS and email messages and use the phone's apps through these tools: never say you can't. For the current time, call get_time. Never guess a tool name. Answer plain questions, maths and small talk directly with no tool. One tool at a time. Never say an action is done until its tool result says so.";
 
 const WITH_TOOLS: &str =
     "When a tool below can do what the user asks, call it right away. Don't ask what they mean, don't \
@@ -75,44 +75,49 @@ pub fn task_input_with_reads(request: &str, reads: &str) -> String {
     )
 }
 
-/// Formats an ISO local datetime (`yyyy-MM-ddTHH:mm...`) as `"EEEE d MMMM yyyy, HH:mm"` in English.
-fn format_when(now_iso: &str) -> String {
+const DAYS: [&str; 7] = [
+    "Sunday",
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+];
+const MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+
+fn format_date_parts(y: i32, m: u32, d: u32) -> String {
+    let dow = day_of_week(y, m, d);
+    format!("{} {} {} {:04}", DAYS[dow], d, MONTHS[(m - 1) as usize], y)
+}
+
+/// Formats an ISO local datetime (`yyyy-MM-ddTHH:mm...`) as `"EEEE d MMMM yyyy"` in English.
+fn format_date(now_iso: &str) -> String {
+    let Some((y, m, d, _, _)) = parse_iso_local_datetime(now_iso) else {
+        return String::new();
+    };
+    format_date_parts(y, m, d)
+}
+
+/// Formats an ISO local datetime (`yyyy-MM-ddTHH:mm...`) as `"HH:mm on EEEE d MMMM yyyy"` in English.
+pub fn format_time(now_iso: &str) -> String {
     let Some((y, m, d, hh, mm)) = parse_iso_local_datetime(now_iso) else {
         return now_iso.to_string();
     };
-    const DAYS: [&str; 7] = [
-        "Sunday",
-        "Monday",
-        "Tuesday",
-        "Wednesday",
-        "Thursday",
-        "Friday",
-        "Saturday",
-    ];
-    const MONTHS: [&str; 12] = [
-        "January",
-        "February",
-        "March",
-        "April",
-        "May",
-        "June",
-        "July",
-        "August",
-        "September",
-        "October",
-        "November",
-        "December",
-    ];
-    let dow = day_of_week(y, m, d);
-    format!(
-        "{} {} {} {:04}, {:02}:{:02}",
-        DAYS[dow],
-        d,
-        MONTHS[(m - 1) as usize],
-        y,
-        hh,
-        mm
-    )
+    format!("{:02}:{:02} on {}", hh, mm, format_date_parts(y, m, d))
 }
 
 pub(crate) fn parse_iso_local_datetime(s: &str) -> Option<(i32, u32, u32, u32, u32)> {
@@ -140,15 +145,10 @@ pub(crate) fn day_of_week(y: i32, m: u32, d: u32) -> usize {
     ((y + y / 4 - y / 100 + y / 400 + T[(m - 1) as usize] + d as i32).rem_euclid(7)) as usize
 }
 
-/// Formats the current time before the user's message so the system prompt stays stable across turns.
-pub fn user_with_time(now_iso: &str, input: &str) -> String {
-    format!("Now: {}.\n\n{input}", format_when(now_iso))
-}
-
-/// Chat system prompt. The time lives in [`user_with_time`] so this stays stable across turns;
+/// Chat system prompt. Today's date is included so this stays stable within a day;
 /// facts stay here so the model doesn't mistake them for the user telling it new facts.
 pub fn system(
-    _now_iso: &str,
+    now_iso: &str,
     tools: &[ToolSpec],
     _skills: &[Skill],
     active: &[Skill],
@@ -156,14 +156,24 @@ pub fn system(
     summary: &str,
     voice: bool,
 ) -> String {
-    let only_search = tools.len() == 1 && tools[0].name == "search_tools";
+    let only_search = tools.iter().any(|t| t.name == "search_tools")
+        && tools.iter().all(|t| {
+            matches!(t.name.as_str(), "search_tools" | "get_time")
+                || crate::turn::RECALL_TOOLS.contains(&t.name.as_str())
+        });
     let mode = if tools.is_empty() || only_search {
         SEARCH_TOOLS_HINT.to_string()
     } else {
         WITH_TOOLS.to_string()
     };
+    let date = format_date(now_iso);
+    let date_sentence = if date.is_empty() {
+        String::new()
+    } else {
+        format!(" Today is {date}.")
+    };
     let mut chat = format!(
-        "You are NovaAgent, the assistant built into this Android phone's home screen. {PHONE_LINE}\n\
+        "You are NovaAgent, the assistant built into this Android phone's home screen. {PHONE_LINE}{date_sentence}\n\
 Keep answers short: one to three sentences unless the user asks for more. Use plain text.\n\
 Always reply in English, even if the user writes in another language.\n\
 {mode}\n\
@@ -335,11 +345,53 @@ mod tests {
         );
         assert!(p.contains("likes tea"), "{p}");
         assert!(!p.contains("Now:"), "{p}");
+        assert!(!p.contains("10:00"), "{p}");
     }
 
     #[test]
-    fn user_with_time_formats_line() {
-        let got = user_with_time(NOW, "hi");
-        assert_eq!(got, "Now: Tuesday 15 December 2026, 10:00.\n\nhi");
+    fn system_has_today_date() {
+        let p = system(NOW, &[], &[], &[], "", "", false);
+        assert!(p.contains("Today is Tuesday 15 December 2026."), "{p}");
+    }
+
+    #[test]
+    fn system_prompt_same_within_a_day() {
+        let morning = system("2026-12-15T10:00:00", &[], &[], &[], "", "", false);
+        let night = system("2026-12-15T23:59:00", &[], &[], &[], "", "", false);
+        assert_eq!(morning, night);
+    }
+
+    #[test]
+    fn system_prompt_changes_next_day() {
+        let late = system("2026-12-15T23:59", &[], &[], &[], "", "", false);
+        let next = system("2026-12-16T00:00", &[], &[], &[], "", "", false);
+        assert_ne!(late, next);
+    }
+
+    #[test]
+    fn search_hint_kept_with_get_time() {
+        let p = system(
+            NOW,
+            &[spec("search_tools"), spec("get_time")],
+            &[],
+            &[],
+            "",
+            "",
+            false,
+        );
+        assert!(p.contains(SEARCH_TOOLS_HINT), "{p}");
+        assert!(!p.contains(WITH_TOOLS), "{p}");
+    }
+
+    #[test]
+    fn bad_now_gives_no_date_line() {
+        let p = system("garbage", &[], &[], &[], "", "", false);
+        assert!(!p.contains("Today is"), "{p}");
+    }
+
+    #[test]
+    fn search_hint_says_apps_are_reachable() {
+        let p = system(NOW, &[spec("search_tools")], &[], &[], "", "", false);
+        assert!(p.contains("never say you can't"), "{p}");
     }
 }

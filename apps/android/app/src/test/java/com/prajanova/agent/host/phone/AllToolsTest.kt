@@ -1,5 +1,6 @@
 package com.prajanova.agent.host.phone
 
+import com.prajanova.agent.core.CoreHolder
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -18,8 +19,13 @@ class AllToolsTest {
     }
 
     @Test
+    fun everyRustToolSpecIsInAllTools() {
+        assertEquals(CoreHolder.allToolSpecs().map { it.name }.toSet(), ALL_TOOLS.map { it.spec.name }.toSet())
+    }
+
+    @Test
     fun theAlwaysOfferedToolsAreCore() {
-        assertEquals(setOf("open_app", "set_alarm", "set_timer", "search_tools", "skill_read"), ALL_TOOLS.filter { it.core }.map { it.spec.name }.toSet())
+        assertEquals(setOf("open_app", "set_alarm", "set_timer", "search_tools", "get_time", "skill_read"), ALL_TOOLS.filter { it.core }.map { it.spec.name }.toSet())
     }
 
     @Test

@@ -466,7 +466,7 @@ pub fn all_specs() -> Vec<ToolSpec> {
         ),
         spec(
             "reply_notification",
-            "Reply to a message notification (use the id from read_notifications) without opening the app.",
+            "Reply to a notification by its id from read_notifications. For \"reply to that\", use the newest id. The user confirms first.",
             vec![
                 int_p("id", "Notification id from read_notifications", true),
                 str_p("text", "The reply", true),
@@ -520,22 +520,22 @@ pub fn all_specs() -> Vec<ToolSpec> {
             false,
         ),
         spec(
-            "read_whatsapp_chat",
-            "Open a WhatsApp chat with a person or group by name and read its last messages.",
-            vec![str_p(
-                "chat",
-                "Chat name; leave out to read the chat open on screen",
-                false,
-            )],
-            false,
-            false,
-        ),
-        spec(
-            "send_whatsapp",
-            "Send a WhatsApp message to a person or group by name. The user confirms first.",
+            "whatsapp",
+            "WhatsApp: send a message, read or summarize a chat, reply to the newest WhatsApp message, or list unread chats (new messages). Put the name the user said in contact.",
             vec![
-                str_p("chat", "Person or group name", true),
-                str_p("text", "Message text", true),
+                enum_p(
+                    "action",
+                    "What to do",
+                    &["send", "read", "summarize", "reply", "unread"],
+                    true,
+                ),
+                str_p(
+                    "contact",
+                    "Name or phone number the user said. Leave empty only if the user named no one, e.g. \"send another one\"",
+                    false,
+                ),
+                str_p("text", "Message text for send or reply", false),
+                int_p("count", "How many messages, 1-10", false),
             ],
             false,
             false,
@@ -544,6 +544,13 @@ pub fn all_specs() -> Vec<ToolSpec> {
             "search_tools",
             "Find the tool for anything the phone can do: timer, alarm, message, call, settings, flashlight, volume, notes, calendar, files, apps, maps, web, weather, news. Call this first with 1 to 3 keywords, then call the tool it returns.",
             vec![str_p("query", "1 to 3 keywords", true)],
+            false,
+            false,
+        ),
+        spec(
+            "get_time",
+            "Get the current time and date.",
+            vec![],
             false,
             false,
         ),
@@ -569,12 +576,42 @@ mod tests {
     fn every_spec_is_in_policy_table_and_vice_versa() {
         let specs = all_specs();
         let spec_names: HashSet<&str> = specs.iter().map(|s| s.name.as_str()).collect();
-        let policy_names: HashSet<&str> = TOOL_TABLE.iter().map(|(name, _)| *name).collect();
+        let policy_names: HashSet<&str> = TOOL_TABLE
+            .iter()
+            .map(|(name, _)| *name)
+            .filter(|name| !name.contains('.'))
+            .collect();
 
         assert_eq!(spec_names.len(), specs.len(), "duplicate tool spec names");
         assert_eq!(
             spec_names, policy_names,
             "tool_specs::all_specs() and nova_policy::TOOL_TABLE must match"
         );
+    }
+
+    #[test]
+    fn whatsapp_descriptions_carry_follow_up_rules() {
+        let specs = all_specs();
+        let desc = |name: &str| {
+            specs
+                .iter()
+                .find(|s| s.name == name)
+                .unwrap_or_else(|| panic!("missing spec {name}"))
+                .description
+                .as_str()
+        };
+        assert!(desc("whatsapp").contains("Put the name the user said in contact."));
+        let contact_desc = specs
+            .iter()
+            .find(|s| s.name == "whatsapp")
+            .unwrap()
+            .params
+            .iter()
+            .find(|p| p.name == "contact")
+            .unwrap()
+            .description
+            .as_str();
+        assert!(contact_desc.contains("\"send another one\""));
+        assert!(desc("reply_notification").contains("reply to that"));
     }
 }

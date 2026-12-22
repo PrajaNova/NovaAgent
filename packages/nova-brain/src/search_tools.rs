@@ -54,14 +54,21 @@ const KEYWORDS: &[(&str, &[&str])] = &[
     ("search_youtube", &["video", "watch", "channel", "clip"]),
     ("play_youtube", &["watch", "stream", "video", "start"]),
     (
-        "read_whatsapp_chat",
-        &["whatsapp", "history", "unread", "chat"],
+        "whatsapp",
+        &[
+            "whatsapp",
+            "message",
+            "reply",
+            "unread",
+            "chat",
+            "summarize",
+        ],
     ),
-    ("send_whatsapp", &["whatsapp", "ping", "chat", "text"]),
     (
         "skill_read",
         &["guide", "steps", "instructions", "playbook"],
     ),
+    ("get_time", &["time", "clock", "date", "day"]),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -139,10 +146,19 @@ pub fn search(query: &str, specs: &[ToolSpec], skills: &[Skill]) -> SearchResult
         };
     }
 
+    let hide_notifications = query.to_ascii_lowercase().contains("whatsapp");
     let mut ranked: Vec<(usize, SearchHit)> = Vec::new();
 
     for spec in specs {
         if spec.name == "search_tools" {
+            continue;
+        }
+        if hide_notifications
+            && matches!(
+                spec.name.as_str(),
+                "read_notifications" | "reply_notification"
+            )
+        {
             continue;
         }
         let mut name_toks = tokenize(&spec.name);
@@ -270,7 +286,22 @@ mod tests {
         let wa = search("send a whatsapp message", &specs, &skills);
         let wa_names: Vec<&str> = wa.hits.iter().map(|h| h.name.as_str()).collect();
         assert!(wa.hits.len() <= MAX_HITS);
-        assert!(wa_names.contains(&"send_whatsapp"), "{wa_names:?}");
+        assert!(wa_names.contains(&"whatsapp"), "{wa_names:?}");
+        for kw in [
+            "whatsapp",
+            "message",
+            "reply",
+            "unread",
+            "chat",
+            "summarize",
+        ] {
+            let res = search(kw, &specs, &skills);
+            let names: Vec<&str> = res.hits.iter().map(|h| h.name.as_str()).collect();
+            assert!(
+                names.contains(&"whatsapp"),
+                "query {kw:?} should find whatsapp: {names:?}"
+            );
+        }
         assert!(
             wa_names.contains(&"message") || wa_names.contains(&"whatsapp"),
             "{wa_names:?}"
@@ -399,6 +430,14 @@ mod tests {
     }
 
     #[test]
+    fn time_query_finds_get_time() {
+        let specs = all_specs();
+        let res = search("time", &specs, &[]);
+        let names: Vec<&str> = res.hits.iter().map(|h| h.name.as_str()).collect();
+        assert!(names.contains(&"get_time"), "{names:?}");
+    }
+
+    #[test]
     fn everyday_words_find_tools() {
         let specs = all_specs();
         let cases = [
@@ -416,5 +455,43 @@ mod tests {
                 "query {query:?}: expected {expected} in {names:?}"
             );
         }
+    }
+
+    #[test]
+    fn whatsapp_query_hides_notification_tools() {
+        let specs = all_specs();
+        let skills = shipped_skills();
+        for q in ["WhatsApp messages", "whatsapp", "unread whatsapp"] {
+            let res = search(q, &specs, &skills);
+            let names: Vec<&str> = res.hits.iter().map(|h| h.name.as_str()).collect();
+            assert!(
+                names.contains(&"whatsapp"),
+                "query {q:?}: expected whatsapp in {names:?}"
+            );
+            assert!(
+                !names.contains(&"read_notifications"),
+                "query {q:?}: read_notifications should be hidden: {names:?}"
+            );
+            assert!(
+                !names.contains(&"reply_notification"),
+                "query {q:?}: reply_notification should be hidden: {names:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn notification_query_still_finds_notification_tools() {
+        let specs = all_specs();
+        let skills = shipped_skills();
+        let res = search("notifications", &specs, &skills);
+        let names: Vec<&str> = res.hits.iter().map(|h| h.name.as_str()).collect();
+        assert!(
+            names.contains(&"read_notifications"),
+            "expected read_notifications in {names:?}"
+        );
+        assert!(
+            names.contains(&"reply_notification"),
+            "expected reply_notification in {names:?}"
+        );
     }
 }
