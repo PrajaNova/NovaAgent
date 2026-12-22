@@ -3,10 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 pub use nova_ports::SlotHost;
-use nova_ports::{
-    ChatFormat, GenOptions, LlmEngine, LoadOptions, ModelRuntime, Prompt, Reply, RuntimeInfo,
-    TokenSink,
-};
+use nova_ports::{GenOptions, LlmEngine, LoadOptions, ModelRuntime, RuntimeInfo, TokenSink};
 use nova_types::{
     EvictReason, LlmError, LlmOptions, LlmRequest, MemoryRefusal, ModelMemorySpec, SlotState,
 };
@@ -34,60 +31,6 @@ pub fn gen_options(req: &LlmRequest) -> GenOptions {
         top_k: 20,
         top_p: 0.8,
         stop: req.stop.clone(),
-    }
-}
-
-fn plain_prompt(req: &LlmRequest) -> String {
-    let mut out = String::new();
-    if let Some(sys) = req.system.as_deref().filter(|s| !s.is_empty()) {
-        out.push_str(sys);
-        out.push_str("\n\n");
-    }
-    for turn in &req.history {
-        out.push_str(&turn.text);
-        out.push('\n');
-    }
-    out.push_str(&req.user);
-    out
-}
-
-/// Minimal pass-through [`ChatFormat`] used when no model-family format is wired in.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct PassThroughFormat;
-
-impl ChatFormat for PassThroughFormat {
-    fn id(&self) -> &'static str {
-        "pass-through"
-    }
-
-    fn render(&self, req: &LlmRequest) -> Prompt {
-        Prompt {
-            text: plain_prompt(req),
-            stop: req.stop.clone(),
-        }
-    }
-
-    fn parse(&self, raw: &str) -> Reply {
-        let mut think = crate::think_filter::ThinkFilter::new("<think>", "</think>", true);
-        let mut fake_results = crate::think_filter::ThinkFilter::tool_responses();
-        let mut calls =
-            crate::tool_call_parser::ToolCallFilter::new("<tool_call>", "</tool_call>", true);
-        let mut t = think.feed(raw);
-        t.push_str(&think.flush());
-        let mut f = fake_results.feed(&t);
-        f.push_str(&fake_results.flush());
-        let mut text = calls.feed(&f);
-        text.push_str(&calls.flush());
-        let tool_calls = calls
-            .call()
-            .and_then(crate::tool_call_parser::parse)
-            .into_iter()
-            .collect();
-        Reply {
-            text,
-            thinking: String::new(),
-            tool_calls,
-        }
     }
 }
 
@@ -199,7 +142,6 @@ struct SlotInner {
     timer_token: u64,
     reload_requested: bool,
     load_opts: LoadOptions,
-    format: Arc<dyn ChatFormat>,
     loaded_file: Option<String>,
     first_reply_pending: bool,
     state: SlotState,
@@ -243,7 +185,6 @@ impl ModelSlot {
                 timer_token: 0,
                 reload_requested: false,
                 load_opts: load_options(&LlmOptions::default()),
-                format: Arc::new(PassThroughFormat),
                 loaded_file: None,
                 first_reply_pending: false,
                 state: SlotState::Unloaded,
@@ -255,11 +196,6 @@ impl ModelSlot {
     pub fn set_load_options(&self, opts: LoadOptions) {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner.load_opts = opts;
-    }
-
-    pub fn set_format(&self, format: Arc<dyn ChatFormat>) {
-        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        inner.format = format;
     }
 
     pub fn info(&self) -> Option<RuntimeInfo> {

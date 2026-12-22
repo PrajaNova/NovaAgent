@@ -108,31 +108,6 @@ pub trait ModelRuntime: Send + Sync {
     fn unload(&self);
 }
 
-/// Rendered prompt text and stop sequences produced by a [`ChatFormat`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Prompt {
-    pub text: String,
-    pub stop: Vec<String>,
-}
-
-/// Parsed model output separated into visible text, thinking, and tool calls.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Reply {
-    pub text: String,
-    pub thinking: String,
-    pub tool_calls: Vec<ToolCall>,
-}
-
-/// Model-family-specific chat template renderer and output parser.
-pub trait ChatFormat: Send + Sync {
-    /// Stable identifier for this format (e.g. `"qwen3.5"`).
-    fn id(&self) -> &'static str;
-    /// Renders an [`LlmRequest`] into prompt text and stop sequences.
-    fn render(&self, req: &LlmRequest) -> Prompt;
-    /// Parses raw model output into visible text, thinking, and tool calls.
-    fn parse(&self, raw: &str) -> Reply;
-}
-
 /// Source for probing and installing LLM model files.
 pub trait ModelSource: Send + Sync {
     /// Returns the file's size from a HEAD request (redirects followed), or `None` if unavailable.

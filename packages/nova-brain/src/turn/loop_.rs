@@ -22,13 +22,7 @@ use super::{
 
 impl TurnBrain {
     pub fn new() -> Self {
-        Self {
-            format: Arc::new(crate::llm::PassThroughFormat),
-        }
-    }
-
-    pub fn with_format(format: Arc<dyn nova_ports::ChatFormat>) -> Self {
-        Self { format }
+        Self
     }
 
     pub fn should_skip_summary(&self, turn: &ChatTurn) -> bool {
@@ -159,7 +153,6 @@ impl TurnBrain {
             holds_attachment,
             host,
             llm,
-            format: self.format.as_ref(),
             listener: &listener,
             cancel: &cancel,
         };
@@ -336,7 +329,7 @@ fn run_generation(ctx: &TurnCtx<'_>, state: &mut TurnState) -> Option<GenOutput>
             st.show(&c);
             let c = st.calls.flush();
             st.show(&c);
-            ctx.format.parse(&st.raw).tool_calls.into_iter().next()
+            st.calls.call().and_then(crate::tool_wire::parse_call)
         } else {
             None
         };

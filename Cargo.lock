@@ -462,15 +462,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "format-qwen"
-version = "0.1.0"
-dependencies = [
- "nova-ports",
- "nova-types",
- "serde_json",
-]
-
-[[package]]
 name = "fs-err"
 version = "3.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -958,7 +949,6 @@ dependencies = [
 name = "nova-ffi"
 version = "0.1.0"
 dependencies = [
- "format-qwen",
  "nova-brain",
  "nova-net",
  "nova-policy",

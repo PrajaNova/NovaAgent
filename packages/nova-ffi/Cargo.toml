@@ -24,7 +24,6 @@ nova-ports = { path = "../nova-ports" }
 nova-brain = { path = "../nova-brain" }
 nova-store = { path = "../nova-store" }
 nova-net = { path = "../nova-net" }
-format-qwen = { path = "../format-qwen" }
 runtime-fake = { path = "../runtime-fake" }
 runtime-hosted = { path = "../runtime-hosted" }
 runtime-llamacpp = { path = "../runtime-llamacpp", optional = true }

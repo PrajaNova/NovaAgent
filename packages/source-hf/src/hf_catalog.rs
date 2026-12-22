@@ -14,9 +14,7 @@ const CATALOG_URL: &str = "https://huggingface.co/api/models?filter=gguf&sort=do
 const TIMEOUT_SECS: u64 = 20;
 const MAX_LANGUAGES: usize = 6;
 
-/// Architectures that have a matching `ChatFormat` adapter (today: `format-qwen`).
-/// An architecture belongs in this list only when a `ChatFormat` adapter exists for it,
-/// so adding a model family later means adding one format crate and one entry here.
+/// Architectures whose GGUF chat template llama.cpp's `common` chat code supports and that were checked on the phone.
 pub const SUPPORTED_ARCHITECTURES: &[&str] = &["qwen35", "qwen3"];
 
 static SPLIT_SHARD_RE: LazyLock<Regex> =

@@ -11,7 +11,6 @@ members = [
     "packages/nova-layers",
     "packages/runtime-hosted",
     "packages/source-hf",
-    "packages/format-qwen",
     "packages/runtime-llamacpp",
     "packages/runtime-fake",
 ]

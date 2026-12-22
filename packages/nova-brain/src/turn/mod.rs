@@ -1,7 +1,7 @@
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
-pub use nova_ports::{ChatFormat, LlmEngine, PhoneHost, TokenSink, TurnListener};
+pub use nova_ports::{LlmEngine, PhoneHost, TokenSink, TurnListener};
 pub use nova_types::KnownContext;
 use nova_types::{LlmError, LlmOptions, LlmTurn, Skill, ToolCall, ToolSpec, TurnEvent, TurnSource};
 
@@ -120,10 +120,8 @@ impl Default for TurnConfig {
     }
 }
 
-/// Stateless per-brain turn runner parameterized by a [`ChatFormat`].
-pub struct TurnBrain {
-    pub(super) format: Arc<dyn ChatFormat>,
-}
+/// Stateless per-brain turn runner.
+pub struct TurnBrain;
 
 impl Default for TurnBrain {
     fn default() -> Self {
@@ -178,7 +176,6 @@ pub(super) struct TurnCtx<'a> {
     pub(super) holds_attachment: bool,
     pub(super) host: &'a dyn PhoneHost,
     pub(super) llm: &'a dyn LlmEngine,
-    pub(super) format: &'a dyn ChatFormat,
     pub(super) listener: &'a Arc<dyn TurnListener>,
     pub(super) cancel: &'a Arc<AtomicBool>,
 }
@@ -1682,7 +1679,6 @@ mod tests {
         let llm = ScriptedLlm::new(vec![]);
         let listener: Arc<dyn TurnListener> = Arc::new(CollectListener::default());
         let cancel = Arc::new(AtomicBool::new(false));
-        let format = crate::llm::PassThroughFormat;
         let ctx = TurnCtx {
             turn_id: 1,
             input: "widget",
@@ -1694,7 +1690,6 @@ mod tests {
             holds_attachment: false,
             host: &host,
             llm: &llm,
-            format: &format,
             listener: &listener,
             cancel: &cancel,
         };
@@ -1721,71 +1716,5 @@ mod tests {
         super::tools::add_offered_tools(&ctx, &mut state, &["small_widget", "huge_widget"]);
         let names: Vec<&str> = state.offered.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, vec!["search_tools", "small_widget"]);
-    }
-
-    #[test]
-    fn turn_parses_through_chat_format() {
-        struct FakeFormat {
-            parsed: Mutex<Vec<String>>,
-        }
-        impl ChatFormat for FakeFormat {
-            fn id(&self) -> &'static str {
-                "fake"
-            }
-            fn render(&self, req: &LlmRequest) -> nova_ports::Prompt {
-                nova_ports::Prompt {
-                    text: req.user.clone(),
-                    stop: req.stop.clone(),
-                }
-            }
-            fn parse(&self, raw: &str) -> nova_ports::Reply {
-                self.parsed.lock().unwrap().push(raw.to_string());
-                nova_ports::Reply {
-                    text: raw.to_string(),
-                    thinking: String::new(),
-                    tool_calls: if raw.contains("CUSTOM_CALL") {
-                        vec![ToolCall {
-                            tool: "open_app".into(),
-                            args: [("name".into(), "Clock".into())].into_iter().collect(),
-                        }]
-                    } else {
-                        vec![]
-                    },
-                }
-            }
-        }
-
-        let fmt = Arc::new(FakeFormat {
-            parsed: Mutex::new(Vec::new()),
-        });
-        let brain = TurnBrain::with_format(Arc::clone(&fmt) as Arc<dyn ChatFormat>);
-        let llm = ScriptedLlm::new(vec![
-            Ok(vec!["CUSTOM_CALL".into()]),
-            Ok(vec!["Opened.".into()]),
-        ]);
-        let host = FakeHost::new(vec![ToolResult {
-            text: "ok".into(),
-            is_error: false,
-            ..Default::default()
-        }]);
-        let listener = Arc::new(CollectListener::default());
-
-        brain.run_turn(
-            1,
-            "open clock".into(),
-            vec![],
-            test_config(),
-            &host,
-            &llm,
-            Arc::clone(&listener) as Arc<dyn TurnListener>,
-            Arc::new(AtomicBool::new(false)),
-        );
-
-        assert_eq!(
-            *fmt.parsed.lock().unwrap(),
-            vec!["CUSTOM_CALL".to_string(), "Opened.".to_string()]
-        );
-        assert_eq!(host.step_calls.lock().unwrap().len(), 1);
-        assert_eq!(host.step_calls.lock().unwrap()[0].0.tool, "open_app");
     }
 }

@@ -1184,7 +1184,6 @@ impl ModelSlot {
             foreground,
             background_unload_ms,
         );
-        inner.set_format(compose::build_format());
         Arc::new(Self { inner })
     }
 
@@ -1284,7 +1283,7 @@ impl TurnBrain {
     #[uniffi::constructor]
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
-            inner: nova_brain::turn::TurnBrain::with_format(compose::build_format()),
+            inner: nova_brain::turn::TurnBrain::new(),
         })
     }
 
