@@ -12,7 +12,6 @@ use crate::prompts;
 use crate::router;
 use crate::skills;
 use crate::tool_registry;
-use crate::tool_wire;
 use crate::when_args;
 
 use super::confirm::{cancelled_tool_reply, check_permission};
@@ -25,9 +24,12 @@ use super::{
     SMALL_CONTEXT, TOO_MANY_STEPS,
 };
 
-pub(super) fn parse_and_trace_call(ctx: &TurnCtx<'_>, call_body: Option<&str>) -> Option<ToolCall> {
-    let parsed_call = call_body
-        .and_then(tool_wire::parse_call)
+pub(super) fn parse_and_trace_call(
+    ctx: &TurnCtx<'_>,
+    parsed_call: Option<ToolCall>,
+    call_body: Option<&str>,
+) -> Option<ToolCall> {
+    let parsed_call = parsed_call
         .map(|c| normalize_model_call(c, ctx.input, ctx.config))
         .map(|c| when_args::normalize_when(&c, &ctx.config.specs, ctx.now));
 

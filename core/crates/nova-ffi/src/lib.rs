@@ -1215,14 +1215,14 @@ impl ModelSlot {
         foreground: bool,
         background_unload_ms: u64,
     ) -> Arc<Self> {
-        Arc::new(Self {
-            inner: nova_brain::llm::ModelSlot::new(
-                compose::build_runtime(),
-                Arc::new(SlotHostAdapter(host)),
-                foreground,
-                background_unload_ms,
-            ),
-        })
+        let inner = nova_brain::llm::ModelSlot::new(
+            compose::build_runtime(),
+            Arc::new(SlotHostAdapter(host)),
+            foreground,
+            background_unload_ms,
+        );
+        inner.set_format(compose::build_format());
+        Arc::new(Self { inner })
     }
 
     pub fn state(&self) -> SlotState {
@@ -1321,7 +1321,7 @@ impl TurnBrain {
     #[uniffi::constructor]
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
-            inner: nova_brain::turn::TurnBrain::new(),
+            inner: nova_brain::turn::TurnBrain::with_format(compose::build_format()),
         })
     }
 

@@ -2,7 +2,10 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
-use nova_ports::{GenOptions, LlmEngine, LoadOptions, ModelRuntime, RuntimeInfo, TokenSink};
+use nova_ports::{
+    ChatFormat, GenOptions, LlmEngine, LoadOptions, ModelRuntime, Prompt, Reply, RuntimeInfo,
+    TokenSink,
+};
 pub use nova_ports::{ModelEngine, SlotHost};
 use nova_types::{
     EvictReason, LlmError, LlmOptions, LlmRequest, MemoryRefusal, ModelMemorySpec, SlotState,
@@ -46,6 +49,46 @@ fn plain_prompt(req: &LlmRequest) -> String {
     }
     out.push_str(&req.user);
     out
+}
+
+/// Minimal pass-through [`ChatFormat`] used when no model-family format is wired in.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct PassThroughFormat;
+
+impl ChatFormat for PassThroughFormat {
+    fn id(&self) -> &'static str {
+        "pass-through"
+    }
+
+    fn render(&self, req: &LlmRequest) -> Prompt {
+        Prompt {
+            text: plain_prompt(req),
+            stop: req.stop.clone(),
+        }
+    }
+
+    fn parse(&self, raw: &str) -> Reply {
+        let mut think = crate::think_filter::ThinkFilter::new("<think>", "</think>", true);
+        let mut fake_results = crate::think_filter::ThinkFilter::tool_responses();
+        let mut calls =
+            crate::tool_call_parser::ToolCallFilter::new("<tool_call>", "</tool_call>", true);
+        let mut t = think.feed(raw);
+        t.push_str(&think.flush());
+        let mut f = fake_results.feed(&t);
+        f.push_str(&fake_results.flush());
+        let mut text = calls.feed(&f);
+        text.push_str(&calls.flush());
+        let tool_calls = calls
+            .call()
+            .and_then(crate::tool_call_parser::parse)
+            .into_iter()
+            .collect();
+        Reply {
+            text,
+            thinking: String::new(),
+            tool_calls,
+        }
+    }
 }
 
 /// Memory estimate in bytes for loading `model` with `file_bytes` and `context_tokens`.
@@ -156,6 +199,7 @@ struct SlotInner {
     timer_token: u64,
     reload_requested: bool,
     load_opts: LoadOptions,
+    format: Arc<dyn ChatFormat>,
     loaded_file: Option<String>,
     first_reply_pending: bool,
     state: SlotState,
@@ -199,6 +243,7 @@ impl ModelSlot {
                 timer_token: 0,
                 reload_requested: false,
                 load_opts: load_options(&LlmOptions::default()),
+                format: Arc::new(PassThroughFormat),
                 loaded_file: None,
                 first_reply_pending: false,
                 state: SlotState::Unloaded,
@@ -210,6 +255,11 @@ impl ModelSlot {
     pub fn set_load_options(&self, opts: LoadOptions) {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner.load_opts = opts;
+    }
+
+    pub fn set_format(&self, format: Arc<dyn ChatFormat>) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.format = format;
     }
 
     pub fn info(&self) -> Option<RuntimeInfo> {
@@ -342,9 +392,17 @@ impl ModelSlot {
                 inner: Arc::clone(&sink),
                 emitted: Arc::clone(&emitted),
             });
-            let prompt = plain_prompt(&req);
-            let opts = gen_options(&req, req.stop.clone());
-            let gen_res = self.runtime.generate(gen_id, &prompt, opts, tracking_sink);
+            let format = self
+                .inner
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .format
+                .clone();
+            let rendered = format.render(&req);
+            let opts = gen_options(&req, rendered.stop);
+            let gen_res = self
+                .runtime
+                .generate(gen_id, &rendered.text, opts, tracking_sink);
             self.release();
 
             let did_emit = emitted.load(Ordering::Acquire);
@@ -1155,5 +1213,43 @@ mod tests {
         let err = slot.generate(req(vec!["/a.jpg"]), sink, None).unwrap_err();
         assert_eq!(err, LlmError::NoVision);
         assert_eq!(runtime.load_count(), 0);
+    }
+
+    #[test]
+    fn slot_renders_through_chat_format() {
+        struct FakeFormat;
+        impl ChatFormat for FakeFormat {
+            fn id(&self) -> &'static str {
+                "fake"
+            }
+            fn render(&self, req: &LlmRequest) -> Prompt {
+                Prompt {
+                    text: format!("<<{}>>", req.user),
+                    stop: vec!["<STOP>".into()],
+                }
+            }
+            fn parse(&self, raw: &str) -> Reply {
+                PassThroughFormat.parse(raw)
+            }
+        }
+
+        let runtime = Arc::new(FakeRuntime::new());
+        runtime.push_reply("ok");
+        let host = FakeHost::new(Some("/m.gguf"));
+        let slot = ModelSlot::new(
+            Arc::clone(&runtime) as Arc<dyn ModelRuntime>,
+            Arc::clone(&host) as Arc<dyn SlotHost>,
+            true,
+            BACKGROUND_UNLOAD_MS,
+        );
+        slot.set_format(Arc::new(FakeFormat));
+        let sink = Arc::new(CollectSink::default());
+        slot.generate(req(vec![]), sink, None).unwrap();
+
+        assert!(runtime.calls().iter().any(|c| matches!(
+            c,
+            FakeCall::Generate { prompt, opts, .. }
+                if prompt == "<<hi>>" && opts.stop == vec!["<STOP>".to_string()]
+        )));
     }
 }

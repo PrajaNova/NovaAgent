@@ -26,7 +26,13 @@ use super::{
 
 impl TurnBrain {
     pub fn new() -> Self {
-        Self
+        Self {
+            format: Arc::new(crate::llm::PassThroughFormat),
+        }
+    }
+
+    pub fn with_format(format: Arc<dyn nova_ports::ChatFormat>) -> Self {
+        Self { format }
     }
 
     pub fn should_skip_summary(&self, turn: &ChatTurn) -> bool {
@@ -219,6 +225,7 @@ impl TurnBrain {
             holds_attachment,
             host,
             llm,
+            format: self.format.as_ref(),
             listener: &listener,
             cancel: &cancel,
         };
@@ -251,7 +258,9 @@ impl TurnBrain {
                 }
                 continue;
             }
-            if let Some(call) = parse_and_trace_call(&ctx, gen.call_body.as_deref()) {
+            if let Some(call) =
+                parse_and_trace_call(&ctx, gen.parsed_call, gen.call_body.as_deref())
+            {
                 if !handle_tool_call(&ctx, &mut state, call, gen.shown) {
                     break;
                 }
@@ -373,12 +382,12 @@ fn run_generation(ctx: &TurnCtx<'_>, state: &mut TurnState) -> Option<GenOutput>
         Err(e) => (Some(e), false),
     };
 
-    let (shown, call_body) = {
+    let (shown, parsed_call, call_body) = {
         let mut st = match stream_state.lock() {
             Ok(g) => g,
             Err(e) => e.into_inner(),
         };
-        if error.is_none() {
+        let parsed_call = if error.is_none() {
             ctx.host.trace(format!(
                 "turn={} raw={}",
                 ctx.turn_id,
@@ -393,13 +402,17 @@ fn run_generation(ctx: &TurnCtx<'_>, state: &mut TurnState) -> Option<GenOutput>
             st.show(&c);
             let c = st.calls.flush();
             st.show(&c);
-        }
+            ctx.format.parse(&st.raw).tool_calls.into_iter().next()
+        } else {
+            None
+        };
         state.emitted = st.emitted;
-        (st.shown, st.calls.call().map(str::to_string))
+        (st.shown, parsed_call, st.calls.call().map(str::to_string))
     };
 
     Some(GenOutput {
         shown,
+        parsed_call,
         call_body,
         tool_parse_failed,
         error,

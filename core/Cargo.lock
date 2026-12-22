@@ -952,6 +952,7 @@ dependencies = [
 name = "nova-ffi"
 version = "0.1.0"
 dependencies = [
+ "format-qwen",
  "nova-brain",
  "nova-net",
  "nova-policy",

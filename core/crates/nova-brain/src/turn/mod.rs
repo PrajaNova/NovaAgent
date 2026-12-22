@@ -1,9 +1,9 @@
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
-pub use nova_ports::{LlmEngine, PhoneHost, TokenSink, TurnListener};
+pub use nova_ports::{ChatFormat, LlmEngine, PhoneHost, TokenSink, TurnListener};
 pub use nova_types::KnownContext;
-use nova_types::{LlmError, LlmOptions, LlmTurn, Skill, ToolSpec, TurnEvent, TurnSource};
+use nova_types::{LlmError, LlmOptions, LlmTurn, Skill, ToolCall, ToolSpec, TurnEvent, TurnSource};
 
 mod confirm;
 mod history;
@@ -120,9 +120,16 @@ impl Default for TurnConfig {
     }
 }
 
-/// Stateless per-brain turn runner.
-#[derive(Default)]
-pub struct TurnBrain;
+/// Stateless per-brain turn runner parameterized by a [`ChatFormat`].
+pub struct TurnBrain {
+    pub(super) format: Arc<dyn ChatFormat>,
+}
+
+impl Default for TurnBrain {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 pub(super) struct TurnState {
     pub(super) trimmed: bool,
@@ -171,12 +178,14 @@ pub(super) struct TurnCtx<'a> {
     pub(super) holds_attachment: bool,
     pub(super) host: &'a dyn PhoneHost,
     pub(super) llm: &'a dyn LlmEngine,
+    pub(super) format: &'a dyn ChatFormat,
     pub(super) listener: &'a Arc<dyn TurnListener>,
     pub(super) cancel: &'a Arc<AtomicBool>,
 }
 
 pub(super) struct GenOutput {
     pub(super) shown: bool,
+    pub(super) parsed_call: Option<ToolCall>,
     pub(super) call_body: Option<String>,
     pub(super) tool_parse_failed: bool,
     pub(super) error: Option<LlmError>,
@@ -1816,5 +1825,71 @@ mod tests {
         assert_eq!(reqs[0].temperature, 0.0);
         assert_eq!(reqs[0].max_tokens, crate::router::MAX_ROUTER_TOKENS);
         assert_eq!(reqs[0].thinking_tokens, 0);
+    }
+
+    #[test]
+    fn turn_parses_through_chat_format() {
+        struct FakeFormat {
+            parsed: Mutex<Vec<String>>,
+        }
+        impl ChatFormat for FakeFormat {
+            fn id(&self) -> &'static str {
+                "fake"
+            }
+            fn render(&self, req: &LlmRequest) -> nova_ports::Prompt {
+                nova_ports::Prompt {
+                    text: req.user.clone(),
+                    stop: req.stop.clone(),
+                }
+            }
+            fn parse(&self, raw: &str) -> nova_ports::Reply {
+                self.parsed.lock().unwrap().push(raw.to_string());
+                nova_ports::Reply {
+                    text: raw.to_string(),
+                    thinking: String::new(),
+                    tool_calls: if raw.contains("CUSTOM_CALL") {
+                        vec![ToolCall {
+                            tool: "open_app".into(),
+                            args: [("name".into(), "Clock".into())].into_iter().collect(),
+                        }]
+                    } else {
+                        vec![]
+                    },
+                }
+            }
+        }
+
+        let fmt = Arc::new(FakeFormat {
+            parsed: Mutex::new(Vec::new()),
+        });
+        let brain = TurnBrain::with_format(Arc::clone(&fmt) as Arc<dyn ChatFormat>);
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec!["CUSTOM_CALL".into()]),
+            Ok(vec!["Opened.".into()]),
+        ]);
+        let host = FakeHost::new(vec![ToolResult {
+            text: "ok".into(),
+            is_error: false,
+            ..Default::default()
+        }]);
+        let listener = Arc::new(CollectListener::default());
+
+        brain.run_turn(
+            1,
+            "open clock".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        assert_eq!(
+            *fmt.parsed.lock().unwrap(),
+            vec!["CUSTOM_CALL".to_string(), "Opened.".to_string()]
+        );
+        assert_eq!(host.step_calls.lock().unwrap().len(), 1);
+        assert_eq!(host.step_calls.lock().unwrap()[0].0.tool, "open_app");
     }
 }
