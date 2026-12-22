@@ -209,6 +209,11 @@ class ModelRegistryTest {
         assertEquals(4_000_000_000L, registry.models.first().last().measuredPeakBytes)
     }
 
+    @Test fun peaksMeasuredUnderLiteRtAreIgnored() = runTest {
+        store.edit { it[androidx.datastore.preferences.core.stringPreferencesKey("peaks")] = """{"qwen3_5_4b":5997025280}""" }
+        assertEquals(null, registry.models.first().first { it.id == "qwen3_5_4b" }.measuredPeakBytes)
+    }
+
     @Test fun builtInPeakIsStoredToo() = runTest {
         registry.recordPeak(BuiltInModels.DEFAULT.id, 4_100_000_000L)
         registry.recordPeak(BuiltInModels.DEFAULT.id, 3_900_000_000L)

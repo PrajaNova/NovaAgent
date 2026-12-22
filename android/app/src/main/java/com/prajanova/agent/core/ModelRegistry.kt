@@ -255,7 +255,9 @@ class ModelRegistry(
     companion object {
         private val MODELS = stringPreferencesKey("models")
         private val ACTIVE = stringPreferencesKey("active_id")
-        private val PEAKS = stringPreferencesKey("peaks")
+        // Peaks measured under LiteRT-LM (key "peaks") are wrong for llama.cpp, which uses far less memory,
+        // and one of them could flag the built-in model as too big. A new key makes the old values ignored.
+        private val PEAKS = stringPreferencesKey("peaks_llamacpp")
         private val json = Json { ignoreUnknownKeys = true }
 
         private fun tokenName(id: String) = "hf_token_$id"

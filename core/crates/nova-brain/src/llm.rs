@@ -880,6 +880,19 @@ fn cancelled_error() -> LlmError {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn qwen35_4b_is_not_too_big_on_a_12gb_phone() {
+        // Galaxy S22 Ultra: MemTotal 11,473,784 kB; built-in model, measured 3.5 GB peak.
+        let spec = ModelMemorySpec {
+            name: "Qwen3.5 4B".into(),
+            memory_bytes: Some(3_900_000_000),
+            measured_peak_bytes: None,
+            measured_vision_peak_bytes: None,
+            min_total_ram_gb: Some(8),
+        };
+        assert!(!likely_too_big(&spec, 2_583_221_408, 11_473_784 * 1024));
+    }
+
     use super::*;
     use runtime_fake::{FakeCall, FakeRuntime};
     use std::sync::atomic::AtomicUsize;
