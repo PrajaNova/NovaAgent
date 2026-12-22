@@ -13,7 +13,9 @@ use crate::tool_call_parser::ToolCallFilter;
 
 use super::claims::{claims_sent, NOT_SENT};
 use super::history::{clean, estimated_prompt_tokens, fit, recent, refit_turns};
-use super::recall::{insert_into, is_fresh, is_whatsapp_call, Remembered, RECALL_TOOLS};
+use super::recall::{
+    insert_into, is_follow_up, is_fresh, is_whatsapp_call, Remembered, RECALL_TOOLS,
+};
 use super::taint::{is_history_tainted, sanitize_markup};
 use super::tools::{fallback_tools, handle_tool_call, join_tool_names, parse_and_trace_call};
 use super::{
@@ -91,20 +93,22 @@ impl TurnBrain {
         let unsummarised = raw_known.unsummarised;
         let base_turns = recent(&unsummarised, max_turns);
         let stored_recall = self.recall.lock().unwrap_or_else(|e| e.into_inner()).take();
-        let (recalled, start_turns) = match stored_recall {
+        let (kept_recall, used_recall, start_turns) = match stored_recall {
             Some(r) if !history.is_empty() && is_fresh(&r, &now) => {
                 match insert_into(&base_turns, &r) {
-                    Some(with_exchange) => (Some(r), with_exchange),
-                    None => (None, base_turns),
+                    Some(with_exchange) if is_follow_up(&input) => (Some(r), true, with_exchange),
+                    Some(_) => (Some(r), false, base_turns),
+                    None => (None, false, base_turns),
                 }
             }
-            _ => (None, base_turns),
+            _ => (None, false, base_turns),
         };
-        let recall_tainted = recalled.as_ref().is_some_and(|r| {
-            r.exchange
-                .iter()
-                .any(|t| t.tool.as_deref().is_some_and(taints_turn))
-        });
+        let recall_tainted = used_recall
+            && kept_recall.as_ref().is_some_and(|r| {
+                r.exchange
+                    .iter()
+                    .any(|t| t.tool.as_deref().is_some_and(taints_turn))
+            });
         let tainted = config.initial_tainted || is_history_tainted(&unsummarised) || recall_tainted;
 
         if cancel.load(Ordering::Acquire) {
@@ -132,11 +136,7 @@ impl TurnBrain {
         }
 
         let active_skills = Vec::new();
-        let extra: &[&str] = if recalled.is_some() {
-            &RECALL_TOOLS
-        } else {
-            &[]
-        };
+        let extra: &[&str] = if used_recall { &RECALL_TOOLS } else { &[] };
         let offered = fallback_tools(&now, window, &known, &config, extra);
 
         let model_id = host.model_id();
@@ -234,15 +234,19 @@ impl TurnBrain {
                 if fake_claim {
                     state.say(&ctx, NOT_SENT);
                 }
-                let is_helper =
-                    |tool: &str| matches!(tool, "search_tools" | "get_time" | "skill_read");
+                let is_helper = |tool: &str| {
+                    matches!(
+                        tool,
+                        "search_tools" | "get_time" | "skill_read" | "read_screen" | "open_app"
+                    )
+                };
                 let has_whatsapp = state.completed.iter().any(|(c, r)| is_whatsapp_call(c, r));
                 let has_other = state
                     .completed
                     .iter()
                     .any(|(c, r)| !is_whatsapp_call(c, r) && !is_helper(&c.tool));
                 let next_recall = if fake_claim {
-                    recalled
+                    kept_recall
                 } else if has_whatsapp && !has_other {
                     Some(Remembered {
                         user_text: input.clone(),
@@ -253,7 +257,7 @@ impl TurnBrain {
                 } else if has_other {
                     None
                 } else {
-                    recalled
+                    kept_recall
                 };
                 *self.recall.lock().unwrap_or_else(|e| e.into_inner()) = next_recall;
             }

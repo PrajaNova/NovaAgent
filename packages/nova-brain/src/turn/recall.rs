@@ -1,4 +1,7 @@
+use std::sync::OnceLock;
+
 use nova_types::{LlmRole, LlmTurn, ToolCall};
+use regex::Regex;
 
 use crate::prompts::parse_iso_local_datetime;
 
@@ -56,6 +59,17 @@ pub(super) fn minutes_between(from_iso: &str, to_iso: &str) -> Option<i64> {
 
 pub(super) fn is_fresh(r: &Remembered, now_iso: &str) -> bool {
     matches!(minutes_between(&r.at, now_iso), Some(m) if (0..RECALL_MINUTES).contains(&m))
+}
+
+pub(super) fn is_follow_up(input: &str) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)\b(another|again|him|her|he|she|they|them|that|this|it|reply|replied|said|say|says|chat|message|messages|whatsapp|summarize|summarise|summary|last|send|read)\b",
+        )
+        .unwrap()
+    });
+    re.is_match(input)
 }
 
 pub(super) fn insert_into(history: &[LlmTurn], r: &Remembered) -> Option<Vec<LlmTurn>> {
@@ -235,5 +249,16 @@ mod tests {
             at: "2026-12-22T16:17".into(),
         };
         assert_eq!(insert_into(&history, &r), None);
+    }
+
+    #[test]
+    fn is_follow_up_words() {
+        assert!(is_follow_up("send another one saying test 2"));
+        assert!(is_follow_up("what did he say"));
+        assert!(is_follow_up("summarize that chat"));
+        assert!(is_follow_up("reply to that saying got it"));
+        assert!(!is_follow_up("hello"));
+        assert!(!is_follow_up("what's the time"));
+        assert!(!is_follow_up("set a timer for 2 minutes"));
     }
 }
