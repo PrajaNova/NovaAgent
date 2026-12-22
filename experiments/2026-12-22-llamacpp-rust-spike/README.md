@@ -12,6 +12,16 @@ Tried `llama-cpp-2 = "0.1.161"` first, and it **does** build for `aarch64-linux-
 - With `android-static-stdcxx`, the produced binary is ~9.4 MB and its only `NEEDED` libraries are `libOpenCL.so`, `libdl.so`, `libm.so`, and `libc.so` (no `libc++_shared.so` needed).
 - OpenCL backend registration (`ggml_backend_opencl_reg`) and `clGetPlatformIDs` are present in the arm64 binary.
 
+### Stage A check: Adreno binary kernels in `llama-cpp-sys-2` `0.1.161`
+
+Rebuilt with `GGML_OPENCL_USE_ADRENO_BIN_KERNELS=ON` and `GGML_OPENCL_ADRENO_BIN_KERNELS_FETCH=ON` (after `cargo clean -p llama-cpp-sys-2 --target aarch64-linux-android --release`). Results from `target/aarch64-linux-android/release/build/llama-cpp-sys-2/*/out/build/CMakeCache.txt` and `build.ninja`:
+
+- `GGML_OPENCL_USE_ADRENO_BIN_KERNELS:UNINITIALIZED=ON` — not declared as a CMake `option()` in `ggml/CMakeLists.txt`, but `ggml/src/ggml-opencl/CMakeLists.txt` checks `if (GGML_OPENCL_USE_ADRENO_BIN_KERNELS)` and adds `-DGGML_OPENCL_USE_ADRENO_BIN_KERNELS`. Confirmed via `build.ninja` and `strings target/aarch64-linux-android/release/probe` (`libadreno-opencl-kernels.so`, `ggml_opencl: loaded bin kernel library %s`), so this `probe` binary will `dlopen("libadreno-opencl-kernels.so")` from `LD_LIBRARY_PATH` at runtime.
+- `GGML_OPENCL_ADRENO_BIN_KERNELS_FETCH:UNINITIALIZED=ON` — **does not exist** in the bundled `0.6.0-dev` ggml (silently ignored). **No `libadreno-opencl-kernels.so` was produced** by this build.
+- The bundled `0.6.0-dev` OpenCL backend also has fewer binary-kernel call sites (18 vs 34 in `8fc9d4a`, which adds `_a7` Adreno 7xx variants and newer OpenCL kernels).
+
+Because `GGML_OPENCL_ADRENO_BIN_KERNELS_FETCH` does not exist in the bundled ggml (and no `libadreno-opencl-kernels.so` was produced), proceed to Stage B (`../2026-12-22-llamacpp-rust-spike-raw/`), which builds directly against `~/bench-llamacpp/llama.cpp` (`8fc9d4a`).
+
 ### Caveats to check during Step 3 (phone test)
 
 - `llama-cpp-sys-2` `0.1.161` bundles llama.cpp `0.6.0-dev`, which is **older** than `~/bench-llamacpp/llama.cpp` commit `8fc9d4a` (`1.2.0-dev`).
@@ -35,9 +45,11 @@ GGML_CPU_KLEIDIAI=ON
 GGML_LLAMAFILE=OFF
 GGML_NATIVE=OFF
 GGML_OPENCL=ON
+GGML_OPENCL_ADRENO_BIN_KERNELS_FETCH=ON
 GGML_OPENCL_EMBED_KERNELS=ON
 GGML_OPENCL_PROFILING=OFF
 GGML_OPENCL_TARGET_VERSION=300
+GGML_OPENCL_USE_ADRENO_BIN_KERNELS=ON
 GGML_OPENCL_USE_ADRENO_KERNELS=ON
 GGML_OPENMP=OFF
 LLAMA_BUILD_COMMON=ON
@@ -59,6 +71,8 @@ export ANDROID_API_LEVEL=28
 export OPENCL_INCLUDE_DIR="$HOME/bench-llamacpp/ocl-prefix/include"
 export OPENCL_LIBRARY="$HOME/bench-llamacpp/ocl-prefix/lib/libOpenCL.so"
 export GGML_CPU_KLEIDIAI=ON
+export GGML_OPENCL_USE_ADRENO_BIN_KERNELS=ON
+export GGML_OPENCL_ADRENO_BIN_KERNELS_FETCH=ON
 export CMAKE_GENERATOR=Ninja
 
 cargo ndk -t arm64-v8a -P 28 build --release
