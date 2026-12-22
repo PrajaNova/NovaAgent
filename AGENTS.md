@@ -24,6 +24,7 @@ The app was called Draco before. The designs still say "Draco": always write "No
 - Never tap Allow, Always or "Do it" in automated tests. Tap Deny or Cancel only.
 - Don't change the default home app or device settings, uninstall apps, or type credentials.
 - Only one agent uses the phone (Galaxy S22 Ultra) at a time. Tell the owner before and after.
+- At night (22:00–08:00 phone time) people are sleeping: no phone test may make the phone ring or speak loudly. No alarm or timer requests ("set a timer", "wake me up"), no calls, no media playing. Use silent requests ("hi", "what is the time", "turn on the torch", "save a note") or test those tools on the Mac. (Owner, 2026-12-22.)
 
 ## Owner decisions
 - **No router** (2026-12-22): the model finds tools with `search_tools` (read-only, runs without asking); there is no routing step. `search_tools` lives in `nova-policy` like every other tool.
