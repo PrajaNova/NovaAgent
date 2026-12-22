@@ -1,0 +1,244 @@
+use nova_types::{LlmRole, LlmTurn, ToolCall};
+
+use crate::prompts::parse_iso_local_datetime;
+
+use super::taint::sanitize_markup;
+
+pub(super) const RECALL_MINUTES: i64 = 10;
+pub(super) const RECALL_SCAN_TURNS: usize = 6;
+#[allow(dead_code)]
+pub(super) const RECALL_TOOLS: [&str; 4] = [
+    "read_whatsapp_chat",
+    "send_whatsapp",
+    "read_notifications",
+    "reply_notification",
+];
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Remembered {
+    pub user_text: String,
+    pub reply_text: String,
+    pub exchange: Vec<LlmTurn>,
+    pub at: String,
+}
+
+#[allow(dead_code)]
+pub(super) fn is_whatsapp_call(call: &ToolCall, result: &str) -> bool {
+    match call.tool.as_str() {
+        "read_whatsapp_chat" | "send_whatsapp" => true,
+        "read_notifications" | "reply_notification" => {
+            let app_matches = call
+                .args
+                .get("app")
+                .is_some_and(|a| a.to_ascii_lowercase().contains("whatsapp"));
+            app_matches || result.to_ascii_lowercase().contains("whatsapp")
+        }
+        _ => false,
+    }
+}
+
+fn days_from_civil(y: i32, m: u32, d: u32) -> i64 {
+    let y = y as i64 - i64::from(m <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let m = m as i64;
+    let d = d as i64;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+#[allow(dead_code)]
+pub(super) fn minutes_between(from_iso: &str, to_iso: &str) -> Option<i64> {
+    let (y1, m1, d1, h1, min1) = parse_iso_local_datetime(from_iso)?;
+    let (y2, m2, d2, h2, min2) = parse_iso_local_datetime(to_iso)?;
+    let t1 = days_from_civil(y1, m1, d1) * 1440 + h1 as i64 * 60 + min1 as i64;
+    let t2 = days_from_civil(y2, m2, d2) * 1440 + h2 as i64 * 60 + min2 as i64;
+    Some(t2 - t1)
+}
+
+#[allow(dead_code)]
+pub(super) fn is_fresh(r: &Remembered, now_iso: &str) -> bool {
+    matches!(minutes_between(&r.at, now_iso), Some(m) if (0..RECALL_MINUTES).contains(&m))
+}
+
+#[allow(dead_code)]
+pub(super) fn insert_into(history: &[LlmTurn], r: &Remembered) -> Option<Vec<LlmTurn>> {
+    if history.len() < 2 {
+        return None;
+    }
+    let user = sanitize_markup(&r.user_text);
+    let reply = sanitize_markup(&r.reply_text);
+    let start = history.len().saturating_sub(RECALL_SCAN_TURNS);
+    let idx = (start..history.len() - 1).rev().find(|&i| {
+        history[i].role == LlmRole::User
+            && history[i].tool.is_none()
+            && history[i].text == user
+            && history[i + 1].role == LlmRole::Model
+            && history[i + 1].tool.is_none()
+            && history[i + 1].text == reply
+    })?;
+    let mut out = Vec::with_capacity(history.len() + r.exchange.len());
+    out.extend_from_slice(&history[..=idx]);
+    out.extend_from_slice(&r.exchange);
+    out.extend_from_slice(&history[idx + 1..]);
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use nova_types::LlmRole;
+
+    use super::*;
+
+    fn call(tool: &str, args: &[(&str, &str)]) -> ToolCall {
+        let mut map = HashMap::new();
+        for (k, v) in args {
+            map.insert((*k).to_string(), (*v).to_string());
+        }
+        ToolCall {
+            tool: tool.to_string(),
+            args: map,
+        }
+    }
+
+    fn turn(role: LlmRole, text: &str, tool: Option<&str>) -> LlmTurn {
+        LlmTurn {
+            role,
+            text: text.to_string(),
+            tool: tool.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn whatsapp_calls_are_recognised() {
+        assert!(is_whatsapp_call(&call("read_whatsapp_chat", &[]), "ok"));
+        assert!(is_whatsapp_call(&call("send_whatsapp", &[]), "ok"));
+        assert!(is_whatsapp_call(
+            &call("read_notifications", &[("app", "WhatsApp")]),
+            ""
+        ));
+        assert!(is_whatsapp_call(
+            &call("read_notifications", &[]),
+            "#2 WhatsApp Business · MAHENDRA BAGHEL: How are you doing"
+        ));
+        assert!(is_whatsapp_call(
+            &call("reply_notification", &[("app", "whatsapp")]),
+            "Sent"
+        ));
+        assert!(is_whatsapp_call(
+            &call("reply_notification", &[]),
+            "Replied on WhatsApp"
+        ));
+        assert!(!is_whatsapp_call(&call("set_timer", &[]), "ok"));
+        assert!(!is_whatsapp_call(
+            &call("read_notifications", &[]),
+            "#1 Gmail · Bob: hi"
+        ));
+    }
+
+    #[test]
+    fn minutes_across_midnight() {
+        assert_eq!(
+            minutes_between("2026-12-31T23:55", "2027-01-01T00:03"),
+            Some(8)
+        );
+        assert_eq!(
+            minutes_between("2026-02-28T23:50", "2026-03-01T00:05"),
+            Some(15)
+        );
+        assert_eq!(
+            minutes_between("2024-02-28T23:50", "2024-03-01T00:05"),
+            Some(1455)
+        );
+        assert_eq!(minutes_between("bad", "2027-01-01T00:03"), None);
+    }
+
+    #[test]
+    fn fresh_for_ten_minutes() {
+        let r = Remembered {
+            user_text: "u".into(),
+            reply_text: "m".into(),
+            exchange: vec![],
+            at: "2026-12-22T16:17".into(),
+        };
+        assert!(is_fresh(&r, "2026-12-22T16:17"));
+        assert!(is_fresh(&r, "2026-12-22T16:26"));
+        assert!(!is_fresh(&r, "2026-12-22T16:27"));
+        assert!(!is_fresh(&r, "2026-12-22T16:10"));
+    }
+
+    #[test]
+    fn exchange_goes_between_pair() {
+        let history = vec![
+            turn(LlmRole::User, "hi", None),
+            turn(LlmRole::Model, "Hello!", None),
+            turn(LlmRole::User, "send test 1", None),
+            turn(LlmRole::Model, "Sent.", None),
+        ];
+        let exchange = vec![
+            turn(LlmRole::Model, "call", None),
+            turn(LlmRole::User, "result", Some("send_whatsapp")),
+        ];
+        let r = Remembered {
+            user_text: "send test 1".into(),
+            reply_text: "Sent.".into(),
+            exchange: exchange.clone(),
+            at: "2026-12-22T16:17".into(),
+        };
+        let got = insert_into(&history, &r).expect("pair should be found");
+        assert_eq!(
+            got,
+            vec![
+                turn(LlmRole::User, "hi", None),
+                turn(LlmRole::Model, "Hello!", None),
+                turn(LlmRole::User, "send test 1", None),
+                exchange[0].clone(),
+                exchange[1].clone(),
+                turn(LlmRole::Model, "Sent.", None),
+            ]
+        );
+    }
+
+    #[test]
+    fn pair_missing_means_no_insert() {
+        let history = vec![
+            turn(LlmRole::User, "hi", None),
+            turn(LlmRole::Model, "Hello!", None),
+            turn(LlmRole::User, "send test 1", None),
+            turn(LlmRole::Model, "Sent.", None),
+        ];
+        let r = Remembered {
+            user_text: "something else".into(),
+            reply_text: "Sent.".into(),
+            exchange: vec![],
+            at: "2026-12-22T16:17".into(),
+        };
+        assert_eq!(insert_into(&history, &r), None);
+    }
+
+    #[test]
+    fn old_pair_out_of_scan_is_ignored() {
+        let history = vec![
+            turn(LlmRole::User, "send test 1", None),
+            turn(LlmRole::Model, "Sent.", None),
+            turn(LlmRole::User, "u1", None),
+            turn(LlmRole::Model, "m1", None),
+            turn(LlmRole::User, "u2", None),
+            turn(LlmRole::Model, "m2", None),
+            turn(LlmRole::User, "u3", None),
+            turn(LlmRole::Model, "m3", None),
+            turn(LlmRole::User, "u4", None),
+            turn(LlmRole::Model, "m4", None),
+        ];
+        let r = Remembered {
+            user_text: "send test 1".into(),
+            reply_text: "Sent.".into(),
+            exchange: vec![],
+            at: "2026-12-22T16:17".into(),
+        };
+        assert_eq!(insert_into(&history, &r), None);
+    }
+}

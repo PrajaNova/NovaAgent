@@ -8,6 +8,7 @@ use nova_types::{LlmError, LlmOptions, LlmTurn, Skill, ToolCall, ToolSpec, TurnE
 mod confirm;
 mod history;
 mod loop_;
+mod recall;
 mod taint;
 mod tools;
 
