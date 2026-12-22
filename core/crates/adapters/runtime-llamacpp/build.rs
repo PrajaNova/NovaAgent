@@ -135,10 +135,20 @@ fn main() {
 
     if is_android {
         if let Some(sysroot) = &ndk_sysroot {
+            // Do NOT add the NDK's usr/lib/aarch64-linux-android folder itself to the link
+            // search path: it also holds libc.a, libm.a and libdl.a, and the linker would pick
+            // those static copies over the system's shared libraries, embedding a private bionic
+            // whose getauxval() crashes at startup. Copy only the two C++ archives we need.
             let arch_lib = sysroot.join("usr/lib/aarch64-linux-android");
-            if arch_lib.is_dir() {
-                println!("cargo:rustc-link-search=native={}", arch_lib.display());
+            let stl_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR")).join("ndk-stl");
+            fs::create_dir_all(&stl_dir).expect("create ndk-stl dir");
+            for name in ["libc++_static.a", "libc++abi.a"] {
+                let src = arch_lib.join(name);
+                if src.is_file() {
+                    fs::copy(&src, stl_dir.join(name)).expect("copy NDK C++ archive");
+                }
             }
+            println!("cargo:rustc-link-search=native={}", stl_dir.display());
         }
         println!("cargo:rustc-link-lib=static=c++_static");
         println!("cargo:rustc-link-lib=static=c++abi");
