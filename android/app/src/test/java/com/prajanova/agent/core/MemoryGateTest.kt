@@ -12,10 +12,10 @@ import org.junit.rules.TemporaryFolder
 class MemoryGateTest {
     @get:Rule val tmp = TemporaryFolder()
 
-    private val gemma = LlmModel(id = "g", name = "Gemma 4 E4B", url = "https://x/g.litertlm")
+    private val gemma = LlmModel(id = "g", name = "Gemma 4 E4B", url = "https://x/g.gguf")
     private val gb = 1_000_000_000L
 
-    private fun file(): File = tmp.newFile("m.litertlm").apply { writeBytes(ByteArray(10)) }
+    private fun file(): File = tmp.newFile("m.gguf").apply { writeBytes(ByteArray(10)) }
 
     @Test fun needPrefersMeasuredThenPinnedThenFileSize() {
         val gate = MemoryGate(availBytes = { 0 }, totalBytes = { 0 })

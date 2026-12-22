@@ -55,7 +55,6 @@ import org.junit.Before
 import org.junit.Test
 import com.prajanova.agent.platform.apps.AppActions
 import com.prajanova.agent.platform.apps.AppEntry
-import com.prajanova.agent.core.FakeEngine
 import com.prajanova.agent.voice.PERMISSION_ARM_MS
 
 @OptIn(ExperimentalCoroutinesApi::class)

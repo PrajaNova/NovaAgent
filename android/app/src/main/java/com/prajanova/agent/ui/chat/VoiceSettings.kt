@@ -52,7 +52,6 @@ object VoiceSettings {
             VoiceModelId.VAD -> "Voice activity detection" to "Silero VAD · Default"
             VoiceModelId.ASR_MOONSHINE_BASE_EN -> "Speech recognition" to "Moonshine base · Default"
             VoiceModelId.TTS_SUPERTONIC_EN -> "English voice" to "Supertonic 3 · Default"
-            VoiceModelId.DOC_SEARCH -> "Search in long files" to "EmbeddingGemma 2 · Optional"
         }
         VoiceModelRow(
             id = spec.id,
@@ -106,7 +105,6 @@ object VoiceSettings {
                 VoiceModelId.VAD -> "Silero VAD" to "Voice activity detection model"
                 VoiceModelId.ASR_MOONSHINE_BASE_EN -> "Moonshine (base, en)" to "English speech recognition"
                 VoiceModelId.TTS_SUPERTONIC_EN -> "Supertonic 3" to "English text-to-speech model"
-                VoiceModelId.DOC_SEARCH -> "EmbeddingGemma 2 Text 270M" to "Finds the right part of long attached files"
             }
             add(VoiceLicenseItem(name, spec.license, detail))
         }

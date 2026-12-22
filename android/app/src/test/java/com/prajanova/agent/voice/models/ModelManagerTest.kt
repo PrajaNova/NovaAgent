@@ -311,7 +311,6 @@ class ModelManagerTest {
         for (id in VoiceModels.pack) {
             assertNotNull("Expected $id to be Ready", mgr.ready(id))
         }
-        assertNull(mgr.ready(VoiceModelId.DOC_SEARCH))
     }
 
     @Test

@@ -1023,23 +1023,6 @@ pub trait TokenSink: Send + Sync {
 }
 
 #[uniffi::export(with_foreign)]
-pub trait ModelEngine: Send + Sync {
-    fn is_loaded(&self) -> bool;
-    fn backend(&self) -> String;
-    fn needs_reload(&self) -> bool;
-    fn load(&self, path: String, vision: bool) -> Result<(), FfiLlmError>;
-    fn generate(
-        &self,
-        gen_id: u64,
-        req: LlmRequest,
-        sink: Arc<dyn TokenSink>,
-    ) -> Result<(), FfiLlmError>;
-    fn cancel_generation(&self, gen_id: u64);
-    fn unload(&self);
-    fn await_closed(&self);
-}
-
-#[uniffi::export(with_foreign)]
 pub trait SlotHost: Send + Sync {
     fn model_file(&self) -> Result<Option<String>, FfiLlmError>;
     fn gate(&self, path: String, vision: bool) -> Result<(), FfiLlmError>;
@@ -1209,12 +1192,7 @@ pub struct ModelSlot {
 #[uniffi::export]
 impl ModelSlot {
     #[uniffi::constructor]
-    pub fn new(
-        _engine: Arc<dyn ModelEngine>,
-        host: Arc<dyn SlotHost>,
-        foreground: bool,
-        background_unload_ms: u64,
-    ) -> Arc<Self> {
+    pub fn new(host: Arc<dyn SlotHost>, foreground: bool, background_unload_ms: u64) -> Arc<Self> {
         let inner = nova_brain::llm::ModelSlot::new(
             compose::build_runtime(),
             Arc::new(SlotHostAdapter(host)),

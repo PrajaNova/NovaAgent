@@ -2,11 +2,11 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
+pub use nova_ports::SlotHost;
 use nova_ports::{
     ChatFormat, GenOptions, LlmEngine, LoadOptions, ModelRuntime, Prompt, Reply, RuntimeInfo,
     TokenSink,
 };
-pub use nova_ports::{ModelEngine, SlotHost};
 use nova_types::{
     EvictReason, LlmError, LlmOptions, LlmRequest, MemoryRefusal, ModelMemorySpec, SlotState,
 };

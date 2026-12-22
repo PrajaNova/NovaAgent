@@ -61,25 +61,17 @@ import kotlinx.coroutines.flow.onStart
 import com.prajanova.agent.platform.attach.AttachmentStore
 import com.prajanova.agent.platform.attach.AttachmentTurn
 import com.prajanova.agent.platform.attach.DocSearch
-import com.prajanova.agent.platform.attach.LiteRtEmbedder
 import com.prajanova.agent.core.PhoneBrain
 import com.prajanova.agent.core.SlotState
-import com.prajanova.agent.voice.models.VoiceModelId
-import com.prajanova.agent.voice.models.VoiceModels
 import com.prajanova.agent.platform.accessibility.ScreenTask
-import com.prajanova.agent.host.llm.LiteRtEngineFactory
-import com.prajanova.agent.host.llm.LiteRtEngine
 import com.prajanova.agent.core.LlmOptions
 import com.prajanova.agent.core.LlmRequest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.toList
 import com.prajanova.agent.core.MemoryGate
 import com.prajanova.agent.core.HfCatalogRepository
-import com.prajanova.agent.host.llm.NpuSupport
 import com.prajanova.agent.core.ModelSlot
 import java.io.File
-import java.util.concurrent.Executors
-import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -216,9 +208,9 @@ object AppGraph {
 
     private val docSearch: DocSearch by lazy {
         DocSearch(
-            modelFile = { modelManager.ready(VoiceModelId.DOC_SEARCH)?.let { File(it, VoiceModels[VoiceModelId.DOC_SEARCH].fileName) } },
+            modelFile = { null },
             native = Dispatchers.IO.limitedParallelism(1),
-            open = { LiteRtEmbedder(it, File(appContext.cacheDir, "litertlm")) },
+            open = { error("Document search is unavailable without an embedder") },
         )
     }
 
@@ -316,11 +308,6 @@ object AppGraph {
 
     fun voiceControllerIfCreated(): VoiceController? =
         voiceControllerFactory?.takeIf { it.isInitialized() }?.value
-    /** All LiteRT-LM native calls run on this one thread, so an unload always finishes before a reload. */
-    private val llmNative by lazy {
-        Executors.newSingleThreadExecutor { r -> Thread(r, "phone-brain-llm") }.asCoroutineDispatcher()
-    }
-
     // Guarded by [slotLock] so the slot's initial foreground flag and later hooks can't interleave.
     private val slotLock = Any()
     private var appForeground = false
@@ -328,7 +315,7 @@ object AppGraph {
     private var slotFactory: (() -> ModelSlot)? = null
 
     /**
-     * The phone brain's active model on LiteRT-LM. Created on first use; the model itself loads
+     * The phone brain's active model on llama.cpp (Rust core). Created on first use; the model itself loads
      * lazily on the first generation. Used by [phoneBrain].
      */
     val modelSlot: ModelSlot
@@ -583,15 +570,8 @@ object AppGraph {
         synchronized(slotLock) {
             slot = null
             slotFactory = {
-                val llm = LiteRtEngine(
-                    LiteRtEngineFactory(File(app.cacheDir, "litertlm"), app.applicationInfo.nativeLibraryDir, llmNative),
-                    llmNative,
-                    options = ::brainOptions,
-                    npuSoc = NpuSupport.socFor(Build.SOC_MODEL),
-                )
                 ModelSlot(
                     modelFile = { llmModels.readyFile(modelRegistry.active.first().id) },
-                    llm = llm,
                     scope = agentScope,
                     foreground = appForeground, // read under slotLock (the getter holds it)
                     gate = { file, vision ->
@@ -603,9 +583,9 @@ object AppGraph {
                         val folder = file.parentFile?.name
                         val model = modelRegistry.models.first().firstOrNull { it.folder == folder }
                             ?: modelRegistry.active.first()
-                        logLoadMemory(model.id, llm.sees, brainOptions().contextTokens)
+                        logLoadMemory(model.id, false, brainOptions().contextTokens)
                     },
-                    afterFirstReply = { file, _ -> if (!llm.unloading) recordPssPeak(file, llm.sees) },
+                    afterFirstReply = { file, _ -> recordPssPeak(file, false) },
                 )
             }
         }

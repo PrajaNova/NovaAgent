@@ -15,6 +15,7 @@ fi
 cd core
 cargo ndk \
     -t arm64-v8a \
+    -P "${ANDROID_API_LEVEL:-28}" \
     -o ../android/app/src/main/jniLibs \
     build --release -p nova-ffi --features runtime-llamacpp
 

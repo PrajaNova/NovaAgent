@@ -1013,7 +1013,7 @@ private fun buildMarketplaceItems(
             )
         }
 
-        // 3. litert-community catalog, minus already shown, minus needsSignIn.
+        // 3. Hugging Face GGUF catalog, minus already shown, minus needsSignIn.
         for (entry in hfEntries) {
             if (entry.needsSignIn) continue
             if (!seenUrls.add(entry.downloadUrl)) continue
@@ -1049,7 +1049,7 @@ private fun buildMarketplaceItems(
             )
         }
 
-        // 4. Optional non-voice helper models (e.g. DOC_SEARCH); voice pack is managed in Voice settings.
+        // 4. Optional non-voice helper models; voice pack is managed in Voice settings.
         for (row in voiceRows) {
             val modelName = row.subtitle.substringBefore(" · ")
             val dlPct = VoiceSettings.progressFor(row.state)?.let { (it * 100).toInt().coerceIn(0, 100) }

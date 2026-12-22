@@ -6,8 +6,6 @@ use regex::Regex;
 use reqwest::blocking::Client;
 use serde::{Deserialize, Deserializer};
 
-const HF_CATALOG_URL: &str =
-    "https://huggingface.co/api/models?author=litert-community&limit=1000&full=true";
 const HF_BASE_URL: &str = "https://huggingface.co";
 const TIMEOUT_SECS: u64 = 20;
 const MAX_LANGUAGES: usize = 6;
@@ -153,11 +151,10 @@ impl HfCatalogClient {
         Self { client }
     }
 
-    /// Fetches and filters the `litert-community` catalog for the given lowercased `soc_model`.
-    /// Sends no auth token on the list call.
-    pub fn fetch_catalog(&self, soc_model: &str) -> Result<Vec<HfCatalogEntry>, HfCatalogError> {
-        let body = self.get_https_text(HF_CATALOG_URL)?;
-        parse_catalog_json(&body, soc_model)
+    /// Fetches and filters the Hugging Face GGUF model catalog.
+    /// ponytail: remote catalog discovery is disabled until a GGUF author/query is chosen.
+    pub fn fetch_catalog(&self, _soc_model: &str) -> Result<Vec<HfCatalogEntry>, HfCatalogError> {
+        Ok(Vec::new())
     }
 
     /// Lazily fetches size and LFS SHA-256 for a single file at the pinned commit `sha`.
@@ -226,7 +223,7 @@ pub fn parse_catalog_json(
         if is_embedding_repo(&repo.id, &repo.tags) {
             continue;
         }
-        let Some((file_name, is_npu, is_gpu)) = choose_litertlm_file(&repo.siblings, &soc) else {
+        let Some((file_name, is_npu, is_gpu)) = choose_gguf_file(&repo.siblings, &soc) else {
             continue;
         };
         let features = extract_features(
@@ -275,8 +272,7 @@ pub fn parse_tree_file_info(json: &str, file_name: &str) -> Result<HfFileInfo, H
 }
 
 pub fn display_name(repo_id: &str) -> String {
-    let repo = repo_id.rsplit('/').next().unwrap_or(repo_id);
-    repo.strip_suffix("-litert-lm").unwrap_or(repo).to_string()
+    repo_id.rsplit('/').next().unwrap_or(repo_id).to_string()
 }
 
 pub fn is_chat_pipeline(pipeline_tag: Option<&str>) -> bool {
@@ -298,13 +294,13 @@ fn is_embedding_repo(id: &str, tags: &[String]) -> bool {
     })
 }
 
-fn choose_litertlm_file(siblings: &[RawSibling], soc_lower: &str) -> Option<(String, bool, bool)> {
+fn choose_gguf_file(siblings: &[RawSibling], soc_lower: &str) -> Option<(String, bool, bool)> {
     let mut best: Option<(u8, String, bool, bool)> = None;
 
     for sibling in siblings {
         let name = &sibling.rfilename;
         let lower = name.to_ascii_lowercase();
-        if !lower.ends_with(".litertlm") {
+        if !lower.ends_with(".gguf") {
             continue;
         }
         if lower.contains("-web") || lower.contains("_web") {
@@ -438,19 +434,19 @@ mod tests {
         assert_eq!(
             ids,
             vec![
-                "litert-community/gemma-4-E2B-it-litert-lm",
-                "litert-community/Qwen3.5-4B",
-                "litert-community/SmolLM3-3B",
+                "example-community/gemma-4-E2B-it-GGUF",
+                "example-community/Qwen3.5-4B",
+                "example-community/SmolLM3-3B",
             ]
         );
         assert!(!ids.iter().any(|id| id.contains("embedding")));
 
         let gemma = &entries[0];
-        assert_eq!(gemma.name, "gemma-4-E2B-it");
-        assert_eq!(gemma.file_name, "gemma-4-E2B-it-gpu.litertlm");
+        assert_eq!(gemma.name, "gemma-4-E2B-it-GGUF");
+        assert_eq!(gemma.file_name, "gemma-4-E2B-it-gpu.gguf");
         assert_eq!(
             gemma.download_url,
-            "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/c6a1202a829ddd234650c1adaebfa7215c935c8b/gemma-4-E2B-it-gpu.litertlm"
+            "https://huggingface.co/example-community/gemma-4-E2B-it-GGUF/resolve/c6a1202a829ddd234650c1adaebfa7215c935c8b/gemma-4-E2B-it-gpu.gguf"
         );
         assert!(gemma.features.gpu_build);
         assert!(!gemma.features.npu_build);
@@ -469,7 +465,7 @@ mod tests {
     fn prefers_matching_npu_build_when_soc_matches() {
         let entries = parse_catalog_json(SAMPLE_JSON, "sm8650").expect("sample parses");
         let gemma = &entries[0];
-        assert_eq!(gemma.file_name, "gemma-4-E2B-it_sm8650.litertlm");
+        assert_eq!(gemma.file_name, "gemma-4-E2B-it_sm8650.gguf");
         assert!(gemma.features.npu_build);
         assert!(!gemma.features.gpu_build);
     }
@@ -481,7 +477,7 @@ mod tests {
         let qwen = &entries[1];
         assert_eq!(
             qwen.file_name,
-            "Qwen3.5-4B_mixed_int4_gpu_composite_v0200.litertlm"
+            "Qwen3.5-4B_mixed_int4_gpu_composite_v0200.gguf"
         );
         assert_eq!(qwen.features.quantization.as_deref(), Some("mixed"));
         assert!(qwen.features.reasoning);
@@ -491,7 +487,7 @@ mod tests {
         assert_eq!(qwen.features.context_window, None);
 
         let smol = &entries[2];
-        assert_eq!(smol.file_name, "SmolLM3-3B_q4_block32_ekv4096.litertlm");
+        assert_eq!(smol.file_name, "SmolLM3-3B_q4_block32_ekv4096.gguf");
         assert_eq!(smol.features.quantization.as_deref(), Some("4-bit"));
         assert_eq!(smol.features.context_window, Some(4096));
         assert!(smol.features.needs_sign_in);
@@ -501,9 +497,9 @@ mod tests {
     fn parses_tree_file_info() {
         let tree_json = r#"[
             {"type":"file","path":"README.md","size":1234},
-            {"type":"file","path":"SmolLM3-3B_q4_block32_ekv4096.litertlm","size":2004664320,"lfs":{"oid":"7ff3bf595a29cc8784d0cb6f68325922e70c2e5f3ac2e0050eb6a0bd5290468c","size":2004664320}}
+            {"type":"file","path":"SmolLM3-3B_q4_block32_ekv4096.gguf","size":2004664320,"lfs":{"oid":"7ff3bf595a29cc8784d0cb6f68325922e70c2e5f3ac2e0050eb6a0bd5290468c","size":2004664320}}
         ]"#;
-        let info = parse_tree_file_info(tree_json, "SmolLM3-3B_q4_block32_ekv4096.litertlm")
+        let info = parse_tree_file_info(tree_json, "SmolLM3-3B_q4_block32_ekv4096.gguf")
             .expect("tree parses");
         assert_eq!(info.size_bytes, Some(2_004_664_320));
         assert_eq!(

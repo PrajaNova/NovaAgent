@@ -531,7 +531,7 @@ mod tests {
         });
 
         let fetcher = ResumableFetch::new();
-        let size = fetcher.probe_size(&format!("{base}/resolve/model.litertlm"), &HashMap::new());
+        let size = fetcher.probe_size(&format!("{base}/resolve/model.gguf"), &HashMap::new());
         assert_eq!(size, Some(987_654_321));
     }
 
@@ -613,12 +613,12 @@ mod tests {
 
     #[test]
     fn hf_auth_header_only_for_huggingface() {
-        let hf = hf_auth_headers("https://huggingface.co/org/model.litertlm", Some("hf_abc"));
+        let hf = hf_auth_headers("https://huggingface.co/org/model.gguf", Some("hf_abc"));
         assert_eq!(
             hf.get("Authorization").map(String::as_str),
             Some("Bearer hf_abc")
         );
-        let other = hf_auth_headers("https://example.com/model.litertlm", Some("hf_abc"));
+        let other = hf_auth_headers("https://example.com/model.gguf", Some("hf_abc"));
         assert!(other.is_empty());
     }
 

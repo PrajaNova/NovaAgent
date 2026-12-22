@@ -12,23 +12,6 @@ pub trait TokenSink: Send + Sync {
     fn on_chunk(&self, chunk: String);
 }
 
-/// Host engine operations (legacy callback interface; superseded by [`ModelRuntime`]).
-pub trait ModelEngine: Send + Sync {
-    fn is_loaded(&self) -> bool;
-    fn backend(&self) -> String;
-    fn needs_reload(&self) -> bool;
-    fn load(&self, path: String, vision: bool) -> Result<(), LlmError>;
-    fn generate(
-        &self,
-        gen_id: u64,
-        req: LlmRequest,
-        sink: Arc<dyn TokenSink>,
-    ) -> Result<(), LlmError>;
-    fn cancel_generation(&self, gen_id: u64);
-    fn unload(&self);
-    fn await_closed(&self);
-}
-
 /// Host callbacks for file lookup, memory gate, lifecycle hooks, and timer scheduling.
 pub trait SlotHost: Send + Sync {
     fn model_file(&self) -> Result<Option<String>, LlmError>;

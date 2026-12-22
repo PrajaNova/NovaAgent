@@ -69,7 +69,7 @@ data class HfCatalogState(
 )
 
 /**
- * Loads and caches the `litert-community` `.litertlm` catalog from Hugging Face via Rust `nova-net`.
+ * Loads and caches the Hugging Face `.gguf` catalog via Rust `source-hf`.
  * Shows the 24h JSON cache at once and refreshes in the background when missing or stale.
  */
 class HfCatalogRepository(

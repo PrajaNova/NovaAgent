@@ -1,8 +1,6 @@
 package com.prajanova.agent.core
 
 import java.io.File
-import java.util.concurrent.CompletableFuture
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -26,7 +24,6 @@ import uniffi.nova_ffi.FfiLlmException
 import uniffi.nova_ffi.LlmRequest as FfiLlmRequest
 import uniffi.nova_ffi.LlmRole as FfiLlmRole
 import uniffi.nova_ffi.LlmTurn as FfiLlmTurn
-import uniffi.nova_ffi.ModelEngine as FfiModelEngine
 import uniffi.nova_ffi.ModelSlot as RustModelSlot
 import uniffi.nova_ffi.SlotHost as FfiSlotHost
 import uniffi.nova_ffi.SlotState as FfiSlotState
@@ -47,7 +44,6 @@ sealed interface SlotState {
  */
 class ModelSlot(
     private val modelFile: suspend () -> File?,
-    private val llm: LocalLlm,
     scope: CoroutineScope,
     foreground: Boolean,
     private val backgroundUnloadMs: Long = BACKGROUND_UNLOAD_MS,
@@ -64,83 +60,8 @@ class ModelSlot(
     val state: StateFlow<SlotState> = _state.asStateFlow()
 
     private val switches = MutableStateFlow(0)
-    private val genJobs = ConcurrentHashMap<ULong, Job>()
-    private val genFutures = ConcurrentHashMap<ULong, CompletableFuture<Unit>>()
     private val lastLoadError = AtomicReference<Throwable?>(null)
     private val lastGenError = AtomicReference<Throwable?>(null)
-
-    private val engine = object : FfiModelEngine {
-        override fun isLoaded(): Boolean = llm.loaded
-        override fun backend(): String = llm.backend
-        override fun needsReload(): Boolean = llm.needsReload
-
-        override fun load(path: String, vision: Boolean) {
-            try {
-                RustSync.runOnScope(
-                    scope = jobs,
-                    onCancel = { throw CancellationException("Load cancelled") },
-                    onError = { lastLoadError.set(it) },
-                ) {
-                    llm.load(File(path), vision)
-                }
-            } catch (e: FfiLlmException) {
-                throw e
-            } catch (t: Throwable) {
-                lastLoadError.set(t)
-                throw t.toLoadFfiException(llm.backend)
-            }
-        }
-
-        override fun generate(genId: ULong, req: FfiLlmRequest, sink: FfiTokenSink) {
-            try {
-                RustSync.runOnScope(
-                    scope = jobs,
-                    onCancel = {
-                        throw FfiLlmException.GenerationFailed(
-                            evictedSwitch = false,
-                            evictedDelete = false,
-                            detail = "Cancelled",
-                        )
-                    },
-                    onError = { lastGenError.set(it) },
-                    registerFuture = { genFutures[genId] = it },
-                    registerJob = { genJobs[genId] = it },
-                ) {
-                    try {
-                        llm.generate(req.toKt()).collect { chunk -> sink.onChunk(chunk) }
-                    } finally {
-                        genJobs.remove(genId)
-                        genFutures.remove(genId)
-                    }
-                }
-            } catch (e: FfiLlmException) {
-                throw e
-            } catch (t: Throwable) {
-                lastGenError.set(t)
-                throw (t as? LlmError)?.toFfiException()
-                    ?: FfiLlmException.GenerationFailed(
-                        evictedSwitch = false,
-                        evictedDelete = false,
-                        detail = t.message.orEmpty(),
-                    )
-            }
-        }
-
-        override fun cancelGeneration(genId: ULong) {
-            genJobs.remove(genId)?.cancel()
-            genFutures.remove(genId)?.completeExceptionally(CancellationException("Cancelled"))
-        }
-
-        override fun unload() {
-            llm.unload()
-        }
-
-        override fun awaitClosed() {
-            RustSync.runOnScope(scope = jobs, onCancel = {}) {
-                llm.awaitClosed()
-            }
-        }
-    }
 
     private val host = object : FfiSlotHost {
         override fun modelFile(): String? = try {
@@ -156,7 +77,7 @@ class ModelSlot(
             throw e
         } catch (t: Throwable) {
             lastLoadError.set(t)
-            throw t.toLoadFfiException(llm.backend)
+            throw t.toLoadFfiException("unknown")
         }
 
         override fun gate(path: String, vision: Boolean) {
@@ -173,7 +94,7 @@ class ModelSlot(
                 throw e
             } catch (t: Throwable) {
                 lastLoadError.set(t)
-                throw t.toLoadFfiException(llm.backend)
+                throw t.toLoadFfiException("unknown")
             }
             if (err != null) {
                 lastLoadError.set(err)
@@ -249,7 +170,6 @@ class ModelSlot(
     }
 
     internal val rustSlot: RustModelSlot = RustModelSlot(
-        engine = engine,
         host = host,
         foreground = foreground,
         backgroundUnloadMs = backgroundUnloadMs.toULong(),
@@ -372,7 +292,6 @@ class ModelSlot(
     }
 
     private fun registerCallbacks() {
-        uniffi.nova_ffi.uniffiCallbackInterfaceModelEngine.register(uniffi.nova_ffi.UniffiLib)
         uniffi.nova_ffi.uniffiCallbackInterfaceSlotHost.register(uniffi.nova_ffi.UniffiLib)
         uniffi.nova_ffi.uniffiCallbackInterfaceTokenSink.register(uniffi.nova_ffi.UniffiLib)
     }
@@ -456,19 +375,6 @@ private fun LlmRequest.toFfi(): FfiLlmRequest = FfiLlmRequest(
     stop = stop,
     temperature = temperature,
     tools = tools.map { it.toFfi() },
-    userTool = userTool,
-    images = images,
-    thinkingTokens = thinkingTokens,
-)
-
-private fun FfiLlmRequest.toKt() = LlmRequest(
-    system = system,
-    history = history.map { LlmTurn(if (it.role == FfiLlmRole.USER) LlmRole.USER else LlmRole.MODEL, it.text, it.tool) },
-    user = user,
-    maxTokens = maxTokens,
-    stop = stop,
-    temperature = temperature,
-    tools = tools.map { it.toKt() },
     userTool = userTool,
     images = images,
     thinkingTokens = thinkingTokens,

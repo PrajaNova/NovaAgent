@@ -179,7 +179,6 @@ class PhoneBrain(
 
         // Re-register this classloader's callback vtables in case a Robolectric SandboxClassLoader
         // initialized UniffiLib in the same JVM test worker and overwrote the global Rust vtable.
-        uniffi.nova_ffi.uniffiCallbackInterfaceModelEngine.register(uniffi.nova_ffi.UniffiLib)
         uniffi.nova_ffi.uniffiCallbackInterfaceSlotHost.register(uniffi.nova_ffi.UniffiLib)
         uniffi.nova_ffi.uniffiCallbackInterfacePhoneHost.register(uniffi.nova_ffi.UniffiLib)
         uniffi.nova_ffi.uniffiCallbackInterfaceTokenSink.register(uniffi.nova_ffi.UniffiLib)

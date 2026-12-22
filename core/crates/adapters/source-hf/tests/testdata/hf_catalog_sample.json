@@ -1,9 +1,9 @@
 [
   {
-    "id": "litert-community/gemma-4-E2B-it-litert-lm",
+    "id": "example-community/gemma-4-E2B-it-GGUF",
     "sha": "c6a1202a829ddd234650c1adaebfa7215c935c8b",
     "tags": [
-      "litert-lm",
+      "gguf",
       "multimodal",
       "audio",
       "reasoning",
@@ -23,15 +23,15 @@
     "lastModified": "2026-12-01T10:00:00.000Z",
     "siblings": [
       { "rfilename": "README.md" },
-      { "rfilename": "gemma-4-E2B-it.litertlm" },
-      { "rfilename": "gemma-4-E2B-it-gpu.litertlm" },
-      { "rfilename": "gemma-4-E2B-it-web.litertlm" },
-      { "rfilename": "gemma-4-E2B-it_sm8650.litertlm" },
-      { "rfilename": "gemma-4-E2B-it_mt6989.litertlm" }
+      { "rfilename": "gemma-4-E2B-it.gguf" },
+      { "rfilename": "gemma-4-E2B-it-gpu.gguf" },
+      { "rfilename": "gemma-4-E2B-it-web.gguf" },
+      { "rfilename": "gemma-4-E2B-it_sm8650.gguf" },
+      { "rfilename": "gemma-4-E2B-it_mt6989.gguf" }
     ]
   },
   {
-    "id": "litert-community/Qwen3.5-4B",
+    "id": "example-community/Qwen3.5-4B",
     "sha": "fbb2224ddec0ae5e4c834547c2e2fc326736477a",
     "tags": [
       "text-generation",
@@ -47,12 +47,12 @@
     "gated": false,
     "lastModified": "2026-12-10T15:30:00.000Z",
     "siblings": [
-      { "rfilename": "Qwen3.5-4B_mixed_int4_gpu_composite_v0200.litertlm" },
-      { "rfilename": "Qwen3.5-4B_q8_ekv8192.litertlm" }
+      { "rfilename": "Qwen3.5-4B_mixed_int4_gpu_composite_v0200.gguf" },
+      { "rfilename": "Qwen3.5-4B_q8_ekv8192.gguf" }
     ]
   },
   {
-    "id": "litert-community/SmolLM3-3B",
+    "id": "example-community/SmolLM3-3B",
     "sha": "31b930cf81cb1dbb99154d225989706d6468a26e",
     "tags": [
       "en"
@@ -63,12 +63,12 @@
     "gated": "manual",
     "lastModified": "2026-11-20T08:00:00.000Z",
     "siblings": [
-      { "rfilename": "SmolLM3-3B_q4_block32_ekv4096.litertlm" },
-      { "rfilename": "SmolLM3-3B_web.litertlm" }
+      { "rfilename": "SmolLM3-3B_q4_block32_ekv4096.gguf" },
+      { "rfilename": "SmolLM3-3B_web.gguf" }
     ]
   },
   {
-    "id": "litert-community/Kokoro-82M-TTS",
+    "id": "example-community/Kokoro-82M-TTS",
     "sha": "1111111111111111111111111111111111111111",
     "tags": [
       "tts",
@@ -80,11 +80,11 @@
     "gated": false,
     "lastModified": "2026-12-15T12:00:00.000Z",
     "siblings": [
-      { "rfilename": "kokoro-82m.litertlm" }
+      { "rfilename": "kokoro-82m.gguf" }
     ]
   },
   {
-    "id": "litert-community/WebOnly-1B",
+    "id": "example-community/WebOnly-1B",
     "sha": "2222222222222222222222222222222222222222",
     "tags": [
       "en"
@@ -95,11 +95,11 @@
     "gated": false,
     "lastModified": "2026-12-16T12:00:00.000Z",
     "siblings": [
-      { "rfilename": "WebOnly-1B-web.litertlm" }
+      { "rfilename": "WebOnly-1B-web.gguf" }
     ]
   },
   {
-    "id": "litert-community/embeddinggemma-2-740m",
+    "id": "example-community/embeddinggemma-2-740m",
     "sha": "3333333333333333333333333333333333333333",
     "tags": [
       "sentence-similarity",
@@ -111,7 +111,7 @@
     "gated": false,
     "lastModified": "2026-12-17T12:00:00.000Z",
     "siblings": [
-      { "rfilename": "embeddinggemma-2-740m.litertlm" }
+      { "rfilename": "embeddinggemma-2-740m.gguf" }
     ]
   }
 ]
