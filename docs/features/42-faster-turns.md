@@ -235,3 +235,17 @@ Task 3 failed (callable 0/36 against shown 33/36): with only `search_tools` and 
 - **Why:** Reusable prefix jumped from **183** tokens (shown) to **663–671** tokens (callable), and total round-2 tokens dropped from 838–1687 to 737–880. However, with the full NovaAgent system prompt and Qwen3.5's built-in tool template (`You have access to the following functions: <tools>...</tools>`), Qwen3.5-2B treated `<tools>` as the exhaustive list of callable functions and repeatedly re-called `search_tools` (31/36 calls), called `get_time` (3/36 on `weather`), or replied in prose (2/36 on `phone_call`).
 - **Action taken:** Set `FOUND_TOOLS_CALLABLE_ONLY = false` in `packages/nova-brain/src/turn/tools.rs`, keeping the runtime/brain `callable_tools` plumbing behind the flag and updating unit tests to check the `false` default plus explicit `true` overrides.
 
+### Task 4: Saved prompt memory on disk (`qwen35-2b-q40.gguf`, CPU, ctx=2048, 4 threads)
+- File path: `{model_path}.nova-prompt` (atomic write via `{path}.nova-prompt.tmp` + rename on a single background worker thread; newer pending write replaces older; `unload`/`free` waits for any active/pending write so nothing races with reload).
+- Format: `NOVAPC01`, key string (file size, mtime sec.nsec, `n_ctx`, `n_batch`, backend, optional `NOVA_LLAMA_COMMIT`), token count (`u32 LE`), tokens (`i32 LE`), state length (`u64 LE`), state bytes, trailing FNV-1a 64 checksum (`u64 LE`).
+- Measured on Mac (`timer_req`, 305-token user snapshot):
+  - File size: **23,958,593 bytes** (~22.8 MiB) (state: 23,957,260 bytes).
+  - Write time: **112–116 ms** (background thread, after `gen` log and complete reply).
+  - Read time on `load`: **109–116 ms**.
+  - Restore time on `prefill`: **1 ms**, prefill dropped from **944 ms → 83 ms** (`reused=305` / `prompt_tokens=326`).
+- Delete/replace path: `LlmModels.delete` removes the whole model folder (`deleteRecursively()`), and `source-hf`'s `install_llm_model` calls `remove_dir_all(dest_dir)` before renaming the new file, so `{model_path}.nova-prompt` is removed in both cases without extra code.
+- `cache_is_dropped_on_load_and_free` now removes `{model_path}.nova-prompt` between `unload` and `load` so it still exercises the in-memory drop separately from `snapshot_survives_unload`.
+- Fixed a pre-existing clippy lint (`match_like_matches_macro`) in `packages/runtime-llamacpp/tests/round2_quality.rs`.
+- `corrupt_disk_snapshot_falls_back` flips the first 64 bytes of the state blob (recomputing the checksum) so `llama_state_seq_set_data_ext` rejects the header (`written=0`); the file is deleted and write-back is skipped for that single turn so the file remains deleted and the next turn can save cleanly again.
+
+

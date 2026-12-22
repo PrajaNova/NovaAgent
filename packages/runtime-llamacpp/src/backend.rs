@@ -86,6 +86,7 @@ pub(crate) trait Backend: Send {
     fn tokenize(&self, text: &str) -> Result<Vec<TokenId>, LlmError>;
     fn prefill(&mut self, tokens: &[TokenId]) -> Result<usize, LlmError>;
     fn set_prompt_cache(&mut self, _enabled: bool) {}
+    fn save_disk_cache(&mut self) {}
     #[cfg(test)]
     fn corrupt_prompt_cache(&mut self) {}
     fn begin_turn(

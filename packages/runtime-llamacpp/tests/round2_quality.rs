@@ -66,10 +66,10 @@ fn check_arg(case_id: &str, args: &Value) -> bool {
         },
         "note" => arg_as_lower(args, "text").is_some_and(|t| t.contains("buy milk")),
         "open_app" => arg_as_lower(args, "name").is_some_and(|n| n.contains("spotify")),
-        "calendar" => match arg_as_lower(args, "range").as_deref() {
-            None | Some("") | Some("today") => true,
-            _ => false,
-        },
+        "calendar" => matches!(
+            arg_as_lower(args, "range").as_deref(),
+            None | Some("") | Some("today")
+        ),
         "message" => arg_as_lower(args, "who").is_some_and(|w| w.contains("mom")),
         "phone_call" => arg_as_lower(args, "who").is_some_and(|w| w.contains("dad")),
         "weather" => arg_as_lower(args, "query").is_some_and(|q| q.contains("pune")),

@@ -6,6 +6,7 @@ use crate::backend::TokenId;
 const MAX_USER_SNAPSHOTS: usize = 3;
 const END_SNAP_INDEX: usize = usize::MAX;
 
+#[derive(Clone)]
 pub(crate) struct Snapshot {
     pub tokens: Vec<TokenId>,
     pub state: Vec<u8>,
@@ -21,6 +22,7 @@ pub(crate) enum Reuse {
 struct UserEntry {
     snap: Snapshot,
     last_used: Cell<u64>,
+    from_disk: bool,
 }
 
 pub(crate) struct PromptCache {
@@ -129,6 +131,14 @@ impl PromptCache {
     }
 
     pub(crate) fn insert_user(&mut self, snap: Snapshot) {
+        self.insert_user_inner(snap, false);
+    }
+
+    pub(crate) fn insert_user_from_disk(&mut self, snap: Snapshot) {
+        self.insert_user_inner(snap, true);
+    }
+
+    fn insert_user_inner(&mut self, snap: Snapshot, from_disk: bool) {
         if snap.tokens.is_empty() || snap.state.len() > self.max_bytes {
             return;
         }
@@ -144,8 +154,25 @@ impl PromptCache {
         self.user_snaps.push_back(UserEntry {
             snap,
             last_used: Cell::new(stamp),
+            from_disk,
         });
         self.enforce_limits();
+    }
+
+    pub(crate) fn newest_user(&self) -> Option<&Snapshot> {
+        self.user_snaps.back().map(|e| &e.snap)
+    }
+
+    pub(crate) fn is_from_disk(&self, index: usize) -> bool {
+        index != END_SNAP_INDEX && self.user_snaps.get(index).is_some_and(|e| e.from_disk)
+    }
+
+    pub(crate) fn remove_snapshot(&mut self, index: usize) {
+        if index == END_SNAP_INDEX {
+            self.end_snap = None;
+        } else if index < self.user_snaps.len() {
+            self.user_snaps.remove(index);
+        }
     }
 
     pub(crate) fn insert_end(&mut self, snap: Snapshot) {

@@ -20,6 +20,7 @@ mod chat;
 pub(crate) mod ffi {
     include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
 }
+mod disk_cache;
 mod log;
 mod prompt_cache;
 #[cfg(feature = "native")]
@@ -563,6 +564,9 @@ impl ModelRuntime for LlamaRuntime {
             for line in log::chunk_for_log("reply", &raw) {
                 log::dbg(&line);
             }
+        }
+        if result.is_ok() && stop_reason != "cancelled" {
+            backend.save_disk_cache();
         }
 
         result
@@ -1406,6 +1410,7 @@ mod tests {
             .expect("first generate");
 
         rt.unload();
+        let _ = std::fs::remove_file(disk_cache::cache_path(std::path::Path::new(&path)));
         rt.load(&path, load_opts(2048, true))
             .expect("reload real model on CPU");
 
@@ -1414,6 +1419,7 @@ mod tests {
             .expect("generate after reload");
         assert_eq!(rt.last_reused(), 0);
         assert_timer_60(&sink2.joined());
+        let _ = std::fs::remove_file(disk_cache::cache_path(std::path::Path::new(&path)));
     }
 
     #[test]
@@ -1573,5 +1579,104 @@ mod tests {
 
         assert_eq!(s1.prompt, s2.prompt, "prompts differ");
         assert_eq!(s1.stops, s2.stops, "stops differ");
+    }
+
+    #[cfg(feature = "native")]
+    #[test]
+    #[ignore = "requires NOVA_TEST_GGUF pointing to a local .gguf model"]
+    fn snapshot_survives_unload() {
+        let path = std::env::var("NOVA_TEST_GGUF")
+            .expect("set NOVA_TEST_GGUF to a local .gguf model path");
+        let cache = disk_cache::cache_path(std::path::Path::new(&path));
+        let _ = std::fs::remove_file(&cache);
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(cache.clone());
+
+        let rt = LlamaRuntime::new();
+        rt.load(&path, load_opts(2048, true))
+            .expect("load real model on CPU");
+
+        let req = timer_req();
+        let sink1 = Arc::new(CollectSink::new());
+        rt.generate(1, &req, gen_opts(256, vec![]), sink1.clone())
+            .expect("first generate");
+        assert_eq!(rt.last_reused(), 0);
+        assert_timer_60(&sink1.joined());
+
+        rt.unload();
+        assert!(cache.is_file(), "expected disk cache file at {cache:?}");
+        rt.load(&path, load_opts(2048, true))
+            .expect("reload real model on CPU");
+
+        let sink2 = Arc::new(CollectSink::new());
+        rt.generate(2, &req, gen_opts(256, vec![]), sink2.clone())
+            .expect("generate after reload");
+        assert!(
+            rt.last_reused() > 0,
+            "expected reused > 0 from disk snapshot, got {}",
+            rt.last_reused()
+        );
+        assert_timer_60(&sink2.joined());
+    }
+
+    #[cfg(feature = "native")]
+    #[test]
+    #[ignore = "requires NOVA_TEST_GGUF pointing to a local .gguf model"]
+    fn corrupt_disk_snapshot_falls_back() {
+        let path = std::env::var("NOVA_TEST_GGUF")
+            .expect("set NOVA_TEST_GGUF to a local .gguf model path");
+        let cache = disk_cache::cache_path(std::path::Path::new(&path));
+        let _ = std::fs::remove_file(&cache);
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(cache.clone());
+
+        let rt = LlamaRuntime::new();
+        rt.load(&path, load_opts(2048, true))
+            .expect("load real model on CPU");
+
+        let req = timer_req();
+        let sink1 = Arc::new(CollectSink::new());
+        rt.generate(1, &req, gen_opts(256, vec![]), sink1.clone())
+            .expect("first generate");
+        assert_timer_60(&sink1.joined());
+        rt.unload();
+
+        // Corrupt the header at the start of the state blob while keeping the checksum valid
+        // so llama_state_seq_set_data_ext itself rejects the restore.
+        let mut bytes = std::fs::read(&cache).expect("read cache file");
+        let body_len = bytes.len() - 8;
+        let mut pos = disk_cache::MAGIC.len();
+        let key_len = u32::from_le_bytes(bytes[pos..pos + 4].try_into().unwrap()) as usize;
+        pos += 4 + key_len;
+        let tok_count = u32::from_le_bytes(bytes[pos..pos + 4].try_into().unwrap()) as usize;
+        pos += 4 + tok_count * 4 + 8;
+        for b in &mut bytes[pos..pos + 64.min(body_len - pos)] {
+            *b ^= 0xFF;
+        }
+        let crc = disk_cache::fnv1a_64(&bytes[..body_len]);
+        bytes[body_len..].copy_from_slice(&crc.to_le_bytes());
+        std::fs::write(&cache, &bytes).expect("write corrupted cache");
+
+        rt.load(&path, load_opts(2048, true))
+            .expect("reload real model on CPU");
+        let sink2 = Arc::new(CollectSink::new());
+        rt.generate(2, &req, gen_opts(256, vec![]), sink2.clone())
+            .expect("generate after corrupt disk snapshot");
+        assert_eq!(rt.last_reused(), 0);
+        assert_timer_60(&sink2.joined());
+        assert!(
+            !cache.exists(),
+            "corrupt disk snapshot file must be deleted"
+        );
     }
 }
