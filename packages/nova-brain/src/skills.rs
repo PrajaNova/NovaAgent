@@ -229,7 +229,7 @@ mod tests {
             .filter(|n| {
                 !matches!(
                     n.as_str(),
-                    "screen_confirm" | "search_tools" | "skill_read" | "use_app"
+                    "get_time" | "screen_confirm" | "search_tools" | "skill_read" | "use_app"
                 )
             })
             .filter(|n| !covered.contains(n.as_str()))

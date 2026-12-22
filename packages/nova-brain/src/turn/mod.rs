@@ -735,7 +735,7 @@ mod tests {
 
         let reqs = llm.requests.lock().unwrap();
         let first_tools: Vec<&str> = reqs[0].tools.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(first_tools, vec!["search_tools"]);
+        assert_eq!(first_tools, vec!["search_tools", "get_time"]);
         assert!(
             reqs[1].tools.iter().any(|t| t.name == "skill_read"),
             "search returning a skill must offer skill_read"
@@ -1234,7 +1234,7 @@ mod tests {
         let reqs = llm.requests.lock().unwrap();
         assert_eq!(reqs.len(), 3);
         let first_names: Vec<&str> = reqs[0].tools.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(first_names, vec!["search_tools"]);
+        assert_eq!(first_names, vec!["search_tools", "get_time"]);
         let skill_names: Vec<&str> = reqs[2].tools.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(skill_names.first().copied(), Some("use_app"));
     }
@@ -1275,7 +1275,7 @@ mod tests {
         let reqs = llm.requests.lock().unwrap();
         assert_eq!(reqs.len(), 1);
         let offered_names: Vec<&str> = reqs[0].tools.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(offered_names, vec!["search_tools"]);
+        assert_eq!(offered_names, vec!["search_tools", "get_time"]);
     }
 
     #[test]
@@ -1418,7 +1418,7 @@ mod tests {
                 matches!(cfg.source, TurnSource::Voice | TurnSource::Bubble),
             )),
             history: Vec::new(),
-            user: prompts::user_with_time(now, ""),
+            user: String::new(),
             max_tokens: cfg.max_tokens,
             stop: Vec::new(),
             temperature: 0.7,
@@ -1466,7 +1466,7 @@ mod tests {
     }
 
     #[test]
-    fn first_round_offers_only_search_tools() {
+    fn first_round_offers_search_and_get_time() {
         let brain = TurnBrain::new();
         let llm = ScriptedLlm::new(vec![Ok(vec!["Searching.".into()])]);
         let host = FakeHost::new(vec![]);
@@ -1489,7 +1489,7 @@ mod tests {
         let reqs = llm.requests.lock().unwrap();
         assert_eq!(reqs.len(), 1);
         let tool_names: Vec<&str> = reqs[0].tools.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(tool_names, vec!["search_tools"]);
+        assert_eq!(tool_names, vec!["search_tools", "get_time"]);
         let sys = reqs[0].system.as_deref().unwrap_or("");
         assert!(!sys.contains("Skills:"), "{sys}");
         assert!(!sys.contains("call it right away"), "{sys}");
@@ -1500,6 +1500,38 @@ mod tests {
         let est = estimated_prompt_tokens(&reqs[0]);
         println!("ESTIMATED_FIRST_ROUND_TOKENS={est}");
         assert!(est < 900, "first round prompt too large: {est} tokens");
+    }
+
+    #[test]
+    fn get_time_answers_from_now() {
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc("get_time", "{}")]),
+            Ok(vec!["It is 9:30.".into()]),
+        ]);
+        let host = FakeHost::new(vec![]);
+        let listener = Arc::new(CollectListener::default());
+
+        brain.run_turn(
+            1,
+            "what time is it".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let reqs = llm.requests.lock().unwrap();
+        assert_eq!(reqs.len(), 2);
+        assert_eq!(reqs[1].user, "It is 09:30 on Tuesday 15 December 2026.");
+        assert_eq!(reqs[1].user_tool.as_deref(), Some("get_time"));
+        assert!(host.step_calls.lock().unwrap().is_empty());
+        let events = listener.events.lock().unwrap();
+        assert!(!events.contains(&TurnEvent::ReplyTainted));
+        assert_eq!(text_of(&events), "It is 9:30.");
+        assert_eq!(events.last(), Some(&TurnEvent::Done));
     }
 
     #[test]
@@ -1528,10 +1560,8 @@ mod tests {
 
         let reqs = llm.requests.lock().unwrap();
         assert_eq!(reqs.len(), 2);
-        assert!(
-            reqs[0].user.starts_with("Now: ")
-                && reqs[0].user.ends_with("\n\nset a timer")
-                && !reqs[0].user.contains("likes tea"),
+        assert_eq!(
+            reqs[0].user, "set a timer",
             "first req user={:?}",
             reqs[0].user
         );
@@ -1545,10 +1575,8 @@ mod tests {
             .iter()
             .find(|t| t.role == nova_types::LlmRole::User && t.tool.is_none())
             .expect("user turn in tool round history");
-        assert!(
-            user_turn.text.starts_with("Now: ")
-                && user_turn.text.ends_with("\n\nset a timer")
-                && !user_turn.text.contains("likes tea"),
+        assert_eq!(
+            user_turn.text, "set a timer",
             "tool round user turn={:?}",
             user_turn.text
         );
@@ -1581,13 +1609,9 @@ mod tests {
 
         let reqs = llm.requests.lock().unwrap();
         assert_eq!(reqs.len(), 1);
-        assert!(
-            reqs[0].user.ends_with("\n\nwhat is 2+2"),
-            "{}",
-            reqs[0].user
-        );
+        assert_eq!(reqs[0].user, "what is 2+2", "{}", reqs[0].user);
         let tool_names: Vec<&str> = reqs[0].tools.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(tool_names, vec!["search_tools"]);
+        assert_eq!(tool_names, vec!["search_tools", "get_time"]);
         let sys = reqs[0].system.as_deref().unwrap_or("");
         assert!(sys.contains("search_tools"), "{sys}");
         assert!(!sys.contains("Skills:"), "{sys}");
@@ -1625,7 +1649,7 @@ mod tests {
         let reqs = llm.requests.lock().unwrap();
         assert_eq!(reqs.len(), 3);
         let first_tools: Vec<&str> = reqs[0].tools.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(first_tools, vec!["search_tools"]);
+        assert_eq!(first_tools, vec!["search_tools", "get_time"]);
         let second_tools: Vec<&str> = reqs[1].tools.iter().map(|t| t.name.as_str()).collect();
         assert!(
             second_tools.contains(&"set_timer"),
@@ -1723,7 +1747,7 @@ mod tests {
                 false,
             )),
             history: Vec::new(),
-            user: prompts::user_with_time(now, ""),
+            user: String::new(),
             max_tokens: cfg.max_tokens,
             stop: Vec::new(),
             temperature: 0.7,
@@ -1779,5 +1803,52 @@ mod tests {
         super::tools::add_offered_tools(&ctx, &mut state, &["small_widget", "huge_widget"]);
         let names: Vec<&str> = state.offered.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, vec!["search_tools", "small_widget"]);
+    }
+
+    #[test]
+    fn user_message_is_raw_input() {
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![Ok(vec!["Hi there.".into()])]);
+        let host = FakeHost::new(vec![]);
+        let listener = Arc::new(CollectListener::default());
+
+        brain.run_turn(
+            1,
+            "hello".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+        assert_eq!(llm.requests.lock().unwrap()[0].user, "hello");
+
+        let llm2 = ScriptedLlm::new(vec![
+            Ok(vec![tc("search_tools", r#"{"query":"timer"}"#)]),
+            Ok(vec!["Done.".into()]),
+        ]);
+        let host2 = FakeHost::new(vec![]);
+        let listener2 = Arc::new(CollectListener::default());
+        let mut cfg = test_config();
+        cfg.skills = vec![alarms_timers_skill()];
+
+        brain.run_turn(
+            2,
+            "set a timer for 1 minute".into(),
+            vec![],
+            cfg,
+            &host2,
+            &llm2,
+            Arc::clone(&listener2) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+        let reqs = llm2.requests.lock().unwrap();
+        let user_turn = reqs[1]
+            .history
+            .iter()
+            .find(|t| t.role == nova_types::LlmRole::User && t.tool.is_none())
+            .expect("user turn in tool round history");
+        assert_eq!(user_turn.text, "set a timer for 1 minute");
     }
 }

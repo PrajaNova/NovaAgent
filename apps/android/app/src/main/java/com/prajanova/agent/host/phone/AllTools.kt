@@ -8,5 +8,5 @@ val ALL_TOOLS: List<AgentTool> = listOf(
     OpenApp, UseApp, Call, Message, SendEmail, SetAlarm, SetTimer, AddEvent, ReadCalendar, WebSearch, Navigate, OpenLink, Media, OpenSettings,
     Flashlight, DisplaySound, Note, ListNotes, DeleteNote, Forget, Remind, ScheduleTask, FindFilesTool, DeleteFilesTool, CreateFile, OpenFile, ReadFileTool, DeviceInfoTool, ToggleTool,
     ReadNotifications, ReplyNotification, CompareRoutes, FetchPage, ReadScreen, ScreenConfirm, SearchYouTube, PlayYouTube, ReadWhatsAppChat, SendWhatsApp,
-    SearchTools, SkillRead,
+    SearchTools, GetTime, SkillRead,
 )

@@ -548,6 +548,13 @@ pub fn all_specs() -> Vec<ToolSpec> {
             false,
         ),
         spec(
+            "get_time",
+            "Get the current time and date.",
+            vec![],
+            false,
+            false,
+        ),
+        spec(
             "skill_read",
             "Read the steps of a skill by its id returned from search_tools.",
             vec![str_p("id", "Skill id returned by search_tools", true)],
