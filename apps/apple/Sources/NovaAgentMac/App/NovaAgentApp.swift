@@ -18,6 +18,9 @@ struct NovaAgentApp: App {
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
                     appModel.modelSlot.onBackground()
                 }
+                .onDisappear {
+                    appModel.chatViewModel.cancelTurn()
+                }
         }
         Settings {
             SettingsView()
@@ -43,25 +46,20 @@ private struct RootView: View {
             }
 
             NavigationSplitView {
-                List(selection: $appModel.selection) {
-                    Section("Chats") {
-                        Text("No chats yet")
-                            .foregroundStyle(.secondary)
-                    }
-                    Section("Library") {
-                        Label("Models", systemImage: "cpu")
-                            .tag(SidebarDestination.models)
-                        Label("Notes", systemImage: "note.text")
-                            .tag(SidebarDestination.notes)
-                        Label("Memory", systemImage: "brain")
-                            .tag(SidebarDestination.memory)
-                    }
-                }
-                .navigationSplitViewColumnWidth(min: 200, ideal: 240)
+                ChatListView(
+                    viewModel: appModel.chatViewModel,
+                    selection: $appModel.selection
+                )
             } detail: {
                 switch appModel.selection {
                 case .chat(let id):
-                    ContentUnavailableView("Chat", systemImage: "bubble.left.and.bubble.right", description: Text(id))
+                    ChatView(viewModel: appModel.chatViewModel)
+                        .onAppear {
+                            appModel.chatViewModel.openChat(id: id)
+                        }
+                        .onChange(of: id) { _, newId in
+                            appModel.chatViewModel.openChat(id: newId)
+                        }
                 case .models, .none:
                     ModelsView(viewModel: appModel.modelsViewModel)
                 case .notes:

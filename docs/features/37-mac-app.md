@@ -122,11 +122,11 @@ Not offered on Mac in this plan: `phone_call`, `message`, `send_whatsapp`, `read
 
 **Files:** `Chat/*`, `Host/MacHost.swift`, `Host/MacTools/*.swift`.
 
-- [ ] **Step 1:** `MacHost: PhoneHost` mirroring `core/PhoneBrain.kt`: `now_local` (same format as Android), `apps`, `options`, `model_id`, `known_context` (facts from `MemoryStore` via the core's fact functions, like `FactFinder.kt`), `run_step` → dispatch to one file per tool in `MacTools/` (table above; unknown tool → error result), `run_screen_task` → `nil`, `after_turn`, `trace`.
-- [ ] **Step 2:** `ChatViewModel`: starts each turn with `TurnBrain.run_turn` off the main thread, `TurnListener` events → message text (streamed), status line, error with retry. Stop button → `TurnHandle.cancel()`. History from / saved to `ChatsStore` like `ChatPersistence.kt`.
-- [ ] **Step 3:** `ToolCardView`: shown when `run_step` has `require_confirm`; shows the tool and its arguments in plain words; ✓ allow once / ✗ no; the waiting `run_step` resumes with the answer (Review Focus 1–2).
-- [ ] **Step 4:** Chat list in the sidebar: new chat (⌘N), search, delete (asks with a dialog first). Composer: Return sends, Shift-Return new line. Markdown in replies via `AttributedString(markdown:)`.
-- [ ] **Step 5:** Build the app. Commit `Mac: chat on the shared turn loop`.
+- [x] **Step 1:** `MacHost: PhoneHost` mirroring `core/PhoneBrain.kt`: `now_local` (same format as Android), `apps`, `options`, `model_id`, `known_context` (facts from `MemoryStore` via the core's fact functions, like `FactFinder.kt`), `run_step` → dispatch to one file per tool in `MacTools/` (table above; unknown tool → error result), `run_screen_task` → `nil`, `after_turn`, `trace`.
+- [x] **Step 2:** `ChatViewModel`: starts each turn with `TurnBrain.run_turn` off the main thread, `TurnListener` events → message text (streamed), status line, error with retry. Stop button → `TurnHandle.cancel()`. History from / saved to `ChatsStore` like `ChatPersistence.kt`.
+- [x] **Step 3:** `ToolCardView`: shown when `run_step` has `require_confirm`; shows the tool and its arguments in plain words; ✓ allow once / ✗ no; the waiting `run_step` resumes with the answer (Review Focus 1–2).
+- [x] **Step 4:** Chat list in the sidebar: new chat (⌘N), search, delete (asks with a dialog first). Composer: Return sends, Shift-Return new line. Markdown in replies via `AttributedString(markdown:)`.
+- [x] **Step 5:** Build the app. Commit `Mac: chat on the shared turn loop`.
 
 ### Task 6: Notes, memory, settings
 
@@ -152,3 +152,4 @@ Not offered on Mac in this plan: `phone_call`, `message`, `send_whatsapp`, `read
   - Delta-net works correctly on Metal and is ~4× faster at prefill and ~1.5× faster at decode than CPU, so `arch.rs` was left unchanged and no Task 2 commit was made.
 - **Task 3 (App shell):** Built and ad-hoc signed `apps/apple/build/NovaAgent.app` via `scripts/build-mac-app.sh` (did not launch/drive the Mac UI per constraints; `codesign --verify` passed). `designs/logo.jpg` is absent in this worktree so `AppIcon.icns` is skipped until present.
 - **Task 4 (Models):** Copied the two built-in model entries (`qwen3_5_2b`, `qwen3_5_4b`) verbatim from `LlmModel.kt` into `BuiltInModels.swift` rather than adding a new `nova-ffi` export and modifying Android. `MacSlotHost` holds a lock-protected snapshot of the active model and context tokens so Rust callbacks (`modelFile`, `gate`, `scheduleUnload`) never block waiting on `@MainActor`. Available memory uses Mach `host_statistics64` (free + inactive + purgeable pages) alongside `ProcessInfo.processInfo.physicalMemory`.
+- **Task 5 (Chat & Tools):** `MacHost.afterTurn` is currently a no-op so it does not compete with the active turn on the local `ModelSlot`; `MemoryStore` reading (via `core.factStems`), `forget`, and UI management work normally. `MacTools.loadSkills` skips skills whose `tools` list is empty after filtering to the Mac allow-list. `schedule_task` stores rows in `TasksStore` and fires a local notification via an in-process `Timer` while the app is running. `read_file` uses `PDFKit` and `create_file` renders PDFs with CoreGraphics (`CTFramesetter`). `Keychain.swift` was added in Task 5 so `web_search` and hosted config never read secrets from `UserDefaults`.
