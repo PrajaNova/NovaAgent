@@ -2699,6 +2699,41 @@ mod tests {
     }
 
     #[test]
+    fn whatsapp_blank_contact_is_dropped_before_validation() {
+        let brain = TurnBrain::new();
+        let host = FakeHost::new(vec![ToolResult {
+            text: "Sent to Test Friend: \"hi\".".into(),
+            is_error: false,
+            ..Default::default()
+        }]);
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc(
+                "whatsapp",
+                r#"{"action":"send","contact":"  ","text":"hi"}"#,
+            )]),
+            Ok(vec!["Should not be called.".into()]),
+        ]);
+        let listener = Arc::new(CollectListener::default());
+
+        brain.run_turn(
+            1,
+            "send another one".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let calls = host.step_calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert!(!calls[0].0.args.contains_key("contact"));
+        let events = listener.events.lock().unwrap();
+        assert_eq!(text_of(&events), "Sent to Test Friend: \"hi\".");
+    }
+
+    #[test]
     fn whatsapp_read_result_is_final() {
         let brain = TurnBrain::new();
         let result = "Test Friend's last message (10:00): Hey there\nNewest first:\n1. Test Friend (10:00): Hey there";

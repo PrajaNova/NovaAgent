@@ -77,3 +77,17 @@ Worktree `../NovaAgent-whatsapp-context`, branch `whatsapp-context`, on top of f
 - Task 3: `sendInOpenChat` runs the 3 rechecks (1 s apart) after `readWhenReady` times out; `reply` returns `Unavailable("No WhatsApp message to reply to.")` when no replyable WhatsApp notice exists so no empty confirm card is shown.
 - Task 3: Updated `ToolRegistryTest` to expect 41 tools. Removed unused `ToolTexts.WHATSAPP_SEND_UNCONFIRMED`.
 - Task 4: `ToolRunReceiver` uses `goAsync()` with `parseToolArgs` and `runToolIfAllowed` (checked against `CoreHolder.requiresConfirm(CoreHolder.policyKey(tool, action))`, returning/logging `NovaTool refused: asks first` whenever confirmation is required or refused). The unit test lives in `src/testDebug/java/com/prajanova/agent/ToolRunReceiverTest.kt`.
+- Task 5: `tool_registry::normalize` drops blank optional parameters (and keeps required and unknown params for `validate`). Both `handle_tool_call` (in `nova-brain/src/turn/tools.rs`, removing the later duplicate `normalize` call) and `ToolExecutor.prepareOne` now normalize before validating. Kotlin `ToolRegistry` delegates directly to `CoreHolder` across FFI, so the pair of Android tests in `ToolRegistryTest` exercises the same Rust code.
+
+---
+
+## Fix round 1 (phone test 2026-12-22 19:00)
+
+The debug runner showed every read-only action working on the real WhatsApp (read with and without contact, count, unread, unknown chat), and the runner refuses send. Through the model, "Send a WhatsApp message to Mahendra Baghel saying app tools test 1" gave `whatsapp(send, contact="", ...)` → `Error: Parameter 'contact' is empty` twice → "I couldn't do that." On the Mac with this exact prompt: the old contact wording gave the name 4/12; the wording below gives it 12/12.
+
+### Task 5: Blank optional parameters count as not given; contact wording
+
+- `packages/nova-brain/src/tool_registry.rs`: in the call normalizer, drop every **optional** parameter whose value is blank after trim, before validation. Required parameters still fail with `Parameter 'x' is empty`. If the Android side validates calls too (Kotlin `ToolRegistry` or similar), do the same there.
+- `tool_specs.rs`, `whatsapp`: description becomes `WhatsApp: send a message, read or summarize a chat, reply to the newest WhatsApp message, or list unread chats. Put the name the user said in contact.`; `contact` param description becomes `Name or phone number the user said. Leave empty only if the user named no one, e.g. "send another one"` (exactly, with the quotes).
+- Tests: `blank_optional_param_is_dropped` (`whatsapp` with `contact: "  "` validates and has no `contact` key), `blank_required_param_still_fails`, and the same pair on the Android side if it validates.
+- Commit `brain: blank optional parameters count as not given`.

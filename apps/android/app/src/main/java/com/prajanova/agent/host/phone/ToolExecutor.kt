@@ -321,8 +321,8 @@ class ToolExecutor(
     }
 
     private suspend fun prepareOne(raw: ToolCall, now: LocalDateTime): PreparedStep {
-        registry.validate(raw)?.let { return PreparedStep.Unavailable(ToolTexts.invalid(it)) }
         val call = registry.normalize(raw)
+        registry.validate(call)?.let { return PreparedStep.Unavailable(ToolTexts.invalid(it)) }
         val tool = tools[call.tool] ?: return PreparedStep.Unavailable(ToolTexts.invalid("unknown tool ${call.tool}"))
         return tool.prepare(call, env, now)
     }

@@ -521,7 +521,7 @@ pub fn all_specs() -> Vec<ToolSpec> {
         ),
         spec(
             "whatsapp",
-            "WhatsApp: send a message, read or summarize a chat, reply to the newest WhatsApp message, or list unread chats. Leave contact empty for the chat on screen or the last one used.",
+            "WhatsApp: send a message, read or summarize a chat, reply to the newest WhatsApp message, or list unread chats. Put the name the user said in contact.",
             vec![
                 enum_p(
                     "action",
@@ -531,7 +531,7 @@ pub fn all_specs() -> Vec<ToolSpec> {
                 ),
                 str_p(
                     "contact",
-                    "Name or phone number; leave empty for the current chat",
+                    "Name or phone number the user said. Leave empty only if the user named no one, e.g. \"send another one\"",
                     false,
                 ),
                 str_p("text", "Message text for send or reply", false),
@@ -600,7 +600,18 @@ mod tests {
                 .description
                 .as_str()
         };
-        assert!(desc("whatsapp").contains("Leave contact empty"));
+        assert!(desc("whatsapp").contains("Put the name the user said in contact."));
+        let contact_desc = specs
+            .iter()
+            .find(|s| s.name == "whatsapp")
+            .unwrap()
+            .params
+            .iter()
+            .find(|p| p.name == "contact")
+            .unwrap()
+            .description
+            .as_str();
+        assert!(contact_desc.contains("\"send another one\""));
         assert!(desc("reply_notification").contains("reply to that"));
     }
 }

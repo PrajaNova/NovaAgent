@@ -78,6 +78,7 @@ pub(super) fn handle_tool_call(
         }
     }
 
+    let call = tool_registry::normalize(&ctx.config.specs, &call);
     let rejection = if let Some(inv) = tool_registry::validate(&ctx.config.specs, &call) {
         Some(format!("Error: {inv}"))
     } else if !state.active_skills.is_empty()
@@ -223,8 +224,7 @@ fn execute_validated_call(
     }
 
     let confirm = check_permission(ctx, state, call)?;
-    let normalized = tool_registry::normalize(&ctx.config.specs, call);
-    let r = ctx.host.run_step(ctx.turn_id, normalized, confirm);
+    let r = ctx.host.run_step(ctx.turn_id, call.clone(), confirm);
     if ctx.cancel.load(Ordering::Acquire) {
         return None;
     }
