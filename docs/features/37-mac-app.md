@@ -88,10 +88,10 @@ Not offered on Mac in this plan: `phone_call`, `message`, `send_whatsapp`, `read
 
 **Files:** Create `scripts/build-core-apple.sh`, `apps/apple/Package.swift`, `apps/apple/Sources/NovaCore/NovaCore.swift` (a tiny hand-written file so the target is never empty), modify `.gitignore`.
 
-- [ ] **Step 1:** `scripts/build-core-apple.sh` (mirror `build-core-android.sh`): `cargo build --release -p nova-ffi --features runtime-llamacpp --target aarch64-apple-darwin`; then `cargo run -p nova-ffi --features bindgen-cli --bin uniffi-bindgen -- generate --library target/aarch64-apple-darwin/release/libnova_ffi.dylib --language swift --out-dir <tmp>`; move `nova_ffi.swift` → `Sources/NovaCore/`, `nova_ffiFFI.h` → `Sources/NovaCoreFFI/include/`, write `module.modulemap` there (rename the generated `nova_ffiFFI.modulemap`). Copy `libnova_ffi.a` to `apps/apple/build/lib/`.
-- [ ] **Step 2:** `Package.swift` (swift-tools 6.0, `.macOS(.v15)`): system/C target `NovaCoreFFI`, target `NovaCore` (depends on it, `linkerSettings`: `-L build/lib`, `-lnova_ffi`, `c++`, frameworks `Metal`, `MetalKit`, `Foundation`, `Accelerate`, `Security`, `SystemConfiguration`), executable `NovaAgentMac` (depends on `NovaCore`). If `unsafeFlags` blocks the build, use a `.binaryTarget` xcframework made with `xcodebuild -create-xcframework -library … -headers …` instead, and note which under "## Builder notes".
-- [ ] **Step 3:** A throwaway `main` in `NovaAgentMac` that calls `Core().decide(tool: "set_alarm", …)` and `Core().decide(tool: "send_email", …)` and prints both → `Run` and `AskFirst`. `swift run NovaAgentMac` prints them.
-- [ ] **Step 4:** `swift build` clean, `scripts/build-core-android.sh` still builds. Commit `Apple: build the Rust core and Swift bindings for macOS`.
+- [x] **Step 1:** `scripts/build-core-apple.sh` (mirror `build-core-android.sh`): `cargo build --release -p nova-ffi --features runtime-llamacpp --target aarch64-apple-darwin`; then `cargo run -p nova-ffi --features bindgen-cli --bin uniffi-bindgen -- generate --library target/aarch64-apple-darwin/release/libnova_ffi.dylib --language swift --out-dir <tmp>`; move `nova_ffi.swift` → `Sources/NovaCore/`, `nova_ffiFFI.h` → `Sources/NovaCoreFFI/include/`, write `module.modulemap` there (rename the generated `nova_ffiFFI.modulemap`). Copy `libnova_ffi.a` to `apps/apple/build/lib/`.
+- [x] **Step 2:** `Package.swift` (swift-tools 6.0, `.macOS(.v15)`): system/C target `NovaCoreFFI`, target `NovaCore` (depends on it, `linkerSettings`: `-L build/lib`, `-lnova_ffi`, `c++`, frameworks `Metal`, `MetalKit`, `Foundation`, `Accelerate`, `Security`, `SystemConfiguration`), executable `NovaAgentMac` (depends on `NovaCore`). If `unsafeFlags` blocks the build, use a `.binaryTarget` xcframework made with `xcodebuild -create-xcframework -library … -headers …` instead, and note which under "## Builder notes".
+- [x] **Step 3:** A throwaway `main` in `NovaAgentMac` that calls `Core().decide(tool: "set_alarm", …)` and `Core().decide(tool: "send_email", …)` and prints both → `Run` and `AskFirst`. `swift run NovaAgentMac` prints them.
+- [x] **Step 4:** `swift build` clean, `scripts/build-core-android.sh` still builds. Commit `Apple: build the Rust core and Swift bindings for macOS`.
 
 ### Task 2: llama.cpp on Metal for Qwen3.5
 
@@ -144,4 +144,5 @@ Not offered on Mac in this plan: `phone_call`, `message`, `send_whatsapp`, `read
 
 ## Builder notes
 
-(agy: write findings here — Metal vs CPU numbers, xcframework vs unsafeFlags, anything that differs from the plan.)
+- **Task 1 (`Package.swift`):** Used `.unsafeFlags(["-L", "build/lib", "-lnova_ffi"])` in `NovaCore` rather than an xcframework; SwiftPM builds and links cleanly in the root package with Swift 6.4.4. Added a tiny `Sources/NovaCoreFFI/empty.c` so SwiftPM accepts `NovaCoreFFI` as a C target exporting `include/nova_ffiFFI.h` and `include/module.modulemap` (which declares `module nova_ffiFFI`). No Swift compiler warnings; `ld` emits version warnings because `libnova_ffi.a` was built with the host SDK (27.0/27.3) while `Package.swift` targets `.macOS(.v15)`.
+- **Task 1 smoke test:** `swift run --package-path apps/apple NovaAgentMac` printed `set_alarm -> run` and `send_email -> askFirst`. `scripts/build-core-android.sh` also succeeded.
