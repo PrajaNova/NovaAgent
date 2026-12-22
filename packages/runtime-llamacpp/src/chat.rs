@@ -120,6 +120,36 @@ impl NativeTurn {
         let raw = take_c_string(ptr).ok_or_else(|| take_err(err, "nova_turn_finish failed"))?;
         ParsedMsg::from_json(&raw)
     }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn message_starts(
+        &self,
+        tokens: &[TokenId],
+    ) -> Result<Vec<(String, usize)>, String> {
+        let mut err: *mut c_char = ptr::null_mut();
+        let ptr = unsafe {
+            ffi::nova_turn_message_starts(self.ptr, tokens.as_ptr(), tokens.len(), &mut err)
+        };
+        let raw =
+            take_c_string(ptr).ok_or_else(|| take_err(err, "nova_turn_message_starts failed"))?;
+        let arr: Vec<serde_json::Value> =
+            serde_json::from_str(&raw).map_err(|e| format!("invalid message_starts json: {e}"))?;
+        let mut out = Vec::with_capacity(arr.len());
+        for item in arr {
+            let role = item
+                .get("role")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "message_starts entry missing role".to_string())?
+                .to_string();
+            let pos = item
+                .get("pos")
+                .and_then(|v| v.as_u64())
+                .ok_or_else(|| "message_starts entry missing pos".to_string())?
+                as usize;
+            out.push((role, pos));
+        }
+        Ok(out)
+    }
 }
 
 impl Drop for NativeTurn {
@@ -259,5 +289,89 @@ mod tests {
         let chat = NativeChat::new(model.0).expect("init chat");
         let res = NativeTurn::begin(&chat, model.0, "not json", &greedy_sampler());
         assert!(res.is_err());
+    }
+
+    #[test]
+    #[ignore = "requires NOVA_TEST_GGUF"]
+    fn native_message_starts_find_last_user() {
+        let model = TestModel::load_from_env();
+        let vocab = unsafe { ffi::llama_model_get_vocab(model.0) };
+        assert!(!vocab.is_null());
+
+        let req = LlmRequest {
+            system: Some("S".into()),
+            history: vec![],
+            user: "hi".into(),
+            max_tokens: 128,
+            stop: vec![],
+            temperature: 0.0,
+            tools: vec![set_timer_spec()],
+            user_tool: None,
+            images: vec![],
+            thinking_tokens: 0,
+        };
+        let chat = NativeChat::new(model.0).expect("init chat");
+        let (turn, start) = NativeTurn::begin(
+            &chat,
+            model.0,
+            &to_chat_json(&req).to_string(),
+            &greedy_sampler(),
+        )
+        .expect("begin turn");
+
+        let n_max = start.prompt.len() as i32 + 32;
+        let mut tokens = vec![0 as ffi::llama_token; n_max as usize];
+        let n = unsafe {
+            ffi::llama_tokenize(
+                vocab,
+                start.prompt.as_ptr().cast(),
+                start.prompt.len() as i32,
+                tokens.as_mut_ptr(),
+                n_max,
+                true,
+                true,
+            )
+        };
+        assert!(n > 0, "tokenize returned {n}");
+        tokens.truncate(n as usize);
+
+        let starts = turn.message_starts(&tokens).expect("message_starts");
+        let user_pos = starts
+            .iter()
+            .rev()
+            .find(|(role, _)| role == "user")
+            .map(|(_, pos)| *pos)
+            .unwrap_or_else(|| panic!("no user entry in message_starts: {starts:?}"));
+        assert!(
+            user_pos > 0 && user_pos < tokens.len(),
+            "user_pos={user_pos} out of bounds for len={}",
+            tokens.len()
+        );
+
+        let mut detok = Vec::new();
+        for &tok in &tokens[user_pos..] {
+            let mut buf = [0u8; 64];
+            let m = unsafe {
+                ffi::llama_token_to_piece(
+                    vocab,
+                    tok,
+                    buf.as_mut_ptr().cast(),
+                    buf.len() as i32,
+                    0,
+                    true,
+                )
+            };
+            if m > 0 {
+                detok.extend_from_slice(&buf[..m as usize]);
+            }
+            if detok.len() >= "<|im_start|>user".len() {
+                break;
+            }
+        }
+        let text = String::from_utf8_lossy(&detok);
+        assert!(
+            text.starts_with("<|im_start|>user"),
+            "detokenized tokens[{user_pos}..] started with {text:?}"
+        );
     }
 }

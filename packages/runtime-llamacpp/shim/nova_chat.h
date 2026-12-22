@@ -1,5 +1,6 @@
 #pragma once
 
+#include <stddef.h>
 #include <stdint.h>
 #include "llama.h"
 
@@ -26,6 +27,8 @@ char *      nova_turn_prompt(const nova_turn * turn);
 int32_t     nova_turn_sample(nova_turn * turn, struct llama_context * ctx, char ** err);
 char *      nova_turn_feed(nova_turn * turn, const char * text, char ** err);
 char *      nova_turn_finish(nova_turn * turn, char ** err);
+char *      nova_turn_message_starts(const nova_turn * turn, const llama_token * tokens,
+                                     size_t n_tokens, char ** err);
 void        nova_turn_free(nova_turn * turn);
 void        nova_free_string(char * s);
 

@@ -10,6 +10,7 @@
 #include <exception>
 #include <memory>
 #include <string>
+#include <vector>
 
 struct nova_chat {
     common_chat_templates_ptr tmpls;
@@ -258,6 +259,42 @@ char * nova_turn_finish(nova_turn * turn, char ** err) {
         return nullptr;
     } catch (...) {
         set_err(err, "unknown C++ exception in nova_turn_finish");
+        return nullptr;
+    }
+}
+
+char * nova_turn_message_starts(const nova_turn * turn, const llama_token * tokens,
+                                size_t n_tokens, char ** err) {
+    try {
+        if (!turn || (!tokens && n_tokens > 0)) {
+            set_err(err, "invalid argument to nova_turn_message_starts");
+            return nullptr;
+        }
+        std::vector<llama_token> tok_vec;
+        if (n_tokens > 0) {
+            tok_vec.assign(tokens, tokens + n_tokens);
+        }
+        common_chat_msg_spans spans = turn->session.message_delimiters().split(tok_vec);
+        common_json out = common_json::array();
+        for (const auto & span : spans.spans) {
+            if (!span.valid()) {
+                continue;
+            }
+            const char * role = common_chat_role_to_string(span.role);
+            if (!role || role[0] == '\0') {
+                continue;
+            }
+            common_json entry = common_json::object();
+            entry["role"] = role;
+            entry["pos"]  = span.pos;
+            out.push_back(std::move(entry));
+        }
+        return dup_cstr(out.dump_safe());
+    } catch (const std::exception & e) {
+        set_err(err, e.what());
+        return nullptr;
+    } catch (...) {
+        set_err(err, "unknown C++ exception in nova_turn_message_starts");
         return nullptr;
     }
 }
