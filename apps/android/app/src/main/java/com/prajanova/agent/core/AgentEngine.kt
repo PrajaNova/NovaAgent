@@ -261,7 +261,7 @@ class AgentEngine(
         const val USER_CANCELLED = "User cancelled"
         const val TOOL_TIMED_OUT = "Timed out waiting for the user"
         /** How long the phone brain waits for a tap on a tool card. */
-        const val TOOL_APPROVAL_TIMEOUT_MS = 25_000L
+        const val TOOL_APPROVAL_TIMEOUT_MS = 60_000L
         const val PHONE_FAILED = "The phone brain failed."
         const val STOPPED = "Stopped"
         const val TIMING_LOG_TAG = "NovaTiming"

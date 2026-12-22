@@ -317,4 +317,24 @@ class WhatsAppScreenTest {
             assertEquals("Send", screen.byId(r, "send")?.label)
         }
     }
+
+    @Test fun chatLinesParseSenderTextAndTime() {
+        val pkg = "com.whatsapp"
+        val r = read(pkg, ScreenNode(children = buildList {
+            add(ScreenNode(
+                text = "MAHENDRA BAGHEL",
+                bounds = ScreenRect(180, 120, 620, 190),
+                viewId = "$pkg:id/conversation_contact_name",
+            ))
+            addAll(messageNodes(pkg, "test 1 from NovaAgent", "16:17", top = 300, own = true, status = "Sent"))
+            addAll(messageNodes(pkg, "Hello nova", "16:17", top = 480, own = false))
+        }))
+        assertEquals(
+            listOf(
+                ChatLine("You", "test 1 from NovaAgent", "16:17"),
+                ChatLine("MAHENDRA BAGHEL", "Hello nova", "16:17"),
+            ),
+            wa(pkg).chatLines(r),
+        )
+    }
 }

@@ -111,7 +111,15 @@ object ToolTexts {
     const val WHATSAPP_WHICH_CHAT = "Which WhatsApp chat?"
     fun whatsappReadDesc(chat: String) = if (chat.isEmpty()) "Read open WhatsApp chat" else "Read WhatsApp chat with $chat"
     fun whatsappSendDesc(chat: String, text: String) = "WhatsApp $chat: \"$text\""
-    fun whatsappSent(chat: String) = "Sent to $chat"
+    fun whatsappSent(chat: String, text: String, newestIncoming: ChatLine?): String {
+        val base = "Sent to $chat: \"$text\"."
+        return if (newestIncoming != null) {
+            val whenPart = if (newestIncoming.time.isNotBlank()) " (${newestIncoming.time})" else ""
+            "$base Newest from them: \"${newestIncoming.text}\"$whenPart."
+        } else {
+            base
+        }
+    }
     fun whatsappNotFound(chat: String) = "I couldn't find a WhatsApp chat matching \"$chat\"."
     fun whatsappSeveral(names: List<String>) =
         "Several WhatsApp chats match: " + names.mapIndexed { i, n -> "${i + 1}. $n" }.joinToString(", ") + ". Which one?"

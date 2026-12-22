@@ -1,5 +1,8 @@
 package com.prajanova.agent.host.phone
 
+/** One parsed message line from a WhatsApp chat screen. */
+data class ChatLine(val sender: String, val text: String, val time: String)
+
 /** Result of matching a WhatsApp chat name against search results. */
 sealed interface ChatPick {
     data class One(val line: OutlineLine) : ChatPick
@@ -101,13 +104,25 @@ class WhatsAppScreen(override val pkg: String) : AppScreen {
     fun messages(r: ScreenReading.Outline): List<String> =
         r.lines.filter { it.node.viewId == id(MESSAGE_TEXT_ID) }.map { it.label }
 
-    fun lastOutgoing(r: ScreenReading.Outline): String? =
-        r.lines.lastOrNull { it.node.viewId == id(MESSAGE_TEXT_ID) && it.label.startsWith("You: ") }
-            ?.let { line ->
-                val head = line.parts.firstOrNull()?.takeIf { it.startsWith("You: ") }
-                    ?: line.label.substringBeforeLast(" | ")
-                head.removePrefix("You: ").replace(WHITESPACE_RE, " ").trim()
+    fun chatLines(r: ScreenReading.Outline): List<ChatLine> =
+        r.lines.filter { it.node.viewId == id(MESSAGE_TEXT_ID) }.map { line ->
+            val (head, time) = if (line.parts.isNotEmpty()) {
+                line.parts[0] to line.parts.getOrNull(1).orEmpty()
+            } else {
+                val sep = line.label.lastIndexOf(" | ")
+                if (sep >= 0) line.label.substring(0, sep) to line.label.substring(sep + 3) else line.label to ""
             }
+            val colon = head.indexOf(": ")
+            if (colon >= 0) {
+                ChatLine(head.substring(0, colon), head.substring(colon + 2), time)
+            } else {
+                ChatLine("", head, time)
+            }
+        }
+
+    fun lastOutgoing(r: ScreenReading.Outline): String? =
+        chatLines(r).lastOrNull { it.sender == "You" }
+            ?.text?.replace(WHITESPACE_RE, " ")?.trim()
 
     fun pickChat(r: ScreenReading.Outline, name: String): ChatPick {
         val query = normalize(name)

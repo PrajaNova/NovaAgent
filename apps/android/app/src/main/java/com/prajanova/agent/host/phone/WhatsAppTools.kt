@@ -101,8 +101,13 @@ suspend fun openWhatsAppChat(env: ToolEnv, name: String): ChatOpen {
 }
 
 private fun formatChat(wa: WhatsAppScreen, header: String, screen: ScreenReading.Outline): String {
-    val lines = wa.messages(screen).takeLast(MAX_MESSAGES)
-    return if (lines.isEmpty()) ToolTexts.whatsappChatEmpty(header) else "Chat: $header\n" + lines.joinToString("\n")
+    val lines = wa.chatLines(screen).takeLast(MAX_MESSAGES).asReversed()
+    if (lines.isEmpty()) return ToolTexts.whatsappChatEmpty(header)
+    val body = lines.mapIndexed { idx, line ->
+        val whenPart = if (line.time.isNotBlank()) " (${line.time})" else ""
+        "${idx + 1}. ${line.sender}$whenPart: ${line.text}"
+    }.joinToString("\n")
+    return "Chat: $header (open on screen)\nNewest first. \"You\" is the user.\n$body"
 }
 
 /** Reads the open WhatsApp chat, or opens one by name, and returns its last 10 visible messages. */
@@ -171,7 +176,12 @@ object SendWhatsApp : AgentTool {
                         timeoutMs = CONFIRM_WAIT_MS,
                         until = { wa.lastOutgoing(it) == wanted },
                     )
-                    if (after != null) ToolTexts.whatsappSent(opened.name) else ToolTexts.WHATSAPP_SEND_UNCONFIRMED
+                    if (after != null) {
+                        val newestIncoming = wa.chatLines(after).lastOrNull { it.sender != "You" }
+                        ToolTexts.whatsappSent(opened.name, text, newestIncoming)
+                    } else {
+                        ToolTexts.WHATSAPP_SEND_UNCONFIRMED
+                    }
                 }
             }
         }
