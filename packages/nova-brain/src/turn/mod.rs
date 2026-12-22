@@ -199,6 +199,7 @@ pub(super) struct GenOutput {
 pub(super) struct Known {
     pub(super) facts: String,
     pub(super) summary: String,
+    pub(super) front_app: String,
 }
 
 #[cfg(test)]
@@ -281,6 +282,7 @@ mod tests {
         after_turns: Mutex<Vec<String>>,
         facts: String,
         now: Mutex<String>,
+        front_app: Mutex<String>,
     }
 
     impl FakeHost {
@@ -291,11 +293,16 @@ mod tests {
                 after_turns: Mutex::new(Vec::new()),
                 facts: String::new(),
                 now: Mutex::new("2026-12-15T09:30".to_string()),
+                front_app: Mutex::new(String::new()),
             }
         }
 
         fn set_now(&self, now: &str) {
             *self.now.lock().unwrap() = now.to_string();
+        }
+
+        fn set_front_app(&self, app: &str) {
+            *self.front_app.lock().unwrap() = app.to_string();
         }
     }
 
@@ -322,6 +329,7 @@ mod tests {
                 facts: self.facts.clone(),
                 summary: String::new(),
                 unsummarised: history,
+                front_app: self.front_app.lock().unwrap().clone(),
             }
         }
         fn run_step(&self, _turn_id: i64, call: ToolCall, require_confirm: bool) -> ToolResult {
@@ -1418,6 +1426,7 @@ mod tests {
         let known = Known {
             facts: String::new(),
             summary: String::new(),
+            front_app: String::new(),
         };
         let now = "2026-12-15T09:30";
         let active = vec![skill];
@@ -1748,6 +1757,7 @@ mod tests {
         let known = Known {
             facts: String::new(),
             summary: String::new(),
+            front_app: String::new(),
         };
         let with_small = vec![search_spec.clone(), small.clone()];
         let base_tokens = estimated_prompt_tokens(&LlmRequest {
@@ -2463,5 +2473,96 @@ mod tests {
         let text = text_of(&events);
         assert_eq!(text, "I confirmed the message was sent.");
         assert!(!text.contains(claims::NOT_SENT));
+    }
+
+    #[test]
+    fn front_app_is_not_in_system_prompt() {
+        let brain = TurnBrain::new();
+        let host = FakeHost::new(vec![]);
+        host.set_front_app("WA Business");
+        let llm = ScriptedLlm::new(vec![Ok(vec!["Hi".into()])]);
+
+        brain.run_turn(
+            1,
+            "hello".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::new(CollectListener::default()),
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let reqs = llm.requests.lock().unwrap();
+        let sys = reqs[0].system.as_deref().unwrap();
+        assert!(!sys.contains("The app in front"), "{sys}");
+    }
+
+    #[test]
+    fn front_app_line_follows_search_results() {
+        let brain = TurnBrain::new();
+        let host = FakeHost::new(vec![]);
+        host.set_front_app("WA Business");
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc("search_tools", r#"{"query":"whatsapp"}"#)]),
+            Ok(vec!["Done.".into()]),
+        ]);
+
+        brain.run_turn(
+            1,
+            "send a message".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::new(CollectListener::default()),
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let reqs = llm.requests.lock().unwrap();
+        let expected_line = "The app in front is WA Business. To tap, type, scroll or search in it, call use_app with app=WA Business and task=<what the user asked>.";
+        assert_eq!(reqs[1].user_tool.as_deref(), Some("search_tools"));
+        assert!(
+            reqs[1].user.ends_with(expected_line),
+            "got: {:?}",
+            reqs[1].user
+        );
+    }
+
+    #[test]
+    fn system_prompt_same_when_front_app_changes() {
+        let brain = TurnBrain::new();
+        let host = FakeHost::new(vec![]);
+
+        host.set_front_app("WA Business");
+        let llm_a = ScriptedLlm::new(vec![Ok(vec!["Hi".into()])]);
+        brain.run_turn(
+            1,
+            "hello".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm_a,
+            Arc::new(CollectListener::default()),
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        host.set_front_app("NovaAgent");
+        let llm_b = ScriptedLlm::new(vec![Ok(vec!["Hi".into()])]);
+        brain.run_turn(
+            2,
+            "hello".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm_b,
+            Arc::new(CollectListener::default()),
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        assert_eq!(
+            llm_a.requests.lock().unwrap()[0].system,
+            llm_b.requests.lock().unwrap()[0].system
+        );
     }
 }

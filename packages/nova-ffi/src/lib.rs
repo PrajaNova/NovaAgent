@@ -963,6 +963,7 @@ pub struct KnownContext {
     pub facts: String,
     pub summary: String,
     pub unsummarised: Vec<ChatTurn>,
+    pub front_app: String,
 }
 
 impl From<KnownContext> for nova_types::KnownContext {
@@ -971,6 +972,7 @@ impl From<KnownContext> for nova_types::KnownContext {
             facts: v.facts,
             summary: v.summary,
             unsummarised: v.unsummarised.into_iter().map(Into::into).collect(),
+            front_app: v.front_app,
         }
     }
 }

@@ -89,6 +89,7 @@ impl TurnBrain {
         let known = Known {
             facts: sanitize_markup(&raw_known.facts),
             summary: sanitize_markup(&raw_known.summary),
+            front_app: sanitize_markup(&raw_known.front_app),
         };
         let unsummarised = raw_known.unsummarised;
         let base_turns = recent(&unsummarised, max_turns);

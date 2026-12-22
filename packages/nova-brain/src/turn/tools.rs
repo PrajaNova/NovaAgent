@@ -202,9 +202,17 @@ fn execute_validated_call(
             query,
             join_tool_names(&state.offered)
         ));
-        state.fallback_text = Some(res.text.clone());
-        state.completed.push((call.clone(), res.text.clone()));
-        return Some(res.text);
+        let text = if ctx.known.front_app.is_empty() {
+            res.text
+        } else {
+            format!(
+                "{}\nThe app in front is {}. To tap, type, scroll or search in it, call use_app with app={} and task=<what the user asked>.",
+                res.text, ctx.known.front_app, ctx.known.front_app
+            )
+        };
+        state.fallback_text = Some(text.clone());
+        state.completed.push((call.clone(), text.clone()));
+        return Some(text);
     }
     if call.tool == "get_time" {
         check_permission(ctx, state, call)?;
