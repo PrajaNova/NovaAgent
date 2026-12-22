@@ -1,4 +1,4 @@
-# Feature 37: NovaAgent for macOS (SwiftUI on the Rust core) — Implementation Plan
+# Feature 41: NovaAgent for macOS (SwiftUI on the Rust core) — Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 

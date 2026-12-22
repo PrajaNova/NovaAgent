@@ -41,7 +41,7 @@ enum MacDataKind: Sendable {
 }
 
 enum MacTools {
-    /// Exact allow-list of tools implemented on macOS in feature 37.
+    /// Exact allow-list of tools implemented on macOS in feature 41.
     static let allowedNames: Set<String> = [
         "search_tools",
         "device_info",
