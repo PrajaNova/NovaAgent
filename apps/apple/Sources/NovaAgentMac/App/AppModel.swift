@@ -23,10 +23,10 @@ final class AppModel {
     let tracesStore: TracesStore?
     let slotHost: MacSlotHost
     let modelSlot: ModelSlot
+    let modelsViewModel: ModelsViewModel
 
     var storeErrors: [String] = []
     var selection: SidebarDestination? = .models
-    var slotState: SlotState = .unloaded
 
     static let backgroundUnloadMs: UInt64 = 2 * 60 * 1_000
     static let traceTextCap: UInt32 = 4_000
@@ -66,7 +66,8 @@ final class AppModel {
         self.tracesStore = openStore("traces.db") { try TracesStore.open(path: $0, textCap: Self.traceTextCap, livePort: nil) }
         self.storeErrors = errors
 
-        let host = MacSlotHost()
+        let modelsDir = dir.appendingPathComponent("models", isDirectory: true)
+        let host = MacSlotHost(modelsDirectory: modelsDir)
         self.slotHost = host
         let slot = ModelSlot(
             host: host,
@@ -74,9 +75,15 @@ final class AppModel {
             backgroundUnloadMs: Self.backgroundUnloadMs
         )
         self.modelSlot = slot
-        host.attach(slot: slot) { [weak self] state in
+        let modelsVM = ModelsViewModel(dataDirectory: dir, net: net, slot: slot, slotHost: host)
+        self.modelsViewModel = modelsVM
+        host.configure(
+            slot: slot,
+            activeModel: modelsVM.activeModel,
+            contextTokens: modelsVM.contextTokensSnapshot()
+        ) { [weak modelsVM] state in
             Task { @MainActor in
-                self?.slotState = state
+                modelsVM?.slotState = state
             }
         }
     }

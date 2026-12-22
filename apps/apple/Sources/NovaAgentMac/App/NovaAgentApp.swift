@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 @main
@@ -8,6 +9,15 @@ struct NovaAgentApp: App {
         WindowGroup("NovaAgent") {
             RootView(appModel: appModel)
                 .frame(minWidth: 800, minHeight: 560)
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                    appModel.modelSlot.onForeground()
+                }
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didHideNotification)) { _ in
+                    appModel.modelSlot.onBackground()
+                }
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+                    appModel.modelSlot.onBackground()
+                }
         }
         Settings {
             SettingsView()
@@ -53,7 +63,7 @@ private struct RootView: View {
                 case .chat(let id):
                     ContentUnavailableView("Chat", systemImage: "bubble.left.and.bubble.right", description: Text(id))
                 case .models, .none:
-                    ContentUnavailableView("Models", systemImage: "cpu", description: Text("Local models will appear here."))
+                    ModelsView(viewModel: appModel.modelsViewModel)
                 case .notes:
                     ContentUnavailableView("Notes", systemImage: "note.text", description: Text("Saved notes will appear here."))
                 case .memory:

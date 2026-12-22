@@ -113,10 +113,10 @@ Not offered on Mac in this plan: `phone_call`, `message`, `send_whatsapp`, `read
 
 **Files:** `Models/*`, `Host/MacSlotHost.swift`.
 
-- [ ] **Step 1:** Same built-in list as Android (`apps/android/app/.../core/LlmModel.kt`, `BuiltInModels`: Qwen3.5 2B Q4_0 default, Qwen3.5 4B). Copy ids, URLs and SHA-256 exactly. If the list can move into Rust cheaply (one function in `nova-ffi` returning the built-ins), prefer that and make Kotlin use it too, but only if Android keeps building and behaves the same; otherwise copy and note it.
-- [ ] **Step 2:** Download with `NetClient` + `DownloadListener` (progress, cancel, resume, SHA-256), into `models/llm_<id>/`.
-- [ ] **Step 3:** `MacSlotHost` implements `SlotHost` (model file, memory gate using `ProcessInfo.physicalMemory`, state → `@MainActor` UI). Background unload: on app hide/deactivate, call `on_background`; on activate `on_foreground` (same as Android).
-- [ ] **Step 4:** Models screen: list, size, progress bar, "Use this model", current state (not loaded / loading / ready / error). Commit `Mac: models`.
+- [x] **Step 1:** Same built-in list as Android (`apps/android/app/.../core/LlmModel.kt`, `BuiltInModels`: Qwen3.5 2B Q4_0 default, Qwen3.5 4B). Copy ids, URLs and SHA-256 exactly. If the list can move into Rust cheaply (one function in `nova-ffi` returning the built-ins), prefer that and make Kotlin use it too, but only if Android keeps building and behaves the same; otherwise copy and note it.
+- [x] **Step 2:** Download with `NetClient` + `DownloadListener` (progress, cancel, resume, SHA-256), into `models/llm_<id>/`.
+- [x] **Step 3:** `MacSlotHost` implements `SlotHost` (model file, memory gate using `ProcessInfo.physicalMemory`, state → `@MainActor` UI). Background unload: on app hide/deactivate, call `on_background`; on activate `on_foreground` (same as Android).
+- [x] **Step 4:** Models screen: list, size, progress bar, "Use this model", current state (not loaded / loading / ready / error). Commit `Mac: models`.
 
 ### Task 5: Chat — one turn loop, streaming, confirm cards
 
@@ -151,3 +151,4 @@ Not offered on Mac in this plan: `phone_call`, `message`, `send_whatsapp`, `read
   - **Metal (GPU)** tested via `NovaCore.ModelSlot` (`cpu_only = false`, `ctx=8192`): `backend=GPU`, `load_ms=7312`. Tool call (`prompt_tokens=306`): prefill `241.9 tok/s`, decode `29.7 tok/s`, reply `<tool_call>\n{"name":"set_timer","arguments":{"seconds":60,"label":"60 second timer"}}\n</tool_call>`. Plain text (`prompt_tokens=22`): prefill `207.5 tok/s`, decode `35.2 tok/s`, reply `"The capital of France is Paris."`.
   - Delta-net works correctly on Metal and is ~4× faster at prefill and ~1.5× faster at decode than CPU, so `arch.rs` was left unchanged and no Task 2 commit was made.
 - **Task 3 (App shell):** Built and ad-hoc signed `apps/apple/build/NovaAgent.app` via `scripts/build-mac-app.sh` (did not launch/drive the Mac UI per constraints; `codesign --verify` passed). `designs/logo.jpg` is absent in this worktree so `AppIcon.icns` is skipped until present.
+- **Task 4 (Models):** Copied the two built-in model entries (`qwen3_5_2b`, `qwen3_5_4b`) verbatim from `LlmModel.kt` into `BuiltInModels.swift` rather than adding a new `nova-ffi` export and modifying Android. `MacSlotHost` holds a lock-protected snapshot of the active model and context tokens so Rust callbacks (`modelFile`, `gate`, `scheduleUnload`) never block waiting on `@MainActor`. Available memory uses Mach `host_statistics64` (free + inactive + purgeable pages) alongside `ProcessInfo.processInfo.physicalMemory`.
