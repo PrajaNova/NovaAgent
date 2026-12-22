@@ -5,6 +5,7 @@ use nova_types::{ChatTurn, LlmRequest, LlmRole, LlmTurn, ToolCall};
 use crate::native_tools::to_open_api_json;
 use crate::tool_wire;
 
+use super::claims::is_refusal;
 use super::loop_::build_request;
 use super::taint::sanitize_markup;
 use super::{
@@ -21,12 +22,19 @@ pub(super) fn refit_turns(ctx: &TurnCtx<'_>, state: &mut TurnState) {
 }
 
 pub(super) fn recent(history: &[ChatTurn], max: usize) -> Vec<LlmTurn> {
-    let filtered: Vec<&ChatTurn> = history
-        .iter()
-        .filter(|t| {
-            !t.text.trim().is_empty() && (t.from_user || !NOT_MODEL_OUTPUT.contains(&t.text.trim()))
-        })
-        .collect();
+    let mut filtered: Vec<&ChatTurn> = Vec::with_capacity(history.len());
+    for t in history {
+        if t.text.trim().is_empty() || (!t.from_user && NOT_MODEL_OUTPUT.contains(&t.text.trim())) {
+            continue;
+        }
+        if !t.from_user && (is_refusal(&t.text) || t.text.contains("you didn't answer in time")) {
+            if filtered.last().is_some_and(|prev| prev.from_user) {
+                filtered.pop();
+            }
+            continue;
+        }
+        filtered.push(t);
+    }
     let start = filtered.len().saturating_sub(max);
     let mapped = filtered[start..]
         .iter()
@@ -271,5 +279,85 @@ mod tests {
         assert_eq!(first.role, LlmRole::User);
         assert_eq!(first.tool, None);
         assert_eq!(first.text, "hello");
+    }
+
+    fn chat_turn(from_user: bool, text: &str) -> ChatTurn {
+        ChatTurn {
+            from_user,
+            text: text.into(),
+            tainted: false,
+            from_file: false,
+        }
+    }
+
+    #[test]
+    fn refusal_pair_dropped_from_history() {
+        let history = vec![
+            chat_turn(true, "send x"),
+            chat_turn(false, "I can't send messages."),
+            chat_turn(true, "hello"),
+            chat_turn(false, "Hi!"),
+        ];
+        let got = recent(&history, 6);
+        assert_eq!(
+            got,
+            vec![
+                LlmTurn {
+                    role: LlmRole::User,
+                    text: "hello".into(),
+                    tool: None,
+                },
+                LlmTurn {
+                    role: LlmRole::Model,
+                    text: "Hi!".into(),
+                    tool: None,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn timeout_pair_dropped_from_history() {
+        let history = vec![
+            chat_turn(true, "send x"),
+            chat_turn(
+                false,
+                "I didn't send a WhatsApp message: you didn't answer in time.",
+            ),
+            chat_turn(true, "hello"),
+            chat_turn(false, "Hi!"),
+        ];
+        let got = recent(&history, 6);
+        assert_eq!(
+            got,
+            vec![
+                LlmTurn {
+                    role: LlmRole::User,
+                    text: "hello".into(),
+                    tool: None,
+                },
+                LlmTurn {
+                    role: LlmRole::Model,
+                    text: "Hi!".into(),
+                    tool: None,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn normal_pairs_kept() {
+        let history = vec![
+            chat_turn(true, "send x"),
+            chat_turn(false, "Sent to Mom."),
+            chat_turn(true, "hello"),
+            chat_turn(false, "Hi!"),
+        ];
+        let got = recent(&history, 6);
+        assert_eq!(got.len(), 4);
+        assert_eq!(got[0].text, "send x");
+        assert_eq!(got[1].text, "Sent to Mom.");
+        assert_eq!(got[2].text, "hello");
+        assert_eq!(got[3].text, "Hi!");
     }
 }
