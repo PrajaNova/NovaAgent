@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-Status: **planned** (2026-12-23). Branch: `reply-stats` (from `main` at `f6effa4`), worktree `../NovaAgent-reply-stats`. Builder: `agy`. Claude reviews, builds and tests on the phone (AGENTS.md).
+Status: **built** (2026-12-23; phone test: pending). Branch: `reply-stats` (from `main` at `f6effa4`), worktree `../NovaAgent-reply-stats`. Builder: `agy`. Claude reviews, builds and tests on the phone (AGENTS.md).
 
 **Goal (owner, 2026-12-23):** Under each reply from the on-device model, the chat shows how many tokens it generated, how fast (tokens per second), and how long llama.cpp took for the whole reply. Example:
 
