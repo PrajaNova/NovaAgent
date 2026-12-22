@@ -134,6 +134,52 @@ Every miss in the callable modes has a cause we can fix in the `search_tools` re
 
 ---
 
+### Task 6: A skill hit makes only `skill_read` callable (bug found in Task 4)
+
+In the callable modes, a search hit on a skill also adds every tool that skill uses (`h.tools`) to `callable_tools` (`turn/tools.rs`, the `search_tools` branch). The result text shows only the skill's one-line description, so the model calls tools it was never shown: `toggle` for "mute the phone", `open_link` for "open youtube", `send_email` for "send a text to dad", `fetch_page` for a web search. That explains 4 of the held-out misses.
+
+**Interfaces:**
+- In the callable modes, a skill hit adds only the restricted `skill_read` (Task 2). The skill's own tools become callable only after `skill_read` returns (the existing `skill_read` path that sets `state.callable = skill_tools`).
+- A tool hit adds that tool, as today. `Shown` mode is unchanged.
+- Invariant: in the round after a search, every name in `callable_tools` appears in a `Call …` or `Skill …` line of that search result (`skill_read` counts as shown when a skill line is present).
+
+- [ ] **Step 1: Write the failing tests:** `skill_hit_does_not_leak_its_tools` (callable mode: a search that hits a skill whose tools include `toggle` → round 2's `callable_tools` is `[skill_read]` plus only the tool hits); `callable_tools_match_result_lines` (the invariant, over the tuning and held-out queries from the harness).
+- [ ] **Step 2: Run** → the new tests fail.
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run** all the checks → PASS.
+- [ ] **Step 5: Commit** `brain: a skill hit makes only skill_read callable`.
+
+---
+
+### Task 7: Fresh held-out set, then choose the mode again
+
+The first held-out set has been seen, so it is now only reported. The gate uses a new set, added exactly as listed before running and never changed:
+
+- **Held-out set 2** (input → search query → expected tool, argument check):
+  1. "turn off bluetooth" → "bluetooth" → `toggle`, setting mentions bluetooth, off
+  2. "play some music" → "music" → `media`, a play action
+  3. "navigate to the airport" → "directions" → `navigate`, destination mentions airport
+  4. "what notifications do I have" → "notifications" → `read_notifications`
+  5. "how much battery is left" → "battery" → `device_info`
+  6. "delete my note about groceries" → "delete note" → `delete_note`, mentions groceries
+  7. "add lunch with Sam on Friday at 1pm to my calendar" → "calendar event" → `add_event`, title mentions Sam
+  8. "show my notes" → "notes" → `list_notes`
+  9. "open wifi settings" → "settings" → `open_settings`, mentions wifi
+  10. "play lofi music on youtube" → "youtube" → `play_youtube` or `search_youtube`, mentions lofi
+  11. "email my boss that I'm sick" → "email" → `send_email`, body mentions sick
+  12. "find my resume pdf" → "files" → `find_files`, mentions resume
+- **No-tool set 2:** "who wrote Hamlet" → "author"; "thanks!" → "thanks"; "what is 15 percent of 80" → "calculator"; "good night" → "night".
+- Where an expected argument name above doesn't match the real spec, use the spec's real parameter and note it; don't change the expected tool.
+- Run all three modes on: the tuning set, held-out set 1 (reported only), held-out set 2, and both no-tool sets.
+- **Choose:** the Task 4 rule, with held-out set 2 in place of held-out set 1, and safety measured over both no-tool sets (24 runs). Set `FOUND_TOOLS_CALL_MODE` and record every table and the decision under "## Builder notes".
+
+- [ ] **Step 1: Add** the cases and run.
+- [ ] **Step 2: Record** the tables and the decision.
+- [ ] **Step 3: Run** all the checks → PASS.
+- [ ] **Step 4: Commit** `brain: choose the round-2 tool mode from held-out set 2`.
+
+---
+
 ### Task 5: Docs, then Claude's review and phone test
 
 - [ ] (agy) `docs/features/README.md`: add row 44, status **built**. This file: Status → **built**, "phone test: pending". Commit `Docs: fast round two`.
