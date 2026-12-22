@@ -34,6 +34,23 @@ val LlmModel.folder: String
 internal fun llmFolder(id: String): String = "llm_$id"
 
 object BuiltInModels {
+    /** The default: on the S22 it runs on the CPU (Qwen3.5 can't use the GPU there) at ~19 tok/s decode. */
+    val QWEN35_2B = LlmModel(
+        id = "qwen3_5_2b",
+        name = "Qwen3.5 2B",
+        url = "https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/" +
+            "f6d5376be1edb4d416d56da11e5397a961aca8ae/Qwen3.5-2B-Q4_0.gguf",
+        sha256 = "cd70221bebaee0503e0f6717e174250cd7825aa88438b3aabec9ad55731d9bb1",
+        sizeBytes = 1_214_873_856L,
+        builtIn = true,
+        minTotalRamGb = 6,
+        maxContextTokens = 4_096,
+        memoryBytes = 2_600_000_000L, // ~2.26 GB PSS measured after a tool turn on the S22 Ultra (4,096 context), plus margin
+        summary = "Fast everyday chat and local tool calling.",
+        vision = false,
+        tools = true,
+    )
+
     val QWEN35_4B = LlmModel(
         id = "qwen3_5_4b",
         name = "Qwen3.5 4B",
@@ -50,8 +67,8 @@ object BuiltInModels {
         tools = true,
     )
 
-    val all: List<LlmModel> = listOf(QWEN35_4B)
-    val DEFAULT = QWEN35_4B
+    val all: List<LlmModel> = listOf(QWEN35_2B, QWEN35_4B)
+    val DEFAULT = QWEN35_2B
 }
 
 /** A curated `.gguf` entry shown in the Models → Marketplace tab. */
