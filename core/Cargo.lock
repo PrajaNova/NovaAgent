@@ -874,7 +874,9 @@ dependencies = [
  "nova-ports",
  "nova-store",
  "nova-types",
+ "runtime-hosted",
  "serde_json",
+ "source-hf",
  "uniffi",
 ]
 
@@ -889,16 +891,10 @@ dependencies = [
 name = "nova-net"
 version = "0.1.0"
 dependencies = [
- "bzip2",
- "nova-brain",
- "nova-types",
  "regex",
  "reqwest",
  "serde",
  "serde_json",
- "sha2",
- "tar",
- "tempfile",
  "url",
 ]
 
@@ -1160,6 +1156,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "runtime-hosted"
+version = "0.1.0"
+dependencies = [
+ "nova-ports",
+ "nova-types",
+ "reqwest",
+ "serde_json",
+ "tempfile",
+ "url",
+]
+
+[[package]]
 name = "rusqlite"
 version = "0.32.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1382,6 +1390,23 @@ checksum = "6c82ecb6d3ec0fdcb95f7888314ae961077031c05fb6977ed0f27dab5433f17b"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "source-hf"
+version = "0.1.0"
+dependencies = [
+ "bzip2",
+ "nova-ports",
+ "nova-types",
+ "regex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tar",
+ "tempfile",
+ "url",
 ]
 
 [[package]]

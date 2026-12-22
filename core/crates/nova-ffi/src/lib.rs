@@ -1501,16 +1501,16 @@ impl TurnBrain {
 }
 
 struct HostedLlmEngine {
-    cfg: nova_net::hosted_llm::HostedConfig,
-    state: Mutex<nova_net::hosted_llm::HostedTurnState>,
+    cfg: runtime_hosted::hosted_llm::HostedConfig,
+    state: Mutex<runtime_hosted::hosted_llm::HostedTurnState>,
     cancel: Arc<AtomicBool>,
 }
 
 impl HostedLlmEngine {
-    fn new(cfg: nova_net::hosted_llm::HostedConfig, cancel: Arc<AtomicBool>) -> Self {
+    fn new(cfg: runtime_hosted::hosted_llm::HostedConfig, cancel: Arc<AtomicBool>) -> Self {
         Self {
             cfg,
-            state: Mutex::new(nova_net::hosted_llm::HostedTurnState::default()),
+            state: Mutex::new(runtime_hosted::hosted_llm::HostedTurnState::default()),
             cancel,
         }
     }
@@ -1544,7 +1544,7 @@ impl nova_ports::LlmEngine for HostedLlmEngine {
             Ok(g) => g,
             Err(e) => e.into_inner(),
         };
-        nova_net::hosted_llm::stream_chat(
+        runtime_hosted::hosted_llm::stream_chat(
             &self.cfg,
             &req,
             &mut state,

@@ -4,14 +4,11 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use nova_brain::native_tools::to_open_api_json;
-use nova_brain::tool_wire::{format_call, parse_call_turn};
+use crate::helpers::{format_call, is_blocked_host, parse_call_turn, to_open_api_json};
 use nova_types::{LlmError, LlmRequest, LlmRole, LlmTurn, ToolCall};
 use reqwest::blocking::Client;
 use serde_json::{json, Map, Value};
 use url::Url;
-
-use crate::page_fetch::is_blocked_host;
 
 const ANTHROPIC_HOST: &str = "api.anthropic.com";
 const ANTHROPIC_VERSION: &str = "2026-10-21";

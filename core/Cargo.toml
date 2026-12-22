@@ -7,6 +7,8 @@ members = [
     "crates/nova-brain",
     "crates/nova-store",
     "crates/nova-net",
+    "crates/adapters/runtime-hosted",
+    "crates/adapters/source-hf",
     "crates/nova-ffi",
     "crates/nova-layers",
 ]
