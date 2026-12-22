@@ -29,16 +29,16 @@ class ToolRunReceiverTest {
                 error("unused")
         }
 
-        val sendResult = runToolIfAllowed(
-            ToolCall("whatsapp", mapOf("action" to "send", "contact" to "Test Friend", "text" to "hi")),
+        val messageResult = runToolIfAllowed(
+            ToolCall("message", mapOf("who" to "Test Friend", "text" to "hi")),
             fakeExecutor,
         )
-        assertEquals("NovaTool refused: asks first", sendResult)
+        assertEquals("NovaTool refused: asks first", messageResult)
         assertFalse(prepared)
         assertFalse(ran)
 
         val replyResult = runToolIfAllowed(
-            ToolCall("whatsapp", mapOf("action" to "reply", "text" to "hi")),
+            ToolCall("reply_notification", mapOf("app" to "SMS", "text" to "hi")),
             fakeExecutor,
         )
         assertEquals("NovaTool refused: asks first", replyResult)

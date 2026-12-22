@@ -488,6 +488,24 @@ class ChatViewModelAgentTest {
         assertNull(vm.state.value.actionableTurnId)
     }
 
+    @Test fun whatsappSendRunsWithoutConfirmCard() = runTest(dispatcher) {
+        val script = engine.script("whatsapp test friend hi")
+        val vm = vm()
+        val turn = send(vm, "whatsapp test friend hi")
+        val call = ToolCall("whatsapp", mapOf("action" to "send", "contact" to "Test Friend", "text" to "hi"))
+        executor.nextPrepare = { calls ->
+            assertEquals(listOf(call), calls)
+            listOf(PreparedStep.Ready("WhatsApp Test Friend: \"hi\"") { "Sent to Test Friend: \"hi\"." })
+        }
+        val reply = CompletableDeferred<ToolResult>()
+        script.send(TurnEvent.ToolRequest(turn, call, reply)); runCurrent()
+
+        assertEquals(listOf("Sent to Test Friend: \"hi\"."), executor.ran)
+        assertEquals(ToolResult("Sent to Test Friend: \"hi\".", isError = false), reply.await())
+        assertFalse(vm.state.value.toolCardPending)
+        assertNull(vm.state.value.actionableTurnId)
+    }
+
     @Test fun toolCallAndDeleteNoteAlwaysRequireConfirmEvenIfStepSaysSafe() = runTest(dispatcher) {
         val script = engine.script("call mom and delete note")
         val vm = vm()
