@@ -143,9 +143,12 @@ pub(crate) fn format_tool_line(spec: &ToolSpec) -> String {
         .iter()
         .map(|p| {
             let typ = match p.param_type {
-                ParamType::Int => "integer",
+                ParamType::Int => "integer".to_string(),
+                ParamType::Enum if !p.enum_values.is_empty() => {
+                    format!("one of {}", p.enum_values.join("|"))
+                }
                 ParamType::String | ParamType::TimeHhmm | ParamType::Datetime | ParamType::Enum => {
-                    "string"
+                    "string".to_string()
                 }
             };
             let mut part = if p.required {
@@ -241,9 +244,14 @@ pub fn search(query: &str, specs: &[ToolSpec], skills: &[Skill]) -> SearchResult
         NO_MATCH.to_string()
     } else {
         hits.iter()
+            .filter(|h| !h.is_skill)
+            .chain(hits.iter().filter(|h| h.is_skill))
             .map(|h| {
                 if h.is_skill {
-                    format!("Skill {} (read with skill_read): {}", h.name, h.description)
+                    format!(
+                        "Skill {} (read with skill_read, only for tasks with several steps): {}",
+                        h.name, h.description
+                    )
                 } else if callable_only {
                     match specs.iter().find(|s| s.name == h.name) {
                         Some(spec) => format_tool_line(spec),
@@ -367,9 +375,9 @@ mod tests {
             res.text
         );
         assert!(
-            lines
-                .iter()
-                .any(|l| l.starts_with("Skill alarms_timers (read with skill_read): ")),
+            lines.iter().any(|l| l.starts_with(
+                "Skill alarms_timers (read with skill_read, only for tasks with several steps): "
+            )),
             "{}",
             res.text
         );
@@ -560,6 +568,53 @@ mod tests {
                 .iter()
                 .any(|l| l.starts_with("Call get_time(): ")),
             "unexpected time lines: {time_lines:?}"
+        );
+    }
+
+    #[test]
+    fn result_line_lists_enum_values() {
+        let specs = all_specs();
+        let flash = specs.iter().find(|s| s.name == "flashlight").unwrap();
+        assert_eq!(
+            format_tool_line(flash),
+            "Call flashlight(state: one of on|off, required — Flashlight state): Turn the flashlight on or off."
+        );
+        let ds = specs.iter().find(|s| s.name == "display_sound").unwrap();
+        assert_eq!(
+            format_tool_line(ds),
+            "Call display_sound(action: one of brightness_up|brightness_down|brightness_set|volume_up|volume_down|volume_set|mute, required — Action to perform; level: integer — Percentage 0-100 for brightness_set or volume_set; stream: one of media|alarm — Audio stream (default media)): Adjust screen brightness or media/alarm volume."
+        );
+    }
+
+    #[test]
+    fn tools_listed_before_skills() {
+        let specs = vec![ToolSpec {
+            name: "alpha".into(),
+            description: "Widget helper".into(),
+            params: vec![],
+            direct_reply: false,
+            direct_text: false,
+        }];
+        let skills = vec![Skill {
+            id: "widget_guide".into(),
+            name: "Widget guide".into(),
+            description: "Widget guide description.".into(),
+            tools: vec!["alpha".into()],
+            body: "1. Do widget.".into(),
+        }];
+        // Skill scores higher (matches id + name + description), tool only matches description.
+        let res = search("widget guide", &specs, &skills);
+        let lines: Vec<&str> = res.text.lines().collect();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(
+            lines[0].starts_with("Call alpha:"),
+            "tool must come before skill: {lines:?}"
+        );
+        assert!(
+            lines[1].starts_with(
+                "Skill widget_guide (read with skill_read, only for tasks with several steps): "
+            ),
+            "unexpected skill line: {lines:?}"
         );
     }
 }
