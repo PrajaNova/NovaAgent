@@ -97,7 +97,7 @@ UI (Compose / SwiftUI)
 | `nova-policy` | Decide "run, ask first, or refuse" for a tool call or a screen tap. Holds the one rule table and the taint rules. | `nova-types` | Any I/O, any async |
 | `nova-ports` | Interfaces (traits) only: `ModelRuntime`, `ChatFormat`, `ModelSource`, `ToolHost`, `Store`, `TurnListener` | `nova-types` | Logic or I/O |
 | `nova-brain` | Turn loop, router, prompts, tool-call parsing, think filter, local parser, tool registry, skills, memory facts, model slot, memory gate | `nova-types`, `nova-policy`, `nova-ports` (nothing else in the workspace) | OS APIs, adapters, `nova-net`, `nova-store` |
-| `runtime-llamacpp` | On-device llama.cpp adapter implementing `ModelRuntime` (pinned at `8fc9d4a`, OpenCL/KleidiAI) | `nova-types`, `nova-ports`, llama.cpp binding (chosen in Task 2) | `nova-brain` or another adapter |
+| `runtime-llamacpp` | On-device llama.cpp adapter implementing `ModelRuntime` (pinned at `8fc9d4a`, OpenCL/KleidiAI) | `nova-types`, `nova-ports`, our own thin llama.cpp C-API binding (`cmake`, `bindgen` as build tools; spike results 2026-12-22) | `nova-brain` or another adapter |
 | `runtime-hosted` | Hosted model adapter (Claude / OpenAI-compatible) implementing `ModelRuntime` | `nova-types`, `nova-ports`, HTTP libs | `nova-brain` or another adapter |
 | `runtime-fake` | Test double implementing `ModelRuntime` | `nova-types`, `nova-ports` | `nova-brain` or another adapter |
 | `format-qwen` | Qwen `ChatFormat` adapter (render prompt, stop strings, parse thinking and tool calls) | `nova-types`, `nova-ports` | `nova-brain` or another adapter |
@@ -215,7 +215,7 @@ DataStore settings (`settings/`, `launcher_settings`) stay in Kotlin. They are U
 ## 8. Build and CI
 
 **Allowed dependencies:**
-- Rust core: `uniffi`, `rusqlite`, `reqwest`, `tokio`, `serde`, `sha2`, `tar`, and llama.cpp binding (chosen in Task 2). LiteRT-LM is removed and replaced by llama.cpp in the Rust core.
+- Rust core: `uniffi`, `rusqlite`, `reqwest`, `tokio`, `serde`, `sha2`, `tar`, and our own thin llama.cpp C-API binding (`cmake`, `bindgen` as build tools; spike results 2026-12-22). LiteRT-LM is removed and replaced by llama.cpp in the Rust core.
 - Android: `net.java.dev.jna:jna:<ver>@aar` (required by UniFFI Kotlin bindings).
 
 **One-time tools on the Mac:**

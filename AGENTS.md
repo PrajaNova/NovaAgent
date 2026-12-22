@@ -13,7 +13,7 @@ The app was called Draco before. The designs still say "Draco": always write "No
 5. Test on the phone first. Unit tests come later, when the owner asks.
 
 ## Code
-- Use `NovaColors`, `NovaType` and `NovaGlow` from `ui/theme/NovaDesign.kt`, and icons from `GlassIcons`. No new dependencies, except the ones listed in `docs/migration/rust-core.md` section 8 (UniFFI, JNA, rusqlite, reqwest, tokio, serde, sha2, tar, llama.cpp binding (chosen in Task 2)).
+- Use `NovaColors`, `NovaType` and `NovaGlow` from `ui/theme/NovaDesign.kt`, and icons from `GlassIcons`. No new dependencies, except the ones listed in `docs/migration/rust-core.md` section 8 (UniFFI, JNA, rusqlite, reqwest, tokio, serde, sha2, tar, llama.cpp with our own thin C-API binding: cmake and bindgen build tools).
 - Any rule that decides whether something runs, asks or is refused lives in `nova-policy` and nowhere else.
 - Rust code: `cargo fmt`, `cargo clippy -D warnings` and `cargo test` must pass before review.
 - Never print or commit `.env`, keys, model files, `*.aar` or `.avm.json`.
