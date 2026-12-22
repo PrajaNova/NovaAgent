@@ -140,13 +140,25 @@ pub(crate) fn day_of_week(y: i32, m: u32, d: u32) -> usize {
     ((y + y / 4 - y / 100 + y / 400 + T[(m - 1) as usize] + d as i32).rem_euclid(7)) as usize
 }
 
-/// Chat system prompt. `now_iso` is an ISO `LocalDateTime` string (`yyyy-MM-ddTHH:mm...`).
+/// Formats the current time and user facts as a context block before the user's message.
+pub fn user_with_context(now_iso: &str, facts: &str, input: &str) -> String {
+    let when = format_when(now_iso);
+    if facts.is_empty() {
+        format!("Now: {when}.\n\n{input}")
+    } else {
+        format!(
+            "Now: {when}.\nThe user told you these facts about themselves. You know them: answer from them, and respect them in what you suggest:\n{facts}\n\n{input}"
+        )
+    }
+}
+
+/// Chat system prompt. Time and facts live in [`user_with_context`] so this stays stable across turns.
 pub fn system(
-    now_iso: &str,
+    _now_iso: &str,
     tools: &[ToolSpec],
     _skills: &[Skill],
     active: &[Skill],
-    facts: &str,
+    _facts: &str,
     summary: &str,
     voice: bool,
 ) -> String {
@@ -163,18 +175,12 @@ Always reply in English, even if the user writes in another language.\n\
 {mode}\n\
 When the user only tells you something about themselves or their things, say in one short sentence that you'll remember it. Don't call a tool or say you can't access it.\n\
 You know science, history, nature and how things work: answer such questions directly, and never say you lack information about them. Name a source only if a tool gave it to you for this question.\n\
-If you weren't told something about the user or their phone, say you don't know it. Don't make it up.\n\
-Now: {}.",
-        format_when(now_iso)
+If you weren't told something about the user or their phone, say you don't know it. Don't make it up."
     );
 
     if voice {
         chat.push('\n');
         chat.push_str(VOICE_LINE);
-    }
-    if !facts.is_empty() {
-        chat.push_str("\nThe user told you these facts about themselves. You know them: answer from them, and respect them in what you suggest:\n");
-        chat.push_str(facts);
     }
     if !summary.is_empty() {
         chat.push_str("\nNotes on the older part of this chat, before the messages below (not what the user just said): ");
@@ -232,7 +238,7 @@ mod tests {
         let p = system(NOW, &offered, &[], &[], "", "", false);
         assert!(p.contains("call it right away"), "{p}");
         assert!(p.contains("Don't ask"), "{p}");
-        assert!(p.contains("Tuesday 15 December 2026, 10:00"), "{p}");
+        assert!(!p.contains("Now:"), "{p}");
     }
 
     #[test]
@@ -316,5 +322,39 @@ mod tests {
         let t = system("2026-12-21T10:00:00", &[], &[], &[], "", "", false);
         assert!(v.contains(VOICE_LINE));
         assert!(!t.contains(VOICE_LINE));
+    }
+
+    #[test]
+    fn system_has_no_time_or_facts() {
+        let p = system(
+            NOW,
+            &[spec("set_alarm")],
+            &[],
+            &[],
+            "- likes tea",
+            "",
+            false,
+        );
+        assert!(!p.contains("Now:"), "{p}");
+        assert!(!p.contains("likes tea"), "{p}");
+    }
+
+    #[test]
+    fn user_with_context_formats_block() {
+        let got = user_with_context(NOW, "- likes tea", "hi");
+        assert_eq!(
+            got,
+            "Now: Tuesday 15 December 2026, 10:00.\n\
+The user told you these facts about themselves. You know them: answer from them, and respect them in what you suggest:\n\
+- likes tea\n\
+\n\
+hi"
+        );
+    }
+
+    #[test]
+    fn user_with_context_without_facts() {
+        let got = user_with_context(NOW, "", "hi");
+        assert_eq!(got, "Now: Tuesday 15 December 2026, 10:00.\n\nhi");
     }
 }

@@ -229,11 +229,12 @@ pub(super) fn build_request(
     } else {
         ctx.opts.temperature
     };
+    let user_msg = prompts::user_with_context(ctx.now, &ctx.known.facts, ctx.input);
     if state.exchange.is_empty() {
         LlmRequest {
             system: Some(system),
             history: history.to_vec(),
-            user: ctx.input.to_string(),
+            user: user_msg,
             max_tokens: ctx.config.max_tokens,
             stop: Vec::new(),
             temperature,
@@ -247,7 +248,7 @@ pub(super) fn build_request(
         full_history.extend_from_slice(history);
         full_history.push(LlmTurn {
             role: LlmRole::User,
-            text: ctx.input.to_string(),
+            text: user_msg,
             tool: None,
         });
         full_history.extend_from_slice(&state.exchange[..state.exchange.len() - 1]);

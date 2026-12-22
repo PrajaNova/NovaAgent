@@ -1416,7 +1416,7 @@ mod tests {
                 matches!(cfg.source, TurnSource::Voice | TurnSource::Bubble),
             )),
             history: Vec::new(),
-            user: String::new(),
+            user: prompts::user_with_context(now, &known.facts, ""),
             max_tokens: cfg.max_tokens,
             stop: Vec::new(),
             temperature: 0.7,
@@ -1501,6 +1501,58 @@ mod tests {
     }
 
     #[test]
+    fn request_user_message_carries_context() {
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc("search_tools", r#"{"query":"timer"}"#)]),
+            Ok(vec!["Done.".into()]),
+        ]);
+        let host = FakeHost::new(vec![]);
+        let listener = Arc::new(CollectListener::default());
+        let mut cfg = test_config();
+        cfg.skills = vec![alarms_timers_skill()];
+
+        brain.run_turn(
+            1,
+            "set a timer".into(),
+            vec![],
+            cfg,
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let reqs = llm.requests.lock().unwrap();
+        assert_eq!(reqs.len(), 2);
+        assert!(
+            reqs[0].user.starts_with("Now: ") && reqs[0].user.ends_with("\n\nset a timer"),
+            "first req user={:?}",
+            reqs[0].user
+        );
+        assert!(
+            !reqs[0].system.as_deref().unwrap_or("").contains("Now:"),
+            "first req system={:?}",
+            reqs[0].system
+        );
+        let user_turn = reqs[1]
+            .history
+            .iter()
+            .find(|t| t.role == nova_types::LlmRole::User && t.tool.is_none())
+            .expect("user turn in tool round history");
+        assert!(
+            user_turn.text.starts_with("Now: ") && user_turn.text.ends_with("\n\nset a timer"),
+            "tool round user turn={:?}",
+            user_turn.text
+        );
+        assert!(
+            !reqs[1].system.as_deref().unwrap_or("").contains("Now:"),
+            "tool round system={:?}",
+            reqs[1].system
+        );
+    }
+
+    #[test]
     fn plain_chat_makes_one_model_call() {
         let brain = TurnBrain::new();
         let llm = ScriptedLlm::new(vec![Ok(vec!["4.".into()])]);
@@ -1522,7 +1574,11 @@ mod tests {
 
         let reqs = llm.requests.lock().unwrap();
         assert_eq!(reqs.len(), 1);
-        assert_eq!(reqs[0].user, "what is 2+2");
+        assert!(
+            reqs[0].user.ends_with("\n\nwhat is 2+2"),
+            "{}",
+            reqs[0].user
+        );
         let tool_names: Vec<&str> = reqs[0].tools.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(tool_names, vec!["search_tools"]);
         let sys = reqs[0].system.as_deref().unwrap_or("");
@@ -1660,7 +1716,7 @@ mod tests {
                 false,
             )),
             history: Vec::new(),
-            user: String::new(),
+            user: prompts::user_with_context(now, &known.facts, ""),
             max_tokens: cfg.max_tokens,
             stop: Vec::new(),
             temperature: 0.7,
