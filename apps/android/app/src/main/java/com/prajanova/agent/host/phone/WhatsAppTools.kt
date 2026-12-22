@@ -177,8 +177,7 @@ object SendWhatsApp : AgentTool {
                         until = { wa.lastOutgoing(it) == wanted },
                     )
                     if (after != null) {
-                        val newestIncoming = wa.chatLines(after).lastOrNull { it.sender != "You" }
-                        ToolTexts.whatsappSent(opened.name, text, newestIncoming)
+                        ToolTexts.whatsappSent(opened.name, text)
                     } else {
                         ToolTexts.WHATSAPP_SEND_UNCONFIRMED
                     }

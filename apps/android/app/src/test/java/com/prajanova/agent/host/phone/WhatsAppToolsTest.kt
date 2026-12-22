@@ -415,7 +415,7 @@ class WhatsAppToolsTest {
         val confirmed = searchFlowScreen(pkg = pkg, showOutgoingAfterSend = true)
         val e1 = exec(confirmed)
         val s1 = e1.prepare(listOf(ToolCall("send_whatsapp", mapOf("chat" to "Rahul", "text" to "I'll be late"))), now).single() as Ready
-        assertEquals("Sent to Rahul: \"I'll be late\". Newest from them: \"Hey\" (10:00).", e1.runAll(listOf(s1)).single())
+        assertEquals("Sent to Rahul: \"I'll be late\".", e1.runAll(listOf(s1)).single())
         assertTrue(confirmed.typed.contains("$pkg:id/entry" to "I'll be late"))
         assertTrue(confirmed.tappedIds.contains("$pkg:id/send"))
 
@@ -431,7 +431,7 @@ class WhatsAppToolsTest {
         val delayedSend = searchFlowScreen(pkg = pkg, showSendAfterType = true, sendAppearsAfterReads = 2)
         val e1 = exec(delayedSend)
         val s1 = e1.prepare(listOf(ToolCall("send_whatsapp", mapOf("chat" to "Rahul", "text" to "Ping"))), now).single() as Ready
-        assertEquals("Sent to Rahul: \"Ping\". Newest from them: \"Hey\" (10:00).", e1.runAll(listOf(s1)).single())
+        assertEquals("Sent to Rahul: \"Ping\".", e1.runAll(listOf(s1)).single())
         assertTrue(delayedSend.tappedIds.contains("$pkg:id/send"))
 
         val noSend = searchFlowScreen(pkg = pkg, showSendAfterType = false)
@@ -552,7 +552,8 @@ class WhatsAppToolsTest {
         assertTrue(lines.last().startsWith("10. ") && lines.last().contains("msg 3"))
     }
 
-    @Test fun sentResultNamesNewestIncoming() = runTest {
+    @Test fun sentResultIsChatAndText() = runTest {
+        assertEquals("Sent to MAHENDRA BAGHEL: \"test 2\".", ToolTexts.whatsappSent("MAHENDRA BAGHEL", "test 2"))
         val pkg = "com.whatsapp"
         val screen = searchFlowScreen(
             pkg = pkg,
@@ -563,29 +564,13 @@ class WhatsAppToolsTest {
         )
         val e = exec(screen)
         val step = e.prepare(
-            listOf(ToolCall("send_whatsapp", mapOf("chat" to "MAHENDRA BAGHEL", "text" to "test 1 from NovaAgent"))),
+            listOf(ToolCall("send_whatsapp", mapOf("chat" to "MAHENDRA BAGHEL", "text" to "test 2"))),
             now,
         ).single() as Ready
         assertEquals(
-            "Sent to MAHENDRA BAGHEL: \"test 1 from NovaAgent\". Newest from them: \"Hello nova\" (10:00).",
+            "Sent to MAHENDRA BAGHEL: \"test 2\".",
             e.runAll(listOf(step)).single(),
         )
-    }
-
-    @Test fun sentResultWithoutIncoming() = runTest {
-        val pkg = "com.whatsapp"
-        val screen = searchFlowScreen(
-            pkg = pkg,
-            openedHeader = "Rahul",
-            openedMessages = listOf(true to "Earlier"),
-            showOutgoingAfterSend = true,
-        )
-        val e = exec(screen)
-        val step = e.prepare(
-            listOf(ToolCall("send_whatsapp", mapOf("chat" to "Rahul", "text" to "Ping"))),
-            now,
-        ).single() as Ready
-        assertEquals("Sent to Rahul: \"Ping\".", e.runAll(listOf(step)).single())
     }
 
     @Test fun approvalTimeoutIsSixtySeconds() {
