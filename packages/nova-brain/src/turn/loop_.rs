@@ -23,6 +23,7 @@ use super::{
     GENERATION_FAILED, HISTORY_TURNS, LOADING, LOAD_FAILED, MAX_FACTS_CHARS, NOT_MODEL_OUTPUT,
     NO_ANSWER, OUT_OF_MEMORY, QWEN_MODEL_ID, REFUSAL_RETRY_HINT, SMALL_CONTEXT,
     TOOL_CALL_MAX_TEMPERATURE, TOOL_PARSE_REPAIR_HINT, TOO_LONG, TOO_LONG_CHAT,
+    WHATSAPP_FOLLOW_UP_RETRY_HINT,
 };
 
 impl TurnBrain {
@@ -108,6 +109,12 @@ impl TurnBrain {
             && kept_recall
                 .as_ref()
                 .is_some_and(|r| is_exchange_tainted(&r.exchange));
+        let recall_whatsapp = used_recall
+            && kept_recall.as_ref().is_some_and(|r| {
+                r.exchange
+                    .iter()
+                    .any(|t| t.tool.as_deref() == Some("whatsapp"))
+            });
         let tainted = config.initial_tainted || is_history_tainted(&unsummarised) || recall_tainted;
 
         if cancel.load(Ordering::Acquire) {
@@ -179,6 +186,8 @@ impl TurnBrain {
             known: &known,
             config: &config,
             holds_attachment,
+            recall_used: used_recall,
+            recall_whatsapp,
             host,
             llm,
             listener: &listener,
@@ -447,15 +456,22 @@ fn finish_no_call(
     }
     if shown {
         let has_search_tools = state.offered.iter().any(|t| t.name == "search_tools");
+        let action_request = asks_for_action(ctx.input);
+        let follow_up_retry = ctx.recall_used && is_follow_up(ctx.input);
         if !state.ran_tool
             && !state.retried_refusal
             && !state.repair_retry
             && has_search_tools
-            && asks_for_action(ctx.input)
+            && (action_request || follow_up_retry)
             && (is_refusal(reply) || !reply.trim_end().ends_with('?'))
         {
             state.retried_refusal = true;
             state.repair_retry = true;
+            let hint = if !action_request && follow_up_retry && ctx.recall_whatsapp {
+                WHATSAPP_FOLLOW_UP_RETRY_HINT
+            } else {
+                REFUSAL_RETRY_HINT
+            };
             state.exchange.push(LlmTurn {
                 role: LlmRole::Model,
                 text: sanitize_markup(reply),
@@ -463,7 +479,7 @@ fn finish_no_call(
             });
             state.exchange.push(LlmTurn {
                 role: LlmRole::User,
-                text: REFUSAL_RETRY_HINT.to_string(),
+                text: hint.to_string(),
                 tool: None,
             });
             refit_turns(ctx, state);

@@ -81,6 +81,7 @@ Worktree `../NovaAgent-whatsapp-context`, branch `whatsapp-context`, on top of f
 - Task 6: Skips blank `contact` values in `normalize_model_call` (leaving them to `tool_registry::normalize` so no spurious `contact_dropped=` trace is emitted); compares the last 8 ASCII digits when `contact` has 8+ digits so country-code prefixes (e.g. `+91`) match a bare local number even without spaces; emits `turn=N contact_dropped=<value>` from `parse_and_trace_call` right after `normalize_model_call`. Added `traces` capture to `FakeHost` in `turn/mod.rs` to assert the trace line in `contact_not_in_input_is_dropped`.
 - Task 7: `WhatsAppFlows.sendInOpenChat` tracks `lastRead` across `readWhenReady` and the 3 rechecks, accepts either `wa.lastOutgoing(r) == wanted` or the newest chat line's whitespace-normalized text matching `wanted`, and logs the newest 3 chat lines (newest first, joined by ` || `) as `sender|text|time` via `Log.i("NovaTool", ...)` when still unconfirmed. Verified the log output with Robolectric `ShadowLog` in `sendUnconfirmedAfterThreeReads`.
 - Task 8: Checked `reply.trim_end().ends_with('?')` so trailing whitespace doesn't trigger a retry on a question back. Also added `&& !state.repair_retry` so a turn that already retried a malformed tool call does not retry a second time with `REFUSAL_RETRY_HINT` (preserving the three `retries_once_with_repair_hint` tests). Updated `first_round_offers_search_and_get_time` (reply `"Should I set it?"`) and `summary_mentioning_sent_gets_no_correction` (scripts a second reply and asserts the text contains the summary and not `claims::NOT_SENT`) for the broadened action-without-tool-call retry condition.
+- Task 9: Added `recall_used` and `recall_whatsapp` to `TurnCtx` and `WHATSAPP_FOLLOW_UP_RETRY_HINT` in `turn/mod.rs`. Used `WHATSAPP_FOLLOW_UP_RETRY_HINT` when `!asks_for_action(input) && recall_used && is_follow_up(input) && recall_whatsapp`, keeping `REFUSAL_RETRY_HINT` for action requests (like `"send another one"`) and non-`whatsapp` recalls. In `follow_up_question_refusal_is_retried`, asserted `text.ends_with(read_result)` because the first refusal reply streams before `finish_no_call` triggers the retry (same behavior as Task 8 / feature 38).
 
 ---
 
@@ -122,3 +123,14 @@ With Task 5, "Send a WhatsApp message to Mahendra Baghel saying app tools test 1
 - Extend the Task 12 retry (feature 38) in `loop_.rs`: the condition becomes: no tool has run this turn, `search_tools` is offered, `asks_for_action(input)`, the retry hasn't happened yet, and **either** `is_refusal(reply)` **or** the reply does not end with `?` (a question back to the user is allowed). Same hint, same temperature cap, at most once per turn.
 - Tests: `promise_without_call_is_retried` (input "send another one saying test 3", reply "I'll send a WhatsApp message to X saying test 3." → second request with the hint, then the tool call runs); `question_back_is_not_retried` (reply "Who should I send it to?" → one model call); keep `small_talk_refusal_not_retried` and `second_refusal_is_final`.
 - Commit `brain: retry once when an action request gets no tool call`.
+
+## Fix round 4 (phone test 2026-12-22 19:44)
+
+Working now: send to a named contact ("Sent to MAHENDRA BAGHEL: "App tools test 3"") and "send another one saying app tools test 4" (`whatsapp(send, text)` with no contact, filled from the last chat). Then "what did he say": no tool call, reply "I don't have access to the conversation history, so I don't know what Mahendra Baghel said." The retry did not fire because `asks_for_action("what did he say")` is false. `whatsapp(read)` gives the right answer ("MAHENDRA BAGHEL's last message (19:45): Okay").
+
+### Task 9: Follow-up questions get the same retry
+
+- In the Task 8 retry condition, replace `asks_for_action(input)` with `asks_for_action(input) || (recall_used && is_follow_up(input))`, where `recall_used` is true when this turn inserted the remembered exchange (feature 38).
+- The hint for that case: `Use your tools. Call whatsapp with action read to see what was said, or the tool that fits.` when the remembered exchange used `whatsapp`; the old hint otherwise.
+- Tests: `follow_up_question_refusal_is_retried` (recall present, input "what did he say", first reply "I don't have access to the conversation history." → second request has the whatsapp hint, then the read result is the reply); `follow_up_without_recall_not_retried` (no recall, same input → one model call).
+- Commit `brain: follow-up questions get the retry when the last chat is remembered`.

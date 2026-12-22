@@ -48,6 +48,8 @@ pub(super) const TOOL_PARSE_REPAIR_HINT: &str =
     "Your previous tool call was malformed. Emit one valid tool call with exact parameter names, or reply in plain text.";
 pub(super) const REFUSAL_RETRY_HINT: &str =
     "You can do this with your tools. Call search_tools with 1 to 3 keywords now.";
+pub(super) const WHATSAPP_FOLLOW_UP_RETRY_HINT: &str =
+    "Use your tools. Call whatsapp with action read to see what was said, or the tool that fits.";
 pub(super) const SCREEN_CUT: &str = "(more items not shown)";
 pub(super) const QWEN_MODEL_ID: &str = "qwen3_1_7b";
 pub(super) const LATIN_MAX_CODE_POINT: u32 = 0x024F;
@@ -185,6 +187,8 @@ pub(super) struct TurnCtx<'a> {
     pub(super) known: &'a Known,
     pub(super) config: &'a TurnConfig,
     pub(super) holds_attachment: bool,
+    pub(super) recall_used: bool,
+    pub(super) recall_whatsapp: bool,
     pub(super) host: &'a dyn PhoneHost,
     pub(super) llm: &'a dyn LlmEngine,
     pub(super) listener: &'a Arc<dyn TurnListener>,
@@ -1807,6 +1811,8 @@ mod tests {
             known: &known,
             config: &cfg,
             holds_attachment: false,
+            recall_used: false,
+            recall_whatsapp: false,
             host: &host,
             llm: &llm,
             listener: &listener,
@@ -2741,6 +2747,95 @@ mod tests {
         assert_eq!(reqs.len(), 1);
         let events = listener.events.lock().unwrap();
         assert_eq!(text_of(&events), "Who should I send it to?");
+        assert!(matches!(events.last(), Some(TurnEvent::Done)));
+    }
+
+    #[test]
+    fn follow_up_question_refusal_is_retried() {
+        let brain = TurnBrain::new();
+        let read_result = "MAHENDRA's last message (19:45): Okay";
+        let host = FakeHost::new(vec![
+            ToolResult {
+                text: "Sent to MAHENDRA".into(),
+                is_error: false,
+                ..Default::default()
+            },
+            ToolResult {
+                text: read_result.into(),
+                is_error: false,
+                ..Default::default()
+            },
+        ]);
+        run_send_whatsapp_turn(&brain, &host);
+
+        let llm_b = ScriptedLlm::new(vec![
+            Ok(vec![
+                "I don't have access to the conversation history.".into()
+            ]),
+            Ok(vec![tc("whatsapp", r#"{"action":"read"}"#)]),
+        ]);
+        let listener_b = Arc::new(CollectListener::default());
+        let history = vec![
+            chat_turn(true, "send a WhatsApp to Mahendra saying test 1"),
+            chat_turn(false, "Sent to MAHENDRA"),
+        ];
+
+        brain.run_turn(
+            2,
+            "what did he say".into(),
+            history,
+            test_config(),
+            &host,
+            &llm_b,
+            Arc::clone(&listener_b) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let reqs = llm_b.requests.lock().unwrap();
+        assert_eq!(reqs.len(), 2, "refusal -> retry(whatsapp read) -> done");
+        assert_eq!(reqs[1].user, WHATSAPP_FOLLOW_UP_RETRY_HINT);
+        assert_eq!(reqs[1].user_tool, None);
+        assert!(
+            reqs[1].temperature <= TOOL_CALL_MAX_TEMPERATURE,
+            "got temperature {}",
+            reqs[1].temperature
+        );
+        let events = listener_b.events.lock().unwrap();
+        let text = text_of(&events);
+        assert!(
+            text.ends_with(read_result),
+            "expected read result at end of reply, got: {text:?}"
+        );
+        assert!(matches!(events.last(), Some(TurnEvent::Done)));
+    }
+
+    #[test]
+    fn follow_up_without_recall_not_retried() {
+        let brain = TurnBrain::new();
+        let host = FakeHost::new(vec![]);
+        let llm = ScriptedLlm::new(vec![Ok(vec![
+            "I don't have access to the conversation history.".into(),
+        ])]);
+        let listener = Arc::new(CollectListener::default());
+
+        brain.run_turn(
+            1,
+            "what did he say".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let reqs = llm.requests.lock().unwrap();
+        assert_eq!(reqs.len(), 1);
+        let events = listener.events.lock().unwrap();
+        assert_eq!(
+            text_of(&events),
+            "I don't have access to the conversation history."
+        );
         assert!(matches!(events.last(), Some(TurnEvent::Done)));
     }
 
