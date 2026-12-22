@@ -1,11 +1,11 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crate::helpers::{format_call, is_blocked_host, parse_call_turn, to_open_api_json};
-use nova_types::{LlmError, LlmRequest, LlmRole, LlmTurn, ToolCall};
+use nova_types::{LlmError, LlmRequest, LlmRole, LlmTurn, ToolCall, ToolSpec};
 use reqwest::blocking::Client;
 use serde_json::{json, Map, Value};
 use url::Url;
@@ -48,9 +48,23 @@ pub struct HostedTurnState {
     kept: Vec<KeptAssistantReply>,
 }
 
+fn combined_tools(req: &LlmRequest) -> Vec<&ToolSpec> {
+    let mut seen = HashSet::with_capacity(req.tools.len() + req.callable_tools.len());
+    let mut out = Vec::with_capacity(req.tools.len() + req.callable_tools.len());
+    for spec in req.tools.iter().chain(req.callable_tools.iter()) {
+        if seen.insert(spec.name.as_str()) {
+            out.push(spec);
+        }
+    }
+    out
+}
+
 impl HostedTurnState {
     fn sync_prefix(&mut self, req: &LlmRequest) {
-        let tools_key: Vec<String> = req.tools.iter().map(to_open_api_json).collect();
+        let tools_key: Vec<String> = combined_tools(req)
+            .into_iter()
+            .map(to_open_api_json)
+            .collect();
         if self.prev_system.as_deref() != req.system.as_deref() || self.prev_tools != tools_key {
             self.kept.clear();
             self.prev_system = req.system.clone();
@@ -238,7 +252,7 @@ pub fn stream_chat(
     let (format, base) = detect_format(&cfg.base_url)?;
     state.sync_prefix(req);
     let client = build_stream_client();
-    let has_tools = !req.tools.is_empty();
+    let has_tools = !req.tools.is_empty() || !req.callable_tools.is_empty();
 
     match format {
         ApiFormat::Anthropic => {
@@ -575,10 +589,10 @@ pub fn build_anthropic_request(
     if !req.stop.is_empty() {
         body.insert("stop_sequences".into(), json!(req.stop));
     }
-    if !req.tools.is_empty() {
-        let tools: Vec<Value> = req
-            .tools
-            .iter()
+    let all_tools = combined_tools(req);
+    if !all_tools.is_empty() {
+        let tools: Vec<Value> = all_tools
+            .into_iter()
             .filter_map(|spec| serde_json::from_str::<Value>(&to_open_api_json(spec)).ok())
             .map(|v| {
                 json!({
@@ -693,10 +707,10 @@ pub fn build_openai_request(
     if !req.stop.is_empty() {
         body.insert("stop".into(), json!(req.stop));
     }
-    if !req.tools.is_empty() {
-        let tools: Vec<Value> = req
-            .tools
-            .iter()
+    let all_tools = combined_tools(req);
+    if !all_tools.is_empty() {
+        let tools: Vec<Value> = all_tools
+            .into_iter()
             .filter_map(|spec| serde_json::from_str::<Value>(&to_open_api_json(spec)).ok())
             .map(|v| json!({ "type": "function", "function": v }))
             .collect();
@@ -1075,6 +1089,10 @@ mod tests {
             stop: vec!["STOP".to_string()],
             temperature: 0.7,
             tools: vec![sample_tool()],
+            callable_tools: vec![],
+            call_only_callable: false,
+            require_callable_tool: false,
+            keep_prompt: false,
             user_tool: None,
             images: vec![img_path.to_string()],
             thinking_tokens: 0,
@@ -1270,6 +1288,10 @@ data: {\"type\":\"message_stop\"}\n";
             stop: vec![],
             temperature: 0.7,
             tools: vec![sample_tool()],
+            callable_tools: vec![],
+            call_only_callable: false,
+            require_callable_tool: false,
+            keep_prompt: false,
             user_tool: Some("set_timer".to_string()),
             images: vec![],
             thinking_tokens: 1000,
@@ -1414,6 +1436,10 @@ data: [DONE]\n";
             stop: vec![],
             temperature: 0.7,
             tools: vec![sample_tool()],
+            callable_tools: vec![],
+            call_only_callable: false,
+            require_callable_tool: false,
+            keep_prompt: false,
             user_tool: Some("set_timer".to_string()),
             images: vec![],
             thinking_tokens: 0,
@@ -1517,6 +1543,10 @@ data: [DONE]\n";
             stop: vec![],
             temperature: 0.7,
             tools: vec![],
+            callable_tools: vec![],
+            call_only_callable: false,
+            require_callable_tool: false,
+            keep_prompt: false,
             user_tool: None,
             images: vec![img.to_string_lossy().to_string()],
             thinking_tokens: 0,
@@ -1546,5 +1576,51 @@ data: [DONE]\n";
 
         let err = read_image_base64(big.to_str().unwrap()).unwrap_err();
         assert_eq!(err_msg(err), "Hosted model: image too large (max 5 MB)");
+    }
+
+    #[test]
+    fn callable_tools_are_sent_as_tools() {
+        let dup = sample_tool();
+        let extra = nova_types::ToolSpec {
+            name: "get_time".to_string(),
+            description: "Current time".to_string(),
+            params: vec![],
+            direct_reply: false,
+            direct_text: false,
+        };
+        let req = LlmRequest {
+            system: Some("sys".to_string()),
+            history: vec![],
+            user: "hi".to_string(),
+            max_tokens: 64,
+            stop: vec![],
+            temperature: 0.7,
+            tools: vec![sample_tool()],
+            callable_tools: vec![dup, extra],
+            call_only_callable: false,
+            require_callable_tool: false,
+            keep_prompt: false,
+            user_tool: None,
+            images: vec![],
+            thinking_tokens: 0,
+        };
+
+        let anthropic = build_anthropic_request("claude-opus-5-5", &req, &[]).unwrap();
+        let a_names: Vec<&str> = anthropic["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(a_names, vec!["set_timer", "get_time"]);
+
+        let openai = build_openai_request("qwen2.5-coder:7b", &req, &[]).unwrap();
+        let o_names: Vec<&str> = openai["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["function"]["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(o_names, vec!["set_timer", "get_time"]);
     }
 }

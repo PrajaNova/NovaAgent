@@ -272,6 +272,9 @@ class ModelSlot(
 
     fun onBackground() = rustSlot.onBackground()
 
+    /** Keeps the model loaded while the floating voice bubble is on (docs/features/42-faster-turns.md). */
+    fun setBubbleOn(on: Boolean) = rustSlot.setBubbleOn(on)
+
     private suspend fun <T> runWorker(name: String, block: () -> T): T {
         val sync = RustSync()
         val done = CompletableDeferred<T>()
@@ -375,6 +378,10 @@ private fun LlmRequest.toFfi(): FfiLlmRequest = FfiLlmRequest(
     stop = stop,
     temperature = temperature,
     tools = tools.map { it.toFfi() },
+    callableTools = emptyList(),
+    callOnlyCallable = false,
+    requireCallableTool = false,
+    keepPrompt = false,
     userTool = userTool,
     images = images,
     thinkingTokens = thinkingTokens,

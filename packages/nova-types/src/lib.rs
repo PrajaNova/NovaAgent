@@ -102,6 +102,14 @@ pub struct LlmRequest {
     pub stop: Vec<String>,
     pub temperature: f64,
     pub tools: Vec<ToolSpec>,
+    #[serde(default)]
+    pub callable_tools: Vec<ToolSpec>,
+    #[serde(default)]
+    pub call_only_callable: bool,
+    #[serde(default)]
+    pub require_callable_tool: bool,
+    #[serde(default)]
+    pub keep_prompt: bool,
     pub user_tool: Option<String>,
     pub images: Vec<String>,
     pub thinking_tokens: i32,

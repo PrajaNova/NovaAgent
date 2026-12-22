@@ -1,4 +1,4 @@
-use nova_types::{Skill, ToolSpec};
+use nova_types::{ParamType, Skill, ToolSpec};
 
 pub const MAX_HITS: usize = 5;
 pub const NO_MATCH: &str = "No tool matches. Answer without a tool.";
@@ -136,6 +136,39 @@ fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Formats a tool result line with its argument signature and descriptions for callable-only mode.
+pub(crate) fn format_tool_line(spec: &ToolSpec) -> String {
+    let args = spec
+        .params
+        .iter()
+        .map(|p| {
+            let typ = match p.param_type {
+                ParamType::Int => "integer",
+                ParamType::String | ParamType::TimeHhmm | ParamType::Datetime | ParamType::Enum => {
+                    "string"
+                }
+            };
+            let mut part = if p.required {
+                format!("{}: {typ}, required", p.name)
+            } else {
+                format!("{}: {typ}", p.name)
+            };
+            let desc = one_line(&p.description);
+            if !desc.is_empty() {
+                part.push_str(" — ");
+                part.push_str(&desc);
+            }
+            part
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    format!(
+        "Call {}({args}): {}",
+        spec.name,
+        one_line(&spec.description)
+    )
+}
+
 /// Deterministic keyword search over tool specs and skills (registry order breaks ties).
 pub fn search(query: &str, specs: &[ToolSpec], skills: &[Skill]) -> SearchResult {
     let q_tokens = unique_tokens(query);
@@ -203,6 +236,7 @@ pub fn search(query: &str, specs: &[ToolSpec], skills: &[Skill]) -> SearchResult
     // Rust's sort_by is stable, so ties keep registry order (tools first, then skills).
     ranked.sort_by_key(|a| std::cmp::Reverse(a.0));
     let hits: Vec<SearchHit> = ranked.into_iter().take(MAX_HITS).map(|(_, h)| h).collect();
+    let callable_only = crate::turn::tools::found_tools_callable_only();
     let text = if hits.is_empty() {
         NO_MATCH.to_string()
     } else {
@@ -210,6 +244,11 @@ pub fn search(query: &str, specs: &[ToolSpec], skills: &[Skill]) -> SearchResult
             .map(|h| {
                 if h.is_skill {
                     format!("Skill {} (read with skill_read): {}", h.name, h.description)
+                } else if callable_only {
+                    match specs.iter().find(|s| s.name == h.name) {
+                        Some(spec) => format_tool_line(spec),
+                        None => format!("Call {}: {}", h.name, h.description),
+                    }
                 } else {
                     format!("Call {}: {}", h.name, h.description)
                 }
@@ -492,6 +531,35 @@ mod tests {
         assert!(
             names.contains(&"reply_notification"),
             "expected reply_notification in {names:?}"
+        );
+    }
+
+    #[test]
+    fn result_line_lists_arguments() {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                crate::turn::tools::set_found_tools_call_mode_for_test(None);
+            }
+        }
+        let _reset = Reset;
+        crate::turn::tools::set_found_tools_call_mode_for_test(Some(
+            crate::turn::tools::FoundToolsMode::CallableLazy,
+        ));
+        let specs = all_specs();
+        let res = search("timer", &specs, &[]);
+        let lines: Vec<&str> = res.text.lines().collect();
+        assert!(
+            lines.contains(&"Call set_timer(seconds: integer, required — Duration, e.g. 5 minutes; label: string — Timer label): Start a countdown timer."),
+            "unexpected lines: {lines:?}"
+        );
+        let time_res = search("time", &specs, &[]);
+        let time_lines: Vec<&str> = time_res.text.lines().collect();
+        assert!(
+            time_lines
+                .iter()
+                .any(|l| l.starts_with("Call get_time(): ")),
+            "unexpected time lines: {time_lines:?}"
         );
     }
 }

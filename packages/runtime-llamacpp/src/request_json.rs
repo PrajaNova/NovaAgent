@@ -58,11 +58,22 @@ pub(crate) fn to_chat_json(req: &LlmRequest) -> Value {
 
     let tools: Vec<Value> = req.tools.iter().map(tool_to_json).collect();
 
-    json!({
+    let mut out = json!({
         "messages": messages,
         "tools": tools,
         "enable_thinking": req.thinking_tokens > 0
-    })
+    });
+    if !req.callable_tools.is_empty() {
+        let callable: Vec<Value> = req.callable_tools.iter().map(tool_to_json).collect();
+        out["callable_tools"] = Value::Array(callable);
+    }
+    if req.call_only_callable {
+        out["call_only_callable"] = Value::Bool(true);
+        if req.require_callable_tool {
+            out["tool_choice"] = Value::String("required".to_string());
+        }
+    }
+    out
 }
 
 fn tool_message(call_id: Option<&str>, name: &str, content: &str) -> Value {
@@ -142,6 +153,10 @@ pub(crate) mod tests {
             stop: vec![],
             temperature: 0.0,
             tools: vec![],
+            callable_tools: vec![],
+            call_only_callable: false,
+            require_callable_tool: false,
+            keep_prompt: false,
             user_tool: None,
             images: vec![],
             thinking_tokens: 0,
@@ -318,5 +333,22 @@ pub(crate) mod tests {
         let mut req = base_req();
         req.thinking_tokens = 100;
         assert_eq!(to_chat_json(&req)["enable_thinking"], json!(true));
+    }
+
+    #[test]
+    fn callable_tools_serialized_only_when_present() {
+        let empty = to_chat_json(&base_req());
+        assert!(
+            empty.get("callable_tools").is_none(),
+            "empty callable_tools should be omitted: {empty}"
+        );
+
+        let mut req = base_req();
+        req.callable_tools = vec![set_timer_spec()];
+        let out = to_chat_json(&req);
+        assert_eq!(out["tools"], json!([]));
+        let callable = out["callable_tools"].as_array().expect("callable_tools");
+        assert_eq!(callable.len(), 1);
+        assert_eq!(callable[0]["function"]["name"], json!("set_timer"));
     }
 }

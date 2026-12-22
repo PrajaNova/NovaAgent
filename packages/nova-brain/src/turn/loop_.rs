@@ -128,6 +128,10 @@ impl TurnBrain {
             stop: Vec::new(),
             temperature: 0.0,
             tools: Vec::new(),
+            callable_tools: Vec::new(),
+            call_only_callable: false,
+            require_callable_tool: false,
+            keep_prompt: false,
             user_tool: None,
             images: Vec::new(),
             thinking_tokens: 0,
@@ -174,6 +178,8 @@ impl TurnBrain {
             active_skills,
             skill_reads: 0,
             offered,
+            callable: Vec::new(),
+            call_only_callable: false,
             exchange: Vec::new(),
             turns: Vec::new(),
             reply: String::new(),
@@ -343,6 +349,12 @@ pub(super) fn build_request(
     } else {
         ctx.opts.temperature
     };
+    let mode = super::tools::found_tools_call_mode();
+    let call_only_callable = mode != super::tools::FoundToolsMode::Shown
+        && state.call_only_callable
+        && !state.callable.is_empty();
+    let require_callable_tool =
+        call_only_callable && mode == super::tools::FoundToolsMode::CallableRequired;
     let user_msg = ctx.input.to_string();
     if state.exchange.is_empty() {
         LlmRequest {
@@ -353,6 +365,10 @@ pub(super) fn build_request(
             stop: Vec::new(),
             temperature,
             tools: state.offered.clone(),
+            callable_tools: state.callable.clone(),
+            call_only_callable,
+            require_callable_tool,
+            keep_prompt: true,
             user_tool: None,
             images: Vec::new(),
             thinking_tokens: ctx.opts.thinking_tokens,
@@ -375,6 +391,10 @@ pub(super) fn build_request(
             stop: Vec::new(),
             temperature,
             tools: state.offered.clone(),
+            callable_tools: state.callable.clone(),
+            call_only_callable,
+            require_callable_tool,
+            keep_prompt: false,
             user_tool: last.tool.clone(),
             images: Vec::new(),
             thinking_tokens: ctx.opts.thinking_tokens,

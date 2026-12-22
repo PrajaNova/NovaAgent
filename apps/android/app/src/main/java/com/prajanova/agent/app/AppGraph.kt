@@ -310,9 +310,10 @@ object AppGraph {
 
     fun voiceControllerIfCreated(): VoiceController? =
         voiceControllerFactory?.takeIf { it.isInitialized() }?.value
-    // Guarded by [slotLock] so the slot's initial foreground flag and later hooks can't interleave.
+    // Guarded by [slotLock] so the slot's initial foreground/bubble flags and later hooks can't interleave.
     private val slotLock = Any()
     private var appForeground = false
+    private var bubbleOn = false
     private var slot: ModelSlot? = null
     private var slotFactory: (() -> ModelSlot)? = null
 
@@ -479,10 +480,16 @@ object AppGraph {
             onAppOpened((context as? com.prajanova.agent.platform.accessibility.NovaAccessibilityService)?.frontPackage(null))
         }
 
-    /** From [MainActivity.onStop]: the phone brain unloads after 2 min in the background. */
+    /** From [MainActivity.onStop]: the phone brain unloads after 2 min in the background unless the bubble is on. */
     fun onAppBackground() = synchronized(slotLock) {
         appForeground = false
         slot?.onBackground()
+    }
+
+    /** From [BubbleOverlay]: keeps the model loaded while the bubble is on. */
+    fun onBubbleChanged(on: Boolean) = synchronized(slotLock) {
+        bubbleOn = on
+        slot?.setBubbleOn(on)
     }
 
     private lateinit var appContext: Application
@@ -593,7 +600,7 @@ object AppGraph {
                         logLoadMemory(model.id, false, brainOptions().contextTokens)
                     },
                     afterFirstReply = { file, _ -> recordPssPeak(file, false) },
-                )
+                ).also { if (bubbleOn) it.setBubbleOn(true) }
             }
         }
         toolExecutor = ToolExecutor(

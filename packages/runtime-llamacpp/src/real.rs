@@ -1,7 +1,7 @@
 use crate::ffi;
 
 use std::ffi::CString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::Once;
 use std::time::Instant;
@@ -11,6 +11,7 @@ use nova_types::LlmError;
 
 use crate::backend::{Backend, ParsedMsg, SamplerConfig, TokenId, TurnStart};
 use crate::chat::{NativeChat, NativeTurn};
+use crate::disk_cache::{self, DiskWriter, ReadOutcome, WriteJob};
 use crate::log;
 use crate::prompt_cache::{PromptCache, Reuse, Snapshot};
 
@@ -53,6 +54,12 @@ pub(crate) struct RealBackend {
     live: Vec<TokenId>,
     cache: PromptCache,
     cache_enabled: bool,
+    disk_cache_path: Option<PathBuf>,
+    disk_cache_key: Option<String>,
+    disk_keep_tokens: Option<Vec<TokenId>>,
+    last_written_tokens: Option<Vec<TokenId>>,
+    disk_restore_failed: bool,
+    disk_writer: DiskWriter,
     info: Option<RuntimeInfo>,
 }
 
@@ -74,6 +81,12 @@ impl RealBackend {
             live: Vec::new(),
             cache: PromptCache::new(PROMPT_CACHE_MAX_BYTES),
             cache_enabled: true,
+            disk_cache_path: None,
+            disk_cache_key: None,
+            disk_keep_tokens: None,
+            last_written_tokens: None,
+            disk_restore_failed: false,
+            disk_writer: DiskWriter::new(),
             info: None,
         }
     }
@@ -279,6 +292,50 @@ impl Backend for RealBackend {
             self.pos = 0;
             self.live.clear();
             self.cache.clear();
+            self.disk_cache_path = Some(disk_cache::cache_path(Path::new(path)));
+            self.disk_cache_key = disk_cache::make_key(
+                Path::new(path),
+                ctx_size,
+                chunk_size,
+                &info.backend,
+                option_env!("NOVA_LLAMA_COMMIT").unwrap_or(""),
+            );
+            self.disk_keep_tokens = None;
+            self.last_written_tokens = None;
+            self.disk_restore_failed = false;
+            if self.cache_enabled {
+                if let (Some(cache_path), Some(key)) = (
+                    self.disk_cache_path.as_deref(),
+                    self.disk_cache_key.as_deref(),
+                ) {
+                    let read_start = Instant::now();
+                    match disk_cache::read_snapshot(cache_path, key) {
+                        ReadOutcome::Miss => {
+                            log::info(&format!(
+                                "disk cache read=miss tokens=0 bytes=0 ms={}",
+                                read_start.elapsed().as_millis()
+                            ));
+                        }
+                        ReadOutcome::Bad(reason) => {
+                            log::info(&format!(
+                                "disk cache read=bad tokens=0 bytes=0 ms={} reason={reason}",
+                                read_start.elapsed().as_millis()
+                            ));
+                        }
+                        ReadOutcome::Ok(snap) => {
+                            let tokens = snap.tokens.len();
+                            let bytes = snap.state.len();
+                            self.disk_keep_tokens = Some(snap.tokens.clone());
+                            self.last_written_tokens = Some(snap.tokens.clone());
+                            self.cache.insert_user_from_disk(snap);
+                            log::info(&format!(
+                                "disk cache read=ok tokens={tokens} bytes={bytes} ms={}",
+                                read_start.elapsed().as_millis()
+                            ));
+                        }
+                    }
+                }
+            }
             self.info = Some(info.clone());
             Ok(info)
         }
@@ -335,13 +392,14 @@ impl Backend for RealBackend {
         Ok(tokens)
     }
 
-    fn prefill(&mut self, tokens: &[TokenId]) -> Result<usize, LlmError> {
+    fn prefill(&mut self, tokens: &[TokenId], keep_prompt: bool) -> Result<usize, LlmError> {
         if self.ctx.is_null() {
             return Err(gen_err("model is not loaded"));
         }
 
         let mut hit = "none";
         let mut reused = 0usize;
+        let mut restored_keep: Option<usize> = None;
         let mut save_ms = 0u128;
         let mut restore_ms = 0u128;
 
@@ -381,18 +439,29 @@ impl Backend for RealBackend {
                 if written > 0 && written == expected {
                     hit = "snapshot";
                     reused = keep;
+                    restored_keep = Some(keep);
                     self.pos = keep as i32;
                     self.live.extend_from_slice(&tokens[..keep]);
                 } else {
                     log::info(&format!(
                         "cache restore failed written={written} expected={expected}"
                     ));
+                    if self.cache.is_from_disk(index) {
+                        if let Some(path) = self.disk_cache_path.as_deref() {
+                            let _ = std::fs::remove_file(path);
+                        }
+                        self.disk_keep_tokens = None;
+                        self.last_written_tokens = None;
+                        self.disk_restore_failed = true;
+                        log::info("disk cache deleted after failed restore");
+                    }
+                    self.cache.remove_snapshot(index);
                     self.clear_memory();
                 }
             }
         }
 
-        let user_cp = if self.cache_enabled {
+        let last_user_pos = if self.cache_enabled {
             self.turn
                 .as_ref()
                 .and_then(|t| t.message_starts(tokens).ok())
@@ -403,20 +472,34 @@ impl Backend for RealBackend {
                         .find(|(role, _)| role == "user")
                         .map(|(_, pos)| *pos)
                 })
-                .filter(|&u| u > reused && u < tokens.len() && !self.cache.has(&tokens[..u]))
+                .filter(|&u| u > 0 && u < tokens.len())
         } else {
             None
         };
+        let user_cp = last_user_pos.filter(|&u| u > reused && !self.cache.has(&tokens[..u]));
 
+        let mut saved_user_pos: Option<usize> = None;
         let mut decode_from = reused;
         if let Some(u) = user_cp {
             self.decode_range(&tokens[decode_from..u], false)?;
             let save_start = Instant::now();
             if let Some(snap) = self.capture_snapshot(&tokens[..u]) {
-                self.cache.insert_user(snap);
+                self.cache.insert_user_with_keep(snap, keep_prompt);
+                saved_user_pos = Some(u);
             }
             save_ms += save_start.elapsed().as_millis();
             decode_from = u;
+        }
+
+        if self.cache_enabled && keep_prompt {
+            let keep_len = saved_user_pos
+                .or_else(|| last_user_pos.filter(|&u| self.cache.mark_keep_by_tokens(&tokens[..u])))
+                .or_else(|| {
+                    restored_keep.filter(|&k| self.cache.mark_keep_by_tokens(&tokens[..k]))
+                });
+            if let Some(len) = keep_len {
+                self.disk_keep_tokens = Some(tokens[..len].to_vec());
+            }
         }
 
         self.decode_range(&tokens[decode_from..], true)?;
@@ -438,6 +521,35 @@ impl Backend for RealBackend {
 
     fn set_prompt_cache(&mut self, enabled: bool) {
         self.cache_enabled = enabled;
+    }
+
+    fn save_disk_cache(&mut self) {
+        if !self.cache_enabled {
+            return;
+        }
+        if self.disk_restore_failed {
+            self.disk_restore_failed = false;
+            return;
+        }
+        let (Some(path), Some(key)) = (self.disk_cache_path.as_ref(), self.disk_cache_key.as_ref())
+        else {
+            return;
+        };
+        let Some(target_tokens) = self.disk_keep_tokens.as_deref() else {
+            return;
+        };
+        if self.last_written_tokens.as_deref() == Some(target_tokens) {
+            return;
+        }
+        let Some(snap) = self.cache.user_by_tokens(target_tokens) else {
+            return;
+        };
+        self.last_written_tokens = Some(snap.tokens.clone());
+        self.disk_writer.enqueue(WriteJob {
+            path: path.clone(),
+            key: key.clone(),
+            snap: snap.clone(),
+        });
     }
 
     #[cfg(test)]
@@ -551,6 +663,7 @@ impl Backend for RealBackend {
     }
 
     fn free(&mut self) {
+        self.disk_writer.wait_idle();
         self.end_turn();
         self.chat = None;
         if !self.ctx.is_null() {
@@ -571,6 +684,11 @@ impl Backend for RealBackend {
         self.pos = 0;
         self.live.clear();
         self.cache.clear();
+        self.disk_cache_path = None;
+        self.disk_cache_key = None;
+        self.disk_keep_tokens = None;
+        self.last_written_tokens = None;
+        self.disk_restore_failed = false;
         self.info = None;
     }
 }

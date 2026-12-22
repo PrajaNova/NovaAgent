@@ -261,6 +261,10 @@ pub struct LlmRequest {
     pub stop: Vec<String>,
     pub temperature: f64,
     pub tools: Vec<ToolSpec>,
+    pub callable_tools: Vec<ToolSpec>,
+    pub call_only_callable: bool,
+    pub require_callable_tool: bool,
+    pub keep_prompt: bool,
     pub user_tool: Option<String>,
     pub images: Vec<String>,
     pub thinking_tokens: i32,
@@ -276,6 +280,10 @@ impl From<nova_types::LlmRequest> for LlmRequest {
             stop: v.stop,
             temperature: v.temperature,
             tools: v.tools.into_iter().map(Into::into).collect(),
+            callable_tools: v.callable_tools.into_iter().map(Into::into).collect(),
+            call_only_callable: v.call_only_callable,
+            require_callable_tool: v.require_callable_tool,
+            keep_prompt: v.keep_prompt,
             user_tool: v.user_tool,
             images: v.images,
             thinking_tokens: v.thinking_tokens,
@@ -293,6 +301,10 @@ impl From<LlmRequest> for nova_types::LlmRequest {
             stop: v.stop,
             temperature: v.temperature,
             tools: v.tools.into_iter().map(Into::into).collect(),
+            callable_tools: v.callable_tools.into_iter().map(Into::into).collect(),
+            call_only_callable: v.call_only_callable,
+            require_callable_tool: v.require_callable_tool,
+            keep_prompt: v.keep_prompt,
             user_tool: v.user_tool,
             images: v.images,
             thinking_tokens: v.thinking_tokens,
@@ -1211,6 +1223,10 @@ impl ModelSlot {
 
     pub fn on_background(&self) {
         self.inner.on_background();
+    }
+
+    pub fn set_bubble_on(&self, on: bool) {
+        self.inner.set_bubble_on(on);
     }
 
     pub fn available(&self) -> bool {

@@ -24,6 +24,39 @@ use super::{
     SMALL_CONTEXT, TOO_MANY_STEPS,
 };
 
+/// How tools found by `search_tools` or `skill_read` are presented on later rounds.
+/// See `docs/features/42-faster-turns.md`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FoundToolsMode {
+    Shown,
+    CallableLazy,
+    CallableRequired,
+}
+
+/// Active mode for found tools; Task 3 failed (shown 33/36 vs callable 0/36), Task 3b measures
+/// `CallableLazy` and `CallableRequired`.
+const FOUND_TOOLS_CALL_MODE: FoundToolsMode = FoundToolsMode::Shown;
+
+thread_local! {
+    static FOUND_TOOLS_MODE_OVERRIDE: std::cell::Cell<Option<FoundToolsMode>> =
+        const { std::cell::Cell::new(None) };
+}
+
+pub(crate) fn found_tools_call_mode() -> FoundToolsMode {
+    FOUND_TOOLS_MODE_OVERRIDE
+        .with(std::cell::Cell::get)
+        .unwrap_or(FOUND_TOOLS_CALL_MODE)
+}
+
+pub(crate) fn found_tools_callable_only() -> bool {
+    found_tools_call_mode() != FoundToolsMode::Shown
+}
+
+#[doc(hidden)]
+pub fn set_found_tools_call_mode_for_test(mode: Option<FoundToolsMode>) {
+    FOUND_TOOLS_MODE_OVERRIDE.with(|c| c.set(mode));
+}
+
 pub(super) fn parse_and_trace_call(
     ctx: &TurnCtx<'_>,
     parsed_call: Option<ToolCall>,
@@ -66,6 +99,8 @@ pub(super) fn handle_tool_call(
     call: ToolCall,
     shown: bool,
 ) -> bool {
+    // Only the round right after a successful search_tools call restricts the grammar.
+    state.call_only_callable = false;
     let max_rounds = if !state.active_skills.is_empty() {
         MAX_SKILL_ROUNDS
     } else {
@@ -98,6 +133,7 @@ pub(super) fn handle_tool_call(
         && call.tool != "use_app"
         && call.tool != "open_app"
         && !state.offered.iter().any(|s| s.name == call.tool)
+        && !state.callable.iter().any(|s| s.name == call.tool)
         && !state
             .active_skills
             .iter()
@@ -209,11 +245,14 @@ fn execute_validated_call(
             found_names.extend(h.tools.iter().map(String::as_str));
         }
         add_offered_tools(ctx, state, &found_names);
+        state.call_only_callable =
+            !found_names.is_empty() && found_tools_callable_only() && !state.callable.is_empty();
         ctx.host.trace(format!(
-            "turn={} search_tools={:?} tools={}",
+            "turn={} search_tools={:?} tools={} callable={}",
             ctx.turn_id,
             query,
-            join_tool_names(&state.offered)
+            join_tool_names(&state.offered),
+            join_tool_names(&state.callable)
         ));
         let text = if ctx.known.front_app.is_empty() {
             res.text
@@ -309,18 +348,24 @@ fn execute_validated_call(
         let id = call.args.get("id").map(|s| s.trim()).unwrap_or("");
         if let Some(skill) = ctx.config.skills.iter().find(|s| s.id == id) {
             state.active_skills = vec![skill.clone()];
-            state.offered = with_skill_tools(
+            let skill_tools = with_skill_tools(
                 &state.active_skills,
                 ctx.now,
                 ctx.window,
                 ctx.known,
                 ctx.config,
             );
+            if found_tools_callable_only() {
+                state.callable = skill_tools;
+            } else {
+                state.offered = skill_tools;
+            }
             ctx.host.trace(format!(
-                "turn={} skill={} tools={}",
+                "turn={} skill={} tools={} callable={}",
                 ctx.turn_id,
                 skill.id,
-                join_tool_names(&state.offered)
+                join_tool_names(&state.offered),
+                join_tool_names(&state.callable)
             ));
         }
     }
@@ -372,6 +417,10 @@ fn summarize_whatsapp(ctx: &TurnCtx<'_>, messages: &str) -> Option<String> {
         stop: Vec::new(),
         temperature: SUMMARIZE_TEMPERATURE,
         tools: Vec::new(),
+        callable_tools: Vec::new(),
+        call_only_callable: false,
+        require_callable_tool: false,
+        keep_prompt: false,
         user_tool: None,
         images: Vec::new(),
         thinking_tokens: 0,
@@ -505,7 +554,7 @@ pub(super) fn fallback_tools(
         .chain(extra.iter().copied())
         .filter_map(|name| config.specs.iter().find(|s| s.name == name).cloned())
         .collect();
-    while !specs.is_empty() && !fits_with(now, &specs, &[], window, known, config) {
+    while !specs.is_empty() && !fits_with(now, &specs, &[], &[], window, known, config) {
         specs.pop();
     }
     specs
@@ -513,16 +562,26 @@ pub(super) fn fallback_tools(
 
 fn fits_with(
     now: &str,
-    specs: &[ToolSpec],
+    offered: &[ToolSpec],
+    callable: &[ToolSpec],
     active: &[Skill],
     window: i32,
     known: &Known,
     config: &TurnConfig,
 ) -> bool {
+    let result_lines = if callable.is_empty() {
+        String::new()
+    } else {
+        callable
+            .iter()
+            .map(search_tools::format_tool_line)
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
     let req = LlmRequest {
         system: Some(prompts::system(
             now,
-            specs,
+            offered,
             &config.skills,
             active,
             &known.facts,
@@ -530,11 +589,15 @@ fn fits_with(
             matches!(config.source, TurnSource::Voice | TurnSource::Bubble),
         )),
         history: Vec::new(),
-        user: String::new(),
+        user: result_lines,
         max_tokens: config.max_tokens,
         stop: Vec::new(),
         temperature: 0.7,
-        tools: specs.to_vec(),
+        tools: offered.to_vec(),
+        callable_tools: Vec::new(),
+        call_only_callable: false,
+        require_callable_tool: false,
+        keep_prompt: false,
         user_tool: None,
         images: Vec::new(),
         thinking_tokens: 0,
@@ -549,6 +612,7 @@ pub(super) fn with_skill_tools(
     known: &Known,
     config: &TurnConfig,
 ) -> Vec<ToolSpec> {
+    let callable_only = found_tools_callable_only();
     let mut specs = Vec::new();
     for name in std::iter::once("use_app")
         .filter(|_| has_bubble_front_app(config))
@@ -567,7 +631,12 @@ pub(super) fn with_skill_tools(
         };
         let mut candidate = specs.clone();
         candidate.push(spec.clone());
-        if !fits_with(now, &candidate, skills, window, known, config) {
+        let fits = if callable_only {
+            fits_with(now, &[], &candidate, skills, window, known, config)
+        } else {
+            fits_with(now, &candidate, &[], skills, window, known, config)
+        };
+        if !fits {
             continue;
         }
         specs = candidate;
@@ -576,24 +645,44 @@ pub(super) fn with_skill_tools(
 }
 
 pub(super) fn add_offered_tools(ctx: &TurnCtx<'_>, state: &mut TurnState, names: &[&str]) {
+    let callable_only = found_tools_callable_only();
     for name in names {
-        if state.offered.iter().any(|s| s.name == *name) {
+        if state.offered.iter().any(|s| s.name == *name)
+            || state.callable.iter().any(|s| s.name == *name)
+        {
             continue;
         }
         let Some(spec) = ctx.config.specs.iter().find(|s| s.name == *name) else {
             continue;
         };
-        let mut candidate = state.offered.clone();
-        candidate.push(spec.clone());
-        if fits_with(
-            ctx.now,
-            &candidate,
-            &state.active_skills,
-            ctx.window,
-            ctx.known,
-            ctx.config,
-        ) {
-            state.offered = candidate;
+        if callable_only {
+            let mut candidate = state.callable.clone();
+            candidate.push(spec.clone());
+            if fits_with(
+                ctx.now,
+                &state.offered,
+                &candidate,
+                &state.active_skills,
+                ctx.window,
+                ctx.known,
+                ctx.config,
+            ) {
+                state.callable = candidate;
+            }
+        } else {
+            let mut candidate = state.offered.clone();
+            candidate.push(spec.clone());
+            if fits_with(
+                ctx.now,
+                &candidate,
+                &[],
+                &state.active_skills,
+                ctx.window,
+                ctx.known,
+                ctx.config,
+            ) {
+                state.offered = candidate;
+            }
         }
     }
 }

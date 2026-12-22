@@ -107,6 +107,7 @@ class BubbleOverlay(
     private val bubbleProvider: () -> BubbleController,
     private val bubbleIfCreated: () -> BubbleController?,
     private val voiceIfCreated: () -> VoiceController?,
+    private val onBubbleChanged: (Boolean) -> Unit = AppGraph::onBubbleChanged,
 ) : BubbleOverlayHandle {
     constructor(context: Context) : this(
         context = context,
@@ -160,8 +161,14 @@ class BubbleOverlay(
         gravity = Gravity.TOP or Gravity.START
     }
 
+    private fun setBubbleOn(value: Boolean) {
+        if (on == value) return
+        on = value
+        onBubbleChanged(value)
+    }
+
     override fun onAppOpened(currentFrontPackage: String?) {
-        on = true
+        setBubbleOn(true)
         if (currentFrontPackage != null) frontPkg = currentFrontPackage
         syncVisibility()
     }
@@ -178,13 +185,13 @@ class BubbleOverlay(
     }
 
     fun hideByUser() {
-        on = false
+        setBubbleOn(false)
         positioned = false
         syncVisibility()
     }
 
     override fun destroy() {
-        on = false
+        setBubbleOn(false)
         syncVisibility()
         scope.cancel()
         bubbleOwner.destroy()

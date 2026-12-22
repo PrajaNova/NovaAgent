@@ -11,12 +11,14 @@ mod history;
 mod loop_;
 mod recall;
 mod taint;
-mod tools;
+pub(crate) mod tools;
 
 pub use history::{cap_lines, estimated_prompt_tokens};
 pub(crate) use recall::RECALL_TOOLS;
 pub use taint::sanitize_markup;
 pub use tools::schedule_without_when;
+#[doc(hidden)]
+pub use tools::{set_found_tools_call_mode_for_test, FoundToolsMode};
 
 pub const HISTORY_TURNS: usize = 6;
 pub const MAX_REPLY_TOKENS: i32 = 256;
@@ -154,6 +156,8 @@ pub(super) struct TurnState {
     pub(super) active_skills: Vec<Skill>,
     pub(super) skill_reads: usize,
     pub(super) offered: Vec<ToolSpec>,
+    pub(super) callable: Vec<ToolSpec>,
+    pub(super) call_only_callable: bool,
     pub(super) exchange: Vec<LlmTurn>,
     pub(super) turns: Vec<LlmTurn>,
     pub(super) reply: String,
@@ -1504,6 +1508,10 @@ mod tests {
             stop: Vec::new(),
             temperature: 0.7,
             tools: vec![small],
+            callable_tools: Vec::new(),
+            call_only_callable: false,
+            require_callable_tool: false,
+            keep_prompt: false,
             user_tool: None,
             images: Vec::new(),
             thinking_tokens: 0,
@@ -1752,6 +1760,164 @@ mod tests {
         assert_eq!(events.last(), Some(&TurnEvent::Done));
     }
 
+    struct CallableFlagGuard;
+    impl CallableFlagGuard {
+        fn set(on: bool) -> Self {
+            super::tools::set_found_tools_call_mode_for_test(Some(if on {
+                super::tools::FoundToolsMode::CallableLazy
+            } else {
+                super::tools::FoundToolsMode::Shown
+            }));
+            Self
+        }
+    }
+    impl Drop for CallableFlagGuard {
+        fn drop(&mut self) {
+            super::tools::set_found_tools_call_mode_for_test(None);
+        }
+    }
+
+    #[test]
+    fn rounds_share_prompt_start() {
+        let _flag = CallableFlagGuard::set(true);
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc("search_tools", r#"{"query":"timer"}"#)]),
+            Ok(vec![tc("set_timer", r#"{"seconds":"60"}"#)]),
+            Ok(vec!["Timer set for 1 minute.".into()]),
+        ]);
+        let host = FakeHost::new(vec![ToolResult {
+            text: "Timer set".into(),
+            is_error: false,
+            ..Default::default()
+        }]);
+        let listener = Arc::new(CollectListener::default());
+        let mut cfg = test_config();
+        cfg.skills = vec![alarms_timers_skill()];
+
+        brain.run_turn(
+            1,
+            "set a timer for 1 minute".into(),
+            vec![],
+            cfg,
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let reqs = llm.requests.lock().unwrap();
+        assert_eq!(reqs.len(), 3);
+        let names =
+            |r: &LlmRequest| -> Vec<String> { r.tools.iter().map(|t| t.name.clone()).collect() };
+        assert_eq!(names(&reqs[0]), vec!["search_tools", "get_time"]);
+        assert_eq!(names(&reqs[1]), vec!["search_tools", "get_time"]);
+        assert_eq!(names(&reqs[2]), vec!["search_tools", "get_time"]);
+        assert_eq!(reqs[0].system, reqs[1].system);
+        assert_eq!(reqs[0].system, reqs[2].system);
+        assert!(
+            reqs[1].callable_tools.iter().any(|t| t.name == "set_timer"),
+            "expected set_timer in callable_tools: {:?}",
+            reqs[1].callable_tools
+        );
+        assert!(reqs[1].call_only_callable);
+        assert!(!reqs[2].call_only_callable);
+    }
+
+    #[test]
+    fn callable_tool_call_runs() {
+        let _flag = CallableFlagGuard::set(true);
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc("search_tools", r#"{"query":"timer"}"#)]),
+            Ok(vec![tc("set_timer", r#"{"seconds":"60"}"#)]),
+            Ok(vec!["Done.".into()]),
+        ]);
+        let host = FakeHost::new(vec![ToolResult {
+            text: "Timer set".into(),
+            is_error: false,
+            ..Default::default()
+        }]);
+        let listener = Arc::new(CollectListener::default());
+
+        brain.run_turn(
+            1,
+            "set a timer".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let calls = host.step_calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0.tool, "set_timer");
+        let events = listener.events.lock().unwrap();
+        assert_eq!(text_of(&events), "Done.");
+    }
+
+    #[test]
+    fn first_request_only_sets_keep_prompt() {
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc("search_tools", r#"{"query":"timer"}"#)]),
+            Ok(vec![tc("set_timer", r#"{"seconds":"60"}"#)]),
+            Ok(vec!["Timer set for 1 minute.".into()]),
+        ]);
+        let host = FakeHost::new(vec![ToolResult {
+            text: "Timer set".into(),
+            is_error: false,
+            ..Default::default()
+        }]);
+        let listener = Arc::new(CollectListener::default());
+
+        brain.run_turn(
+            1,
+            "set a timer for 1 minute".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let reqs = llm.requests.lock().unwrap();
+        assert_eq!(reqs.len(), 3);
+        assert!(reqs[0].keep_prompt, "round 1 must set keep_prompt");
+        assert!(!reqs[1].keep_prompt, "round 2 must not set keep_prompt");
+        assert!(!reqs[2].keep_prompt, "round 3 must not set keep_prompt");
+    }
+
+    #[test]
+    fn uncalled_unknown_tool_still_refused() {
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc("search_tools", r#"{"query":"timer"}"#)]),
+            Ok(vec![tc("teleport_mars", r#"{}"#)]),
+            Ok(vec!["Sorry, I can't do that.".into()]),
+        ]);
+        let host = FakeHost::new(vec![]);
+        let listener = Arc::new(CollectListener::default());
+
+        brain.run_turn(
+            1,
+            "teleport to mars".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        assert!(host.step_calls.lock().unwrap().is_empty());
+        let reqs = llm.requests.lock().unwrap();
+        assert!(reqs[2].user.starts_with("Error:"), "{}", reqs[2].user);
+    }
+
     #[test]
     fn search_does_not_taint_the_turn() {
         let brain = TurnBrain::new();
@@ -1834,6 +2000,10 @@ mod tests {
             stop: Vec::new(),
             temperature: 0.7,
             tools: with_small,
+            callable_tools: Vec::new(),
+            call_only_callable: false,
+            require_callable_tool: false,
+            keep_prompt: false,
             user_tool: None,
             images: Vec::new(),
             thinking_tokens: 0,
@@ -1880,6 +2050,8 @@ mod tests {
             active_skills: Vec::new(),
             skill_reads: 0,
             offered: vec![search_spec],
+            callable: Vec::new(),
+            call_only_callable: false,
             exchange: Vec::new(),
             turns: Vec::new(),
             reply: String::new(),
