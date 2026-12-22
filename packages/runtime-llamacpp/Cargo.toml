@@ -10,8 +10,8 @@ default = []
 native = ["dep:bindgen", "dep:cmake"]
 
 [dependencies]
-nova-ports = { path = "../../nova-ports" }
-nova-types = { path = "../../nova-types" }
+nova-ports = { path = "../nova-ports" }
+nova-types = { path = "../nova-types" }
 
 [build-dependencies]
 bindgen = { version = "0.72.1", optional = true }

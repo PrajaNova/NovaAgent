@@ -150,9 +150,9 @@ mod tests {
     use super::*;
 
     fn shipped_skills() -> Vec<Skill> {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../skills");
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../skills");
         let mut folders: Vec<PathBuf> = fs::read_dir(&root)
-            .expect("core/skills exists")
+            .expect("packages/skills exists")
             .filter_map(|e| e.ok().map(|e| e.path()))
             .filter(|p| p.is_dir())
             .collect();

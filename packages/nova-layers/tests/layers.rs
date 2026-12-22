@@ -10,13 +10,8 @@ struct Edge {
     to: String,
 }
 
-fn is_adapter(name: &str, manifest_path: Option<&str>) -> bool {
-    if let Some(path) = manifest_path {
-        let normalized = path.replace('\\', "/");
-        if normalized.contains("/crates/adapters/") {
-            return true;
-        }
-    }
+/// Adapter crates are detected by name prefix (`runtime-`, `format-`, `source-`, `store-`).
+fn is_adapter(name: &str) -> bool {
     ["runtime-", "format-", "source-", "store-"]
         .iter()
         .any(|prefix| name.starts_with(prefix))
@@ -97,9 +92,8 @@ fn workspace_metadata() -> (BTreeSet<String>, Vec<Edge>, BTreeSet<String>) {
             continue;
         }
         let name = pkg["name"].as_str().expect("package name").to_string();
-        let manifest_path = pkg["manifest_path"].as_str();
         id_to_name.insert(id, name.clone());
-        if is_adapter(&name, manifest_path) {
+        if is_adapter(&name) {
             adapters.insert(name.clone());
         }
         member_names.insert(name);

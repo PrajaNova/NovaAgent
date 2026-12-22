@@ -1,3 +1,5 @@
+Note: paths in this document predate the workspace layout (core/crates/X and core/crates/adapters/X are now packages/X, android/ is apps/android/).
+
 # Layered core + llama.cpp, LiteRT-LM removed: Implementation Plan
 
 > **For agentic workers:** In this repo `agy` writes the code (AGENTS.md); Claude reviews each task, builds, and tests on the S22. Steps use checkbox (`- [ ]`) syntax for tracking. One task at a time, one commit per task, on branch `llamacpp-core` in one worktree.

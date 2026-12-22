@@ -11,4 +11,4 @@ regex = "1.13.2"
 serde_json = "1.0.157"
 
 [dev-dependencies]
-runtime-fake = { path = "../adapters/runtime-fake" }
+runtime-fake = { path = "../runtime-fake" }

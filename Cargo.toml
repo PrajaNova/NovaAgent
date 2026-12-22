@@ -1,20 +1,21 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/nova-types",
-    "crates/nova-policy",
-    "crates/nova-ports",
-    "crates/nova-brain",
-    "crates/nova-store",
-    "crates/nova-net",
-    "crates/adapters/runtime-hosted",
-    "crates/adapters/source-hf",
-    "crates/nova-ffi",
-    "crates/nova-layers",
-    "crates/adapters/format-qwen",
-    "crates/adapters/runtime-llamacpp",
-    "crates/adapters/runtime-fake",
+    "packages/nova-types",
+    "packages/nova-policy",
+    "packages/nova-ports",
+    "packages/nova-brain",
+    "packages/nova-store",
+    "packages/nova-net",
+    "packages/nova-ffi",
+    "packages/nova-layers",
+    "packages/runtime-hosted",
+    "packages/source-hf",
+    "packages/format-qwen",
+    "packages/runtime-llamacpp",
+    "packages/runtime-fake",
 ]
+exclude = ["experiments"]
 
 [workspace.package]
 edition = "2021"

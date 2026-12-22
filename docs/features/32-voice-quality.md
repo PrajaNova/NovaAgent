@@ -19,8 +19,8 @@ Status: **plan** (2026-12-21). Branch: `voice-quality`. Builder: `agy`. Claude r
 - Colours, type and icons only from `NovaColors`, `NovaType`, `NovaGlow` (`ui/theme/NovaDesign.kt`) and `GlassIcons`. Screens are built without new Stitch designs (owner decision 2026-12-21).
 - App name in all copy: "NovaAgent".
 - Listening is English only. Replies are English only (unchanged).
-- Rust: `cargo fmt`, `cargo clippy -D warnings`, `cargo test` pass before review (run in `core/`).
-- Kotlin unit tests: `cd android && ./gradlew :app:testDebugUnitTest` passes; build: `./gradlew :app:assembleDebug`.
+- Rust: `cargo fmt`, `cargo clippy -D warnings`, `cargo test` pass before review (run from the repo root).
+- Kotlin unit tests: `cd apps/android && ./gradlew :app:testDebugUnitTest` passes; build: `./gradlew :app:assembleDebug`.
 - Never print or commit `.env`, keys, model files, `*.aar`.
 - Chat and bubble stay one path (`TurnEngine`); `nova-policy` is untouched.
 
@@ -37,9 +37,9 @@ Status: **plan** (2026-12-21). Branch: `voice-quality`. Builder: `agy`. Claude r
 ### Task 1: Voice line in the system prompt (Rust)
 
 **Files:**
-- Modify: `core/crates/nova-brain/src/prompts.rs` (`system()` at line 86, tests at ~225)
-- Modify: `core/crates/nova-brain/src/turn.rs:406` and `:1151` (callers)
-- Modify: `core/crates/nova-ffi/src/lib.rs:535` (caller)
+- Modify: `packages/nova-brain/src/prompts.rs` (`system()` at line 86, tests at ~225)
+- Modify: `packages/nova-brain/src/turn.rs:406` and `:1151` (callers)
+- Modify: `packages/nova-ffi/src/lib.rs:535` (caller)
 
 **Interfaces:**
 - Produces: `pub fn system(now_iso: &str, tools: &[ToolSpec], skills: &[Skill], active: &[Skill], facts: &str, summary: &str, voice: bool) -> String`
@@ -56,22 +56,22 @@ fn system_has_voice_line_only_for_voice() {
 }
 ```
 
-- [ ] **Step 2: Run** `cd core && cargo test -p nova-brain system_has_voice_line` — expect FAIL (arity / `VOICE_LINE` missing).
+- [ ] **Step 2: Run** `cargo test -p nova-brain system_has_voice_line` — expect FAIL (arity / `VOICE_LINE` missing).
 - [ ] **Step 3: Implement.** Add `const VOICE_LINE: &str` and append it when `voice` is true. Exact text:
   "You are speaking out loud. Answer the way a person would in conversation: one or two short sentences, no lists, no markdown in the spoken part. If the answer needs a list, steps or a recipe, first say in one short sentence that it's on the screen, then give the full content below."
   Callers: `turn.rs` passes `matches!(ctx.config.source, TurnSource::Voice | TurnSource::Bubble)` (same at 1151 with its config); `nova-ffi` passes `false`.
-- [ ] **Step 4: Run** `cargo fmt && cargo clippy --all-targets -- -D warnings && cargo test` in `core/` — all PASS.
+- [ ] **Step 4: Run** `cargo fmt && cargo clippy --all-targets -- -D warnings && cargo test` from the repo root — all PASS.
 
 Phone check (Claude): voice "what time is it" → one natural sentence.
 
 ### Task 2: Speak only the opening of a reply in voice mode (Kotlin)
 
 **Files:**
-- Modify: `android/app/src/main/java/com/prajanova/agent/voice/tts/SpeechText.kt`
-- Modify: `android/app/src/main/java/com/prajanova/agent/voice/tts/SpeechPlayer.kt` (streaming path)
-- Modify: `android/app/src/main/java/com/prajanova/agent/voice/Speaker.kt:144, 241-247`
-- Modify: `android/app/src/main/java/com/prajanova/agent/voice/VoiceController.kt:583-585`
-- Test: `android/app/src/test/java/com/prajanova/agent/voice/tts/SpeechTextTest.kt` (create if absent)
+- Modify: `apps/android/app/src/main/java/com/prajanova/agent/voice/tts/SpeechText.kt`
+- Modify: `apps/android/app/src/main/java/com/prajanova/agent/voice/tts/SpeechPlayer.kt` (streaming path)
+- Modify: `apps/android/app/src/main/java/com/prajanova/agent/voice/Speaker.kt:144, 241-247`
+- Modify: `apps/android/app/src/main/java/com/prajanova/agent/voice/VoiceController.kt:583-585`
+- Test: `apps/android/app/src/test/java/com/prajanova/agent/voice/tts/SpeechTextTest.kt` (create if absent)
 
 **Interfaces:**
 - Produces: `data class Opening(val sentences: List<String>, val cut: Boolean)`; `fun SpeechText.opening(buffer: String, final: Boolean, maxSentences: Int): Opening` — sentences of the prose before the first list item, table row, code fence or heading, at most `maxSentences`; `cut` = anything was left unspoken. Non-final buffers hold back the last sentence exactly like `completed()`.
@@ -113,8 +113,8 @@ Phone check (Claude): voice "give me a pasta recipe" → at most two sentences +
 ### Task 3: Remove "always speak typed replies"
 
 **Files:**
-- Modify: `core/LauncherSettings.kt:20`, `core/SettingsRepository.kt:42,77,116`, `ui/settings/VoiceSettingsScreen.kt:82` (the toggle), `ui/chat/HomeScreen.kt:252-253`, `ui/chat/ChatViewModel.kt:247`, `voice/VoiceController.kt:314` (all under `android/app/src/main/java/com/prajanova/agent/`)
-- Test: `android/app/src/test/java/com/prajanova/agent/voice/VoiceControllerTest.kt`
+- Modify: `core/LauncherSettings.kt:20`, `core/SettingsRepository.kt:42,77,116`, `ui/settings/VoiceSettingsScreen.kt:82` (the toggle), `ui/chat/HomeScreen.kt:252-253`, `ui/chat/ChatViewModel.kt:247`, `voice/VoiceController.kt:314` (all under `apps/android/app/src/main/java/com/prajanova/agent/`)
+- Test: `apps/android/app/src/test/java/com/prajanova/agent/voice/VoiceControllerTest.kt`
 
 - [ ] **Step 1:** Change/add a test in `VoiceControllerTest`: a typed (non-voice) turn's reply is never spoken. Run — it fails only if the old flag path is still reachable; otherwise adjust any test that sets `voiceAlwaysSpeak`.
 - [ ] **Step 2:** Delete the field, the preference key and setter, the settings toggle, the `HomeScreen` warm-up effect and the `ChatViewModel` override. `VoiceController.kt:314` becomes `val shouldSpeak = isTargetVoiceTurn`. Leave the stored DataStore key alone (unused keys are harmless).
@@ -123,7 +123,7 @@ Phone check (Claude): voice "give me a pasta recipe" → at most two sentences +
 ### Task 4: Moonshine replaces Whisper
 
 **Files:**
-- Create: `android/app/src/main/java/com/prajanova/agent/voice/asr/MoonshineStt.kt`
+- Create: `apps/android/app/src/main/java/com/prajanova/agent/voice/asr/MoonshineStt.kt`
 - Delete: `voice/asr/WhisperStt.kt`, `test/.../voice/asr/WhisperSttTest.kt` (port its pure-logic tests that still apply, e.g. noise-label dropping, to `MoonshineSttTest.kt`)
 - Modify: `voice/models/VoiceModels.kt`, `voice/VoiceEngines.kt:77-81,125-141`, `ui/chat/VoiceSettings.kt:53-54,109-110`, `test/.../voice/models/VoiceModelsCatalogTest.kt`
 
@@ -144,8 +144,8 @@ Phone check (Claude): "Set an alarm for six thirty tomorrow morning" by voice �
 ### Task 5: Supertonic 3 replaces Pocket
 
 **Files:**
-- Create: `android/app/src/main/java/com/prajanova/agent/voice/tts/SupertonicTts.kt`
-- Modify: `voice/tts/TtsEngine.kt` (delete `PocketTts`, `PocketGenerator`, `PocketVoices`; keep `TtsEngine`, exceptions, `StartBuffer` only if still used), `voice/VoiceEngines.kt:35,89,157-226`, `voice/Speaker.kt:184,227`, `voice/VoiceController.kt:521`, `ui/settings/VoiceSettingsScreen.kt` (voice picker), `ui/chat/VoiceSettings.kt:55,111`, `voice/models/VoiceModels.kt`, `android/app/build.gradle.kts:171` and `android/gradle/libs.versions.toml:19,46` (remove MediaPipe audio)
+- Create: `apps/android/app/src/main/java/com/prajanova/agent/voice/tts/SupertonicTts.kt`
+- Modify: `voice/tts/TtsEngine.kt` (delete `PocketTts`, `PocketGenerator`, `PocketVoices`; keep `TtsEngine`, exceptions, `StartBuffer` only if still used), `voice/VoiceEngines.kt:35,89,157-226`, `voice/Speaker.kt:184,227`, `voice/VoiceController.kt:521`, `ui/settings/VoiceSettingsScreen.kt` (voice picker), `ui/chat/VoiceSettings.kt:55,111`, `voice/models/VoiceModels.kt`, `apps/android/app/build.gradle.kts:171` and `apps/android/gradle/libs.versions.toml:19,46` (remove MediaPipe audio)
 - Test: `test/.../voice/tts/TtsEngineTest.kt` → `SupertonicTtsTest.kt`; `SpeechTextTest.kt`
 
 **Interfaces:**
@@ -159,7 +159,7 @@ Phone check (Claude): "Set an alarm for six thirty tomorrow morning" by voice �
 
 - [ ] **Step 1: Write the failing tests:** catalog entry as above; `SupertonicTtsTest` with a fake generator: speaker id 7 with `numSpeakers = 5` → sid 4; `splitFirst("Hmm, it looks like it'll rain around four this afternoon, so take an umbrella.")` → two parts split at the second comma; Devanagari sentence still selects `SystemTts` in `SpeechPlayer` (existing `isHindi` routing). Run — FAIL.
 - [ ] **Step 2:** Implement `SupertonicTts` behind the same `TtsGenerator` seam as Pocket had (so tests need no JNI); wire it in `VoiceEngines` where `ensurePocket` was (rename `ensureSpeech`), apply `splitFirst` to the first sentence in `SpeechPlayer`. The voice picker lists `numSpeakers` voices as "Voice 1…N" (README speaker names may be used if present).
-- [ ] **Step 3:** Remove Pocket code and the MediaPipe audio dependency. `./gradlew :app:testDebugUnitTest :app:assembleDebug` — PASS; `grep -rn "mediapipe\|Pocket" android/app/src` — no hits except history comments.
+- [ ] **Step 3:** Remove Pocket code and the MediaPipe audio dependency. `./gradlew :app:testDebugUnitTest :app:assembleDebug` — PASS; `grep -rn "mediapipe\|Pocket" apps/android/app/src` — no hits except history comments.
 
 Phone check (Claude): sentence 4 of the spike ("…messaging Priya on WhatsApp…") spoken with both names; log time from end of user speech to first audio with Gemma loaded (no target yet — owner tunes later).
 
@@ -167,7 +167,7 @@ Phone check (Claude): sentence 4 of the spike ("…messaging Priya on WhatsApp�
 
 **Files:**
 - Modify: `voice/models/VoiceModels.kt` (`defaults` → `pack`), `voice/models/ModelManager.kt`, `ui/chat/VoiceSettings.kt`, `ui/settings/VoiceSettingsScreen.kt`, `ui/models/MarketplaceScreen.kt:83,90,104,112,123`, `voice/VoiceController.kt` (mic without pack), `platform/bubble/BubbleController.kt` (bubble notice)
-- Create: `android/app/src/main/java/com/prajanova/agent/ui/settings/VoiceSetupScreen.kt`
+- Create: `apps/android/app/src/main/java/com/prajanova/agent/ui/settings/VoiceSetupScreen.kt`
 - Test: `test/.../voice/models/ModelManagerTest.kt`
 
 **Interfaces:**

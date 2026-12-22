@@ -5,7 +5,7 @@ import org.junit.Test
 
 /**
  * Pure Kotlin prompt-estimate checks remaining after the turn loop moved into Rust
- * (`core/crates/nova-brain/src/turn/`) and the Kotlin model-engine callback was removed.
+ * (`packages/nova-brain/src/turn/`) and the Kotlin model-engine callback was removed.
  */
 class PhoneBrainToolsTest {
     @Test

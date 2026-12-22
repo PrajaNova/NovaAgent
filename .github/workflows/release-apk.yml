@@ -37,13 +37,13 @@ jobs:
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
 
       - name: Test
-        working-directory: android
+        working-directory: apps/android
         run: ./gradlew :app:testDebugUnitTest
 
       # ponytail: debug-signed APK (CI's throwaway key), so each release needs an uninstall before installing. Add a release keystore secret when updates must install over the old app.
       # No .env in CI, so web search is off in this APK: never put a personal brave_token into a public build.
       - name: Build APK
-        working-directory: android
+        working-directory: apps/android
         run: ./gradlew :app:assembleDebug
 
       - name: Publish release
@@ -55,5 +55,5 @@ jobs:
           else
             TAG="build-$GITHUB_RUN_NUMBER"; FLAGS="--prerelease --generate-notes --target $GITHUB_SHA"
           fi
-          cp android/app/build/outputs/apk/debug/app-debug.apk "NovaAgent-$TAG.apk"
+          cp apps/android/app/build/outputs/apk/debug/app-debug.apk "NovaAgent-$TAG.apk"
           gh release create "$TAG" "NovaAgent-$TAG.apk" --title "NovaAgent $TAG" $FLAGS

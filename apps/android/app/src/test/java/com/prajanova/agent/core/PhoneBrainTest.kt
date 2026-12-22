@@ -12,7 +12,7 @@ import org.junit.Test
 
 /**
  * Host tests for [PhoneBrain] over the real Rust `TurnBrain` and `ModelSlot` (without a Kotlin engine callback).
- * Scripted turn-loop, routing, tool-call, and cancellation tests live in Rust (`core/crates/nova-brain/src/turn/`).
+ * Scripted turn-loop, routing, tool-call, and cancellation tests live in Rust (`packages/nova-brain/src/turn/`).
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class PhoneBrainTest {

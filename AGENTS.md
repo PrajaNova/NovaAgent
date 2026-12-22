@@ -1,6 +1,6 @@
 # Rules for agents working on NovaAgent
 
-NovaAgent is an Android (Kotlin/Compose) and later Apple (SwiftUI) app on a shared Rust core in `core/`. The design is Stitch project `5691860027293433438`.
+NovaAgent is an Android (Kotlin/Compose) and later Apple (SwiftUI) app on a shared Rust core in `packages/` (Cargo workspace at the repo root). The design is Stitch project `5691860027293433438`.
 
 The app was called Draco before. The designs still say "Draco": always write "NovaAgent" in the app. The logo is `designs/logo.jpg` (Stitch file `node_16665601965545526378`; the download script doesn't fetch it).
 
@@ -15,7 +15,7 @@ The app was called Draco before. The designs still say "Draco": always write "No
 ## Code
 - Use `NovaColors`, `NovaType` and `NovaGlow` from `ui/theme/NovaDesign.kt`, and icons from `GlassIcons`. No new dependencies, except the ones listed in `docs/migration/rust-core.md` section 8 (UniFFI, JNA, rusqlite, reqwest, tokio, serde, sha2, tar, llama.cpp with our own thin C-API binding: cmake and bindgen build tools).
 - Any rule that decides whether something runs, asks or is refused lives in `nova-policy` and nowhere else.
-- Rust code: `cargo fmt`, `cargo clippy -D warnings` and `cargo test` must pass before review.
+- Rust code: run from the repo root; `cargo fmt`, `cargo clippy -D warnings` and `cargo test` must pass before review.
 - Never print or commit `.env`, keys, model files, `*.aar` or `.avm.json`.
 
 ## On the phone
@@ -33,7 +33,7 @@ The app was called Draco before. The designs still say "Draco": always write "No
 - **No Hindi** (2026-12-21): the app listens and speaks in English only; no Hindi voice, no Hindi yes/no words. This replaces "Hindi speech uses Android's built-in voice".
 - **Listening is English only** (2026-12-21, `docs/superpowers/specs/2026-12-21-voice-quality-design.md`): Moonshine replaces Whisper, and Supertonic 3 replaces Pocket for speaking.
 - **No location permission,** so no Wi-Fi name either.
-- **Always ask first** before sending a message, deleting a note, switching a system toggle, opening directions or acting in another app. Once a turn has read files, notes, notifications, the screen, the calendar or the web, every later action in it asks first too. The list is `TOOL_TABLE` in `core/crates/nova-policy/src/lib.rs`. An action the user saved with ✓✓ always allow skips the question, but only in a turn that has not read any of those.
+- **Always ask first** before sending a message, deleting a note, switching a system toggle, opening directions or acting in another app. Once a turn has read files, notes, notifications, the screen, the calendar or the web, every later action in it asks first too. The list is `TOOL_TABLE` in `packages/nova-policy/src/lib.rs`. An action the user saved with ✓✓ always allow skips the question, but only in a turn that has not read any of those.
 - **Chat and voice bubble are one assistant** (2026-12-20). Both send every request through the same turn loop (`TurnEngine`) with the same history and the same tool cards, and bubble turns are saved in chat history like typed ones. The bubble is voice only; the chat takes text and voice. No bubble-only command parser or second runner. This replaces "code first, Gemma for the rest" in `docs/features/27-voice-bubble.md`.
 - **The bubble is always there** (2026-12-20): it shows over every other app whenever NovaAgent is not in front, not only after NovaAgent opens an app, and NovaAgent keeps running in the background for it. Only dragging it onto the ✕ closes it, until the user next leaves NovaAgent.
 - **In the voice bubble** (2026-12-17) the spoken command is the permission for ordinary taps, typing and scrolling in the app in front. Risky taps (send, pay, post, delete) get a confirm card like any other.

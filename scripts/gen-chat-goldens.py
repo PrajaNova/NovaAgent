@@ -9,7 +9,7 @@ Run:
     ~/bench-llamacpp/venv/bin/python scripts/gen-chat-goldens.py
 
 Reads `tokenizer.chat_template` from ~/bench-llamacpp/models/Qwen3.5-4B-Q4_0.gguf
-and renders each core/crates/adapters/format-qwen/tests/fixtures/<name>.json
+and renders each packages/format-qwen/tests/fixtures/<name>.json
 (an `nova_types::LlmRequest` serialized as JSON) to <name>.txt.
 """
 
@@ -24,7 +24,7 @@ from gguf import GGUFReader
 from jinja2.sandbox import ImmutableSandboxedEnvironment
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-FIXTURES_DIR = ROOT / "core/crates/adapters/format-qwen/tests/fixtures"
+FIXTURES_DIR = ROOT / "packages/format-qwen/tests/fixtures"
 DEFAULT_MODEL = pathlib.Path.home() / "bench-llamacpp/models/Qwen3.5-4B-Q4_0.gguf"
 
 TOOL_CALL_OPEN = "<tool_call>"

@@ -98,7 +98,7 @@ mod tests {
     }
 
     fn skills_dir() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../skills")
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../skills")
     }
 
     #[test]
@@ -169,7 +169,7 @@ mod tests {
     fn load_shipped_skills() -> Vec<Skill> {
         let root = skills_dir();
         let mut folders: Vec<PathBuf> = fs::read_dir(&root)
-            .expect("core/skills exists")
+            .expect("packages/skills exists")
             .filter_map(|e| e.ok().map(|e| e.path()))
             .filter(|p| p.is_dir())
             .collect();
@@ -189,7 +189,7 @@ mod tests {
     fn shipped_skills_all_parse() {
         let root = skills_dir();
         let mut folders: Vec<PathBuf> = fs::read_dir(&root)
-            .expect("core/skills exists")
+            .expect("packages/skills exists")
             .filter_map(|e| e.ok().map(|e| e.path()))
             .filter(|p| p.is_dir())
             .collect();

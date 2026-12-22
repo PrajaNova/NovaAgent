@@ -16,7 +16,7 @@ plugins {
  * literal via buildConfigField.
  */
 fun envValue(key: String): String {
-    val env = rootProject.file("../.env")
+    val env = rootProject.file("../../.env")
     if (!env.isFile) return ""
     val raw = env.readLines()
         .map { it.trim() }
@@ -84,7 +84,7 @@ android {
     testOptions {
         unitTests.isIncludeAndroidResources = true
         unitTests.all {
-            it.systemProperty("jna.library.path", rootProject.file("../core/target/debug").absolutePath)
+            it.systemProperty("jna.library.path", rootProject.file("../../target/debug").absolutePath)
         }
     }
 
@@ -118,7 +118,7 @@ tasks.named("preBuild") { dependsOn(fetchSherpaAar) }
 
 val buildRustCoreHost = tasks.register<Exec>("buildRustCoreHost") {
     description = "Builds the Rust core for the host and generates UniFFI Kotlin bindings."
-    val coreDir = rootProject.file("../core")
+    val coreDir = rootProject.file("../..")
     val osName = System.getProperty("os.name").lowercase()
     val libName = when {
         osName.contains("mac") -> "libnova_ffi.dylib"
@@ -143,15 +143,15 @@ tasks.matching { it.name == "testDebugUnitTest" }.configureEach {
 }
 
 val syncSkillsAssets = tasks.register<Sync>("syncSkillsAssets") {
-    description = "Copies shared skills from core/skills into APK assets/skills."
-    from(rootProject.file("../core/skills"))
+    description = "Copies shared skills from packages/skills into APK assets/skills."
+    from(rootProject.file("../../packages/skills"))
     into(layout.buildDirectory.dir("generated/skillAssets/skills"))
 }
 tasks.named("preBuild") { dependsOn(syncSkillsAssets) }
 
 val buildRustCore = tasks.register<Exec>("buildRustCore") {
     description = "Builds the Rust core for arm64-v8a."
-    workingDir = rootProject.file("..")
+    workingDir = rootProject.file("../..")
     commandLine("bash", "scripts/build-core-android.sh")
     outputs.file(file("src/main/jniLibs/arm64-v8a/libnova_ffi.so"))
     outputs.upToDateWhen { false }
