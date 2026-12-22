@@ -144,8 +144,12 @@ class PhoneBrainSettings(
     }.stateIn(scope, SharingStarted.Eagerly, "Not loaded")
 
     private val _notice = MutableStateFlow<String?>(null)
-    /** A failed Use or Edit: shown under the list, so the row keeps its download state and buttons. */
+    /** A failed Use or Edit (or one-time migration notice): shown under the list, so the row keeps its state and buttons. */
     val notice: StateFlow<String?> = _notice.asStateFlow()
+
+    fun showNotice(message: String) {
+        _notice.value = message
+    }
 
     private val _prompt = MutableStateFlow<PhoneBrainPrompt?>(null)
     val prompt: StateFlow<PhoneBrainPrompt?> = _prompt.asStateFlow()

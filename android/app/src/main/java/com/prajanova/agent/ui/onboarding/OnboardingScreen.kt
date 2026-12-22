@@ -422,8 +422,7 @@ private fun StarterModelCard(
 
 private fun starterDescription(model: LlmModel): String {
     val lead = when (model.id) {
-        BuiltInModels.GEMMA_E2B.id -> "Balanced speed and quality for everyday chats."
-        BuiltInModels.QWEN.id -> "Smaller download, for phones with less memory."
+        BuiltInModels.QWEN35_4B.id -> "Balanced speed and quality for everyday chats."
         else -> null
     }
     val ram = model.minTotalRamGb?.let { "Needs $it GB of RAM." }

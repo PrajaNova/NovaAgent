@@ -27,7 +27,7 @@ class PhoneBrainTest {
         contextTokens: Int = 2048,
         maxTokens: Int = 512,
         gate: suspend (File, Boolean) -> LlmError? = { _, _ -> null },
-        modelId: suspend () -> String = { BuiltInModels.QWEN.id },
+        modelId: suspend () -> String = { BuiltInModels.QWEN35_4B.id },
         toolRegistry: ToolRegistry = ToolRegistry(emptyList()),
         apps: () -> List<com.prajanova.agent.platform.apps.AppEntry> = { emptyList() },
     ): PhoneBrain {
@@ -509,7 +509,7 @@ class PhoneBrainTest {
     fun qwenShortOfMemoryHasNoUseQwenButton() = runTest {
         val llm = FakeLlm()
         val refusal = LlmError.NotEnoughMemory("Qwen3 1.7B", 3_800_000_000L, 2_100_000_000L)
-        val events = brain(llm, gate = { _, _ -> refusal }, modelId = { BuiltInModels.QWEN.id }).run(1L, "hello", emptyList()).toList()
+        val events = brain(llm, gate = { _, _ -> refusal }, modelId = { "qwen3_1_7b" }).run(1L, "hello", emptyList()).toList()
 
         assertEquals(
             TurnEvent.Failed(

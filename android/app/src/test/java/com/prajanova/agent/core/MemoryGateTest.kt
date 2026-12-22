@@ -22,7 +22,7 @@ class MemoryGateTest {
         assertEquals(1_500L, gate.need(gemma, 1_000))
         assertEquals(3 * gb, gate.need(gemma.copy(memoryBytes = 3 * gb), 1_000))
         assertEquals(2 * gb, gate.need(gemma.copy(memoryBytes = 3 * gb, measuredPeakBytes = 2 * gb), 1_000))
-        assertEquals(3_300_000_000L, gate.need(BuiltInModels.QWEN, 977_184_032L))
+        assertEquals(3_900_000_000L, gate.need(BuiltInModels.QWEN35_4B, 2_583_221_408L))
     }
 
     @Test fun refusesWhenShort() {
@@ -70,5 +70,15 @@ class MemoryGateTest {
         assertEquals(2 * gb, gate.need(m, 1_000, vision = false))
         assertEquals(3 * gb, gate.need(m, 1_000, vision = true))
         assertEquals(4 * gb, gate.need(m.copy(measuredVisionPeakBytes = 4 * gb), 1_000, vision = true))
+    }
+
+    @Test
+    fun qwen35_need_uses_measured_peak() {
+        val gate = MemoryGate(availBytes = { 0 }, totalBytes = { 12 * gb })
+        val qwen = BuiltInModels.QWEN35_4B
+        assertEquals(3_900_000_000L, gate.need(qwen, qwen.sizeBytes!!))
+        assertTrue(gate.need(qwen, qwen.sizeBytes!!, contextTokens = 4_096) < 4_500_000_000L)
+        assertTrue(MemoryGate(availBytes = { 0 }, totalBytes = { 5_400_000_000L }).belowMinRam(qwen))
+        assertFalse(MemoryGate(availBytes = { 0 }, totalBytes = { 7_400_000_000L }).belowMinRam(qwen))
     }
 }

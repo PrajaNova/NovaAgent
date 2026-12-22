@@ -31,7 +31,7 @@ class ModelRegistryTest {
     private var nextId = 0
     private lateinit var registry: ModelRegistry
 
-    private val gemmaUrl = "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it.litertlm"
+    private val gemmaUrl = "https://huggingface.co/ggml-org/gemma-4-E2B-it-GGUF/resolve/main/gemma-4-E2B-it.gguf"
 
     @Before fun setUp() {
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -46,40 +46,40 @@ class ModelRegistryTest {
 
     @Test fun gemmaIsDefaultActiveAndQwenKeepsItsFolder() = runTest {
         assertEquals(BuiltInModels.all, registry.models.first())
-        assertEquals("gemma4_e2b", registry.active.first().id)
-        assertEquals("llm_qwen3_1_7b", BuiltInModels.QWEN.folder)
-        assertTrue(BuiltInModels.QWEN.builtIn)
-        assertEquals(977_184_032L, BuiltInModels.QWEN.sizeBytes)
+        assertEquals("qwen3_5_4b", registry.active.first().id)
+        assertEquals("llm_qwen3_5_4b", BuiltInModels.QWEN35_4B.folder)
+        assertTrue(BuiltInModels.QWEN35_4B.builtIn)
+        assertEquals(2_583_221_408L, BuiltInModels.QWEN35_4B.sizeBytes)
     }
 
     @Test fun addKeepsMinRamOnlyWhenPositive() = runTest {
         val m = (registry.add(gemmaUrl, null, null, minRamGb = 8) as AddResult.Added).model
         assertEquals(8, registry.models.first().first { it.id == m.id }.minTotalRamGb)
-        val n = (registry.add("https://x/b.litertlm", null, null, minRamGb = 0) as AddResult.Added).model
+        val n = (registry.add("https://x/b.gguf", null, null, minRamGb = 0) as AddResult.Added).model
         assertEquals(null, registry.models.first().first { it.id == n.id }.minTotalRamGb)
     }
 
     @Test fun addValidatesLinks() = runTest {
-        assertTrue(registry.add("http://x/a.litertlm", null, null) is AddResult.Invalid)
+        assertTrue(registry.add("http://x/a.gguf", null, null) is AddResult.Invalid)
         assertTrue(registry.add("https://x/page", null, null) is AddResult.Invalid)
         assertTrue(registry.add("not a url", null, null) is AddResult.Invalid)
 
-        val added = registry.add("  https://h/m/gemma-4-E2B-it.litertlm?download=true  ", null, null)
+        val added = registry.add("  https://h/m/gemma-4-E2B-it.gguf?download=true  ", null, null)
         added as AddResult.Added
-        assertEquals("https://h/m/gemma-4-E2B-it.litertlm?download=true", added.model.url)
+        assertEquals("https://h/m/gemma-4-E2B-it.gguf?download=true", added.model.url)
         assertEquals("gemma-4-E2B-it", added.model.name)
         assertEquals("llm_id0", added.model.folder)
         assertFalse(added.model.builtIn)
 
         assertEquals(
             AddResult.Invalid("Already added"),
-            registry.add("https://h/m/gemma-4-E2B-it.litertlm?download=true", null, null),
+            registry.add("https://h/m/gemma-4-E2B-it.gguf?download=true", null, null),
         )
         assertEquals(
             AddResult.Invalid("Already added"),
-            registry.add("  https://h/m/gemma-4-E2B-it.litertlm?download=true  ", null, null),
+            registry.add("  https://h/m/gemma-4-E2B-it.gguf?download=true  ", null, null),
         )
-        assertEquals(AddResult.Invalid("Already added"), registry.add(BuiltInModels.QWEN.url, null, null))
+        assertEquals(AddResult.Invalid("Already added"), registry.add(BuiltInModels.QWEN35_4B.url, null, null))
         assertEquals(BuiltInModels.all + added.model, registry.models.first())
     }
 
@@ -111,7 +111,7 @@ class ModelRegistryTest {
     }
 
     @Test fun builtInCannotBeRemoved() = runTest {
-        registry.remove(BuiltInModels.QWEN.id)
+        registry.remove(BuiltInModels.QWEN35_4B.id)
         assertEquals(BuiltInModels.all, registry.models.first())
     }
 
@@ -130,9 +130,9 @@ class ModelRegistryTest {
         registry.update(model.id, "Renamed", TokenChange.Clear)
         assertNull(registry.token(model.id))
 
-        registry.update(BuiltInModels.QWEN.id, "Nope", TokenChange.Set("x"))
-        assertEquals(BuiltInModels.QWEN, registry.models.first().first { it.id == BuiltInModels.QWEN.id })
-        assertNull(registry.token(BuiltInModels.QWEN.id))
+        registry.update(BuiltInModels.QWEN35_4B.id, "Nope", TokenChange.Set("x"))
+        assertEquals(BuiltInModels.QWEN35_4B, registry.models.first().first { it.id == BuiltInModels.QWEN35_4B.id })
+        assertNull(registry.token(BuiltInModels.QWEN35_4B.id))
     }
 
     @Test fun recordSizeIsKept() = runTest {
@@ -143,15 +143,15 @@ class ModelRegistryTest {
 
     @Test fun unreadableEntryIsKeptOnWrite() = runTest {
         val unreadable = """{"id":"x1","name":"Old"}"""
-        val readable = """{"id":"x2","name":"Ok","url":"https://h/ok.litertlm"}"""
+        val readable = """{"id":"x2","name":"Ok","url":"https://h/ok.gguf"}"""
         store.edit { it[MODELS] = "[$unreadable,$readable]" }
-        assertEquals(listOf("gemma4_e2b", "qwen3_1_7b", "x2"), registry.models.first().map { it.id })
+        assertEquals(listOf("qwen3_5_4b", "x2"), registry.models.first().map { it.id })
 
         val model = addGemma()
         val raw = store.data.first()[MODELS]!!
         assertTrue(raw, raw.contains("\"Old\"") && raw.contains("\"x1\""))
         assertTrue(raw, raw.contains("\"x2\"") && raw.contains(model.id))
-        assertEquals(listOf("gemma4_e2b", "qwen3_1_7b", "x2", model.id), registry.models.first().map { it.id })
+        assertEquals(listOf("qwen3_5_4b", "x2", model.id), registry.models.first().map { it.id })
     }
 
     @Test fun corruptJsonRefusesWrites() = runTest {
@@ -189,8 +189,8 @@ class ModelRegistryTest {
     }
 
     @Test fun adjustPeaksMovesOrForgetsThem() = runTest {
-        val id = BuiltInModels.QWEN.id
-        val otherId = BuiltInModels.DEFAULT.id
+        val id = BuiltInModels.QWEN35_4B.id
+        val otherId = addGemma().id
         suspend fun peak(target: String) = registry.models.first().first { it.id == target }.measuredPeakBytes
         registry.recordPeak(id, 5_000_000_000L)
         registry.recordPeak(otherId, 6_000_000_000L)
@@ -198,7 +198,7 @@ class ModelRegistryTest {
         assertEquals(4_000_000_000L, peak(id))
         assertEquals(6_000_000_000L, peak(otherId))
         registry.adjustPeaks(id) { null }
-        assertEquals(BuiltInModels.QWEN.measuredPeakBytes, peak(id))
+        assertEquals(BuiltInModels.QWEN35_4B.measuredPeakBytes, peak(id))
         assertEquals(6_000_000_000L, peak(otherId))
     }
 
@@ -234,27 +234,36 @@ class ModelRegistryTest {
         assertEquals(3_900_000_000L, storedAdded.measuredVisionPeakBytes)
     }
 
-    @Test fun marketplaceModelsUseLitertCommunityUrlsAndCanBeAdded() = runTest {
-        assertEquals(6, ModelMarketplace.all.size)
-        for (entry in ModelMarketplace.all) {
-            val m = entry.model
-            assertTrue(m.url.startsWith("https://huggingface.co/litert-community/"))
-            assertTrue(m.url.endsWith(".litertlm"))
-            assertTrue((m.sizeBytes ?: 0L) > 0L)
-            assertTrue(!m.sha256.isNullOrBlank())
-            val res = registry.add(
-                url = m.url,
-                name = m.name,
-                token = null,
-                minRamGb = m.minTotalRamGb,
-                sizeBytes = m.sizeBytes,
-                sha256 = m.sha256,
-                maxContextTokens = m.maxContextTokens,
-            )
-            assertTrue(res is AddResult.Added)
-            val added = (res as AddResult.Added).model
-            assertEquals(m.sizeBytes, added.sizeBytes)
-            assertEquals(m.sha256, added.sha256)
-        }
+    @Test fun marketplaceIsEmptyUntilGgufEntriesAreVerified() = runTest {
+        assertTrue(ModelMarketplace.all.isEmpty())
+    }
+
+    @Test fun only_gguf_links_are_accepted() = runTest {
+        assertTrue(registry.add("https://huggingface.co/org/repo/resolve/main/model.litertlm", null, null) is AddResult.Invalid)
+        assertTrue(registry.add("http://example.com/model.gguf", null, null) is AddResult.Invalid)
+        val ok = registry.add("https://huggingface.co/org/repo/resolve/abc123/model.gguf", null, null)
+        assertTrue(ok is AddResult.Added)
+        assertEquals("model", (ok as AddResult.Added).model.name)
+    }
+
+    @Test fun default_is_qwen35_4b_gguf() = runTest {
+        assertEquals(listOf(BuiltInModels.QWEN35_4B), BuiltInModels.all)
+        assertEquals(BuiltInModels.QWEN35_4B, BuiltInModels.DEFAULT)
+        assertEquals("qwen3_5_4b", registry.active.first().id)
+        assertEquals(
+            "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523/Qwen3.5-4B-Q4_0.gguf",
+            BuiltInModels.QWEN35_4B.url,
+        )
+        assertEquals(
+            "298fcb5fe7a77ccc79745ae24751560c5ac56874caff4bb39b1f2055bd72b8bb",
+            BuiltInModels.QWEN35_4B.sha256,
+        )
+        assertEquals(2_583_221_408L, BuiltInModels.QWEN35_4B.sizeBytes)
+        assertEquals(8, BuiltInModels.QWEN35_4B.minTotalRamGb)
+        assertEquals(4_096, BuiltInModels.QWEN35_4B.maxContextTokens)
+        assertTrue(BuiltInModels.QWEN35_4B.tools)
+        assertFalse(BuiltInModels.QWEN35_4B.vision)
+        assertEquals(3_900_000_000L, BuiltInModels.QWEN35_4B.memoryBytes)
+        assertEquals("llm_qwen3_5_4b", BuiltInModels.QWEN35_4B.folder)
     }
 }

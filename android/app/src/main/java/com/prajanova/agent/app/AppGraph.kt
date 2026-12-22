@@ -53,6 +53,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
@@ -354,6 +355,8 @@ object AppGraph {
             .map { it is ModelState.Missing || it is ModelState.Failed }
             .onStart { emit(false) }
 
+    private val migrationNotice = MutableStateFlow<String?>(null)
+
     /** Settings → Phone brain. */
     val phoneBrainSettings: PhoneBrainSettings by lazy {
         PhoneBrainSettings(
@@ -373,7 +376,11 @@ object AppGraph {
             // No network info → assume metered, so the user is asked rather than charged.
             metered = { appContext.getSystemService(ConnectivityManager::class.java)?.isActiveNetworkMetered ?: true },
             scope = agentScope,
-        )
+        ).also { settings ->
+            agentScope.launch {
+                migrationNotice.filterNotNull().first().let(settings::showNotice)
+            }
+        }
     }
 
     /** Refuses a model load when free memory is short and checks whether a download fits the phone's RAM. */
@@ -530,7 +537,12 @@ object AppGraph {
         )
         schedulerFactory = lazy { ReminderScheduler(app, WorkManager.getInstance(app)) }
         modelManagerFactory = lazy { ModelManager(app, Dispatchers.IO, requireHttps = true) }
-        scope.launch(Dispatchers.IO) { ModelManager.deleteLegacy(app.filesDir) }
+        scope.launch(Dispatchers.IO) {
+            ModelManager.deleteLegacy(app.filesDir)
+            if (LlmModels.deleteLegacyLitertlm(app.filesDir)) {
+                migrationNotice.value = LlmModels.LLAMACPP_MIGRATION_NOTICE
+            }
+        }
         modelRegistry = ModelRegistry(app.phoneBrainModelsDataStore, secretStore)
         llmModelsFactory = lazy {
             LlmModels(
@@ -550,7 +562,7 @@ object AppGraph {
                 toolExecutor = toolExecutor,
                 engine = turnEngine,
                 phoneBrainMissing = phoneBrainMissing,
-                useDefaultModel = { useModel(BuiltInModels.QWEN.id) },
+                useDefaultModel = { useModel(BuiltInModels.DEFAULT.id) },
                 attachments = attachments,
                 chatStore = chats,
             )
