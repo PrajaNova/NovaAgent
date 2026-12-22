@@ -13,7 +13,7 @@ The app was called Draco before. The designs still say "Draco": always write "No
 5. Test on the phone first. Unit tests come later, when the owner asks.
 
 ## Code
-- Use `NovaColors`, `NovaType` and `NovaGlow` from `ui/theme/NovaDesign.kt`, and icons from `GlassIcons`. No new dependencies, except the ones listed in `docs/migration/rust-core.md` section 8 (UniFFI, JNA, rusqlite, reqwest, tokio, serde, sha2, tar, llama.cpp with our own thin C-API binding: cmake and bindgen build tools).
+- Use `NovaColors`, `NovaType` and `NovaGlow` from `ui/theme/NovaDesign.kt`, and icons from `GlassIcons`. No new dependencies, except the ones listed in `docs/migration/rust-core.md` section 8 (UniFFI, JNA, rusqlite, reqwest, tokio, serde, sha2, tar, llama.cpp, including its `common` chat library through our own small C wrapper `nova_chat` (cmake and bindgen build tools)).
 - Any rule that decides whether something runs, asks or is refused lives in `nova-policy` and nowhere else.
 - Rust code: run from the repo root; `cargo fmt`, `cargo clippy -D warnings` and `cargo test` must pass before review.
 - Never print or commit `.env`, keys, model files, `*.aar` or `.avm.json`.
@@ -27,6 +27,7 @@ The app was called Draco before. The designs still say "Draco": always write "No
 ## Owner decisions
 - **No router** (2026-12-22): the model finds tools with `search_tools` (read-only, runs without asking); there is no routing step. `search_tools` lives in `nova-policy` like every other tool.
 - **The runtime is llama.cpp in the Rust core** (2026-12-22, `docs/superpowers/specs/2026-12-22-layered-core-llamacpp-design.md`): LiteRT-LM is removed; layers and rules are those in the spec; vision is paused until an mmproj adapter exists.
+- **Native tool calling** (2026-12-22, `docs/features/35-native-tool-calling.md`): llama.cpp's own chat code renders the prompt from the model's GGUF template, constrains tool calls with its grammar and parses them, through our C wrapper `nova_chat` in `packages/runtime-llamacpp/shim/`. There is no hand-written chat format; `format-qwen` is removed.
 - **The brain runs on the phone.** One exception (2026-12-19, `docs/features/28-hosted-models.md`): one hosted model (Claude with the user's own key, or an OpenAI-compatible server), off by default, typed chat only. It runs the same tool loop under the same `nova-policy` rules; never an outside agent runner.
 - **MCP server tools** (2026-12-19, `docs/features/29-mcp-servers.md`) always ask first and taint the turn.
 - **Replies are in English only:** small on-device models are too weak in other languages.

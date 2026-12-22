@@ -13,6 +13,7 @@ Goal: Gemma 4 E2B operating the apps on the phone.
 | 32 | [Voice quality: short spoken replies, Moonshine, Supertonic, one voice pack](32-voice-quality.md) | **plan** | voice should feel like talking to a person |
 | 33 | [ScreenReader: clean screen list, YouTube search-and-pick, WhatsApp read-and-send](33-screen-reader.md) | **built** (known issues listed) | the model can't pick the right item on busy screens |
 | 34 | [Skill builder, hero routing, and edge-case learning](34-skill-builder-and-learning.md) | **draft** | user-authored playbooks, 2-tier routing, learn from corrections, prepare-and-ask triage |
+| 35 | [Native tool calling with llama.cpp](35-native-tool-calling.md) | **built** | the model's tool calls were dropped; llama.cpp parses them natively |
 | 11 | [Action gate and untrusted tags](11-risk-gate-and-untrusted-tags.md) | partly built | before the loop is used for real |
 | 18 | [Hand back to the user](18-hand-back-to-user.md) | with 03 | logins, OTPs, payments |
 | 21 | [Tool-loop limits](21-tool-loop-limits.md) | one item, with 03 | end with an answer |
