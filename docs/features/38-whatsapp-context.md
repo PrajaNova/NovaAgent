@@ -312,3 +312,97 @@ Behaviour in `run_turn`:
 - `WhatsAppScreen.lastOutgoing` reuses `chatLines(r)` to avoid duplicating label parsing. Both `formatChat` and `ToolTexts.whatsappSent` omit ` (time)` when `time` is blank.
 - Updated four existing assertions in `WhatsAppToolsTest.kt` (`readReturnsLastTenMessages`, `readsTheOpenChatWhenNoNameIsGiven`, `sendTypesIntoEntryAndTapsSendThenChecks`, `sendWaitsForSendToReplaceTheMic`) to match the new newest-first chat format and `Sent to ...: "...".` result format.
 - `approvalTimeoutIsSixtySeconds` was added in `WhatsAppToolsTest.kt` checking `AgentEngine.TOOL_APPROVAL_TIMEOUT_MS == 60_000L`.
+- Fix round 1, Task 7: `TurnBrain::run_turn` tracks `kept_recall` and `used_recall` instead of cloning `Remembered`; when `!is_follow_up(&input)`, the exchange is not inserted, `RECALL_TOOLS` are not offered, and `recall_tainted` is false, while `kept_recall` is restored on `Done` if no non-helper tool ran. Updated `hello_after_whatsapp_keeps_raw_input` to expect `history.len() == 2` and `recalled_turn_is_tainted` to use `"what did he say"` instead of `"hello"`.
+- Fix round 1, Task 9: Updated `sendTypesIntoEntryAndTapsSendThenChecks` and `sendWaitsForSendToReplaceTheMic` in `WhatsAppToolsTest.kt` to match the shortened `Sent to ...: "...".` result, and folded `sentResultNamesNewestIncoming` / `sentResultWithoutIncoming` into `sentResultIsChatAndText`.
+- Fix round 1, Task 10: `Known.front_app` is sanitized with `sanitize_markup` in `loop_.rs` before appending the front-app line to `search_tools` results in `tools.rs`. `FakeHost` in `turn/mod.rs` gained `front_app: Mutex<String>` and `set_front_app`. `PhoneBrain.kt` also passes `""` as the new `frontApp` parameter in the `onCancel` fallback `FfiKnownContext("", "", emptyList(), "")`.
+
+---
+
+## Fix round 1 (phone test 2026-12-22 16:45-16:52)
+
+Phone results with Tasks 1-5: step 2 ("send another one saying test 2") is fixed: it went straight to `send_whatsapp` and really sent (31 s). But:
+
+| Step | What happened | Cause |
+|---|---|---|
+| "hello" after two sends | `search_tools` "what is hello" → `read_screen` → `read_whatsapp_chat` → started `send_whatsapp` "test 3" (stopped by the round limit; nothing sent) | The remembered exchange is inserted into every follow-up; the 2B continues the pattern. The anti-goal "the memory must not leak into an unrelated turn" fails. |
+| "what did he say" | No tool; answered an old message from the history | `read_screen` counted as a non-WhatsApp tool and cleared the memory, so no WhatsApp tools were offered. |
+| "summarize that chat" | No tool; summarized the NovaAgent chat; "I haven't sent anything yet" was added | Same; and the claim check fired on "the message was sent" in a summary. |
+| send result | The model read `Newest from them: "How are you doing" (16:21)` as a reply to the new message | The extra line in the send result. |
+| every turn | `cache hit=none reused=0`, 15-30 s per turn | `PhoneBrain.kt` puts `The app in front is WA Business. To tap, type, scroll or search in it, call use_app …` into the facts, so the system prompt changes whenever the front app changes. |
+| first message of a new chat | 2 of 3 tries refused: "I cannot send WhatsApp messages directly…" | The 2B sometimes refuses. On the Mac (same prompt, 16 runs each): 14/16 call `search_tools` today; 16/16 with the sentence in Task 11. |
+
+### Task 7: Use the memory only for follow-ups
+
+**Files:** `packages/nova-brain/src/turn/recall.rs`, `src/turn/loop_.rs`.
+
+- `pub(super) fn is_follow_up(input: &str) -> bool`: case-insensitive, whole words: `another, again, him, her, he, she, they, them, that, this, it, reply, replied, said, say, says, chat, message, messages, whatsapp, summarize, summarise, summary, last, send, read`.
+- In `run_turn`: when the stored memory is fresh and its pair is in the history but `!is_follow_up(input)`, don't insert the exchange and don't offer `RECALL_TOOLS`. **Keep** the stored memory (put it back) so the next follow-up still has it.
+- Helpers that don't clear the memory: `search_tools`, `get_time`, `skill_read`, `read_screen`, `open_app`.
+- Tests (in `turn/mod.rs` unless noted): `is_follow_up_words` (recall.rs: true for "send another one saying test 2", "what did he say", "summarize that chat", "reply to that saying got it"; false for "hello", "what's the time", "set a timer for 2 minutes"); `hello_after_whatsapp_gets_no_exchange` (after a WhatsApp turn, "hello" → `reqs[0].history` has no `tool: Some` turn and tools are `["search_tools","get_time"]`); `memory_survives_hello` (WhatsApp turn, then "hello", then "what did he say" → the exchange is in history and WhatsApp tools are offered); `read_screen_keeps_memory` (WhatsApp turn, then a turn where `read_screen` completes, then a follow-up → exchange present).
+- Commit `brain: remembered exchange only for follow-ups`.
+
+### Task 8: The claim check only when the user asked to send
+
+**Files:** `packages/nova-brain/src/turn/claims.rs`, `src/turn/loop_.rs`.
+
+- `pub(super) fn asks_to_send(input: &str) -> bool`: case-insensitive, whole words: `send, reply, text, tell, forward` (not `message`, which is also a noun in "summarize my messages").
+- The `NOT_SENT` line is added only when `asks_to_send(input) && claims_sent(&reply) && no Outward tool completed`.
+- Tests: `asks_to_send_words` (true: "send another one saying test 2", "reply to that saying got it", "tell him I'm late"; false: "summarize that chat", "what did he say", "hello"); `summary_mentioning_sent_gets_no_correction` (input "summarize that chat", no tool, reply "I confirmed the message was sent." → no `NOT_SENT`); keep `fake_send_claim_gets_correction` passing with an input that asks to send.
+- Commit `brain: claim check only when the user asked to send`.
+
+### Task 9: Send result without the newest incoming line
+
+**Files:** `apps/android/app/src/main/java/com/prajanova/agent/host/phone/ToolExecutor.kt` (`ToolTexts.whatsappSent`), `WhatsAppTools.kt`, `WhatsAppToolsTest.kt`.
+
+- `ToolTexts.whatsappSent(chat: String, text: String)` → exactly `Sent to MAHENDRA BAGHEL: "test 2".` Remove the `newestIncoming` parameter and its use.
+- Tests: `sentResultIsChatAndText` (exact string above); remove `sentResultNamesNewestIncoming` / `sentResultWithoutIncoming` or fold them into the new one.
+- Commit `android: send result names only the chat and the text`.
+
+### Task 10: The front app leaves the system prompt
+
+**Files:** `packages/nova-types/src/lib.rs` (`KnownContext`), `packages/nova-ffi/src/lib.rs` (`KnownContext` + `From`), `apps/android/app/src/main/java/com/prajanova/agent/core/PhoneBrain.kt`, `packages/nova-brain/src/turn/tools.rs` (the `search_tools` branch of `execute_validated_call`), `packages/nova-brain/src/turn/loop_.rs`.
+
+- `KnownContext` (both) gains `front_app: String` (empty when none). `PhoneBrain.knownContext` passes `frontLabel.orEmpty()` there and **no longer** adds `frontLine` to `facts`.
+- In the brain, when `front_app` is not empty, the `search_tools` result gets one more line at the end: `The app in front is {front_app}. To tap, type, scroll or search in it, call use_app with app={front_app} and task=<what the user asked>.` (the same text `PhoneBrain.kt` used). Nothing else uses `front_app`.
+- If a Kotlin test checks `frontLine` in the facts, move it to check the new field.
+- Tests: `front_app_is_not_in_system_prompt` (a `FakeHost` whose known context has `front_app: "WA Business"` → `reqs[0].system` doesn't contain `"The app in front"`); `front_app_line_follows_search_results` (the fake LLM calls `search_tools`; the tool result text in `reqs[1]` ends with the line above); `system_prompt_same_when_front_app_changes` (two turns, front app `"WA Business"` then `"NovaAgent"` → equal `system`).
+- Commit `brain: front app goes in search results, not the system prompt`.
+
+### Task 11: The model knows it can use the apps
+
+**Files:** `packages/nova-brain/src/prompts.rs` (`SEARCH_TOOLS_HINT`).
+
+- After `then call the tool it finds.` add exactly: ` You can send and read WhatsApp, SMS and email messages and use the phone's apps through these tools: never say you can't.`
+- Test: `search_hint_says_apps_are_reachable` (`system(NOW, &[spec("search_tools")], …)` contains `"never say you can't"`).
+- Commit `prompts: the model knows it can reach the apps`.
+
+### Gates and end
+
+Same gates as Global Constraints after each task (Rust; plus Gradle unit tests and `assembleDebug` after Tasks 9 and 10). Add what differed under "## Builder notes". Then (Claude) review and phone test again: the six steps of Task 6, with "hello" between steps 2 and 4, and record `cache hit=` per turn.
+
+---
+
+## Fix round 2 (phone test 2026-12-22 17:07-18:15)
+
+With fix round 1: the first round searched and called `send_whatsapp` with the right chat and text (twice), the cache hit on every round (card after 17 s instead of 45 s), and the timeout says "you didn't answer in time". But the owner's temperature for the 2B was **1.5** (Settings → Phone brain), and the model then refused several times ("I can't send messages directly on your behalf…"). Each refusal stayed in the history and the next tries copied it, even word for word. On the Mac (same prompt, 16 runs): 15/16 call `search_tools` at 0.7, 12/16 at 1.5.
+
+### Task 12: Retry a refusal once
+
+**Files:** `packages/nova-brain/src/turn/claims.rs` (or a new `refusal.rs` next to it), `src/turn/loop_.rs`.
+
+- `pub(super) fn is_refusal(reply: &str) -> bool`: case-insensitive: `can't`, `cannot`, `can not`, `unable to`, `don't have access`, `do not have access`, `not able to`, with straight or curly apostrophes; quoted text removed first, as in `claims_sent`.
+- `pub(super) fn asks_for_action(input: &str) -> bool`: `asks_to_send(input)` or whole words `open, set, start, turn, call, read, show, find, play, check, summarize, summarise, remind, search`.
+- In `finish_no_call` (or where the turn sees a text reply with no tool call): when no tool has run this turn, `search_tools` is offered, `asks_for_action(input)`, `is_refusal(reply)`, and this retry hasn't happened yet: push the reply as a `Model` turn and a `User` turn with exactly `You can do this with your tools. Call search_tools with 1 to 3 keywords now.`, set the temperature for the next round to at most `TOOL_CALL_MAX_TEMPERATURE` (the same way `repair_retry` does), and generate again. At most once per turn.
+- If the refusal text was already shown (streamed), keep it; the retry's result follows it. Don't hide text.
+- Tests: `is_refusal_words` (true: "I can't send messages directly on your behalf.", "I don't have access to your WhatsApp account.", "I'm unable to open that."; false: "Hello! How can I help?", "He said \"I can't come\"."); `refusal_is_retried_once_with_low_temperature` (fake LLM: first reply "I can't send WhatsApp messages.", then a `search_tools` call → the second request has the hint as its last user turn and `temperature <= TOOL_CALL_MAX_TEMPERATURE`, and the turn goes on to the tool); `second_refusal_is_final` (two refusals → exactly two model calls, no third); `small_talk_refusal_not_retried` (input "can you fly?" → reply "I can't fly." → one model call).
+- Commit `brain: retry a refusal once with the tool hint`.
+
+### Task 13: Refusals and timeouts don't go back into the history
+
+**Files:** `packages/nova-brain/src/turn/history.rs` (`recent`).
+
+- In `recent`, drop every `Model` turn whose text `is_refusal` or contains `you didn't answer in time`, **together with the `User` turn just before it**, so two requests are never merged into one.
+- Tests: `refusal_pair_dropped_from_history` (`[U "send x", M "I can't send messages.", U "hello", M "Hi!"]` → `[U "hello", M "Hi!"]`); `timeout_pair_dropped_from_history`; `normal_pairs_kept`.
+- Commit `brain: refusals and timeouts stay out of the model's history`.
+
+Same gates as before after each task. Add what differed under "## Builder notes".

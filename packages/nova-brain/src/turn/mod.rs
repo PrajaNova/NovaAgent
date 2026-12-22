@@ -46,6 +46,8 @@ pub const MIN_FREE_TOKENS: i32 = 400;
 pub(super) const TOOL_CALL_MAX_TEMPERATURE: f64 = 0.2;
 pub(super) const TOOL_PARSE_REPAIR_HINT: &str =
     "Your previous tool call was malformed. Emit one valid tool call with exact parameter names, or reply in plain text.";
+pub(super) const REFUSAL_RETRY_HINT: &str =
+    "You can do this with your tools. Call search_tools with 1 to 3 keywords now.";
 pub(super) const SCREEN_CUT: &str = "(more items not shown)";
 pub(super) const QWEN_MODEL_ID: &str = "qwen3_1_7b";
 pub(super) const LATIN_MAX_CODE_POINT: u32 = 0x024F;
@@ -138,6 +140,7 @@ pub(super) struct TurnState {
     pub(super) trimmed: bool,
     pub(super) reloading: bool,
     pub(super) retried_empty: bool,
+    pub(super) retried_refusal: bool,
     pub(super) repair_retry: bool,
     pub(super) emitted: bool,
     pub(super) rounds: usize,
@@ -190,6 +193,7 @@ pub(super) struct TurnCtx<'a> {
 
 pub(super) struct GenOutput {
     pub(super) shown: bool,
+    pub(super) reply: String,
     pub(super) parsed_call: Option<ToolCall>,
     pub(super) call_body: Option<String>,
     pub(super) tool_parse_failed: bool,
@@ -1808,6 +1812,7 @@ mod tests {
             trimmed: false,
             reloading: false,
             retried_empty: false,
+            retried_refusal: false,
             repair_retry: false,
             emitted: false,
             rounds: 0,
@@ -2564,5 +2569,104 @@ mod tests {
             llm_a.requests.lock().unwrap()[0].system,
             llm_b.requests.lock().unwrap()[0].system
         );
+    }
+
+    #[test]
+    fn refusal_is_retried_once_with_low_temperature() {
+        let brain = TurnBrain::new();
+        let host = FakeHost::new(vec![]);
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec!["I can't send WhatsApp messages.".into()]),
+            Ok(vec![tc("search_tools", r#"{"query":"whatsapp"}"#)]),
+            Ok(vec!["Found WhatsApp tools.".into()]),
+        ]);
+        let listener = Arc::new(CollectListener::default());
+
+        brain.run_turn(
+            1,
+            "send a WhatsApp message to Mahendra".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let reqs = llm.requests.lock().unwrap();
+        assert_eq!(reqs.len(), 3, "refusal -> retry(search_tools) -> final");
+        assert!(
+            reqs[0].temperature > TOOL_CALL_MAX_TEMPERATURE,
+            "first request should use default temperature"
+        );
+        assert_eq!(reqs[1].user, REFUSAL_RETRY_HINT);
+        assert_eq!(reqs[1].user_tool, None);
+        assert_eq!(
+            reqs[1].history.last().map(|t| (t.role, t.text.as_str())),
+            Some((
+                nova_types::LlmRole::Model,
+                "I can't send WhatsApp messages."
+            ))
+        );
+        assert!(
+            reqs[1].temperature <= TOOL_CALL_MAX_TEMPERATURE,
+            "got temperature {}",
+            reqs[1].temperature
+        );
+        assert_eq!(reqs[2].user_tool.as_deref(), Some("search_tools"));
+        let events = listener.events.lock().unwrap();
+        assert!(matches!(events.last(), Some(TurnEvent::Done)));
+    }
+
+    #[test]
+    fn second_refusal_is_final() {
+        let brain = TurnBrain::new();
+        let host = FakeHost::new(vec![]);
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec!["I can't send WhatsApp messages.".into()]),
+            Ok(vec!["I cannot send WhatsApp messages.".into()]),
+        ]);
+        let listener = Arc::new(CollectListener::default());
+
+        brain.run_turn(
+            1,
+            "send a message to Mahendra".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let reqs = llm.requests.lock().unwrap();
+        assert_eq!(reqs.len(), 2);
+        let events = listener.events.lock().unwrap();
+        assert!(matches!(events.last(), Some(TurnEvent::Done)));
+    }
+
+    #[test]
+    fn small_talk_refusal_not_retried() {
+        let brain = TurnBrain::new();
+        let host = FakeHost::new(vec![]);
+        let llm = ScriptedLlm::new(vec![Ok(vec!["I can't fly.".into()])]);
+        let listener = Arc::new(CollectListener::default());
+
+        brain.run_turn(
+            1,
+            "can you fly?".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let reqs = llm.requests.lock().unwrap();
+        assert_eq!(reqs.len(), 1);
+        let events = listener.events.lock().unwrap();
+        assert_eq!(text_of(&events), "I can't fly.");
+        assert!(matches!(events.last(), Some(TurnEvent::Done)));
     }
 }

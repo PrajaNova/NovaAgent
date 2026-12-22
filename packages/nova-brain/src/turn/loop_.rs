@@ -11,7 +11,7 @@ use crate::prompts;
 use crate::think_filter::ThinkFilter;
 use crate::tool_call_parser::ToolCallFilter;
 
-use super::claims::{asks_to_send, claims_sent, NOT_SENT};
+use super::claims::{asks_for_action, asks_to_send, claims_sent, is_refusal, NOT_SENT};
 use super::history::{clean, estimated_prompt_tokens, fit, recent, refit_turns};
 use super::recall::{
     insert_into, is_follow_up, is_fresh, is_whatsapp_call, Remembered, RECALL_TOOLS,
@@ -21,8 +21,8 @@ use super::tools::{fallback_tools, handle_tool_call, join_tool_names, parse_and_
 use super::{
     GenOutput, Known, TurnBrain, TurnConfig, TurnCtx, TurnState, CUT_SHORT, DOWNLOAD_MESSAGE,
     GENERATION_FAILED, HISTORY_TURNS, LOADING, LOAD_FAILED, MAX_FACTS_CHARS, NOT_MODEL_OUTPUT,
-    NO_ANSWER, OUT_OF_MEMORY, QWEN_MODEL_ID, SMALL_CONTEXT, TOOL_CALL_MAX_TEMPERATURE,
-    TOOL_PARSE_REPAIR_HINT, TOO_LONG, TOO_LONG_CHAT,
+    NO_ANSWER, OUT_OF_MEMORY, QWEN_MODEL_ID, REFUSAL_RETRY_HINT, SMALL_CONTEXT,
+    TOOL_CALL_MAX_TEMPERATURE, TOOL_PARSE_REPAIR_HINT, TOO_LONG, TOO_LONG_CHAT,
 };
 
 impl TurnBrain {
@@ -154,6 +154,7 @@ impl TurnBrain {
             trimmed: false,
             reloading: false,
             retried_empty: false,
+            retried_refusal: false,
             repair_retry: false,
             emitted: false,
             rounds: 0,
@@ -219,7 +220,7 @@ impl TurnBrain {
                 }
             } else {
                 let malformed_call = gen.tool_parse_failed || gen.call_body.is_some();
-                if !finish_no_call(&ctx, &mut state, gen.shown, malformed_call) {
+                if !finish_no_call(&ctx, &mut state, gen.shown, &gen.reply, malformed_call) {
                     break;
                 }
             }
@@ -374,7 +375,7 @@ fn run_generation(ctx: &TurnCtx<'_>, state: &mut TurnState) -> Option<GenOutput>
         Err(e) => (Some(e), false),
     };
 
-    let (shown, parsed_call, call_body) = {
+    let (shown, reply, parsed_call, call_body) = {
         let mut st = match stream_state.lock() {
             Ok(g) => g,
             Err(e) => e.into_inner(),
@@ -400,11 +401,17 @@ fn run_generation(ctx: &TurnCtx<'_>, state: &mut TurnState) -> Option<GenOutput>
         };
         state.emitted = st.emitted;
         state.reply.push_str(&st.reply);
-        (st.shown, parsed_call, st.calls.call().map(str::to_string))
+        (
+            st.shown,
+            st.reply.clone(),
+            parsed_call,
+            st.calls.call().map(str::to_string),
+        )
     };
 
     Some(GenOutput {
         shown,
+        reply,
         parsed_call,
         call_body,
         tool_parse_failed,
@@ -416,12 +423,35 @@ fn finish_no_call(
     ctx: &TurnCtx<'_>,
     state: &mut TurnState,
     shown: bool,
+    reply: &str,
     malformed_call: bool,
 ) -> bool {
     if ctx.cancel.load(Ordering::Acquire) {
         return false;
     }
     if shown {
+        let has_search_tools = state.offered.iter().any(|t| t.name == "search_tools");
+        if !state.ran_tool
+            && !state.retried_refusal
+            && has_search_tools
+            && asks_for_action(ctx.input)
+            && is_refusal(reply)
+        {
+            state.retried_refusal = true;
+            state.repair_retry = true;
+            state.exchange.push(LlmTurn {
+                role: LlmRole::Model,
+                text: sanitize_markup(reply),
+                tool: None,
+            });
+            state.exchange.push(LlmTurn {
+                role: LlmRole::User,
+                text: REFUSAL_RETRY_HINT.to_string(),
+                tool: None,
+            });
+            refit_turns(ctx, state);
+            return true;
+        }
         state.final_event = Some(TurnEvent::Done);
         return false;
     }
