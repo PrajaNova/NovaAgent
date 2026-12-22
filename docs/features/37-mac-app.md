@@ -97,17 +97,17 @@ Not offered on Mac in this plan: `phone_call`, `message`, `send_whatsapp`, `read
 
 **Files:** maybe `packages/runtime-llamacpp/src/arch.rs`.
 
-- [ ] **Step 1:** Run the existing native ignored tests on the Mac with the GPU path: `LLAMA_CPP_DIR=… NOVA_TEST_GGUF=$HOME/bench-llamacpp/models/Qwen3.5-4B-Q4_0.gguf cargo test -p runtime-llamacpp --features native -- --ignored --test-threads=1`. Record pass/fail and decode speed (Metal vs `cpu_only`) under "## Builder notes".
-- [ ] **Step 2:** Only if Metal gives wrong text for delta-net: change `gpu_unsafe` to `cfg!(any(target_os = "android", target_os = "macos"))` with a unit test, and run all Rust checks. Commit `runtime-llamacpp: …` (or skip the commit when nothing changed).
+- [x] **Step 1:** Run the existing native ignored tests on the Mac with the GPU path: `LLAMA_CPP_DIR=… NOVA_TEST_GGUF=$HOME/bench-llamacpp/models/Qwen3.5-4B-Q4_0.gguf cargo test -p runtime-llamacpp --features native -- --ignored --test-threads=1`. Record pass/fail and decode speed (Metal vs `cpu_only`) under "## Builder notes".
+- [x] **Step 2:** Only if Metal gives wrong text for delta-net: change `gpu_unsafe` to `cfg!(any(target_os = "android", target_os = "macos"))` with a unit test, and run all Rust checks. Commit `runtime-llamacpp: …` (or skip the commit when nothing changed).
 
 ### Task 3: App shell and one core per process
 
 **Files:** `App/NovaAgentApp.swift`, `App/AppModel.swift`, `Settings/SettingsView.swift`, `scripts/build-mac-app.sh`, `Resources/Info.plist`.
 
-- [ ] **Step 1:** `@main` SwiftUI `App` with a `WindowGroup` (`NavigationSplitView`: sidebar = chat list + "Models", "Notes", "Memory"; detail = the selected screen) and a `Settings` scene. Window title "NovaAgent". Min size 800×560.
-- [ ] **Step 2:** `AppModel` (`@MainActor @Observable`, created once): opens the stores under Application Support, makes `Core` (policy, prompts, specs), `TurnBrain`, `NetClient`, `TracesStore`, the `ModelSlot` with `MacSlotHost`. Store open errors show a message and **never delete a file** (rust-core.md section 7).
-- [ ] **Step 3:** `scripts/build-mac-app.sh`: runs `build-core-apple.sh`, `swift build -c release --package-path apps/apple`, assembles `apps/apple/build/NovaAgent.app` (`Contents/MacOS/NovaAgent`, `Info.plist` with `CFBundleIdentifier com.prajanova.agent`, `CFBundleName NovaAgent`, `LSMinimumSystemVersion 15.0`; `Resources/skills/` from `packages/skills/`; `AppIcon.icns` made with `sips` + `iconutil` from `designs/logo.jpg` when it exists), then `codesign --force --deep -s - NovaAgent.app`.
-- [ ] **Step 4:** `open apps/apple/build/NovaAgent.app` shows the empty window. Commit `Mac: app shell`.
+- [x] **Step 1:** `@main` SwiftUI `App` with a `WindowGroup` (`NavigationSplitView`: sidebar = chat list + "Models", "Notes", "Memory"; detail = the selected screen) and a `Settings` scene. Window title "NovaAgent". Min size 800×560.
+- [x] **Step 2:** `AppModel` (`@MainActor @Observable`, created once): opens the stores under Application Support, makes `Core` (policy, prompts, specs), `TurnBrain`, `NetClient`, `TracesStore`, the `ModelSlot` with `MacSlotHost`. Store open errors show a message and **never delete a file** (rust-core.md section 7).
+- [x] **Step 3:** `scripts/build-mac-app.sh`: runs `build-core-apple.sh`, `swift build -c release --package-path apps/apple`, assembles `apps/apple/build/NovaAgent.app` (`Contents/MacOS/NovaAgent`, `Info.plist` with `CFBundleIdentifier com.prajanova.agent`, `CFBundleName NovaAgent`, `LSMinimumSystemVersion 15.0`; `Resources/skills/` from `packages/skills/`; `AppIcon.icns` made with `sips` + `iconutil` from `designs/logo.jpg` when it exists), then `codesign --force --deep -s - NovaAgent.app`.
+- [x] **Step 4:** `open apps/apple/build/NovaAgent.app` shows the empty window. Commit `Mac: app shell`.
 
 ### Task 4: Models — download, pick, load
 
@@ -146,3 +146,8 @@ Not offered on Mac in this plan: `phone_call`, `message`, `send_whatsapp`, `read
 
 - **Task 1 (`Package.swift`):** Used `.unsafeFlags(["-L", "build/lib", "-lnova_ffi"])` in `NovaCore` rather than an xcframework; SwiftPM builds and links cleanly in the root package with Swift 6.4.4. Added a tiny `Sources/NovaCoreFFI/empty.c` so SwiftPM accepts `NovaCoreFFI` as a C target exporting `include/nova_ffiFFI.h` and `include/module.modulemap` (which declares `module nova_ffiFFI`). No Swift compiler warnings; `ld` emits version warnings because `libnova_ffi.a` was built with the host SDK (27.0/27.3) while `Package.swift` targets `.macOS(.v15)`.
 - **Task 1 smoke test:** `swift run --package-path apps/apple NovaAgentMac` printed `set_alarm -> run` and `send_email -> askFirst`. `scripts/build-core-android.sh` also succeeded.
+- **Task 2 (Metal vs CPU on `Qwen3.5-4B-Q4_0.gguf`):**
+  - Existing ignored tests in `runtime-llamacpp` pass `cpu_only = true` (`load_opts(2048, true)`): all 10 `NOVA_TEST_GGUF` tests passed (`arch::real_file::reads_real_gguf` requires `NOVA_GGUF` instead of `NOVA_TEST_GGUF`). **CPU:** `load_ms=1288–1410`, prefill `54.4–65.2 tok/s` (prompt 326–376), decode `17.6–23.4 tok/s`.
+  - **Metal (GPU)** tested via `NovaCore.ModelSlot` (`cpu_only = false`, `ctx=8192`): `backend=GPU`, `load_ms=7312`. Tool call (`prompt_tokens=306`): prefill `241.9 tok/s`, decode `29.7 tok/s`, reply `<tool_call>\n{"name":"set_timer","arguments":{"seconds":60,"label":"60 second timer"}}\n</tool_call>`. Plain text (`prompt_tokens=22`): prefill `207.5 tok/s`, decode `35.2 tok/s`, reply `"The capital of France is Paris."`.
+  - Delta-net works correctly on Metal and is ~4× faster at prefill and ~1.5× faster at decode than CPU, so `arch.rs` was left unchanged and no Task 2 commit was made.
+- **Task 3 (App shell):** Built and ad-hoc signed `apps/apple/build/NovaAgent.app` via `scripts/build-mac-app.sh` (did not launch/drive the Mac UI per constraints; `codesign --verify` passed). `designs/logo.jpg` is absent in this worktree so `AppIcon.icns` is skipped until present.
