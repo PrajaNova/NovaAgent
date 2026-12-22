@@ -466,7 +466,7 @@ pub fn all_specs() -> Vec<ToolSpec> {
         ),
         spec(
             "reply_notification",
-            "Reply to a message notification (use the id from read_notifications) without opening the app.",
+            "Reply to a notification by its id from read_notifications. For \"reply to that\", use the newest id. The user confirms first.",
             vec![
                 int_p("id", "Notification id from read_notifications", true),
                 str_p("text", "The reply", true),
@@ -521,7 +521,7 @@ pub fn all_specs() -> Vec<ToolSpec> {
         ),
         spec(
             "read_whatsapp_chat",
-            "Open a WhatsApp chat with a person or group by name and read its last messages.",
+            "Read the last 10 messages of a WhatsApp chat, newest first. Leave chat empty for the chat open on screen or the last chat used. Use it for any question about what a chat says or to summarize it.",
             vec![str_p(
                 "chat",
                 "Chat name; leave out to read the chat open on screen",
@@ -532,7 +532,7 @@ pub fn all_specs() -> Vec<ToolSpec> {
         ),
         spec(
             "send_whatsapp",
-            "Send a WhatsApp message to a person or group by name. The user confirms first.",
+            "Send a WhatsApp message. For \"another one\", \"him\" or \"her\", use the chat from the last WhatsApp result. The user confirms first. Only say it was sent if the result says Sent.",
             vec![
                 str_p("chat", "Person or group name", true),
                 str_p("text", "Message text", true),
@@ -583,5 +583,21 @@ mod tests {
             spec_names, policy_names,
             "tool_specs::all_specs() and nova_policy::TOOL_TABLE must match"
         );
+    }
+
+    #[test]
+    fn whatsapp_descriptions_carry_follow_up_rules() {
+        let specs = all_specs();
+        let desc = |name: &str| {
+            specs
+                .iter()
+                .find(|s| s.name == name)
+                .unwrap_or_else(|| panic!("missing spec {name}"))
+                .description
+                .as_str()
+        };
+        assert!(desc("read_whatsapp_chat").contains("newest first"));
+        assert!(desc("send_whatsapp").contains("another one"));
+        assert!(desc("reply_notification").contains("reply to that"));
     }
 }
