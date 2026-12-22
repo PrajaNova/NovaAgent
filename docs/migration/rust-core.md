@@ -8,18 +8,18 @@ Status: plan, 2026-12-18. Owner decision: keep Kotlin/Compose for Android, add S
  Android app (Kotlin)          iOS + macOS app (Swift)
  Compose UI                    SwiftUI
  Android-only features         Apple-only features
- LiteRT-LM model engine        (LiteRT-LM Swift / MLX / llama.cpp)
+ (no model engine in Kotlin)   (no model engine in Swift)
         \                         /
          \   UniFFI bindings     /        generated, never edited by hand
           \                     /
            Rust core: brain, ask-first rules, parsers, prompts,
-           storage, web, model downloads
+           storage, web, model downloads, llama.cpp runtime
 ```
 
 - **Rust core** holds every rule that must be the same on every system. It never calls an OS API itself.
 - **Each app** draws its own screens and owns what only its OS can do.
 - **UniFFI** (Mozilla's binding generator) turns one Rust crate into a Kotlin library and a Swift package. Rust `async fn` becomes a Kotlin `suspend fun` and a Swift `async` function.
-- When the core needs the phone (run the model, set an alarm, read a contact), it calls a **host trait**. A host trait is an interface that Rust defines and Kotlin or Swift implements. This is how the Android app keeps LiteRT-LM on the S22's GPU unchanged.
+- When the core needs the phone (set an alarm, read a contact), it calls a **host trait**. A host trait is an interface that Rust defines and Kotlin or Swift implements. On-device model execution runs inside the Rust core through llama.cpp (LiteRT-LM was removed; see `docs/superpowers/specs/2026-12-22-layered-core-llamacpp-design.md`).
 
 Why not Flutter: we keep the 15k lines of Compose UI and all Android-only code, and the app keeps working after every step. Why not Kotlin Multiplatform: Rust also gives us one tested safety core, and the Apple side gets a plain Swift package.
 
@@ -35,7 +35,7 @@ Why not Flutter: we keep the 15k lines of Compose UI and all Android-only code, 
 | `brain/PhoneBrain.kt` (the turn loop), `agent/AgentEngine.kt` | Rust `nova-brain` | The heart of the app |
 | `memory/FactFinder.kt`, `memory/ChatMemory.kt` | Rust `nova-brain` + `nova-store` | Logic + storage |
 | `brain/llm/LocalLlm.kt` (interface), `ModelSlot.kt`, `MemoryGate.kt`, `GenTiming.kt` | Rust `nova-brain` (`llm` module) | Lease, evict and memory checks are shared rules |
-| `brain/llm/LiteRtLlm.kt`, `NativeTools.kt` | **Stays Kotlin**: implements the `LlmEngine` host trait | Android uses LiteRT-LM's Kotlin SDK; Apple can use LiteRT-LM's Swift SDK, MLX, or llama.cpp |
+| `brain/llm/LiteRtLlm.kt`, `NativeTools.kt` | **Removed** (replaced by Rust `runtime-llamacpp`) | LiteRT-LM was removed; llama.cpp runs in the Rust core on Android and Apple |
 | `brain/models/LlmModels.kt`, `ModelRegistry.kt`, `voice/models/ResumableFetch.kt`, `ModelManager.kt` (download + verify + unpack) | Rust `nova-net` | Downloads, SHA-256, resume and tar safety |
 | `agent/tools/BraveSearch.kt`, `PageFetch.kt` | Rust `nova-net` | HTTP is the same everywhere |
 | `chats/`, `memory/MemoryDb.kt`, `notes/NotesDb.kt`, `notes/NotesRepository.kt`, `schedule/ScheduledTask.kt` (Room) | Rust `nova-store` (SQLite) | Same files, see section 7 |
@@ -81,20 +81,36 @@ Apple bundle ID will be `com.prajanova.agent`.
 Dependencies only point down. Nothing points up or sideways except where shown.
 
 ```
-nova-ffi ──► nova-brain ──► nova-policy ──► nova-types
-   │             │
-   │             ├──► nova-store ──► nova-types
-   └──► nova-net ┘──► nova-types
+UI (Compose / SwiftUI)
+  ──► nova-ffi  (composition root: picks adapters by Cargo feature, no logic)
+        ──► nova-brain  ──► nova-policy ──► nova-types
+              │
+              └──► nova-ports ──► nova-types
+        ──► adapters (each its own crate, implements one port):
+              runtime-llamacpp, runtime-hosted, runtime-fake
+              format-qwen, source-hf, nova-store (store-sqlite)
 ```
 
 | Crate | One job | May depend on | Must not |
 |---|---|---|---|
 | `nova-types` | Plain data: `ToolSpec`, `ToolCall`, `Risk`, `ParamSpec`, `LlmTurn`, `LlmRequest`, error enums | `serde` | Any I/O |
 | `nova-policy` | Decide "run, ask first, or refuse" for a tool call or a screen tap. Holds the one rule table and the taint rules. | `nova-types` | Any I/O, any async |
-| `nova-brain` | Turn loop, prompts, tool-call parsing, think filter, local parser, tool registry, skills, memory facts, model slot | `nova-types`, `nova-policy`, `nova-store`, `nova-net` | OS APIs. It reaches the phone only through host traits. |
-| `nova-store` | SQLite: chats, memory, notes, scheduled tasks. Owns the table layout and migrations. | `nova-types`, `rusqlite` (bundled) | Business rules |
-| `nova-net` | HTTP: web search, page fetch with the local-address guard, model downloads with resume, size and SHA-256 checks, safe unpacking | `nova-types`, `reqwest` (rustls), `tar`, `sha2` | Business rules |
-| `nova-ffi` | The public API for the apps: UniFFI exports, the host traits, the async runtime | everything above, `uniffi`, `tokio` | Logic of its own. It only wires things together. |
+| `nova-ports` | Interfaces (traits) only: `ModelRuntime`, `ChatFormat`, `ModelSource`, `ToolHost`, `Store`, `TurnListener` | `nova-types` | Logic or I/O |
+| `nova-brain` | Turn loop, router, prompts, tool-call parsing, think filter, local parser, tool registry, skills, memory facts, model slot, memory gate | `nova-types`, `nova-policy`, `nova-ports` (nothing else in the workspace) | OS APIs, adapters, `nova-net`, `nova-store` |
+| `runtime-llamacpp` | On-device llama.cpp adapter implementing `ModelRuntime` (pinned at `8fc9d4a`, OpenCL/KleidiAI) | `nova-types`, `nova-ports`, llama.cpp binding (chosen in Task 2) | `nova-brain` or another adapter |
+| `runtime-hosted` | Hosted model adapter (Claude / OpenAI-compatible) implementing `ModelRuntime` | `nova-types`, `nova-ports`, HTTP libs | `nova-brain` or another adapter |
+| `runtime-fake` | Test double implementing `ModelRuntime` | `nova-types`, `nova-ports` | `nova-brain` or another adapter |
+| `format-qwen` | Qwen `ChatFormat` adapter (render prompt, stop strings, parse thinking and tool calls) | `nova-types`, `nova-ports` | `nova-brain` or another adapter |
+| `source-hf` | Hugging Face GGUF `ModelSource` adapter (list, size probe, resumable download, SHA-256 check, unpack) | `nova-types`, `nova-ports`, `reqwest` (rustls), `tar`, `sha2` | `nova-brain` or another adapter |
+| `nova-store` | SQLite (`store-sqlite`): chats, memory, notes, scheduled tasks. Owns the table layout and migrations. | `nova-types`, `rusqlite` (bundled) | Business rules |
+| `nova-net` | HTTP: web search, page fetch with the local-address guard | `nova-types`, `reqwest` (rustls) | Business rules |
+| `nova-ffi` | Composition root (`compose.rs`) and public API for the apps: UniFFI exports, the host traits, the async runtime | everything above (the only crate that depends on adapters), `uniffi`, `tokio` | Logic of its own. It only wires things together. |
+
+Layer rules (enforced by `core/crates/nova-layers/tests/layers.rs` using `cargo metadata`):
+- `nova-brain` may depend on `nova-types`, `nova-policy`, `nova-ports` and nothing else in the workspace.
+- An adapter may depend on `nova-types`, `nova-ports` and its own libraries; never on `nova-brain` or another adapter.
+- `nova-ffi` is the only crate that depends on adapters. Choosing one is a `[features]` entry plus one `match` in `compose.rs`.
+- `nova-ports` depends only on `nova-types`.
 
 Rules:
 - Only `nova-ffi` mentions UniFFI. Every other crate is plain Rust with plain `cargo test`.
@@ -108,7 +124,7 @@ Rules:
 app/        NovaApp (was LauncherApp), MainActivity, AppGraph
 core/       Glue to Rust: CoreHolder (one Core per process), Flow adapters for core events
 host/       Kotlin implementations of the Rust host traits
-  llm/      LiteRtEngine (was LiteRtLlm), NativeTools
+  llm/      (removed with LiteRT-LM; replaced by Rust runtime-llamacpp)
   phone/    AndroidPhoneHost: runs prepared steps (alarms, intents, contacts, files, calendar)
 platform/   Android-only features. Nothing here is shared.
   accessibility/  NovaAccessibilityService, screen reading and taps
@@ -198,6 +214,10 @@ DataStore settings (`settings/`, `launcher_settings`) stay in Kotlin. They are U
 
 ## 8. Build and CI
 
+**Allowed dependencies:**
+- Rust core: `uniffi`, `rusqlite`, `reqwest`, `tokio`, `serde`, `sha2`, `tar`, and llama.cpp binding (chosen in Task 2). LiteRT-LM is removed and replaced by llama.cpp in the Rust core.
+- Android: `net.java.dev.jna:jna:<ver>@aar` (required by UniFFI Kotlin bindings).
+
 **One-time tools on the Mac:**
 - `rustup` (Homebrew's `rust` can't add Android or iOS targets): `brew uninstall rust && brew install rustup && rustup-init`.
 - `rustup target add aarch64-linux-android aarch64-apple-ios aarch64-apple-ios-sim aarch64-apple-darwin`
@@ -229,10 +249,10 @@ Each phase ends with the app on the S22 and every test passing. Nothing from a l
 | 0 | **Fix the audit's must-fix findings 1–12 in Kotlin** (on `main`, separate from this branch) | The ask-first gaps are closed in the app people install |
 | 1 | **Scaffold + policy.** Move the Gradle root to `android/`. Create `core/` with `nova-types`, `nova-policy` and `nova-ffi`. Get the Android build pipeline working. Port the ask-first table and risky-tap words. Kotlin calls `Core.decide()` and `tap_risk()`, and the four Kotlin lists and the `ScreenTask` word list are deleted. | `cargo test` passes, including a test that walks every tool. `./gradlew :app:testDebugUnitTest` passes. On the phone, "set an alarm" runs without a card, while "message Ravi", "take me to office" and a web search after "read my notes" all show a card. |
 | 2 | **Pure brain pieces** to `nova-brain`: ToolCallParser, ToolWire, ThinkFilter, Prompts, LocalParser, tool specs and triggers, FactFinder, skills | **done:** `nova-brain` holds `tool_call_parser`, `tool_wire`, `think_filter`, `prompts`, `local_parser`, `app_search`, `native_tools`, `fact_finder`, `tool_specs`, `tool_registry`, `skills` (65 Rust tests pass). `core/skills/` holds shared skill files and Gradle packs them into `assets/skills/`. Kotlin tools pull specs via `CoreHolder.spec(...)`, `ToolRegistry` and `SkillCatalog` delegate to Rust, and ported Kotlin tests were deleted. |
-| 3 | **The turn loop.** `PhoneBrain` and `AgentEngine` move to Rust. `LiteRtLlm` becomes the Kotlin `LlmEngine`, and each tool's `prepare()` becomes `PhoneHost.run_step`. ModelSlot and MemoryGate move too (fix audit finding 9 in the port). | **done:** `nova-brain::turn` (`TurnBrain`, `PhoneHost`, `TurnListener`, `TokenSink`, `TurnConfig`, `estimated_prompt_tokens`, `schedule_without_when`, taint/attachment LRU), `nova-brain::llm` (`ModelSlot`, `SlotLlmEngine`, `ModelEngine`, `SlotHost`, `memory_need`, `memory_check`, `below_min_ram`, `likely_too_big`; 7 new Rust tests pass), and `nova-ffi` (`TurnBrain`, `TurnHandle`, `ModelSlot`, `CancelToken`, foreign traits `ModelEngine`, `SlotHost`, `PhoneHost`, `TurnListener`, `TokenSink`) run the turn loop, model slot state machine, and memory gate in Rust. Kotlin `PhoneBrain`, `ModelSlot`, and `MemoryGate` are thin adapters; `LiteRtLlm`, `ScreenTask`, `AgentEngine` lifecycle plumbing, and tools' I/O stay in Kotlin. |
+| 3 | **The turn loop.** `PhoneBrain` and `AgentEngine` move to Rust. `LiteRtLlm` (later removed and replaced by `runtime-llamacpp`) becomes the Kotlin `LlmEngine`, and each tool's `prepare()` becomes `PhoneHost.run_step`. ModelSlot and MemoryGate move too (fix audit finding 9 in the port). | **done:** `nova-brain::turn` (`TurnBrain`, `PhoneHost`, `TurnListener`, `TokenSink`, `TurnConfig`, `estimated_prompt_tokens`, `schedule_without_when`, taint/attachment LRU), `nova-brain::llm` (`ModelSlot`, `SlotLlmEngine`, `ModelEngine`, `SlotHost`, `memory_need`, `memory_check`, `below_min_ram`, `likely_too_big`; 7 new Rust tests pass), and `nova-ffi` (`TurnBrain`, `TurnHandle`, `ModelSlot`, `CancelToken`, foreign traits `ModelEngine`, `SlotHost`, `PhoneHost`, `TurnListener`, `TokenSink`) run the turn loop, model slot state machine, and memory gate in Rust. Kotlin `PhoneBrain`, `ModelSlot`, and `MemoryGate` are thin adapters; `LiteRtLlm` (later removed), `ScreenTask`, `AgentEngine` lifecycle plumbing, and tools' I/O stay in Kotlin. |
 | 4 | **Storage** to `nova-store`, one database per step (section 7) | **done:** 4a (`notes.db`, `memory.db` → `NotesStore`, `MemoryStore`) and 4b (`tasks.db` with v1→v2 migration, `chats.db` with FK cascade → `TasksStore`, `ChatsStore`) moved to `nova-store`, exposed via `nova-ffi`, Room schemas exported under `android/app/schemas/`, fixture + v1-upgrade + WAL + migration-safety tests in `nova-store`, `NotesDb`/`MemoryDb`/`ChatDb`/`ScheduledTaskDb` and Room/KSP dependencies deleted. |
 | 5 | **Network** to `nova-net`: web search, fetch page, model and voice downloads | **done:** `nova-net` (`brave_search`, `page_fetch` with SSRF/DNS/redirect local-address guard and `http->https` upgrade, `resumable_fetch` with Range/If-Range `.part` resume and `X-Linked-Size` probing, `models` with SHA-256 verification and tar-slip-safe `.tar.bz2` extraction; 30 Rust tests pass) wired through `nova-ffi` (`NetClient`, `DownloadListener`, `FfiDownloadError`, `CancelToken`). `ResumableFetch.kt` deleted; `BraveSearch`, `PageFetcher`, `ModelManager`, and `LlmModels` delegate to `nova-net`; OkHttp and commons-compress removed from main dependencies. |
-| 6 | **Kotlin clean-up.** Delete the launcher leftovers, put the packages in section 5's layout, split the three big classes | **6a done:** deleted `AppIconLoader`, `IconCoverage`, `LaunchStats` and `HomeViewModel`/settings launcher leftovers; renamed `LauncherApp` → `NovaApp` and `LiteRtLlm` → `LiteRtEngine`; moved main and test sources into section 5 packages; added `scripts/check-kotlin-imports.sh` (clean). **6b done:** `HomeViewModel` → `ChatViewModel` (turns and streaming) with `ChatCards`, `ChatThread` (thread state and card changes), `ReplyMarkdown` (streamed text and throttled parse), `ToolCardQueue`, `ChatPersistence` and `HomeVoiceHost`; `VoiceController` → state and policy with `VoiceEngines`, `Listener`, `Speaker`, `VoiceChatHost` and `SpokenPhrases`; `BubbleController` → bubble host and state with `ScreenCommandRunner`. Each class is under 600 lines, with no behaviour change. `RustSync` stays: the Rust worker blocks on Kotlin callbacks, and its park/idle lockstep is what keeps the `TestDispatcher` tests deterministic. |
+| 6 | **Kotlin clean-up.** Delete the launcher leftovers, put the packages in section 5's layout, split the three big classes | **6a done:** deleted `AppIconLoader`, `IconCoverage`, `LaunchStats` and `HomeViewModel`/settings launcher leftovers; renamed `LauncherApp` → `NovaApp` and `LiteRtLlm` → `LiteRtEngine` (later removed and replaced by `runtime-llamacpp`); moved main and test sources into section 5 packages; added `scripts/check-kotlin-imports.sh` (clean). **6b done:** `HomeViewModel` → `ChatViewModel` (turns and streaming) with `ChatCards`, `ChatThread` (thread state and card changes), `ReplyMarkdown` (streamed text and throttled parse), `ToolCardQueue`, `ChatPersistence` and `HomeVoiceHost`; `VoiceController` → state and policy with `VoiceEngines`, `Listener`, `Speaker`, `VoiceChatHost` and `SpokenPhrases`; `BubbleController` → bubble host and state with `ScreenCommandRunner`. Each class is under 600 lines, with no behaviour change. `RustSync` stays: the Rust worker blocks on Kotlin callbacks, and its park/idle lockstep is what keeps the `TestDispatcher` tests deterministic. |
 | 7 | **Apple app.** SwiftUI for iOS and macOS on the same core: chat, talk, models, notes and settings. The engine is MLX or llama.cpp behind `LlmEngine`. | It runs on an iPhone and a Mac with the same ask-first behaviour, checked by the same Rust tests |
 
 ## 10. AGENTS.md changes (make them in phase 1)
@@ -249,4 +269,4 @@ Each phase ends with the app on the S22 and every test passing. Nothing from a l
 - **JNA size.** It adds about 1 MB to the APK.
 - **Native crashes.** A Rust panic must not cross the bridge. UniFFI turns panics into errors; keep `panic = "unwind"` in the release profile.
 - **Two apps.** Each screen is built twice. Apple starts small (phase 7), and skips the bubble, screen control and notifications, which Apple doesn't allow.
-- **Model engine on Apple.** LiteRT-LM on iOS, MLX or llama.cpp: choose by a speed test on an iPhone at the start of phase 7.
+- **Model engine on Apple.** llama.cpp in the Rust core (LiteRT-LM was removed; MLX remains an optional future adapter).
