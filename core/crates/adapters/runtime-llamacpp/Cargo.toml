@@ -4,13 +4,15 @@ version = "0.1.0"
 edition = "2021"
 
 [features]
-default = ["native"]
-native = []
+# native (cmake + bindgen + a llama.cpp checkout) is opt-in: nova-ffi turns it on for device builds;
+# plain `cargo test --workspace` must not need a C++ toolchain.
+default = []
+native = ["dep:bindgen", "dep:cmake"]
 
 [dependencies]
 nova-ports = { path = "../../nova-ports" }
 nova-types = { path = "../../nova-types" }
 
 [build-dependencies]
-bindgen = "0.72.1"
-cmake = "0.1.58"
+bindgen = { version = "0.72.1", optional = true }
+cmake = { version = "0.1.58", optional = true }
