@@ -213,10 +213,11 @@ impl TurnBrain {
         state.turns = turns;
 
         while state.final_event.is_none() {
-            let Some(gen) = run_generation(&ctx, &mut state) else {
+            let Some(mut gen) = run_generation(&ctx, &mut state) else {
                 break;
             };
             if let Some(err) = gen.error {
+                flush_held(&ctx, &mut state, &mut gen.held);
                 if !handle_generation_error(&ctx, &mut state, err) {
                     break;
                 }
@@ -225,12 +226,20 @@ impl TurnBrain {
             if let Some(call) =
                 parse_and_trace_call(&ctx, gen.parsed_call, gen.call_body.as_deref())
             {
+                flush_held(&ctx, &mut state, &mut gen.held);
                 if !handle_tool_call(&ctx, &mut state, call, gen.shown) {
                     break;
                 }
             } else {
                 let malformed_call = gen.tool_parse_failed || gen.call_body.is_some();
-                if !finish_no_call(&ctx, &mut state, gen.shown, &gen.reply, malformed_call) {
+                if !finish_no_call(
+                    &ctx,
+                    &mut state,
+                    gen.shown,
+                    &gen.reply,
+                    &mut gen.held,
+                    malformed_call,
+                ) {
                     break;
                 }
             }
@@ -360,6 +369,23 @@ pub(super) fn build_request(
     }
 }
 
+fn can_retry_reply(ctx: &TurnCtx<'_>, state: &TurnState) -> bool {
+    !state.ran_tool
+        && !state.retried_refusal
+        && !state.repair_retry
+        && state.offered.iter().any(|t| t.name == "search_tools")
+        && (asks_for_action(ctx.input)
+            || (ctx.recall_used && (is_follow_up(ctx.input) || asks_to_summarize(ctx.input))))
+}
+
+fn flush_held(ctx: &TurnCtx<'_>, state: &mut TurnState, held: &mut String) {
+    if !held.is_empty() {
+        let text = std::mem::take(held);
+        state.emit_text(ctx, text);
+        state.emitted = true;
+    }
+}
+
 fn run_generation(ctx: &TurnCtx<'_>, state: &mut TurnState) -> Option<GenOutput> {
     if ctx.cancel.load(Ordering::Acquire) {
         return None;
@@ -370,12 +396,14 @@ fn run_generation(ctx: &TurnCtx<'_>, state: &mut TurnState) -> Option<GenOutput>
         });
     }
 
+    let hold = can_retry_reply(ctx, state);
     let stream_state = Arc::new(Mutex::new(StreamState {
         think: ThinkFilter::new("<think>", "</think>", true),
         fake_results: ThinkFilter::tool_responses(),
         calls: ToolCallFilter::new("<tool_call>", "</tool_call>", true),
         shown: false,
         emitted: state.emitted,
+        hold,
         raw: String::new(),
         reply: String::new(),
         listener: Arc::clone(ctx.listener),
@@ -403,7 +431,7 @@ fn run_generation(ctx: &TurnCtx<'_>, state: &mut TurnState) -> Option<GenOutput>
         Err(e) => (Some(e), false),
     };
 
-    let (shown, reply, parsed_call, call_body) = {
+    let (shown, reply, held, parsed_call, call_body) = {
         let mut st = match stream_state.lock() {
             Ok(g) => g,
             Err(e) => e.into_inner(),
@@ -427,11 +455,17 @@ fn run_generation(ctx: &TurnCtx<'_>, state: &mut TurnState) -> Option<GenOutput>
         } else {
             None
         };
-        state.emitted = st.emitted;
-        state.reply.push_str(&st.reply);
+        let held = if hold {
+            st.reply.clone()
+        } else {
+            state.emitted = st.emitted;
+            state.reply.push_str(&st.reply);
+            String::new()
+        };
         (
             st.shown,
             st.reply.clone(),
+            held,
             parsed_call,
             st.calls.call().map(str::to_string),
         )
@@ -440,6 +474,7 @@ fn run_generation(ctx: &TurnCtx<'_>, state: &mut TurnState) -> Option<GenOutput>
     Some(GenOutput {
         shown,
         reply,
+        held,
         parsed_call,
         call_body,
         tool_parse_failed,
@@ -452,26 +487,20 @@ fn finish_no_call(
     state: &mut TurnState,
     shown: bool,
     reply: &str,
+    held: &mut String,
     malformed_call: bool,
 ) -> bool {
     if ctx.cancel.load(Ordering::Acquire) {
         return false;
     }
     if shown {
-        let has_search_tools = state.offered.iter().any(|t| t.name == "search_tools");
-        let action_request = asks_for_action(ctx.input);
-        let follow_up_retry = ctx.recall_used && is_follow_up(ctx.input);
-        let summarize_request = ctx.recall_used && asks_to_summarize(ctx.input);
-        let unread_request = ctx.recall_used && asks_for_unread(ctx.input);
-        if !state.ran_tool
-            && !state.retried_refusal
-            && !state.repair_retry
-            && has_search_tools
-            && (action_request || follow_up_retry || summarize_request)
-            && (is_refusal(reply) || !reply.trim_end().ends_with('?'))
-        {
+        if can_retry_reply(ctx, state) && (is_refusal(reply) || !reply.trim_end().ends_with('?')) {
             state.retried_refusal = true;
             state.repair_retry = true;
+            let action_request = asks_for_action(ctx.input);
+            let follow_up_retry = ctx.recall_used && is_follow_up(ctx.input);
+            let summarize_request = ctx.recall_used && asks_to_summarize(ctx.input);
+            let unread_request = ctx.recall_used && asks_for_unread(ctx.input);
             let hint = if ctx.recall_whatsapp
                 && (summarize_request || unread_request || (!action_request && follow_up_retry))
             {
@@ -492,6 +521,7 @@ fn finish_no_call(
             refit_turns(ctx, state);
             return true;
         }
+        flush_held(ctx, state, held);
         state.final_event = Some(TurnEvent::Done);
         return false;
     }
@@ -637,6 +667,7 @@ struct StreamState {
     calls: ToolCallFilter,
     shown: bool,
     emitted: bool,
+    hold: bool,
     raw: String,
     reply: String,
     listener: Arc<dyn TurnListener>,
@@ -653,9 +684,11 @@ impl StreamState {
             text.to_string()
         };
         self.reply.push_str(&delta);
-        self.listener.on_event(TurnEvent::TextDelta { text: delta });
+        if !self.hold {
+            self.listener.on_event(TurnEvent::TextDelta { text: delta });
+            self.emitted = true;
+        }
         self.shown = true;
-        self.emitted = true;
     }
 }
 
