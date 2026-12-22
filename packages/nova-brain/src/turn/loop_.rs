@@ -449,9 +449,10 @@ fn finish_no_call(
         let has_search_tools = state.offered.iter().any(|t| t.name == "search_tools");
         if !state.ran_tool
             && !state.retried_refusal
+            && !state.repair_retry
             && has_search_tools
             && asks_for_action(ctx.input)
-            && is_refusal(reply)
+            && (is_refusal(reply) || !reply.trim_end().ends_with('?'))
         {
             state.retried_refusal = true;
             state.repair_retry = true;

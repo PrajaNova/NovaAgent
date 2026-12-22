@@ -1499,7 +1499,7 @@ mod tests {
     #[test]
     fn first_round_offers_search_and_get_time() {
         let brain = TurnBrain::new();
-        let llm = ScriptedLlm::new(vec![Ok(vec!["Searching.".into()])]);
+        let llm = ScriptedLlm::new(vec![Ok(vec!["Should I set it?".into()])]);
         let host = FakeHost::new(vec![]);
         let listener = Arc::new(CollectListener::default());
         let mut cfg = test_config();
@@ -2457,7 +2457,10 @@ mod tests {
     fn summary_mentioning_sent_gets_no_correction() {
         let brain = TurnBrain::new();
         let host = FakeHost::new(vec![]);
-        let llm = ScriptedLlm::new(vec![Ok(vec!["I confirmed the message was sent.".into()])]);
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec!["I confirmed the message was sent.".into()]),
+            Ok(vec!["I confirmed the message was sent.".into()]),
+        ]);
         let listener = Arc::new(CollectListener::default());
 
         brain.run_turn(
@@ -2473,7 +2476,7 @@ mod tests {
 
         let events = listener.events.lock().unwrap();
         let text = text_of(&events);
-        assert_eq!(text, "I confirmed the message was sent.");
+        assert!(text.contains("I confirmed the message was sent."), "{text}");
         assert!(!text.contains(claims::NOT_SENT));
     }
 
@@ -2664,6 +2667,80 @@ mod tests {
         assert_eq!(reqs.len(), 1);
         let events = listener.events.lock().unwrap();
         assert_eq!(text_of(&events), "I can't fly.");
+        assert!(matches!(events.last(), Some(TurnEvent::Done)));
+    }
+
+    #[test]
+    fn promise_without_call_is_retried() {
+        let brain = TurnBrain::new();
+        let host = FakeHost::new(vec![ToolResult {
+            text: "Found whatsapp".into(),
+            is_error: false,
+            ..Default::default()
+        }]);
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![
+                "I'll send a WhatsApp message to X saying test 3.".into()
+            ]),
+            Ok(vec![tc("search_tools", r#"{"query":"whatsapp"}"#)]),
+            Ok(vec!["Done.".into()]),
+        ]);
+        let listener = Arc::new(CollectListener::default());
+
+        brain.run_turn(
+            1,
+            "send another one saying test 3".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let reqs = llm.requests.lock().unwrap();
+        assert_eq!(reqs.len(), 3, "promise -> retry(search_tools) -> final");
+        assert_eq!(reqs[1].user, REFUSAL_RETRY_HINT);
+        assert_eq!(reqs[1].user_tool, None);
+        assert_eq!(
+            reqs[1].history.last().map(|t| (t.role, t.text.as_str())),
+            Some((
+                nova_types::LlmRole::Model,
+                "I'll send a WhatsApp message to X saying test 3."
+            ))
+        );
+        assert!(
+            reqs[1].temperature <= TOOL_CALL_MAX_TEMPERATURE,
+            "got temperature {}",
+            reqs[1].temperature
+        );
+        assert_eq!(reqs[2].user_tool.as_deref(), Some("search_tools"));
+        let events = listener.events.lock().unwrap();
+        assert!(matches!(events.last(), Some(TurnEvent::Done)));
+    }
+
+    #[test]
+    fn question_back_is_not_retried() {
+        let brain = TurnBrain::new();
+        let host = FakeHost::new(vec![]);
+        let llm = ScriptedLlm::new(vec![Ok(vec!["Who should I send it to?".into()])]);
+        let listener = Arc::new(CollectListener::default());
+
+        brain.run_turn(
+            1,
+            "send another one saying test 3".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let reqs = llm.requests.lock().unwrap();
+        assert_eq!(reqs.len(), 1);
+        let events = listener.events.lock().unwrap();
+        assert_eq!(text_of(&events), "Who should I send it to?");
         assert!(matches!(events.last(), Some(TurnEvent::Done)));
     }
 
