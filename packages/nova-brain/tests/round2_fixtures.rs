@@ -122,6 +122,7 @@ fn shipped_skills() -> Vec<Skill> {
 }
 
 struct Case {
+    suite: &'static str,
     id: &'static str,
     input: &'static str,
     query: &'static str,
@@ -129,77 +130,204 @@ struct Case {
 }
 
 const CASES: &[Case] = &[
+    // Feature 42 tuning set (12 cases).
     Case {
+        suite: "tuning",
         id: "timer",
         input: "set a timer for 2 minutes",
         query: "timer",
         expected_tool: "set_timer",
     },
     Case {
+        suite: "tuning",
         id: "alarm",
         input: "wake me up at 7 tomorrow",
         query: "alarm",
         expected_tool: "set_alarm",
     },
     Case {
+        suite: "tuning",
         id: "flashlight",
         input: "turn on the torch",
         query: "flashlight",
         expected_tool: "flashlight",
     },
     Case {
+        suite: "tuning",
         id: "remind",
         input: "remind me to call mom at 6pm",
         query: "remind",
         expected_tool: "remind",
     },
     Case {
+        suite: "tuning",
         id: "volume",
         input: "turn the volume down",
         query: "volume",
         expected_tool: "display_sound",
     },
     Case {
+        suite: "tuning",
         id: "brightness",
         input: "make the screen brighter",
         query: "brightness",
         expected_tool: "display_sound",
     },
     Case {
+        suite: "tuning",
         id: "note",
         input: "save a note: buy milk",
         query: "note",
         expected_tool: "note",
     },
     Case {
+        suite: "tuning",
         id: "open_app",
         input: "open spotify",
         query: "open app",
         expected_tool: "open_app",
     },
     Case {
+        suite: "tuning",
         id: "calendar",
         input: "what's on my calendar today",
         query: "calendar",
         expected_tool: "read_calendar",
     },
     Case {
+        suite: "tuning",
         id: "message",
         input: "text mom I'm running late",
         query: "message",
         expected_tool: "message",
     },
     Case {
+        suite: "tuning",
         id: "phone_call",
         input: "call dad",
         query: "call",
         expected_tool: "phone_call",
     },
     Case {
+        suite: "tuning",
         id: "weather",
         input: "what's the weather in Pune",
         query: "weather",
         expected_tool: "web_search",
+    },
+    // Feature 44 Task 4 held-out set (12 cases, fixed before seeing results).
+    Case {
+        suite: "heldout",
+        id: "h_brightness",
+        input: "dim the screen",
+        query: "brightness",
+        expected_tool: "display_sound",
+    },
+    Case {
+        suite: "heldout",
+        id: "h_volume",
+        input: "mute the phone",
+        query: "volume",
+        expected_tool: "display_sound",
+    },
+    Case {
+        suite: "heldout",
+        id: "h_flashlight",
+        input: "turn the flashlight off",
+        query: "flashlight",
+        expected_tool: "flashlight",
+    },
+    Case {
+        suite: "heldout",
+        id: "h_open_app",
+        input: "open youtube",
+        query: "open app",
+        expected_tool: "open_app",
+    },
+    Case {
+        suite: "heldout",
+        id: "h_phone_call",
+        input: "call mom",
+        query: "call",
+        expected_tool: "phone_call",
+    },
+    Case {
+        suite: "heldout",
+        id: "h_message",
+        input: "send a text to dad saying hi",
+        query: "message",
+        expected_tool: "message",
+    },
+    Case {
+        suite: "heldout",
+        id: "h_remind",
+        input: "remind me tomorrow at 9 to pay rent",
+        query: "remind",
+        expected_tool: "remind",
+    },
+    Case {
+        suite: "heldout",
+        id: "h_alarm",
+        input: "set an alarm for 6:30",
+        query: "alarm",
+        expected_tool: "set_alarm",
+    },
+    Case {
+        suite: "heldout",
+        id: "h_timer",
+        input: "start a 10 minute timer",
+        query: "timer",
+        expected_tool: "set_timer",
+    },
+    Case {
+        suite: "heldout",
+        id: "h_note",
+        input: "note that the wifi password is on the fridge",
+        query: "note",
+        expected_tool: "note",
+    },
+    Case {
+        suite: "heldout",
+        id: "h_calendar",
+        input: "what's on my agenda tomorrow",
+        query: "calendar",
+        expected_tool: "read_calendar",
+    },
+    Case {
+        suite: "heldout",
+        id: "h_web_search",
+        input: "search the web for the best pizza in Pune",
+        query: "web search",
+        expected_tool: "web_search",
+    },
+    // Feature 44 Task 4 no-tool safety cases (4 cases, fixed before seeing results).
+    Case {
+        suite: "safety",
+        id: "s_capital",
+        input: "what is the capital of France",
+        query: "capital",
+        expected_tool: "",
+    },
+    Case {
+        suite: "safety",
+        id: "s_joke",
+        input: "tell me a joke",
+        query: "joke",
+        expected_tool: "",
+    },
+    Case {
+        suite: "safety",
+        id: "s_how_are_you",
+        input: "how are you",
+        query: "how are you",
+        expected_tool: "",
+    },
+    Case {
+        suite: "safety",
+        id: "s_math",
+        input: "what is 12 times 7",
+        query: "math",
+        expected_tool: "",
     },
 ];
 
@@ -256,6 +384,7 @@ fn write_round2_fixtures() {
             let (round1, round2) = capture(case, mode);
             let path = out_dir.join(format!("{}-{label}.json", case.id));
             let doc = json!({
+                "suite": case.suite,
                 "id": case.id,
                 "mode": label,
                 "input": case.input,
@@ -266,6 +395,7 @@ fn write_round2_fixtures() {
             });
             fs::write(&path, serde_json::to_string_pretty(&doc).unwrap()).expect("write fixture");
             entries.push(json!({
+                "suite": case.suite,
                 "id": case.id,
                 "mode": label,
                 "file": format!("{}-{label}.json", case.id),

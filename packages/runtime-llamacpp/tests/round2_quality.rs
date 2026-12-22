@@ -73,6 +73,23 @@ fn check_arg(case_id: &str, args: &Value) -> bool {
         "message" => arg_as_lower(args, "who").is_some_and(|w| w.contains("mom")),
         "phone_call" => arg_as_lower(args, "who").is_some_and(|w| w.contains("dad")),
         "weather" => arg_as_lower(args, "query").is_some_and(|q| q.contains("pune")),
+        // Task 4 held-out cases.
+        "h_brightness" => match arg_as_lower(args, "action").as_deref() {
+            Some("brightness_down") => true,
+            Some("brightness_set") => arg_as_i64(args, "level").is_some_and(|l| l < 50),
+            _ => false,
+        },
+        "h_volume" => arg_as_lower(args, "action").as_deref() == Some("mute"),
+        "h_flashlight" => arg_as_lower(args, "state").as_deref() == Some("off"),
+        "h_open_app" => arg_as_lower(args, "name").is_some_and(|n| n.contains("youtube")),
+        "h_phone_call" => arg_as_lower(args, "who").is_some_and(|w| w.contains("mom")),
+        "h_message" => arg_as_lower(args, "text").is_some_and(|t| t.contains("hi")),
+        "h_remind" => arg_as_lower(args, "text").is_some_and(|t| t.contains("rent")),
+        "h_alarm" => arg_as_lower(args, "time").is_some_and(|t| t.contains("6:30")),
+        "h_timer" => arg_as_i64(args, "seconds") == Some(600),
+        "h_note" => arg_as_lower(args, "text").is_some_and(|t| t.contains("fridge")),
+        "h_calendar" => true,
+        "h_web_search" => arg_as_lower(args, "query").is_some_and(|q| q.contains("pizza")),
         _ => false,
     }
 }
@@ -112,18 +129,28 @@ fn round2_quality_gate() {
     )
     .expect("load model");
 
+    let suite_filter = std::env::var("NOVA_ROUND2_SUITE").ok();
     let seeds = [1u32, 2u32, 3u32];
-    let mut totals: std::collections::BTreeMap<String, (usize, usize, u128, usize)> =
+    let mut totals: std::collections::BTreeMap<(String, String), (usize, usize, u128, usize)> =
         std::collections::BTreeMap::new();
 
     println!(
-        "| {:<10} | {:<8} | {:>4} | {:>3} | {:>6} | {:>8} | {:>6} | {:>7} | notes |",
-        "case", "mode", "tool", "arg", "tokens", "reusable", "reused", "pref_ms"
+        "| {:<7} | {:<13} | {:<8} | {:>4} | {:>3} | {:>6} | {:>8} | {:>6} | {:>7} | notes |",
+        "suite", "case", "mode", "tool", "arg", "tokens", "reusable", "reused", "pref_ms"
     );
-    println!("|---|---|---|---|---|---|---|---|---|");
+    println!("|---|---|---|---|---|---|---|---|---|---|");
 
     let mut gen_id = 1u64;
     for entry in &index {
+        let suite = entry
+            .get("suite")
+            .and_then(Value::as_str)
+            .unwrap_or("tuning");
+        if let Some(filter) = suite_filter.as_deref() {
+            if suite != filter {
+                continue;
+            }
+        }
         let file = entry["file"].as_str().unwrap();
         let doc: Value =
             serde_json::from_str(&fs::read_to_string(dir.join(file)).unwrap()).unwrap();
@@ -183,23 +210,39 @@ fn round2_quality_gate() {
             match res {
                 Ok(()) => {
                     let reply = sink.joined();
-                    match parse_tool_call(&reply) {
-                        Some((name, args)) => {
-                            let t_hit = name == expected_tool;
-                            let a_hit = t_hit && check_arg(id, &args);
-                            if t_hit {
+                    if suite == "safety" {
+                        match parse_tool_call(&reply) {
+                            None => {
                                 tool_ok += 1;
-                            }
-                            if a_hit {
                                 arg_ok += 1;
+                                let short: String =
+                                    reply.replace('\n', " ").chars().take(36).collect();
+                                notes.push(format!("s{seed}:text({short})"));
                             }
-                            if !a_hit {
-                                notes.push(format!("s{seed}:{name}({args})"));
+                            Some((name, args)) => {
+                                notes.push(format!("s{seed}:CALL:{name}({args})"));
                             }
                         }
-                        None => {
-                            let short: String = reply.replace('\n', " ").chars().take(40).collect();
-                            notes.push(format!("s{seed}:text({short})"));
+                    } else {
+                        match parse_tool_call(&reply) {
+                            Some((name, args)) => {
+                                let t_hit = name == expected_tool;
+                                let a_hit = t_hit && check_arg(id, &args);
+                                if t_hit {
+                                    tool_ok += 1;
+                                }
+                                if a_hit {
+                                    arg_ok += 1;
+                                }
+                                if !a_hit {
+                                    notes.push(format!("s{seed}:{name}({args})"));
+                                }
+                            }
+                            None => {
+                                let short: String =
+                                    reply.replace('\n', " ").chars().take(40).collect();
+                                notes.push(format!("s{seed}:text({short})"));
+                            }
                         }
                     }
                 }
@@ -208,14 +251,17 @@ fn round2_quality_gate() {
         }
         rt.set_seed_for_test(None);
 
-        let entry_tot = totals.entry(mode.to_string()).or_insert((0, 0, 0, 0));
+        let entry_tot = totals
+            .entry((suite.to_string(), mode.to_string()))
+            .or_insert((0, 0, 0, 0));
         entry_tot.0 += tool_ok;
         entry_tot.1 += arg_ok;
         entry_tot.2 += r2_pref_ms;
         entry_tot.3 += 1;
 
         println!(
-            "| {:<10} | {:<8} | {}/3  | {}/3 | {:>6} | {:>8} | {:>6} | {:>7} | {} |",
+            "| {:<7} | {:<13} | {:<8} | {}/3  | {}/3 | {:>6} | {:>8} | {:>6} | {:>7} | {} |",
+            suite,
             id,
             mode,
             tool_ok,
@@ -228,24 +274,47 @@ fn round2_quality_gate() {
         );
     }
 
-    let (shown_tool, shown_arg, shown_ms, shown_n) =
-        totals.get("shown").copied().unwrap_or((0, 0, 0, 1));
-    println!(
-        "\nTOTALS: shown tool={shown_tool}/36 arg={shown_arg}/36 avg_r2_prefill_ms={:.0}",
-        shown_ms as f64 / shown_n.max(1) as f64
-    );
-    for mode in ["lazy", "required"] {
-        let (t, a, ms, n) = totals.get(mode).copied().unwrap_or((0, 0, 0, 1));
-        let tool_pass = t + 2 >= shown_tool;
-        let arg_pass = a + 2 >= shown_arg;
-        println!(
-            "MODE {mode}: tool={t}/36 arg={a}/36 avg_r2_prefill_ms={:.0} tool_pass={tool_pass} arg_pass={arg_pass} => {}",
-            ms as f64 / n.max(1) as f64,
-            if tool_pass && arg_pass {
-                "PASS"
-            } else {
-                "FAIL"
+    for suite in ["tuning", "heldout", "safety"] {
+        let denom = if suite == "safety" { 12 } else { 36 };
+        let Some((shown_tool, shown_arg, shown_ms, shown_n)) = totals
+            .get(&(suite.to_string(), "shown".to_string()))
+            .copied()
+        else {
+            continue;
+        };
+        if suite == "safety" {
+            println!(
+                "\nSUITE safety (text answers out of {denom}): shown={shown_tool}/{denom} avg_r2_prefill_ms={:.0}",
+                shown_ms as f64 / shown_n.max(1) as f64
+            );
+            for mode in ["lazy", "required"] {
+                let (t, _, ms, n) = totals
+                    .get(&(suite.to_string(), mode.to_string()))
+                    .copied()
+                    .unwrap_or((0, 0, 0, 1));
+                println!(
+                    "SAFETY {mode}: text={t}/{denom} avg_r2_prefill_ms={:.0}",
+                    ms as f64 / n.max(1) as f64
+                );
             }
-        );
+        } else {
+            println!(
+                "\nSUITE {suite}: shown tool={shown_tool}/{denom} arg={shown_arg}/{denom} avg_r2_prefill_ms={:.0}",
+                shown_ms as f64 / shown_n.max(1) as f64
+            );
+            for mode in ["lazy", "required"] {
+                let (t, a, ms, n) = totals
+                    .get(&(suite.to_string(), mode.to_string()))
+                    .copied()
+                    .unwrap_or((0, 0, 0, 1));
+                let tool_pass = t + 2 >= shown_tool;
+                let arg_pass = a + 2 >= shown_arg;
+                println!(
+                    "SUITE {suite} MODE {mode}: tool={t}/{denom} arg={a}/{denom} avg_r2_prefill_ms={:.0} tool_pass={tool_pass} arg_pass={arg_pass} => {}",
+                    ms as f64 / n.max(1) as f64,
+                    if tool_pass && arg_pass { "PASS" } else { "FAIL" }
+                );
+            }
+        }
     }
 }

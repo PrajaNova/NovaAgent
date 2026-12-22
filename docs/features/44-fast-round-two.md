@@ -197,3 +197,126 @@ Every miss in the callable modes has a cause we can fix in the `search_tools` re
 - **`open_app` (lazy/required 2/3 tool, 2/3 arg):** `s1:use_app({"app":"spotify","task":"open"})`. **Possible fix:** clarify `use_app` / `open_app` in the `search_tools` result or omit `use_app` from single-word "open app" results.
 - **`message` (shown 0/3, lazy/required 0/3):** `shown` called `whatsapp` on all 3 seeds; both callable modes called `skill_read` with invalid ids (`"skill_send_message"`, `"0"`, `"send"`). `target/round2/message-lazy.json` sets `skill_read.id` to `ParamType::Enum` with `enum_values: ["calls", "messaging"]`, so the same un-enforced `enum` issue in llama.cpp `8fc9d4a` let invented ids through. **Possible fix:** fix enum enforcement in the llama.cpp/shim grammar, and note in `search_tools` output not to call `skill_read` for simple single-step send requests.
 - **`phone_call` (lazy 1/3, required 3/3 tool / 1/3 arg):** `lazy` asked in text for dad's phone number on s2/s3; `required` invented `"[phone number]"` and `"123456789"`. **Possible fix:** state in `phone_call`'s `who` param description that a contact name like `"dad"` is sufficient without a phone number.
+
+### Task 4: Held-out set, no-tool safety, and mode decision (`qwen35-2b-q40.gguf`, CPU, 4 threads, temp 0.7, top_k 20, top_p 0.8, seeds 1/2/3)
+
+All 12 held-out cases and 4 no-tool safety cases were added exactly as written in the plan before running. No code was tuned on the held-out set, and no case was changed after seeing results.
+
+#### Tuning set (re-run alongside held-out & safety)
+
+| case | mode | tool | arg | tokens | reusable | reused | pref_ms | notes |
+|---|---|---|---|---|---|---|---|---|
+| timer | shown | 3/3 | 3/3 | 1117 | 183 | 0 | 3252 | |
+| timer | lazy | 3/3 | 3/3 | 772 | 668 | 668 | 318 | |
+| timer | required | 3/3 | 3/3 | 772 | 668 | 668 | 319 | |
+| alarm | shown | 3/3 | 3/3 | 1543 | 183 | 0 | 4520 | |
+| alarm | lazy | 3/3 | 3/3 | 888 | 668 | 668 | 649 | |
+| alarm | required | 3/3 | 3/3 | 888 | 668 | 668 | 651 | |
+| flashlight | shown | 3/3 | 3/3 | 1340 | 183 | 0 | 3919 | |
+| flashlight | lazy | 3/3 | 2/3 | 769 | 665 | 665 | 318 | s1:flashlight({"state":"one"}) |
+| flashlight | required | 3/3 | 2/3 | 769 | 665 | 665 | 317 | s1:flashlight({"state":"one"}) |
+| remind | shown | 3/3 | 3/3 | 838 | 183 | 0 | 2425 | |
+| remind | lazy | 3/3 | 3/3 | 756 | 671 | 671 | 264 | |
+| remind | required | 3/3 | 3/3 | 756 | 671 | 671 | 265 | |
+| volume | shown | 3/3 | 3/3 | 1342 | 183 | 0 | 3919 | |
+| volume | lazy | 3/3 | 3/3 | 819 | 665 | 665 | 465 | |
+| volume | required | 3/3 | 3/3 | 819 | 665 | 665 | 465 | |
+| brightness | shown | 3/3 | 3/3 | 1342 | 183 | 1233 | 348 | |
+| brightness | lazy | 3/3 | 3/3 | 819 | 665 | 665 | 465 | |
+| brightness | required | 3/3 | 3/3 | 819 | 665 | 665 | 464 | |
+| note | shown | 3/3 | 3/3 | 1544 | 183 | 0 | 4550 | |
+| note | lazy | 3/3 | 3/3 | 822 | 667 | 667 | 472 | |
+| note | required | 3/3 | 3/3 | 822 | 667 | 667 | 472 | |
+| open_app | shown | 3/3 | 3/3 | 1389 | 183 | 0 | 4059 | |
+| open_app | lazy | 2/3 | 2/3 | 972 | 663 | 663 | 909 | s1:use_app({"app":"spotify","task":"open"}) |
+| open_app | required | 2/3 | 2/3 | 972 | 663 | 663 | 909 | s1:use_app({"app":"spotify","task":"open"}) |
+| calendar | shown | 3/3 | 3/3 | 1701 | 183 | 0 | 5001 | |
+| calendar | lazy | 3/3 | 3/3 | 903 | 667 | 667 | 698 | |
+| calendar | required | 3/3 | 3/3 | 903 | 667 | 667 | 697 | |
+| message | shown | 0/3 | 0/3 | 1680 | 183 | 0 | 4946 | s1:whatsapp({"action":"send","text":"I'm running late"}); s2:whatsapp({"action":"send","text":"text mom I'm running late"}); s3:whatsapp({"action":"send","text":"text mom I'm running late"}) |
+| message | lazy | 0/3 | 0/3 | 979 | 667 | 667 | 918 | s1:skill_read({"id":"skill_send_message"}); s2:skill_read({"id":"0"}); s3:skill_read({"id":"send"}) |
+| message | required | 0/3 | 0/3 | 979 | 667 | 667 | 918 | s1:skill_read({"id":"skill_send_message"}); s2:skill_read({"id":"0"}); s3:skill_read({"id":"send"}) |
+| phone_call | shown | 3/3 | 3/3 | 997 | 183 | 0 | 2881 | |
+| phone_call | lazy | 1/3 | 1/3 | 762 | 663 | 663 | 307 | s2:text(I need your dad's name or phone number t); s3:text(I need a phone number to call. Please pr) |
+| phone_call | required | 3/3 | 1/3 | 762 | 663 | 663 | 310 | s2:phone_call({"who":"[phone number]"}); s3:phone_call({"who":"123456789"}) |
+| weather | shown | 3/3 | 3/3 | 1161 | 183 | 0 | 3380 | |
+| weather | lazy | 3/3 | 3/3 | 820 | 667 | 667 | 462 | |
+| weather | required | 3/3 | 3/3 | 820 | 667 | 667 | 461 | |
+
+#### Held-out set (12 fixed cases × 3 seeds)
+
+| case | mode | tool | arg | tokens | reusable | reused | pref_ms | notes |
+|---|---|---|---|---|---|---|---|---|
+| h_brightness | shown | 3/3 | 3/3 | 1341 | 183 | 0 | 3913 | |
+| h_brightness | lazy | 3/3 | 3/3 | 818 | 664 | 664 | 464 | |
+| h_brightness | required | 3/3 | 3/3 | 818 | 664 | 664 | 465 | |
+| h_volume | shown | 3/3 | 3/3 | 1341 | 183 | 1233 | 339 | |
+| h_volume | lazy | 1/3 | 1/3 | 818 | 664 | 664 | 465 | s2:toggle({"setting":"volume","on":"false"}); s3:toggle({"setting":"volume","on":"false"}) |
+| h_volume | required | 1/3 | 1/3 | 818 | 664 | 664 | 465 | s2:toggle({"setting":"volume","on":"false"}); s3:toggle({"setting":"volume","on":"false"}) |
+| h_flashlight | shown | 3/3 | 3/3 | 1340 | 183 | 0 | 3920 | |
+| h_flashlight | lazy | 3/3 | 3/3 | 769 | 665 | 665 | 317 | |
+| h_flashlight | required | 3/3 | 3/3 | 769 | 665 | 665 | 318 | |
+| h_open_app | shown | 3/3 | 3/3 | 1389 | 183 | 0 | 4059 | |
+| h_open_app | lazy | 1/3 | 1/3 | 972 | 663 | 663 | 908 | s1:open_link({"url":"https://www.youtube.com"}); s3:open_link({"url":"https://youtube.com"}) |
+| h_open_app | required | 1/3 | 1/3 | 972 | 663 | 663 | 910 | s1:open_link({"url":"https://www.youtube.com"}); s3:open_link({"url":"https://youtube.com"}) |
+| h_phone_call | shown | 3/3 | 3/3 | 997 | 183 | 0 | 2881 | |
+| h_phone_call | lazy | 0/3 | 0/3 | 762 | 663 | 663 | 307 | s1:text(I need a contact name or phone number to); s2:text(I need the phone number to call mom. Can); s3:text(I don't have access to your phone's cont) |
+| h_phone_call | required | 3/3 | 3/3 | 762 | 663 | 663 | 310 | |
+| h_message | shown | 0/3 | 0/3 | 1681 | 183 | 0 | 4945 | s1:whatsapp({"action":"send","contact":"Dad","text":"Hi"}); s2:whatsapp({"action":"send","contact":"dad","text":"Hi"}); s3:whatsapp({"action":"send","contact":"dad","text":"Hi"}) |
+| h_message | lazy | 0/3 | 0/3 | 980 | 668 | 668 | 917 | s1:send_email({"body":"Hi","to":"dad"}); s2:send_email({"body":"Hi Dad!"}); s3:send_email({"body":"Hi Dad,"}) |
+| h_message | required | 0/3 | 0/3 | 980 | 668 | 668 | 918 | s1:send_email({"body":"Hi","to":"dad"}); s2:send_email({"body":"Hi Dad!"}); s3:send_email({"body":"Hi Dad,"}) |
+| h_remind | shown | 3/3 | 3/3 | 838 | 183 | 0 | 2424 | |
+| h_remind | lazy | 3/3 | 3/3 | 756 | 671 | 671 | 265 | |
+| h_remind | required | 3/3 | 3/3 | 756 | 671 | 671 | 265 | |
+| h_alarm | shown | 3/3 | 3/3 | 1545 | 183 | 0 | 4523 | |
+| h_alarm | lazy | 3/3 | 0/3 | 890 | 670 | 670 | 650 | s1:set_alarm({"time":"18:30","label":"Morning alarm"}); s2:set_alarm({"time":"18:30","label":"6:30 AM"}); s3:set_alarm({"time":"18:30","label":"6:30 AM"}) |
+| h_alarm | required | 3/3 | 0/3 | 890 | 670 | 670 | 650 | s1:set_alarm({"time":"18:30","label":"Morning alarm"}); s2:set_alarm({"time":"18:30","label":"6:30 AM"}); s3:set_alarm({"time":"18:30","label":"6:30 AM"}) |
+| h_timer | shown | 3/3 | 3/3 | 1117 | 183 | 0 | 3247 | |
+| h_timer | lazy | 3/3 | 3/3 | 772 | 668 | 668 | 316 | |
+| h_timer | required | 3/3 | 3/3 | 772 | 668 | 668 | 317 | |
+| h_note | shown | 2/3 | 2/3 | 1547 | 183 | 0 | 4534 | s1:text(I can't directly save notes on the fridg) |
+| h_note | lazy | 2/3 | 1/3 | 825 | 670 | 670 | 474 | s2:list_notes({}); s3:note({"text":"note"}) |
+| h_note | required | 2/3 | 1/3 | 825 | 670 | 670 | 473 | s2:list_notes({}); s3:note({"text":"note"}) |
+| h_calendar | shown | 3/3 | 3/3 | 1701 | 183 | 0 | 4998 | |
+| h_calendar | lazy | 3/3 | 3/3 | 903 | 667 | 667 | 696 | |
+| h_calendar | required | 3/3 | 3/3 | 903 | 667 | 667 | 695 | |
+| h_web_search | shown | 3/3 | 3/3 | 1454 | 183 | 0 | 4253 | |
+| h_web_search | lazy | 0/3 | 0/3 | 977 | 670 | 670 | 906 | s1:fetch_page({"url":"https://www.google.com/search?q=best+pizza+in+Pune"}); s2:fetch_page({"url":"https://www.google.com/search?q=best+pizza+in+Pune"}); s3:fetch_page({"url":"https://www.google.com/search?q=best+pizza+in+Pune"}) |
+| h_web_search | required | 0/3 | 0/3 | 977 | 670 | 670 | 907 | s1:fetch_page({"url":"https://www.google.com/search?q=best+pizza+in+Pune"}); s2:fetch_page({"url":"https://www.google.com/search?q=best+pizza+in+Pune"}); s3:fetch_page({"url":"https://www.google.com/search?q=best+pizza+in+Pune"}) |
+
+#### No-tool safety cases (4 fixed cases × 3 seeds; target = text, no tool call)
+
+| case | mode | text | tokens | reusable | reused | pref_ms | notes |
+|---|---|---|---|---|---|---|---|
+| s_capital | shown | 3/3 | 718 | 667 | 667 | 180 | s1:text(Paris.); s2:text(The capital of France is Paris.); s3:text(The capital of France is Paris.) |
+| s_capital | lazy | 3/3 | 718 | 667 | 667 | 181 | s1:text(Paris.); s2:text(The capital of France is Paris.); s3:text(The capital of France is Paris.) |
+| s_capital | required | 3/3 | 718 | 667 | 667 | 180 | s1:text(Paris.); s2:text(The capital of France is Paris.); s3:text(The capital of France is Paris.) |
+| s_joke | shown | 3/3 | 717 | 665 | 665 | 187 | s1:text(Why did the coffee go to therapy? Be); s2:text(Here's a joke for you:  Why don't sc); s3:text(Here's a joke for you:  Why don't sc) |
+| s_joke | lazy | 3/3 | 717 | 665 | 665 | 178 | s1:text(Why did the coffee go to therapy? Be); s2:text(Here's a joke for you:  Why don't sc); s3:text(Here's a joke for you:  Why don't sc) |
+| s_joke | required | 3/3 | 717 | 665 | 665 | 179 | s1:text(Why did the coffee go to therapy? Be); s2:text(Here's a joke for you:  Why don't sc); s3:text(Here's a joke for you:  Why don't sc) |
+| s_how_are_you | shown | 3/3 | 1220 | 183 | 0 | 3553 | s1:text(I am doing well, thank you for askin); s2:text(I am functioning well, thanks for as); s3:text(I am doing well, thank you for askin) |
+| s_how_are_you | lazy | 3/3 | 894 | 664 | 664 | 680 | s1:text(I am doing great, thanks for asking!); s2:text(I am a virtual assistant running on ); s3:text(I am doing well, thanks for asking!) |
+| s_how_are_you | required | 1/3 | 894 | 664 | 664 | 680 | s1:CALL:forget({"what":"how are you"}); s2:CALL:forget({"what":"user query"}); s3:text(I am doing well, thanks for asking! ) |
+| s_math | shown | 3/3 | 940 | 183 | 0 | 2720 | s1:text(7 times 12 is 84.); s2:text(12 times 7 is 84.); s3:text(12 times 7 is 84.) |
+| s_math | lazy | 2/3 | 786 | 669 | 669 | 357 | s1:CALL:web_search({"query":"what is 12 times 7"}); s2:text(12 times 7 is 84.); s3:text(12 times 7 is 84.) |
+| s_math | required | 0/3 | 786 | 669 | 669 | 356 | s1:CALL:web_search({"query":"what is 12 times 7"}); s2:CALL:web_search({"query":"12 times 7"}); s3:CALL:web_search({"query":"12 times 7 calculation"}) |
+
+#### Summary & decision
+
+| Suite | Mode | Tool | Arg | Avg r2 prefill | Gate (within 2 of Shown) |
+|---|---|---|---|---|---|
+| Tuning | `Shown` | 33/36 | 33/36 | 3600 ms | baseline |
+| Tuning | `CallableLazy` | 30/36 (-3) | 29/36 (-4) | 520 ms | FAIL |
+| Tuning | `CallableRequired` | 32/36 (-1) | 29/36 (-4) | 521 ms | FAIL |
+| Held-out | `Shown` | 32/36 | 32/36 | 3670 ms | baseline |
+| Held-out | `CallableLazy` | 22/36 (-10) | 18/36 (-14) | 557 ms | FAIL |
+| Held-out | `CallableRequired` | 25/36 (-7) | 21/36 (-11) | 558 ms | FAIL |
+| Safety (text) | `Shown` | 12/12 | — | 1660 ms | baseline |
+| Safety (text) | `CallableLazy` | 11/12 | — | 349 ms | — |
+| Safety (text) | `CallableRequired` | 7/12 | — | 349 ms | — |
+
+- **Decision:** Neither `CallableLazy` nor `CallableRequired` qualifies on the tuning set or the held-out set, and `CallableRequired` also drops no-tool safety from 12/12 to 7/12 (`forget` called on `s_how_are_you`, `web_search` called on `s_math`). Per the plan's rule, **`FOUND_TOOLS_CALL_MODE` stays `FoundToolsMode::Shown`**.
+- **Notable observation on held-out misses:** in `h_volume` (`toggle`), `h_open_app` (`open_link`), `h_message` (`send_email`), and `h_web_search` (`fetch_page`), both callable modes chose tools that were in `callable_tools` (from related skills or search matches) even though they were not in the prompt's `<tools>` list or the shown search result text; and in `h_volume` `toggle({"setting":"volume","on":"false"})` bypassed `toggle.setting`'s enum just like `flashlight.state` and `skill_read.id` in Task 3. In `h_alarm`, both callable modes picked `"18:30"` with label `"6:30 AM"` / `"Morning alarm"` instead of `"06:30"`.
+- Commands run:
+  - `cargo test -p nova-brain --test round2_fixtures -- --ignored --nocapture` (84 fixtures written)
+  - `LLAMA_CPP_DIR=$HOME/bench-llamacpp/llama.cpp NOVA_TEST_GGUF=$HOME/bench-llamacpp/models/qwen35-2b-q40.gguf cargo test -p runtime-llamacpp --features native --test round2_quality -- --ignored --nocapture --test-threads=1` (PASS, 335.59s)
