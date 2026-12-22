@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use nova_brain::turn::{LlmEngine, PhoneHost, TokenSink, TurnListener};
+use nova_ports::{LlmEngine, PhoneHost, TokenSink, TurnListener};
 use nova_store::{SpanRecord, TraceRecord};
 use nova_types::{LlmError, LlmRequest, ToolCall, ToolResult, TurnEvent};
 use serde_json::json;
@@ -415,7 +415,7 @@ impl PhoneHost for TracingHost<'_> {
         input: String,
         history: Vec<nova_types::ChatTurn>,
         max_facts_chars: i32,
-    ) -> nova_brain::turn::KnownContext {
+    ) -> nova_types::KnownContext {
         self.inner.known_context(input, history, max_facts_chars)
     }
 
@@ -632,8 +632,8 @@ mod tests {
             _input: String,
             _history: Vec<ChatTurn>,
             _max_facts_chars: i32,
-        ) -> nova_brain::turn::KnownContext {
-            nova_brain::turn::KnownContext::default()
+        ) -> nova_types::KnownContext {
+            nova_types::KnownContext::default()
         }
         fn run_step(&self, turn_id: i64, call: ToolCall, require_confirm: bool) -> ToolResult {
             self.steps

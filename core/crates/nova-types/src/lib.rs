@@ -265,3 +265,53 @@ pub struct MemoryRefusal {
     pub free_bytes: i64,
     pub message: String,
 }
+
+/// Memory facts, conversation summary, and unsummarised turns passed to a turn.
+#[derive(Debug, Clone, Default)]
+pub struct KnownContext {
+    pub facts: String,
+    pub summary: String,
+    pub unsummarised: Vec<ChatTurn>,
+}
+
+/// Failure returned by model download and verification operations.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DownloadError {
+    Http { message: String, retryable: bool },
+    Io(String),
+    Cancelled,
+}
+
+impl DownloadError {
+    pub fn message(&self) -> &str {
+        match self {
+            Self::Http { message, .. } => message,
+            Self::Io(message) => message,
+            Self::Cancelled => "Cancelled",
+        }
+    }
+
+    pub fn retryable(&self) -> bool {
+        match self {
+            Self::Http { retryable, .. } => *retryable,
+            Self::Io(_) => true,
+            Self::Cancelled => false,
+        }
+    }
+}
+
+impl From<std::io::Error> for DownloadError {
+    fn from(e: std::io::Error) -> Self {
+        Self::Io(e.to_string())
+    }
+}
+
+/// Parameters for downloading, verifying, and installing an LLM model file.
+pub struct LlmInstallRequest<'a> {
+    pub url: &'a str,
+    pub sha256: Option<&'a str>,
+    pub file_name: &'a str,
+    pub hf_token: Option<&'a str>,
+    pub part_path: &'a std::path::Path,
+    pub dest_dir: &'a std::path::Path,
+}

@@ -858,6 +858,7 @@ name = "nova-brain"
 version = "0.1.0"
 dependencies = [
  "nova-policy",
+ "nova-ports",
  "nova-types",
  "regex",
  "serde_json",
@@ -870,10 +871,18 @@ dependencies = [
  "nova-brain",
  "nova-net",
  "nova-policy",
+ "nova-ports",
  "nova-store",
  "nova-types",
  "serde_json",
  "uniffi",
+]
+
+[[package]]
+name = "nova-layers"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]
@@ -899,6 +908,13 @@ version = "0.1.0"
 dependencies = [
  "nova-types",
  "regex",
+]
+
+[[package]]
+name = "nova-ports"
+version = "0.1.0"
+dependencies = [
+ "nova-types",
 ]
 
 [[package]]

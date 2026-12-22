@@ -17,36 +17,7 @@ const BUFFER_SIZE: usize = 64 * 1024;
 static CONTENT_RANGE_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^\s*bytes\s+(\d+)-(\d+)/(\d+|\*)\s*$").expect("valid regex"));
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DownloadError {
-    Http { message: String, retryable: bool },
-    Io(String),
-    Cancelled,
-}
-
-impl DownloadError {
-    pub fn message(&self) -> &str {
-        match self {
-            Self::Http { message, .. } => message,
-            Self::Io(message) => message,
-            Self::Cancelled => "Cancelled",
-        }
-    }
-
-    pub fn retryable(&self) -> bool {
-        match self {
-            Self::Http { retryable, .. } => *retryable,
-            Self::Io(_) => true,
-            Self::Cancelled => false,
-        }
-    }
-}
-
-impl From<std::io::Error> for DownloadError {
-    fn from(e: std::io::Error) -> Self {
-        Self::Io(e.to_string())
-    }
-}
+pub use nova_types::DownloadError;
 
 pub fn validator_file(part: &Path) -> PathBuf {
     let mut os = part.as_os_str().to_os_string();

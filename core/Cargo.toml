@@ -3,10 +3,12 @@ resolver = "2"
 members = [
     "crates/nova-types",
     "crates/nova-policy",
+    "crates/nova-ports",
     "crates/nova-brain",
     "crates/nova-store",
     "crates/nova-net",
     "crates/nova-ffi",
+    "crates/nova-layers",
 ]
 
 [workspace.package]

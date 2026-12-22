@@ -4,9 +4,11 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 use nova_policy::{decide, taints_turn};
+pub use nova_ports::{LlmEngine, PhoneHost, TokenSink, TurnListener};
+pub use nova_types::KnownContext;
 use nova_types::{
-    AppSearchItem, ChatTurn, Decision, LlmError, LlmOptions, LlmRequest, LlmRole, LlmTurn, Skill,
-    ToolCall, ToolOutcome, ToolResult, ToolSpec, TurnAction, TurnContext, TurnEvent, TurnSource,
+    ChatTurn, Decision, LlmError, LlmOptions, LlmRequest, LlmRole, LlmTurn, Skill, ToolCall,
+    ToolOutcome, ToolSpec, TurnAction, TurnContext, TurnEvent, TurnSource,
 };
 use regex::Regex;
 
@@ -68,10 +70,6 @@ pub(crate) const NOT_MODEL_OUTPUT: &[&str] = &[
     "Stopped",
 ];
 
-pub trait TokenSink: Send + Sync {
-    fn on_chunk(&self, chunk: String);
-}
-
 #[derive(Default)]
 pub struct CollectSink(Mutex<String>);
 
@@ -100,44 +98,6 @@ impl TokenSink for CollectSink {
         };
         guard.push_str(&chunk);
     }
-}
-
-pub trait LlmEngine: Send + Sync {
-    fn await_switch(&self);
-    fn is_available(&self) -> bool;
-    fn is_ready(&self) -> bool;
-    fn request_reload(&self);
-    fn generate(&self, req: LlmRequest, sink: Arc<dyn TokenSink>) -> Result<(), LlmError>;
-    fn cancel(&self);
-}
-
-pub trait TurnListener: Send + Sync {
-    fn on_event(&self, event: TurnEvent);
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct KnownContext {
-    pub facts: String,
-    pub summary: String,
-    pub unsummarised: Vec<ChatTurn>,
-}
-
-pub trait PhoneHost: Send + Sync {
-    fn now_local(&self) -> String;
-    fn apps(&self) -> Vec<AppSearchItem>;
-    fn options(&self) -> LlmOptions;
-    fn model_id(&self) -> String;
-    fn known_context(
-        &self,
-        input: String,
-        history: Vec<ChatTurn>,
-        max_facts_chars: i32,
-    ) -> KnownContext;
-    fn run_step(&self, turn_id: i64, call: ToolCall, require_confirm: bool) -> ToolResult;
-    /// `is_error` is true when the screen task did not finish its goal.
-    fn run_screen_task(&self, turn_id: i64, app: String, goal: String) -> Option<ToolResult>;
-    fn after_turn(&self, input: String, history: Vec<ChatTurn>, max_turns: i32);
-    fn trace(&self, msg: String);
 }
 
 #[derive(Debug, Clone)]
@@ -1610,6 +1570,7 @@ fn join_tool_names(specs: &[ToolSpec]) -> String {
 mod tests {
     use super::*;
     use crate::tool_specs;
+    use nova_types::{AppSearchItem, ToolResult};
     use std::collections::VecDeque;
 
     struct ScriptedLlm {

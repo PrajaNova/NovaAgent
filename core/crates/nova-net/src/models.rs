@@ -29,14 +29,7 @@ pub struct VoiceInstallRequest<'a> {
     pub dest_dir: &'a Path,
 }
 
-pub struct LlmInstallRequest<'a> {
-    pub url: &'a str,
-    pub sha256: Option<&'a str>,
-    pub file_name: &'a str,
-    pub hf_token: Option<&'a str>,
-    pub part_path: &'a Path,
-    pub dest_dir: &'a Path,
-}
+pub use nova_types::LlmInstallRequest;
 
 pub fn install_voice_model(
     fetcher: &ResumableFetch,

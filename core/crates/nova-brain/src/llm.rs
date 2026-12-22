@@ -2,9 +2,9 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
+use nova_ports::{LlmEngine, TokenSink};
+pub use nova_ports::{ModelEngine, SlotHost};
 use nova_types::{EvictReason, LlmError, LlmRequest, MemoryRefusal, ModelMemorySpec, SlotState};
-
-use crate::turn::{LlmEngine, TokenSink};
 
 pub const DEFAULT_LOAD_FACTOR: f64 = 1.5;
 pub const ESTIMATE_CONTEXT: i32 = 2_048;
@@ -78,36 +78,6 @@ pub fn likely_too_big(model: &ModelMemorySpec, size_bytes: i64, total_bytes: i64
     below_min_ram(model, total_bytes)
         || (memory_need(model, size_bytes, ESTIMATE_CONTEXT, false) as f64)
             > (total_bytes as f64 * 0.5)
-}
-
-/// Host engine operations (implemented by `LiteRtLlm` on Android).
-pub trait ModelEngine: Send + Sync {
-    fn is_loaded(&self) -> bool;
-    fn backend(&self) -> String;
-    fn needs_reload(&self) -> bool;
-    fn load(&self, path: String, vision: bool) -> Result<(), LlmError>;
-    fn generate(
-        &self,
-        gen_id: u64,
-        req: LlmRequest,
-        sink: Arc<dyn TokenSink>,
-    ) -> Result<(), LlmError>;
-    fn cancel_generation(&self, gen_id: u64);
-    fn unload(&self);
-    fn await_closed(&self);
-}
-
-/// Host callbacks for file lookup, memory gate, lifecycle hooks, and timer scheduling.
-pub trait SlotHost: Send + Sync {
-    fn model_file(&self) -> Result<Option<String>, LlmError>;
-    fn gate(&self, path: String, vision: bool) -> Result<(), LlmError>;
-    fn on_loaded(&self, path: String, vision: bool);
-    fn after_first_reply(&self, path: String, vision: bool);
-    fn on_state_changed(&self, state: SlotState);
-    fn on_switching_changed(&self, switching: u32);
-    fn schedule_unload(&self, delay_ms: u64, token: u64);
-    fn cancel_unload(&self);
-    fn set_parked(&self, _parked: bool) {}
 }
 
 struct GenerationEntry {

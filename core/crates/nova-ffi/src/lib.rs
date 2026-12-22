@@ -618,7 +618,7 @@ impl Core {
         apps: Vec<AppSearchItem>,
         slot: Arc<ModelSlot>,
     ) -> Option<Vec<String>> {
-        use nova_brain::turn::LlmEngine;
+        use nova_ports::LlmEngine;
         let sk: Vec<nova_types::Skill> = skills.into_iter().map(Into::into).collect();
         let app_items: Vec<nova_types::AppSearchItem> = apps.into_iter().map(Into::into).collect();
         let req = nova_brain::router::request(&sk, None, &[], &input);
@@ -629,11 +629,8 @@ impl Core {
             return None;
         }
         let sink = Arc::new(nova_brain::turn::CollectSink::default());
-        llm.generate(
-            req,
-            Arc::clone(&sink) as Arc<dyn nova_brain::turn::TokenSink>,
-        )
-        .ok()?;
+        llm.generate(req, Arc::clone(&sink) as Arc<dyn nova_ports::TokenSink>)
+            .ok()?;
         let raw = sink.take();
         nova_brain::router::parse(&raw, &sk, &app_items)
             .map(|r| nova_brain::router::apply_named_app(r, &input, &sk, &app_items))
@@ -983,7 +980,7 @@ pub struct KnownContext {
     pub unsummarised: Vec<ChatTurn>,
 }
 
-impl From<KnownContext> for nova_brain::turn::KnownContext {
+impl From<KnownContext> for nova_types::KnownContext {
     fn from(v: KnownContext) -> Self {
         Self {
             facts: v.facts,
@@ -1018,6 +1015,8 @@ impl From<TurnConfig> for nova_brain::turn::TurnConfig {
     }
 }
 
+// UniFFI requires `with_foreign` traits to be declared in this crate with FFI types;
+// the adapters below forward them directly to the corresponding `nova_ports` traits.
 #[uniffi::export(with_foreign)]
 pub trait TokenSink: Send + Sync {
     fn on_chunk(&self, chunk: String);
@@ -1076,7 +1075,7 @@ pub trait PhoneHost: Send + Sync {
     fn trace(&self, msg: String);
 }
 
-struct SinkAdapter(Arc<dyn nova_brain::turn::TokenSink>);
+struct SinkAdapter(Arc<dyn nova_ports::TokenSink>);
 
 impl TokenSink for SinkAdapter {
     fn on_chunk(&self, chunk: String) {
@@ -1086,7 +1085,7 @@ impl TokenSink for SinkAdapter {
 
 struct FfiSinkAdapter(Arc<dyn TokenSink>);
 
-impl nova_brain::turn::TokenSink for FfiSinkAdapter {
+impl nova_ports::TokenSink for FfiSinkAdapter {
     fn on_chunk(&self, chunk: String) {
         self.0.on_chunk(chunk);
     }
@@ -1094,7 +1093,7 @@ impl nova_brain::turn::TokenSink for FfiSinkAdapter {
 
 struct EngineAdapter(Arc<dyn ModelEngine>);
 
-impl nova_brain::llm::ModelEngine for EngineAdapter {
+impl nova_ports::ModelEngine for EngineAdapter {
     fn is_loaded(&self) -> bool {
         self.0.is_loaded()
     }
@@ -1111,7 +1110,7 @@ impl nova_brain::llm::ModelEngine for EngineAdapter {
         &self,
         gen_id: u64,
         req: nova_types::LlmRequest,
-        sink: Arc<dyn nova_brain::turn::TokenSink>,
+        sink: Arc<dyn nova_ports::TokenSink>,
     ) -> Result<(), nova_types::LlmError> {
         self.0
             .generate(gen_id, req.into(), Arc::new(SinkAdapter(sink)))
@@ -1130,7 +1129,7 @@ impl nova_brain::llm::ModelEngine for EngineAdapter {
 
 struct SlotHostAdapter(Arc<dyn SlotHost>);
 
-impl nova_brain::llm::SlotHost for SlotHostAdapter {
+impl nova_ports::SlotHost for SlotHostAdapter {
     fn model_file(&self) -> Result<Option<String>, nova_types::LlmError> {
         self.0.model_file().map_err(Into::into)
     }
@@ -1162,7 +1161,7 @@ impl nova_brain::llm::SlotHost for SlotHostAdapter {
 
 struct HostAdapter(Arc<dyn PhoneHost>);
 
-impl nova_brain::turn::PhoneHost for HostAdapter {
+impl nova_ports::PhoneHost for HostAdapter {
     fn now_local(&self) -> String {
         self.0.now_local()
     }
@@ -1180,7 +1179,7 @@ impl nova_brain::turn::PhoneHost for HostAdapter {
         input: String,
         history: Vec<nova_types::ChatTurn>,
         max_facts_chars: i32,
-    ) -> nova_brain::turn::KnownContext {
+    ) -> nova_types::KnownContext {
         self.0
             .known_context(
                 input,
@@ -1221,7 +1220,7 @@ impl nova_brain::turn::PhoneHost for HostAdapter {
 
 struct ListenerAdapter(Arc<dyn TurnListener>);
 
-impl nova_brain::turn::TurnListener for ListenerAdapter {
+impl nova_ports::TurnListener for ListenerAdapter {
     fn on_event(&self, event: nova_types::TurnEvent) {
         self.0.on_event(event.into());
     }
@@ -1390,10 +1389,10 @@ impl TurnBrain {
         handle: Arc<TurnHandle>,
         traces: Option<Arc<TracesStore>>,
     ) {
-        use nova_brain::turn::PhoneHost as _;
+        use nova_ports::PhoneHost as _;
 
         let host_adapter = HostAdapter(host);
-        let listener_adapter: Arc<dyn nova_brain::turn::TurnListener> =
+        let listener_adapter: Arc<dyn nova_ports::TurnListener> =
             Arc::new(ListenerAdapter(listener));
         let mut brain_config: nova_brain::turn::TurnConfig = config.into();
         brain_config.source = source.into();
@@ -1451,7 +1450,7 @@ impl TurnBrain {
             inner: &host_adapter,
             rec: &rec,
         };
-        let tracing_listener: Arc<dyn nova_brain::turn::TurnListener> =
+        let tracing_listener: Arc<dyn nova_ports::TurnListener> =
             Arc::new(trace::TracingListener {
                 inner: listener_adapter,
                 rec: Arc::clone(&rec),
@@ -1517,7 +1516,7 @@ impl HostedLlmEngine {
     }
 }
 
-impl nova_brain::turn::LlmEngine for HostedLlmEngine {
+impl nova_ports::LlmEngine for HostedLlmEngine {
     fn await_switch(&self) {}
 
     fn is_available(&self) -> bool {
@@ -1533,7 +1532,7 @@ impl nova_brain::turn::LlmEngine for HostedLlmEngine {
     fn generate(
         &self,
         mut req: nova_types::LlmRequest,
-        sink: Arc<dyn nova_brain::turn::TokenSink>,
+        sink: Arc<dyn nova_ports::TokenSink>,
     ) -> Result<(), nova_types::LlmError> {
         req.system = req.system.map(|s| {
             s.replace(

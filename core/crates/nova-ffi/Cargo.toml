@@ -17,6 +17,7 @@ bindgen-cli = ["uniffi/cli"]
 [dependencies]
 nova-types = { path = "../nova-types" }
 nova-policy = { path = "../nova-policy" }
+nova-ports = { path = "../nova-ports" }
 nova-brain = { path = "../nova-brain" }
 nova-store = { path = "../nova-store" }
 nova-net = { path = "../nova-net" }
