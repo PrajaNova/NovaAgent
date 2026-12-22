@@ -3,6 +3,67 @@ use nova_types::{Skill, ToolSpec};
 pub const MAX_HITS: usize = 5;
 pub const NO_MATCH: &str = "No tool matches. Answer without a tool.";
 
+const KEYWORDS: &[(&str, &[&str])] = &[
+    ("open_app", &["launch", "start", "run", "switch"]),
+    ("use_app", &["tap", "type", "scroll", "operate"]),
+    ("phone_call", &["ring", "dial", "voice", "telephone"]),
+    ("message", &["text", "sms", "dm", "reply"]),
+    ("send_email", &["mail", "compose", "inbox", "gmail"]),
+    ("set_alarm", &["wake", "morning", "alarm", "clock"]),
+    ("set_timer", &["countdown", "stopwatch", "minute", "cook"]),
+    ("add_event", &["book", "invite", "appointment", "meeting"]),
+    (
+        "read_calendar",
+        &["schedule", "agenda", "meeting", "appointment"],
+    ),
+    ("web_search", &["google", "lookup", "internet", "online"]),
+    ("navigate", &["directions", "maps", "route", "nearby"]),
+    ("open_link", &["url", "browser", "hyperlink", "web"]),
+    ("media", &["music", "song", "audio", "playback"]),
+    (
+        "open_settings",
+        &["preferences", "config", "menu", "options"],
+    ),
+    ("flashlight", &["torch", "light", "dark", "lamp"]),
+    ("display_sound", &["bright", "dim", "loud", "quiet"]),
+    ("note", &["jot", "memo", "write", "scratchpad"]),
+    ("list_notes", &["memos", "saved", "notes", "browse"]),
+    ("delete_note", &["remove", "erase", "trash", "clear"]),
+    ("forget", &["erase", "memory", "unremember", "drop"]),
+    ("remind", &["remember", "remind", "later", "nudge"]),
+    ("schedule_task", &["repeat", "routine", "daily", "automate"]),
+    ("find_files", &["locate", "browse", "gallery", "downloads"]),
+    ("delete_files", &["remove", "trash", "cleanup", "erase"]),
+    ("create_file", &["export", "generate", "pdf", "document"]),
+    ("open_file", &["view", "preview", "launch", "show"]),
+    ("read_file", &["inspect", "cat", "contents", "document"]),
+    ("device_info", &["battery", "charge", "storage", "status"]),
+    ("toggle", &["wifi", "bluetooth", "silent", "switch"]),
+    (
+        "read_notifications",
+        &["alerts", "missed", "unread", "inbox"],
+    ),
+    (
+        "reply_notification",
+        &["respond", "answer", "quick", "alert"],
+    ),
+    ("compare_routes", &["commute", "traffic", "transit", "eta"]),
+    ("fetch_page", &["scrape", "article", "webpage", "read"]),
+    ("read_screen", &["inspect", "visible", "ui", "buttons"]),
+    ("screen_confirm", &["approve", "permission", "allow", "tap"]),
+    ("search_youtube", &["video", "watch", "channel", "clip"]),
+    ("play_youtube", &["watch", "stream", "video", "start"]),
+    (
+        "read_whatsapp_chat",
+        &["whatsapp", "history", "unread", "chat"],
+    ),
+    ("send_whatsapp", &["whatsapp", "ping", "chat", "text"]),
+    (
+        "skill_read",
+        &["guide", "steps", "instructions", "playbook"],
+    ),
+];
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchHit {
     pub name: String,
@@ -84,7 +145,12 @@ pub fn search(query: &str, specs: &[ToolSpec], skills: &[Skill]) -> SearchResult
         if spec.name == "search_tools" {
             continue;
         }
-        let name_toks = tokenize(&spec.name);
+        let mut name_toks = tokenize(&spec.name);
+        if let Some((_, words)) = KEYWORDS.iter().find(|(name, _)| *name == spec.name) {
+            for word in *words {
+                name_toks.extend(tokenize(word));
+            }
+        }
         let desc_toks = tokenize(&spec.description);
         let score = score_entry(&q_tokens, &name_toks, &desc_toks);
         if score > 0 {
@@ -297,5 +363,58 @@ mod tests {
         let res = search("widget", &specs, &[]);
         let names: Vec<&str> = res.hits.iter().map(|h| h.name.as_str()).collect();
         assert_eq!(names, vec!["alpha", "beta"]);
+    }
+
+    #[test]
+    fn every_tool_has_keywords() {
+        let specs = all_specs();
+        let spec_names: HashSet<&str> = specs
+            .iter()
+            .map(|s| s.name.as_str())
+            .filter(|n| *n != "search_tools")
+            .collect();
+        let kw_names: HashSet<&str> = KEYWORDS.iter().map(|(name, _)| *name).collect();
+        assert_eq!(
+            kw_names.len(),
+            KEYWORDS.len(),
+            "duplicate entries in KEYWORDS"
+        );
+        assert_eq!(
+            kw_names, spec_names,
+            "KEYWORDS must cover every all_specs() tool except search_tools"
+        );
+        for (name, words) in KEYWORDS {
+            assert!(
+                (2..=6).contains(&words.len()),
+                "{name} should have 2-6 keywords, got {}",
+                words.len()
+            );
+            for w in *words {
+                assert!(
+                    !w.is_empty() && w.chars().all(|c| c.is_ascii_lowercase()),
+                    "{name}: keyword {w:?} must be a single lowercase word"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn everyday_words_find_tools() {
+        let specs = all_specs();
+        let cases = [
+            ("wake me up at 7", "set_alarm"),
+            ("turn on the torch", "flashlight"),
+            ("what's on my schedule today", "read_calendar"),
+            ("text my brother", "message"),
+            ("ring mom", "phone_call"),
+        ];
+        for (query, expected) in cases {
+            let res = search(query, &specs, &[]);
+            let names: Vec<&str> = res.hits.iter().map(|h| h.name.as_str()).collect();
+            assert!(
+                names.contains(&expected),
+                "query {query:?}: expected {expected} in {names:?}"
+            );
+        }
     }
 }
