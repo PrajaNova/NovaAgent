@@ -19,7 +19,6 @@ fn take_err(err: *mut c_char, fallback: &str) -> String {
     take_c_string(err).unwrap_or_else(|| fallback.to_string())
 }
 
-#[allow(dead_code)]
 pub(crate) struct NativeChat {
     ptr: *mut ffi::nova_chat,
 }
@@ -27,7 +26,6 @@ pub(crate) struct NativeChat {
 // Safety: accessed only under LlamaRuntime's Mutex.
 unsafe impl Send for NativeChat {}
 
-#[allow(dead_code)]
 impl NativeChat {
     pub(crate) fn new(model: *const ffi::llama_model) -> Result<Self, String> {
         let mut err: *mut c_char = ptr::null_mut();
@@ -50,7 +48,6 @@ impl Drop for NativeChat {
     }
 }
 
-#[allow(dead_code)]
 pub(crate) struct NativeTurn {
     ptr: *mut ffi::nova_turn,
 }
@@ -58,7 +55,6 @@ pub(crate) struct NativeTurn {
 // Safety: accessed only under LlamaRuntime's Mutex.
 unsafe impl Send for NativeTurn {}
 
-#[allow(dead_code)]
 impl NativeTurn {
     pub(crate) fn begin(
         chat: &NativeChat,
@@ -74,7 +70,8 @@ impl NativeTurn {
             seed: ffi::LLAMA_DEFAULT_SEED,
         };
         let mut err: *mut c_char = ptr::null_mut();
-        let ptr = unsafe { ffi::nova_turn_begin(chat.ptr, model, c_req.as_ptr(), sampling, &mut err) };
+        let ptr =
+            unsafe { ffi::nova_turn_begin(chat.ptr, model, c_req.as_ptr(), sampling, &mut err) };
         if ptr.is_null() {
             return Err(take_err(err, "nova_turn_begin failed"));
         }
@@ -198,11 +195,20 @@ mod tests {
     fn native_prompt_uses_gguf_template_and_tools() {
         let model = TestModel::load_from_env();
         let chat = NativeChat::new(model.0).expect("init chat");
-        let (_turn, start) = NativeTurn::begin(&chat, model.0, &hi_timer_req_json(), &greedy_sampler())
-            .expect("begin turn");
-        assert!(start.prompt.contains("<|im_start|>system"), "{}", start.prompt);
+        let (_turn, start) =
+            NativeTurn::begin(&chat, model.0, &hi_timer_req_json(), &greedy_sampler())
+                .expect("begin turn");
+        assert!(
+            start.prompt.contains("<|im_start|>system"),
+            "{}",
+            start.prompt
+        );
         assert!(start.prompt.contains("set_timer"), "{}", start.prompt);
-        assert!(start.prompt.contains("<|im_start|>user\nhi"), "{}", start.prompt);
+        assert!(
+            start.prompt.contains("<|im_start|>user\nhi"),
+            "{}",
+            start.prompt
+        );
         let idx = start
             .prompt
             .rfind("<|im_start|>assistant\n")

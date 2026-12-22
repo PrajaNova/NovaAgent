@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use nova_ports::{GenOptions, LoadOptions, ModelRuntime, RuntimeInfo, TokenSink};
-use nova_types::LlmError;
+use nova_types::{LlmError, LlmRequest};
 
 mod backend;
 #[cfg(feature = "native")]
@@ -22,11 +22,13 @@ pub(crate) mod ffi {
 mod log;
 #[cfg(feature = "native")]
 mod real;
+mod reply_stream;
 mod request_json;
 mod stream;
 mod wire;
 
 use backend::{Backend, SamplerConfig};
+use reply_stream::ReplyStream;
 use stream::{StopFilter, Utf8Decoder};
 
 #[cfg(not(feature = "native"))]
@@ -69,9 +71,27 @@ impl Backend for StubBackend {
         Err(LlmError::NotDownloaded)
     }
 
-    fn sample(&mut self, _sampler: &SamplerConfig) -> Result<Option<backend::TokenId>, LlmError> {
+    fn begin_turn(
+        &mut self,
+        _request_json: &str,
+        _sampler: &SamplerConfig,
+    ) -> Result<backend::TurnStart, LlmError> {
         Err(LlmError::NotDownloaded)
     }
+
+    fn sample(&mut self) -> Result<Option<backend::TokenId>, LlmError> {
+        Err(LlmError::NotDownloaded)
+    }
+
+    fn feed(&mut self, _text: &str) -> Result<backend::ParsedMsg, LlmError> {
+        Err(LlmError::NotDownloaded)
+    }
+
+    fn finish_turn(&mut self) -> Result<backend::ParsedMsg, LlmError> {
+        Err(LlmError::NotDownloaded)
+    }
+
+    fn end_turn(&mut self) {}
 
     fn decode_step(&mut self, _token: backend::TokenId) -> Result<(), LlmError> {
         Err(LlmError::NotDownloaded)
@@ -237,7 +257,7 @@ impl ModelRuntime for LlamaRuntime {
     fn generate(
         &self,
         gen_id: u64,
-        prompt: &str,
+        req: &LlmRequest,
         opts: GenOptions,
         sink: Arc<dyn TokenSink>,
     ) -> Result<(), LlmError> {
@@ -249,11 +269,6 @@ impl ModelRuntime for LlamaRuntime {
 
         let verbose = log::verbose();
         let mut raw_output = verbose.then(String::new);
-        if verbose {
-            for line in log::chunk_for_log("prompt", prompt) {
-                log::dbg(&line);
-            }
-        }
 
         self.begin_gen(gen_id);
         struct GenGuard<'a> {
@@ -273,11 +288,33 @@ impl ModelRuntime for LlamaRuntime {
         let mut decode_start: Option<Instant> = None;
         let mut generated: u32 = 0;
         let mut stop_reason = "error";
-        let mut prefilled = false;
+        let mut turn_started = false;
 
         let result = (|| -> Result<(), LlmError> {
+            let request_json = request_json::to_chat_json(req).to_string();
+            let sampler = SamplerConfig {
+                temperature: opts.temperature,
+                top_k: opts.top_k,
+                top_p: opts.top_p,
+            };
+            let start = backend.begin_turn(&request_json, &sampler)?;
+            turn_started = true;
+
+            if verbose {
+                for line in log::chunk_for_log("prompt", &start.prompt) {
+                    log::dbg(&line);
+                }
+            }
+
+            let mut stops = opts.stop;
+            for s in start.stops {
+                if !s.is_empty() && !stops.contains(&s) {
+                    stops.push(s);
+                }
+            }
+
             let ctx_size = backend.context_size() as usize;
-            let prompt_tokens = backend.tokenize(prompt)?;
+            let prompt_tokens = backend.tokenize(&start.prompt)?;
             prompt_len = prompt_tokens.len();
             if prompt_tokens.is_empty() {
                 return Err(gen_err("prompt tokenized to 0 tokens"));
@@ -296,28 +333,38 @@ impl ModelRuntime for LlamaRuntime {
             }
 
             backend.prefill(&prompt_tokens)?;
-            prefilled = true;
             prefill_ms = gen_start.elapsed().as_millis();
             decode_start = Some(Instant::now());
 
-            let sampler = SamplerConfig {
-                temperature: opts.temperature,
-                top_k: opts.top_k,
-                top_p: opts.top_p,
-            };
             let mut utf8 = Utf8Decoder::default();
-            let mut stop_filter = StopFilter::new(opts.stop);
+            let mut stop_filter = StopFilter::new(stops);
+            let mut reply_stream = ReplyStream::default();
             let mut pos = prompt_tokens.len();
             let mut hit_stop = false;
             let mut cancelled = false;
             let mut hit_eos = false;
+
+            let feed_and_emit = |text: &str,
+                                 backend: &mut Box<dyn Backend>,
+                                 reply_stream: &mut ReplyStream|
+             -> Result<(), LlmError> {
+                if text.is_empty() {
+                    return Ok(());
+                }
+                let msg = backend.feed(text)?;
+                let out = reply_stream.update(&msg);
+                if !out.is_empty() {
+                    sink.on_chunk(out);
+                }
+                Ok(())
+            };
 
             while generated < opts.max_tokens {
                 if self.is_cancelled(gen_id) {
                     cancelled = true;
                     break;
                 }
-                let Some(token) = backend.sample(&sampler)? else {
+                let Some(token) = backend.sample()? else {
                     hit_eos = true;
                     break;
                 };
@@ -327,9 +374,7 @@ impl ModelRuntime for LlamaRuntime {
                     buf.push_str(&decoded);
                 }
                 let (emit, stopped) = stop_filter.push(&decoded);
-                if !emit.is_empty() {
-                    sink.on_chunk(emit);
-                }
+                feed_and_emit(&emit, &mut backend, &mut reply_stream)?;
                 if stopped {
                     hit_stop = true;
                     break;
@@ -346,26 +391,31 @@ impl ModelRuntime for LlamaRuntime {
                 pos += 1;
             }
 
-            if !hit_stop && !cancelled {
+            if !cancelled {
                 if self.is_cancelled(gen_id) {
                     cancelled = true;
                 } else {
-                    let tail_utf8 = utf8.finish();
-                    if let Some(buf) = raw_output.as_mut() {
-                        buf.push_str(&tail_utf8);
+                    if !hit_stop {
+                        let tail_utf8 = utf8.finish();
+                        if let Some(buf) = raw_output.as_mut() {
+                            buf.push_str(&tail_utf8);
+                        }
+                        let (emit, stopped) = stop_filter.push(&tail_utf8);
+                        feed_and_emit(&emit, &mut backend, &mut reply_stream)?;
+                        if stopped {
+                            hit_stop = true;
+                        } else if self.is_cancelled(gen_id) {
+                            cancelled = true;
+                        } else {
+                            let rem = stop_filter.finish();
+                            feed_and_emit(&rem, &mut backend, &mut reply_stream)?;
+                        }
                     }
-                    let (emit, stopped) = stop_filter.push(&tail_utf8);
-                    if !emit.is_empty() {
-                        sink.on_chunk(emit);
-                    }
-                    if stopped {
-                        hit_stop = true;
-                    } else if self.is_cancelled(gen_id) {
-                        cancelled = true;
-                    } else {
-                        let rem = stop_filter.finish();
-                        if !rem.is_empty() {
-                            sink.on_chunk(rem);
+                    if !cancelled {
+                        let final_msg = backend.finish_turn()?;
+                        let out = reply_stream.finish(&final_msg)?;
+                        if !out.is_empty() {
+                            sink.on_chunk(out);
                         }
                     }
                 }
@@ -382,6 +432,10 @@ impl ModelRuntime for LlamaRuntime {
             };
             Ok(())
         })();
+
+        if turn_started {
+            backend.end_turn();
+        }
 
         let decode_ms = if let Some(ds) = decode_start {
             ds.elapsed().as_millis()
@@ -405,9 +459,6 @@ impl ModelRuntime for LlamaRuntime {
             }
         }
 
-        if prefilled {
-            backend.reset_sampler();
-        }
         result
     }
 
@@ -428,7 +479,7 @@ impl ModelRuntime for LlamaRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use backend::TokenId;
+    use backend::{ParsedCall, ParsedMsg, TokenId, TurnStart};
     use std::collections::VecDeque;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -486,8 +537,15 @@ mod tests {
         cursor: usize,
         decode_calls: Arc<AtomicUsize>,
         prefill_calls: Arc<AtomicUsize>,
+        begin_turn_calls: Arc<AtomicUsize>,
+        end_turn_calls: Arc<AtomicUsize>,
         freed: Arc<AtomicBool>,
         queued_runs: VecDeque<Vec<Vec<u8>>>,
+        template_stops: Vec<String>,
+        begin_turn_err: Option<LlmError>,
+        fed_text: String,
+        feed_queue: VecDeque<ParsedMsg>,
+        finish_queue: VecDeque<Result<ParsedMsg, LlmError>>,
     }
 
     impl Default for FakeBackend {
@@ -504,8 +562,15 @@ mod tests {
                 cursor: 0,
                 decode_calls: Arc::new(AtomicUsize::new(0)),
                 prefill_calls: Arc::new(AtomicUsize::new(0)),
+                begin_turn_calls: Arc::new(AtomicUsize::new(0)),
+                end_turn_calls: Arc::new(AtomicUsize::new(0)),
                 freed: Arc::new(AtomicBool::new(false)),
                 queued_runs: VecDeque::new(),
+                template_stops: Vec::new(),
+                begin_turn_err: None,
+                fed_text: String::new(),
+                feed_queue: VecDeque::new(),
+                finish_queue: VecDeque::new(),
             }
         }
     }
@@ -568,13 +633,55 @@ mod tests {
             Ok(())
         }
 
-        fn sample(&mut self, _sampler: &SamplerConfig) -> Result<Option<TokenId>, LlmError> {
+        fn begin_turn(
+            &mut self,
+            _request_json: &str,
+            _sampler: &SamplerConfig,
+        ) -> Result<TurnStart, LlmError> {
+            self.begin_turn_calls.fetch_add(1, Ordering::SeqCst);
+            if let Some(err) = self.begin_turn_err.take() {
+                return Err(err);
+            }
+            self.fed_text.clear();
+            Ok(TurnStart {
+                prompt: "rendered prompt".into(),
+                stops: self.template_stops.clone(),
+            })
+        }
+
+        fn sample(&mut self) -> Result<Option<TokenId>, LlmError> {
             if self.cursor >= self.pieces.len() {
                 return Ok(None);
             }
             let id = self.cursor as TokenId;
             self.cursor += 1;
             Ok(Some(id))
+        }
+
+        fn feed(&mut self, text: &str) -> Result<ParsedMsg, LlmError> {
+            self.fed_text.push_str(text);
+            if let Some(msg) = self.feed_queue.pop_front() {
+                return Ok(msg);
+            }
+            Ok(ParsedMsg {
+                content: self.fed_text.clone(),
+                ..Default::default()
+            })
+        }
+
+        fn finish_turn(&mut self) -> Result<ParsedMsg, LlmError> {
+            if let Some(res) = self.finish_queue.pop_front() {
+                return res;
+            }
+            Ok(ParsedMsg {
+                content: self.fed_text.clone(),
+                ..Default::default()
+            })
+        }
+
+        fn end_turn(&mut self) {
+            self.end_turn_calls.fetch_add(1, Ordering::SeqCst);
+            self.fed_text.clear();
         }
 
         fn decode_step(&mut self, _token: TokenId) -> Result<(), LlmError> {
@@ -611,6 +718,205 @@ mod tests {
         }
     }
 
+    fn text_req(user: &str) -> LlmRequest {
+        LlmRequest {
+            system: None,
+            history: vec![],
+            user: user.into(),
+            max_tokens: 128,
+            stop: vec![],
+            temperature: 0.0,
+            tools: vec![],
+            user_tool: None,
+            images: vec![],
+            thinking_tokens: 0,
+        }
+    }
+
+    #[test]
+    fn tool_call_is_emitted_in_wire_form() {
+        let mut fake = FakeBackend::default();
+        fake.finish_queue.push_back(Ok(ParsedMsg {
+            content: String::new(),
+            reasoning: String::new(),
+            tool_calls: vec![ParsedCall {
+                name: "set_timer".into(),
+                arguments: r#"{"seconds":60}"#.into(),
+            }],
+        }));
+        let rt = LlamaRuntime::with_backend(Box::new(fake));
+        rt.load("model.gguf", load_opts(16, true)).unwrap();
+        let sink = Arc::new(CollectSink::new());
+        rt.generate(1, &text_req("timer"), gen_opts(10, vec![]), sink.clone())
+            .unwrap();
+        assert_eq!(
+            sink.joined(),
+            wire::call_to_wire("set_timer", r#"{"seconds":60}"#).unwrap()
+        );
+    }
+
+    #[test]
+    fn reasoning_is_wrapped_in_think_tags() {
+        let mut fake = FakeBackend {
+            pieces: vec![b"a".to_vec(), b"b".to_vec()],
+            ..Default::default()
+        };
+        fake.feed_queue.push_back(ParsedMsg {
+            reasoning: "plan".into(),
+            ..Default::default()
+        });
+        fake.feed_queue.push_back(ParsedMsg {
+            reasoning: "plan".into(),
+            content: "Hi".into(),
+            ..Default::default()
+        });
+        fake.finish_queue.push_back(Ok(ParsedMsg {
+            reasoning: "plan".into(),
+            content: "Hi".into(),
+            ..Default::default()
+        }));
+        let rt = LlamaRuntime::with_backend(Box::new(fake));
+        rt.load("model.gguf", load_opts(16, true)).unwrap();
+        let sink = Arc::new(CollectSink::new());
+        rt.generate(1, &text_req("hi"), gen_opts(10, vec![]), sink.clone())
+            .unwrap();
+        assert_eq!(sink.joined(), "<think>\nplan\n</think>\n\nHi");
+    }
+
+    #[test]
+    fn retracted_content_is_not_repeated() {
+        let mut fake = FakeBackend {
+            pieces: vec![b"a".to_vec(), b"b".to_vec()],
+            ..Default::default()
+        };
+        fake.feed_queue.push_back(ParsedMsg {
+            content: "Hel".into(),
+            ..Default::default()
+        });
+        fake.feed_queue.push_back(ParsedMsg {
+            content: "He".into(),
+            ..Default::default()
+        });
+        fake.finish_queue.push_back(Ok(ParsedMsg {
+            content: "Hello".into(),
+            ..Default::default()
+        }));
+        let rt = LlamaRuntime::with_backend(Box::new(fake));
+        rt.load("model.gguf", load_opts(16, true)).unwrap();
+        let sink = Arc::new(CollectSink::new());
+        rt.generate(1, &text_req("hi"), gen_opts(10, vec![]), sink.clone())
+            .unwrap();
+        assert_eq!(sink.joined(), "Hello");
+    }
+
+    #[test]
+    fn bad_final_parse_is_tool_call_parse_error() {
+        let mut fake = FakeBackend {
+            pieces: vec![b"partial".to_vec()],
+            ..Default::default()
+        };
+        fake.feed_queue.push_back(ParsedMsg::default());
+        fake.finish_queue
+            .push_back(Err(LlmError::ToolCallParse { raw: "x".into() }));
+        let rt = LlamaRuntime::with_backend(Box::new(fake));
+        rt.load("model.gguf", load_opts(16, true)).unwrap();
+        let sink = Arc::new(CollectSink::new());
+        let err = rt
+            .generate(1, &text_req("hi"), gen_opts(10, vec![]), sink.clone())
+            .unwrap_err();
+        assert_eq!(err, LlmError::ToolCallParse { raw: "x".into() });
+        assert!(!sink.joined().contains("<tool_call>"));
+    }
+
+    #[test]
+    fn template_stops_are_used() {
+        let fake = FakeBackend {
+            template_stops: vec!["</s>".into()],
+            pieces: vec![b"ok ".to_vec(), b"</s>".to_vec(), b" x".to_vec()],
+            ..Default::default()
+        };
+        let rt = LlamaRuntime::with_backend(Box::new(fake));
+        rt.load("model.gguf", load_opts(16, true)).unwrap();
+        let sink = Arc::new(CollectSink::new());
+        rt.generate(1, &text_req("stop"), gen_opts(10, vec![]), sink.clone())
+            .unwrap();
+        assert_eq!(sink.joined(), "ok ");
+    }
+
+    #[test]
+    fn turn_is_ended_after_cancel_and_error() {
+        let begin_calls = Arc::new(AtomicUsize::new(0));
+        let end_calls = Arc::new(AtomicUsize::new(0));
+        let mut fake = FakeBackend {
+            ctx_size: 32,
+            begin_turn_calls: Arc::clone(&begin_calls),
+            end_turn_calls: Arc::clone(&end_calls),
+            ..Default::default()
+        };
+        fake.queued_runs
+            .push_back(vec![b"t1 ".to_vec(), b"t2 ".to_vec(), b"t3 ".to_vec()]);
+        fake.queued_runs.push_back(vec![b"bad".to_vec()]);
+        fake.queued_runs.push_back(vec![b"good".to_vec()]);
+        // First run cancels so finish_turn is skipped; second run pops Err; third run pops Ok.
+        fake.finish_queue
+            .push_back(Err(LlmError::ToolCallParse { raw: "bad".into() }));
+        fake.finish_queue.push_back(Ok(ParsedMsg {
+            content: "good".into(),
+            ..Default::default()
+        }));
+
+        let rt = Arc::new(LlamaRuntime::with_backend(Box::new(fake)));
+        rt.load("model.gguf", load_opts(32, true)).unwrap();
+
+        let rt_cb = Arc::clone(&rt);
+        let sink1 = Arc::new(CollectSink::with_callback(move |n| {
+            if n == 1 {
+                rt_cb.cancel(1);
+            }
+        }));
+        rt.generate(1, &text_req("one"), gen_opts(10, vec![]), sink1)
+            .unwrap();
+        assert!(end_calls.load(Ordering::SeqCst) >= begin_calls.load(Ordering::SeqCst));
+
+        let err = rt
+            .generate(
+                2,
+                &text_req("two"),
+                gen_opts(10, vec![]),
+                Arc::new(CollectSink::new()),
+            )
+            .unwrap_err();
+        assert_eq!(err, LlmError::ToolCallParse { raw: "bad".into() });
+        assert!(end_calls.load(Ordering::SeqCst) >= begin_calls.load(Ordering::SeqCst));
+
+        let sink3 = Arc::new(CollectSink::new());
+        rt.generate(3, &text_req("three"), gen_opts(10, vec![]), sink3.clone())
+            .unwrap();
+        assert_eq!(sink3.joined(), "good");
+    }
+
+    #[test]
+    fn begin_turn_error_is_returned_and_turn_not_left_open() {
+        let prefill_calls = Arc::new(AtomicUsize::new(0));
+        let fake = FakeBackend {
+            prefill_calls: Arc::clone(&prefill_calls),
+            begin_turn_err: Some(gen_err("bad template")),
+            ..Default::default()
+        };
+        let rt = LlamaRuntime::with_backend(Box::new(fake));
+        rt.load("model.gguf", load_opts(16, true)).unwrap();
+        let err = rt
+            .generate(
+                1,
+                &text_req("hi"),
+                gen_opts(10, vec![]),
+                Arc::new(CollectSink::new()),
+            )
+            .unwrap_err();
+        assert_eq!(err, gen_err("bad template"));
+        assert_eq!(prefill_calls.load(Ordering::SeqCst), 0);
+    }
+
     #[test]
     fn prompt_over_context_is_an_error() {
         let prefill_calls = Arc::new(AtomicUsize::new(0));
@@ -625,7 +931,7 @@ mod tests {
         rt.load("model.gguf", load_opts(8, true)).unwrap();
         let sink = Arc::new(CollectSink::new());
         let err = rt
-            .generate(1, "too long", gen_opts(4, vec![]), sink)
+            .generate(1, &text_req("too long"), gen_opts(4, vec![]), sink)
             .unwrap_err();
         assert_eq!(err, LlmError::ContextOverflow);
         assert_eq!(prefill_calls.load(Ordering::SeqCst), 0);
@@ -656,12 +962,12 @@ mod tests {
                 rt_for_cb.cancel(1);
             }
         }));
-        rt.generate(1, "first", gen_opts(10, vec![]), sink1.clone())
+        rt.generate(1, &text_req("first"), gen_opts(10, vec![]), sink1.clone())
             .unwrap();
         assert_eq!(sink1.joined(), "t1 t2 t3 ");
 
         let sink2 = Arc::new(CollectSink::new());
-        rt.generate(2, "second", gen_opts(10, vec![]), sink2.clone())
+        rt.generate(2, &text_req("second"), gen_opts(10, vec![]), sink2.clone())
             .unwrap();
         assert_eq!(sink2.joined(), "hello world");
     }
@@ -675,7 +981,7 @@ mod tests {
         let rt = LlamaRuntime::with_backend(Box::new(fake));
         rt.load("model.gguf", load_opts(16, true)).unwrap();
         let sink = Arc::new(CollectSink::new());
-        rt.generate(1, "emoji", gen_opts(10, vec![]), sink.clone())
+        rt.generate(1, &text_req("emoji"), gen_opts(10, vec![]), sink.clone())
             .unwrap();
         assert_eq!(sink.chunks(), vec!["😀".to_string()]);
     }
@@ -696,7 +1002,7 @@ mod tests {
         let sink = Arc::new(CollectSink::new());
         rt.generate(
             1,
-            "stop",
+            &text_req("stop"),
             gen_opts(10, vec!["</s>".to_string()]),
             sink.clone(),
         )
@@ -786,25 +1092,29 @@ mod tests {
 
     #[test]
     #[ignore = "requires NOVA_TEST_GGUF pointing to a local .gguf model"]
-    fn real_model_answers_hello() {
+    fn real_model_calls_timer_tool() {
         let path = std::env::var("NOVA_TEST_GGUF")
             .expect("set NOVA_TEST_GGUF to a local .gguf model path");
         let rt = LlamaRuntime::new();
-        rt.load(&path, load_opts(512, true))
+        rt.load(&path, load_opts(2048, true))
             .expect("load real model on CPU");
         let info = rt.info().expect("runtime info");
         assert_eq!(info.backend, "CPU");
         let sink = Arc::new(CollectSink::new());
-        let prompt = "<|im_start|>user\nSay hello in one short sentence.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n";
-        rt.generate(
-            1,
-            prompt,
-            gen_opts(16, vec!["<|im_end|>".into(), "<|endoftext|>".into()]),
-            sink.clone(),
-        )
-        .expect("generate hello");
+        let mut req = text_req("Set a timer for 60 seconds.");
+        req.tools = vec![request_json::tests::set_timer_spec()];
+        rt.generate(1, &req, gen_opts(256, vec![]), sink.clone())
+            .expect("generate timer tool call");
         let answer = sink.joined();
-        println!("REAL_MODEL_ANSWER={answer:?}");
-        assert!(!answer.trim().is_empty(), "expected non-empty reply");
+        println!("REAL_MODEL_TIMER={answer:?}");
+        let start = answer
+            .find("<tool_call>\n")
+            .expect("expected <tool_call> in reply");
+        let end = answer[start..]
+            .find("\n</tool_call>")
+            .expect("expected </tool_call> in reply");
+        let body = &answer[start + "<tool_call>\n".len()..start + end];
+        let parsed: serde_json::Value = serde_json::from_str(body).expect("wire JSON");
+        assert_eq!(parsed["name"], "set_timer");
     }
 }

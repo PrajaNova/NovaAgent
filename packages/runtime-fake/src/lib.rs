@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex};
 
 use nova_ports::{GenOptions, LoadOptions, ModelRuntime, RuntimeInfo, TokenSink};
-use nova_types::LlmError;
+use nova_types::{LlmError, LlmRequest};
 
 pub type Gate = Arc<(Mutex<bool>, Condvar)>;
 
@@ -15,7 +15,7 @@ pub enum FakeCall {
     },
     Generate {
         gen_id: u64,
-        prompt: String,
+        req: LlmRequest,
         opts: GenOptions,
     },
     Cancel {
@@ -204,7 +204,7 @@ impl ModelRuntime for FakeRuntime {
     fn generate(
         &self,
         gen_id: u64,
-        prompt: &str,
+        req: &LlmRequest,
         opts: GenOptions,
         sink: Arc<dyn TokenSink>,
     ) -> Result<(), LlmError> {
@@ -212,7 +212,7 @@ impl ModelRuntime for FakeRuntime {
             let mut inner = self.inner.lock().unwrap();
             inner.calls.push(FakeCall::Generate {
                 gen_id,
-                prompt: prompt.to_string(),
+                req: req.clone(),
                 opts,
             });
             let scripted = inner.replies.pop_front();

@@ -2,7 +2,6 @@ use serde_json::{json, Value};
 
 /// Formats a parsed tool call as the brain's internal `<tool_call>` wire block.
 /// Returns `None` if `arguments` is not a JSON object (blank string means `{}`).
-#[allow(dead_code)]
 pub(crate) fn call_to_wire(name: &str, arguments: &str) -> Option<String> {
     let args: Value = if arguments.trim().is_empty() {
         json!({})

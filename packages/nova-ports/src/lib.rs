@@ -86,7 +86,7 @@ pub struct RuntimeInfo {
     pub max_context: u32,
 }
 
-/// Token-level inference runtime: rendered prompt text in, text chunks out.
+/// Token-level inference runtime: structured request in, streamed wire text out.
 pub trait ModelRuntime: Send + Sync {
     /// Loads the model file at `path` using the given runtime options.
     fn load(&self, path: &str, opts: LoadOptions) -> Result<(), LlmError>;
@@ -94,11 +94,11 @@ pub trait ModelRuntime: Send + Sync {
     fn is_loaded(&self) -> bool;
     /// Returns backend and memory usage metadata when a model is loaded.
     fn info(&self) -> Option<RuntimeInfo>;
-    /// Generates text for `prompt`, streaming chunks into `sink`.
+    /// Renders `req` with the model's own chat template and streams visible text, reasoning inside `<think>…</think>`, and each tool call as `<tool_call>\n{json}\n</tool_call>`.
     fn generate(
         &self,
         gen_id: u64,
-        prompt: &str,
+        req: &LlmRequest,
         opts: GenOptions,
         sink: Arc<dyn TokenSink>,
     ) -> Result<(), LlmError>;

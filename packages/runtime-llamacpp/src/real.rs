@@ -8,7 +8,8 @@ use std::sync::Once;
 use nova_ports::{LoadOptions, RuntimeInfo};
 use nova_types::LlmError;
 
-use crate::backend::{Backend, SamplerConfig, TokenId};
+use crate::backend::{Backend, ParsedMsg, SamplerConfig, TokenId, TurnStart};
+use crate::chat::{NativeChat, NativeTurn};
 
 static BACKEND_INIT: Once = Once::new();
 
@@ -30,7 +31,9 @@ pub(crate) struct RealBackend {
     model: *mut ffi::llama_model,
     ctx: *mut ffi::llama_context,
     vocab: *const ffi::llama_vocab,
-    sampler: *mut ffi::llama_sampler,
+    chat: Option<NativeChat>,
+    turn: Option<NativeTurn>,
+    fed_text: String,
     chunk_size: usize,
     ctx_size: u32,
     pos: i32,
@@ -46,47 +49,14 @@ impl RealBackend {
             model: ptr::null_mut(),
             ctx: ptr::null_mut(),
             vocab: ptr::null(),
-            sampler: ptr::null_mut(),
+            chat: None,
+            turn: None,
+            fed_text: String::new(),
             chunk_size: 0,
             ctx_size: 0,
             pos: 0,
             info: None,
         }
-    }
-
-    fn ensure_sampler(&mut self, cfg: &SamplerConfig) -> *mut ffi::llama_sampler {
-        if self.sampler.is_null() {
-            unsafe {
-                let sparams = ffi::llama_sampler_chain_default_params();
-                let sampler = ffi::llama_sampler_chain_init(sparams);
-                if cfg.top_k > 0 {
-                    ffi::llama_sampler_chain_add(
-                        sampler,
-                        ffi::llama_sampler_init_top_k(cfg.top_k as i32),
-                    );
-                }
-                if cfg.top_p > 0.0 && cfg.top_p < 1.0 {
-                    ffi::llama_sampler_chain_add(
-                        sampler,
-                        ffi::llama_sampler_init_top_p(cfg.top_p, 1),
-                    );
-                }
-                if cfg.temperature <= 0.0 {
-                    ffi::llama_sampler_chain_add(sampler, ffi::llama_sampler_init_greedy());
-                } else {
-                    ffi::llama_sampler_chain_add(
-                        sampler,
-                        ffi::llama_sampler_init_temp(cfg.temperature),
-                    );
-                    ffi::llama_sampler_chain_add(
-                        sampler,
-                        ffi::llama_sampler_init_dist(ffi::LLAMA_DEFAULT_SEED),
-                    );
-                }
-                self.sampler = sampler;
-            }
-        }
-        self.sampler
     }
 
     fn decode_chunk(
@@ -196,6 +166,17 @@ impl Backend for RealBackend {
                 });
             }
 
+            let chat = match NativeChat::new(model) {
+                Ok(chat) => chat,
+                Err(err) => {
+                    ffi::llama_free(ctx);
+                    ffi::llama_model_free(model);
+                    return Err(LlmError::LoadFailed {
+                        message: format!("{path}: chat template: {err}"),
+                    });
+                }
+            };
+
             let vocab = ffi::llama_model_get_vocab(model);
             let ctx_size = ffi::llama_n_ctx(ctx);
             let model_bytes = ffi::llama_model_size(model);
@@ -211,6 +192,9 @@ impl Backend for RealBackend {
             self.model = model;
             self.ctx = ctx;
             self.vocab = vocab;
+            self.chat = Some(chat);
+            self.turn = None;
+            self.fed_text.clear();
             self.chunk_size = chunk_size as usize;
             self.ctx_size = ctx_size;
             self.pos = 0;
@@ -274,7 +258,6 @@ impl Backend for RealBackend {
         if self.ctx.is_null() {
             return Err(gen_err("model is not loaded"));
         }
-        self.reset_sampler();
         unsafe {
             let mem = ffi::llama_get_memory(self.ctx);
             if !mem.is_null() {
@@ -292,19 +275,65 @@ impl Backend for RealBackend {
         Ok(())
     }
 
-    fn sample(&mut self, sampler: &SamplerConfig) -> Result<Option<TokenId>, LlmError> {
+    fn begin_turn(
+        &mut self,
+        request_json: &str,
+        sampler: &SamplerConfig,
+    ) -> Result<TurnStart, LlmError> {
+        self.end_turn();
+        if self.model.is_null() {
+            return Err(gen_err("model is not loaded"));
+        }
+        let chat = self
+            .chat
+            .as_ref()
+            .ok_or_else(|| gen_err("chat template is not initialized"))?;
+        let (turn, start) =
+            NativeTurn::begin(chat, self.model, request_json, sampler).map_err(gen_err)?;
+        self.turn = Some(turn);
+        self.fed_text.clear();
+        Ok(start)
+    }
+
+    fn sample(&mut self) -> Result<Option<TokenId>, LlmError> {
         if self.ctx.is_null() || self.vocab.is_null() {
             return Err(gen_err("model is not loaded"));
         }
-        let s = self.ensure_sampler(sampler);
+        let turn = self
+            .turn
+            .as_mut()
+            .ok_or_else(|| gen_err("no active turn"))?;
+        let token = turn.sample(self.ctx).map_err(gen_err)?;
         unsafe {
-            let token = ffi::llama_sampler_sample(s, self.ctx, -1);
-            ffi::llama_sampler_accept(s, token);
             if ffi::llama_vocab_is_eog(self.vocab, token) {
                 return Ok(None);
             }
-            Ok(Some(token))
         }
+        Ok(Some(token))
+    }
+
+    fn feed(&mut self, text: &str) -> Result<ParsedMsg, LlmError> {
+        let turn = self
+            .turn
+            .as_mut()
+            .ok_or_else(|| gen_err("no active turn"))?;
+        self.fed_text.push_str(text);
+        turn.feed(text).map_err(gen_err)
+    }
+
+    fn finish_turn(&mut self) -> Result<ParsedMsg, LlmError> {
+        let turn = self
+            .turn
+            .as_mut()
+            .ok_or_else(|| gen_err("no active turn"))?;
+        turn.finish().map_err(|_| LlmError::ToolCallParse {
+            raw: self.fed_text.clone(),
+        })
+    }
+
+    fn end_turn(&mut self) {
+        self.turn = None;
+        self.fed_text.clear();
     }
 
     fn decode_step(&mut self, token: TokenId) -> Result<(), LlmError> {
@@ -326,7 +355,7 @@ impl Backend for RealBackend {
                 buf.as_mut_ptr().cast(),
                 buf.len() as i32,
                 0,
-                false,
+                true,
             );
             if n >= 0 {
                 return Ok(buf[..n as usize].to_vec());
@@ -339,7 +368,7 @@ impl Backend for RealBackend {
                 big.as_mut_ptr().cast(),
                 needed as i32,
                 0,
-                false,
+                true,
             );
             if n2 < 0 {
                 return Err(gen_err(format!(
@@ -351,17 +380,9 @@ impl Backend for RealBackend {
         }
     }
 
-    fn reset_sampler(&mut self) {
-        if !self.sampler.is_null() {
-            unsafe {
-                ffi::llama_sampler_free(self.sampler);
-            }
-            self.sampler = ptr::null_mut();
-        }
-    }
-
     fn free(&mut self) {
-        self.reset_sampler();
+        self.end_turn();
+        self.chat = None;
         if !self.ctx.is_null() {
             unsafe {
                 ffi::llama_free(self.ctx);

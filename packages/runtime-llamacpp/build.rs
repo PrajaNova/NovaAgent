@@ -206,7 +206,8 @@ fn main() {
             // those static copies over the system's shared libraries, embedding a private bionic
             // whose getauxval() crashes at startup. Copy only the two C++ archives we need.
             let arch_lib = sysroot.join("usr/lib/aarch64-linux-android");
-            let stl_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR unset")).join("ndk-stl");
+            let stl_dir =
+                PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR unset")).join("ndk-stl");
             fs::create_dir_all(&stl_dir).expect("create ndk-stl dir");
             for name in ["libc++_static.a", "libc++abi.a"] {
                 let src = arch_lib.join(name);

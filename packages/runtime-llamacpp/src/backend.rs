@@ -3,7 +3,7 @@ use nova_types::LlmError;
 
 pub(crate) type TokenId = i32;
 
-#[allow(dead_code)]
+#[cfg_attr(not(feature = "native"), allow(dead_code))]
 #[derive(Debug, Clone)]
 pub(crate) struct SamplerConfig {
     pub temperature: f32,
@@ -11,20 +11,17 @@ pub(crate) struct SamplerConfig {
     pub top_p: f32,
 }
 
-#[allow(dead_code)]
 pub(crate) struct TurnStart {
     pub prompt: String,
     pub stops: Vec<String>,
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct ParsedCall {
     pub name: String,
     pub arguments: String,
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct ParsedMsg {
     pub content: String,
@@ -32,8 +29,8 @@ pub(crate) struct ParsedMsg {
     pub tool_calls: Vec<ParsedCall>,
 }
 
-#[allow(dead_code)]
 impl ParsedMsg {
+    #[cfg_attr(not(feature = "native"), allow(dead_code))]
     pub(crate) fn from_json(s: &str) -> Result<Self, String> {
         let val: serde_json::Value =
             serde_json::from_str(s).map_err(|e| format!("invalid msg json: {e}"))?;
@@ -88,9 +85,16 @@ pub(crate) trait Backend: Send {
     fn info(&self) -> Option<RuntimeInfo>;
     fn tokenize(&self, text: &str) -> Result<Vec<TokenId>, LlmError>;
     fn prefill(&mut self, tokens: &[TokenId]) -> Result<(), LlmError>;
-    fn sample(&mut self, sampler: &SamplerConfig) -> Result<Option<TokenId>, LlmError>;
+    fn begin_turn(
+        &mut self,
+        request_json: &str,
+        sampler: &SamplerConfig,
+    ) -> Result<TurnStart, LlmError>;
+    fn sample(&mut self) -> Result<Option<TokenId>, LlmError>;
+    fn feed(&mut self, text: &str) -> Result<ParsedMsg, LlmError>;
+    fn finish_turn(&mut self) -> Result<ParsedMsg, LlmError>;
+    fn end_turn(&mut self);
     fn decode_step(&mut self, token: TokenId) -> Result<(), LlmError>;
     fn token_to_piece(&self, token: TokenId) -> Result<Vec<u8>, LlmError>;
-    fn reset_sampler(&mut self) {}
     fn free(&mut self);
 }

@@ -26,14 +26,14 @@ pub fn load_options(opts: &LlmOptions) -> LoadOptions {
     }
 }
 
-/// Builds runtime [`GenOptions`] from an [`LlmRequest`] and format stop sequences.
-pub fn gen_options(req: &LlmRequest, stop: Vec<String>) -> GenOptions {
+/// Builds runtime [`GenOptions`] from an [`LlmRequest`].
+pub fn gen_options(req: &LlmRequest) -> GenOptions {
     GenOptions {
         max_tokens: req.max_tokens.max(1) as u32,
         temperature: req.temperature as f32,
         top_k: 20,
         top_p: 0.8,
-        stop,
+        stop: req.stop.clone(),
     }
 }
 
@@ -392,17 +392,8 @@ impl ModelSlot {
                 inner: Arc::clone(&sink),
                 emitted: Arc::clone(&emitted),
             });
-            let format = self
-                .inner
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .format
-                .clone();
-            let rendered = format.render(&req);
-            let opts = gen_options(&req, rendered.stop);
-            let gen_res = self
-                .runtime
-                .generate(gen_id, &rendered.text, opts, tracking_sink);
+            let opts = gen_options(&req);
+            let gen_res = self.runtime.generate(gen_id, &req, opts, tracking_sink);
             self.release();
 
             let did_emit = emitted.load(Ordering::Acquire);
@@ -1229,23 +1220,7 @@ mod tests {
     }
 
     #[test]
-    fn slot_renders_through_chat_format() {
-        struct FakeFormat;
-        impl ChatFormat for FakeFormat {
-            fn id(&self) -> &'static str {
-                "fake"
-            }
-            fn render(&self, req: &LlmRequest) -> Prompt {
-                Prompt {
-                    text: format!("<<{}>>", req.user),
-                    stop: vec!["<STOP>".into()],
-                }
-            }
-            fn parse(&self, raw: &str) -> Reply {
-                PassThroughFormat.parse(raw)
-            }
-        }
-
+    fn slot_passes_request_to_runtime() {
         let runtime = Arc::new(FakeRuntime::new());
         runtime.push_reply("ok");
         let host = FakeHost::new(Some("/m.gguf"));
@@ -1255,14 +1230,12 @@ mod tests {
             true,
             BACKGROUND_UNLOAD_MS,
         );
-        slot.set_format(Arc::new(FakeFormat));
         let sink = Arc::new(CollectSink::default());
         slot.generate(req(vec![]), sink, None).unwrap();
 
         assert!(runtime.calls().iter().any(|c| matches!(
             c,
-            FakeCall::Generate { prompt, opts, .. }
-                if prompt == "<<hi>>" && opts.stop == vec!["<STOP>".to_string()]
+            FakeCall::Generate { req, .. } if req.user == "hi"
         )));
     }
 }

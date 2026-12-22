@@ -56,24 +56,16 @@ impl ModelRuntime for HostedRuntime {
     fn generate(
         &self,
         gen_id: u64,
-        prompt: &str,
+        req: &LlmRequest,
         opts: GenOptions,
         sink: Arc<dyn TokenSink>,
     ) -> Result<(), LlmError> {
         self.active_gen_id.store(gen_id, Ordering::Release);
         self.cancel.store(false, Ordering::Release);
-        let req = LlmRequest {
-            system: None,
-            history: Vec::new(),
-            user: prompt.to_string(),
-            max_tokens: opts.max_tokens as i32,
-            stop: opts.stop,
-            temperature: opts.temperature as f64,
-            tools: Vec::new(),
-            user_tool: None,
-            images: Vec::new(),
-            thinking_tokens: 0,
-        };
+        let mut req = req.clone();
+        req.max_tokens = opts.max_tokens as i32;
+        req.stop = opts.stop;
+        req.temperature = opts.temperature as f64;
         let mut state = match self.state.lock() {
             Ok(g) => g,
             Err(e) => e.into_inner(),

@@ -5,7 +5,6 @@ const CALL_OPEN: &str = "<tool_call>";
 const CALL_CLOSE: &str = "</tool_call>";
 
 /// Converts an [`LlmRequest`] into the OpenAI-compatible JSON payload expected by `nova_turn_begin`.
-#[allow(dead_code)]
 pub(crate) fn to_chat_json(req: &LlmRequest) -> Value {
     let mut messages = Vec::new();
     if let Some(sys) = req.system.as_deref() {
