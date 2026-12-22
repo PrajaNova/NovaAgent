@@ -937,6 +937,47 @@ impl From<nova_types::TurnAction> for TurnAction {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct ReplyStats {
+    pub rounds: u32,
+    pub prompt_tokens: u32,
+    pub reused_tokens: u32,
+    pub out_tokens: u32,
+    pub prefill_ms: u64,
+    pub decode_ms: u64,
+}
+
+impl From<nova_types::ReplyStats> for ReplyStats {
+    fn from(v: nova_types::ReplyStats) -> Self {
+        Self {
+            rounds: v.rounds,
+            prompt_tokens: v.prompt_tokens,
+            reused_tokens: v.reused_tokens,
+            out_tokens: v.out_tokens,
+            prefill_ms: v.prefill_ms,
+            decode_ms: v.decode_ms,
+        }
+    }
+}
+
+impl From<ReplyStats> for nova_types::ReplyStats {
+    fn from(v: ReplyStats) -> Self {
+        Self {
+            rounds: v.rounds,
+            prompt_tokens: v.prompt_tokens,
+            reused_tokens: v.reused_tokens,
+            out_tokens: v.out_tokens,
+            prefill_ms: v.prefill_ms,
+            decode_ms: v.decode_ms,
+        }
+    }
+}
+
+#[uniffi::export]
+pub fn format_reply_stats(stats: ReplyStats) -> String {
+    nova_brain::reply_stats::format(&stats.into())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum TurnEvent {
     Status {
@@ -946,6 +987,9 @@ pub enum TurnEvent {
         text: String,
     },
     ReplyTainted,
+    Stats {
+        stats: ReplyStats,
+    },
     Done,
     Failed {
         message: String,
@@ -960,6 +1004,9 @@ impl From<nova_types::TurnEvent> for TurnEvent {
             nova_types::TurnEvent::Status { text } => Self::Status { text },
             nova_types::TurnEvent::TextDelta { text } => Self::TextDelta { text },
             nova_types::TurnEvent::ReplyTainted => Self::ReplyTainted,
+            nova_types::TurnEvent::Stats { stats } => Self::Stats {
+                stats: stats.into(),
+            },
             nova_types::TurnEvent::Done => Self::Done,
             nova_types::TurnEvent::Failed {
                 message,
@@ -1770,6 +1817,7 @@ pub struct MessageRecord {
     pub from_file: bool,
     pub tainted: bool,
     pub thinking: Option<String>,
+    pub stats: Option<ReplyStats>,
 }
 
 impl From<nova_store::MessageRecord> for MessageRecord {
@@ -1783,6 +1831,7 @@ impl From<nova_store::MessageRecord> for MessageRecord {
             from_file: v.from_file,
             tainted: v.tainted,
             thinking: v.thinking,
+            stats: v.stats.map(Into::into),
         }
     }
 }
@@ -1798,6 +1847,7 @@ impl From<&MessageRecord> for nova_store::MessageRecord {
             from_file: v.from_file,
             tainted: v.tainted,
             thinking: v.thinking.clone(),
+            stats: v.stats.map(Into::into),
         }
     }
 }

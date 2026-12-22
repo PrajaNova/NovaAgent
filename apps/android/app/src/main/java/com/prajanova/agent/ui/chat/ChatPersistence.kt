@@ -78,6 +78,7 @@ internal class ChatPersistence(
                         running = false,
                         tainted = m.tainted,
                         fromFile = m.fromFile,
+                        stats = m.stats,
                     ),
                 )
             }
@@ -111,6 +112,7 @@ internal class ChatPersistence(
                 }
                 val fromFile = (c as? AgentCard.Stream)?.fromFile == true || fromAttachment(item.turnId)
                 val tainted = (c as? AgentCard.Stream)?.tainted == true || fromFile
+                val stats = (c as? AgentCard.Stream)?.stats
                 text?.let {
                     ChatMessage(
                         fromUser = false,
@@ -118,6 +120,7 @@ internal class ChatPersistence(
                         attachment = null,
                         fromFile = fromFile,
                         tainted = tainted,
+                        stats = stats,
                     )
                 }
             }

@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex};
 
 use nova_ports::{GenOptions, LoadOptions, ModelRuntime, RuntimeInfo, TokenSink};
-use nova_types::{LlmError, LlmRequest};
+use nova_types::{GenStats, LlmError, LlmRequest};
 
 pub type Gate = Arc<(Mutex<bool>, Condvar)>;
 
@@ -26,7 +26,7 @@ pub enum FakeCall {
 }
 
 enum ScriptedReply {
-    Chunks(Vec<String>),
+    Chunks(Vec<String>, Option<GenStats>),
     Error(LlmError),
 }
 
@@ -107,7 +107,15 @@ impl FakeRuntime {
             .lock()
             .unwrap()
             .replies
-            .push_back(ScriptedReply::Chunks(vec![reply.into()]));
+            .push_back(ScriptedReply::Chunks(vec![reply.into()], None));
+    }
+
+    pub fn push_reply_with_stats(&self, reply: impl Into<String>, stats: GenStats) {
+        self.inner
+            .lock()
+            .unwrap()
+            .replies
+            .push_back(ScriptedReply::Chunks(vec![reply.into()], Some(stats)));
     }
 
     pub fn push_chunks(&self, chunks: Vec<String>) {
@@ -115,7 +123,15 @@ impl FakeRuntime {
             .lock()
             .unwrap()
             .replies
-            .push_back(ScriptedReply::Chunks(chunks));
+            .push_back(ScriptedReply::Chunks(chunks, None));
+    }
+
+    pub fn push_chunks_with_stats(&self, chunks: Vec<String>, stats: GenStats) {
+        self.inner
+            .lock()
+            .unwrap()
+            .replies
+            .push_back(ScriptedReply::Chunks(chunks, Some(stats)));
     }
 
     pub fn push_error(&self, err: LlmError) {
@@ -237,9 +253,12 @@ impl ModelRuntime for FakeRuntime {
         }
         match scripted {
             Some(ScriptedReply::Error(err)) => Err(err),
-            Some(ScriptedReply::Chunks(chunks)) => {
+            Some(ScriptedReply::Chunks(chunks, stats)) => {
                 for chunk in chunks {
                     sink.on_chunk(chunk);
+                }
+                if let Some(stats) = stats {
+                    sink.on_stats(stats);
                 }
                 Ok(())
             }

@@ -3,13 +3,14 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use nova_types::{
-    AppSearchItem, ChatTurn, DownloadError, KnownContext, LlmError, LlmInstallRequest, LlmOptions,
-    LlmRequest, SlotState, ToolCall, ToolResult, TurnEvent,
+    AppSearchItem, ChatTurn, DownloadError, GenStats, KnownContext, LlmError, LlmInstallRequest,
+    LlmOptions, LlmRequest, SlotState, ToolCall, ToolResult, TurnEvent,
 };
 
 /// Receives streamed text chunks from a model generation.
 pub trait TokenSink: Send + Sync {
     fn on_chunk(&self, chunk: String);
+    fn on_stats(&self, _stats: GenStats) {}
 }
 
 /// Host callbacks for file lookup, memory gate, lifecycle hooks, and timer scheduling.

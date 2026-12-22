@@ -211,11 +211,55 @@ pub struct ToolResult {
     pub description: Option<String>,
 }
 
+/// Token and timing numbers reported for a single model generation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct GenStats {
+    pub prompt_tokens: u32,
+    pub reused_tokens: u32,
+    pub prefill_ms: u64,
+    pub out_tokens: u32,
+    pub decode_ms: u64,
+}
+
 /// Optional button on a failed turn's card.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TurnAction {
     OpenPhoneBrainSettings,
     UseDefaultModel,
+}
+
+/// Token and timing numbers summed across every generation round of a reply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ReplyStats {
+    pub rounds: u32,
+    pub prompt_tokens: u32,
+    pub reused_tokens: u32,
+    pub out_tokens: u32,
+    pub prefill_ms: u64,
+    pub decode_ms: u64,
+}
+
+impl ReplyStats {
+    pub fn add(&mut self, g: GenStats) {
+        self.rounds = self.rounds.saturating_add(1);
+        self.prompt_tokens = self.prompt_tokens.saturating_add(g.prompt_tokens);
+        self.reused_tokens = self.reused_tokens.saturating_add(g.reused_tokens);
+        self.out_tokens = self.out_tokens.saturating_add(g.out_tokens);
+        self.prefill_ms = self.prefill_ms.saturating_add(g.prefill_ms);
+        self.decode_ms = self.decode_ms.saturating_add(g.decode_ms);
+    }
+
+    pub fn total_ms(&self) -> u64 {
+        self.prefill_ms.saturating_add(self.decode_ms)
+    }
+
+    pub fn tokens_per_second(&self) -> Option<f64> {
+        if self.decode_ms == 0 || self.out_tokens == 0 {
+            None
+        } else {
+            Some(self.out_tokens as f64 * 1000.0 / self.decode_ms as f64)
+        }
+    }
 }
 
 /// Streamed event produced by a turn.
@@ -228,6 +272,9 @@ pub enum TurnEvent {
         text: String,
     },
     ReplyTainted,
+    Stats {
+        stats: ReplyStats,
+    },
     Done,
     Failed {
         message: String,

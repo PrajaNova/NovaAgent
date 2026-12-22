@@ -1,3 +1,4 @@
+import NovaCore
 import SwiftUI
 
 struct MessageBubble: View {
@@ -22,6 +23,11 @@ struct MessageBubble: View {
                 }
                 if message.tainted && !message.fromUser {
                     Label("Uses external data", systemImage: "shield.lefthalf.filled")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                if let stats = message.stats, !message.fromUser {
+                    Text(formatReplyStats(stats: stats))
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }

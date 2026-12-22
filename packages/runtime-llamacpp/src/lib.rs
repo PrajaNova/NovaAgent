@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use nova_ports::{GenOptions, LoadOptions, ModelRuntime, RuntimeInfo, TokenSink};
-use nova_types::{LlmError, LlmRequest};
+use nova_types::{GenStats, LlmError, LlmRequest};
 
 mod arch;
 mod backend;
@@ -134,26 +134,24 @@ fn gen_err(message: impl Into<String>) -> LlmError {
     }
 }
 
-fn format_gen_line(
-    prompt_tokens: usize,
-    reused: usize,
-    prefill_ms: u128,
-    out_tokens: u32,
-    decode_ms: u128,
-    stop: &str,
-) -> String {
-    let prefill_tok_s = if prefill_ms == 0 {
+fn format_gen_line(stats: GenStats, stop: &str) -> String {
+    let prefill_tok_s = if stats.prefill_ms == 0 {
         0.0
     } else {
-        prompt_tokens as f64 * 1000.0 / prefill_ms as f64
+        stats.prompt_tokens as f64 * 1000.0 / stats.prefill_ms as f64
     };
-    let decode_tok_s = if decode_ms == 0 {
+    let decode_tok_s = if stats.decode_ms == 0 {
         0.0
     } else {
-        out_tokens as f64 * 1000.0 / decode_ms as f64
+        stats.out_tokens as f64 * 1000.0 / stats.decode_ms as f64
     };
     format!(
-        "gen prompt_tokens={prompt_tokens} reused={reused} prefill_ms={prefill_ms} prefill_tok_s={prefill_tok_s:.1} out_tokens={out_tokens} decode_ms={decode_ms} decode_tok_s={decode_tok_s:.1} stop={stop}"
+        "gen prompt_tokens={} reused={} prefill_ms={} prefill_tok_s={prefill_tok_s:.1} out_tokens={} decode_ms={} decode_tok_s={decode_tok_s:.1} stop={stop}",
+        stats.prompt_tokens,
+        stats.reused_tokens,
+        stats.prefill_ms,
+        stats.out_tokens,
+        stats.decode_ms
     )
 }
 
@@ -362,7 +360,7 @@ impl ModelRuntime for LlamaRuntime {
     ) -> Result<(), LlmError> {
         let mut backend = self.backend.lock().unwrap_or_else(|e| e.into_inner());
         if !backend.is_loaded() {
-            log::info(&format_gen_line(0, 0, 0, 0, 0, "error"));
+            log::info(&format_gen_line(GenStats::default(), "error"));
             return Err(LlmError::NotDownloaded);
         }
 
@@ -552,14 +550,14 @@ impl ModelRuntime for LlamaRuntime {
         if result.is_err() {
             stop_reason = "error";
         }
-        let gen_line = format_gen_line(
-            prompt_len,
-            reused,
-            prefill_ms,
-            generated,
-            decode_ms,
-            stop_reason,
-        );
+        let stats = GenStats {
+            prompt_tokens: prompt_len.min(u32::MAX as usize) as u32,
+            reused_tokens: reused.min(u32::MAX as usize) as u32,
+            prefill_ms: prefill_ms.min(u64::MAX as u128) as u64,
+            out_tokens: generated,
+            decode_ms: decode_ms.min(u64::MAX as u128) as u64,
+        };
+        let gen_line = format_gen_line(stats, stop_reason);
         {
             *self.last_stats.lock().unwrap_or_else(|e| e.into_inner()) = LastGenStats {
                 prompt_tokens: prompt_len,
@@ -577,8 +575,11 @@ impl ModelRuntime for LlamaRuntime {
                 log::dbg(&line);
             }
         }
-        if result.is_ok() && stop_reason != "cancelled" {
-            backend.save_disk_cache();
+        if result.is_ok() {
+            sink.on_stats(stats);
+            if stop_reason != "cancelled" {
+                backend.save_disk_cache();
+            }
         }
 
         result
@@ -607,6 +608,7 @@ mod tests {
 
     struct CollectSink {
         chunks: Mutex<Vec<String>>,
+        stats: Mutex<Vec<nova_types::GenStats>>,
         on_chunk_cb: Option<Box<dyn Fn(usize) + Send + Sync>>,
         count: AtomicUsize,
     }
@@ -615,6 +617,7 @@ mod tests {
         fn new() -> Self {
             Self {
                 chunks: Mutex::new(Vec::new()),
+                stats: Mutex::new(Vec::new()),
                 on_chunk_cb: None,
                 count: AtomicUsize::new(0),
             }
@@ -623,6 +626,7 @@ mod tests {
         fn with_callback(cb: impl Fn(usize) + Send + Sync + 'static) -> Self {
             Self {
                 chunks: Mutex::new(Vec::new()),
+                stats: Mutex::new(Vec::new()),
                 on_chunk_cb: Some(Box::new(cb)),
                 count: AtomicUsize::new(0),
             }
@@ -635,6 +639,10 @@ mod tests {
         fn chunks(&self) -> Vec<String> {
             self.chunks.lock().unwrap().clone()
         }
+
+        fn stats(&self) -> Vec<nova_types::GenStats> {
+            self.stats.lock().unwrap().clone()
+        }
     }
 
     impl TokenSink for CollectSink {
@@ -644,6 +652,10 @@ mod tests {
             if let Some(cb) = &self.on_chunk_cb {
                 cb(idx);
             }
+        }
+
+        fn on_stats(&self, stats: nova_types::GenStats) {
+            self.stats.lock().unwrap().push(stats);
         }
     }
 
@@ -1179,15 +1191,42 @@ mod tests {
     #[test]
     fn format_gen_line_matches_expected_output() {
         assert_eq!(
-            format_gen_line(120, 0, 400, 50, 2000, "eos"),
+            format_gen_line(
+                GenStats {
+                    prompt_tokens: 120,
+                    reused_tokens: 0,
+                    prefill_ms: 400,
+                    out_tokens: 50,
+                    decode_ms: 2000,
+                },
+                "eos"
+            ),
             "gen prompt_tokens=120 reused=0 prefill_ms=400 prefill_tok_s=300.0 out_tokens=50 decode_ms=2000 decode_tok_s=25.0 stop=eos"
         );
         assert_eq!(
-            format_gen_line(15, 5, 250, 7, 300, "stop_string"),
+            format_gen_line(
+                GenStats {
+                    prompt_tokens: 15,
+                    reused_tokens: 5,
+                    prefill_ms: 250,
+                    out_tokens: 7,
+                    decode_ms: 300,
+                },
+                "stop_string"
+            ),
             "gen prompt_tokens=15 reused=5 prefill_ms=250 prefill_tok_s=60.0 out_tokens=7 decode_ms=300 decode_tok_s=23.3 stop=stop_string"
         );
         assert_eq!(
-            format_gen_line(10, 0, 0, 5, 0, "cancelled"),
+            format_gen_line(
+                GenStats {
+                    prompt_tokens: 10,
+                    reused_tokens: 0,
+                    prefill_ms: 0,
+                    out_tokens: 5,
+                    decode_ms: 0,
+                },
+                "cancelled"
+            ),
             "gen prompt_tokens=10 reused=0 prefill_ms=0 prefill_tok_s=0.0 out_tokens=5 decode_ms=0 decode_tok_s=0.0 stop=cancelled"
         );
     }
@@ -1956,5 +1995,118 @@ mod tests {
             );
         }
         rt.set_seed_for_test(None);
+    }
+
+    #[test]
+    fn generate_reports_stats() {
+        let fake = FakeBackend {
+            prompt_tokens: vec![1, 2, 3, 4, 5],
+            prefill_reused: 2,
+            pieces: vec![b"He".to_vec(), b"llo".to_vec(), b"!".to_vec()],
+            ..Default::default()
+        };
+        let rt = LlamaRuntime::with_backend(Box::new(fake));
+        rt.load("model.gguf", load_opts(16, true)).unwrap();
+
+        let sink = Arc::new(CollectSink::new());
+        rt.generate(1, &text_req("hi"), gen_opts(10, vec![]), sink.clone())
+            .unwrap();
+        let reported = sink.stats();
+        assert_eq!(reported.len(), 1);
+        let s = reported[0];
+        let line = rt.last_gen_line();
+        assert_eq!(s.prompt_tokens, 5);
+        assert_eq!(s.reused_tokens, 2);
+        assert_eq!(s.out_tokens, 3);
+        assert!(
+            line.contains(&format!("prompt_tokens={}", s.prompt_tokens)),
+            "{line}"
+        );
+        assert!(
+            line.contains(&format!("reused={}", s.reused_tokens)),
+            "{line}"
+        );
+        assert!(
+            line.contains(&format!("prefill_ms={}", s.prefill_ms)),
+            "{line}"
+        );
+        assert!(
+            line.contains(&format!("out_tokens={}", s.out_tokens)),
+            "{line}"
+        );
+        assert!(
+            line.contains(&format!("decode_ms={}", s.decode_ms)),
+            "{line}"
+        );
+
+        // Cancelled generate also reports stats once.
+        let rt_cancel = Arc::new(LlamaRuntime::with_backend(Box::new(FakeBackend {
+            prompt_tokens: vec![1, 2, 3],
+            pieces: vec![b"a".to_vec(), b"b".to_vec(), b"c".to_vec()],
+            ..Default::default()
+        })));
+        rt_cancel.load("model.gguf", load_opts(16, true)).unwrap();
+        let rt_ref = Arc::clone(&rt_cancel);
+        let cancel_sink = Arc::new(CollectSink::with_callback(move |idx| {
+            if idx == 1 {
+                rt_ref.cancel(2);
+            }
+        }));
+        rt_cancel
+            .generate(
+                2,
+                &text_req("hi"),
+                gen_opts(10, vec![]),
+                cancel_sink.clone(),
+            )
+            .unwrap();
+        let cstats = cancel_sink.stats();
+        assert_eq!(cstats.len(), 1);
+        let cline = rt_cancel.last_gen_line();
+        assert!(cline.contains("stop=cancelled"), "{cline}");
+        assert!(
+            cline.contains(&format!("out_tokens={}", cstats[0].out_tokens)),
+            "{cline}"
+        );
+        assert!(
+            cline.contains(&format!("decode_ms={}", cstats[0].decode_ms)),
+            "{cline}"
+        );
+
+        // Error generate does not report stats.
+        let fake_err = FakeBackend {
+            begin_turn_err: Some(LlmError::ContextOverflow),
+            ..Default::default()
+        };
+        let rt_err = LlamaRuntime::with_backend(Box::new(fake_err));
+        rt_err.load("model.gguf", load_opts(16, true)).unwrap();
+        let err_sink = Arc::new(CollectSink::new());
+        assert!(rt_err
+            .generate(3, &text_req("hi"), gen_opts(10, vec![]), err_sink.clone())
+            .is_err());
+        assert!(err_sink.stats().is_empty());
+    }
+
+    #[cfg(feature = "native")]
+    #[test]
+    #[ignore = "requires NOVA_TEST_GGUF pointing to a local .gguf model"]
+    fn real_generate_reports_stats() {
+        let path = std::env::var("NOVA_TEST_GGUF")
+            .expect("set NOVA_TEST_GGUF to a local .gguf model path");
+        let rt = LlamaRuntime::new();
+        rt.load(&path, load_opts(2048, true))
+            .expect("load real model on CPU");
+        let sink = Arc::new(CollectSink::new());
+        rt.generate(
+            1,
+            &text_req("Say hello."),
+            gen_opts(32, vec![]),
+            sink.clone(),
+        )
+        .expect("real generate");
+        let reported = sink.stats();
+        assert_eq!(reported.len(), 1);
+        assert!(reported[0].out_tokens > 0, "{reported:?}");
+        assert!(reported[0].decode_ms > 0, "{reported:?}");
     }
 }

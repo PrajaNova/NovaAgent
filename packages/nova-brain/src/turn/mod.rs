@@ -3,7 +3,10 @@ use std::sync::{Arc, Mutex};
 
 pub use nova_ports::{LlmEngine, PhoneHost, TokenSink, TurnListener};
 pub use nova_types::KnownContext;
-use nova_types::{LlmError, LlmOptions, LlmTurn, Skill, ToolCall, ToolSpec, TurnEvent, TurnSource};
+use nova_types::{
+    GenStats, LlmError, LlmOptions, LlmTurn, ReplyStats, Skill, ToolCall, ToolSpec, TurnEvent,
+    TurnSource,
+};
 
 mod claims;
 mod confirm;
@@ -73,11 +76,21 @@ pub(crate) const NOT_MODEL_OUTPUT: &[&str] = &[
 ];
 
 #[derive(Default)]
-pub struct CollectSink(Mutex<String>);
+pub struct CollectSink {
+    text: Mutex<String>,
+    stats: Option<Arc<Mutex<ReplyStats>>>,
+}
 
 impl CollectSink {
+    pub fn with_stats(stats: Arc<Mutex<ReplyStats>>) -> Self {
+        Self {
+            text: Mutex::new(String::new()),
+            stats: Some(stats),
+        }
+    }
+
     pub fn take(&self) -> String {
-        let mut guard = match self.0.lock() {
+        let mut guard = match self.text.lock() {
             Ok(g) => g,
             Err(e) => e.into_inner(),
         };
@@ -85,7 +98,7 @@ impl CollectSink {
     }
 
     pub fn contents(&self) -> String {
-        match self.0.lock() {
+        match self.text.lock() {
             Ok(g) => g.clone(),
             Err(e) => e.into_inner().clone(),
         }
@@ -94,11 +107,21 @@ impl CollectSink {
 
 impl TokenSink for CollectSink {
     fn on_chunk(&self, chunk: String) {
-        let mut guard = match self.0.lock() {
+        let mut guard = match self.text.lock() {
             Ok(g) => g,
             Err(e) => e.into_inner(),
         };
         guard.push_str(&chunk);
+    }
+
+    fn on_stats(&self, stats: GenStats) {
+        if let Some(acc) = &self.stats {
+            let mut guard = match acc.lock() {
+                Ok(g) => g,
+                Err(e) => e.into_inner(),
+            };
+            guard.add(stats);
+        }
     }
 }
 
@@ -162,6 +185,7 @@ pub(super) struct TurnState {
     pub(super) turns: Vec<LlmTurn>,
     pub(super) reply: String,
     pub(super) completed: Vec<(ToolCall, String)>,
+    pub(super) stats: Arc<Mutex<ReplyStats>>,
     pub(super) final_event: Option<TurnEvent>,
 }
 
@@ -229,6 +253,7 @@ mod tests {
 
     struct ScriptedLlm {
         replies: Mutex<VecDeque<Result<Vec<String>, LlmError>>>,
+        round_stats: Mutex<VecDeque<Option<nova_types::GenStats>>>,
         requests: Mutex<Vec<LlmRequest>>,
         available: bool,
         ready: AtomicBool,
@@ -240,12 +265,18 @@ mod tests {
         fn new(replies: Vec<Result<Vec<String>, LlmError>>) -> Self {
             Self {
                 replies: Mutex::new(replies.into()),
+                round_stats: Mutex::new(VecDeque::new()),
                 requests: Mutex::new(Vec::new()),
                 available: true,
                 ready: AtomicBool::new(true),
                 cancelled: AtomicBool::new(false),
                 cancel_after_chunks: None,
             }
+        }
+
+        fn with_stats(self, stats: Vec<Option<nova_types::GenStats>>) -> Self {
+            *self.round_stats.lock().unwrap() = stats.into();
+            self
         }
     }
 
@@ -268,6 +299,7 @@ mod tests {
                 .unwrap()
                 .pop_front()
                 .unwrap_or_else(|| Ok(vec!["fallback".to_string()]));
+            let stats = self.round_stats.lock().unwrap().pop_front().flatten();
             match next {
                 Ok(chunks) => {
                     for (i, ch) in chunks.into_iter().enumerate() {
@@ -278,6 +310,9 @@ mod tests {
                         if self.cancel_after_chunks == Some(i + 1) {
                             self.cancelled.store(true, Ordering::Release);
                         }
+                    }
+                    if let Some(s) = stats {
+                        sink.on_stats(s);
                     }
                     Ok(())
                 }
@@ -2056,6 +2091,7 @@ mod tests {
             turns: Vec::new(),
             reply: String::new(),
             completed: Vec::new(),
+            stats: Arc::new(Mutex::new(ReplyStats::default())),
             final_event: None,
         };
 
@@ -3747,5 +3783,143 @@ mod tests {
         let events3 = listener3.events.lock().unwrap();
         assert_eq!(events3.last(), Some(&TurnEvent::Done));
         assert_eq!(text_of(&events3), COULDNT);
+    }
+
+    #[test]
+    fn stats_sum_all_rounds() {
+        use nova_types::GenStats;
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc("search_tools", r#"{"query":"timer"}"#)]),
+            Ok(vec![tc("set_timer", r#"{"seconds":60}"#)]),
+            Ok(vec!["Timer set for 1 minute.".into()]),
+        ])
+        .with_stats(vec![
+            Some(GenStats {
+                prompt_tokens: 100,
+                reused_tokens: 40,
+                prefill_ms: 300,
+                out_tokens: 10,
+                decode_ms: 500,
+            }),
+            Some(GenStats {
+                prompt_tokens: 120,
+                reused_tokens: 100,
+                prefill_ms: 150,
+                out_tokens: 20,
+                decode_ms: 1_000,
+            }),
+            Some(GenStats {
+                prompt_tokens: 150,
+                reused_tokens: 120,
+                prefill_ms: 200,
+                out_tokens: 30,
+                decode_ms: 1_500,
+            }),
+        ]);
+        let host = FakeHost::new(vec![ToolResult {
+            text: "Timer started".into(),
+            is_error: false,
+            ..Default::default()
+        }]);
+        let listener = Arc::new(CollectListener::default());
+
+        brain.run_turn(
+            1,
+            "set a timer for 1 minute".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let events = listener.events.lock().unwrap();
+        assert_eq!(events.last(), Some(&TurnEvent::Done));
+        let stats_events: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                TurnEvent::Stats { stats } => Some(*stats),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(stats_events.len(), 1);
+        let s = stats_events[0];
+        assert_eq!(s.rounds, 3);
+        assert_eq!(s.prompt_tokens, 370);
+        assert_eq!(s.reused_tokens, 260);
+        assert_eq!(s.prefill_ms, 650);
+        assert_eq!(s.out_tokens, 60);
+        assert_eq!(s.decode_ms, 3_000);
+        assert_eq!(s.total_ms(), 3_650);
+        assert!(matches!(
+            events.get(events.len() - 2),
+            Some(TurnEvent::Stats { .. })
+        ));
+    }
+
+    #[test]
+    fn hosted_turn_has_no_stats() {
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![Ok(vec!["Hello from hosted.".into()])]);
+        let host = FakeHost::new(vec![]);
+        let listener = Arc::new(CollectListener::default());
+
+        brain.run_turn(
+            1,
+            "hi".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let events = listener.events.lock().unwrap();
+        assert_eq!(events.last(), Some(&TurnEvent::Done));
+        assert!(!events.iter().any(|e| matches!(e, TurnEvent::Stats { .. })));
+    }
+
+    #[test]
+    fn failed_turn_has_no_stats() {
+        use nova_types::GenStats;
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc("device_info", r#"{}"#)]),
+            Err(LlmError::OutOfMemory),
+        ])
+        .with_stats(vec![
+            Some(GenStats {
+                prompt_tokens: 50,
+                reused_tokens: 0,
+                prefill_ms: 100,
+                out_tokens: 12,
+                decode_ms: 400,
+            }),
+            None,
+        ]);
+        let host = FakeHost::new(vec![ToolResult {
+            text: "Battery 80%".into(),
+            is_error: false,
+            ..Default::default()
+        }]);
+        let listener = Arc::new(CollectListener::default());
+
+        brain.run_turn(
+            1,
+            "battery".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let events = listener.events.lock().unwrap();
+        assert!(matches!(events.last(), Some(TurnEvent::Failed { .. })));
+        assert!(!events.iter().any(|e| matches!(e, TurnEvent::Stats { .. })));
     }
 }
