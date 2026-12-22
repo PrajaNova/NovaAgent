@@ -17,6 +17,7 @@ The app was called Draco before. The designs still say "Draco": always write "No
 - Any rule that decides whether something runs, asks or is refused lives in `nova-policy` and nowhere else.
 - Rust code: run from the repo root; `cargo fmt`, `cargo clippy -D warnings` and `cargo test` must pass before review.
 - Never print or commit `.env`, keys, model files, `*.aar` or `.avm.json`.
+- Mac app: `apps/apple/` (SwiftUI, Swift package, no Xcode project); build with `scripts/build-mac-app.sh`.
 
 ## On the phone
 - Check that NovaAgent is the app on screen before every tap.

@@ -67,14 +67,17 @@ NovaAgent/
     android/                 Gradle root
       app/
       settings.gradle.kts  build.gradle.kts  gradle/  gradlew
+    apple/                   Swift package (macOS app now; iOS later)
+      Package.swift
+      Sources/NovaCore/      generated Swift bindings + helpers
+      Sources/NovaCoreFFI/   generated C header + modulemap
+      Sources/NovaAgentMac/  SwiftUI macOS app
     nova-dash/               local Python live trace dashboard
   e2e/                       Appium 2 + WebdriverIO end-to-end tests
-  apple/                     added in phase 7
-    NovaAgent.xcodeproj      iOS + macOS targets
-    Packages/NovaCore/       Swift package: generated Swift + NovaCore.xcframework
   scripts/
     build-core-android.sh    cargo ndk … → apps/android/app/src/main/jniLibs + generated Kotlin
-    build-core-apple.sh      cargo build for each Apple target → xcframework + generated Swift
+    build-core-apple.sh      cargo build (aarch64-apple-darwin) + uniffi-bindgen → apps/apple/
+    build-mac-app.sh         build-core-apple.sh → swift build -c release → NovaAgent.app
     stitch-dl.py
   docs/  designs/ (git-ignored)  AGENTS.md  README.md  FEATURES.md
 ```

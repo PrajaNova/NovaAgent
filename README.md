@@ -118,6 +118,17 @@ The Cargo workspace root is the repo root (`Cargo.toml`, `Cargo.lock`, `rust-too
 
 Built with Kotlin, Jetpack Compose, llama.cpp (Rust core), sherpa-onnx and Room.
 
+## Mac app
+
+A native macOS SwiftUI app lives in `apps/apple/` (Swift package, no Xcode project) and shares the same Rust core, policy rules, and stores. It runs Qwen3.5 on Metal via `runtime-llamacpp`.
+
+```sh
+./scripts/build-mac-app.sh
+open apps/apple/build/NovaAgent.app
+```
+
+See [docs/features/41-mac-app.md](docs/features/41-mac-app.md) for the Mac tool list and current status.
+
 ## Contributing
 
 Read [AGENTS.md](AGENTS.md) first: it has the rules for designs, code and testing on the phone. The build order is in [docs/features](docs/features/README.md).
