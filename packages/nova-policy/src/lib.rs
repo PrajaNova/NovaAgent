@@ -62,7 +62,6 @@ pub const TOOL_TABLE: &[(&str, ToolClass)] = &[
     ("read_screen", ToolClass::ReadsUserData),
     ("read_calendar", ToolClass::ReadsUserData),
     ("search_youtube", ToolClass::ReadsUserData),
-    ("read_whatsapp_chat", ToolClass::ReadsUserData),
     ("whatsapp.read", ToolClass::ReadsUserData),
     ("whatsapp.summarize", ToolClass::ReadsUserData),
     ("whatsapp.unread", ToolClass::ReadsUserData),
@@ -83,7 +82,6 @@ pub const TOOL_TABLE: &[(&str, ToolClass)] = &[
     ("forget", ToolClass::Outward),
     ("schedule_task", ToolClass::Outward),
     ("screen_confirm", ToolClass::Outward),
-    ("send_whatsapp", ToolClass::Outward),
     ("whatsapp", ToolClass::Outward),
     ("whatsapp.send", ToolClass::Outward),
     ("whatsapp.reply", ToolClass::Outward),
@@ -351,7 +349,7 @@ mod tests {
             "forget",
             "schedule_task",
             "screen_confirm",
-            "send_whatsapp",
+            "whatsapp",
         ] {
             assert_eq!(
                 decide(tool, ctx(false, false, TurnSource::Brain)),
@@ -519,21 +517,8 @@ mod tests {
     #[test]
     fn search_and_read_taint() {
         assert!(taints_turn("search_youtube"));
-        assert!(taints_turn("read_whatsapp_chat"));
+        assert!(taints_turn("whatsapp.read"));
         assert!(!taints_turn("play_youtube"));
-    }
-
-    #[test]
-    fn send_whatsapp_always_asks() {
-        for tainted in [false, true] {
-            for source in [TurnSource::Brain, TurnSource::Bubble] {
-                assert_eq!(
-                    decide("send_whatsapp", ctx(tainted, false, source)),
-                    Decision::AskFirst,
-                    "send_whatsapp must ask (tainted={tainted}, source={source:?})"
-                );
-            }
-        }
     }
 
     #[test]

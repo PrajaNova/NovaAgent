@@ -54,10 +54,16 @@ const KEYWORDS: &[(&str, &[&str])] = &[
     ("search_youtube", &["video", "watch", "channel", "clip"]),
     ("play_youtube", &["watch", "stream", "video", "start"]),
     (
-        "read_whatsapp_chat",
-        &["whatsapp", "history", "unread", "chat"],
+        "whatsapp",
+        &[
+            "whatsapp",
+            "message",
+            "reply",
+            "unread",
+            "chat",
+            "summarize",
+        ],
     ),
-    ("send_whatsapp", &["whatsapp", "ping", "chat", "text"]),
     (
         "skill_read",
         &["guide", "steps", "instructions", "playbook"],
@@ -271,7 +277,22 @@ mod tests {
         let wa = search("send a whatsapp message", &specs, &skills);
         let wa_names: Vec<&str> = wa.hits.iter().map(|h| h.name.as_str()).collect();
         assert!(wa.hits.len() <= MAX_HITS);
-        assert!(wa_names.contains(&"send_whatsapp"), "{wa_names:?}");
+        assert!(wa_names.contains(&"whatsapp"), "{wa_names:?}");
+        for kw in [
+            "whatsapp",
+            "message",
+            "reply",
+            "unread",
+            "chat",
+            "summarize",
+        ] {
+            let res = search(kw, &specs, &skills);
+            let names: Vec<&str> = res.hits.iter().map(|h| h.name.as_str()).collect();
+            assert!(
+                names.contains(&"whatsapp"),
+                "query {kw:?} should find whatsapp: {names:?}"
+            );
+        }
         assert!(
             wa_names.contains(&"message") || wa_names.contains(&"whatsapp"),
             "{wa_names:?}"

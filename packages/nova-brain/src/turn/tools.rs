@@ -258,6 +258,36 @@ fn execute_validated_call(
     if taints_turn(&key) {
         state.mark_tainted(ctx);
     }
+    if call.tool == "whatsapp" && !r.is_error {
+        let action = call
+            .args
+            .get("action")
+            .map(|a| a.trim().to_ascii_lowercase())
+            .unwrap_or_default();
+        if matches!(
+            action.as_str(),
+            "send" | "read" | "reply" | "unread" | "summarize"
+        ) {
+            state.exchange.push(LlmTurn {
+                role: LlmRole::Model,
+                text: replay_call(call),
+                tool: None,
+            });
+            state.exchange.push(LlmTurn {
+                role: LlmRole::User,
+                text: cap(&r.text, result_limit(&call.tool, ctx.opts.context_tokens)),
+                tool: Some(sanitize_markup(&call.tool)),
+            });
+            let reply = if action == "summarize" {
+                summarize_whatsapp(ctx, &r.text)?
+            } else {
+                r.text
+            };
+            state.say(ctx, &reply);
+            state.final_event = Some(TurnEvent::Done);
+            return None;
+        }
+    }
     if matches!(call.tool.as_str(), "search_youtube" | "play_youtube") {
         state.say(ctx, &r.text);
         state.final_event = Some(TurnEvent::Done);
@@ -313,6 +343,44 @@ fn execute_validated_call(
     } else {
         r.text
     })
+}
+
+const SUMMARIZE_WHATSAPP_SYSTEM: &str =
+    "Summarize this WhatsApp chat for the user in two or three short sentences. \"You\" is the user. Use only these messages.";
+const SUMMARIZE_MAX_TOKENS: i32 = 160;
+const SUMMARIZE_TEMPERATURE: f64 = 0.3;
+
+fn summarize_whatsapp(ctx: &TurnCtx<'_>, messages: &str) -> Option<String> {
+    let sink = std::sync::Arc::new(super::CollectSink::default());
+    let req = LlmRequest {
+        system: Some(SUMMARIZE_WHATSAPP_SYSTEM.to_string()),
+        history: Vec::new(),
+        user: sanitize_markup(messages),
+        max_tokens: SUMMARIZE_MAX_TOKENS,
+        stop: Vec::new(),
+        temperature: SUMMARIZE_TEMPERATURE,
+        tools: Vec::new(),
+        user_tool: None,
+        images: Vec::new(),
+        thinking_tokens: 0,
+    };
+    let res = ctx.llm.generate(req, sink.clone());
+    if ctx.cancel.load(Ordering::Acquire) {
+        return None;
+    }
+    let fallback = || messages.lines().next().unwrap_or(messages).to_string();
+    if res.is_err() {
+        return Some(fallback());
+    }
+    let raw = sink.take();
+    let mut filter = crate::think_filter::ThinkFilter::new("<think>", "</think>", true);
+    let cleaned = format!("{}{}", filter.feed(&raw), filter.flush());
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        Some(fallback())
+    } else {
+        Some(trimmed.to_string())
+    }
 }
 
 fn normalize_model_call(mut call: ToolCall, input: &str, config: &TurnConfig) -> ToolCall {

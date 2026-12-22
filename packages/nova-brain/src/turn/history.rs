@@ -253,7 +253,7 @@ mod tests {
             LlmTurn {
                 role: LlmRole::User,
                 text: "Sent to MAHENDRA".into(),
-                tool: Some("send_whatsapp".into()),
+                tool: Some("whatsapp".into()),
             },
             LlmTurn {
                 role: LlmRole::Model,

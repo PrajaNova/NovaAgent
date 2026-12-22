@@ -1270,8 +1270,8 @@ mod tests {
             id: "whatsapp".into(),
             name: "WhatsApp".into(),
             description: "Read and send WhatsApp messages".into(),
-            tools: vec!["read_whatsapp_chat".into(), "send_whatsapp".into()],
-            body: "Use read_whatsapp_chat or send_whatsapp.".into(),
+            tools: vec!["whatsapp".into()],
+            body: "Use whatsapp.".into(),
         }
     }
 
@@ -1893,13 +1893,10 @@ mod tests {
     }
 
     fn run_send_whatsapp_turn(brain: &TurnBrain, host: &FakeHost) -> (LlmRequest, String) {
-        let llm = ScriptedLlm::new(vec![
-            Ok(vec![tc(
-                "send_whatsapp",
-                r#"{"chat":"Mahendra","text":"test 1"}"#,
-            )]),
-            Ok(vec!["Sent.".into()]),
-        ]);
+        let llm = ScriptedLlm::new(vec![Ok(vec![tc(
+            "whatsapp",
+            r#"{"action":"send","contact":"Mahendra","text":"test 1"}"#,
+        )])]);
         let listener = Arc::new(CollectListener::default());
         brain.run_turn(
             1,
@@ -1931,7 +1928,7 @@ mod tests {
         let listener_b = Arc::new(CollectListener::default());
         let history = vec![
             chat_turn(true, "send a WhatsApp to Mahendra saying test 1"),
-            chat_turn(false, "Sent."),
+            chat_turn(false, "Sent to MAHENDRA"),
         ];
         brain.run_turn(
             2,
@@ -1952,9 +1949,10 @@ mod tests {
         assert_eq!(h[0].tool, None);
         assert_eq!(h[1].role, nova_types::LlmRole::Model);
         let expected_call = super::history::replay_call(&ToolCall {
-            tool: "send_whatsapp".into(),
+            tool: "whatsapp".into(),
             args: [
-                ("chat".into(), "Mahendra".into()),
+                ("action".into(), "send".into()),
+                ("contact".into(), "Mahendra".into()),
                 ("text".into(), "test 1".into()),
             ]
             .into_iter()
@@ -1962,10 +1960,10 @@ mod tests {
         });
         assert_eq!(h[1].text, expected_call);
         assert_eq!(h[2].role, nova_types::LlmRole::User);
-        assert_eq!(h[2].tool.as_deref(), Some("send_whatsapp"));
+        assert_eq!(h[2].tool.as_deref(), Some("whatsapp"));
         assert_eq!(h[2].text, "Sent to MAHENDRA");
         assert_eq!(h[3].role, nova_types::LlmRole::Model);
-        assert_eq!(h[3].text, "Sent.");
+        assert_eq!(h[3].text, "Sent to MAHENDRA");
 
         let tool_names: Vec<&str> = reqs_b[0].tools.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(
@@ -1973,8 +1971,7 @@ mod tests {
             vec![
                 "search_tools",
                 "get_time",
-                "read_whatsapp_chat",
-                "send_whatsapp",
+                "whatsapp",
                 "read_notifications",
                 "reply_notification",
             ]
@@ -1995,7 +1992,7 @@ mod tests {
         let listener_b = Arc::new(CollectListener::default());
         let history = vec![
             chat_turn(true, "send a WhatsApp to Mahendra saying test 1"),
-            chat_turn(false, "Sent."),
+            chat_turn(false, "Sent to MAHENDRA"),
         ];
         brain.run_turn(
             2,
@@ -2029,7 +2026,7 @@ mod tests {
         let listener_b = Arc::new(CollectListener::default());
         let history = vec![
             chat_turn(true, "send a WhatsApp to Mahendra saying test 1"),
-            chat_turn(false, "Sent."),
+            chat_turn(false, "Sent to MAHENDRA"),
         ];
         brain.run_turn(
             2,
@@ -2071,7 +2068,7 @@ mod tests {
         ]);
         let history_b = vec![
             chat_turn(true, "send a WhatsApp to Mahendra saying test 1"),
-            chat_turn(false, "Sent."),
+            chat_turn(false, "Sent to MAHENDRA"),
         ];
         brain.run_turn(
             2,
@@ -2132,7 +2129,7 @@ mod tests {
         let llm_c = ScriptedLlm::new(vec![Ok(vec!["Hi".into()])]);
         let history_c = vec![
             chat_turn(true, "send a WhatsApp to Mahendra saying test 1"),
-            chat_turn(false, "Sent."),
+            chat_turn(false, "Sent to MAHENDRA"),
         ];
         brain.run_turn(
             3,
@@ -2158,10 +2155,10 @@ mod tests {
             is_error: false,
             ..Default::default()
         }]);
-        let llm_a = ScriptedLlm::new(vec![
-            Ok(vec![tc("read_whatsapp_chat", r#"{"chat":"Mahendra"}"#)]),
-            Ok(vec!["He said Hi.".into()]),
-        ]);
+        let llm_a = ScriptedLlm::new(vec![Ok(vec![tc(
+            "whatsapp",
+            r#"{"action":"read","contact":"Mahendra"}"#,
+        )])]);
         brain.run_turn(
             1,
             "read Mahendra chat".into(),
@@ -2177,7 +2174,7 @@ mod tests {
         let listener_b = Arc::new(CollectListener::default());
         let history = vec![
             chat_turn(true, "read Mahendra chat"),
-            chat_turn(false, "He said Hi."),
+            chat_turn(false, "Chat: Mahendra\n1. Mahendra: Hi"),
         ];
         brain.run_turn(
             2,
@@ -2239,17 +2236,14 @@ mod tests {
     fn real_send_gets_no_correction() {
         let brain = TurnBrain::new();
         let host = FakeHost::new(vec![ToolResult {
-            text: "Sent to Mahendra".into(),
+            text: "Sent to Mahendra: \"hi\".".into(),
             is_error: false,
             ..Default::default()
         }]);
-        let llm = ScriptedLlm::new(vec![
-            Ok(vec![tc(
-                "send_whatsapp",
-                r#"{"chat":"Mahendra","text":"hi"}"#,
-            )]),
-            Ok(vec!["I sent it.".into()]),
-        ]);
+        let llm = ScriptedLlm::new(vec![Ok(vec![tc(
+            "whatsapp",
+            r#"{"action":"send","contact":"Mahendra","text":"hi"}"#,
+        )])]);
         let listener = Arc::new(CollectListener::default());
 
         brain.run_turn(
@@ -2265,7 +2259,7 @@ mod tests {
 
         let events = listener.events.lock().unwrap();
         let text = text_of(&events);
-        assert_eq!(text, "I sent it.");
+        assert_eq!(text, "Sent to Mahendra: \"hi\".");
         assert!(!text.contains(claims::NOT_SENT));
     }
 
@@ -2280,8 +2274,8 @@ mod tests {
         }]);
         let llm = ScriptedLlm::new(vec![
             Ok(vec![tc(
-                "send_whatsapp",
-                r#"{"chat":"Mahendra","text":"hi"}"#,
+                "whatsapp",
+                r#"{"action":"send","contact":"Mahendra","text":"hi"}"#,
             )]),
             Ok(vec!["I sent it.".into()]),
         ]);
@@ -2319,7 +2313,7 @@ mod tests {
         let llm_b = ScriptedLlm::new(vec![Ok(vec!["Hello!".into()])]);
         let history = vec![
             chat_turn(true, "send a WhatsApp to Mahendra saying test 1"),
-            chat_turn(false, "Sent."),
+            chat_turn(false, "Sent to MAHENDRA"),
         ];
         brain.run_turn(
             2,
@@ -2351,7 +2345,7 @@ mod tests {
         let llm_b = ScriptedLlm::new(vec![Ok(vec!["Hello!".into()])]);
         let history_b = vec![
             chat_turn(true, "send a WhatsApp to Mahendra saying test 1"),
-            chat_turn(false, "Sent."),
+            chat_turn(false, "Sent to MAHENDRA"),
         ];
         brain.run_turn(
             2,
@@ -2383,15 +2377,14 @@ mod tests {
         assert!(reqs_c[0]
             .history
             .iter()
-            .any(|t| t.tool.as_deref() == Some("send_whatsapp")));
+            .any(|t| t.tool.as_deref() == Some("whatsapp")));
         let tool_names: Vec<&str> = reqs_c[0].tools.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(
             tool_names,
             vec![
                 "search_tools",
                 "get_time",
-                "read_whatsapp_chat",
-                "send_whatsapp",
+                "whatsapp",
                 "read_notifications",
                 "reply_notification",
             ]
@@ -2421,7 +2414,7 @@ mod tests {
         ]);
         let history_b = vec![
             chat_turn(true, "send a WhatsApp to Mahendra saying test 1"),
-            chat_turn(false, "Sent."),
+            chat_turn(false, "Sent to MAHENDRA"),
         ];
         brain.run_turn(
             2,
@@ -2453,7 +2446,7 @@ mod tests {
         assert!(reqs_c[0]
             .history
             .iter()
-            .any(|t| t.tool.as_deref() == Some("send_whatsapp")));
+            .any(|t| t.tool.as_deref() == Some("whatsapp")));
     }
 
     #[test]
@@ -2668,5 +2661,163 @@ mod tests {
         let events = listener.events.lock().unwrap();
         assert_eq!(text_of(&events), "I can't fly.");
         assert!(matches!(events.last(), Some(TurnEvent::Done)));
+    }
+
+    #[test]
+    fn whatsapp_send_result_is_final() {
+        let brain = TurnBrain::new();
+        let host = FakeHost::new(vec![ToolResult {
+            text: "Sent to Test Friend: \"hi\".".into(),
+            is_error: false,
+            ..Default::default()
+        }]);
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc(
+                "whatsapp",
+                r#"{"action":"send","contact":"Test Friend","text":"hi"}"#,
+            )]),
+            Ok(vec!["Should not be called.".into()]),
+        ]);
+        let listener = Arc::new(CollectListener::default());
+
+        brain.run_turn(
+            1,
+            "send hi to Test Friend on WhatsApp".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let reqs = llm.requests.lock().unwrap();
+        assert_eq!(reqs.len(), 1);
+        let events = listener.events.lock().unwrap();
+        assert_eq!(text_of(&events), "Sent to Test Friend: \"hi\".");
+        assert_eq!(events.last(), Some(&TurnEvent::Done));
+    }
+
+    #[test]
+    fn whatsapp_read_result_is_final() {
+        let brain = TurnBrain::new();
+        let result = "Test Friend's last message (10:00): Hey there\nNewest first:\n1. Test Friend (10:00): Hey there";
+        let host = FakeHost::new(vec![ToolResult {
+            text: result.into(),
+            is_error: false,
+            ..Default::default()
+        }]);
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc(
+                "whatsapp",
+                r#"{"action":"read","contact":"Test Friend"}"#,
+            )]),
+            Ok(vec!["Should not be called.".into()]),
+        ]);
+        let listener = Arc::new(CollectListener::default());
+
+        brain.run_turn(
+            1,
+            "what did Test Friend say".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let reqs = llm.requests.lock().unwrap();
+        assert_eq!(reqs.len(), 1);
+        let events = listener.events.lock().unwrap();
+        assert_eq!(text_of(&events), result);
+        assert!(events.contains(&TurnEvent::ReplyTainted));
+        assert_eq!(events.last(), Some(&TurnEvent::Done));
+    }
+
+    #[test]
+    fn whatsapp_summarize_uses_a_clean_call() {
+        let brain = TurnBrain::new();
+        let messages = "Test Friend's last message (10:05): See you at 5\nNewest first:\n1. Test Friend (10:05): See you at 5";
+        let host = FakeHost::new(vec![ToolResult {
+            text: messages.into(),
+            is_error: false,
+            ..Default::default()
+        }]);
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc(
+                "whatsapp",
+                r#"{"action":"summarize","contact":"Test Friend"}"#,
+            )]),
+            Ok(vec!["Test Friend confirmed meeting at 5.".into()]),
+        ]);
+        let listener = Arc::new(CollectListener::default());
+
+        brain.run_turn(
+            1,
+            "summarize Test Friend's chat".into(),
+            vec![chat_turn(true, "old turn"), chat_turn(false, "old reply")],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let reqs = llm.requests.lock().unwrap();
+        assert_eq!(reqs.len(), 2);
+        let clean = &reqs[1];
+        assert!(clean.tools.is_empty(), "summarize call must have no tools");
+        assert!(
+            clean.history.is_empty(),
+            "summarize call must have no history"
+        );
+        assert_eq!(clean.user, messages);
+        assert!((clean.temperature - 0.3).abs() < 1e-6);
+        assert_eq!(clean.max_tokens, 160);
+        assert_eq!(
+            clean.system.as_deref(),
+            Some("Summarize this WhatsApp chat for the user in two or three short sentences. \"You\" is the user. Use only these messages.")
+        );
+        let events = listener.events.lock().unwrap();
+        assert_eq!(text_of(&events), "Test Friend confirmed meeting at 5.");
+        assert!(events.contains(&TurnEvent::ReplyTainted));
+        assert_eq!(events.last(), Some(&TurnEvent::Done));
+    }
+
+    #[test]
+    fn whatsapp_error_goes_back_to_model() {
+        let brain = TurnBrain::new();
+        let host = FakeHost::new(vec![ToolResult {
+            text: "WhatsApp isn't installed.".into(),
+            is_error: true,
+            ..Default::default()
+        }]);
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc(
+                "whatsapp",
+                r#"{"action":"read","contact":"Test Friend"}"#,
+            )]),
+            Ok(vec!["WhatsApp isn't installed on this phone.".into()]),
+        ]);
+        let listener = Arc::new(CollectListener::default());
+
+        brain.run_turn(
+            1,
+            "read Test Friend's WhatsApp".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let reqs = llm.requests.lock().unwrap();
+        assert_eq!(reqs.len(), 2);
+        assert!(reqs[1].user.contains("Error: WhatsApp isn't installed."));
+        let events = listener.events.lock().unwrap();
+        assert_eq!(text_of(&events), "WhatsApp isn't installed on this phone.");
+        assert_eq!(events.last(), Some(&TurnEvent::Done));
     }
 }

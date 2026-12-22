@@ -520,22 +520,22 @@ pub fn all_specs() -> Vec<ToolSpec> {
             false,
         ),
         spec(
-            "read_whatsapp_chat",
-            "Read the last 10 messages of a WhatsApp chat, newest first. Leave chat empty for the chat open on screen or the last chat used. Use it for any question about what a chat says or to summarize it.",
-            vec![str_p(
-                "chat",
-                "Chat name; leave out to read the chat open on screen",
-                false,
-            )],
-            false,
-            false,
-        ),
-        spec(
-            "send_whatsapp",
-            "Send a WhatsApp message. For \"another one\", \"him\" or \"her\", use the chat from the last WhatsApp result. The user confirms first. Only say it was sent if the result says Sent.",
+            "whatsapp",
+            "WhatsApp: send a message, read or summarize a chat, reply to the newest WhatsApp message, or list unread chats. Leave contact empty for the chat on screen or the last one used.",
             vec![
-                str_p("chat", "Person or group name", true),
-                str_p("text", "Message text", true),
+                enum_p(
+                    "action",
+                    "What to do",
+                    &["send", "read", "summarize", "reply", "unread"],
+                    true,
+                ),
+                str_p(
+                    "contact",
+                    "Name or phone number; leave empty for the current chat",
+                    false,
+                ),
+                str_p("text", "Message text for send or reply", false),
+                int_p("count", "How many messages, 1-10", false),
             ],
             false,
             false,
@@ -579,7 +579,7 @@ mod tests {
         let policy_names: HashSet<&str> = TOOL_TABLE
             .iter()
             .map(|(name, _)| *name)
-            .filter(|name| !name.contains('.') && *name != "whatsapp")
+            .filter(|name| !name.contains('.'))
             .collect();
 
         assert_eq!(spec_names.len(), specs.len(), "duplicate tool spec names");
@@ -600,8 +600,7 @@ mod tests {
                 .description
                 .as_str()
         };
-        assert!(desc("read_whatsapp_chat").contains("newest first"));
-        assert!(desc("send_whatsapp").contains("another one"));
+        assert!(desc("whatsapp").contains("Leave contact empty"));
         assert!(desc("reply_notification").contains("reply to that"));
     }
 }

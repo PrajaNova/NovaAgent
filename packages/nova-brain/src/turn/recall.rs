@@ -9,12 +9,7 @@ use super::taint::sanitize_markup;
 
 pub(super) const RECALL_MINUTES: i64 = 10;
 pub(super) const RECALL_SCAN_TURNS: usize = 6;
-pub(crate) const RECALL_TOOLS: [&str; 4] = [
-    "read_whatsapp_chat",
-    "send_whatsapp",
-    "read_notifications",
-    "reply_notification",
-];
+pub(crate) const RECALL_TOOLS: [&str; 3] = ["whatsapp", "read_notifications", "reply_notification"];
 
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Remembered {
@@ -26,7 +21,7 @@ pub(super) struct Remembered {
 
 pub(super) fn is_whatsapp_call(call: &ToolCall, result: &str) -> bool {
     match call.tool.as_str() {
-        "read_whatsapp_chat" | "send_whatsapp" => true,
+        "whatsapp" => true,
         "read_notifications" | "reply_notification" => {
             let app_matches = call
                 .args
@@ -123,8 +118,7 @@ mod tests {
 
     #[test]
     fn whatsapp_calls_are_recognised() {
-        assert!(is_whatsapp_call(&call("read_whatsapp_chat", &[]), "ok"));
-        assert!(is_whatsapp_call(&call("send_whatsapp", &[]), "ok"));
+        assert!(is_whatsapp_call(&call("whatsapp", &[]), "ok"));
         assert!(is_whatsapp_call(
             &call("read_notifications", &[("app", "WhatsApp")]),
             ""
@@ -189,7 +183,7 @@ mod tests {
         ];
         let exchange = vec![
             turn(LlmRole::Model, "call", None),
-            turn(LlmRole::User, "result", Some("send_whatsapp")),
+            turn(LlmRole::User, "result", Some("whatsapp")),
         ];
         let r = Remembered {
             user_text: "send test 1".into(),

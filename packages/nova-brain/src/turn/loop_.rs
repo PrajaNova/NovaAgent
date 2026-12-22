@@ -105,11 +105,9 @@ impl TurnBrain {
             _ => (None, false, base_turns),
         };
         let recall_tainted = used_recall
-            && kept_recall.as_ref().is_some_and(|r| {
-                r.exchange
-                    .iter()
-                    .any(|t| t.tool.as_deref().is_some_and(taints_turn))
-            });
+            && kept_recall
+                .as_ref()
+                .is_some_and(|r| is_exchange_tainted(&r.exchange));
         let tainted = config.initial_tainted || is_history_tainted(&unsummarised) || recall_tainted;
 
         if cancel.load(Ordering::Acquire) {
@@ -274,6 +272,22 @@ impl TurnBrain {
             host.after_turn(input, history, max_turns as i32);
         }
     }
+}
+
+fn is_exchange_tainted(exchange: &[LlmTurn]) -> bool {
+    exchange.iter().enumerate().any(|(i, t)| {
+        let Some(tool) = t.tool.as_deref() else {
+            return false;
+        };
+        let action = if i > 0 {
+            crate::tool_wire::parse_call_turn(&exchange[i - 1].text)
+                .filter(|c| c.tool == tool)
+                .and_then(|c| c.args.get("action").cloned())
+        } else {
+            None
+        };
+        taints_turn(&policy_key(tool, action.as_deref()))
+    })
 }
 
 pub(super) fn build_request(
