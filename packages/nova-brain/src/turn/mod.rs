@@ -862,7 +862,7 @@ mod tests {
         assert!(
             reqs[1]
                 .user
-                .contains("Skill find_my_file (read with skill_read): Find a file."),
+                .contains("Skill find_my_file (read with skill_read, only for tasks with several steps): Find a file."),
             "{}",
             reqs[1].user
         );

@@ -83,14 +83,14 @@ pub fn all_specs() -> Vec<ToolSpec> {
     vec![
         spec(
             "open_app",
-            "Open an installed app by name (e.g. camera, clock, browser).",
+            "Only open an app, nothing else. Open an installed app by name (e.g. camera, clock, browser).",
             vec![str_p("name", "App name", true)],
             false,
             false,
         ),
         spec(
             "use_app",
-            "Do something inside an app by tapping, typing and scrolling in it, or look something up in it. Use this instead of open_app when the user wants more than just opening the app.",
+            "Do a task inside an app (not just opening it). Do something inside an app by tapping, typing and scrolling in it, or look something up in it. Use this instead of open_app when the user wants more than just opening the app.",
             vec![
                 str_p("app", "App name", true),
                 str_p("task", "What to do in the app, in the user's words", true),
@@ -613,5 +613,28 @@ mod tests {
             .as_str();
         assert!(contact_desc.contains("\"send another one\""));
         assert!(desc("reply_notification").contains("reply to that"));
+    }
+
+    #[test]
+    fn open_and_use_app_descriptions_differ() {
+        let specs = all_specs();
+        let desc = |name: &str| {
+            specs
+                .iter()
+                .find(|s| s.name == name)
+                .unwrap_or_else(|| panic!("missing spec {name}"))
+                .description
+                .as_str()
+        };
+        assert!(
+            desc("open_app").starts_with("Only open an app, nothing else"),
+            "open_app: {}",
+            desc("open_app")
+        );
+        assert!(
+            desc("use_app").starts_with("Do a task inside an app (not just opening it)"),
+            "use_app: {}",
+            desc("use_app")
+        );
     }
 }
