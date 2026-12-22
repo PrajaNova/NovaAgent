@@ -82,10 +82,20 @@ fn shared_prefix_len(a: &[i32], b: &[i32]) -> usize {
 }
 
 #[test]
-#[ignore = "Task 3 quality gate; requires NOVA_TEST_GGUF and target/round2/ fixtures"]
+#[ignore = "Task 3b quality gate; requires NOVA_TEST_GGUF and target/round2/ fixtures"]
 fn round2_quality_gate() {
     let model_path =
         std::env::var("NOVA_TEST_GGUF").expect("set NOVA_TEST_GGUF to qwen35-2b-q40.gguf");
+    let cache_file = PathBuf::from(format!("{model_path}.nova-prompt"));
+    let _ = fs::remove_file(&cache_file);
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(cache_file);
+
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/round2");
     let index_text =
         fs::read_to_string(dir.join("index.json")).expect("run nova-brain round2_fixtures first");
@@ -103,16 +113,14 @@ fn round2_quality_gate() {
     .expect("load model");
 
     let seeds = [1u32, 2u32, 3u32];
-    let mut shown_tool_total = 0usize;
-    let mut shown_arg_total = 0usize;
-    let mut callable_tool_total = 0usize;
-    let mut callable_arg_total = 0usize;
+    let mut totals: std::collections::BTreeMap<String, (usize, usize, u128, usize)> =
+        std::collections::BTreeMap::new();
 
     println!(
-        "| {:<10} | {:<8} | {:>4} | {:>3} | {:>6} | {:>8} | notes |",
-        "case", "mode", "tool", "arg", "tokens", "reusable"
+        "| {:<10} | {:<8} | {:>4} | {:>3} | {:>6} | {:>8} | {:>6} | {:>7} | notes |",
+        "case", "mode", "tool", "arg", "tokens", "reusable", "reused", "pref_ms"
     );
-    println!("|---|---|---|---|---|---|---|");
+    println!("|---|---|---|---|---|---|---|---|---|");
 
     let mut gen_id = 1u64;
     for entry in &index {
@@ -129,10 +137,29 @@ fn round2_quality_gate() {
         let t2 = rt.render_prompt_tokens(&round2).expect("render round2");
         let reusable = shared_prefix_len(&t1, &t2);
 
+        // Prime the cache with round1 so seed 1 measures real round-1 -> round-2 restore.
+        rt.set_seed_for_test(Some(1));
+        rt.generate(
+            gen_id,
+            &round1,
+            GenOptions {
+                max_tokens: 1,
+                temperature: 0.7,
+                top_k: 20,
+                top_p: 0.8,
+                stop: Vec::new(),
+            },
+            Arc::new(CollectSink::default()),
+        )
+        .expect("prime round1");
+        gen_id += 1;
+
         let mut tool_ok = 0usize;
         let mut arg_ok = 0usize;
+        let mut r2_reused = 0usize;
+        let mut r2_pref_ms = 0u128;
         let mut notes = Vec::new();
-        for &seed in &seeds {
+        for (idx, &seed) in seeds.iter().enumerate() {
             rt.set_seed_for_test(Some(seed));
             let sink = Arc::new(CollectSink::default());
             let res = rt.generate(
@@ -148,6 +175,11 @@ fn round2_quality_gate() {
                 sink.clone(),
             );
             gen_id += 1;
+            if idx == 0 {
+                let (_, reused, pref_ms) = rt.last_gen_metrics();
+                r2_reused = reused;
+                r2_pref_ms = pref_ms;
+            }
             match res {
                 Ok(()) => {
                     let reply = sink.joined();
@@ -176,37 +208,44 @@ fn round2_quality_gate() {
         }
         rt.set_seed_for_test(None);
 
-        if mode == "shown" {
-            shown_tool_total += tool_ok;
-            shown_arg_total += arg_ok;
-        } else {
-            callable_tool_total += tool_ok;
-            callable_arg_total += arg_ok;
-        }
+        let entry_tot = totals.entry(mode.to_string()).or_insert((0, 0, 0, 0));
+        entry_tot.0 += tool_ok;
+        entry_tot.1 += arg_ok;
+        entry_tot.2 += r2_pref_ms;
+        entry_tot.3 += 1;
 
         println!(
-            "| {:<10} | {:<8} | {}/3  | {}/3 | {:>6} | {:>8} | {} |",
+            "| {:<10} | {:<8} | {}/3  | {}/3 | {:>6} | {:>8} | {:>6} | {:>7} | {} |",
             id,
             mode,
             tool_ok,
             arg_ok,
             t2.len(),
             reusable,
+            r2_reused,
+            r2_pref_ms,
             notes.join("; ")
         );
     }
 
+    let (shown_tool, shown_arg, shown_ms, shown_n) =
+        totals.get("shown").copied().unwrap_or((0, 0, 0, 1));
     println!(
-        "\nTOTALS: shown tool={shown_tool_total}/36 arg={shown_arg_total}/36 | callable tool={callable_tool_total}/36 arg={callable_arg_total}/36"
+        "\nTOTALS: shown tool={shown_tool}/36 arg={shown_arg}/36 avg_r2_prefill_ms={:.0}",
+        shown_ms as f64 / shown_n.max(1) as f64
     );
-    let tool_pass = callable_tool_total + 2 >= shown_tool_total;
-    let arg_pass = callable_arg_total + 2 >= shown_arg_total;
-    println!(
-        "GATE: tool_pass={tool_pass} arg_pass={arg_pass} => {}",
-        if tool_pass && arg_pass {
-            "PASS"
-        } else {
-            "FAIL"
-        }
-    );
+    for mode in ["lazy", "required"] {
+        let (t, a, ms, n) = totals.get(mode).copied().unwrap_or((0, 0, 0, 1));
+        let tool_pass = t + 2 >= shown_tool;
+        let arg_pass = a + 2 >= shown_arg;
+        println!(
+            "MODE {mode}: tool={t}/36 arg={a}/36 avg_r2_prefill_ms={:.0} tool_pass={tool_pass} arg_pass={arg_pass} => {}",
+            ms as f64 / n.max(1) as f64,
+            if tool_pass && arg_pass {
+                "PASS"
+            } else {
+                "FAIL"
+            }
+        );
+    }
 }

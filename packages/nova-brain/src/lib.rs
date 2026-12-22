@@ -14,4 +14,4 @@ pub mod turn;
 pub mod when_args;
 
 #[doc(hidden)]
-pub use turn::set_found_tools_callable_only_for_test;
+pub use turn::{set_found_tools_call_mode_for_test, FoundToolsMode};

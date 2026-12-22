@@ -136,7 +136,7 @@ fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Formats a tool result line with its argument signature for callable-only mode.
+/// Formats a tool result line with its argument signature and descriptions for callable-only mode.
 pub(crate) fn format_tool_line(spec: &ToolSpec) -> String {
     let args = spec
         .params
@@ -148,11 +148,17 @@ pub(crate) fn format_tool_line(spec: &ToolSpec) -> String {
                     "string"
                 }
             };
-            if p.required {
+            let mut part = if p.required {
                 format!("{}: {typ}, required", p.name)
             } else {
                 format!("{}: {typ}", p.name)
+            };
+            let desc = one_line(&p.description);
+            if !desc.is_empty() {
+                part.push_str(" — ");
+                part.push_str(&desc);
             }
+            part
         })
         .collect::<Vec<_>>()
         .join("; ");
@@ -533,16 +539,18 @@ mod tests {
         struct Reset;
         impl Drop for Reset {
             fn drop(&mut self) {
-                crate::turn::tools::set_found_tools_callable_only_for_test(None);
+                crate::turn::tools::set_found_tools_call_mode_for_test(None);
             }
         }
         let _reset = Reset;
-        crate::turn::tools::set_found_tools_callable_only_for_test(Some(true));
+        crate::turn::tools::set_found_tools_call_mode_for_test(Some(
+            crate::turn::tools::FoundToolsMode::CallableLazy,
+        ));
         let specs = all_specs();
         let res = search("timer", &specs, &[]);
         let lines: Vec<&str> = res.text.lines().collect();
         assert!(
-            lines.contains(&"Call set_timer(seconds: integer, required; label: string): Start a countdown timer."),
+            lines.contains(&"Call set_timer(seconds: integer, required — Duration, e.g. 5 minutes; label: string — Timer label): Start a countdown timer."),
             "unexpected lines: {lines:?}"
         );
         let time_res = search("time", &specs, &[]);

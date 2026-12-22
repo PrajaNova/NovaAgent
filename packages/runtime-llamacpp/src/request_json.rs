@@ -67,6 +67,12 @@ pub(crate) fn to_chat_json(req: &LlmRequest) -> Value {
         let callable: Vec<Value> = req.callable_tools.iter().map(tool_to_json).collect();
         out["callable_tools"] = Value::Array(callable);
     }
+    if req.call_only_callable {
+        out["call_only_callable"] = Value::Bool(true);
+        if req.require_callable_tool {
+            out["tool_choice"] = Value::String("required".to_string());
+        }
+    }
     out
 }
 
@@ -148,6 +154,8 @@ pub(crate) mod tests {
             temperature: 0.0,
             tools: vec![],
             callable_tools: vec![],
+            call_only_callable: false,
+            require_callable_tool: false,
             user_tool: None,
             images: vec![],
             thinking_tokens: 0,

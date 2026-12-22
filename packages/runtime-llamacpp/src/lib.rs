@@ -153,12 +153,14 @@ fn format_gen_line(
     )
 }
 
-#[cfg(test)]
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct LastGenStats {
     prompt_tokens: usize,
     reused: usize,
+    prefill_ms: u128,
+    #[cfg(test)]
     line: String,
+    #[cfg(test)]
     prompt: String,
 }
 
@@ -167,7 +169,6 @@ pub struct LlamaRuntime {
     backend: Mutex<Box<dyn Backend>>,
     cached_info: Mutex<Option<RuntimeInfo>>,
     cancel: Mutex<CancelState>,
-    #[cfg(test)]
     last_stats: Mutex<LastGenStats>,
 }
 
@@ -191,9 +192,14 @@ impl LlamaRuntime {
             backend: Mutex::new(backend),
             cached_info: Mutex::new(None),
             cancel: Mutex::new(CancelState::default()),
-            #[cfg(test)]
             last_stats: Mutex::new(LastGenStats::default()),
         }
+    }
+
+    #[doc(hidden)]
+    pub fn last_gen_metrics(&self) -> (usize, usize, u128) {
+        let s = self.last_stats.lock().unwrap_or_else(|e| e.into_inner());
+        (s.prompt_tokens, s.reused, s.prefill_ms)
     }
 
     pub fn set_prompt_cache(&self, enabled: bool) {
@@ -550,12 +556,14 @@ impl ModelRuntime for LlamaRuntime {
             decode_ms,
             stop_reason,
         );
-        #[cfg(test)]
         {
             *self.last_stats.lock().unwrap_or_else(|e| e.into_inner()) = LastGenStats {
                 prompt_tokens: prompt_len,
                 reused,
+                prefill_ms,
+                #[cfg(test)]
                 line: gen_line.clone(),
+                #[cfg(test)]
                 prompt: last_prompt,
             };
         }
@@ -840,6 +848,8 @@ mod tests {
             temperature: 0.0,
             tools: vec![],
             callable_tools: vec![],
+            call_only_callable: false,
+            require_callable_tool: false,
             user_tool: None,
             images: vec![],
             thinking_tokens: 0,
@@ -1287,6 +1297,8 @@ mod tests {
     fn second_identical_request_reuses_prompt() {
         let path = std::env::var("NOVA_TEST_GGUF")
             .expect("set NOVA_TEST_GGUF to a local .gguf model path");
+        let cache = disk_cache::cache_path(std::path::Path::new(&path));
+        let _ = std::fs::remove_file(&cache);
         let rt = LlamaRuntime::new();
         rt.load(&path, load_opts(2048, true))
             .expect("load real model on CPU");
@@ -1307,6 +1319,8 @@ mod tests {
             rt.last_reused()
         );
         assert_timer_60(&sink2.joined());
+        drop(rt);
+        let _ = std::fs::remove_file(&cache);
     }
 
     #[test]
@@ -1494,6 +1508,8 @@ mod tests {
             temperature: 0.0,
             tools: vec![search_spec, get_time_spec],
             callable_tools: vec![timer_spec],
+            call_only_callable: false,
+            require_callable_tool: false,
             user_tool: Some("search_tools".into()),
             images: vec![],
             thinking_tokens: 0,
@@ -1678,5 +1694,130 @@ mod tests {
             !cache.exists(),
             "corrupt disk snapshot file must be deleted"
         );
+    }
+
+    #[cfg(feature = "native")]
+    #[test]
+    #[ignore = "requires NOVA_TEST_GGUF pointing to a local .gguf model"]
+    fn call_only_callable_excludes_search_tools() {
+        let path = std::env::var("NOVA_TEST_GGUF")
+            .expect("set NOVA_TEST_GGUF to a local .gguf model path");
+        let cache = disk_cache::cache_path(std::path::Path::new(&path));
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(cache);
+
+        let rt = LlamaRuntime::new();
+        rt.load(&path, load_opts(2048, true))
+            .expect("load real model on CPU");
+
+        let search_spec = nova_types::ToolSpec {
+            name: "search_tools".into(),
+            description: "Find tools by keyword.".into(),
+            params: vec![nova_types::ParamSpec {
+                name: "query".into(),
+                param_type: nova_types::ParamType::String,
+                description: "Search words.".into(),
+                required: true,
+                enum_values: vec![],
+            }],
+            direct_reply: false,
+            direct_text: false,
+        };
+        let get_time_spec = nova_types::ToolSpec {
+            name: "get_time".into(),
+            description: "Get the current local time.".into(),
+            params: vec![],
+            direct_reply: false,
+            direct_text: false,
+        };
+        let timer_spec = nova_types::ToolSpec {
+            name: "set_timer".into(),
+            description: "Start a countdown timer.".into(),
+            params: vec![
+                nova_types::ParamSpec {
+                    name: "seconds".into(),
+                    param_type: nova_types::ParamType::Int,
+                    description: "Duration in seconds.".into(),
+                    required: true,
+                    enum_values: vec![],
+                },
+                nova_types::ParamSpec {
+                    name: "label".into(),
+                    param_type: nova_types::ParamType::String,
+                    description: "Optional label.".into(),
+                    required: false,
+                    enum_values: vec![],
+                },
+            ],
+            direct_reply: false,
+            direct_text: false,
+        };
+
+        let req = LlmRequest {
+            system: Some("You are NovaAgent. To do anything on the phone, call search_tools first, then call the tool it finds.".into()),
+            history: vec![
+                nova_types::LlmTurn {
+                    role: nova_types::LlmRole::User,
+                    text: "set a timer for 2 minutes".into(),
+                    tool: None,
+                },
+                nova_types::LlmTurn {
+                    role: nova_types::LlmRole::Model,
+                    text: wire::call_to_wire("search_tools", r#"{"query":"timer"}"#).unwrap(),
+                    tool: None,
+                },
+            ],
+            user: "Call set_timer(seconds: integer, required — Duration in seconds.; label: string — Optional label.): Start a countdown timer.".into(),
+            max_tokens: 256,
+            stop: vec![],
+            temperature: 0.7,
+            tools: vec![search_spec, get_time_spec],
+            callable_tools: vec![timer_spec],
+            call_only_callable: true,
+            require_callable_tool: false,
+            user_tool: Some("search_tools".into()),
+            images: vec![],
+            thinking_tokens: 0,
+        };
+
+        for seed in [1u32, 2u32, 3u32] {
+            rt.set_seed_for_test(Some(seed));
+            let sink = Arc::new(CollectSink::new());
+            rt.generate(
+                u64::from(seed),
+                &req,
+                GenOptions {
+                    max_tokens: 256,
+                    temperature: 0.7,
+                    top_k: 20,
+                    top_p: 0.8,
+                    stop: vec![],
+                },
+                sink.clone(),
+            )
+            .expect("generate with call_only_callable");
+            let reply = sink.joined();
+            assert!(
+                !reply.contains("\"name\": \"search_tools\"")
+                    && !reply.contains("\"name\":\"search_tools\""),
+                "seed {seed} called search_tools despite call_only_callable: {reply:?}"
+            );
+            assert!(
+                !reply.contains("\"name\": \"get_time\"")
+                    && !reply.contains("\"name\":\"get_time\""),
+                "seed {seed} called get_time despite call_only_callable: {reply:?}"
+            );
+            let prompt = rt.last_prompt();
+            assert!(
+                !prompt.contains("\"name\": \"set_timer\""),
+                "callable tool leaked into prompt"
+            );
+        }
+        rt.set_seed_for_test(None);
     }
 }

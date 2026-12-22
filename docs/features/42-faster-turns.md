@@ -254,4 +254,55 @@ Task 3 failed (callable 0/36 against shown 33/36): with only `search_tools` and 
 - Tracked `bubbleOn` alongside `appForeground` under `slotLock` in `AppGraph.kt`, wired from `BubbleOverlay.kt` (`onAppOpened` → `true`, `hideByUser`/`destroy` → `false`, `onHostResumed` leaves it unchanged).
 - Android build (`scripts/build-core-android.sh` + `./gradlew :app:assembleDebug`) will run after Task 3b once all `nova-types`/`nova-ffi` edits are in place.
 
+### Task 3b: Grammar-restricted round after `search_tools` (`qwen35-2b-q40.gguf`, CPU, 4 threads, temp 0.7, top_k 20, top_p 0.8, seeds 1/2/3)
+- `call_only_callable` + `require_callable_tool` added to `LlmRequest` (default `false`). When `call_only_callable` is true and `callable_tools` is non-empty, `nova_turn_begin` builds `common_chat_session` (grammar/triggers/parser) from `callable_tools` only (with `COMMON_CHAT_TOOL_CHOICE_REQUIRED` for `required`, `AUTO` for `lazy`), while rendering the prompt with `visible_tools` and `COMMON_CHAT_TOOL_CHOICE_AUTO` so round 2 reuses the round-1 prefix verbatim.
+- `call_only_callable_excludes_search_tools` passes (never emits `search_tools` or `get_time` over 3 seeds; `set_timer` stays out of `<tools>`).
+- Round-2 quality and prefill timing (seed 1 measures round-1 → round-2 snapshot restore):
+
+| case       | mode     | tool | arg | tokens | reusable | reused | pref_ms | notes |
+|---|---|---|---|---|---|---|---|---|
+| timer      | shown    | 3/3  | 3/3 |   1110 |      183 |      0 |    3243 |  |
+| timer      | lazy     | 3/3  | 3/3 |    765 |      668 |    668 |     298 |  |
+| timer      | required | 3/3  | 3/3 |    765 |      668 |    668 |     297 |  |
+| alarm      | shown    | 3/3  | 3/3 |   1529 |      183 |      0 |    4480 |  |
+| alarm      | lazy     | 3/3  | 3/3 |    850 |      668 |    668 |     546 |  |
+| alarm      | required | 3/3  | 3/3 |    850 |      668 |    668 |     545 |  |
+| flashlight | shown    | 3/3  | 3/3 |   1333 |      183 |      0 |    3898 |  |
+| flashlight | lazy     | 3/3  | 1/3 |    758 |      665 |    665 |     290 | s1:flashlight({"state":"true"}); s3:flashlight({"state":"true"}) |
+| flashlight | required | 3/3  | 1/3 |    758 |      665 |    665 |     290 | s1:flashlight({"state":"true"}); s3:flashlight({"state":"true"}) |
+| remind     | shown    | 3/3  | 3/3 |    838 |      183 |      0 |    2467 |  |
+| remind     | lazy     | 3/3  | 3/3 |    756 |      671 |    671 |     265 |  |
+| remind     | required | 3/3  | 3/3 |    756 |      671 |    671 |     265 |  |
+| volume     | shown    | 3/3  | 3/3 |   1335 |      183 |      0 |    3903 |  |
+| volume     | lazy     | 2/3  | 0/3 |    788 |      665 |    665 |     378 | s1:skill_read({"id":"volume"}); s2:display_sound({"action":"volume_set","level":50,"stream":"audio"}); s3:display_sound({"action":"volume_set","level":50}) |
+| volume     | required | 2/3  | 0/3 |    788 |      665 |    665 |     377 | s1:skill_read({"id":"volume"}); s2:display_sound({"action":"volume_set","level":50,"stream":"audio"}); s3:display_sound({"action":"volume_set","level":50}) |
+| brightness | shown    | 3/3  | 3/3 |   1335 |      183 |   1233 |     325 |  |
+| brightness | lazy     | 1/3  | 0/3 |    788 |      665 |    665 |     377 | s1:display_sound({"action":"set_brightness","level":80}); s2:skill_read({"id":"phone_settings"}); s3:skill_read({"id":"phone_settings"}) |
+| brightness | required | 1/3  | 0/3 |    788 |      665 |    665 |     378 | s1:display_sound({"action":"set_brightness","level":80}); s2:skill_read({"id":"phone_settings"}); s3:skill_read({"id":"phone_settings"}) |
+| note       | shown    | 3/3  | 3/3 |   1530 |      183 |      0 |    4497 |  |
+| note       | lazy     | 3/3  | 3/3 |    808 |      667 |    667 |     431 |  |
+| note       | required | 3/3  | 3/3 |    808 |      667 |    667 |     429 |  |
+| open_app   | shown    | 3/3  | 3/3 |   1349 |      183 |      0 |    3999 |  |
+| open_app   | lazy     | 0/3  | 0/3 |    902 |      663 |    663 |     714 | s1:use_app({"app":"spotify","task":"open the app"}); s2:use_app({"app":"spotify","task":"open"}); s3:use_app({"app":"spotify","task":"open"}) |
+| open_app   | required | 0/3  | 0/3 |    902 |      663 |    663 |     712 | s1:use_app({"app":"spotify","task":"open the app"}); s2:use_app({"app":"spotify","task":"open"}); s3:use_app({"app":"spotify","task":"open"}) |
+| calendar   | shown    | 3/3  | 3/3 |   1687 |      183 |      0 |    4968 |  |
+| calendar   | lazy     | 3/3  | 3/3 |    882 |      667 |    667 |     641 |  |
+| calendar   | required | 3/3  | 3/3 |    882 |      667 |    667 |     642 |  |
+| message    | shown    | 0/3  | 0/3 |   1666 |      183 |      0 |    4916 | s1:whatsapp({"action":"send","text":"I'm running late"}); s2:whatsapp({"action":"send","text":"text mom I'm running late"}); s3:whatsapp({"action":"send","text":"text mom I'm running late"}) |
+| message    | lazy     | 0/3  | 0/3 |    953 |      667 |    667 |     848 | s1:skill_read({"id":"skill_call"}); s2:skill_read({"id":"message"}); s3:skill_read({"id":"skill_call"}) |
+| message    | required | 0/3  | 0/3 |    953 |      667 |    667 |     848 | s1:skill_read({"id":"skill_call"}); s2:skill_read({"id":"message"}); s3:skill_read({"id":"skill_call"}) |
+| phone_call | shown    | 3/3  | 3/3 |    990 |      183 |      0 |    2869 |  |
+| phone_call | lazy     | 1/3  | 1/3 |    755 |      663 |    663 |     282 | s2:text(I need the phone number or contact name ); s3:text(I need a phone number to call. Please pr) |
+| phone_call | required | 3/3  | 2/3 |    755 |      663 |    663 |     282 | s3:phone_call({"who":"123456789"}) |
+| weather    | shown    | 3/3  | 3/3 |   1154 |      183 |      0 |    3359 |  |
+| weather    | lazy     | 3/3  | 3/3 |    813 |      667 |    667 |     447 |  |
+| weather    | required | 3/3  | 3/3 |    813 |      667 |    667 |     440 |  |
+
+- **TOTALS:** `shown tool=33/36 arg=33/36 avg_r2_prefill_ms=3577` | `lazy tool=25/36 arg=20/36 avg_r2_prefill_ms=460` | `required tool=27/36 arg=21/36 avg_r2_prefill_ms=459`
+  (Note: `shown/brightness` reused `shown/volume`'s cached prompt because both share the same tool list, bringing `shown` down from ~3873 ms cold average; `lazy` and `required` reused 663–671 tokens from round 1 on every single case, cutting round-2 prefill by **~7.8x**.)
+- **GATE: FAIL** for both `lazy` and `required` (must be within 2 of 36 of `shown` on tool and arg).
+- **Why:** `call_only_callable` eliminated the `search_tools` loop completely (0 re-calls across all 72 runs), and `required` fixed `phone_call` prose replies (`1/3 → 3/3` tool). However, `format_tool_line` does not list allowed enum values, so the 2B guessed wrong values for `flashlight` (`"true"` instead of `"on"`), `volume` (`"volume_set"` level 50 instead of `"volume_down"`), and `brightness` (`"set_brightness"` instead of `"brightness_up"`/`"brightness_set"`), and without full tool definitions it also preferred `use_app` over `open_app` (0/3) and `skill_read` on `volume`/`brightness`/`message`.
+- **Action taken:** Kept `FOUND_TOOLS_CALL_MODE = FoundToolsMode::Shown`.
+
+
 

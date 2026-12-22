@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use nova_brain::skills::parse_skill;
 use nova_brain::tool_specs::all_specs;
 use nova_brain::turn::{LlmEngine, PhoneHost, TokenSink, TurnBrain, TurnConfig, TurnListener};
-use nova_brain::{set_found_tools_callable_only_for_test, tool_wire};
+use nova_brain::{set_found_tools_call_mode_for_test, tool_wire, FoundToolsMode};
 use nova_types::{
     AppSearchItem, ChatTurn, KnownContext, LlmError, LlmOptions, LlmRequest, Skill, ToolCall,
     ToolResult, TurnEvent,
@@ -203,8 +203,8 @@ const CASES: &[Case] = &[
     },
 ];
 
-fn capture(case: &Case, callable_only: bool) -> (LlmRequest, LlmRequest) {
-    set_found_tools_callable_only_for_test(Some(callable_only));
+fn capture(case: &Case, mode: FoundToolsMode) -> (LlmRequest, LlmRequest) {
+    set_found_tools_call_mode_for_test(Some(mode));
     let brain = TurnBrain::new();
     let llm = CaptureLlm {
         query: case.query.to_string(),
@@ -227,7 +227,7 @@ fn capture(case: &Case, callable_only: bool) -> (LlmRequest, LlmRequest) {
         listener,
         Arc::new(AtomicBool::new(false)),
     );
-    set_found_tools_callable_only_for_test(None);
+    set_found_tools_call_mode_for_test(None);
     let mut reqs = llm.reqs.lock().unwrap();
     assert!(
         reqs.len() >= 2,
@@ -241,19 +241,23 @@ fn capture(case: &Case, callable_only: bool) -> (LlmRequest, LlmRequest) {
 }
 
 #[test]
-#[ignore = "writes target/round2/ fixtures for Task 3 quality gate"]
+#[ignore = "writes target/round2/ fixtures for Task 3b quality gate"]
 fn write_round2_fixtures() {
     let out_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/round2");
     fs::create_dir_all(&out_dir).expect("create target/round2");
 
     let mut entries: Vec<Value> = Vec::new();
     for case in CASES {
-        for (mode, flag) in [("shown", false), ("callable", true)] {
-            let (round1, round2) = capture(case, flag);
-            let path = out_dir.join(format!("{}-{mode}.json", case.id));
+        for (label, mode) in [
+            ("shown", FoundToolsMode::Shown),
+            ("lazy", FoundToolsMode::CallableLazy),
+            ("required", FoundToolsMode::CallableRequired),
+        ] {
+            let (round1, round2) = capture(case, mode);
+            let path = out_dir.join(format!("{}-{label}.json", case.id));
             let doc = json!({
                 "id": case.id,
-                "mode": mode,
+                "mode": label,
                 "input": case.input,
                 "query": case.query,
                 "expected_tool": case.expected_tool,
@@ -263,8 +267,8 @@ fn write_round2_fixtures() {
             fs::write(&path, serde_json::to_string_pretty(&doc).unwrap()).expect("write fixture");
             entries.push(json!({
                 "id": case.id,
-                "mode": mode,
-                "file": format!("{}-{mode}.json", case.id),
+                "mode": label,
+                "file": format!("{}-{label}.json", case.id),
             }));
         }
     }

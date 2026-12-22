@@ -132,13 +132,22 @@ nova_turn * nova_turn_begin(const nova_chat * chat, const struct llama_model * m
         if (j.contains("callable_tools") && j.at("callable_tools").is_array()) {
             callable_tools = common_chat_tools_parse_oaicompat(j.at("callable_tools"));
         }
-        inputs.tools = visible_tools;
-        for (const auto & tool : callable_tools) {
-            inputs.tools.push_back(tool);
+        bool call_only_callable = j.value("call_only_callable", false);
+        std::string tool_choice_str = j.value("tool_choice", "auto");
+        if (call_only_callable && !callable_tools.empty()) {
+            inputs.tools       = callable_tools;
+            inputs.tool_choice = (tool_choice_str == "required")
+                ? COMMON_CHAT_TOOL_CHOICE_REQUIRED
+                : COMMON_CHAT_TOOL_CHOICE_AUTO;
+        } else {
+            inputs.tools = visible_tools;
+            for (const auto & tool : callable_tools) {
+                inputs.tools.push_back(tool);
+            }
+            inputs.tool_choice = COMMON_CHAT_TOOL_CHOICE_AUTO;
         }
         inputs.enable_thinking       = j.value("enable_thinking", false);
         inputs.reasoning_format      = COMMON_REASONING_FORMAT_AUTO;
-        inputs.tool_choice           = COMMON_CHAT_TOOL_CHOICE_AUTO;
         inputs.parallel_tool_calls   = false;
         inputs.add_generation_prompt = true;
 
@@ -151,7 +160,8 @@ nova_turn * nova_turn_begin(const nova_chat * chat, const struct llama_model * m
         auto turn = std::make_unique<nova_turn>(chat->tmpls.get(), vocab, inputs);
         if (!callable_tools.empty()) {
             common_chat_templates_inputs prompt_inputs = inputs;
-            prompt_inputs.tools = std::move(visible_tools);
+            prompt_inputs.tools       = std::move(visible_tools);
+            prompt_inputs.tool_choice = COMMON_CHAT_TOOL_CHOICE_AUTO;
             auto applied_prompt = common_chat_templates_apply(chat->tmpls.get(), prompt_inputs);
             turn->prompt_text         = applied_prompt.prompt.str();
             turn->stops               = std::move(applied_prompt.additional_stops);

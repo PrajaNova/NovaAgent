@@ -24,26 +24,37 @@ use super::{
     SMALL_CONTEXT, TOO_MANY_STEPS,
 };
 
-/// When true, tools found by `search_tools` or `skill_read` stay out of `<tools>` and are passed
-/// only in `callable_tools`, keeping the prompt prefix fixed across rounds.
-/// Disabled after Task 3 quality gate failed on Qwen3.5-2B (shown 33/36 vs callable 0/36).
+/// How tools found by `search_tools` or `skill_read` are presented on later rounds.
 /// See `docs/features/42-faster-turns.md`.
-const FOUND_TOOLS_CALLABLE_ONLY: bool = false;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FoundToolsMode {
+    Shown,
+    CallableLazy,
+    CallableRequired,
+}
+
+/// Active mode for found tools; Task 3 failed (shown 33/36 vs callable 0/36), Task 3b measures
+/// `CallableLazy` and `CallableRequired`.
+const FOUND_TOOLS_CALL_MODE: FoundToolsMode = FoundToolsMode::Shown;
 
 thread_local! {
-    static FOUND_TOOLS_CALLABLE_OVERRIDE: std::cell::Cell<Option<bool>> =
+    static FOUND_TOOLS_MODE_OVERRIDE: std::cell::Cell<Option<FoundToolsMode>> =
         const { std::cell::Cell::new(None) };
 }
 
-pub(crate) fn found_tools_callable_only() -> bool {
-    FOUND_TOOLS_CALLABLE_OVERRIDE
+pub(crate) fn found_tools_call_mode() -> FoundToolsMode {
+    FOUND_TOOLS_MODE_OVERRIDE
         .with(std::cell::Cell::get)
-        .unwrap_or(FOUND_TOOLS_CALLABLE_ONLY)
+        .unwrap_or(FOUND_TOOLS_CALL_MODE)
+}
+
+pub(crate) fn found_tools_callable_only() -> bool {
+    found_tools_call_mode() != FoundToolsMode::Shown
 }
 
 #[doc(hidden)]
-pub fn set_found_tools_callable_only_for_test(enabled: Option<bool>) {
-    FOUND_TOOLS_CALLABLE_OVERRIDE.with(|c| c.set(enabled));
+pub fn set_found_tools_call_mode_for_test(mode: Option<FoundToolsMode>) {
+    FOUND_TOOLS_MODE_OVERRIDE.with(|c| c.set(mode));
 }
 
 pub(super) fn parse_and_trace_call(
@@ -88,6 +99,8 @@ pub(super) fn handle_tool_call(
     call: ToolCall,
     shown: bool,
 ) -> bool {
+    // Only the round right after a successful search_tools call restricts the grammar.
+    state.call_only_callable = false;
     let max_rounds = if !state.active_skills.is_empty() {
         MAX_SKILL_ROUNDS
     } else {
@@ -232,6 +245,8 @@ fn execute_validated_call(
             found_names.extend(h.tools.iter().map(String::as_str));
         }
         add_offered_tools(ctx, state, &found_names);
+        state.call_only_callable =
+            !found_names.is_empty() && found_tools_callable_only() && !state.callable.is_empty();
         ctx.host.trace(format!(
             "turn={} search_tools={:?} tools={} callable={}",
             ctx.turn_id,
@@ -403,6 +418,8 @@ fn summarize_whatsapp(ctx: &TurnCtx<'_>, messages: &str) -> Option<String> {
         temperature: SUMMARIZE_TEMPERATURE,
         tools: Vec::new(),
         callable_tools: Vec::new(),
+        call_only_callable: false,
+        require_callable_tool: false,
         user_tool: None,
         images: Vec::new(),
         thinking_tokens: 0,
@@ -577,6 +594,8 @@ fn fits_with(
         temperature: 0.7,
         tools: offered.to_vec(),
         callable_tools: Vec::new(),
+        call_only_callable: false,
+        require_callable_tool: false,
         user_tool: None,
         images: Vec::new(),
         thinking_tokens: 0,

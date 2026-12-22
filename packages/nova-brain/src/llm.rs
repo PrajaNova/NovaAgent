@@ -910,6 +910,8 @@ mod tests {
             temperature: 0.7,
             tools: Vec::new(),
             callable_tools: Vec::new(),
+            call_only_callable: false,
+            require_callable_tool: false,
             user_tool: None,
             images: images.into_iter().map(str::to_string).collect(),
             thinking_tokens: 0,

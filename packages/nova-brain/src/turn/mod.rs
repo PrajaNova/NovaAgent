@@ -18,7 +18,7 @@ pub(crate) use recall::RECALL_TOOLS;
 pub use taint::sanitize_markup;
 pub use tools::schedule_without_when;
 #[doc(hidden)]
-pub use tools::set_found_tools_callable_only_for_test;
+pub use tools::{set_found_tools_call_mode_for_test, FoundToolsMode};
 
 pub const HISTORY_TURNS: usize = 6;
 pub const MAX_REPLY_TOKENS: i32 = 256;
@@ -157,6 +157,7 @@ pub(super) struct TurnState {
     pub(super) skill_reads: usize,
     pub(super) offered: Vec<ToolSpec>,
     pub(super) callable: Vec<ToolSpec>,
+    pub(super) call_only_callable: bool,
     pub(super) exchange: Vec<LlmTurn>,
     pub(super) turns: Vec<LlmTurn>,
     pub(super) reply: String,
@@ -1508,6 +1509,8 @@ mod tests {
             temperature: 0.7,
             tools: vec![small],
             callable_tools: Vec::new(),
+            call_only_callable: false,
+            require_callable_tool: false,
             user_tool: None,
             images: Vec::new(),
             thinking_tokens: 0,
@@ -1759,13 +1762,17 @@ mod tests {
     struct CallableFlagGuard;
     impl CallableFlagGuard {
         fn set(on: bool) -> Self {
-            super::tools::set_found_tools_callable_only_for_test(Some(on));
+            super::tools::set_found_tools_call_mode_for_test(Some(if on {
+                super::tools::FoundToolsMode::CallableLazy
+            } else {
+                super::tools::FoundToolsMode::Shown
+            }));
             Self
         }
     }
     impl Drop for CallableFlagGuard {
         fn drop(&mut self) {
-            super::tools::set_found_tools_callable_only_for_test(None);
+            super::tools::set_found_tools_call_mode_for_test(None);
         }
     }
 
@@ -1812,6 +1819,8 @@ mod tests {
             "expected set_timer in callable_tools: {:?}",
             reqs[1].callable_tools
         );
+        assert!(reqs[1].call_only_callable);
+        assert!(!reqs[2].call_only_callable);
     }
 
     #[test]
@@ -1958,6 +1967,8 @@ mod tests {
             temperature: 0.7,
             tools: with_small,
             callable_tools: Vec::new(),
+            call_only_callable: false,
+            require_callable_tool: false,
             user_tool: None,
             images: Vec::new(),
             thinking_tokens: 0,
@@ -2005,6 +2016,7 @@ mod tests {
             skill_reads: 0,
             offered: vec![search_spec],
             callable: Vec::new(),
+            call_only_callable: false,
             exchange: Vec::new(),
             turns: Vec::new(),
             reply: String::new(),
