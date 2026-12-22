@@ -231,6 +231,14 @@ impl ModelRuntime for LlamaRuntime {
             return Err(LlmError::NotDownloaded);
         }
 
+        let verbose = log::verbose();
+        let mut raw_output = verbose.then(String::new);
+        if verbose {
+            for line in log::chunk_for_log("prompt", prompt) {
+                log::dbg(&line);
+            }
+        }
+
         self.begin_gen(gen_id);
         struct GenGuard<'a> {
             rt: &'a LlamaRuntime,
@@ -299,6 +307,9 @@ impl ModelRuntime for LlamaRuntime {
                 };
                 let piece = backend.token_to_piece(token)?;
                 let decoded = utf8.push(&piece);
+                if let Some(buf) = raw_output.as_mut() {
+                    buf.push_str(&decoded);
+                }
                 let (emit, stopped) = stop_filter.push(&decoded);
                 if !emit.is_empty() {
                     sink.on_chunk(emit);
@@ -324,6 +335,9 @@ impl ModelRuntime for LlamaRuntime {
                     cancelled = true;
                 } else {
                     let tail_utf8 = utf8.finish();
+                    if let Some(buf) = raw_output.as_mut() {
+                        buf.push_str(&tail_utf8);
+                    }
                     let (emit, stopped) = stop_filter.push(&tail_utf8);
                     if !emit.is_empty() {
                         sink.on_chunk(emit);
@@ -369,6 +383,11 @@ impl ModelRuntime for LlamaRuntime {
             decode_ms,
             stop_reason,
         ));
+        if let Some(raw) = raw_output {
+            for line in log::chunk_for_log("reply", &raw) {
+                log::dbg(&line);
+            }
+        }
 
         if prefilled {
             backend.reset_sampler();
