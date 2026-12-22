@@ -12,3 +12,6 @@ pub mod tool_specs;
 pub mod tool_wire;
 pub mod turn;
 pub mod when_args;
+
+#[doc(hidden)]
+pub use turn::set_found_tools_callable_only_for_test;
