@@ -20,6 +20,7 @@ pub(crate) mod ffi {
     include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
 }
 mod log;
+mod prompt_cache;
 #[cfg(feature = "native")]
 mod real;
 mod reply_stream;
