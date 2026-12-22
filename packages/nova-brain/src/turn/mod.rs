@@ -1894,6 +1894,173 @@ mod tests {
     }
 
     #[test]
+    fn skill_read_id_limited_to_found_skills() {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                super::tools::set_found_tools_call_mode_for_test(None);
+            }
+        }
+        let _reset = Reset;
+        super::tools::set_found_tools_call_mode_for_test(Some(
+            super::tools::FoundToolsMode::CallableRequired,
+        ));
+        let s1 = Skill {
+            id: "alpha_guide".into(),
+            name: "Alpha guide".into(),
+            description: "Handle timer tasks.".into(),
+            tools: vec!["set_timer".into()],
+            body: "1. Do alpha.".into(),
+        };
+        let s2 = Skill {
+            id: "beta_guide".into(),
+            name: "Beta guide".into(),
+            description: "Handle timer labels.".into(),
+            tools: vec!["set_timer".into()],
+            body: "1. Do beta.".into(),
+        };
+        let mut cfg = test_config();
+        cfg.skills = vec![s1, s2];
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc("search_tools", r#"{"query":"timer"}"#)]),
+            Ok(vec![tc("set_timer", r#"{"seconds":"60"}"#)]),
+            Ok(vec!["Done.".into()]),
+        ]);
+        let host = FakeHost::new(vec![ToolResult {
+            text: "Timer set".into(),
+            is_error: false,
+            ..Default::default()
+        }]);
+        let listener = Arc::new(CollectListener::default());
+
+        brain.run_turn(
+            1,
+            "set a timer".into(),
+            vec![],
+            cfg,
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let reqs = llm.requests.lock().unwrap();
+        assert_eq!(reqs.len(), 3);
+        let r2_sr = reqs[1]
+            .callable_tools
+            .iter()
+            .find(|t| t.name == "skill_read")
+            .expect("round 2 must include skill_read when skills are found");
+        let r2_id = r2_sr
+            .params
+            .iter()
+            .find(|p| p.name == "id")
+            .expect("skill_read id param");
+        assert_eq!(r2_id.param_type, nova_types::ParamType::Enum);
+        assert_eq!(r2_id.enum_values, vec!["alpha_guide", "beta_guide"]);
+
+        if let Some(r3_sr) = reqs[2]
+            .callable_tools
+            .iter()
+            .find(|t| t.name == "skill_read")
+        {
+            let r3_id = r3_sr.params.iter().find(|p| p.name == "id").unwrap();
+            assert_eq!(r3_id.param_type, nova_types::ParamType::String);
+            assert!(r3_id.enum_values.is_empty());
+        }
+    }
+
+    #[test]
+    fn no_skills_no_skill_read() {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                super::tools::set_found_tools_call_mode_for_test(None);
+            }
+        }
+        let _reset = Reset;
+        super::tools::set_found_tools_call_mode_for_test(Some(
+            super::tools::FoundToolsMode::CallableRequired,
+        ));
+        let mut cfg = test_config();
+        cfg.skills = Vec::new();
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc("search_tools", r#"{"query":"skill steps"}"#)]),
+            Ok(vec!["Done.".into()]),
+        ]);
+        let host = FakeHost::new(vec![]);
+        let listener = Arc::new(CollectListener::default());
+
+        brain.run_turn(
+            1,
+            "show skill steps".into(),
+            vec![],
+            cfg,
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let reqs = llm.requests.lock().unwrap();
+        assert_eq!(reqs.len(), 2);
+        assert!(
+            !reqs[1]
+                .callable_tools
+                .iter()
+                .any(|t| t.name == "skill_read"),
+            "no skills found means skill_read must not be in callable_tools: {:?}",
+            reqs[1].callable_tools
+        );
+    }
+
+    #[test]
+    fn shown_mode_skill_read_unchanged() {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                super::tools::set_found_tools_call_mode_for_test(None);
+            }
+        }
+        let _reset = Reset;
+        super::tools::set_found_tools_call_mode_for_test(Some(super::tools::FoundToolsMode::Shown));
+        let mut cfg = test_config();
+        cfg.skills = vec![alarms_timers_skill()];
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc("search_tools", r#"{"query":"timer"}"#)]),
+            Ok(vec!["Done.".into()]),
+        ]);
+        let host = FakeHost::new(vec![]);
+        let listener = Arc::new(CollectListener::default());
+
+        brain.run_turn(
+            1,
+            "set a timer".into(),
+            vec![],
+            cfg,
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let reqs = llm.requests.lock().unwrap();
+        assert_eq!(reqs.len(), 2);
+        assert!(reqs[1].callable_tools.is_empty());
+        let sr = reqs[1]
+            .tools
+            .iter()
+            .find(|t| t.name == "skill_read")
+            .expect("shown mode must offer skill_read");
+        let id = sr.params.iter().find(|p| p.name == "id").unwrap();
+        assert_eq!(id.param_type, nova_types::ParamType::String);
+        assert!(id.enum_values.is_empty());
+    }
+
+    #[test]
     fn first_request_only_sets_keep_prompt() {
         let brain = TurnBrain::new();
         let llm = ScriptedLlm::new(vec![

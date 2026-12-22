@@ -100,7 +100,14 @@ pub(super) fn handle_tool_call(
     shown: bool,
 ) -> bool {
     // Only the round right after a successful search_tools call restricts the grammar.
-    state.call_only_callable = false;
+    if state.call_only_callable {
+        state.call_only_callable = false;
+        if let Some(normal) = ctx.config.specs.iter().find(|s| s.name == "skill_read") {
+            if let Some(slot) = state.callable.iter_mut().find(|s| s.name == "skill_read") {
+                *slot = normal.clone();
+            }
+        }
+    }
     let max_rounds = if !state.active_skills.is_empty() {
         MAX_SKILL_ROUNDS
     } else {
@@ -237,16 +244,49 @@ fn execute_validated_call(
         let query = call.args.get("query").map(String::as_str).unwrap_or("");
         let res = search_tools::search(query, &ctx.config.specs, &ctx.config.skills);
         state.ran_tool = true;
+        let callable_only = found_tools_callable_only();
         let mut found_names: Vec<&str> = Vec::new();
+        let mut found_skill_ids: Vec<&str> = Vec::new();
         for h in &res.hits {
             if h.is_skill {
-                found_names.push("skill_read");
+                found_skill_ids.push(h.name.as_str());
+                if !callable_only {
+                    found_names.push("skill_read");
+                }
             }
-            found_names.extend(h.tools.iter().map(String::as_str));
+            for tool in &h.tools {
+                if !callable_only || tool != "skill_read" {
+                    found_names.push(tool.as_str());
+                }
+            }
         }
         add_offered_tools(ctx, state, &found_names);
-        state.call_only_callable =
-            !found_names.is_empty() && found_tools_callable_only() && !state.callable.is_empty();
+        if callable_only {
+            state.callable.retain(|s| s.name != "skill_read");
+            if !found_skill_ids.is_empty() {
+                if let Some(base) = ctx.config.specs.iter().find(|s| s.name == "skill_read") {
+                    let mut candidate = state.callable.clone();
+                    candidate.push(crate::tool_specs::skill_read_for_ids(
+                        base,
+                        &found_skill_ids,
+                    ));
+                    if fits_with(
+                        ctx.now,
+                        &state.offered,
+                        &candidate,
+                        &state.active_skills,
+                        ctx.window,
+                        ctx.known,
+                        ctx.config,
+                    ) {
+                        state.callable = candidate;
+                    }
+                }
+            }
+        }
+        state.call_only_callable = (!found_names.is_empty() || !found_skill_ids.is_empty())
+            && callable_only
+            && !state.callable.is_empty();
         ctx.host.trace(format!(
             "turn={} search_tools={:?} tools={} callable={}",
             ctx.turn_id,

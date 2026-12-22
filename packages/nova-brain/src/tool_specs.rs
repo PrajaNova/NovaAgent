@@ -564,6 +564,16 @@ pub fn all_specs() -> Vec<ToolSpec> {
     ]
 }
 
+/// Returns a copy of `skill_read` whose `id` parameter only allows `skill_ids`.
+pub fn skill_read_for_ids(spec: &ToolSpec, skill_ids: &[&str]) -> ToolSpec {
+    let mut copy = spec.clone();
+    if let Some(id_param) = copy.params.iter_mut().find(|p| p.name == "id") {
+        id_param.param_type = ParamType::Enum;
+        id_param.enum_values = skill_ids.iter().map(|id| (*id).to_string()).collect();
+    }
+    copy
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
