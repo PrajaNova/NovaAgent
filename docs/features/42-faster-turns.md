@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-Status: **built** (phone test: pending) (2026-12-22). Branch: `faster-turns` (from `main` at `c82d2e0`), worktree `../NovaAgent-faster-turns`. Builder: `agy`. Claude reviews, builds and tests on the phone (AGENTS.md).
+Status: **built, phone-tested** (2026-12-23). Round 2 after `search_tools` is still slow; see the phone test notes at the end.
 
 **Goal:** A request takes 25–55 s on the S22, and most of that is reading the prompt. Measured 2026-12-22 23:01 (unsloth Qwen3.5-2B Q4_0, CPU, 4 threads), "set a timer for 2 minutes" took **43.4 s**:
 
@@ -334,3 +334,23 @@ On the S22, the disk file held the newest user snapshot. After a tool turn that 
 
 
 
+
+### Phone test (Claude, S22, 2026-12-22 23:56 – 2026-12-23 00:17)
+
+Silent requests only (night rule). Unsloth Qwen3.5-2B Q4_0, CPU, 4 threads.
+
+| Case | Before (main) | After (this branch) |
+|---|---|---|
+| "hi" with the model loaded | 1.6 s | 1.2 s |
+| "what is the time" with the model loaded | 4.0 s | 3.4 s |
+| After 3 min in the background, bubble on | reload + cold read (≈15–17 s for round 1) | no reload, round 1 reused 733 tokens, **2.5 s** in total |
+| After a force-stop and relaunch, "hi" | 15.5 s (cold read 10.4 s) | disk read 45 ms, reused 713 tokens, prefill 0.24 s, **4.9 s** in total (3.2 s is the model load) |
+| A request through `search_tools` ("turn on the torch") | 43 s (timer) | 38 s: round 2 still reads the whole prompt (20.4 s), since `FoundToolsMode::Shown` stays |
+
+- Disk writes: 29–36 MB, 64–154 ms, after the reply. Only round 1's snapshot is written (Task 4b; checked with a weather request: wrote 713 tokens, not round 2's 1219).
+- Without the bubble (screen control off after a reinstall), the model still unloads after 2 minutes, as intended.
+- The first turn after midnight misses once: the date in the system prompt changes.
+- Not caused by this feature, seen during the test: the 2B repeated an earlier wrong reply from the chat history instead of calling a tool ("turn off the torch" → "The flashlight tool turned off the torch." with no call; "what is the time" → "3:00 AM" at 00:09 with no `get_time` call). A new chat fixed it each time. `get_time` itself returned the right time.
+- Reinstalling the APK turns NovaAgent's accessibility service off, which also removes the bubble.
+
+**Still open:** round 2 after `search_tools` re-reads the whole prompt (~14–22 s on the S22). Task 3b's `CallableRequired` mode makes it ~8× faster but scored 27/36 against 33/36. Its misses come from enum values missing in the `search_tools` result line and wrong candidates (`use_app`, `skill_read`) in the search hits. Fixing those two and re-running the Task 3 harness is the next step.

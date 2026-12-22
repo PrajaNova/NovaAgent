@@ -20,7 +20,7 @@ Goal: Gemma 4 E2B operating the apps on the phone.
 | 39 | [App tools: one WhatsApp tool, the code does the work](39-app-tools.md) | **built** | send, read, summarize, reply and unread; the model only fills in parameters; WhatsApp send and reply run without asking for now |
 | 40 | [Send safety](40-send-safety.md) | planned | bring back a safe check for WhatsApp sends (undo window, per-contact allow, ...) |
 | 41 | [NovaAgent for macOS (SwiftUI on the Rust core)](41-mac-app.md) | **built** (Mac test pending) | native Mac app sharing the Rust core, policy, and stores |
-| 42 | [Faster turns (stable tool list, saved prompt memory, model stays loaded)](42-faster-turns.md) | **built** (phone test: pending) | cut prefill waits; keep prompt cache on disk and model loaded while bubble is on |
+| 42 | [Faster turns (stable tool list, saved prompt memory, model stays loaded)](42-faster-turns.md) | **built, phone-tested** (round 2 still slow) | cut prefill waits; keep prompt cache on disk and model loaded while bubble is on |
 | 11 | [Action gate and untrusted tags](11-risk-gate-and-untrusted-tags.md) | partly built | before the loop is used for real |
 | 18 | [Hand back to the user](18-hand-back-to-user.md) | with 03 | logins, OTPs, payments |
 | 21 | [Tool-loop limits](21-tool-loop-limits.md) | one item, with 03 | end with an answer |
