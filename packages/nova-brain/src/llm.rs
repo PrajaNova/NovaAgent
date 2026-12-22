@@ -805,6 +805,10 @@ impl TokenSink for TrackingSink {
         self.emitted.store(true, Ordering::Release);
         self.inner.on_chunk(chunk);
     }
+
+    fn on_stats(&self, stats: nova_types::GenStats) {
+        self.inner.on_stats(stats);
+    }
 }
 
 fn evicted_error(reason: EvictReason) -> LlmError {

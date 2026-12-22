@@ -323,6 +323,10 @@ impl TokenSink for TeeSink {
         self.rec.emit_tokens(self.seq, &chunk);
         self.inner.on_chunk(chunk);
     }
+
+    fn on_stats(&self, stats: nova_types::GenStats) {
+        self.inner.on_stats(stats);
+    }
 }
 
 pub(crate) struct TracingLlm<'a> {

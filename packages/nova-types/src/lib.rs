@@ -211,6 +211,16 @@ pub struct ToolResult {
     pub description: Option<String>,
 }
 
+/// Token and timing numbers reported for a single model generation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct GenStats {
+    pub prompt_tokens: u32,
+    pub reused_tokens: u32,
+    pub prefill_ms: u64,
+    pub out_tokens: u32,
+    pub decode_ms: u64,
+}
+
 /// Optional button on a failed turn's card.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TurnAction {
