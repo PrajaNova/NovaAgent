@@ -20,9 +20,9 @@ use super::recall::{
 use super::taint::{is_history_tainted, sanitize_markup};
 use super::tools::{fallback_tools, handle_tool_call, join_tool_names, parse_and_trace_call};
 use super::{
-    GenOutput, Known, TurnBrain, TurnConfig, TurnCtx, TurnState, CUT_SHORT, DOWNLOAD_MESSAGE,
-    GENERATION_FAILED, HISTORY_TURNS, LOADING, LOAD_FAILED, MAX_FACTS_CHARS, NOT_MODEL_OUTPUT,
-    NO_ANSWER, OUT_OF_MEMORY, QWEN_MODEL_ID, REFUSAL_RETRY_HINT, SMALL_CONTEXT,
+    GenOutput, Known, TurnBrain, TurnConfig, TurnCtx, TurnState, COULDNT, CUT_SHORT,
+    DOWNLOAD_MESSAGE, GENERATION_FAILED, HISTORY_TURNS, LOADING, LOAD_FAILED, MAX_FACTS_CHARS,
+    NOT_MODEL_OUTPUT, NO_ANSWER, OUT_OF_MEMORY, QWEN_MODEL_ID, REFUSAL_RETRY_HINT, SMALL_CONTEXT,
     TOOL_CALL_MAX_TEMPERATURE, TOOL_PARSE_REPAIR_HINT, TOO_LONG, TOO_LONG_CHAT,
 };
 
@@ -257,6 +257,16 @@ impl TurnBrain {
                     !sent_something && asks_to_send(&input) && claims_sent(&state.reply);
                 if fake_claim {
                     state.say(&ctx, NOT_SENT);
+                }
+                if !state.emitted || state.reply.trim().is_empty() {
+                    let msg = state
+                        .fallback_text
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or(COULDNT)
+                        .to_string();
+                    state.emit_text(&ctx, msg);
+                    state.emitted = true;
                 }
                 let is_helper = |tool: &str| {
                     matches!(
@@ -550,7 +560,7 @@ fn finish_no_call(
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(NO_ANSWER)
             .to_string();
-        state.emit_text(ctx, msg);
+        state.say(ctx, &msg);
     }
     state.final_event = Some(TurnEvent::Done);
     false

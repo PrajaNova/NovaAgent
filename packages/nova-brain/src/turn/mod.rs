@@ -3428,4 +3428,91 @@ mod tests {
         assert_eq!(contact.as_deref(), Some("+91 94247 86497"));
         assert!(!traces.iter().any(|t| t.contains("contact_dropped")));
     }
+
+    #[test]
+    fn turn_after_search_with_no_answer_says_something() {
+        // Case 1: "Hi" held on an action request, dropped on retry, then search_tools, then empty replies.
+        let brain = TurnBrain::new();
+        let host = FakeHost::new(vec![]);
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec!["Hi".into()]),
+            Ok(vec![tc("search_tools", r#"{"query":"search tools"}"#)]),
+            Ok(vec!["".into()]),
+            Ok(vec!["".into()]),
+        ]);
+        let listener = Arc::new(CollectListener::default());
+
+        brain.run_turn(
+            1,
+            "send a message".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let events = listener.events.lock().unwrap();
+        assert_eq!(events.last(), Some(&TurnEvent::Done));
+        assert!(
+            !text_of(&events).trim().is_empty(),
+            "held Hi -> search_tools -> empty must still say something, got: {:?}",
+            *events
+        );
+
+        // Case 2: "Hi" shown with search_tools in the same round, then empty replies.
+        let llm2 = ScriptedLlm::new(vec![
+            Ok(vec![
+                "Hi".into(),
+                tc("search_tools", r#"{"query":"search tools"}"#),
+            ]),
+            Ok(vec!["".into()]),
+            Ok(vec!["".into()]),
+        ]);
+        let listener2 = Arc::new(CollectListener::default());
+
+        brain.run_turn(
+            2,
+            "hi".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm2,
+            Arc::clone(&listener2) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let events2 = listener2.events.lock().unwrap();
+        assert_eq!(events2.last(), Some(&TurnEvent::Done));
+        assert!(
+            !text_of(&events2).trim().is_empty(),
+            "shown Hi + search_tools -> empty must still say something, got: {:?}",
+            *events2
+        );
+
+        // Case 3: direct empty Done (e.g. a final tool returns empty text) still says COULDNT.
+        let host3 = FakeHost::new(vec![ToolResult {
+            text: "".into(),
+            is_error: false,
+            ..Default::default()
+        }]);
+        let llm3 = ScriptedLlm::new(vec![Ok(vec![tc("whatsapp", r#"{"action":"unread"}"#)])]);
+        let listener3 = Arc::new(CollectListener::default());
+
+        brain.run_turn(
+            3,
+            "any new WhatsApp messages?".into(),
+            vec![],
+            test_config(),
+            &host3,
+            &llm3,
+            Arc::clone(&listener3) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let events3 = listener3.events.lock().unwrap();
+        assert_eq!(events3.last(), Some(&TurnEvent::Done));
+        assert_eq!(text_of(&events3), COULDNT);
+    }
 }
