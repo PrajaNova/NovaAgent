@@ -53,7 +53,14 @@ private struct ReturnSendingTextView: NSViewRepresentable {
         scroll.drawsBackground = false
         scroll.borderType = .noBorder
 
-        let tv = SubmitTextView()
+        // Give the text view a real size and let it track the scroll view's width; without this it
+        // stays 0×0 and can't be clicked or typed into.
+        let tv = SubmitTextView(frame: NSRect(origin: .zero, size: scroll.contentSize))
+        tv.minSize = NSSize(width: 0, height: 0)
+        tv.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        tv.autoresizingMask = [.width]
+        tv.textContainer?.containerSize = NSSize(width: scroll.contentSize.width, height: CGFloat.greatestFiniteMagnitude)
+        tv.setAccessibilityLabel("Message")
         tv.delegate = context.coordinator
         tv.isRichText = false
         tv.allowsUndo = true
