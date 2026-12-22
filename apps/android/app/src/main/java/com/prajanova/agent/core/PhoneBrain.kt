@@ -118,15 +118,11 @@ class PhoneBrain(
             override fun modelId(): String = activeHosted?.model
                 ?: runOnCaller({ "" }) { this@PhoneBrain.modelId() }
             override fun knownContext(input: String, history: List<FfiChatTurn>, maxFactsChars: Int): FfiKnownContext =
-                runOnCaller({ FfiKnownContext("", "", emptyList()) }) {
+                runOnCaller({ FfiKnownContext("", "", emptyList(), "") }) {
                     val ktHistory = history.map { it.toKt() }
                     val (notes, unsummarised) = memory?.split(ktHistory) ?: ("" to ktHistory)
-                    val baseFacts = memory?.facts(input, maxFactsChars).orEmpty()
-                    val frontLine = frontLabel?.let {
-                        "The app in front is $it. To tap, type, scroll or search in it, call use_app with app=$it and task=<what the user asked>."
-                    }
-                    val facts = listOfNotNull(frontLine, baseFacts.takeIf { it.isNotBlank() }).joinToString("\n")
-                    FfiKnownContext(facts, notes, unsummarised.map { it.toFfi() })
+                    val facts = memory?.facts(input, maxFactsChars).orEmpty()
+                    FfiKnownContext(facts, notes, unsummarised.map { it.toFfi() }, frontLabel.orEmpty())
                 }
             override fun runStep(turnId: Long, call: uniffi.nova_ffi.ToolCall, requireConfirm: Boolean): FfiToolResult {
                 val stepDesc = AtomicReference<String?>(null)

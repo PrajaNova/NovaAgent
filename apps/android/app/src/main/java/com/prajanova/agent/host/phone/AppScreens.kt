@@ -1,5 +1,7 @@
 package com.prajanova.agent.host.phone
 
+import com.prajanova.agent.host.apptools.whatsapp.WhatsAppScreen
+
 object AppScreens {
     val ALL: List<AppScreen> = listOf(YouTubeScreen) + WhatsAppScreen.PKGS.map(::WhatsAppScreen)
 

@@ -269,6 +269,7 @@ pub struct KnownContext {
     pub facts: String,
     pub summary: String,
     pub unsummarised: Vec<ChatTurn>,
+    pub front_app: String,
 }
 
 /// Failure returned by model download and verification operations.

@@ -5,6 +5,7 @@ use nova_types::{ChatTurn, LlmRequest, LlmRole, LlmTurn, ToolCall};
 use crate::native_tools::to_open_api_json;
 use crate::tool_wire;
 
+use super::claims::is_refusal;
 use super::loop_::build_request;
 use super::taint::sanitize_markup;
 use super::{
@@ -21,12 +22,19 @@ pub(super) fn refit_turns(ctx: &TurnCtx<'_>, state: &mut TurnState) {
 }
 
 pub(super) fn recent(history: &[ChatTurn], max: usize) -> Vec<LlmTurn> {
-    let filtered: Vec<&ChatTurn> = history
-        .iter()
-        .filter(|t| {
-            !t.text.trim().is_empty() && (t.from_user || !NOT_MODEL_OUTPUT.contains(&t.text.trim()))
-        })
-        .collect();
+    let mut filtered: Vec<&ChatTurn> = Vec::with_capacity(history.len());
+    for t in history {
+        if t.text.trim().is_empty() || (!t.from_user && NOT_MODEL_OUTPUT.contains(&t.text.trim())) {
+            continue;
+        }
+        if !t.from_user && (is_refusal(&t.text) || t.text.contains("you didn't answer in time")) {
+            if filtered.last().is_some_and(|prev| prev.from_user) {
+                filtered.pop();
+            }
+            continue;
+        }
+        filtered.push(t);
+    }
     let start = filtered.len().saturating_sub(max);
     let mapped = filtered[start..]
         .iter()
@@ -47,7 +55,7 @@ pub(super) fn clean(turns: Vec<LlmTurn>) -> Vec<LlmTurn> {
     let mut merged: Vec<LlmTurn> = Vec::with_capacity(turns.len());
     for t in turns {
         if let Some(last) = merged.last_mut() {
-            if last.role == t.role {
+            if last.role == t.role && last.tool.is_none() && t.tool.is_none() {
                 last.text.push('\n');
                 last.text.push_str(&t.text);
                 continue;
@@ -55,7 +63,10 @@ pub(super) fn clean(turns: Vec<LlmTurn>) -> Vec<LlmTurn> {
         }
         merged.push(t);
     }
-    while merged.first().is_some_and(|t| t.role == LlmRole::Model) {
+    while merged
+        .first()
+        .is_some_and(|t| t.role == LlmRole::Model || t.tool.is_some())
+    {
         merged.remove(0);
     }
     merged
@@ -205,4 +216,148 @@ pub fn cap_lines(text: &str, max: usize) -> String {
 
 fn take_chars(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn req_with(history: &[LlmTurn]) -> LlmRequest {
+        LlmRequest {
+            system: None,
+            history: history.to_vec(),
+            user: "next".into(),
+            max_tokens: 10,
+            stop: vec![],
+            temperature: 0.0,
+            tools: vec![],
+            user_tool: None,
+            images: vec![],
+            thinking_tokens: 0,
+        }
+    }
+
+    #[test]
+    fn trim_never_leaves_orphan_tool_result() {
+        let turns = vec![
+            LlmTurn {
+                role: LlmRole::User,
+                text: "send test 1".into(),
+                tool: None,
+            },
+            LlmTurn {
+                role: LlmRole::Model,
+                text: "<tool_call>send</tool_call>".into(),
+                tool: None,
+            },
+            LlmTurn {
+                role: LlmRole::User,
+                text: "Sent to MAHENDRA".into(),
+                tool: Some("whatsapp".into()),
+            },
+            LlmTurn {
+                role: LlmRole::Model,
+                text: "Sent.".into(),
+                tool: None,
+            },
+            LlmTurn {
+                role: LlmRole::User,
+                text: "hello".into(),
+                tool: None,
+            },
+            LlmTurn {
+                role: LlmRole::Model,
+                text: "Hi!".into(),
+                tool: None,
+            },
+        ];
+        // Window fits [U(tool), M, U, M] so without dropping leading tool results, fit() would stop at turns[2].
+        let with_orphan = req_with(&turns[2..]);
+        let window = estimated_prompt_tokens(&with_orphan) + 10;
+        let fitted = fit(turns, window, 10, req_with).expect("fits");
+        let first = fitted.first().expect("non-empty fitted history");
+        assert_eq!(first.role, LlmRole::User);
+        assert_eq!(first.tool, None);
+        assert_eq!(first.text, "hello");
+    }
+
+    fn chat_turn(from_user: bool, text: &str) -> ChatTurn {
+        ChatTurn {
+            from_user,
+            text: text.into(),
+            tainted: false,
+            from_file: false,
+        }
+    }
+
+    #[test]
+    fn refusal_pair_dropped_from_history() {
+        let history = vec![
+            chat_turn(true, "send x"),
+            chat_turn(false, "I can't send messages."),
+            chat_turn(true, "hello"),
+            chat_turn(false, "Hi!"),
+        ];
+        let got = recent(&history, 6);
+        assert_eq!(
+            got,
+            vec![
+                LlmTurn {
+                    role: LlmRole::User,
+                    text: "hello".into(),
+                    tool: None,
+                },
+                LlmTurn {
+                    role: LlmRole::Model,
+                    text: "Hi!".into(),
+                    tool: None,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn timeout_pair_dropped_from_history() {
+        let history = vec![
+            chat_turn(true, "send x"),
+            chat_turn(
+                false,
+                "I didn't send a WhatsApp message: you didn't answer in time.",
+            ),
+            chat_turn(true, "hello"),
+            chat_turn(false, "Hi!"),
+        ];
+        let got = recent(&history, 6);
+        assert_eq!(
+            got,
+            vec![
+                LlmTurn {
+                    role: LlmRole::User,
+                    text: "hello".into(),
+                    tool: None,
+                },
+                LlmTurn {
+                    role: LlmRole::Model,
+                    text: "Hi!".into(),
+                    tool: None,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn normal_pairs_kept() {
+        let history = vec![
+            chat_turn(true, "send x"),
+            chat_turn(false, "Sent to Mom."),
+            chat_turn(true, "hello"),
+            chat_turn(false, "Hi!"),
+        ];
+        let got = recent(&history, 6);
+        assert_eq!(got.len(), 4);
+        assert_eq!(got[0].text, "send x");
+        assert_eq!(got[1].text, "Sent to Mom.");
+        assert_eq!(got[2].text, "hello");
+        assert_eq!(got[3].text, "Hi!");
+    }
 }

@@ -117,7 +117,7 @@ suspend fun runUnattended(
     // Nothing to work out, and the model claimed to have set a reminder instead of giving it.
     REMINDER.find(request)?.let { return it.groupValues[1].replaceFirstChar(Char::uppercase) }
     suspend fun read(call: ToolCall): String? = when (val step = tools.prepare(listOf(call), now).single()) {
-        is PreparedStep.Ready -> if (requiresConfirm(call.tool)) null else tools.runAll(listOf(step)).single()
+        is PreparedStep.Ready -> if (requiresConfirm(CoreHolder.policyKey(call.tool, call.args["action"]))) null else tools.runAll(listOf(step)).single()
         is PreparedStep.Unavailable -> step.message
         is PreparedStep.ChooseContact -> null
     }

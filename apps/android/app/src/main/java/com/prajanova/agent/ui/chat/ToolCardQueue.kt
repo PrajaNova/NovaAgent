@@ -256,7 +256,10 @@ internal class ToolCardQueue(
                 val cancelPrimary = if (pending.decidedByCore) {
                     pending.requireConfirm
                 } else {
-                    CoreHolder.requiresConfirm(pending.call.tool, source = TurnSource.LOCAL) || pending.requireConfirm
+                    CoreHolder.requiresConfirm(
+                        CoreHolder.policyKey(pending.call.tool, pending.call.args["action"]),
+                        source = TurnSource.LOCAL,
+                    ) || pending.requireConfirm
                 }
                 val needsConfirm = if (pending.decidedByCore) pending.requireConfirm else cancelPrimary
                 if (needsConfirm) {
@@ -410,7 +413,10 @@ internal class ToolCardQueue(
                 ready,
                 remaining,
                 input,
-                cancelPrimary = cancelPrimary || CoreHolder.requiresConfirm(choose.call.tool, source = TurnSource.LOCAL),
+                cancelPrimary = cancelPrimary || CoreHolder.requiresConfirm(
+                    CoreHolder.policyKey(choose.call.tool, choose.call.args["action"]),
+                    source = TurnSource.LOCAL,
+                ),
             )
         }
         val ready = steps.filterIsInstance<PreparedStep.Ready>()

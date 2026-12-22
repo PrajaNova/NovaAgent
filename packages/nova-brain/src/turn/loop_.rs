@@ -1,6 +1,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use nova_policy::{classify_tool, policy_key, taints_turn, ToolClass};
 use nova_ports::{LlmEngine, PhoneHost, TokenSink, TurnListener};
 use nova_types::{
     ChatTurn, LlmError, LlmRequest, LlmRole, LlmTurn, TurnAction, TurnEvent, TurnSource,
@@ -10,19 +11,26 @@ use crate::prompts;
 use crate::think_filter::ThinkFilter;
 use crate::tool_call_parser::ToolCallFilter;
 
+use super::claims::{asks_for_action, asks_to_send, claims_sent, is_refusal, NOT_SENT};
 use super::history::{clean, estimated_prompt_tokens, fit, recent, refit_turns};
+use super::recall::{
+    asks_for_unread, asks_to_summarize, insert_into, is_follow_up, is_fresh, is_whatsapp_call,
+    recall_tools, trim_whatsapp_results, whatsapp_retry_hint, Remembered,
+};
 use super::taint::{is_history_tainted, sanitize_markup};
 use super::tools::{fallback_tools, handle_tool_call, join_tool_names, parse_and_trace_call};
 use super::{
-    GenOutput, Known, TurnBrain, TurnConfig, TurnCtx, TurnState, CUT_SHORT, DOWNLOAD_MESSAGE,
-    GENERATION_FAILED, HISTORY_TURNS, LOADING, LOAD_FAILED, MAX_FACTS_CHARS, NOT_MODEL_OUTPUT,
-    NO_ANSWER, OUT_OF_MEMORY, QWEN_MODEL_ID, SMALL_CONTEXT, TOOL_CALL_MAX_TEMPERATURE,
-    TOOL_PARSE_REPAIR_HINT, TOO_LONG, TOO_LONG_CHAT,
+    GenOutput, Known, TurnBrain, TurnConfig, TurnCtx, TurnState, COULDNT, CUT_SHORT,
+    DOWNLOAD_MESSAGE, GENERATION_FAILED, HISTORY_TURNS, LOADING, LOAD_FAILED, MAX_FACTS_CHARS,
+    NOT_MODEL_OUTPUT, NO_ANSWER, OUT_OF_MEMORY, QWEN_MODEL_ID, REFUSAL_RETRY_HINT, SMALL_CONTEXT,
+    TOOL_CALL_MAX_TEMPERATURE, TOOL_PARSE_REPAIR_HINT, TOO_LONG, TOO_LONG_CHAT,
 };
 
 impl TurnBrain {
     pub fn new() -> Self {
-        Self
+        Self {
+            recall: Mutex::new(None),
+        }
     }
 
     pub fn should_skip_summary(&self, turn: &ChatTurn) -> bool {
@@ -82,9 +90,32 @@ impl TurnBrain {
         let known = Known {
             facts: sanitize_markup(&raw_known.facts),
             summary: sanitize_markup(&raw_known.summary),
+            front_app: sanitize_markup(&raw_known.front_app),
         };
         let unsummarised = raw_known.unsummarised;
-        let tainted = config.initial_tainted || is_history_tainted(&unsummarised);
+        let base_turns = recent(&unsummarised, max_turns);
+        let stored_recall = self.recall.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let (kept_recall, used_recall, start_turns) = match stored_recall {
+            Some(r) if !history.is_empty() && is_fresh(&r, &now) => {
+                match insert_into(&base_turns, &r) {
+                    Some(with_exchange) if is_follow_up(&input) => (Some(r), true, with_exchange),
+                    Some(_) => (Some(r), false, base_turns),
+                    None => (None, false, base_turns),
+                }
+            }
+            _ => (None, false, base_turns),
+        };
+        let recall_tainted = used_recall
+            && kept_recall
+                .as_ref()
+                .is_some_and(|r| is_exchange_tainted(&r.exchange));
+        let recall_whatsapp = used_recall
+            && kept_recall.as_ref().is_some_and(|r| {
+                r.exchange
+                    .iter()
+                    .any(|t| t.tool.as_deref() == Some("whatsapp"))
+            });
+        let tainted = config.initial_tainted || is_history_tainted(&unsummarised) || recall_tainted;
 
         if cancel.load(Ordering::Acquire) {
             return;
@@ -111,7 +142,11 @@ impl TurnBrain {
         }
 
         let active_skills = Vec::new();
-        let offered = fallback_tools(&now, window, &known, &config);
+        let extra: &[&str] = match &kept_recall {
+            Some(r) if used_recall => recall_tools(&r.exchange),
+            _ => &[],
+        };
+        let offered = fallback_tools(&now, window, &known, &config, extra);
 
         let model_id = host.model_id();
         if cancel.load(Ordering::Acquire) {
@@ -127,6 +162,7 @@ impl TurnBrain {
             trimmed: false,
             reloading: false,
             retried_empty: false,
+            retried_refusal: false,
             repair_retry: false,
             emitted: false,
             rounds: 0,
@@ -140,6 +176,8 @@ impl TurnBrain {
             offered,
             exchange: Vec::new(),
             turns: Vec::new(),
+            reply: String::new(),
+            completed: Vec::new(),
             final_event: None,
         };
         let ctx = TurnCtx {
@@ -151,6 +189,8 @@ impl TurnBrain {
             known: &known,
             config: &config,
             holds_attachment,
+            recall_used: used_recall,
+            recall_whatsapp,
             host,
             llm,
             listener: &listener,
@@ -160,12 +200,9 @@ impl TurnBrain {
             state.mark_tainted(&ctx);
         }
 
-        let Some(turns) = fit(
-            recent(&unsummarised, max_turns),
-            window,
-            config.max_tokens,
-            |h| build_request(&ctx, &state, h),
-        ) else {
+        let Some(turns) = fit(start_turns, window, config.max_tokens, |h| {
+            build_request(&ctx, &state, h)
+        }) else {
             if cancel.load(Ordering::Acquire) {
                 return;
             }
@@ -178,8 +215,12 @@ impl TurnBrain {
         };
         state.turns = turns;
 
-        while let Some(gen) = run_generation(&ctx, &mut state) {
+        while state.final_event.is_none() {
+            let Some(mut gen) = run_generation(&ctx, &mut state) else {
+                break;
+            };
             if let Some(err) = gen.error {
+                flush_held(&ctx, &mut state, &mut gen.held);
                 if !handle_generation_error(&ctx, &mut state, err) {
                     break;
                 }
@@ -188,18 +229,75 @@ impl TurnBrain {
             if let Some(call) =
                 parse_and_trace_call(&ctx, gen.parsed_call, gen.call_body.as_deref())
             {
+                flush_held(&ctx, &mut state, &mut gen.held);
                 if !handle_tool_call(&ctx, &mut state, call, gen.shown) {
                     break;
                 }
             } else {
                 let malformed_call = gen.tool_parse_failed || gen.call_body.is_some();
-                if !finish_no_call(&ctx, &mut state, gen.shown, malformed_call) {
+                if !finish_no_call(
+                    &ctx,
+                    &mut state,
+                    gen.shown,
+                    &gen.reply,
+                    &mut gen.held,
+                    malformed_call,
+                ) {
                     break;
                 }
             }
         }
 
         if !cancel.load(Ordering::Acquire) {
+            if matches!(state.final_event, Some(TurnEvent::Done)) {
+                let sent_something = state.completed.iter().any(|(c, _)| {
+                    classify_tool(&policy_key(
+                        &c.tool,
+                        c.args.get("action").map(String::as_str),
+                    )) == Some(ToolClass::Outward)
+                });
+                let fake_claim =
+                    !sent_something && asks_to_send(&input) && claims_sent(&state.reply);
+                if fake_claim {
+                    state.say(&ctx, NOT_SENT);
+                }
+                if !state.emitted || state.reply.trim().is_empty() {
+                    let msg = state
+                        .fallback_text
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or(COULDNT)
+                        .to_string();
+                    state.emit_text(&ctx, msg);
+                    state.emitted = true;
+                }
+                let is_helper = |tool: &str| {
+                    matches!(
+                        tool,
+                        "search_tools" | "get_time" | "skill_read" | "read_screen" | "open_app"
+                    )
+                };
+                let has_whatsapp = state.completed.iter().any(|(c, r)| is_whatsapp_call(c, r));
+                let has_other = state
+                    .completed
+                    .iter()
+                    .any(|(c, r)| !is_whatsapp_call(c, r) && !is_helper(&c.tool));
+                let next_recall = if fake_claim {
+                    kept_recall
+                } else if has_whatsapp && !has_other {
+                    Some(Remembered {
+                        user_text: input.clone(),
+                        reply_text: state.reply.clone(),
+                        exchange: trim_whatsapp_results(state.exchange.clone()),
+                        at: now.clone(),
+                    })
+                } else if has_other {
+                    None
+                } else {
+                    kept_recall
+                };
+                *self.recall.lock().unwrap_or_else(|e| e.into_inner()) = next_recall;
+            }
             if let Some(ev) = state.final_event {
                 listener.on_event(ev);
             }
@@ -208,6 +306,22 @@ impl TurnBrain {
             host.after_turn(input, history, max_turns as i32);
         }
     }
+}
+
+fn is_exchange_tainted(exchange: &[LlmTurn]) -> bool {
+    exchange.iter().enumerate().any(|(i, t)| {
+        let Some(tool) = t.tool.as_deref() else {
+            return false;
+        };
+        let action = if i > 0 {
+            crate::tool_wire::parse_call_turn(&exchange[i - 1].text)
+                .filter(|c| c.tool == tool)
+                .and_then(|c| c.args.get("action").cloned())
+        } else {
+            None
+        };
+        taints_turn(&policy_key(tool, action.as_deref()))
+    })
 }
 
 pub(super) fn build_request(
@@ -268,6 +382,23 @@ pub(super) fn build_request(
     }
 }
 
+fn can_retry_reply(ctx: &TurnCtx<'_>, state: &TurnState) -> bool {
+    !state.ran_tool
+        && !state.retried_refusal
+        && !state.repair_retry
+        && state.offered.iter().any(|t| t.name == "search_tools")
+        && (asks_for_action(ctx.input)
+            || (ctx.recall_used && (is_follow_up(ctx.input) || asks_to_summarize(ctx.input))))
+}
+
+fn flush_held(ctx: &TurnCtx<'_>, state: &mut TurnState, held: &mut String) {
+    if !held.is_empty() {
+        let text = std::mem::take(held);
+        state.emit_text(ctx, text);
+        state.emitted = true;
+    }
+}
+
 fn run_generation(ctx: &TurnCtx<'_>, state: &mut TurnState) -> Option<GenOutput> {
     if ctx.cancel.load(Ordering::Acquire) {
         return None;
@@ -278,13 +409,16 @@ fn run_generation(ctx: &TurnCtx<'_>, state: &mut TurnState) -> Option<GenOutput>
         });
     }
 
+    let hold = can_retry_reply(ctx, state);
     let stream_state = Arc::new(Mutex::new(StreamState {
         think: ThinkFilter::new("<think>", "</think>", true),
         fake_results: ThinkFilter::tool_responses(),
         calls: ToolCallFilter::new("<tool_call>", "</tool_call>", true),
         shown: false,
         emitted: state.emitted,
+        hold,
         raw: String::new(),
+        reply: String::new(),
         listener: Arc::clone(ctx.listener),
     }));
 
@@ -310,7 +444,7 @@ fn run_generation(ctx: &TurnCtx<'_>, state: &mut TurnState) -> Option<GenOutput>
         Err(e) => (Some(e), false),
     };
 
-    let (shown, parsed_call, call_body) = {
+    let (shown, reply, held, parsed_call, call_body) = {
         let mut st = match stream_state.lock() {
             Ok(g) => g,
             Err(e) => e.into_inner(),
@@ -334,12 +468,26 @@ fn run_generation(ctx: &TurnCtx<'_>, state: &mut TurnState) -> Option<GenOutput>
         } else {
             None
         };
-        state.emitted = st.emitted;
-        (st.shown, parsed_call, st.calls.call().map(str::to_string))
+        let held = if hold {
+            st.reply.clone()
+        } else {
+            state.emitted = st.emitted;
+            state.reply.push_str(&st.reply);
+            String::new()
+        };
+        (
+            st.shown,
+            st.reply.clone(),
+            held,
+            parsed_call,
+            st.calls.call().map(str::to_string),
+        )
     };
 
     Some(GenOutput {
         shown,
+        reply,
+        held,
         parsed_call,
         call_body,
         tool_parse_failed,
@@ -351,12 +499,42 @@ fn finish_no_call(
     ctx: &TurnCtx<'_>,
     state: &mut TurnState,
     shown: bool,
+    reply: &str,
+    held: &mut String,
     malformed_call: bool,
 ) -> bool {
     if ctx.cancel.load(Ordering::Acquire) {
         return false;
     }
     if shown {
+        if can_retry_reply(ctx, state) && (is_refusal(reply) || !reply.trim_end().ends_with('?')) {
+            state.retried_refusal = true;
+            state.repair_retry = true;
+            let action_request = asks_for_action(ctx.input);
+            let follow_up_retry = ctx.recall_used && is_follow_up(ctx.input);
+            let summarize_request = ctx.recall_used && asks_to_summarize(ctx.input);
+            let unread_request = ctx.recall_used && asks_for_unread(ctx.input);
+            let hint = if ctx.recall_whatsapp
+                && (summarize_request || unread_request || (!action_request && follow_up_retry))
+            {
+                whatsapp_retry_hint(ctx.input)
+            } else {
+                REFUSAL_RETRY_HINT
+            };
+            state.exchange.push(LlmTurn {
+                role: LlmRole::Model,
+                text: sanitize_markup(reply),
+                tool: None,
+            });
+            state.exchange.push(LlmTurn {
+                role: LlmRole::User,
+                text: hint.to_string(),
+                tool: None,
+            });
+            refit_turns(ctx, state);
+            return true;
+        }
+        flush_held(ctx, state, held);
         state.final_event = Some(TurnEvent::Done);
         return false;
     }
@@ -385,7 +563,7 @@ fn finish_no_call(
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(NO_ANSWER)
             .to_string();
-        state.emit_text(ctx, msg);
+        state.say(ctx, &msg);
     }
     state.final_event = Some(TurnEvent::Done);
     false
@@ -502,7 +680,9 @@ struct StreamState {
     calls: ToolCallFilter,
     shown: bool,
     emitted: bool,
+    hold: bool,
     raw: String,
+    reply: String,
     listener: Arc<dyn TurnListener>,
 }
 
@@ -516,9 +696,12 @@ impl StreamState {
         } else {
             text.to_string()
         };
-        self.listener.on_event(TurnEvent::TextDelta { text: delta });
+        self.reply.push_str(&delta);
+        if !self.hold {
+            self.listener.on_event(TurnEvent::TextDelta { text: delta });
+            self.emitted = true;
+        }
         self.shown = true;
-        self.emitted = true;
     }
 }
 

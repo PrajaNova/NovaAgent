@@ -453,6 +453,10 @@ impl Core {
         Arc::new(Self)
     }
 
+    pub fn policy_key(&self, tool: String, action: Option<String>) -> String {
+        nova_policy::policy_key(&tool, action.as_deref())
+    }
+
     pub fn decide(&self, tool: String, ctx: TurnContext) -> Decision {
         nova_policy::decide(&tool, ctx.into()).into()
     }
@@ -963,6 +967,7 @@ pub struct KnownContext {
     pub facts: String,
     pub summary: String,
     pub unsummarised: Vec<ChatTurn>,
+    pub front_app: String,
 }
 
 impl From<KnownContext> for nova_types::KnownContext {
@@ -971,6 +976,7 @@ impl From<KnownContext> for nova_types::KnownContext {
             facts: v.facts,
             summary: v.summary,
             unsummarised: v.unsummarised.into_iter().map(Into::into).collect(),
+            front_app: v.front_app,
         }
     }
 }

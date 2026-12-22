@@ -5,5 +5,7 @@
         <receiver android:name=".SpikeReceiver" android:exported="true" android:permission="android.permission.DUMP" />
         <!-- Only adb may call it: it operates the app in front. -->
         <receiver android:name=".BubbleSayReceiver" android:exported="true" android:permission="android.permission.DUMP" />
+        <!-- Only adb may call it: runs policy-allowed tools without the model. -->
+        <receiver android:name=".ToolRunReceiver" android:exported="true" android:permission="android.permission.DUMP" />
     </application>
 </manifest>

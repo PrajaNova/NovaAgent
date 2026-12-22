@@ -1,5 +1,8 @@
 package com.prajanova.agent.host.phone
 
+import com.prajanova.agent.host.apptools.whatsapp.ChatLine
+import com.prajanova.agent.host.apptools.whatsapp.ChatPick
+import com.prajanova.agent.host.apptools.whatsapp.WhatsAppScreen
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -316,5 +319,25 @@ class WhatsAppScreenTest {
             assertEquals("Ping", screen.lastOutgoing(r))
             assertEquals("Send", screen.byId(r, "send")?.label)
         }
+    }
+
+    @Test fun chatLinesParseSenderTextAndTime() {
+        val pkg = "com.whatsapp"
+        val r = read(pkg, ScreenNode(children = buildList {
+            add(ScreenNode(
+                text = "MAHENDRA BAGHEL",
+                bounds = ScreenRect(180, 120, 620, 190),
+                viewId = "$pkg:id/conversation_contact_name",
+            ))
+            addAll(messageNodes(pkg, "test 1 from NovaAgent", "16:17", top = 300, own = true, status = "Sent"))
+            addAll(messageNodes(pkg, "Hello nova", "16:17", top = 480, own = false))
+        }))
+        assertEquals(
+            listOf(
+                ChatLine("You", "test 1 from NovaAgent", "16:17"),
+                ChatLine("MAHENDRA BAGHEL", "Hello nova", "16:17"),
+            ),
+            wa(pkg).chatLines(r),
+        )
     }
 }
