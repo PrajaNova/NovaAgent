@@ -17,7 +17,6 @@ class VoiceModelsCatalogTest {
         val expected = setOf(VoiceModelId.VAD, VoiceModelId.ASR_MOONSHINE_BASE_EN, VoiceModelId.TTS_SUPERTONIC_EN)
         assertEquals(expected, VoiceModels.pack)
         assertEquals(expected, VoiceModels.defaults)
-        assertFalse(VoiceModelId.DOC_SEARCH in VoiceModels.pack)
         assertTrue(VoiceModels.legacyDirs.containsAll(setOf("asr_whisper_base", "asr_whisper_small", "tts_pocket_en")))
     }
 }

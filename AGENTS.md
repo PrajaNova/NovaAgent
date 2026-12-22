@@ -8,12 +8,12 @@ The app was called Draco before. The designs still say "Draco": always write "No
 1. **Always download the screen again right before building it.** The owner keeps changing the design, so never build from an older copy:
    `python3 scripts/stitch-dl.py 5` (screen number such as `5` or `7e`; no number downloads all). Files go to the `designs/` folder, which is local only (git ignores it; never commit it), with the design system in `designs/design.md`. Read designs only from there, and never edit them by hand: change them in Stitch and download again.
 2. If the new copy changes a screen that is already built, update that screen too.
-3. Work on one screen at a time. Worktrees only for the migration branch, one at a time.
+3. Work on one screen at a time. Use a separate worktree for work that is independent of other work in flight (owner decision 2026-12-22: several at once is fine). Never share a worktree between two agents.
 4. `agy` writes the code. Claude writes the brief, reviews, builds, and tests on the phone.
 5. Test on the phone first. Unit tests come later, when the owner asks.
 
 ## Code
-- Use `NovaColors`, `NovaType` and `NovaGlow` from `ui/theme/NovaDesign.kt`, and icons from `GlassIcons`. No new dependencies, except the ones listed in `docs/migration/rust-core.md` section 8 (UniFFI, JNA, rusqlite, reqwest, tokio, serde, sha2, tar).
+- Use `NovaColors`, `NovaType` and `NovaGlow` from `ui/theme/NovaDesign.kt`, and icons from `GlassIcons`. No new dependencies, except the ones listed in `docs/migration/rust-core.md` section 8 (UniFFI, JNA, rusqlite, reqwest, tokio, serde, sha2, tar, llama.cpp with our own thin C-API binding: cmake and bindgen build tools).
 - Any rule that decides whether something runs, asks or is refused lives in `nova-policy` and nowhere else.
 - Rust code: `cargo fmt`, `cargo clippy -D warnings` and `cargo test` must pass before review.
 - Never print or commit `.env`, keys, model files, `*.aar` or `.avm.json`.
@@ -25,6 +25,8 @@ The app was called Draco before. The designs still say "Draco": always write "No
 - Only one agent uses the phone (Galaxy S22 Ultra) at a time. Tell the owner before and after.
 
 ## Owner decisions
+- **No router** (2026-12-22): the model finds tools with `search_tools` (read-only, runs without asking); there is no routing step. `search_tools` lives in `nova-policy` like every other tool.
+- **The runtime is llama.cpp in the Rust core** (2026-12-22, `docs/superpowers/specs/2026-12-22-layered-core-llamacpp-design.md`): LiteRT-LM is removed; layers and rules are those in the spec; vision is paused until an mmproj adapter exists.
 - **The brain runs on the phone.** One exception (2026-12-19, `docs/features/28-hosted-models.md`): one hosted model (Claude with the user's own key, or an OpenAI-compatible server), off by default, typed chat only. It runs the same tool loop under the same `nova-policy` rules; never an outside agent runner.
 - **MCP server tools** (2026-12-19, `docs/features/29-mcp-servers.md`) always ask first and taint the turn.
 - **Replies are in English only:** small on-device models are too weak in other languages.

@@ -4,7 +4,7 @@ fn json_str(s: &str) -> String {
     serde_json::to_string(s).unwrap_or_else(|_| "\"\"".to_string())
 }
 
-/// Renders a `ToolSpec` in OpenAPI JSON form for LiteRT-LM, preserving key order.
+/// Renders a `ToolSpec` in OpenAPI JSON form, preserving key order.
 pub fn to_open_api_json(spec: &ToolSpec) -> String {
     let props = spec
         .params

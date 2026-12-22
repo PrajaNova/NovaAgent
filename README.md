@@ -31,7 +31,7 @@ From the app's designs; the text and model names in them are examples.
 The full list, with what is only a screen so far and what comes next, is in [FEATURES.md](FEATURES.md).
 
 **Chat and models**
-- Chat with a model that runs on the phone: Gemma 4 E2B by default, Qwen3 1.7B, or any `.litertlm` model added by link.
+- Chat with a model that runs on the phone: Gemma 4 E2B by default, Qwen3 1.7B, or any `.gguf` model added by link.
 - A model picker, model settings, and a memory check before a model loads.
 - First-run setup: a welcome page, then choose a model to download.
 - Chats are saved on the phone: reopen, continue, search, share or delete them.
@@ -111,7 +111,7 @@ Create a `.env` file in the project root. Git ignores it; never commit it.
 | `designs/` | Screens downloaded from Stitch with `scripts/stitch-dl.py`. Local only, not in git |
 | `docs/features/` | Feature designs and build order |
 
-Built with Kotlin, Jetpack Compose, LiteRT-LM, sherpa-onnx and Room.
+Built with Kotlin, Jetpack Compose, llama.cpp (Rust core), sherpa-onnx and Room.
 
 ## Contributing
 

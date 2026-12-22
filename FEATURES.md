@@ -5,7 +5,7 @@ What the app does today, what is only a screen so far, and what comes next. Desi
 ## Built
 
 ### Chat and models
-- Chat with a model that runs on the phone. Replies are in English. Gemma 4 E2B is the default, and Qwen3 1.7B is also listed. Nothing downloads until you tap Download. Other `.litertlm` models can be added by link.
+- Chat with a model that runs on the phone. Replies are in English. Gemma 4 E2B is the default, and Qwen3 1.7B is also listed. Nothing downloads until you tap Download. Other `.gguf` models can be added by link.
 - Model settings, a model picker, and a memory check before a model loads.
 - First-run setup: a welcome page, then choose a model to download (or choose later).
 - Chats are saved on the phone: reopen, continue, search, share or delete them.

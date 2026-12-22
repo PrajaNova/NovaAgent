@@ -74,6 +74,13 @@ android {
         buildConfig = true
     }
 
+    packaging {
+        jniLibs {
+            // llama.cpp dlopens libadreno-opencl-kernels.so by name from nativeLibraryDir.
+            useLegacyPackaging = true
+        }
+    }
+
     testOptions {
         unitTests.isIncludeAndroidResources = true
         unitTests.all {
@@ -172,7 +179,6 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
 
     implementation(libs.kotlinx.serialization.json)
-    implementation(libs.litertlm.android)
     implementation(libs.shizuku.api)
     implementation(libs.shizuku.provider)
     // BouncyCastle is only for encrypted PDFs (~8 MB); without it those fail and read_file says it can't read them.

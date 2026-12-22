@@ -37,6 +37,7 @@ pub const TOOL_TABLE: &[(&str, ToolClass)] = &[
     // ReadOnly
     ("open_file", ToolClass::ReadOnly),
     ("skill_read", ToolClass::ReadOnly),
+    ("search_tools", ToolClass::ReadOnly),
     ("device_info", ToolClass::ReadOnly),
     // ReadsUserData
     ("find_files", ToolClass::ReadsUserData),
@@ -503,5 +504,31 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn search_tools_is_readonly_runs_without_asking_and_does_not_taint() {
+        assert_eq!(classify_tool("search_tools"), Some(ToolClass::ReadOnly));
+        assert_eq!(classify_tool("search_tools"), classify_tool("skill_read"));
+        assert!(!taints_turn("search_tools"));
+        for tainted in [false, true] {
+            for holds_attachment in [false, true] {
+                for source in [
+                    TurnSource::Brain,
+                    TurnSource::Local,
+                    TurnSource::Voice,
+                    TurnSource::Bubble,
+                    TurnSource::Task,
+                ] {
+                    assert_eq!(
+                        decide("search_tools", ctx(tainted, holds_attachment, source)),
+                        Decision::Run,
+                        "search_tools must run without asking (tainted={tainted}, attach={holds_attachment}, source={source:?})"
+                    );
+                }
+            }
+        }
+        // ReadOnly tools never ask, so they are not outward / always-allow-able actions.
+        assert_ne!(classify_tool("search_tools"), Some(ToolClass::Outward));
     }
 }

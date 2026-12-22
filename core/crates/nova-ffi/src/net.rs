@@ -72,15 +72,15 @@ impl std::fmt::Display for FfiDownloadError {
     }
 }
 
-impl From<nova_net::resumable_fetch::DownloadError> for FfiDownloadError {
-    fn from(v: nova_net::resumable_fetch::DownloadError) -> Self {
+impl From<source_hf::resumable_fetch::DownloadError> for FfiDownloadError {
+    fn from(v: source_hf::resumable_fetch::DownloadError) -> Self {
         match v {
-            nova_net::resumable_fetch::DownloadError::Http { message, retryable } => Self::Http {
+            source_hf::resumable_fetch::DownloadError::Http { message, retryable } => Self::Http {
                 detail: message,
                 retryable,
             },
-            nova_net::resumable_fetch::DownloadError::Io(detail) => Self::Io { detail },
-            nova_net::resumable_fetch::DownloadError::Cancelled => Self::Cancelled,
+            source_hf::resumable_fetch::DownloadError::Io(detail) => Self::Io { detail },
+            source_hf::resumable_fetch::DownloadError::Cancelled => Self::Cancelled,
         }
     }
 }
@@ -122,16 +122,14 @@ pub struct FfiHfModelFeatures {
     pub tools: bool,
     pub long_context: bool,
     pub moe: bool,
-    pub gpu_build: bool,
-    pub npu_build: bool,
     pub quantization: Option<String>,
     pub context_window: Option<u32>,
     pub languages: Vec<String>,
     pub needs_sign_in: bool,
 }
 
-impl From<nova_net::hf_catalog::HfModelFeatures> for FfiHfModelFeatures {
-    fn from(v: nova_net::hf_catalog::HfModelFeatures) -> Self {
+impl From<source_hf::hf_catalog::HfModelFeatures> for FfiHfModelFeatures {
+    fn from(v: source_hf::hf_catalog::HfModelFeatures) -> Self {
         Self {
             vision: v.vision,
             audio_input: v.audio_input,
@@ -139,8 +137,6 @@ impl From<nova_net::hf_catalog::HfModelFeatures> for FfiHfModelFeatures {
             tools: v.tools,
             long_context: v.long_context,
             moe: v.moe,
-            gpu_build: v.gpu_build,
-            npu_build: v.npu_build,
             quantization: v.quantization,
             context_window: v.context_window,
             languages: v.languages,
@@ -163,8 +159,8 @@ pub struct FfiHfCatalogEntry {
     pub features: FfiHfModelFeatures,
 }
 
-impl From<nova_net::hf_catalog::HfCatalogEntry> for FfiHfCatalogEntry {
-    fn from(v: nova_net::hf_catalog::HfCatalogEntry) -> Self {
+impl From<source_hf::hf_catalog::HfCatalogEntry> for FfiHfCatalogEntry {
+    fn from(v: source_hf::hf_catalog::HfCatalogEntry) -> Self {
         Self {
             id: v.id,
             name: v.name,
@@ -186,8 +182,8 @@ pub struct FfiHfFileInfo {
     pub sha256: Option<String>,
 }
 
-impl From<nova_net::hf_catalog::HfFileInfo> for FfiHfFileInfo {
-    fn from(v: nova_net::hf_catalog::HfFileInfo) -> Self {
+impl From<source_hf::hf_catalog::HfFileInfo> for FfiHfFileInfo {
+    fn from(v: source_hf::hf_catalog::HfFileInfo) -> Self {
         Self {
             size_bytes: v.size_bytes,
             sha256: v.sha256,
@@ -208,8 +204,8 @@ impl std::fmt::Display for FfiCatalogError {
     }
 }
 
-impl From<nova_net::hf_catalog::HfCatalogError> for FfiCatalogError {
-    fn from(v: nova_net::hf_catalog::HfCatalogError) -> Self {
+impl From<source_hf::hf_catalog::HfCatalogError> for FfiCatalogError {
+    fn from(v: source_hf::hf_catalog::HfCatalogError) -> Self {
         Self::Failed {
             detail: v.to_string(),
         }
@@ -220,8 +216,8 @@ impl From<nova_net::hf_catalog::HfCatalogError> for FfiCatalogError {
 pub struct NetClient {
     search: nova_net::brave_search::BraveSearch,
     page_fetcher: nova_net::page_fetch::PageFetcher,
-    resumable: nova_net::resumable_fetch::ResumableFetch,
-    hf_catalog: nova_net::hf_catalog::HfCatalogClient,
+    resumable: source_hf::resumable_fetch::ResumableFetch,
+    hf_catalog: source_hf::hf_catalog::HfCatalogClient,
 }
 
 #[uniffi::export]
@@ -235,8 +231,8 @@ impl NetClient {
         Arc::new(Self {
             search,
             page_fetcher: nova_net::page_fetch::PageFetcher::new(),
-            resumable: nova_net::resumable_fetch::ResumableFetch::new(),
-            hf_catalog: nova_net::hf_catalog::HfCatalogClient::new(),
+            resumable: source_hf::resumable_fetch::ResumableFetch::new(),
+            hf_catalog: source_hf::hf_catalog::HfCatalogClient::new(),
         })
     }
 
@@ -249,16 +245,13 @@ impl NetClient {
     }
 
     pub fn probe_size(&self, url: String, hf_token: Option<String>) -> Option<u64> {
-        let headers = nova_net::models::hf_auth_headers(&url, hf_token.as_deref());
+        let headers = source_hf::models::hf_auth_headers(&url, hf_token.as_deref());
         self.resumable.probe_size(&url, &headers)
     }
 
-    pub fn fetch_hf_catalog(
-        &self,
-        soc_model: String,
-    ) -> Result<Vec<FfiHfCatalogEntry>, FfiCatalogError> {
+    pub fn fetch_hf_catalog(&self) -> Result<Vec<FfiHfCatalogEntry>, FfiCatalogError> {
         self.hf_catalog
-            .fetch_catalog(&soc_model)
+            .fetch_catalog()
             .map(|items| items.into_iter().map(Into::into).collect())
             .map_err(Into::into)
     }
@@ -281,7 +274,7 @@ impl NetClient {
         cancel: Arc<CancelToken>,
         listener: Arc<dyn DownloadListener>,
     ) -> Result<(), FfiDownloadError> {
-        let req = nova_net::models::VoiceInstallRequest {
+        let req = source_hf::models::VoiceInstallRequest {
             url: &args.url,
             sha256: &args.sha256,
             archive: args.archive,
@@ -292,7 +285,7 @@ impl NetClient {
             tmp_dir: Path::new(&args.tmp_dir),
             dest_dir: Path::new(&args.dest_dir),
         };
-        nova_net::models::install_voice_model(
+        source_hf::models::install_voice_model(
             &self.resumable,
             &req,
             &cancel.inner,
@@ -308,7 +301,7 @@ impl NetClient {
         cancel: Arc<CancelToken>,
         listener: Arc<dyn DownloadListener>,
     ) -> Result<Option<u64>, FfiDownloadError> {
-        let req = nova_net::models::LlmInstallRequest {
+        let req = source_hf::models::LlmInstallRequest {
             url: &args.url,
             sha256: args.sha256.as_deref(),
             file_name: &args.file_name,
@@ -316,7 +309,7 @@ impl NetClient {
             part_path: Path::new(&args.part_path),
             dest_dir: Path::new(&args.dest_dir),
         };
-        nova_net::models::install_llm_model(
+        source_hf::models::install_llm_model(
             &self.resumable,
             &req,
             &cancel.inner,
@@ -343,7 +336,7 @@ pub fn net_html_to_text(html: String) -> String {
 
 #[uniffi::export]
 pub fn net_delete_part(part_path: String) {
-    nova_net::resumable_fetch::delete_part(Path::new(&part_path));
+    source_hf::resumable_fetch::delete_part(Path::new(&part_path));
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -353,7 +346,7 @@ pub struct FfiHostedConfig {
     pub api_key: Option<String>,
 }
 
-impl From<FfiHostedConfig> for nova_net::hosted_llm::HostedConfig {
+impl From<FfiHostedConfig> for runtime_hosted::hosted_llm::HostedConfig {
     fn from(v: FfiHostedConfig) -> Self {
         Self {
             base_url: v.base_url,
@@ -371,7 +364,7 @@ pub enum FfiHostedTest {
 
 #[uniffi::export]
 pub fn hosted_test_connection(cfg: FfiHostedConfig) -> FfiHostedTest {
-    match nova_net::hosted_llm::test_connection(&cfg.into()) {
+    match runtime_hosted::hosted_llm::test_connection(&cfg.into()) {
         Ok(model) => FfiHostedTest::Ok { model },
         Err(message) => FfiHostedTest::Failed { message },
     }

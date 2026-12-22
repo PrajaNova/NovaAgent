@@ -611,33 +611,19 @@ impl Core {
         nova_brain::skills::index(&sk)
     }
 
-    pub fn route(
+    pub fn search_tools(
         &self,
-        input: String,
+        query: String,
+        specs: Vec<ToolSpec>,
         skills: Vec<Skill>,
-        apps: Vec<AppSearchItem>,
-        slot: Arc<ModelSlot>,
-    ) -> Option<Vec<String>> {
-        use nova_brain::turn::LlmEngine;
+    ) -> Vec<String> {
+        let sp: Vec<nova_types::ToolSpec> = specs.into_iter().map(Into::into).collect();
         let sk: Vec<nova_types::Skill> = skills.into_iter().map(Into::into).collect();
-        let app_items: Vec<nova_types::AppSearchItem> = apps.into_iter().map(Into::into).collect();
-        let req = nova_brain::router::request(&sk, None, &[], &input);
-        let cancel = Arc::new(AtomicBool::new(false));
-        let llm = nova_brain::llm::SlotLlmEngine::new(Arc::clone(&slot.inner), cancel);
-        llm.await_switch();
-        if !llm.is_available() {
-            return None;
-        }
-        let sink = Arc::new(nova_brain::turn::CollectSink::default());
-        llm.generate(
-            req,
-            Arc::clone(&sink) as Arc<dyn nova_brain::turn::TokenSink>,
-        )
-        .ok()?;
-        let raw = sink.take();
-        nova_brain::router::parse(&raw, &sk, &app_items)
-            .map(|r| nova_brain::router::apply_named_app(r, &input, &sk, &app_items))
-            .map(|r| r.targets.into_iter().map(|t| t.to_wire()).collect())
+        nova_brain::search_tools::search(&query, &sp, &sk)
+            .hits
+            .into_iter()
+            .map(|h| h.name)
+            .collect()
     }
 }
 
@@ -940,9 +926,6 @@ pub enum TurnEvent {
     Status {
         text: String,
     },
-    Routed {
-        thinking: String,
-    },
     TextDelta {
         text: String,
     },
@@ -959,7 +942,6 @@ impl From<nova_types::TurnEvent> for TurnEvent {
     fn from(v: nova_types::TurnEvent) -> Self {
         match v {
             nova_types::TurnEvent::Status { text } => Self::Status { text },
-            nova_types::TurnEvent::Routed { thinking } => Self::Routed { thinking },
             nova_types::TurnEvent::TextDelta { text } => Self::TextDelta { text },
             nova_types::TurnEvent::ReplyTainted => Self::ReplyTainted,
             nova_types::TurnEvent::Done => Self::Done,
@@ -983,7 +965,7 @@ pub struct KnownContext {
     pub unsummarised: Vec<ChatTurn>,
 }
 
-impl From<KnownContext> for nova_brain::turn::KnownContext {
+impl From<KnownContext> for nova_types::KnownContext {
     fn from(v: KnownContext) -> Self {
         Self {
             facts: v.facts,
@@ -1018,26 +1000,11 @@ impl From<TurnConfig> for nova_brain::turn::TurnConfig {
     }
 }
 
+// UniFFI requires `with_foreign` traits to be declared in this crate with FFI types;
+// the adapters below forward them directly to the corresponding `nova_ports` traits.
 #[uniffi::export(with_foreign)]
 pub trait TokenSink: Send + Sync {
     fn on_chunk(&self, chunk: String);
-}
-
-#[uniffi::export(with_foreign)]
-pub trait ModelEngine: Send + Sync {
-    fn is_loaded(&self) -> bool;
-    fn backend(&self) -> String;
-    fn needs_reload(&self) -> bool;
-    fn load(&self, path: String, vision: bool) -> Result<(), FfiLlmError>;
-    fn generate(
-        &self,
-        gen_id: u64,
-        req: LlmRequest,
-        sink: Arc<dyn TokenSink>,
-    ) -> Result<(), FfiLlmError>;
-    fn cancel_generation(&self, gen_id: u64);
-    fn unload(&self);
-    fn await_closed(&self);
 }
 
 #[uniffi::export(with_foreign)]
@@ -1076,61 +1043,17 @@ pub trait PhoneHost: Send + Sync {
     fn trace(&self, msg: String);
 }
 
-struct SinkAdapter(Arc<dyn nova_brain::turn::TokenSink>);
-
-impl TokenSink for SinkAdapter {
-    fn on_chunk(&self, chunk: String) {
-        self.0.on_chunk(chunk);
-    }
-}
-
 struct FfiSinkAdapter(Arc<dyn TokenSink>);
 
-impl nova_brain::turn::TokenSink for FfiSinkAdapter {
+impl nova_ports::TokenSink for FfiSinkAdapter {
     fn on_chunk(&self, chunk: String) {
         self.0.on_chunk(chunk);
-    }
-}
-
-struct EngineAdapter(Arc<dyn ModelEngine>);
-
-impl nova_brain::llm::ModelEngine for EngineAdapter {
-    fn is_loaded(&self) -> bool {
-        self.0.is_loaded()
-    }
-    fn backend(&self) -> String {
-        self.0.backend()
-    }
-    fn needs_reload(&self) -> bool {
-        self.0.needs_reload()
-    }
-    fn load(&self, path: String, vision: bool) -> Result<(), nova_types::LlmError> {
-        self.0.load(path, vision).map_err(Into::into)
-    }
-    fn generate(
-        &self,
-        gen_id: u64,
-        req: nova_types::LlmRequest,
-        sink: Arc<dyn nova_brain::turn::TokenSink>,
-    ) -> Result<(), nova_types::LlmError> {
-        self.0
-            .generate(gen_id, req.into(), Arc::new(SinkAdapter(sink)))
-            .map_err(Into::into)
-    }
-    fn cancel_generation(&self, gen_id: u64) {
-        self.0.cancel_generation(gen_id);
-    }
-    fn unload(&self) {
-        self.0.unload();
-    }
-    fn await_closed(&self) {
-        self.0.await_closed();
     }
 }
 
 struct SlotHostAdapter(Arc<dyn SlotHost>);
 
-impl nova_brain::llm::SlotHost for SlotHostAdapter {
+impl nova_ports::SlotHost for SlotHostAdapter {
     fn model_file(&self) -> Result<Option<String>, nova_types::LlmError> {
         self.0.model_file().map_err(Into::into)
     }
@@ -1162,7 +1085,7 @@ impl nova_brain::llm::SlotHost for SlotHostAdapter {
 
 struct HostAdapter(Arc<dyn PhoneHost>);
 
-impl nova_brain::turn::PhoneHost for HostAdapter {
+impl nova_ports::PhoneHost for HostAdapter {
     fn now_local(&self) -> String {
         self.0.now_local()
     }
@@ -1180,7 +1103,7 @@ impl nova_brain::turn::PhoneHost for HostAdapter {
         input: String,
         history: Vec<nova_types::ChatTurn>,
         max_facts_chars: i32,
-    ) -> nova_brain::turn::KnownContext {
+    ) -> nova_types::KnownContext {
         self.0
             .known_context(
                 input,
@@ -1221,7 +1144,7 @@ impl nova_brain::turn::PhoneHost for HostAdapter {
 
 struct ListenerAdapter(Arc<dyn TurnListener>);
 
-impl nova_brain::turn::TurnListener for ListenerAdapter {
+impl nova_ports::TurnListener for ListenerAdapter {
     fn on_event(&self, event: nova_types::TurnEvent) {
         self.0.on_event(event.into());
     }
@@ -1254,20 +1177,15 @@ pub struct ModelSlot {
 #[uniffi::export]
 impl ModelSlot {
     #[uniffi::constructor]
-    pub fn new(
-        engine: Arc<dyn ModelEngine>,
-        host: Arc<dyn SlotHost>,
-        foreground: bool,
-        background_unload_ms: u64,
-    ) -> Arc<Self> {
-        Arc::new(Self {
-            inner: nova_brain::llm::ModelSlot::new(
-                Arc::new(EngineAdapter(engine)),
-                Arc::new(SlotHostAdapter(host)),
-                foreground,
-                background_unload_ms,
-            ),
-        })
+    pub fn new(host: Arc<dyn SlotHost>, foreground: bool, background_unload_ms: u64) -> Arc<Self> {
+        let inner = nova_brain::llm::ModelSlot::new(
+            compose::build_runtime(),
+            Arc::new(SlotHostAdapter(host)),
+            foreground,
+            background_unload_ms,
+        );
+        inner.set_format(compose::build_format());
+        Arc::new(Self { inner })
     }
 
     pub fn state(&self) -> SlotState {
@@ -1366,7 +1284,7 @@ impl TurnBrain {
     #[uniffi::constructor]
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
-            inner: nova_brain::turn::TurnBrain::new(),
+            inner: nova_brain::turn::TurnBrain::with_format(compose::build_format()),
         })
     }
 
@@ -1390,10 +1308,10 @@ impl TurnBrain {
         handle: Arc<TurnHandle>,
         traces: Option<Arc<TracesStore>>,
     ) {
-        use nova_brain::turn::PhoneHost as _;
+        use nova_ports::PhoneHost as _;
 
         let host_adapter = HostAdapter(host);
-        let listener_adapter: Arc<dyn nova_brain::turn::TurnListener> =
+        let listener_adapter: Arc<dyn nova_ports::TurnListener> =
             Arc::new(ListenerAdapter(listener));
         let mut brain_config: nova_brain::turn::TurnConfig = config.into();
         brain_config.source = source.into();
@@ -1415,10 +1333,12 @@ impl TurnBrain {
                     Arc::clone(&handle.cancel),
                 );
             } else {
+                let load_opts = nova_brain::llm::load_options(&host_adapter.options());
                 let llm = nova_brain::llm::SlotLlmEngine::new(
                     Arc::clone(&slot.inner),
                     Arc::clone(&handle.cancel),
-                );
+                )
+                .with_load_options(load_opts);
                 self.inner.run_turn(
                     turn_id,
                     input,
@@ -1451,7 +1371,7 @@ impl TurnBrain {
             inner: &host_adapter,
             rec: &rec,
         };
-        let tracing_listener: Arc<dyn nova_brain::turn::TurnListener> =
+        let tracing_listener: Arc<dyn nova_ports::TurnListener> =
             Arc::new(trace::TracingListener {
                 inner: listener_adapter,
                 rec: Arc::clone(&rec),
@@ -1473,10 +1393,12 @@ impl TurnBrain {
                 Arc::clone(&handle.cancel),
             );
         } else {
+            let load_opts = nova_brain::llm::load_options(&host_adapter.options());
             let llm = nova_brain::llm::SlotLlmEngine::new(
                 Arc::clone(&slot.inner),
                 Arc::clone(&handle.cancel),
-            );
+            )
+            .with_load_options(load_opts);
             let tracing_llm = trace::TracingLlm {
                 inner: &llm,
                 rec: Arc::clone(&rec),
@@ -1502,22 +1424,22 @@ impl TurnBrain {
 }
 
 struct HostedLlmEngine {
-    cfg: nova_net::hosted_llm::HostedConfig,
-    state: Mutex<nova_net::hosted_llm::HostedTurnState>,
+    cfg: runtime_hosted::hosted_llm::HostedConfig,
+    state: Mutex<runtime_hosted::hosted_llm::HostedTurnState>,
     cancel: Arc<AtomicBool>,
 }
 
 impl HostedLlmEngine {
-    fn new(cfg: nova_net::hosted_llm::HostedConfig, cancel: Arc<AtomicBool>) -> Self {
+    fn new(cfg: runtime_hosted::hosted_llm::HostedConfig, cancel: Arc<AtomicBool>) -> Self {
         Self {
             cfg,
-            state: Mutex::new(nova_net::hosted_llm::HostedTurnState::default()),
+            state: Mutex::new(runtime_hosted::hosted_llm::HostedTurnState::default()),
             cancel,
         }
     }
 }
 
-impl nova_brain::turn::LlmEngine for HostedLlmEngine {
+impl nova_ports::LlmEngine for HostedLlmEngine {
     fn await_switch(&self) {}
 
     fn is_available(&self) -> bool {
@@ -1533,7 +1455,7 @@ impl nova_brain::turn::LlmEngine for HostedLlmEngine {
     fn generate(
         &self,
         mut req: nova_types::LlmRequest,
-        sink: Arc<dyn nova_brain::turn::TokenSink>,
+        sink: Arc<dyn nova_ports::TokenSink>,
     ) -> Result<(), nova_types::LlmError> {
         req.system = req.system.map(|s| {
             s.replace(
@@ -1545,7 +1467,7 @@ impl nova_brain::turn::LlmEngine for HostedLlmEngine {
             Ok(g) => g,
             Err(e) => e.into_inner(),
         };
-        nova_net::hosted_llm::stream_chat(
+        runtime_hosted::hosted_llm::stream_chat(
             &self.cfg,
             &req,
             &mut state,
@@ -1964,6 +1886,7 @@ impl TracesStore {
     }
 }
 
+pub mod compose;
 mod live;
 mod net;
 mod trace;

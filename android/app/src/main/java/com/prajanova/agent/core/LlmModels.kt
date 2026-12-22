@@ -72,8 +72,10 @@ class LlmModels internal constructor(
         val model = model(id) ?: return null
         return withContext(io) {
             val file = File(File(rootDir, model.folder), fileName(model))
-            val ready = file.isFile && runCatching { marker(file.parentFile!!).readText().trim() }.getOrNull()
-                ?.let { it == expectedMarker(model, file.length()) } == true
+            val length = file.length()
+            val sizeOk = model.sizeBytes == null || length == model.sizeBytes
+            val ready = file.isFile && sizeOk && runCatching { marker(file.parentFile!!).readText().trim() }.getOrNull()
+                ?.let { it == expectedMarker(model, length) } == true
             val state = flow(id)
             if (ready && state.value !is ModelState.Ready) state.value = ModelState.Ready(file.parentFile!!)
             if (!ready && state.value is ModelState.Ready) state.value = ModelState.Missing
@@ -234,15 +236,38 @@ class LlmModels internal constructor(
 
     private fun requiredBytes(size: Long): Long = ceil(size * SPACE_MULTIPLIER).toLong()
 
-    private companion object {
-        const val HF_HOST = "huggingface.co"
-        val SAFE_ID = Regex("[A-Za-z0-9_-]+")
-        const val VERIFIED_MARKER = ".verified"
-        const val SPACE_MULTIPLIER = 1.1
-        const val BYTES_PER_MIB = 1024.0 * 1024.0
+    companion object {
+        const val LLAMACPP_MIGRATION_NOTICE =
+            "NovaAgent now runs models with llama.cpp. Download Qwen3.5 4B to continue."
 
-        /** The link's last path segment (the registry only accepts links ending in `.litertlm`). */
-        fun fileName(model: LlmModel): String =
+        /**
+         * Deletes `filesDir/voice/llm_*` folders containing any `.litertlm` file (plus matching `.part` files).
+         * Returns true if at least one legacy folder was deleted. Safe to call at startup.
+         */
+        fun deleteLegacyLitertlm(filesDir: File): Boolean {
+            val rootDir = File(filesDir, "voice")
+            if (!rootDir.isDirectory) return false
+            val dirs = rootDir.listFiles { f -> f.isDirectory && f.name.startsWith("llm_") } ?: return false
+            var deleted = false
+            for (dir in dirs) {
+                val hasLitertlm = dir.listFiles()?.any { it.isFile && it.name.endsWith(".litertlm", ignoreCase = true) } == true
+                if (hasLitertlm) {
+                    dir.deleteRecursively()
+                    File(rootDir, "${dir.name}.part").delete()
+                    deleted = true
+                }
+            }
+            return deleted
+        }
+
+        private const val HF_HOST = "huggingface.co"
+        private val SAFE_ID = Regex("[A-Za-z0-9_-]+")
+        private const val VERIFIED_MARKER = ".verified"
+        private const val SPACE_MULTIPLIER = 1.1
+        private const val BYTES_PER_MIB = 1024.0 * 1024.0
+
+        /** The link's last path segment (the registry only accepts links ending in `.gguf`). */
+        private fun fileName(model: LlmModel): String =
             model.url.substringBefore('#').substringBefore('?').substringAfterLast('/')
     }
 }

@@ -21,4 +21,14 @@ if [[ -n "$violations" ]]; then
   exit 1
 fi
 
-echo "OK: Kotlin import rules hold (only ui/ and app/ use ui/)."
+litert_violations=$(
+  grep -rnE 'com\.google\.ai\.edge\.litertlm' "$ROOT/android/app/src" || true
+)
+
+if [[ -n "$litert_violations" ]]; then
+  echo "FAIL: forbidden LiteRT-LM references found:"
+  echo "$litert_violations"
+  exit 1
+fi
+
+echo "OK: Kotlin import rules hold (only ui/ and app/ use ui/, no LiteRT-LM)."

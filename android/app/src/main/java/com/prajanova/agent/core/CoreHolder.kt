@@ -160,17 +160,15 @@ object CoreHolder {
     fun skillsIndex(skills: List<Skill>): String =
         core.skillsIndex(skills.map { it.toFfi() })
 
-    fun route(
-        input: String,
+    fun searchTools(
+        query: String,
+        specs: List<ToolSpec>,
         skills: List<Skill>,
-        apps: List<AppEntry>,
-        slot: uniffi.nova_ffi.ModelSlot,
-    ): List<String>? =
-        core.route(
-            input,
+    ): List<String> =
+        core.searchTools(
+            query,
+            specs.map { it.toFfi() },
             skills.map { it.toFfi() },
-            apps.map { AppSearchItem(it.id, it.label, it.searchKey, it.isWork) },
-            slot,
         )
 }
 

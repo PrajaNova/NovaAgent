@@ -3,10 +3,17 @@ resolver = "2"
 members = [
     "crates/nova-types",
     "crates/nova-policy",
+    "crates/nova-ports",
     "crates/nova-brain",
     "crates/nova-store",
     "crates/nova-net",
+    "crates/adapters/runtime-hosted",
+    "crates/adapters/source-hf",
     "crates/nova-ffi",
+    "crates/nova-layers",
+    "crates/adapters/format-qwen",
+    "crates/adapters/runtime-llamacpp",
+    "crates/adapters/runtime-fake",
 ]
 
 [workspace.package]

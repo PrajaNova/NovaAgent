@@ -19,7 +19,7 @@ class AllToolsTest {
 
     @Test
     fun theAlwaysOfferedToolsAreCore() {
-        assertEquals(setOf("open_app", "set_alarm", "set_timer", "skill_read"), ALL_TOOLS.filter { it.core }.map { it.spec.name }.toSet())
+        assertEquals(setOf("open_app", "set_alarm", "set_timer", "search_tools", "skill_read"), ALL_TOOLS.filter { it.core }.map { it.spec.name }.toSet())
     }
 
     @Test

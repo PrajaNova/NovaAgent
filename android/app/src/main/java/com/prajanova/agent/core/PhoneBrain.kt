@@ -43,6 +43,7 @@ class PhoneBrain(
     private val apps: () -> List<AppEntry> = { emptyList() },
     /** Read once per turn. */
     private val options: suspend () -> LlmOptions = { LlmOptions() },
+    private val maxContextTokens: suspend () -> Int? = { null },
     private val maxTokens: Int = MAX_REPLY_TOKENS,
     private val registry: ToolRegistry = ToolRegistry(),
     private val toolTimeoutMs: Long = AgentEngine.TOOL_APPROVAL_TIMEOUT_MS,
@@ -110,9 +111,8 @@ class PhoneBrain(
             override fun options(): FfiLlmOptions = if (activeHosted != null) {
                 FfiLlmOptions(HOSTED_CONTEXT_TOKENS, 0.7, 0)
             } else {
-                runOnCaller({ FfiLlmOptions(8_192, 0.7, 0) }) {
-                    val o = this@PhoneBrain.options()
-                    FfiLlmOptions(o.contextTokens, o.temperature, o.thinkingTokens)
+                runOnCaller({ FfiLlmOptions(4_096, 0.7, 0) }) {
+                    toFfiOptions(this@PhoneBrain.options(), this@PhoneBrain.maxContextTokens())
                 }
             }
             override fun modelId(): String = activeHosted?.model
@@ -179,7 +179,6 @@ class PhoneBrain(
 
         // Re-register this classloader's callback vtables in case a Robolectric SandboxClassLoader
         // initialized UniffiLib in the same JVM test worker and overwrote the global Rust vtable.
-        uniffi.nova_ffi.uniffiCallbackInterfaceModelEngine.register(uniffi.nova_ffi.UniffiLib)
         uniffi.nova_ffi.uniffiCallbackInterfaceSlotHost.register(uniffi.nova_ffi.UniffiLib)
         uniffi.nova_ffi.uniffiCallbackInterfacePhoneHost.register(uniffi.nova_ffi.UniffiLib)
         uniffi.nova_ffi.uniffiCallbackInterfaceTokenSink.register(uniffi.nova_ffi.UniffiLib)
@@ -255,7 +254,7 @@ class PhoneBrain(
         is LlmError.NotEnoughMemory -> TurnEvent.Failed(
             error.message ?: OUT_OF_MEMORY,
             retryable = true,
-            action = TurnAction.USE_DEFAULT_MODEL.takeIf { modelId() != BuiltInModels.QWEN.id },
+            action = TurnAction.USE_DEFAULT_MODEL.takeIf { modelId() != BuiltInModels.DEFAULT.id },
         )
         is LlmError.OutOfMemory -> TurnEvent.Failed(OUT_OF_MEMORY, retryable = true)
         is LlmError.LoadFailed -> TurnEvent.Failed(LOAD_FAILED, retryable = true)
@@ -291,13 +290,17 @@ class PhoneBrain(
     }
 }
 
+internal fun toFfiOptions(o: LlmOptions, maxContextTokens: Int?): FfiLlmOptions {
+    val fitted = o.fitting(maxContextTokens)
+    return FfiLlmOptions(fitted.contextTokens, fitted.temperature, fitted.thinkingTokens)
+}
+
 private fun ChatTurn.toFfi(): FfiChatTurn = FfiChatTurn(fromUser, text, tainted, fromFile)
 
 private fun FfiChatTurn.toKt(): ChatTurn = ChatTurn(fromUser, text, tainted, fromFile)
 
 private fun FfiTurnEvent.toKt(): TurnEvent = when (this) {
     is FfiTurnEvent.Status -> TurnEvent.Status(text)
-    is FfiTurnEvent.Routed -> TurnEvent.Routed(thinking)
     is FfiTurnEvent.TextDelta -> TurnEvent.TextDelta(text)
     is FfiTurnEvent.ReplyTainted -> TurnEvent.ReplyTainted
     is FfiTurnEvent.Done -> TurnEvent.Done

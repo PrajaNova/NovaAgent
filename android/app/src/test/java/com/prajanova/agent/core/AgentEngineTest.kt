@@ -104,31 +104,6 @@ class AgentEngineTest {
         assertTrue(last.retryable)
     }
 
-    @Test fun stopCancelsOnDeviceQwenGeneration() = runTest {
-        val llm = com.prajanova.agent.core.FakeLlm(loadMs = 100)
-        llm.script = { com.prajanova.agent.core.TokenScript(listOf("tok "), gapMs = 50, endless = true) }
-        val slot = com.prajanova.agent.core.ModelSlot(
-            modelFile = { java.io.File("/m.litertlm") },
-            llm = llm,
-            scope = backgroundScope,
-            foreground = true,
-            io = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler),
-        )
-        val engine = newEngine(com.prajanova.agent.core.PhoneBrain(slot = slot, clock = { now }))
-        val events = mutableListOf<TurnEvent>()
-        val job = launch { engine.run(1L, "tell me a long story", emptyList()).collect { events += it } }
-        advanceTimeBy(400)
-        runCurrent()
-        assertTrue(events.any { it is TurnEvent.TextDelta })
-
-        engine.cancel(1L)
-        job.join()
-
-        assertTrue(llm.lastScript!!.cancelled)
-        assertEquals(listOf(TurnEvent.Status("Stopped"), TurnEvent.Done), events.takeLast(2))
-        assertTrue(engine.activeTurns.value.isEmpty())
-    }
-
     @Test fun shownToolCardRaisesAwaitingApproval() = runTest {
         val release = kotlinx.coroutines.CompletableDeferred<Unit>()
         val engine = newEngine(PhoneTurns { _, _, _ -> flow { release.await(); emit(TurnEvent.Done) } })

@@ -1,6 +1,5 @@
 package com.prajanova.agent.core
 
-import java.io.File
 import java.util.Locale
 import kotlinx.coroutines.CopyableThrowable
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -66,13 +65,13 @@ enum class LlmRole { USER, MODEL }
 data class LlmTurn(val role: LlmRole, val text: String, val tool: String? = null)
 
 /**
- * One generation, shaped like LiteRT-LM's Conversation API: the runtime renders the model's own chat
- * template (Qwen3 ChatML), so callers pass structured turns, never a pre-templated prompt string.
- * - [system] → `ConversationConfig.systemInstruction` (with the tool schema when tools are offered).
- * - [history] → `ConversationConfig.initialMessages` (prior user/model turns, oldest first).
+ * One generation request: callers pass structured turns, and the Rust chat format renders the
+ * model's chat template (Qwen ChatML).
+ * - [system] → system prompt (with the tool schema when tools are offered).
+ * - [history] → prior user/model turns, oldest first.
  * - [user] → the message sent; the reply streams back.
- * - [maxTokens] → `maxOutputToken`; [stop] is applied by the wrapper (LiteRT-LM has no stop strings).
- * - [temperature] 0 means greedy; otherwise Qwen3's non-thinking sampling (top-k 20, top-p 0.8).
+ * - [maxTokens] → output token limit; [stop] adds extra stop strings.
+ * - [temperature] 0 means greedy; otherwise Qwen non-thinking sampling (top-k 20, top-p 0.8).
  */
 data class LlmRequest(
     val system: String? = null,
@@ -106,38 +105,6 @@ data class LlmRequest(
 private val HALF_CHARACTER = Regex("\\p{Cs}")
 
 internal fun String.wellFormed(): String = replace(HALF_CHARACTER, "\uFFFD")
-
-/** An on-device language model runtime. One instance holds at most one loaded model. */
-interface LocalLlm {
-    val loaded: Boolean
-
-    /** The backend in use ("GPU", "CPU"), or "none" when not loaded. */
-    val backend: String
-
-    /** True when the loaded engine can accept images. */
-    val sees: Boolean get() = false
-
-    /** Loads [file] (no-op when already loaded). Throws [LlmError]. Native work runs off the caller's thread. */
-    suspend fun load(file: File, vision: Boolean = false)
-
-    /**
-     * Streams the reply as text chunks. Cold: nothing runs until collected. Cancelling the collector
-     * (or the stream ending at a stop string) stops native generation. Throws if not loaded.
-     */
-    fun generate(request: LlmRequest): Flow<String>
-
-    /**
-     * True when the loaded model must be unloaded and reloaded before the next use (e.g. a cancelled
-     * generation that native never stopped).
-     */
-    val needsReload: Boolean get() = false
-
-    /** Frees the model. Callers must not unload while a generation is being collected. */
-    fun unload()
-
-    /** Waits for any pending asynchronous [unload] to finish freeing native memory. */
-    suspend fun awaitClosed() {}
-}
 
 /**
  * Typed failures surfaced to the brain/UI ("Download the phone brain", etc.). Opts out of
@@ -179,8 +146,7 @@ sealed class LlmError(message: String, cause: Throwable? = null) :
  * non-Latin scripts get close to one token per code point, and so does every digit. Plus a few template tokens per message.
  * A line containing JSON (`{"`: tool schema lines, tool calls) counts its Latin text at ~2.5 characters
  * per token, since quotes, braces and short keys tokenize densely.
- * ponytail: 2.5 is a planning figure, not measured (no Qwen3 tokenizer off-device; LiteRT-LM 0.20.1 only
- * exposes `Conversation.getTokenCount()` on the phone). Re-measure on the S22 in Task 7.
+ * ponytail: 2.5 is a planning figure, not measured (no Qwen3 tokenizer off-device). Re-measure on the S22.
  */
 fun LlmRequest.estimatedPromptTokens(): Int {
     var latin = 0
@@ -215,7 +181,7 @@ private const val TEMPLATE_TOKENS_PER_MESSAGE = 4
 /** What Gemma 4 spends on a picture by default. */
 private const val TOKENS_PER_IMAGE = 280
 
-/** Maps a runtime throwable to a typed [LlmError]; LiteRT-LM reports a full context window by message. */
+/** Maps a runtime throwable to a typed [LlmError]. */
 internal fun Throwable.toGenerationError(): LlmError {
     if (this is LlmError) return this
     val msg = message.orEmpty()
@@ -229,7 +195,7 @@ internal fun Throwable.toGenerationError(): LlmError {
     }
 }
 
-/** Substrings of LiteRT-LM 0.20.1's native context errors (from liblitertlm_jni.so). */
+/** Substrings of native context-overflow errors. */
 private val CONTEXT_FULL_MARKERS = listOf("context window", "exceeds cache capacity", "input token ids are too long")
 
 private fun notEnoughMemoryMessage(modelName: String, needBytes: Long, freeBytes: Long): String {

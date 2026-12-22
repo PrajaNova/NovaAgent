@@ -60,6 +60,7 @@ import com.prajanova.agent.core.ModelRowUi
 import com.prajanova.agent.core.PhoneBrainSettings
 import com.prajanova.agent.core.formatGb
 import com.prajanova.agent.core.formatModelSize
+import com.prajanova.agent.core.minTotalRamGbForSize
 import com.prajanova.agent.ui.chat.VoiceModelRow
 import com.prajanova.agent.ui.chat.VoiceSettings
 import com.prajanova.agent.ui.design.GlassIcons
@@ -78,8 +79,8 @@ internal enum class MarketplaceTab { Models, Mcp }
 private enum class FeatureFilter(val label: String, val icon: ImageVector? = null) {
     All("All"),
     Text("Text", GlassIcons.Article),
-    Image("Image", GlassIcons.Image),
     Vision("Vision", GlassIcons.Visibility),
+    Reasoning("Reasoning", GlassIcons.Psychology),
     Voice("Voice", GlassIcons.Mic),
     Tools("Tools", GlassIcons.Build),
 }
@@ -96,12 +97,15 @@ private enum class StatusFilter(val label: String) {
     Available("Available"),
 }
 
-private enum class FeatureChip(val label: String, val icon: ImageVector) {
-    Text("Text", GlassIcons.Article),
-    Image("Image", GlassIcons.Image),
-    Vision("Vision", GlassIcons.Visibility),
-    Voice("Voice", GlassIcons.Mic),
-    Tools("Tools", GlassIcons.Build),
+private data class FeatureChip(val label: String, val icon: ImageVector) {
+    companion object {
+        val Text = FeatureChip("Text", GlassIcons.Article)
+        val Vision = FeatureChip("Vision", GlassIcons.Visibility)
+        val Reasoning = FeatureChip("Reasoning", GlassIcons.Psychology)
+        val Voice = FeatureChip("Voice", GlassIcons.Mic)
+        val Tools = FeatureChip("Tools", GlassIcons.Build)
+        fun quantization(label: String) = FeatureChip(label, GlassIcons.Tune)
+    }
 }
 
 private sealed interface MarketplaceRowAction {
@@ -189,15 +193,15 @@ internal fun MarketplaceScreen(
             val featureOk = when (featureFilter) {
                 FeatureFilter.All -> true
                 FeatureFilter.Text -> FeatureChip.Text in item.chips
-                FeatureFilter.Image -> FeatureChip.Image in item.chips
                 FeatureFilter.Vision -> FeatureChip.Vision in item.chips
+                FeatureFilter.Reasoning -> FeatureChip.Reasoning in item.chips
                 FeatureFilter.Voice -> FeatureChip.Voice in item.chips
                 FeatureFilter.Tools -> FeatureChip.Tools in item.chips
             }
             val typeOk = when (typeFilter) {
                 TypeFilter.All -> true
                 TypeFilter.TextModel -> !item.isVoice
-                TypeFilter.VisionModel -> FeatureChip.Image in item.chips || FeatureChip.Vision in item.chips
+                TypeFilter.VisionModel -> FeatureChip.Vision in item.chips
             }
             val statusOk = when (statusFilter) {
                 StatusFilter.All -> true
@@ -340,18 +344,14 @@ internal fun MarketplaceScreen(
                                                         } else {
                                                             entry
                                                         }
-                                                        val needBytes = resolved.sizeBytes?.let {
-                                                            memoryGate.need(resolved.toLlmModel(), it)
-                                                        }
-                                                        val isTooBig = needBytes != null &&
-                                                            totalRamBytes > 0L &&
-                                                            needBytes > totalRamBytes
+                                                        val isTooBig = resolved.sizeBytes != null &&
+                                                            memoryGate.likelyTooBig(resolved.toLlmModel(), resolved.sizeBytes)
                                                         if (isTooBig) return@launch
                                                         val res = phoneBrain.onAdd(
                                                             url = resolved.downloadUrl,
                                                             name = resolved.name,
                                                             token = null,
-                                                            minRamGb = null,
+                                                            minRamGb = minTotalRamGbForSize(resolved.sizeBytes),
                                                             sizeBytes = resolved.sizeBytes,
                                                             sha256 = resolved.sha256,
                                                             maxContextTokens = resolved.contextWindow,
@@ -1013,16 +1013,20 @@ private fun buildMarketplaceItems(
             )
         }
 
-        // 3. litert-community catalog, minus already shown, minus needsSignIn.
+        // 3. Hugging Face GGUF catalog, minus already shown, minus needsSignIn.
         for (entry in hfEntries) {
             if (entry.needsSignIn) continue
             if (!seenUrls.add(entry.downloadUrl)) continue
             val sizeBytes = entry.sizeBytes
-            val needBytes = sizeBytes?.let { memoryGate.need(entry.toLlmModel(), it) }
-            val tooBig = needBytes != null && totalRamBytes > 0L && needBytes > totalRamBytes
+            val model = entry.toLlmModel()
+            val needBytes = sizeBytes?.let { memoryGate.need(model, it) }
+            val tooBig = sizeBytes != null && totalRamBytes > 0L && memoryGate.likelyTooBig(model, sizeBytes)
+            val ramGb = model.minTotalRamGb
             val loadingInfo = entry.id in loadingInfoIds
             val storageLine = when {
                 loadingInfo -> "Checking size…"
+                sizeBytes != null && tooBig && ramGb != null ->
+                    "${formatModelSize(sizeBytes)} · Needs $ramGb GB RAM"
                 sizeBytes != null && tooBig && needBytes != null ->
                     "${formatModelSize(sizeBytes)} · Needs ${formatGb(needBytes)} GB RAM"
                 sizeBytes != null -> "${formatModelSize(sizeBytes)} storage"
@@ -1049,7 +1053,7 @@ private fun buildMarketplaceItems(
             )
         }
 
-        // 4. Optional non-voice helper models (e.g. DOC_SEARCH); voice pack is managed in Voice settings.
+        // 4. Optional non-voice helper models; voice pack is managed in Voice settings.
         for (row in voiceRows) {
             val modelName = row.subtitle.substringBefore(" · ")
             val dlPct = VoiceSettings.progressFor(row.state)?.let { (it * 100).toInt().coerceIn(0, 100) }
@@ -1081,31 +1085,35 @@ private fun chatChipsFor(model: LlmModel, hf: HfCatalogEntry?): List<FeatureChip
         featureChips(vision = model.vision, tools = model.tools)
     } else {
         featureChips(
-            vision = model.vision || hf.vision,
-            hasVisionTag = hf.tags.any { it.lowercase(Locale.ROOT) in VISION_TAGS },
+            vision = model.vision || hf.vision || hf.tags.any { it.lowercase(Locale.ROOT) in VISION_TAGS },
+            reasoning = hf.reasoning,
             audioInput = hf.audioInput,
             tools = model.tools || hf.tools,
+            quantization = hf.quantization,
         )
     }
 
 private fun hfChipsFor(entry: HfCatalogEntry): List<FeatureChip> = featureChips(
-    vision = entry.vision,
-    hasVisionTag = entry.tags.any { it.lowercase(Locale.ROOT) in VISION_TAGS },
+    vision = entry.vision || entry.tags.any { it.lowercase(Locale.ROOT) in VISION_TAGS },
+    reasoning = entry.reasoning,
     audioInput = entry.audioInput,
     tools = entry.tools,
+    quantization = entry.quantization,
 )
 
 private fun featureChips(
     vision: Boolean = false,
-    hasVisionTag: Boolean = false,
+    reasoning: Boolean = false,
     audioInput: Boolean = false,
     tools: Boolean = false,
+    quantization: String? = null,
 ): List<FeatureChip> = buildList {
     add(FeatureChip.Text)
-    if (vision) add(FeatureChip.Image)
-    if (hasVisionTag) add(FeatureChip.Vision)
+    if (vision) add(FeatureChip.Vision)
+    if (reasoning) add(FeatureChip.Reasoning)
     if (audioInput) add(FeatureChip.Voice)
     if (tools) add(FeatureChip.Tools)
+    quantization?.let { add(FeatureChip.quantization(it)) }
 }
 
 private fun buildHfDescription(entry: HfCatalogEntry): String {

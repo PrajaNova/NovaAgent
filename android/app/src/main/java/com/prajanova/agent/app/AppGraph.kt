@@ -53,6 +53,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
@@ -60,25 +61,17 @@ import kotlinx.coroutines.flow.onStart
 import com.prajanova.agent.platform.attach.AttachmentStore
 import com.prajanova.agent.platform.attach.AttachmentTurn
 import com.prajanova.agent.platform.attach.DocSearch
-import com.prajanova.agent.platform.attach.LiteRtEmbedder
 import com.prajanova.agent.core.PhoneBrain
 import com.prajanova.agent.core.SlotState
-import com.prajanova.agent.voice.models.VoiceModelId
-import com.prajanova.agent.voice.models.VoiceModels
 import com.prajanova.agent.platform.accessibility.ScreenTask
-import com.prajanova.agent.host.llm.LiteRtEngineFactory
-import com.prajanova.agent.host.llm.LiteRtEngine
 import com.prajanova.agent.core.LlmOptions
 import com.prajanova.agent.core.LlmRequest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.toList
 import com.prajanova.agent.core.MemoryGate
 import com.prajanova.agent.core.HfCatalogRepository
-import com.prajanova.agent.host.llm.NpuSupport
 import com.prajanova.agent.core.ModelSlot
 import java.io.File
-import java.util.concurrent.Executors
-import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -171,6 +164,7 @@ object AppGraph {
             skills = skills,
             memory = memory,
             options = ::brainOptions,
+            maxContextTokens = { modelRegistry.active.first().maxContextTokens },
             screenTask = screenTask,
             source = uniffi.nova_ffi.TurnSource.BRAIN,
             hostedConfig = ::hostedConfig,
@@ -192,6 +186,7 @@ object AppGraph {
             modelId = { modelRegistry.active.first().id },
             memory = memory,
             options = ::brainOptions,
+            maxContextTokens = { modelRegistry.active.first().maxContextTokens },
             learns = false,
             source = uniffi.nova_ffi.TurnSource.TASK,
             traces = traces,
@@ -215,9 +210,9 @@ object AppGraph {
 
     private val docSearch: DocSearch by lazy {
         DocSearch(
-            modelFile = { modelManager.ready(VoiceModelId.DOC_SEARCH)?.let { File(it, VoiceModels[VoiceModelId.DOC_SEARCH].fileName) } },
+            modelFile = { null },
             native = Dispatchers.IO.limitedParallelism(1),
-            open = { LiteRtEmbedder(it, File(appContext.cacheDir, "litertlm")) },
+            open = { error("Document search is unavailable without an embedder") },
         )
     }
 
@@ -315,11 +310,6 @@ object AppGraph {
 
     fun voiceControllerIfCreated(): VoiceController? =
         voiceControllerFactory?.takeIf { it.isInitialized() }?.value
-    /** All LiteRT-LM native calls run on this one thread, so an unload always finishes before a reload. */
-    private val llmNative by lazy {
-        Executors.newSingleThreadExecutor { r -> Thread(r, "phone-brain-llm") }.asCoroutineDispatcher()
-    }
-
     // Guarded by [slotLock] so the slot's initial foreground flag and later hooks can't interleave.
     private val slotLock = Any()
     private var appForeground = false
@@ -327,7 +317,7 @@ object AppGraph {
     private var slotFactory: (() -> ModelSlot)? = null
 
     /**
-     * The phone brain's active model on LiteRT-LM. Created on first use; the model itself loads
+     * The phone brain's active model on llama.cpp (Rust core). Created on first use; the model itself loads
      * lazily on the first generation. Used by [phoneBrain].
      */
     val modelSlot: ModelSlot
@@ -354,6 +344,8 @@ object AppGraph {
             .map { it is ModelState.Missing || it is ModelState.Failed }
             .onStart { emit(false) }
 
+    private val migrationNotice = MutableStateFlow<String?>(null)
+
     /** Settings → Phone brain. */
     val phoneBrainSettings: PhoneBrainSettings by lazy {
         PhoneBrainSettings(
@@ -373,7 +365,11 @@ object AppGraph {
             // No network info → assume metered, so the user is asked rather than charged.
             metered = { appContext.getSystemService(ConnectivityManager::class.java)?.isActiveNetworkMetered ?: true },
             scope = agentScope,
-        )
+        ).also { settings ->
+            agentScope.launch {
+                migrationNotice.filterNotNull().first().let(settings::showNotice)
+            }
+        }
     }
 
     /** Refuses a model load when free memory is short and checks whether a download fits the phone's RAM. */
@@ -387,7 +383,7 @@ object AppGraph {
     val hfCatalog: HfCatalogRepository by lazy {
         HfCatalogRepository(
             // Bump the version whenever hf_catalog.rs filtering or features change, so old caches are ignored.
-            cacheFile = File(appContext.cacheDir, "hf_catalog_v2.json"),
+            cacheFile = File(appContext.cacheDir, "hf_catalog_v3.json"),
             scope = agentScope,
         )
     }
@@ -426,24 +422,29 @@ object AppGraph {
         )
     }
 
-    /** The owner's model settings, within what the active model can take. */
+    /** The owner's model settings, within what the active model can take (fixing any leftover over-limit value). */
     private suspend fun brainOptions(): LlmOptions {
         val active = modelRegistry.active.first()
-        return settingsRepository.brainFor(active.id).first().fitting(active.maxContextTokens)
+        val raw = settingsRepository.brainFor(active.id).first()
+        val fitted = raw.fitting(active.maxContextTokens)
+        if (fitted != raw) settingsRepository.setBrainFor(active.id, fitted)
+        return fitted
     }
 
     /** Saves [modelId]'s settings; a new context length or processor unloads it if it is active, so its next use loads with them. */
     suspend fun setBrainOptions(modelId: String, new: LlmOptions) {
+        val maxCtx = modelRegistry.models.first().firstOrNull { it.id == modelId }?.maxContextTokens
+        val clamped = new.fitting(maxCtx)
         val old = settingsRepository.brainFor(modelId).first()
-        if (new.contextTokens == old.contextTokens && new.cpu == old.cpu) {
-            return settingsRepository.setBrainFor(modelId, new)
+        if (clamped.contextTokens == old.contextTokens && clamped.cpu == old.cpu) {
+            return settingsRepository.setBrainFor(modelId, clamped)
         }
         val apply: suspend () -> Unit = {
             modelRegistry.adjustPeaks(modelId) { peak ->
-                val moved = peak + (new.contextTokens - old.contextTokens) * LlmOptions.BYTES_PER_CONTEXT_TOKEN
-                moved.takeIf { new.cpu == old.cpu && it > 0 }
+                val moved = peak + (clamped.contextTokens - old.contextTokens) * LlmOptions.BYTES_PER_CONTEXT_TOKEN
+                moved.takeIf { clamped.cpu == old.cpu && it > 0 }
             }
-            settingsRepository.setBrainFor(modelId, new)
+            settingsRepository.setBrainFor(modelId, clamped)
         }
         if (modelRegistry.active.first().id == modelId) {
             modelSlot.evict(ModelSlot.EvictReason.SWITCH) { apply() }
@@ -530,7 +531,12 @@ object AppGraph {
         )
         schedulerFactory = lazy { ReminderScheduler(app, WorkManager.getInstance(app)) }
         modelManagerFactory = lazy { ModelManager(app, Dispatchers.IO, requireHttps = true) }
-        scope.launch(Dispatchers.IO) { ModelManager.deleteLegacy(app.filesDir) }
+        scope.launch(Dispatchers.IO) {
+            ModelManager.deleteLegacy(app.filesDir)
+            if (LlmModels.deleteLegacyLitertlm(app.filesDir)) {
+                migrationNotice.value = LlmModels.LLAMACPP_MIGRATION_NOTICE
+            }
+        }
         modelRegistry = ModelRegistry(app.phoneBrainModelsDataStore, secretStore)
         llmModelsFactory = lazy {
             LlmModels(
@@ -550,7 +556,7 @@ object AppGraph {
                 toolExecutor = toolExecutor,
                 engine = turnEngine,
                 phoneBrainMissing = phoneBrainMissing,
-                useDefaultModel = { useModel(BuiltInModels.QWEN.id) },
+                useDefaultModel = { useModel(BuiltInModels.DEFAULT.id) },
                 attachments = attachments,
                 chatStore = chats,
             )
@@ -571,15 +577,8 @@ object AppGraph {
         synchronized(slotLock) {
             slot = null
             slotFactory = {
-                val llm = LiteRtEngine(
-                    LiteRtEngineFactory(File(app.cacheDir, "litertlm"), app.applicationInfo.nativeLibraryDir, llmNative),
-                    llmNative,
-                    options = ::brainOptions,
-                    npuSoc = NpuSupport.socFor(Build.SOC_MODEL),
-                )
                 ModelSlot(
                     modelFile = { llmModels.readyFile(modelRegistry.active.first().id) },
-                    llm = llm,
                     scope = agentScope,
                     foreground = appForeground, // read under slotLock (the getter holds it)
                     gate = { file, vision ->
@@ -591,9 +590,9 @@ object AppGraph {
                         val folder = file.parentFile?.name
                         val model = modelRegistry.models.first().firstOrNull { it.folder == folder }
                             ?: modelRegistry.active.first()
-                        logLoadMemory(model.id, llm.sees, brainOptions().contextTokens)
+                        logLoadMemory(model.id, false, brainOptions().contextTokens)
                     },
-                    afterFirstReply = { file, _ -> if (!llm.unloading) recordPssPeak(file, llm.sees) },
+                    afterFirstReply = { file, _ -> recordPssPeak(file, false) },
                 )
             }
         }

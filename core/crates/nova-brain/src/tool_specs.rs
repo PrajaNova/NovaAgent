@@ -541,6 +541,13 @@ pub fn all_specs() -> Vec<ToolSpec> {
             false,
         ),
         spec(
+            "search_tools",
+            "Find phone tools and skills by keyword so you can call them.",
+            vec![str_p("query", "Keywords for the tool or skill", true)],
+            false,
+            false,
+        ),
+        spec(
             "skill_read",
             "Read the steps of a skill from the skills list.",
             vec![str_p("id", "Skill id from the list", true)],

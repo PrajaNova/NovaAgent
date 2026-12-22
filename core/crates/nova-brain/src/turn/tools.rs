@@ -1,0 +1,505 @@
+use std::collections::HashMap;
+use std::sync::atomic::Ordering;
+use std::sync::OnceLock;
+
+use nova_policy::taints_turn;
+use nova_types::{
+    LlmRequest, LlmRole, LlmTurn, Skill, ToolCall, ToolOutcome, ToolSpec, TurnEvent, TurnSource,
+};
+use regex::Regex;
+
+use crate::prompts;
+use crate::search_tools;
+use crate::skills;
+use crate::tool_registry;
+use crate::when_args;
+
+use super::confirm::{cancelled_tool_reply, check_permission};
+use super::history::{cap, cap_lines, estimated_prompt_tokens, refit_turns, replay_call};
+use super::loop_::build_request;
+use super::taint::sanitize_markup;
+use super::{
+    Known, TurnConfig, TurnCtx, TurnState, COULDNT, MAX_READ_CHARS, MAX_RESULT_CHARS,
+    MAX_RESULT_SCALE, MAX_SKILL_READS, MAX_SKILL_ROUNDS, MAX_TOOL_ROUNDS, OLD_SCREEN,
+    SMALL_CONTEXT, TOO_MANY_STEPS,
+};
+
+pub(super) fn parse_and_trace_call(
+    ctx: &TurnCtx<'_>,
+    parsed_call: Option<ToolCall>,
+    call_body: Option<&str>,
+) -> Option<ToolCall> {
+    let parsed_call = parsed_call
+        .map(|c| normalize_model_call(c, ctx.input, ctx.config))
+        .map(|c| when_args::normalize_when(&c, &ctx.config.specs, ctx.now));
+
+    if let Some(body) = call_body {
+        let preview: String = body.chars().take(200).collect();
+        let (tool_name, args_dbg) = match &parsed_call {
+            Some(c) => (c.tool.as_str(), format!("{:?}", c.args)),
+            None => ("null", "null".to_string()),
+        };
+        ctx.host.trace(format!(
+            "turn={} call={tool_name} args={args_dbg} body={preview}",
+            ctx.turn_id
+        ));
+    }
+
+    parsed_call
+}
+
+pub(super) fn handle_tool_call(
+    ctx: &TurnCtx<'_>,
+    state: &mut TurnState,
+    call: ToolCall,
+    shown: bool,
+) -> bool {
+    let max_rounds = if !state.active_skills.is_empty() {
+        MAX_SKILL_ROUNDS
+    } else {
+        MAX_TOOL_ROUNDS
+    };
+    if state.rounds == max_rounds {
+        if ctx.cancel.load(Ordering::Acquire) {
+            return false;
+        }
+        if !shown {
+            state.say(ctx, TOO_MANY_STEPS);
+        }
+        state.final_event = Some(TurnEvent::Done);
+        return false;
+    }
+    if call.tool != "skill_read" {
+        state.rounds += 1;
+    } else {
+        state.skill_reads += 1;
+        if state.skill_reads > MAX_SKILL_READS {
+            state.rounds += 1;
+        }
+    }
+
+    let rejection = if let Some(inv) = tool_registry::validate(&ctx.config.specs, &call) {
+        Some(format!("Error: {inv}"))
+    } else if !state.active_skills.is_empty()
+        && call.tool != "skill_read"
+        && call.tool != "use_app"
+        && call.tool != "open_app"
+        && !state.offered.iter().any(|s| s.name == call.tool)
+        && !state
+            .active_skills
+            .iter()
+            .any(|s| s.tools.iter().any(|t| t == &call.tool))
+    {
+        if state.active_skills.len() == 1 {
+            Some(format!(
+                "Error: {} is not part of skill {}",
+                call.tool, state.active_skills[0].id
+            ))
+        } else {
+            Some(format!(
+                "Error: {} is not part of the active skills",
+                call.tool
+            ))
+        }
+    } else {
+        None
+    };
+
+    let result = if let Some(err_msg) = rejection {
+        if state.refused {
+            if ctx.cancel.load(Ordering::Acquire) {
+                return false;
+            }
+            if !state.emitted {
+                state.say(ctx, COULDNT);
+            }
+            state.final_event = Some(TurnEvent::Done);
+            return false;
+        }
+        state.refused = true;
+        state.fallback_text = Some(COULDNT.to_string());
+        err_msg
+    } else {
+        let Some(out) = execute_validated_call(ctx, state, &call) else {
+            return false;
+        };
+        out
+    };
+
+    if ctx.cancel.load(Ordering::Acquire) {
+        return false;
+    }
+
+    let preview: String = result.chars().take(160).collect();
+    ctx.host.trace(format!(
+        "turn={} result={}",
+        ctx.turn_id,
+        preview.replace('\n', "\\n")
+    ));
+    if call.tool == "read_screen" {
+        for item in &mut state.exchange {
+            if item.tool.as_deref() == Some("read_screen") {
+                item.text = OLD_SCREEN.to_string();
+            }
+        }
+    }
+    state.exchange.push(LlmTurn {
+        role: LlmRole::Model,
+        text: replay_call(&call),
+        tool: None,
+    });
+    let mut limit = result_limit(&call.tool, ctx.opts.context_tokens);
+    let sanitized_tool = sanitize_markup(&call.tool);
+    let fed = |lim: usize| LlmTurn {
+        role: LlmRole::User,
+        text: if call.tool == "read_screen" {
+            cap_lines(&result, lim)
+        } else {
+            cap(&result, lim)
+        },
+        tool: Some(sanitized_tool.clone()),
+    };
+    state.exchange.push(fed(limit));
+    while limit > MAX_RESULT_CHARS
+        && estimated_prompt_tokens(&build_request(ctx, state, &[])) + ctx.config.max_tokens
+            > ctx.window
+    {
+        limit = (limit * 3 / 4).max(MAX_RESULT_CHARS);
+        if let Some(last) = state.exchange.last_mut() {
+            *last = fed(limit);
+        }
+    }
+    refit_turns(ctx, state);
+    state.retried_empty = false;
+    state.repair_retry = false;
+    true
+}
+
+fn execute_validated_call(
+    ctx: &TurnCtx<'_>,
+    state: &mut TurnState,
+    call: &ToolCall,
+) -> Option<String> {
+    if ctx.cancel.load(Ordering::Acquire) {
+        return None;
+    }
+    if call.tool == "search_tools" {
+        check_permission(ctx, state, call)?;
+        let query = call.args.get("query").map(String::as_str).unwrap_or("");
+        let res = search_tools::search(query, &ctx.config.specs, &ctx.config.skills);
+        state.ran_tool = true;
+        let found_names: Vec<&str> = res
+            .hits
+            .iter()
+            .flat_map(|h| h.tools.iter().map(String::as_str))
+            .collect();
+        add_offered_tools(ctx, state, &found_names);
+        ctx.host.trace(format!(
+            "turn={} search_tools={:?} tools={}",
+            ctx.turn_id,
+            query,
+            join_tool_names(&state.offered)
+        ));
+        state.fallback_text = Some(res.text.clone());
+        return Some(res.text);
+    }
+
+    let confirm = check_permission(ctx, state, call)?;
+    let normalized = tool_registry::normalize(&ctx.config.specs, call);
+    let r = ctx.host.run_step(ctx.turn_id, normalized, confirm);
+    if ctx.cancel.load(Ordering::Acquire) {
+        return None;
+    }
+    state.ran_tool = true;
+    if r.outcome != ToolOutcome::Completed {
+        let reply = cancelled_tool_reply(r.outcome, r.description.as_deref(), Some(&call.tool));
+        state.say(ctx, &reply);
+        state.final_event = Some(TurnEvent::Done);
+        return None;
+    }
+
+    if call.tool == "use_app" && !r.is_error {
+        if let (Some(app), Some(goal)) = (call.args.get("app"), call.args.get("task")) {
+            if let Some(screen_reply) =
+                ctx.host
+                    .run_screen_task(ctx.turn_id, app.clone(), goal.clone())
+            {
+                if ctx.cancel.load(Ordering::Acquire) {
+                    return None;
+                }
+                state.mark_tainted(ctx);
+                state.say(ctx, &screen_reply.text);
+                state.final_event = Some(TurnEvent::Done);
+                return None;
+            }
+        }
+    }
+
+    if taints_turn(&call.tool) {
+        state.mark_tainted(ctx);
+    }
+    if matches!(call.tool.as_str(), "search_youtube" | "play_youtube") {
+        state.say(ctx, &r.text);
+        state.final_event = Some(TurnEvent::Done);
+        return None;
+    }
+    if call.tool == "skill_read" && !r.is_error {
+        let id = call.args.get("id").map(|s| s.trim()).unwrap_or("");
+        if let Some(skill) = ctx.config.skills.iter().find(|s| s.id == id) {
+            state.active_skills = vec![skill.clone()];
+            state.offered = with_skill_tools(
+                &state.active_skills,
+                ctx.now,
+                ctx.window,
+                ctx.known,
+                ctx.config,
+            );
+            ctx.host.trace(format!(
+                "turn={} skill={} tools={}",
+                ctx.turn_id,
+                skill.id,
+                join_tool_names(&state.offered)
+            ));
+        }
+    }
+    state.fallback_text = Some(if r.is_error {
+        COULDNT.to_string()
+    } else {
+        cap(&r.text, MAX_RESULT_CHARS)
+    });
+
+    let spec = ctx.config.specs.iter().find(|s| s.name == call.tool);
+    let direct = if !r.is_error && spec.is_some_and(|s| s.direct_text) {
+        let t = r.text.trim();
+        if t.is_empty() {
+            None
+        } else {
+            Some(t.to_string())
+        }
+    } else if !r.is_error && spec.is_some_and(|s| s.direct_reply) && r.text.contains('\n') {
+        r.text.lines().next().map(str::to_string)
+    } else {
+        None
+    };
+
+    if let Some(d) = direct {
+        state.say(ctx, &d);
+        state.final_event = Some(TurnEvent::Done);
+        return None;
+    }
+
+    Some(if r.is_error {
+        format!("Error: {}", r.text)
+    } else {
+        r.text
+    })
+}
+
+fn normalize_model_call(mut call: ToolCall, input: &str, config: &TurnConfig) -> ToolCall {
+    let known_tool = config.specs.iter().any(|s| s.name == call.tool);
+    if !known_tool && config.skills.iter().any(|s| s.id == call.tool) {
+        let mut args = HashMap::new();
+        args.insert("id".to_string(), call.tool);
+        return ToolCall {
+            tool: "skill_read".to_string(),
+            args,
+        };
+    }
+    if call.tool == "use_app" {
+        if let Some(app) = call.args.get("app") {
+            if !app.trim().is_empty() && input.to_lowercase().contains(&app.to_lowercase()) {
+                call.args.insert("task".to_string(), input.to_string());
+                return call;
+            }
+        }
+    }
+    if call.tool == "schedule_task" {
+        if let Some(req) = schedule_without_when(input) {
+            call.args.insert("request".to_string(), req);
+            return call;
+        }
+    }
+    call
+}
+
+fn schedule_trigger_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)\b((every|each)\s+(single\s+)?(day|morning|afternoon|evening|night|week|mon|tue|wed|thu|fri|sat|sun)\w*|daily\b|(on|at)\s+week(day|end)s)",
+        )
+        .expect("valid schedule_task")
+    })
+}
+
+pub fn schedule_without_when(text: &str) -> Option<String> {
+    let trigger_re = schedule_trigger_re();
+    if !trigger_re.is_match(text) {
+        return None;
+    }
+    static WS: OnceLock<Regex> = OnceLock::new();
+    let ws = WS.get_or_init(|| Regex::new(r"\s+").expect("valid whitespace regex"));
+    let s1 = trigger_re.replace(text, "");
+    let s2 = schedule_clock().replace(&s1, "");
+    let collapsed = ws.replace_all(&s2, " ");
+    let trimmed = collapsed.trim_matches(|c| c == ' ' || c == ',' || c == '.');
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+fn schedule_clock() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)\bat\s+\d{1,2}([:.]\d{2})?(\s*([ap]\.?m\b\.?|o'clock))?(\s+in\s+the\s+\w+)?",
+        )
+        .expect("valid schedule clock regex")
+    })
+}
+
+fn has_bubble_front_app(config: &TurnConfig) -> bool {
+    config.source == TurnSource::Bubble
+        && config
+            .front_app
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+}
+
+const MAX_INITIAL_TOOLS: usize = 4;
+
+pub(super) fn fallback_tools(
+    now: &str,
+    window: i32,
+    known: &Known,
+    config: &TurnConfig,
+) -> Vec<ToolSpec> {
+    let mut names: Vec<&str> = vec!["search_tools"];
+    if has_bubble_front_app(config) {
+        names.push("use_app");
+    }
+    names.push("open_app");
+    if !has_bubble_front_app(config) || config.skills.is_empty() {
+        names.push("web_search");
+    }
+    if !config.skills.is_empty() {
+        names.push("skill_read");
+    }
+    let mut specs: Vec<ToolSpec> = names
+        .into_iter()
+        .filter_map(|name| config.specs.iter().find(|s| s.name == name).cloned())
+        .take(MAX_INITIAL_TOOLS)
+        .collect();
+    while !specs.is_empty() && !fits_with(now, &specs, &[], window, known, config) {
+        specs.pop();
+    }
+    specs
+}
+
+fn fits_with(
+    now: &str,
+    specs: &[ToolSpec],
+    active: &[Skill],
+    window: i32,
+    known: &Known,
+    config: &TurnConfig,
+) -> bool {
+    let req = LlmRequest {
+        system: Some(prompts::system(
+            now,
+            specs,
+            &config.skills,
+            active,
+            &known.facts,
+            &known.summary,
+            matches!(config.source, TurnSource::Voice | TurnSource::Bubble),
+        )),
+        history: Vec::new(),
+        user: String::new(),
+        max_tokens: config.max_tokens,
+        stop: Vec::new(),
+        temperature: 0.7,
+        tools: specs.to_vec(),
+        user_tool: None,
+        images: Vec::new(),
+        thinking_tokens: 0,
+    };
+    estimated_prompt_tokens(&req) + config.max_tokens + config.min_free_tokens <= window
+}
+
+pub(super) fn with_skill_tools(
+    skills: &[Skill],
+    now: &str,
+    window: i32,
+    known: &Known,
+    config: &TurnConfig,
+) -> Vec<ToolSpec> {
+    let mut specs = Vec::new();
+    for name in std::iter::once("use_app")
+        .filter(|_| has_bubble_front_app(config))
+        .chain(
+            skills
+                .iter()
+                .flat_map(|s| s.tools.iter().map(String::as_str)),
+        )
+        .chain(["use_app", "open_app"])
+    {
+        if specs.iter().any(|s: &ToolSpec| s.name == name) {
+            continue;
+        }
+        let Some(spec) = config.specs.iter().find(|s| s.name == name) else {
+            continue;
+        };
+        let mut candidate = specs.clone();
+        candidate.push(spec.clone());
+        if !fits_with(now, &candidate, skills, window, known, config) {
+            continue;
+        }
+        specs = candidate;
+    }
+    specs
+}
+
+pub(super) fn add_offered_tools(ctx: &TurnCtx<'_>, state: &mut TurnState, names: &[&str]) {
+    for name in names {
+        if state.offered.iter().any(|s| s.name == *name) {
+            continue;
+        }
+        let Some(spec) = ctx.config.specs.iter().find(|s| s.name == *name) else {
+            continue;
+        };
+        let mut candidate = state.offered.clone();
+        candidate.push(spec.clone());
+        if fits_with(
+            ctx.now,
+            &candidate,
+            &state.active_skills,
+            ctx.window,
+            ctx.known,
+            ctx.config,
+        ) {
+            state.offered = candidate;
+        }
+    }
+}
+
+pub(super) fn result_limit(tool: &str, context_tokens: i32) -> usize {
+    let scale = (context_tokens / SMALL_CONTEXT).clamp(1, MAX_RESULT_SCALE) as usize;
+    if tool == "skill_read" {
+        skills::MAX_BODY_CHARS
+    } else if matches!(tool, "read_file" | "read_screen" | "fetch_page") {
+        MAX_READ_CHARS * scale
+    } else {
+        MAX_RESULT_CHARS * scale
+    }
+}
+
+pub(super) fn join_tool_names(specs: &[ToolSpec]) -> String {
+    specs
+        .iter()
+        .map(|s| s.name.as_str())
+        .collect::<Vec<_>>()
+        .join(",")
+}
