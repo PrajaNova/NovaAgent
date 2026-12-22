@@ -76,3 +76,4 @@ Worktree `../NovaAgent-whatsapp-context`, branch `whatsapp-context`, on top of f
 - Task 3: `WhatsAppTool` is an `open class` with `companion object Default : WhatsAppTool()` so `AllTools` uses the singleton while tests inject fake `memory`, `nowMs`, `openLink`, and `delayMs`.
 - Task 3: `sendInOpenChat` runs the 3 rechecks (1 s apart) after `readWhenReady` times out; `reply` returns `Unavailable("No WhatsApp message to reply to.")` when no replyable WhatsApp notice exists so no empty confirm card is shown.
 - Task 3: Updated `ToolRegistryTest` to expect 41 tools. Removed unused `ToolTexts.WHATSAPP_SEND_UNCONFIRMED`.
+- Task 4: `ToolRunReceiver` uses `goAsync()` with `parseToolArgs` and `runToolIfAllowed` (checked against `CoreHolder.requiresConfirm(CoreHolder.policyKey(tool, action))`, returning/logging `NovaTool refused: asks first` whenever confirmation is required or refused). The unit test lives in `src/testDebug/java/com/prajanova/agent/ToolRunReceiverTest.kt`.
