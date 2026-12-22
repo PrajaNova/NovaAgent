@@ -1,5 +1,8 @@
 package com.prajanova.agent.host.phone
 
+import com.prajanova.agent.host.apptools.whatsapp.ChatLine
+import com.prajanova.agent.host.apptools.whatsapp.ChatPick
+import com.prajanova.agent.host.apptools.whatsapp.WhatsAppScreen
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue

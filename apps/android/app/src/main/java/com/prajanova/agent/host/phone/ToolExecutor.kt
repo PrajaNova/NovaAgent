@@ -107,11 +107,19 @@ object ToolTexts {
     const val WHATSAPP_LEFT = "WhatsApp kept closing before I could search."
     const val WHATSAPP_NO_ENTRY = "I couldn't find the message box in that WhatsApp chat."
     const val WHATSAPP_NO_SEND = "I typed the message but couldn't find the Send button, so nothing was sent."
-    const val WHATSAPP_SEND_UNCONFIRMED = "I tapped Send but can't see the message in the chat yet."
     const val WHATSAPP_WHICH_CHAT = "Which WhatsApp chat?"
+    const val WHATSAPP_NO_REPLY = "No WhatsApp message to reply to."
+    const val WHATSAPP_NO_UNREAD = "No unread WhatsApp messages."
+    const val WHATSAPP_UNREAD_DESC = "Check unread WhatsApp messages"
     fun whatsappReadDesc(chat: String) = if (chat.isEmpty()) "Read open WhatsApp chat" else "Read WhatsApp chat with $chat"
     fun whatsappSendDesc(chat: String, text: String) = "WhatsApp $chat: \"$text\""
     fun whatsappSent(chat: String, text: String): String = "Sent to $chat: \"$text\"."
+    fun whatsappSendUnconfirmed(chat: String) =
+        "I tapped Send to $chat but couldn't see the message yet. Check WhatsApp before sending it again."
+    fun whatsappReplyDesc(name: String, text: String) = "Reply to $name on WhatsApp: \"$text\""
+    fun whatsappReplied(name: String, text: String) = "Replied to $name: \"$text\"."
+    fun whatsappUnread(grouped: Map<String, List<NoticeView>>) =
+        "Unread: " + grouped.entries.joinToString("; ") { (name, items) -> "$name (${items.size}): ${items.first().text}" }
     fun whatsappNotFound(chat: String) = "I couldn't find a WhatsApp chat matching \"$chat\"."
     fun whatsappSeveral(names: List<String>) =
         "Several WhatsApp chats match: " + names.mapIndexed { i, n -> "${i + 1}. $n" }.joinToString(", ") + ". Which one?"

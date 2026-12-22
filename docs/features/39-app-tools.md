@@ -73,3 +73,6 @@ Worktree `../NovaAgent-whatsapp-context`, branch `whatsapp-context`, on top of f
 - Task 2: Final `whatsapp` results push the call and result onto `state.exchange` before returning so `Remembered` recall (and `is_exchange_tainted` via `tool_wire::parse_call_turn` + `policy_key`) keeps working on follow-up turns.
 - Task 2: `summarize_whatsapp` sanitizes the message text with `sanitize_markup`, runs `ThinkFilter` on the generated reply, and falls back to the first line of the result if generation fails or returns blank text.
 - Task 2: Updated `tool_registry::tests::has_42_unique_tools` to `has_41_unique_tools` after merging `read_whatsapp_chat` and `send_whatsapp` into `whatsapp`.
+- Task 3: `WhatsAppTool` is an `open class` with `companion object Default : WhatsAppTool()` so `AllTools` uses the singleton while tests inject fake `memory`, `nowMs`, `openLink`, and `delayMs`.
+- Task 3: `sendInOpenChat` runs the 3 rechecks (1 s apart) after `readWhenReady` times out; `reply` returns `Unavailable("No WhatsApp message to reply to.")` when no replyable WhatsApp notice exists so no empty confirm card is shown.
+- Task 3: Updated `ToolRegistryTest` to expect 41 tools. Removed unused `ToolTexts.WHATSAPP_SEND_UNCONFIRMED`.

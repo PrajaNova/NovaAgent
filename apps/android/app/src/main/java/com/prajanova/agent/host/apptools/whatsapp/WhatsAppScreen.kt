@@ -1,4 +1,11 @@
-package com.prajanova.agent.host.phone
+package com.prajanova.agent.host.apptools.whatsapp
+
+import com.prajanova.agent.host.phone.AppScreen
+import com.prajanova.agent.host.phone.ItemKind
+import com.prajanova.agent.host.phone.OutlineLine
+import com.prajanova.agent.host.phone.ScreenNode
+import com.prajanova.agent.host.phone.ScreenReader
+import com.prajanova.agent.host.phone.ScreenReading
 
 /** One parsed message line from a WhatsApp chat screen. */
 data class ChatLine(val sender: String, val text: String, val time: String)
@@ -191,7 +198,7 @@ class WhatsAppScreen(override val pkg: String) : AppScreen {
         return null
     }
 
-    internal fun chatName(line: OutlineLine): String =
+    fun chatName(line: OutlineLine): String =
         line.parts.firstOrNull()?.takeIf { it.isNotBlank() } ?: line.label.substringBefore(" | ").trim()
 
     /** True when [actual] and [expected] name the same chat (case/whitespace-insensitive, or matching phone digits). */
