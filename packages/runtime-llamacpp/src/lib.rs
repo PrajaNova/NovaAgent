@@ -4,6 +4,7 @@ use std::time::Instant;
 use nova_ports::{GenOptions, LoadOptions, ModelRuntime, RuntimeInfo, TokenSink};
 use nova_types::{LlmError, LlmRequest};
 
+mod arch;
 mod backend;
 #[cfg(feature = "native")]
 mod chat;
@@ -253,7 +254,11 @@ impl ModelRuntime for LlamaRuntime {
     fn load(&self, path: &str, opts: LoadOptions) -> Result<(), LlmError> {
         let mut backend = self.backend.lock().unwrap_or_else(|e| e.into_inner());
         let start = Instant::now();
-        let try_gpu = !opts.cpu_only && backend.gpu_available();
+        let gpu_unsafe = arch::gpu_unsafe(path);
+        if gpu_unsafe {
+            log::info("load: model uses GATED_DELTA_NET; running on CPU (broken OpenCL kernel)");
+        }
+        let try_gpu = !opts.cpu_only && !gpu_unsafe && backend.gpu_available();
         let res = if try_gpu {
             backend
                 .load(path, &opts, true)
