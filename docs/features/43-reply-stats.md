@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-Status: **built** (2026-12-23; phone test: pending). Branch: `reply-stats` (from `main` at `f6effa4`), worktree `../NovaAgent-reply-stats`. Builder: `agy`. Claude reviews, builds and tests on the phone (AGENTS.md).
+Status: **built, phone-tested** (2026-12-23; bubble and Mac app not run). Branch: `reply-stats` (from `main` at `f6effa4`), worktree `../NovaAgent-reply-stats`. Builder: `agy`. Claude reviews, builds and tests on the phone (AGENTS.md).
 
 **Goal (owner, 2026-12-23):** Under each reply from the on-device model, the chat shows how many tokens it generated, how fast (tokens per second), and how long llama.cpp took for the whole reply. Example:
 
@@ -143,3 +143,11 @@ Status: **built** (2026-12-23; phone test: pending). Branch: `reply-stats` (from
 
 ## Builder notes
 
+
+### Phone test (Claude, S22, 2026-12-23 00:37)
+
+- New chat, "hi" → `9 tokens · 12.2 tok/s · 1.0 s` (log: out 9, decode 740 ms, prefill 244 ms). "what is the time" (two rounds: `get_time`, then the answer) → `33 tokens · 15.8 tok/s · 3.3 s` (log: 13 + 20 tokens, decode 739 + 1347 ms, prefill 526 + 666 ms). Both match the `gen` lines summed per turn.
+- Force-stop and relaunch, open the chat from the sidebar → both lines are still there. Screen reader text: "Reply took 9 tokens, 12.2 tokens per second, 1.0 seconds".
+- On the newest reply the line sits above "NovaAgent can make mistakes.", as planned. It lines up with the first action icon, so it starts about 16 px to the right of "NovaAgent can make mistakes.".
+- Not checked: the bubble. Reinstalling the APK turns NovaAgent's accessibility service off, so there was no bubble.
+- Mac: `scripts/build-mac-app.sh` builds; the Mac app was not run.
