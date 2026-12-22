@@ -14,7 +14,8 @@ use crate::tool_call_parser::ToolCallFilter;
 use super::claims::{asks_for_action, asks_to_send, claims_sent, is_refusal, NOT_SENT};
 use super::history::{clean, estimated_prompt_tokens, fit, recent, refit_turns};
 use super::recall::{
-    insert_into, is_follow_up, is_fresh, is_whatsapp_call, Remembered, RECALL_TOOLS,
+    asks_for_unread, asks_to_summarize, insert_into, is_follow_up, is_fresh, is_whatsapp_call,
+    trim_whatsapp_results, whatsapp_retry_hint, Remembered, RECALL_TOOLS,
 };
 use super::taint::{is_history_tainted, sanitize_markup};
 use super::tools::{fallback_tools, handle_tool_call, join_tool_names, parse_and_trace_call};
@@ -23,7 +24,6 @@ use super::{
     GENERATION_FAILED, HISTORY_TURNS, LOADING, LOAD_FAILED, MAX_FACTS_CHARS, NOT_MODEL_OUTPUT,
     NO_ANSWER, OUT_OF_MEMORY, QWEN_MODEL_ID, REFUSAL_RETRY_HINT, SMALL_CONTEXT,
     TOOL_CALL_MAX_TEMPERATURE, TOOL_PARSE_REPAIR_HINT, TOO_LONG, TOO_LONG_CHAT,
-    WHATSAPP_FOLLOW_UP_RETRY_HINT,
 };
 
 impl TurnBrain {
@@ -263,7 +263,7 @@ impl TurnBrain {
                     Some(Remembered {
                         user_text: input.clone(),
                         reply_text: state.reply.clone(),
-                        exchange: state.exchange.clone(),
+                        exchange: trim_whatsapp_results(state.exchange.clone()),
                         at: now.clone(),
                     })
                 } else if has_other {
@@ -458,17 +458,21 @@ fn finish_no_call(
         let has_search_tools = state.offered.iter().any(|t| t.name == "search_tools");
         let action_request = asks_for_action(ctx.input);
         let follow_up_retry = ctx.recall_used && is_follow_up(ctx.input);
+        let summarize_request = ctx.recall_used && asks_to_summarize(ctx.input);
+        let unread_request = ctx.recall_used && asks_for_unread(ctx.input);
         if !state.ran_tool
             && !state.retried_refusal
             && !state.repair_retry
             && has_search_tools
-            && (action_request || follow_up_retry)
+            && (action_request || follow_up_retry || summarize_request)
             && (is_refusal(reply) || !reply.trim_end().ends_with('?'))
         {
             state.retried_refusal = true;
             state.repair_retry = true;
-            let hint = if !action_request && follow_up_retry && ctx.recall_whatsapp {
-                WHATSAPP_FOLLOW_UP_RETRY_HINT
+            let hint = if ctx.recall_whatsapp
+                && (summarize_request || unread_request || (!action_request && follow_up_retry))
+            {
+                whatsapp_retry_hint(ctx.input)
             } else {
                 REFUSAL_RETRY_HINT
             };

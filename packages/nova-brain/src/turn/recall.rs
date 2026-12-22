@@ -6,6 +6,7 @@ use regex::Regex;
 use crate::prompts::parse_iso_local_datetime;
 
 use super::taint::sanitize_markup;
+use super::WHATSAPP_FOLLOW_UP_RETRY_HINT;
 
 pub(super) const RECALL_MINUTES: i64 = 10;
 pub(super) const RECALL_SCAN_TURNS: usize = 6;
@@ -54,6 +55,42 @@ pub(super) fn minutes_between(from_iso: &str, to_iso: &str) -> Option<i64> {
 
 pub(super) fn is_fresh(r: &Remembered, now_iso: &str) -> bool {
     matches!(minutes_between(&r.at, now_iso), Some(m) if (0..RECALL_MINUTES).contains(&m))
+}
+
+pub(super) fn trim_whatsapp_results(exchange: Vec<LlmTurn>) -> Vec<LlmTurn> {
+    exchange
+        .into_iter()
+        .map(|mut t| {
+            if t.tool.as_deref() == Some("whatsapp") {
+                if let Some(first) = t.text.lines().next() {
+                    t.text = first.to_string();
+                }
+            }
+            t
+        })
+        .collect()
+}
+
+pub(super) fn asks_to_summarize(input: &str) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)\b(summarize|summarise|summary)\b").unwrap())
+        .is_match(input)
+}
+
+pub(super) fn asks_for_unread(input: &str) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)\b(unread|new messages?)\b").unwrap())
+        .is_match(input)
+}
+
+pub(super) fn whatsapp_retry_hint(input: &str) -> &'static str {
+    if asks_to_summarize(input) {
+        "Call whatsapp with action summarize now."
+    } else if asks_for_unread(input) {
+        "Call whatsapp with action unread now."
+    } else {
+        WHATSAPP_FOLLOW_UP_RETRY_HINT
+    }
 }
 
 pub(super) fn is_follow_up(input: &str) -> bool {

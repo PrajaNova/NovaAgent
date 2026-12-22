@@ -2840,6 +2840,125 @@ mod tests {
     }
 
     #[test]
+    fn recalled_whatsapp_result_is_one_line() {
+        let brain = TurnBrain::new();
+        let full = "MAHENDRA BAGHEL's last message (19:45): Okay\nNewest first:\n1. MAHENDRA BAGHEL (19:45): Okay\n2. You (19:44): App tools test 5";
+        let host = FakeHost::new(vec![ToolResult {
+            text: full.into(),
+            is_error: false,
+            ..Default::default()
+        }]);
+        let llm_a = ScriptedLlm::new(vec![Ok(vec![tc(
+            "whatsapp",
+            r#"{"action":"read","contact":"Mahendra Baghel"}"#,
+        )])]);
+        brain.run_turn(
+            1,
+            "read Mahendra's chat".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm_a,
+            Arc::new(CollectListener::default()),
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let llm_b = ScriptedLlm::new(vec![Ok(vec!["Okay.".into()])]);
+        let history = vec![
+            chat_turn(true, "read Mahendra's chat"),
+            chat_turn(false, full),
+        ];
+        brain.run_turn(
+            2,
+            "what did he say".into(),
+            history,
+            test_config(),
+            &host,
+            &llm_b,
+            Arc::new(CollectListener::default()),
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let reqs = llm_b.requests.lock().unwrap();
+        let recalled_tool = reqs[0]
+            .history
+            .iter()
+            .find(|t| t.tool.as_deref() == Some("whatsapp"))
+            .expect("recalled whatsapp tool result should be in history");
+        assert_eq!(
+            recalled_tool.text,
+            "MAHENDRA BAGHEL's last message (19:45): Okay"
+        );
+    }
+
+    #[test]
+    fn summarize_follow_up_retry_names_summarize() {
+        let brain = TurnBrain::new();
+        let full =
+            "MAHENDRA's last message (19:45): Okay\nNewest first:\n1. MAHENDRA (19:45): Okay";
+        let host = FakeHost::new(vec![
+            ToolResult {
+                text: full.into(),
+                is_error: false,
+                ..Default::default()
+            },
+            ToolResult {
+                text: full.into(),
+                is_error: false,
+                ..Default::default()
+            },
+        ]);
+        let llm_a = ScriptedLlm::new(vec![Ok(vec![tc(
+            "whatsapp",
+            r#"{"action":"read","contact":"Mahendra"}"#,
+        )])]);
+        brain.run_turn(
+            1,
+            "read Mahendra's chat".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm_a,
+            Arc::new(CollectListener::default()),
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let llm_b = ScriptedLlm::new(vec![
+            Ok(vec!["He asked you to call back.".into()]),
+            Ok(vec![tc("whatsapp", r#"{"action":"summarize"}"#)]),
+            Ok(vec!["Mahendra replied okay.".into()]),
+        ]);
+        let listener_b = Arc::new(CollectListener::default());
+        let history = vec![
+            chat_turn(true, "read Mahendra's chat"),
+            chat_turn(false, full),
+        ];
+
+        brain.run_turn(
+            2,
+            "summarize that chat".into(),
+            history,
+            test_config(),
+            &host,
+            &llm_b,
+            Arc::clone(&listener_b) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let reqs = llm_b.requests.lock().unwrap();
+        assert_eq!(reqs.len(), 3, "plain summary -> retry -> clean summarize");
+        assert_eq!(reqs[1].user, "Call whatsapp with action summarize now.");
+        assert_eq!(reqs[1].user_tool, None);
+        assert!(
+            reqs[1].temperature <= TOOL_CALL_MAX_TEMPERATURE,
+            "got temperature {}",
+            reqs[1].temperature
+        );
+        let events = listener_b.events.lock().unwrap();
+        assert!(matches!(events.last(), Some(TurnEvent::Done)));
+    }
+
+    #[test]
     fn whatsapp_send_result_is_final() {
         let brain = TurnBrain::new();
         let host = FakeHost::new(vec![ToolResult {
