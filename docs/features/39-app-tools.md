@@ -78,6 +78,7 @@ Worktree `../NovaAgent-whatsapp-context`, branch `whatsapp-context`, on top of f
 - Task 3: Updated `ToolRegistryTest` to expect 41 tools. Removed unused `ToolTexts.WHATSAPP_SEND_UNCONFIRMED`.
 - Task 4: `ToolRunReceiver` uses `goAsync()` with `parseToolArgs` and `runToolIfAllowed` (checked against `CoreHolder.requiresConfirm(CoreHolder.policyKey(tool, action))`, returning/logging `NovaTool refused: asks first` whenever confirmation is required or refused). The unit test lives in `src/testDebug/java/com/prajanova/agent/ToolRunReceiverTest.kt`.
 - Task 5: `tool_registry::normalize` drops blank optional parameters (and keeps required and unknown params for `validate`). Both `handle_tool_call` (in `nova-brain/src/turn/tools.rs`, removing the later duplicate `normalize` call) and `ToolExecutor.prepareOne` now normalize before validating. Kotlin `ToolRegistry` delegates directly to `CoreHolder` across FFI, so the pair of Android tests in `ToolRegistryTest` exercises the same Rust code.
+- Task 6: Skips blank `contact` values in `normalize_model_call` (leaving them to `tool_registry::normalize` so no spurious `contact_dropped=` trace is emitted); compares the last 8 ASCII digits when `contact` has 8+ digits so country-code prefixes (e.g. `+91`) match a bare local number even without spaces; emits `turn=N contact_dropped=<value>` from `parse_and_trace_call` right after `normalize_model_call`. Added `traces` capture to `FakeHost` in `turn/mod.rs` to assert the trace line in `contact_not_in_input_is_dropped`.
 
 ---
 
@@ -91,3 +92,14 @@ The debug runner showed every read-only action working on the real WhatsApp (rea
 - `tool_specs.rs`, `whatsapp`: description becomes `WhatsApp: send a message, read or summarize a chat, reply to the newest WhatsApp message, or list unread chats. Put the name the user said in contact.`; `contact` param description becomes `Name or phone number the user said. Leave empty only if the user named no one, e.g. "send another one"` (exactly, with the quotes).
 - Tests: `blank_optional_param_is_dropped` (`whatsapp` with `contact: "  "` validates and has no `contact` key), `blank_required_param_still_fails`, and the same pair on the Android side if it validates.
 - Commit `brain: blank optional parameters count as not given`.
+
+## Fix round 2 (phone test 2026-12-22 19:14)
+
+With Task 5, "Send a WhatsApp message to Mahendra Baghel saying app tools test 1" worked: `whatsapp(send, "Mahendra Baghel", …)`, cache reused on both rounds, sent once, 17 s. Then "send another one saying app tools test 2" gave `whatsapp(send, contact="Mahi", …)`: the 2B took "Mahi" from the user's saved fact "User will be called mahi on any message". Nothing was sent (the card timed out), but the card named the wrong chat.
+
+### Task 6: The contact must come from the user's words
+
+- In `packages/nova-brain/src/turn/tools.rs` `normalize_model_call` (where `use_app` is already adjusted from the input): for `whatsapp`, if `contact` is present and **no word of it** (split on spaces, words of 3+ characters, case-insensitive), and not its digits (8+), appears in the user's input for this turn, remove `contact`. The Android tool then uses the chat on screen or the last chat used, as designed.
+- Trace it: `turn=N contact_dropped=<value>`.
+- Tests: `contact_not_in_input_is_dropped` (input "send another one saying test 2", contact "Mahi" → no contact), `contact_in_input_is_kept` (input "send a WhatsApp to Mahendra Baghel saying hi", contact "Mahendra Baghel" → kept), `partial_name_is_kept` (input "message mahendra saying hi", contact "Mahendra Baghel" → kept), `number_in_input_is_kept` (input "send hi to 9424786497", contact "+91 94247 86497" → kept).
+- Commit `brain: whatsapp contact must come from the user's words`.

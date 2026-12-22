@@ -30,7 +30,19 @@ pub(super) fn parse_and_trace_call(
     call_body: Option<&str>,
 ) -> Option<ToolCall> {
     let parsed_call = parsed_call
-        .map(|c| normalize_model_call(c, ctx.input, ctx.config))
+        .map(|c| {
+            let before = (c.tool == "whatsapp")
+                .then(|| c.args.get("contact").cloned())
+                .flatten();
+            let normalized = normalize_model_call(c, ctx.input, ctx.config);
+            if let Some(dropped) = before {
+                if !normalized.args.contains_key("contact") {
+                    ctx.host
+                        .trace(format!("turn={} contact_dropped={dropped}", ctx.turn_id));
+                }
+            }
+            normalized
+        })
         .map(|c| when_args::normalize_when(&c, &ctx.config.specs, ctx.now));
 
     if let Some(body) = call_body {
@@ -393,6 +405,14 @@ fn normalize_model_call(mut call: ToolCall, input: &str, config: &TurnConfig) ->
             args,
         };
     }
+    if call.tool == "whatsapp" {
+        if let Some(contact) = call.args.get("contact") {
+            if !contact.trim().is_empty() && !contact_in_input(contact, input) {
+                call.args.remove("contact");
+            }
+        }
+        return call;
+    }
     if call.tool == "use_app" {
         if let Some(app) = call.args.get("app") {
             if !app.trim().is_empty() && input.to_lowercase().contains(&app.to_lowercase()) {
@@ -408,6 +428,23 @@ fn normalize_model_call(mut call: ToolCall, input: &str, config: &TurnConfig) ->
         }
     }
     call
+}
+
+fn contact_in_input(contact: &str, input: &str) -> bool {
+    let lower_input = input.to_lowercase();
+    if contact
+        .split_whitespace()
+        .filter(|w| w.chars().count() >= 3)
+        .any(|w| lower_input.contains(&w.to_lowercase()))
+    {
+        return true;
+    }
+    let contact_digits: String = contact.chars().filter(char::is_ascii_digit).collect();
+    if contact_digits.len() >= 8 {
+        let input_digits: String = input.chars().filter(char::is_ascii_digit).collect();
+        return input_digits.contains(&contact_digits[contact_digits.len() - 8..]);
+    }
+    false
 }
 
 fn schedule_trigger_re() -> &'static Regex {

@@ -284,6 +284,7 @@ mod tests {
         step_results: Mutex<VecDeque<ToolResult>>,
         step_calls: Mutex<Vec<(ToolCall, bool)>>,
         after_turns: Mutex<Vec<String>>,
+        traces: Mutex<Vec<String>>,
         facts: String,
         now: Mutex<String>,
         front_app: Mutex<String>,
@@ -295,6 +296,7 @@ mod tests {
                 step_results: Mutex::new(results.into()),
                 step_calls: Mutex::new(Vec::new()),
                 after_turns: Mutex::new(Vec::new()),
+                traces: Mutex::new(Vec::new()),
                 facts: String::new(),
                 now: Mutex::new("2026-12-15T09:30".to_string()),
                 front_app: Mutex::new(String::new()),
@@ -362,7 +364,9 @@ mod tests {
         fn after_turn(&self, input: String, _history: Vec<ChatTurn>, _max_turns: i32) {
             self.after_turns.lock().unwrap().push(input);
         }
-        fn trace(&self, _msg: String) {}
+        fn trace(&self, msg: String) {
+            self.traces.lock().unwrap().push(msg);
+        }
     }
 
     #[derive(Default)]
@@ -2854,5 +2858,68 @@ mod tests {
         let events = listener.events.lock().unwrap();
         assert_eq!(text_of(&events), "WhatsApp isn't installed on this phone.");
         assert_eq!(events.last(), Some(&TurnEvent::Done));
+    }
+
+    fn run_whatsapp_send(input: &str, contact: &str) -> (Option<String>, Vec<String>) {
+        let brain = TurnBrain::new();
+        let host = FakeHost::new(vec![ToolResult {
+            text: "Sent.".into(),
+            is_error: false,
+            ..Default::default()
+        }]);
+        let args = format!(r#"{{"action":"send","contact":"{contact}","text":"hi"}}"#);
+        let llm = ScriptedLlm::new(vec![Ok(vec![tc("whatsapp", &args)])]);
+        let listener = Arc::new(CollectListener::default());
+
+        brain.run_turn(
+            1,
+            input.into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let calls = host.step_calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        let got_contact = calls[0].0.args.get("contact").cloned();
+        let traces = host.traces.lock().unwrap().clone();
+        (got_contact, traces)
+    }
+
+    #[test]
+    fn contact_not_in_input_is_dropped() {
+        let (contact, traces) = run_whatsapp_send("send another one saying test 2", "Mahi");
+        assert_eq!(contact, None);
+        assert!(
+            traces.iter().any(|t| t == "turn=1 contact_dropped=Mahi"),
+            "expected contact_dropped trace, got: {traces:?}"
+        );
+    }
+
+    #[test]
+    fn contact_in_input_is_kept() {
+        let (contact, traces) = run_whatsapp_send(
+            "send a WhatsApp to Mahendra Baghel saying hi",
+            "Mahendra Baghel",
+        );
+        assert_eq!(contact.as_deref(), Some("Mahendra Baghel"));
+        assert!(!traces.iter().any(|t| t.contains("contact_dropped")));
+    }
+
+    #[test]
+    fn partial_name_is_kept() {
+        let (contact, traces) = run_whatsapp_send("message mahendra saying hi", "Mahendra Baghel");
+        assert_eq!(contact.as_deref(), Some("Mahendra Baghel"));
+        assert!(!traces.iter().any(|t| t.contains("contact_dropped")));
+    }
+
+    #[test]
+    fn number_in_input_is_kept() {
+        let (contact, traces) = run_whatsapp_send("send hi to 9424786497", "+91 94247 86497");
+        assert_eq!(contact.as_deref(), Some("+91 94247 86497"));
+        assert!(!traces.iter().any(|t| t.contains("contact_dropped")));
     }
 }
