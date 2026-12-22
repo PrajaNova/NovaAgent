@@ -1,0 +1,72 @@
+# 39. App tools: the program does the work, the model fills in blanks
+
+Owner decision (2026-12-22): app-specific tools live in their own package, `apptools`. Each app gets **one tool with a few actions**. Code does all the navigating, reading, checking and wording. The model only picks the action and fills in a few parameters. General tools stay simple. WhatsApp is first and is the template for SMS, calendar, alarms and notes.
+
+Why: in the feature 38 phone tests, the 2B always picked the right tool and arguments when it called one. It failed at everything it had to work out itself: writing "Sent to …" without sending, copying refusals, guessing "another one" from the history, and summarizing with the whole chat mixed in.
+
+## The tool
+
+`whatsapp(action, contact, text, count)`
+
+| action | needs | what the code does | result (shown to the user as is) |
+|---|---|---|---|
+| `send` | `text`; `contact` optional | opens the chat, types, taps Send, checks the message is there | `Sent to NAME: "text".` |
+| `read` | `contact` optional, `count` optional (1-10, default 5) | opens or reads the chat, parses messages | `NAME's last message (TIME): text` then the list, newest first |
+| `summarize` | `contact` optional, `count` optional (default 10) | reads like `read`, then the brain summarizes only those messages | the summary |
+| `reply` | `text` | answers the newest WhatsApp notification that can be replied to, through its Reply action | `Replied to NAME: "text".` |
+| `unread` | nothing | lists the WhatsApp notifications not yet read, grouped by chat | `Unread: NAME (2): newest text; …` or `No unread WhatsApp messages.` |
+
+Rules the code applies, not the model:
+- **Empty `contact`:** the chat open on screen if WhatsApp is in front; else the last chat this tool used in the last 10 minutes; else the result is `Which WhatsApp chat?`.
+- **`contact` with 8 or more digits** is a phone number: open `https://wa.me/<digits>` in the WhatsApp package with the text filled in, then tap Send and check. Otherwise, search by name as today.
+- **The result of `send`, `read`, `reply` and `unread` is the final reply.** The model is not called again after it, so it can't rewrite or invent it. For `summarize` the brain makes one separate, short model call with only the messages (no history, no tools) and that is the final reply.
+- **No double sends:** if `send` taps Send but can't see the message yet, it reads the chat again (up to 3 times, 1 s apart). If it still can't see it, the result is `I tapped Send to NAME but couldn't see the message yet. Check WhatsApp before sending it again.` That result is final too, so the model can't retry.
+
+Safety (nova-policy, as before): `send` and `reply` are Outward (always ask, confirm card shows the exact words); `read`, `summarize` and `unread` are ReadsUserData (run without asking, taint the turn).
+
+## What goes away
+
+`send_whatsapp` and `read_whatsapp_chat` are removed (specs, policy rows, Android objects, skill text). `read_notifications` and `reply_notification` stay as general tools for every app. The feature 38 recall keeps working, with `whatsapp` in place of the two old tools.
+
+---
+
+## Plan
+
+Worktree `../NovaAgent-whatsapp-context`, branch `whatsapp-context`, on top of feature 38. One commit per task. Gates after each task: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`; for Android tasks also `./gradlew :app:testDebugUnitTest --offline -q` and `./gradlew :app:assembleDebug --offline -q`.
+
+### Task 1: Policy per action (nova-policy)
+
+- `pub fn policy_key(tool: &str, action: Option<&str>) -> String`: for a tool in `ACTION_TOOLS = ["whatsapp"]` and a non-empty action, `"whatsapp.send"`; otherwise `tool` unchanged.
+- `TOOL_TABLE` rows: `whatsapp.send` Outward, `whatsapp.reply` Outward, `whatsapp.read` ReadsUserData, `whatsapp.summarize` ReadsUserData, `whatsapp.unread` ReadsUserData. A plain `whatsapp` (no or unknown action) is Outward, so it always asks.
+- Remove the `send_whatsapp` and `read_whatsapp_chat` rows.
+- Everywhere the brain or the Android app asks nova-policy about a call (`classify_tool`, `taints_turn`, `decide`, `requires_confirm` through FFI, the always-allow key), pass `policy_key(&call.tool, call.args.get("action"))`. The always-allow target for `whatsapp.send` is the contact.
+- Tests: `whatsapp_send_and_reply_always_ask` (every source, tainted or not), `whatsapp_reads_run_and_taint`, `whatsapp_without_action_asks`, `policy_key_only_for_action_tools`.
+
+### Task 2: The `whatsapp` spec and final results (nova-brain)
+
+- In `tool_specs.rs` replace the two old specs with `whatsapp`: description `WhatsApp: send a message, read or summarize a chat, reply to the newest WhatsApp message, or list unread chats. Leave contact empty for the chat on screen or the last one used.`; params `action` (enum send, read, summarize, reply, unread; required), `contact` (string, optional: "Name or phone number; leave empty for the current chat"), `text` (string, optional: "Message text for send or reply"), `count` (int, optional: "How many messages, 1-10").
+- Update `search_tools.rs` so "whatsapp", "message", "reply", "unread", "chat", "summarize" find `whatsapp`; `recall.rs` `RECALL_TOOLS = ["whatsapp", "read_notifications", "reply_notification"]`; skill texts in `packages/skills/whatsapp/SKILL.md` and `messaging/SKILL.md`.
+- Final results: after a `whatsapp` call with action `send`, `read`, `reply` or `unread` that is not an error, the result text is the reply (`state.say` + `TurnEvent::Done`, like `direct_text`), and no further model call happens.
+- `summarize`: after a successful result, make one model call with system `Summarize this WhatsApp chat for the user in two or three short sentences. "You" is the user. Use only these messages.`, one user turn holding the result text, no tools, no history, temperature 0.3, max 160 tokens. Its text is the final reply. If it fails, say the result's first line.
+- Tests (fake LLM): `whatsapp_send_result_is_final` (exactly one model call: the tool call; the reply equals the result), `whatsapp_read_result_is_final`, `whatsapp_summarize_uses_a_clean_call` (the second request has no tools, no history, and the messages as its only user turn; its text is the reply), `whatsapp_error_goes_back_to_model`.
+
+### Task 3: The `apptools` package and the WhatsApp tool (Android)
+
+- New package `com.prajanova.agent.host.apptools.whatsapp`. Move `WhatsAppScreen.kt` there, and the chat-opening code from `WhatsAppTools.kt` into `WhatsAppFlows.kt` (`openChat`, `openChatByNumber`, `sendInOpenChat`, `readOpenChat`). `WhatsAppTool.kt` holds `object WhatsAppTool : AgentTool` with spec `CoreHolder.spec("whatsapp")` and one `when (action)`. Delete `ReadWhatsAppChat` and `SendWhatsApp`; update `ALL_TOOLS`.
+- `WhatsAppMemory` (in the package): last chat name and the time it was used; `contactOrLast(now)` gives it for 10 minutes.
+- Texts in `ToolTexts` as in the table above. `read`: first line `NAME's last message (TIME): text` using the newest message not from "You", or `You sent the last message (TIME): text` if all are yours; then `Newest first:` and numbered lines `1. SENDER (TIME): text`.
+- `unread`: from `env.notices.recent("WhatsApp", 10)`, grouped by title, newest first.
+- `reply`: the newest WhatsApp notice with `canReply`; through `env.notices.reply`. None: `No WhatsApp message to reply to.`
+- Tests with fake accessibility screens (dummy names like "Test Friend", dummy messages; reuse the fake screen in `WhatsAppToolsTest`, renamed `WhatsAppToolTest`): one per action and the edge cases: send by name, send by number (opens the wa.me link), send with empty contact while the chat is open, send with empty contact using memory, send unconfirmed then seen on recheck, send unconfirmed after 3 reads (the exact text above), read with count 3, read when only "You" messages, summarize returns the same message list as read, reply with no notice, unread grouping, WhatsApp missing, screen control off.
+
+### Task 4: Debug runner to try actions without the model
+
+- Debug-only `ToolRunReceiver` (next to `BubbleSayReceiver`, same DUMP permission): `adb shell am broadcast -n com.prajanova.agent/.ToolRunReceiver --es tool whatsapp --es args '{"action":"read","contact":"Test Friend"}'`. It runs the tool through `ToolExecutor` and logs `NovaTool` + the result.
+- It refuses every call that `nova-policy` does not let run without asking (so it can never send): logs `NovaTool refused: asks first`.
+- No unit test needed beyond one for the refusal.
+
+## Builder notes
+
+- Task 1: `policy_key` trims and ASCII-lowercases the action argument (so `" READ "` becomes `"whatsapp.read"`). Unknown actions on `ACTION_TOOLS` fall back to the base tool's `TOOL_TABLE` row (`Outward`) in `classify_tool`, so `decide("whatsapp.unknown", ...)` returns `AskFirst`.
+- Task 1: Always-allow is retired in `SettingsRepository.kt` (no active store exists in the repo), so there was no always-allow call site to update.
+- Task 1: Kept `read_whatsapp_chat` and `send_whatsapp` in `TOOL_TABLE` temporarily (and ignored `whatsapp` in `every_spec_is_in_policy_table_and_vice_versa`) so `cargo test --workspace` stays green before Task 2 replaces the specs; Task 2 removes the old rows and the temporary filter.

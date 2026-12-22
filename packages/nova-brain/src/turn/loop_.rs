@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use nova_policy::{classify_tool, taints_turn, ToolClass};
+use nova_policy::{classify_tool, policy_key, taints_turn, ToolClass};
 use nova_ports::{LlmEngine, PhoneHost, TokenSink, TurnListener};
 use nova_types::{
     ChatTurn, LlmError, LlmRequest, LlmRole, LlmTurn, TurnAction, TurnEvent, TurnSource,
@@ -228,10 +228,12 @@ impl TurnBrain {
 
         if !cancel.load(Ordering::Acquire) {
             if matches!(state.final_event, Some(TurnEvent::Done)) {
-                let sent_something = state
-                    .completed
-                    .iter()
-                    .any(|(c, _)| classify_tool(&c.tool) == Some(ToolClass::Outward));
+                let sent_something = state.completed.iter().any(|(c, _)| {
+                    classify_tool(&policy_key(
+                        &c.tool,
+                        c.args.get("action").map(String::as_str),
+                    )) == Some(ToolClass::Outward)
+                });
                 let fake_claim =
                     !sent_something && asks_to_send(&input) && claims_sent(&state.reply);
                 if fake_claim {

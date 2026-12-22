@@ -18,6 +18,20 @@ pub enum ToolClass {
     Outward,
 }
 
+/// Tools whose policy class depends on their `action` argument (e.g. `whatsapp.send`).
+pub const ACTION_TOOLS: &[&str] = &["whatsapp"];
+
+/// Returns `"<tool>.<action>"` for tools in `ACTION_TOOLS` with a non-empty action,
+/// otherwise `tool` unchanged.
+pub fn policy_key(tool: &str, action: Option<&str>) -> String {
+    if ACTION_TOOLS.contains(&tool) {
+        if let Some(a) = action.map(str::trim).filter(|a| !a.is_empty()) {
+            return format!("{tool}.{}", a.to_ascii_lowercase());
+        }
+    }
+    tool.to_string()
+}
+
 /// Every tool known to the agent and its policy class.
 pub const TOOL_TABLE: &[(&str, ToolClass)] = &[
     // Harmless
@@ -49,6 +63,9 @@ pub const TOOL_TABLE: &[(&str, ToolClass)] = &[
     ("read_calendar", ToolClass::ReadsUserData),
     ("search_youtube", ToolClass::ReadsUserData),
     ("read_whatsapp_chat", ToolClass::ReadsUserData),
+    ("whatsapp.read", ToolClass::ReadsUserData),
+    ("whatsapp.summarize", ToolClass::ReadsUserData),
+    ("whatsapp.unread", ToolClass::ReadsUserData),
     // Web
     ("web_search", ToolClass::Web),
     ("fetch_page", ToolClass::Web),
@@ -67,14 +84,26 @@ pub const TOOL_TABLE: &[(&str, ToolClass)] = &[
     ("schedule_task", ToolClass::Outward),
     ("screen_confirm", ToolClass::Outward),
     ("send_whatsapp", ToolClass::Outward),
+    ("whatsapp", ToolClass::Outward),
+    ("whatsapp.send", ToolClass::Outward),
+    ("whatsapp.reply", ToolClass::Outward),
 ];
 
-/// Looks up a tool's policy class in `TOOL_TABLE`.
+/// Looks up a tool's (or policy key's) class in `TOOL_TABLE`.
+/// Unknown actions on `ACTION_TOOLS` fall back to the base tool's row (Outward).
 pub fn classify_tool(tool: &str) -> Option<ToolClass> {
-    TOOL_TABLE
-        .iter()
-        .find(|(name, _)| *name == tool)
-        .map(|(_, class)| *class)
+    if let Some((_, class)) = TOOL_TABLE.iter().find(|(name, _)| *name == tool) {
+        return Some(*class);
+    }
+    if let Some((base, _)) = tool.split_once('.') {
+        if ACTION_TOOLS.contains(&base) {
+            return TOOL_TABLE
+                .iter()
+                .find(|(name, _)| *name == base)
+                .map(|(_, class)| *class);
+        }
+    }
+    None
 }
 
 /// Returns true when running `tool` introduces untrusted/user data that taints later actions in the turn.
@@ -556,5 +585,84 @@ mod tests {
             }
         }
         assert_ne!(classify_tool("get_time"), Some(ToolClass::Outward));
+    }
+
+    #[test]
+    fn policy_key_only_for_action_tools() {
+        assert_eq!(policy_key("whatsapp", Some("send")), "whatsapp.send");
+        assert_eq!(policy_key("whatsapp", Some(" READ ")), "whatsapp.read");
+        assert_eq!(policy_key("whatsapp", Some("")), "whatsapp");
+        assert_eq!(policy_key("whatsapp", Some("   ")), "whatsapp");
+        assert_eq!(policy_key("whatsapp", None), "whatsapp");
+        assert_eq!(policy_key("set_timer", Some("start")), "set_timer");
+        assert_eq!(policy_key("message", None), "message");
+    }
+
+    #[test]
+    fn whatsapp_send_and_reply_always_ask() {
+        for action in ["send", "reply"] {
+            let key = policy_key("whatsapp", Some(action));
+            assert_eq!(classify_tool(&key), Some(ToolClass::Outward));
+            assert!(!taints_turn(&key));
+            for tainted in [false, true] {
+                for holds_attachment in [false, true] {
+                    for source in [
+                        TurnSource::Brain,
+                        TurnSource::Local,
+                        TurnSource::Voice,
+                        TurnSource::Bubble,
+                        TurnSource::Task,
+                    ] {
+                        assert_eq!(
+                            decide(&key, ctx(tainted, holds_attachment, source)),
+                            Decision::AskFirst,
+                            "{key} must ask (tainted={tainted}, attach={holds_attachment}, source={source:?})"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn whatsapp_reads_run_and_taint() {
+        for action in ["read", "summarize", "unread"] {
+            let key = policy_key("whatsapp", Some(action));
+            assert_eq!(classify_tool(&key), Some(ToolClass::ReadsUserData));
+            assert!(taints_turn(&key), "{key} must taint the turn");
+            for tainted in [false, true] {
+                for holds_attachment in [false, true] {
+                    for source in [
+                        TurnSource::Brain,
+                        TurnSource::Local,
+                        TurnSource::Voice,
+                        TurnSource::Bubble,
+                        TurnSource::Task,
+                    ] {
+                        assert_eq!(
+                            decide(&key, ctx(tainted, holds_attachment, source)),
+                            Decision::Run,
+                            "{key} must run (tainted={tainted}, attach={holds_attachment}, source={source:?})"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn whatsapp_without_action_asks() {
+        for key in [
+            policy_key("whatsapp", None),
+            policy_key("whatsapp", Some("")),
+            policy_key("whatsapp", Some("unknown")),
+        ] {
+            assert_eq!(classify_tool(&key), Some(ToolClass::Outward));
+            assert_eq!(
+                decide(&key, ctx(false, false, TurnSource::Brain)),
+                Decision::AskFirst,
+                "{key} must ask"
+            );
+        }
     }
 }

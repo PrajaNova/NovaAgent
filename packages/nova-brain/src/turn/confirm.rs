@@ -1,4 +1,4 @@
-use nova_policy::decide;
+use nova_policy::{decide, policy_key};
 use nova_types::{Decision, ToolCall, ToolOutcome, TurnContext, TurnEvent};
 
 use super::{TurnCtx, TurnState};
@@ -9,8 +9,9 @@ pub(super) fn check_permission(
     state: &mut TurnState,
     call: &ToolCall,
 ) -> Option<bool> {
+    let key = policy_key(&call.tool, call.args.get("action").map(String::as_str));
     let decision = decide(
-        &call.tool,
+        &key,
         TurnContext {
             tainted: state.tainted,
             holds_attachment: ctx.holds_attachment,

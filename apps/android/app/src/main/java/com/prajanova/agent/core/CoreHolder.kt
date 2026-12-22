@@ -18,6 +18,8 @@ import uniffi.nova_ffi.ToolSpec as FfiToolSpec
 object CoreHolder {
     private val core: Core by lazy { Core() }
 
+    fun policyKey(tool: String, action: String? = null): String = core.policyKey(tool, action)
+
     fun decide(
         tool: String,
         tainted: Boolean = false,

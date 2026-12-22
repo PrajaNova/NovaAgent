@@ -576,7 +576,11 @@ mod tests {
     fn every_spec_is_in_policy_table_and_vice_versa() {
         let specs = all_specs();
         let spec_names: HashSet<&str> = specs.iter().map(|s| s.name.as_str()).collect();
-        let policy_names: HashSet<&str> = TOOL_TABLE.iter().map(|(name, _)| *name).collect();
+        let policy_names: HashSet<&str> = TOOL_TABLE
+            .iter()
+            .map(|(name, _)| *name)
+            .filter(|name| !name.contains('.') && *name != "whatsapp")
+            .collect();
 
         assert_eq!(spec_names.len(), specs.len(), "duplicate tool spec names");
         assert_eq!(

@@ -453,6 +453,10 @@ impl Core {
         Arc::new(Self)
     }
 
+    pub fn policy_key(&self, tool: String, action: Option<String>) -> String {
+        nova_policy::policy_key(&tool, action.as_deref())
+    }
+
     pub fn decide(&self, tool: String, ctx: TurnContext) -> Decision {
         nova_policy::decide(&tool, ctx.into()).into()
     }

@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::OnceLock;
 
-use nova_policy::taints_turn;
+use nova_policy::{policy_key, taints_turn};
 use nova_types::{
     LlmRequest, LlmRole, LlmTurn, Skill, ToolCall, ToolOutcome, ToolSpec, TurnEvent, TurnSource,
 };
@@ -254,7 +254,8 @@ fn execute_validated_call(
         }
     }
 
-    if taints_turn(&call.tool) {
+    let key = policy_key(&call.tool, call.args.get("action").map(String::as_str));
+    if taints_turn(&key) {
         state.mark_tainted(ctx);
     }
     if matches!(call.tool.as_str(), "search_youtube" | "play_youtube") {
