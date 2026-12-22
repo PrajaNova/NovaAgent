@@ -164,6 +164,7 @@ object AppGraph {
             skills = skills,
             memory = memory,
             options = ::brainOptions,
+            maxContextTokens = { modelRegistry.active.first().maxContextTokens },
             screenTask = screenTask,
             source = uniffi.nova_ffi.TurnSource.BRAIN,
             hostedConfig = ::hostedConfig,
@@ -185,6 +186,7 @@ object AppGraph {
             modelId = { modelRegistry.active.first().id },
             memory = memory,
             options = ::brainOptions,
+            maxContextTokens = { modelRegistry.active.first().maxContextTokens },
             learns = false,
             source = uniffi.nova_ffi.TurnSource.TASK,
             traces = traces,
@@ -420,24 +422,29 @@ object AppGraph {
         )
     }
 
-    /** The owner's model settings, within what the active model can take. */
+    /** The owner's model settings, within what the active model can take (fixing any leftover over-limit value). */
     private suspend fun brainOptions(): LlmOptions {
         val active = modelRegistry.active.first()
-        return settingsRepository.brainFor(active.id).first().fitting(active.maxContextTokens)
+        val raw = settingsRepository.brainFor(active.id).first()
+        val fitted = raw.fitting(active.maxContextTokens)
+        if (fitted != raw) settingsRepository.setBrainFor(active.id, fitted)
+        return fitted
     }
 
     /** Saves [modelId]'s settings; a new context length or processor unloads it if it is active, so its next use loads with them. */
     suspend fun setBrainOptions(modelId: String, new: LlmOptions) {
+        val maxCtx = modelRegistry.models.first().firstOrNull { it.id == modelId }?.maxContextTokens
+        val clamped = new.fitting(maxCtx)
         val old = settingsRepository.brainFor(modelId).first()
-        if (new.contextTokens == old.contextTokens && new.cpu == old.cpu) {
-            return settingsRepository.setBrainFor(modelId, new)
+        if (clamped.contextTokens == old.contextTokens && clamped.cpu == old.cpu) {
+            return settingsRepository.setBrainFor(modelId, clamped)
         }
         val apply: suspend () -> Unit = {
             modelRegistry.adjustPeaks(modelId) { peak ->
-                val moved = peak + (new.contextTokens - old.contextTokens) * LlmOptions.BYTES_PER_CONTEXT_TOKEN
-                moved.takeIf { new.cpu == old.cpu && it > 0 }
+                val moved = peak + (clamped.contextTokens - old.contextTokens) * LlmOptions.BYTES_PER_CONTEXT_TOKEN
+                moved.takeIf { clamped.cpu == old.cpu && it > 0 }
             }
-            settingsRepository.setBrainFor(modelId, new)
+            settingsRepository.setBrainFor(modelId, clamped)
         }
         if (modelRegistry.active.first().id == modelId) {
             modelSlot.evict(ModelSlot.EvictReason.SWITCH) { apply() }

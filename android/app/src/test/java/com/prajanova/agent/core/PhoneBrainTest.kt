@@ -80,4 +80,14 @@ class PhoneBrainTest {
             events.last(),
         )
     }
+
+    @Test
+    fun contextTokensClampedToActiveModelLimit() {
+        val saved = LlmOptions(contextTokens = 8_192, temperature = 0.7, thinkingTokens = 1_024)
+        val ffi = toFfiOptions(saved, maxContextTokens = 4_096)
+        assertEquals(4_096, ffi.contextTokens)
+        assertEquals(512, ffi.thinkingTokens)
+        assertEquals(0.7, ffi.temperature, 0.0)
+        assertEquals(8_192, toFfiOptions(saved, maxContextTokens = null).contextTokens)
+    }
 }

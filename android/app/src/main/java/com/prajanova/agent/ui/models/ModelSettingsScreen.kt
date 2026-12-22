@@ -76,8 +76,10 @@ internal fun ModelSettingsScreen(
     var thinkingEnabled by remember(modelId) { mutableStateOf<Boolean?>(null) }
     var thinkingText by remember(modelId) { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(saved) {
-        val current = saved ?: return@LaunchedEffect
+    LaunchedEffect(saved, row?.model?.maxContextTokens) {
+        val raw = saved ?: return@LaunchedEffect
+        val model = row?.model ?: return@LaunchedEffect
+        val current = raw.fitting(model.maxContextTokens)
         if (draft == null) {
             draft = current
             contextText = formatTokenCount(current.contextTokens)
@@ -93,7 +95,7 @@ internal fun ModelSettingsScreen(
     }
 
     if (row == null) return
-    val currentSaved = saved ?: return
+    val currentSaved = saved?.fitting(row.model.maxContextTokens) ?: return
     val currentDraft = draft ?: currentSaved
     val maxContext = LlmOptions.maxContext(row.model.maxContextTokens)
     val currentContextText = contextText ?: formatTokenCount(currentDraft.contextTokens)
@@ -116,7 +118,7 @@ internal fun ModelSettingsScreen(
     BackHandler(enabled = dirty) { confirmDiscard = true }
 
     val isReady = row.row == ModelRow.Ready
-    val defaults = LlmOptions()
+    val defaults = LlmOptions().fitting(row.model.maxContextTokens)
     val canReset = currentDraft != defaults ||
         currentContextText != formatTokenCount(defaults.contextTokens) ||
         isThinkingOn

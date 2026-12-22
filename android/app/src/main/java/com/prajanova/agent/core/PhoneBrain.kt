@@ -43,6 +43,7 @@ class PhoneBrain(
     private val apps: () -> List<AppEntry> = { emptyList() },
     /** Read once per turn. */
     private val options: suspend () -> LlmOptions = { LlmOptions() },
+    private val maxContextTokens: suspend () -> Int? = { null },
     private val maxTokens: Int = MAX_REPLY_TOKENS,
     private val registry: ToolRegistry = ToolRegistry(),
     private val toolTimeoutMs: Long = AgentEngine.TOOL_APPROVAL_TIMEOUT_MS,
@@ -110,9 +111,8 @@ class PhoneBrain(
             override fun options(): FfiLlmOptions = if (activeHosted != null) {
                 FfiLlmOptions(HOSTED_CONTEXT_TOKENS, 0.7, 0)
             } else {
-                runOnCaller({ FfiLlmOptions(8_192, 0.7, 0) }) {
-                    val o = this@PhoneBrain.options()
-                    FfiLlmOptions(o.contextTokens, o.temperature, o.thinkingTokens)
+                runOnCaller({ FfiLlmOptions(4_096, 0.7, 0) }) {
+                    toFfiOptions(this@PhoneBrain.options(), this@PhoneBrain.maxContextTokens())
                 }
             }
             override fun modelId(): String = activeHosted?.model
@@ -288,6 +288,11 @@ class PhoneBrain(
         const val ACCEPTED_TIMEOUT_MS = 60_000L
         const val MIN_FREE_TOKENS = 400
     }
+}
+
+internal fun toFfiOptions(o: LlmOptions, maxContextTokens: Int?): FfiLlmOptions {
+    val fitted = o.fitting(maxContextTokens)
+    return FfiLlmOptions(fitted.contextTokens, fitted.temperature, fitted.thinkingTokens)
 }
 
 private fun ChatTurn.toFfi(): FfiChatTurn = FfiChatTurn(fromUser, text, tainted, fromFile)
