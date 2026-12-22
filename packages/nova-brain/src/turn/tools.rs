@@ -252,11 +252,15 @@ fn execute_validated_call(
                 found_skill_ids.push(h.name.as_str());
                 if !callable_only {
                     found_names.push("skill_read");
+                    for tool in &h.tools {
+                        found_names.push(tool.as_str());
+                    }
                 }
-            }
-            for tool in &h.tools {
-                if !callable_only || tool != "skill_read" {
-                    found_names.push(tool.as_str());
+            } else {
+                for tool in &h.tools {
+                    if !callable_only || tool != "skill_read" {
+                        found_names.push(tool.as_str());
+                    }
                 }
             }
         }

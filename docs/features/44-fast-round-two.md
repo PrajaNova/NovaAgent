@@ -379,3 +379,16 @@ All 12 held-out cases and 4 no-tool safety cases were added exactly as written i
   - `LLAMA_CPP_DIR=$HOME/bench-llamacpp/llama.cpp NOVA_TEST_GGUF=$HOME/bench-llamacpp/models/qwen35-2b-q40.gguf NOVA_GGUF=$HOME/bench-llamacpp/models/qwen35-2b-q40.gguf cargo test -p runtime-llamacpp --features native --lib -- --ignored --test-threads=1`: PASS (18 passed)
   - `LLAMA_CPP_DIR=$HOME/bench-llamacpp/llama.cpp scripts/build-core-android.sh`: PASS
   - `cd apps/android && ./gradlew :app:assembleDebug`: PASS (note: run with toolchain `PATH` and `LLAMA_CPP_DIR` exported so `:app:buildRustCoreHost` finds `cargo`)
+
+### Task 6: Skill hit makes only `skill_read` callable
+
+- Added failing tests in `packages/nova-brain/src/turn/mod.rs`:
+  - `skill_hit_does_not_leak_its_tools` (failed before fix: `["toggle", "display_sound", "skill_read"]`)
+  - `callable_tools_match_result_lines` (failed before fix: `query=timer: callable tool set_alarm not shown in search result`)
+- Fixed `packages/nova-brain/src/turn/tools.rs` in the `search_tools` branch: when `h.is_skill` is true, `h.tools` are only added to `found_names` when `!callable_only`. Tool hits (`!h.is_skill`) are unchanged; `Shown` mode is unchanged.
+- Checks run:
+  - `cargo fmt --check`: PASS
+  - `cargo clippy --workspace --all-targets -- -D warnings`: PASS
+  - `cargo test --workspace`: PASS (210 `nova-brain` tests passed, including both new tests)
+  - `LLAMA_CPP_DIR=$HOME/bench-llamacpp/llama.cpp cargo clippy -p runtime-llamacpp --features native --all-targets -- -D warnings`: PASS
+  - Native lib `--ignored` tests and Android core/APK builds will run in Task 7 final checks after Task 7's mode decision.
