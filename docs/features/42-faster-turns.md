@@ -167,6 +167,23 @@ Task 3 failed (callable 0/36 against shown 33/36): with only `search_tools` and 
 
 ---
 
+### Task 4b: Save the first round's snapshot to disk, not the newest (phone finding 2026-12-23)
+
+On the S22, the disk file held the newest user snapshot. After a tool turn that is round 2's (1297 tokens, with the found tools in `<tools>`), which the next turn's round 1 can't use. After a restart, "hi" read the file in 71 ms and then missed (`reused=0`, 15.5 s).
+
+**Interfaces:**
+- `LlmRequest.keep_prompt: bool` (serde default false). `build_request` sets it on the **first** request of a turn only. Hosted and fake runtimes ignore it.
+- `runtime-llamacpp`: remember the user snapshot saved while reading a `keep_prompt` request (or the snapshot it restored, when nothing new was saved because it was already cached). After `generate`, `save_disk_cache` writes that snapshot, not `newest_user()`. Requests without `keep_prompt` never change what is written.
+- Feature 36's in-memory eviction must not drop that snapshot first: when choosing which of the 3 user snapshots to drop, keep the latest `keep_prompt` one.
+
+- [ ] **Step 1: Write the failing tests:** native ignored `disk_keeps_first_round_snapshot`: request A (`keep_prompt: true`, tools `[search_tools, get_time]`), then request B (same history plus a tool round, more tools, `keep_prompt: false`); unload, load; request C = A's history plus one more exchange and a new user message, `keep_prompt: true` → `reused > 0`. A brain test: in a timer turn only `reqs[0].keep_prompt` is true. A pure test for the eviction rule.
+- [ ] **Step 2: Run** → the new tests fail.
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run** all the checks → PASS.
+- [ ] **Step 5: Commit** `runtime-llamacpp: the first round's prompt is the one saved to disk`.
+
+---
+
 ### Task 5: The model stays loaded while the bubble is on
 
 **Files:** Modify `apps/android/app/src/main/java/com/prajanova/agent/core/ModelSlot.kt`, `app/AppGraph.kt` (around line 485, where `slot?.onBackground()` is called), and wherever the bubble's shown/closed state lives.
