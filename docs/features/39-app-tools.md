@@ -103,3 +103,20 @@ With Task 5, "Send a WhatsApp message to Mahendra Baghel saying app tools test 1
 - Trace it: `turn=N contact_dropped=<value>`.
 - Tests: `contact_not_in_input_is_dropped` (input "send another one saying test 2", contact "Mahi" → no contact), `contact_in_input_is_kept` (input "send a WhatsApp to Mahendra Baghel saying hi", contact "Mahendra Baghel" → kept), `partial_name_is_kept` (input "message mahendra saying hi", contact "Mahendra Baghel" → kept), `number_in_input_is_kept` (input "send hi to 9424786497", contact "+91 94247 86497" → kept).
 - Commit `brain: whatsapp contact must come from the user's words`.
+
+## Fix round 3 (phone test 2026-12-22 19:20)
+
+"Send … saying app tools test 2": the right call, the card, a tap, and the message **was** sent (a later read shows "You (19:20): app tools test 2"), but the result said "I tapped Send … but couldn't see the message yet." Then "send another one saying app tools test 3": no tool call at all; the model wrote "I'm ready to send another message. I'll send a WhatsApp message to Mahendra Baghel saying app tools test 3." and the turn ended.
+
+### Task 7: Send check accepts the newest line with the exact text
+
+- `WhatsAppFlows.sendInOpenChat`: a read confirms the send when `wa.lastOutgoing(r) == wanted` **or** the newest chat line's text (any sender), whitespace-normalized, equals `wanted`.
+- When it is still unconfirmed after the rechecks, log (Android `Log.i("NovaTool", …)`) the last read's newest 3 chat lines as `sender|text|time`, so the next failure can be seen.
+- Tests: `send_confirmed_when_newest_line_has_text_but_no_status` (fake screen: after Send, the new message has no status node and is not right-aligned) and keep the unconfirmed-after-3-reads test.
+- Commit `android: whatsapp send check accepts the newest line with the exact text`.
+
+### Task 8: An action request with no tool call is retried once
+
+- Extend the Task 12 retry (feature 38) in `loop_.rs`: the condition becomes: no tool has run this turn, `search_tools` is offered, `asks_for_action(input)`, the retry hasn't happened yet, and **either** `is_refusal(reply)` **or** the reply does not end with `?` (a question back to the user is allowed). Same hint, same temperature cap, at most once per turn.
+- Tests: `promise_without_call_is_retried` (input "send another one saying test 3", reply "I'll send a WhatsApp message to X saying test 3." → second request with the hint, then the tool call runs); `question_back_is_not_retried` (reply "Who should I send it to?" → one model call); keep `small_talk_refusal_not_retried` and `second_refusal_is_final`.
+- Commit `brain: retry once when an action request gets no tool call`.

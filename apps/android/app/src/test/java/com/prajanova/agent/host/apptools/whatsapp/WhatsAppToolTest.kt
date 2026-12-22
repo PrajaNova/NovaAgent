@@ -51,6 +51,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.shadows.ShadowLog
 import uniffi.nova_ffi.NotesStore
 
 @RunWith(RobolectricTestRunner::class)
@@ -475,8 +476,50 @@ class WhatsAppToolTest {
         assertEquals(listOf(1_000L, 1_000L), delays)
     }
 
+    @Test fun send_confirmed_when_newest_line_has_text_but_no_status() = runTest {
+        val pkg = "com.whatsapp"
+        val sentText = "No status here"
+        val screen = FakeWhatsAppScreen(
+            front = pkg,
+            nodes = chatScreenNodes(pkg, "Test Friend", listOf(false to "Hey"), hasSend = false),
+            onType = { line, text ->
+                if (line.node.viewId == "$pkg:id/entry") {
+                    nodes = chatScreenNodes(pkg, "Test Friend", listOf(false to "Hey"), hasSend = true, entryText = text)
+                    true
+                } else {
+                    false
+                }
+            },
+            onTap = { line ->
+                if (line.node.viewId == "$pkg:id/send") {
+                    nodes = chatScreenNodes(
+                        pkg,
+                        "Test Friend",
+                        listOf(false to "Hey", false to sentText),
+                        hasSend = false,
+                    )
+                    true
+                } else {
+                    false
+                }
+            },
+        )
+        val tool = newTool()
+        val step = tool.prepare(
+            ToolCall("whatsapp", mapOf("action" to "send", "contact" to "Test Friend", "text" to sentText)),
+            env(screen),
+            now,
+        ) as Ready
+        assertEquals("Sent to Test Friend: \"$sentText\".", step.run())
+        assertTrue(delays.isEmpty())
+    }
+
     @Test fun sendUnconfirmedAfterThreeReads() = runTest {
-        val screen = searchFlowScreen(showOutgoingAfterSend = false)
+        ShadowLog.clear()
+        val screen = searchFlowScreen(
+            openedMessages = listOf(false to "One", true to "Two", false to "Three", true to "Four"),
+            showOutgoingAfterSend = false,
+        )
         val tool = newTool()
         val step = tool.prepare(
             ToolCall("whatsapp", mapOf("action" to "send", "contact" to "Test Friend", "text" to "Maybe")),
@@ -488,6 +531,10 @@ class WhatsAppToolTest {
             step.run(),
         )
         assertEquals(listOf(1_000L, 1_000L, 1_000L), delays)
+        val logMsg = ShadowLog.getLogsForTag("NovaTool").mapNotNull { it.msg }.joinToString("\n")
+        assertTrue("expected newest 3 lines in log, got: $logMsg", logMsg.contains("You|Four|10:03"))
+        assertTrue("expected newest 3 lines in log, got: $logMsg", logMsg.contains("Test Friend|Three|10:02"))
+        assertTrue("expected newest 3 lines in log, got: $logMsg", logMsg.contains("You|Two|10:01"))
     }
 
     @Test fun readWithCountThree() = runTest {

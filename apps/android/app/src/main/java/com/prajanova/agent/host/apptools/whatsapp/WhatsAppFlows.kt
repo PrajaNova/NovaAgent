@@ -2,6 +2,7 @@ package com.prajanova.agent.host.apptools.whatsapp
 
 import android.content.Intent
 import android.net.Uri
+import android.util.Log
 import com.prajanova.agent.host.phone.AppScreens
 import com.prajanova.agent.host.phone.ItemKind
 import com.prajanova.agent.host.phone.ScreenReading
@@ -183,23 +184,34 @@ object WhatsAppFlows {
         if (!env.screen.tap(sendBtn.id)) return false to ToolTexts.WHATSAPP_NO_SEND
 
         val wanted = text.replace(WHITESPACE_RE, " ").trim()
+        var lastRead: ScreenReading.Outline? = null
+        fun matchesWanted(r: ScreenReading.Outline): Boolean {
+            lastRead = r
+            if (wa.lastOutgoing(r) == wanted) return true
+            val newest = wa.chatLines(r).lastOrNull() ?: return false
+            return newest.text.replace(WHITESPACE_RE, " ").trim() == wanted
+        }
+
         var confirmed = env.screen.readWhenReady(
             pkg,
             timeoutMs = CONFIRM_WAIT_MS,
-            until = { wa.lastOutgoing(it) == wanted },
+            until = ::matchesWanted,
         ) != null
         var checks = 0
         while (!confirmed && checks < SEND_RECHECK_COUNT) {
             checks++
             delayMs(SEND_RECHECK_DELAY_MS)
             val reread = env.screen.read() as? ScreenReading.Outline
-            if (reread != null && wa.lastOutgoing(reread) == wanted) {
+            if (reread != null && matchesWanted(reread)) {
                 confirmed = true
             }
         }
         return if (confirmed) {
             true to ToolTexts.whatsappSent(opened.name, text)
         } else {
+            val tail = lastRead?.let { wa.chatLines(it).takeLast(3).asReversed() }.orEmpty()
+                .joinToString(" || ") { "${it.sender}|${it.text}|${it.time}" }
+            Log.i("NovaTool", "send unconfirmed to ${opened.name}; last lines: $tail")
             false to ToolTexts.whatsappSendUnconfirmed(opened.name)
         }
     }
