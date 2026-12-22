@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use nova_policy::taints_turn;
+use nova_policy::{classify_tool, taints_turn, ToolClass};
 use nova_ports::{LlmEngine, PhoneHost, TokenSink, TurnListener};
 use nova_types::{
     ChatTurn, LlmError, LlmRequest, LlmRole, LlmTurn, TurnAction, TurnEvent, TurnSource,
@@ -11,6 +11,7 @@ use crate::prompts;
 use crate::think_filter::ThinkFilter;
 use crate::tool_call_parser::ToolCallFilter;
 
+use super::claims::{claims_sent, NOT_SENT};
 use super::history::{clean, estimated_prompt_tokens, fit, recent, refit_turns};
 use super::recall::{insert_into, is_fresh, is_whatsapp_call, Remembered, RECALL_TOOLS};
 use super::taint::{is_history_tainted, sanitize_markup};
@@ -225,6 +226,14 @@ impl TurnBrain {
 
         if !cancel.load(Ordering::Acquire) {
             if matches!(state.final_event, Some(TurnEvent::Done)) {
+                let sent_something = state
+                    .completed
+                    .iter()
+                    .any(|(c, _)| classify_tool(&c.tool) == Some(ToolClass::Outward));
+                let fake_claim = !sent_something && claims_sent(&state.reply);
+                if fake_claim {
+                    state.say(&ctx, NOT_SENT);
+                }
                 let is_helper =
                     |tool: &str| matches!(tool, "search_tools" | "get_time" | "skill_read");
                 let has_whatsapp = state.completed.iter().any(|(c, r)| is_whatsapp_call(c, r));
@@ -232,7 +241,9 @@ impl TurnBrain {
                     .completed
                     .iter()
                     .any(|(c, r)| !is_whatsapp_call(c, r) && !is_helper(&c.tool));
-                let next_recall = if has_whatsapp && !has_other {
+                let next_recall = if fake_claim {
+                    recalled
+                } else if has_whatsapp && !has_other {
                     Some(Remembered {
                         user_text: input.clone(),
                         reply_text: state.reply.clone(),

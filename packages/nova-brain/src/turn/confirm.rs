@@ -48,9 +48,13 @@ pub(super) fn cancelled_tool_reply(
         .filter(|s| !s.is_empty())
         .map(lower_first);
     match outcome {
-        ToolOutcome::Declined | ToolOutcome::TimedOut => match action {
+        ToolOutcome::Declined => match action {
             Some(a) => format!("I didn't {a}: you didn't approve it."),
             None => "I didn't do that: you didn't approve it.".to_string(),
+        },
+        ToolOutcome::TimedOut => match action {
+            Some(a) => format!("I didn't {a}: you didn't answer in time."),
+            None => "I didn't do that: you didn't answer in time.".to_string(),
         },
         ToolOutcome::Refused => match action {
             Some(a) => format!("I didn't {a}: it's not allowed."),
@@ -60,5 +64,34 @@ pub(super) fn cancelled_tool_reply(
             },
         },
         ToolOutcome::Completed => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timed_out_says_no_answer() {
+        assert_eq!(
+            cancelled_tool_reply(ToolOutcome::TimedOut, Some("Turn Wi-Fi off"), None),
+            "I didn't turn Wi-Fi off: you didn't answer in time."
+        );
+        assert_eq!(
+            cancelled_tool_reply(ToolOutcome::TimedOut, None, None),
+            "I didn't do that: you didn't answer in time."
+        );
+    }
+
+    #[test]
+    fn declined_says_not_approved() {
+        assert_eq!(
+            cancelled_tool_reply(ToolOutcome::Declined, Some("Turn Wi-Fi off"), None),
+            "I didn't turn Wi-Fi off: you didn't approve it."
+        );
+        assert_eq!(
+            cancelled_tool_reply(ToolOutcome::Declined, None, None),
+            "I didn't do that: you didn't approve it."
+        );
     }
 }

@@ -5,6 +5,7 @@ pub use nova_ports::{LlmEngine, PhoneHost, TokenSink, TurnListener};
 pub use nova_types::KnownContext;
 use nova_types::{LlmError, LlmOptions, LlmTurn, Skill, ToolCall, ToolSpec, TurnEvent, TurnSource};
 
+mod claims;
 mod confirm;
 mod history;
 mod loop_;
@@ -1095,7 +1096,7 @@ mod tests {
         let events = listener.events.lock().unwrap();
         assert_eq!(
             text_of(&events),
-            "I didn't turn Wi-Fi off: you didn't approve it."
+            "I didn't turn Wi-Fi off: you didn't answer in time."
         );
         assert_eq!(events.last(), Some(&TurnEvent::Done));
     }
@@ -2188,5 +2189,105 @@ mod tests {
             .position(|e| matches!(e, TurnEvent::TextDelta { .. }))
             .unwrap();
         assert!(taint_idx < text_idx);
+    }
+
+    #[test]
+    fn fake_send_claim_gets_correction() {
+        let brain = TurnBrain::new();
+        let host = FakeHost::new(vec![]);
+        let llm = ScriptedLlm::new(vec![Ok(vec![
+            r#"I sent the WhatsApp message to Mahendra saying "test 2"."#.into(),
+        ])]);
+        let listener = Arc::new(CollectListener::default());
+
+        brain.run_turn(
+            1,
+            "send another one saying test 2".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let events = listener.events.lock().unwrap();
+        let text = text_of(&events);
+        assert!(
+            text.ends_with(claims::NOT_SENT),
+            "expected correction line, got: {text:?}"
+        );
+        assert_eq!(events.last(), Some(&TurnEvent::Done));
+    }
+
+    #[test]
+    fn real_send_gets_no_correction() {
+        let brain = TurnBrain::new();
+        let host = FakeHost::new(vec![ToolResult {
+            text: "Sent to Mahendra".into(),
+            is_error: false,
+            ..Default::default()
+        }]);
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc(
+                "send_whatsapp",
+                r#"{"chat":"Mahendra","text":"hi"}"#,
+            )]),
+            Ok(vec!["I sent it.".into()]),
+        ]);
+        let listener = Arc::new(CollectListener::default());
+
+        brain.run_turn(
+            1,
+            "send hi to Mahendra".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let events = listener.events.lock().unwrap();
+        let text = text_of(&events);
+        assert_eq!(text, "I sent it.");
+        assert!(!text.contains(claims::NOT_SENT));
+    }
+
+    #[test]
+    fn declined_send_gets_no_correction() {
+        let brain = TurnBrain::new();
+        let host = FakeHost::new(vec![ToolResult {
+            text: "User cancelled".into(),
+            is_error: true,
+            outcome: ToolOutcome::Declined,
+            description: Some("WhatsApp Mahendra: \"hi\"".into()),
+        }]);
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc(
+                "send_whatsapp",
+                r#"{"chat":"Mahendra","text":"hi"}"#,
+            )]),
+            Ok(vec!["I sent it.".into()]),
+        ]);
+        let listener = Arc::new(CollectListener::default());
+
+        brain.run_turn(
+            1,
+            "send hi to Mahendra".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let events = listener.events.lock().unwrap();
+        let text = text_of(&events);
+        assert!(
+            !text.contains(claims::NOT_SENT),
+            "unexpected NOT_SENT: {text:?}"
+        );
     }
 }
