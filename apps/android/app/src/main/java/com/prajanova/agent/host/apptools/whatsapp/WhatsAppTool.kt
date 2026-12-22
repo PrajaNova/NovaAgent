@@ -134,6 +134,7 @@ open class WhatsAppTool(
             if (items.isEmpty()) {
                 ToolTexts.WHATSAPP_NO_UNREAD
             } else {
+                memory.remember(items.first().title, nowMs())
                 ToolTexts.whatsappUnread(items.groupBy { it.title })
             }
         }

@@ -771,6 +771,61 @@ class WhatsAppToolTest {
         assertEquals("No unread WhatsApp messages.", emptyStep.run())
     }
 
+    @Test fun unread_sets_last_chat_then_send_without_contact_goes_there() = runTest {
+        val pkg = "com.whatsapp"
+        val notices = NoticeStore(enabled = { true })
+        notices.add("k1", "com.whatsapp", "WhatsApp", "Second Friend", "older", 1_000L) { true }
+        notices.add("k2", "com.whatsapp", "WhatsApp", "Test Friend", "hi how are you", 2_000L) { true }
+        val memory = WhatsAppMemory()
+        val tool = newTool(memory)
+
+        val unreadStep = tool.prepare(
+            ToolCall("whatsapp", mapOf("action" to "unread")),
+            env(NoScreen, notices = notices),
+            now,
+        ) as Ready
+        assertEquals("Unread: Test Friend (1): hi how are you; Second Friend (1): older", unreadStep.run())
+        assertEquals("Test Friend", memory.contactOrLast(clockMs))
+
+        val screen = searchFlowScreen(pkg = pkg, openedHeader = "Test Friend").apply {
+            front = "com.android.launcher"
+        }
+        val launchToFront = object : AppActions {
+            override fun launch(app: AppEntry) {
+                launched += app.packageName
+                screen.front = app.packageName
+            }
+            override fun openInfo(app: AppEntry) = Unit
+            override fun uninstall(app: AppEntry) = Unit
+        }
+        val sendStep = tool.prepare(
+            ToolCall("whatsapp", mapOf("action" to "send", "text" to "Got it")),
+            env(screen, appActions = launchToFront),
+            now,
+        ) as Ready
+        assertEquals("WhatsApp Test Friend: \"Got it\"", sendStep.description)
+        assertEquals("Sent to Test Friend: \"Got it\".", sendStep.run())
+    }
+
+    @Test fun read_sets_last_chat() = runTest {
+        val pkg = "com.whatsapp"
+        val memory = WhatsAppMemory()
+        val screen = searchFlowScreen(
+            pkg = pkg,
+            results = listOf(chatRow(pkg, "Test Friend", 330)),
+            openedHeader = "Test Friend",
+            openedMessages = listOf(false to "Hey"),
+        )
+        val tool = newTool(memory)
+        val step = tool.prepare(
+            ToolCall("whatsapp", mapOf("action" to "read", "contact" to "Test Friend")),
+            env(screen),
+            now,
+        ) as Ready
+        assertTrue(step.run().startsWith("Test Friend's last message"))
+        assertEquals("Test Friend", memory.contactOrLast(clockMs))
+    }
+
     @Test fun whatsAppMissingIsUnavailable() = runTest {
         val tool = newTool()
         val u = tool.prepare(

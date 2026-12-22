@@ -86,6 +86,7 @@ Worktree `../NovaAgent-whatsapp-context`, branch `whatsapp-context`, on top of f
 - Task 12: Trimmed only the `whatsapp` tool result inside `Remembered.exchange` (via `trim_whatsapp_results`) and left `Remembered.reply_text` intact so `insert_into` still matches the full history pair on the next turn. In `finish_no_call`, selected `whatsapp_retry_hint` whenever `recall_whatsapp` is true and the input requests summarize, unread, or a non-action follow-up (so `"summarize that chat"` gets the summarize hint instead of `REFUSAL_RETRY_HINT` even though `asks_for_action` is true, and `"send another one"` keeps `REFUSAL_RETRY_HINT`).
 - Task 13: Already true for round 3 (`MAX_TOOL_ROUNDS`): `execute_validated_call` sets `state.final_event = Some(TurnEvent::Done)` and returns `None`, so `handle_tool_call` returns `false` and breaks out of the loop without adding `TOO_MANY_STEPS` (`final_whatsapp_result_on_last_round_has_no_step_limit_text` passed before editing). Added an explicit `while state.final_event.is_none()` guard in `loop_.rs` so no further generation can ever run once `final_event` is set. Left `MAX_TOOL_ROUNDS` unchanged: in the phone test, `TOO_MANY_STEPS` fired because `whatsapp(summarize)` arrived after 3 wandering calls (`state.rounds == MAX_TOOL_ROUNDS`), which Task 12 addresses at the source.
 - Task 14: Extracted `can_retry_reply(ctx, state)` in `loop_.rs` to match `finish_no_call`'s exact pre-reply retry condition and hold `StreamState` text into `GenOutput.held` while it is true. When the retry fires, `held` is dropped (not emitted, not added to `state.reply`, `state.emitted` left unchanged); otherwise `flush_held` emits it before handling errors, tool calls, or finishing. Updated `fake_send_claim_gets_correction` to script the fake send claim on the retry reply as well, since the retried first reply is no longer in `state.reply`.
+- Task 15: `prepareUnread` calls `memory.remember(items.first().title, nowMs())` when `items` is non-empty (`NoticeStore.recent` returns newest first). `prepareRead` already remembers `opened.name` for both `read` and `summarize`.
 
 ---
 
@@ -186,3 +187,21 @@ Send ✅, "send another one" ✅ (now confirmed: "Sent to MAHENDRA BAGHEL: "app 
 - A tool call in that round is not affected (the text before a tool call is handled as today).
 - Tests: `retried_refusal_is_not_in_the_reply` (follow-up with recall, first reply a refusal, then a read → the turn's whole text equals the read result); `unretried_text_is_still_shown` (input "hello" → text streamed as before); `recall_survives_a_retried_turn` (turn A send, turn B "what did he say" refusal→retry→read, turn C "summarize that chat" → turn C's request offers `whatsapp` and contains the remembered exchange).
 - Commit `brain: text that gets retried is never shown or saved`.
+
+## Fix round 8 (phone test 2026-12-22 22:19, no cards)
+
+With Task 14: send ✅, "what did he say" ✅ (no refusal shown), "summarize that chat" ✅ ("You are testing the app's tools … Mahendra Baghel consistently replies with "Okay""). Then, after the owner sent a message from another phone: "any new WhatsApp messages?" ✅ `Unread: MAHENDRA BAGHEL (1): hi how are you`. "reply to that saying got it" ❌: `whatsapp(send, text="Got it")` with no contact → `Which WhatsApp chat?`, because `unread` does not set the last chat. Nothing was sent.
+
+Also seen: a turn (22:18, input not from the test) whose model output was "Hi" then `search_tools("search tools")`, and the turn ended with no reply text at all.
+
+### Task 15: unread and read remember the chat they reported
+
+- `WhatsAppTool`: after a successful `unread`, set `WhatsAppMemory` to the newest unread chat's name; after a successful `read` or `summarize`, to the chat read (already true for send; check read and summarize).
+- Tests: `unread_sets_last_chat_then_send_without_contact_goes_there`, `read_sets_last_chat`.
+- Commit `android: whatsapp unread and read remember the chat`.
+
+### Task 16: A turn never ends with no text
+
+- If a turn ends with `Done` and no text was said (no tool result shown, nothing streamed), say `COULDNT` (or the last tool result if there was one). Find where the 22:18 turn ended silently and fix that path.
+- Test: `turn_after_search_with_no_answer_says_something` (fake LLM: "Hi" held or shown, then `search_tools`, then an empty reply → the turn's text is not empty).
+- Commit `brain: a turn never ends silently`.
