@@ -1000,7 +1000,9 @@ dependencies = [
 name = "nova-store"
 version = "0.1.0"
 dependencies = [
+ "nova-types",
  "rusqlite",
+ "serde_json",
 ]
 
 [[package]]

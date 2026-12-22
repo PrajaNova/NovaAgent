@@ -1,6 +1,7 @@
 use std::path::Path;
 use std::sync::Mutex;
 
+use nova_types::ReplyStats;
 use rusqlite::{params, Connection};
 
 use crate::sqlite::{
@@ -25,6 +26,7 @@ pub struct MessageRecord {
     pub from_file: bool,
     pub tainted: bool,
     pub thinking: Option<String>,
+    pub stats: Option<ReplyStats>,
 }
 
 const CHATS_V1_TABLE: TableSpec = TableSpec {
@@ -75,9 +77,9 @@ const MESSAGES_V3_TABLE: TableSpec = TableSpec {
     ],
 };
 
-const MESSAGES_TABLE: TableSpec = TableSpec {
+const MESSAGES_V4_TABLE: TableSpec = TableSpec {
     name: "messages",
-    create_sql: "CREATE TABLE IF NOT EXISTS `messages` (`chatId` TEXT NOT NULL, `position` INTEGER NOT NULL, `fromUser` INTEGER NOT NULL, `text` TEXT NOT NULL, `attachment` TEXT, `fromFile` INTEGER NOT NULL, `tainted` INTEGER NOT NULL DEFAULT 0, `thinking` TEXT, PRIMARY KEY(`chatId`, `position`), FOREIGN KEY(`chatId`) REFERENCES `chats`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+    create_sql: "",
     expected_columns: &[
         ("chatId", "TEXT", 1, 1),
         ("position", "INTEGER", 1, 2),
@@ -90,15 +92,31 @@ const MESSAGES_TABLE: TableSpec = TableSpec {
     ],
 };
 
+const MESSAGES_TABLE: TableSpec = TableSpec {
+    name: "messages",
+    create_sql: "CREATE TABLE IF NOT EXISTS `messages` (`chatId` TEXT NOT NULL, `position` INTEGER NOT NULL, `fromUser` INTEGER NOT NULL, `text` TEXT NOT NULL, `attachment` TEXT, `fromFile` INTEGER NOT NULL, `tainted` INTEGER NOT NULL DEFAULT 0, `thinking` TEXT, `stats` TEXT, PRIMARY KEY(`chatId`, `position`), FOREIGN KEY(`chatId`) REFERENCES `chats`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+    expected_columns: &[
+        ("chatId", "TEXT", 1, 1),
+        ("position", "INTEGER", 1, 2),
+        ("fromUser", "INTEGER", 1, 0),
+        ("text", "TEXT", 1, 0),
+        ("attachment", "TEXT", 0, 0),
+        ("fromFile", "INTEGER", 1, 0),
+        ("tainted", "INTEGER", 1, 0),
+        ("thinking", "TEXT", 0, 0),
+        ("stats", "TEXT", 0, 0),
+    ],
+};
+
 const CHATS_SCHEMA: SchemaSpec = SchemaSpec {
-    version: 4,
+    version: 5,
     identity_hash: "7a7bfa0731c666f4b0cda0bbc6447671",
     tables: &[CHATS_TABLE, MESSAGES_TABLE],
     migrate: Some(migrate_chats),
 };
 
 fn migrate_chats(conn: &Connection, from_version: i32) -> Result<bool, StoreError> {
-    if !matches!(from_version, 1..=3) {
+    if !matches!(from_version, 1..=4) {
         return Ok(false);
     }
     if from_version == 1 {
@@ -108,8 +126,10 @@ fn migrate_chats(conn: &Connection, from_version: i32) -> Result<bool, StoreErro
     }
     if from_version < 3 {
         verify_columns(conn, &MESSAGES_V2_TABLE)?;
-    } else {
+    } else if from_version == 3 {
         verify_columns(conn, &MESSAGES_V3_TABLE)?;
+    } else {
+        verify_columns(conn, &MESSAGES_V4_TABLE)?;
     }
     let tx = conn.unchecked_transaction()?;
     if from_version == 1 {
@@ -124,7 +144,10 @@ fn migrate_chats(conn: &Connection, from_version: i32) -> Result<bool, StoreErro
     if from_version < 4 {
         tx.execute_batch("ALTER TABLE messages ADD COLUMN thinking TEXT")?;
     }
-    tx.pragma_update(None, "user_version", 4)?;
+    if from_version < 5 {
+        tx.execute_batch("ALTER TABLE messages ADD COLUMN stats TEXT")?;
+    }
+    tx.pragma_update(None, "user_version", 5)?;
     tx.commit()?;
     Ok(true)
 }
@@ -164,10 +187,12 @@ impl ChatsStore {
             .lock()
             .map_err(|e| StoreError::Sqlite(e.to_string()))?;
         let mut stmt = conn.prepare(
-            "SELECT chatId, position, fromUser, text, attachment, fromFile, tainted, thinking \
+            "SELECT chatId, position, fromUser, text, attachment, fromFile, tainted, thinking, stats \
              FROM messages WHERE chatId = ?1 ORDER BY position ASC",
         )?;
         let rows = stmt.query_map(params![chat_id], |row| {
+            let stats_json: Option<String> = row.get(8)?;
+            let stats = stats_json.and_then(|s| serde_json::from_str::<ReplyStats>(&s).ok());
             Ok(MessageRecord {
                 chat_id: row.get(0)?,
                 position: row.get(1)?,
@@ -177,6 +202,7 @@ impl ChatsStore {
                 from_file: row.get::<_, i32>(5)? != 0,
                 tainted: row.get::<_, i32>(6)? != 0,
                 thinking: row.get(7)?,
+                stats,
             })
         })?;
         rows.collect::<Result<Vec<_>, _>>()
@@ -201,10 +227,11 @@ impl ChatsStore {
         tx.execute("DELETE FROM messages WHERE chatId = ?1", params![chat.id])?;
         {
             let mut stmt = tx.prepare(
-                "INSERT INTO messages (chatId, position, fromUser, text, attachment, fromFile, tainted, thinking) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                "INSERT INTO messages (chatId, position, fromUser, text, attachment, fromFile, tainted, thinking, stats) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             )?;
             for m in messages {
+                let stats_json = m.stats.as_ref().and_then(|s| serde_json::to_string(s).ok());
                 stmt.execute(params![
                     m.chat_id,
                     m.position,
@@ -214,6 +241,7 @@ impl ChatsStore {
                     i32::from(m.from_file),
                     i32::from(m.tainted),
                     m.thinking,
+                    stats_json,
                 ])?;
             }
         }

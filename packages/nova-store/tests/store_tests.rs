@@ -277,7 +277,7 @@ fn fresh_databases_match_room_fixture_schemas_byte_for_byte() {
                 (
                     t,
                     n,
-                    "CREATE TABLE `messages` (`chatId` TEXT NOT NULL, `position` INTEGER NOT NULL, `fromUser` INTEGER NOT NULL, `text` TEXT NOT NULL, `attachment` TEXT, `fromFile` INTEGER NOT NULL, `tainted` INTEGER NOT NULL DEFAULT 0, `thinking` TEXT, PRIMARY KEY(`chatId`, `position`), FOREIGN KEY(`chatId`) REFERENCES `chats`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )".to_string(),
+                    "CREATE TABLE `messages` (`chatId` TEXT NOT NULL, `position` INTEGER NOT NULL, `fromUser` INTEGER NOT NULL, `text` TEXT NOT NULL, `attachment` TEXT, `fromFile` INTEGER NOT NULL, `tainted` INTEGER NOT NULL DEFAULT 0, `thinking` TEXT, `stats` TEXT, PRIMARY KEY(`chatId`, `position`), FOREIGN KEY(`chatId`) REFERENCES `chats`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )".to_string(),
                 )
             } else {
                 (t, n, sql)
@@ -516,6 +516,7 @@ fn chats_fixture_reads_writes_cascades_and_searches() {
                 from_file: false,
                 tainted: false,
                 thinking: None,
+                stats: None,
             },
             MessageRecord {
                 chat_id: "chat-1".to_string(),
@@ -526,6 +527,7 @@ fn chats_fixture_reads_writes_cascades_and_searches() {
                 from_file: true,
                 tainted: true,
                 thinking: None,
+                stats: None,
             },
         ]
     );
@@ -552,6 +554,7 @@ fn chats_fixture_reads_writes_cascades_and_searches() {
                 from_file: false,
                 tainted: false,
                 thinking: None,
+                stats: None,
             }],
         )
         .expect("save chat");
@@ -732,6 +735,7 @@ fn chats_v2_to_v3_migration_and_tainted_round_trip() {
                 from_file: false,
                 tainted: false,
                 thinking: None,
+                stats: None,
             },
             MessageRecord {
                 chat_id: "c1".to_string(),
@@ -742,6 +746,7 @@ fn chats_v2_to_v3_migration_and_tainted_round_trip() {
                 from_file: false,
                 tainted: true,
                 thinking: None,
+                stats: None,
             },
             MessageRecord {
                 chat_id: "c1".to_string(),
@@ -752,6 +757,7 @@ fn chats_v2_to_v3_migration_and_tainted_round_trip() {
                 from_file: false,
                 tainted: false,
                 thinking: None,
+                stats: None,
             },
             MessageRecord {
                 chat_id: "c1".to_string(),
@@ -762,6 +768,7 @@ fn chats_v2_to_v3_migration_and_tainted_round_trip() {
                 from_file: true,
                 tainted: true,
                 thinking: None,
+                stats: None,
             },
         ]
     );
@@ -785,6 +792,7 @@ fn chats_v2_to_v3_migration_and_tainted_round_trip() {
                     from_file: false,
                     tainted: false,
                     thinking: None,
+                    stats: None,
                 },
                 MessageRecord {
                     chat_id: "c2".to_string(),
@@ -795,6 +803,7 @@ fn chats_v2_to_v3_migration_and_tainted_round_trip() {
                     from_file: false,
                     tainted: false,
                     thinking: None,
+                    stats: None,
                 },
                 MessageRecord {
                     chat_id: "c2".to_string(),
@@ -805,6 +814,7 @@ fn chats_v2_to_v3_migration_and_tainted_round_trip() {
                     from_file: false,
                     tainted: false,
                     thinking: None,
+                    stats: None,
                 },
                 MessageRecord {
                     chat_id: "c2".to_string(),
@@ -815,6 +825,7 @@ fn chats_v2_to_v3_migration_and_tainted_round_trip() {
                     from_file: false,
                     tainted: true,
                     thinking: None,
+                    stats: None,
                 },
             ],
         )
@@ -825,7 +836,7 @@ fn chats_v2_to_v3_migration_and_tainted_round_trip() {
     let user_version: i32 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .expect("user_version");
-    assert_eq!(user_version, 4);
+    assert_eq!(user_version, 5);
     let rows: Vec<(i32, i32)> = {
         let mut stmt = conn
             .prepare("SELECT fromUser, tainted FROM messages WHERE chatId = 'c1' ORDER BY position")
@@ -865,6 +876,7 @@ fn thinking_round_trips() {
                 from_file: false,
                 tainted: false,
                 thinking: Some("route: web".to_string()),
+                stats: None,
             }],
         )
         .expect("save");
@@ -904,6 +916,7 @@ fn migrates_v3_to_v4_keeps_rows() {
             from_file: false,
             tainted: false,
             thinking: None,
+            stats: None,
         }]
     );
     drop(store);
@@ -912,5 +925,115 @@ fn migrates_v3_to_v4_keeps_rows() {
     let user_version: i32 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .expect("user_version");
-    assert_eq!(user_version, 4);
+    assert_eq!(user_version, 5);
+}
+
+#[test]
+fn migration_adds_stats_column() {
+    let dir = TempDir::new("chats_v5");
+    let db_path = dir.path("chats_v4.db");
+    {
+        let conn = Connection::open(&db_path).expect("create v4");
+        conn.execute_batch(
+            "CREATE TABLE chats (id TEXT NOT NULL PRIMARY KEY, title TEXT NOT NULL, updatedAt INTEGER NOT NULL, brain TEXT NOT NULL DEFAULT 'phone'); \
+             CREATE TABLE messages (chatId TEXT NOT NULL, position INTEGER NOT NULL, fromUser INTEGER NOT NULL, text TEXT NOT NULL, attachment TEXT, fromFile INTEGER NOT NULL, tainted INTEGER NOT NULL DEFAULT 0, thinking TEXT, PRIMARY KEY(chatId, position), FOREIGN KEY(chatId) REFERENCES chats(id) ON UPDATE NO ACTION ON DELETE CASCADE); \
+             CREATE TABLE room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT); \
+             INSERT INTO room_master_table (id,identity_hash) VALUES(42, '7a7bfa0731c666f4b0cda0bbc6447671'); \
+             INSERT INTO chats (id, title, updatedAt, brain) VALUES ('c1', 'Old chat', 100, 'phone'); \
+             INSERT INTO messages (chatId, position, fromUser, text, attachment, fromFile, tainted, thinking) VALUES ('c1', 0, 0, 'Hi', NULL, 0, 0, NULL); \
+             PRAGMA user_version = 4;",
+        )
+        .expect("seed v4");
+    }
+
+    let store = ChatsStore::open(&db_path).expect("migrate v4 to v5");
+    let msgs = store.messages("c1").expect("read");
+    assert_eq!(msgs.len(), 1);
+    assert_eq!(msgs[0].stats, None);
+    drop(store);
+
+    let conn = Connection::open(&db_path).expect("reopen sqlite");
+    let user_version: i32 = conn
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .expect("user_version");
+    assert_eq!(user_version, 5);
+}
+
+#[test]
+fn stats_round_trip() {
+    let store = ChatsStore::open_in_memory().expect("open");
+    let stats = nova_types::ReplyStats {
+        rounds: 3,
+        prompt_tokens: 300,
+        reused_tokens: 200,
+        out_tokens: 62,
+        prefill_ms: 8_300,
+        decode_ms: 4_100,
+    };
+    store
+        .save_chat(
+            &ChatRecord {
+                id: "c1".to_string(),
+                title: "Stats".to_string(),
+                updated_at: 100,
+                brain: "phone".to_string(),
+            },
+            &[MessageRecord {
+                chat_id: "c1".to_string(),
+                position: 0,
+                from_user: false,
+                text: "Hello".to_string(),
+                attachment: None,
+                from_file: false,
+                tainted: false,
+                thinking: None,
+                stats: Some(stats),
+            }],
+        )
+        .expect("save");
+    let msgs = store.messages("c1").expect("read");
+    assert_eq!(msgs.len(), 1);
+    assert_eq!(msgs[0].stats, Some(stats));
+}
+
+#[test]
+fn bad_stats_json_reads_as_none() {
+    let dir = TempDir::new("chats_bad_stats");
+    let db_path = dir.path("chats.db");
+    let store = ChatsStore::open(&db_path).expect("open");
+    store
+        .save_chat(
+            &ChatRecord {
+                id: "c1".to_string(),
+                title: "Bad".to_string(),
+                updated_at: 100,
+                brain: "phone".to_string(),
+            },
+            &[MessageRecord {
+                chat_id: "c1".to_string(),
+                position: 0,
+                from_user: false,
+                text: "Hello".to_string(),
+                attachment: None,
+                from_file: false,
+                tainted: false,
+                thinking: None,
+                stats: None,
+            }],
+        )
+        .expect("save");
+    drop(store);
+
+    let conn = Connection::open(&db_path).expect("raw sqlite");
+    conn.execute(
+        "UPDATE messages SET stats = '{not valid json' WHERE chatId = 'c1'",
+        [],
+    )
+    .expect("corrupt stats");
+    drop(conn);
+
+    let reopened = ChatsStore::open(&db_path).expect("reopen");
+    let msgs = reopened.messages("c1").expect("read");
+    assert_eq!(msgs.len(), 1);
+    assert_eq!(msgs[0].stats, None);
 }
