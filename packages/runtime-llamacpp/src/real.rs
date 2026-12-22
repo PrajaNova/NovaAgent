@@ -15,6 +15,14 @@ static BACKEND_INIT: Once = Once::new();
 
 fn ensure_backend_init() {
     BACKEND_INIT.call_once(|| unsafe {
+        #[cfg(target_os = "android")]
+        if std::env::var_os("GGML_OPENCL_OPFILTER").is_none() {
+            // llama.cpp's OpenCL GATED_DELTA_NET kernel (commit 8fc9d4a) gives wrong results
+            // on the S22 Adreno GPU, so Qwen3.5 replies are nonsense; this regex makes ggml
+            // run that one op on the CPU. Remove once llama.cpp fixes the kernel
+            // (see docs/features/35-native-tool-calling.md).
+            std::env::set_var("GGML_OPENCL_OPFILTER", "GATED_DELTA_NET");
+        }
         ffi::llama_backend_init();
     });
 }
