@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-Status: **to build** (2026-12-22). Branch: `date-get-time` (from `main`), worktree `../NovaAgent-date-get-time`. Builder: `agy`. Claude reviews, builds and tests on the phone (AGENTS.md).
+Status: **built** (2026-12-22; phone test: pending). Branch: `date-get-time` (from `main`), worktree `../NovaAgent-date-get-time`. Builder: `agy`. Claude reviews, builds and tests on the phone (AGENTS.md).
 
 **Goal:** Stop the model answering the time line instead of the user. Today every user message starts with `Now: Tuesday 22 December 2026, 15:08.` (`prompts::user_with_time`). The 2B treats that line as the question:
 
@@ -125,3 +125,12 @@ Status: **to build** (2026-12-22). Branch: `date-get-time` (from `main`), worktr
   - Record the `gen … reused=` lines: the second "hello" should reuse the system prompt and the history.
 
 ## Builder notes
+
+- Task 2 deleted `prompts::format_when` along with `user_with_time`, since nothing else called it (would fail `clippy -D warnings` as dead code).
+- Task 2 also updated `plain_chat_makes_one_model_call` in `packages/nova-brain/src/turn/mod.rs` from `ends_with("\n\nwhat is 2+2")` to `== "what is 2+2"`.
+- Task 3 added `"get_time"` to the exclusion list in `packages/nova-brain/src/skills.rs` (`every_tool_is_covered_by_a_shipped_skill`), alongside `"search_tools"`, `"skill_read"`, `"screen_confirm"`, and `"use_app"`, because `get_time` is a brain-handled built-in tool rather than a skill tool.
+- Task 3 updated `packages/nova-brain/src/tool_registry.rs` (`has_41_unique_tools` → `has_42_unique_tools`) to expect 42 tools after adding `get_time`.
+- Task 3 `get_time_answers_from_now` asserts `"It is 09:30 on Tuesday 15 December 2026."` because `FakeHost::now_local()` returns `"2026-12-15T09:30"`, not `10:00`. There is no `TurnEvent::Confirm` variant; absence of a confirm card is checked via `host.step_calls.is_empty()` and absence of taint via `!events.contains(&TurnEvent::ReplyTainted)`.
+- Task 3 also updated `plain_chat_makes_one_model_call` and `tool_turn_searches_then_calls` in `packages/nova-brain/src/turn/mod.rs` to expect `["search_tools", "get_time"]` on the first round.
+- `scripts/build-core-android.sh` printed pre-existing warnings (`rust-objcopy` missing `libLLVM.dylib` and unused `runtime-fake` dependency in `nova-ffi/Cargo.toml`) and exited 0.
+- `scripts/check-kotlin-imports.sh` failed identically to `main` (same 3 `BubbleController.kt` imports).
