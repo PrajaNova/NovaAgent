@@ -125,7 +125,13 @@ pub fn search(query: &str, specs: &[ToolSpec], skills: &[Skill]) -> SearchResult
         NO_MATCH.to_string()
     } else {
         hits.iter()
-            .map(|h| format!("{}: {}", h.name, h.description))
+            .map(|h| {
+                if h.is_skill {
+                    format!("Skill {} (read with skill_read): {}", h.name, h.description)
+                } else {
+                    format!("Call {}: {}", h.name, h.description)
+                }
+            })
             .collect::<Vec<_>>()
             .join("\n")
     };
@@ -207,6 +213,57 @@ mod tests {
         let none = search("zzzz", &specs, &skills);
         assert!(none.hits.is_empty());
         assert_eq!(none.text, NO_MATCH);
+    }
+
+    #[test]
+    fn hit_lines_name_exact_tool_or_skill_read() {
+        let specs = all_specs();
+        let skills = shipped_skills();
+        let res = search("timer", &specs, &skills);
+        assert!(res.hits.len() <= MAX_HITS);
+        let lines: Vec<&str> = res.text.lines().collect();
+        assert_eq!(lines.len(), res.hits.len());
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.starts_with("Call set_timer: Start a countdown timer.")),
+            "{}",
+            res.text
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.starts_with("Skill alarms_timers (read with skill_read): ")),
+            "{}",
+            res.text
+        );
+    }
+
+    #[test]
+    fn weather_query_finds_web_search() {
+        let specs = all_specs();
+        let skills = shipped_skills();
+        let weather = search("weather", &specs, &skills);
+        let weather_names: Vec<&str> = weather.hits.iter().map(|h| h.name.as_str()).collect();
+        assert!(weather_names.contains(&"web_search"), "{weather_names:?}");
+
+        let news = search("news", &specs, &skills);
+        let news_names: Vec<&str> = news.hits.iter().map(|h| h.name.as_str()).collect();
+        assert!(news_names.contains(&"web_search"), "{news_names:?}");
+    }
+
+    #[test]
+    fn open_app_and_skill_steps_queries_find_expected_tools() {
+        let specs = all_specs();
+        let skills = shipped_skills();
+        for q in ["open the camera", "open app"] {
+            let res = search(q, &specs, &skills);
+            let names: Vec<&str> = res.hits.iter().map(|h| h.name.as_str()).collect();
+            assert!(names.contains(&"open_app"), "{q}: {names:?}");
+        }
+        let skill_res = search("skill steps", &specs, &skills);
+        let skill_names: Vec<&str> = skill_res.hits.iter().map(|h| h.name.as_str()).collect();
+        assert!(skill_names.contains(&"skill_read"), "{skill_names:?}");
     }
 
     #[test]

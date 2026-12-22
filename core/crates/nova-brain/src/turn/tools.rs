@@ -188,11 +188,13 @@ fn execute_validated_call(
         let query = call.args.get("query").map(String::as_str).unwrap_or("");
         let res = search_tools::search(query, &ctx.config.specs, &ctx.config.skills);
         state.ran_tool = true;
-        let found_names: Vec<&str> = res
-            .hits
-            .iter()
-            .flat_map(|h| h.tools.iter().map(String::as_str))
-            .collect();
+        let mut found_names: Vec<&str> = Vec::new();
+        for h in &res.hits {
+            if h.is_skill {
+                found_names.push("skill_read");
+            }
+            found_names.extend(h.tools.iter().map(String::as_str));
+        }
         add_offered_tools(ctx, state, &found_names);
         ctx.host.trace(format!(
             "turn={} search_tools={:?} tools={}",
@@ -368,29 +370,18 @@ fn has_bubble_front_app(config: &TurnConfig) -> bool {
             .is_some_and(|s| !s.trim().is_empty())
 }
 
-const MAX_INITIAL_TOOLS: usize = 4;
-
 pub(super) fn fallback_tools(
     now: &str,
     window: i32,
     known: &Known,
     config: &TurnConfig,
 ) -> Vec<ToolSpec> {
-    let mut names: Vec<&str> = vec!["search_tools"];
-    if has_bubble_front_app(config) {
-        names.push("use_app");
-    }
-    names.push("open_app");
-    if !has_bubble_front_app(config) || config.skills.is_empty() {
-        names.push("web_search");
-    }
-    if !config.skills.is_empty() {
-        names.push("skill_read");
-    }
-    let mut specs: Vec<ToolSpec> = names
+    let mut specs: Vec<ToolSpec> = config
+        .specs
+        .iter()
+        .find(|s| s.name == "search_tools")
+        .cloned()
         .into_iter()
-        .filter_map(|name| config.specs.iter().find(|s| s.name == name).cloned())
-        .take(MAX_INITIAL_TOOLS)
         .collect();
     while !specs.is_empty() && !fits_with(now, &specs, &[], window, known, config) {
         specs.pop();

@@ -83,7 +83,7 @@ pub fn all_specs() -> Vec<ToolSpec> {
     vec![
         spec(
             "open_app",
-            "Open an installed app by name.",
+            "Open an installed app by name (e.g. camera, clock, browser).",
             vec![str_p("name", "App name", true)],
             false,
             false,
@@ -542,15 +542,15 @@ pub fn all_specs() -> Vec<ToolSpec> {
         ),
         spec(
             "search_tools",
-            "Find phone tools and skills by keyword so you can call them.",
-            vec![str_p("query", "Keywords for the tool or skill", true)],
+            "Find the tool for anything the phone can do: timer, alarm, message, call, settings, flashlight, volume, notes, calendar, files, apps, maps, web, weather, news. Call this first with 1 to 3 keywords, then call the tool it returns.",
+            vec![str_p("query", "1 to 3 keywords", true)],
             false,
             false,
         ),
         spec(
             "skill_read",
-            "Read the steps of a skill from the skills list.",
-            vec![str_p("id", "Skill id from the list", true)],
+            "Read the steps of a skill by its id returned from search_tools.",
+            vec![str_p("id", "Skill id returned by search_tools", true)],
             false,
             false,
         ),
