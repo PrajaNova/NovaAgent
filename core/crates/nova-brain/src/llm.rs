@@ -2,15 +2,51 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
-use nova_ports::{LlmEngine, TokenSink};
+use nova_ports::{GenOptions, LlmEngine, LoadOptions, ModelRuntime, RuntimeInfo, TokenSink};
 pub use nova_ports::{ModelEngine, SlotHost};
-use nova_types::{EvictReason, LlmError, LlmRequest, MemoryRefusal, ModelMemorySpec, SlotState};
+use nova_types::{
+    EvictReason, LlmError, LlmOptions, LlmRequest, MemoryRefusal, ModelMemorySpec, SlotState,
+};
 
 pub const DEFAULT_LOAD_FACTOR: f64 = 1.5;
 pub const ESTIMATE_CONTEXT: i32 = 2_048;
 pub const RESERVE_BYTES: i64 = 512 * 1024 * 1024;
 pub const BYTES_PER_CONTEXT_TOKEN: i64 = 132_000;
 pub const BACKGROUND_UNLOAD_MS: u64 = 2 * 60 * 1_000;
+
+/// Builds runtime [`LoadOptions`] from user-facing [`LlmOptions`].
+pub fn load_options(opts: &LlmOptions) -> LoadOptions {
+    LoadOptions {
+        context_tokens: opts.context_tokens.max(1) as u32,
+        cpu_only: false,
+        threads: 0,
+    }
+}
+
+/// Builds runtime [`GenOptions`] from an [`LlmRequest`] and format stop sequences.
+pub fn gen_options(req: &LlmRequest, stop: Vec<String>) -> GenOptions {
+    GenOptions {
+        max_tokens: req.max_tokens.max(1) as u32,
+        temperature: req.temperature as f32,
+        top_k: 20,
+        top_p: 0.8,
+        stop,
+    }
+}
+
+fn plain_prompt(req: &LlmRequest) -> String {
+    let mut out = String::new();
+    if let Some(sys) = req.system.as_deref().filter(|s| !s.is_empty()) {
+        out.push_str(sys);
+        out.push_str("\n\n");
+    }
+    for turn in &req.history {
+        out.push_str(&turn.text);
+        out.push('\n');
+    }
+    out.push_str(&req.user);
+    out
+}
 
 /// Memory estimate in bytes for loading `model` with `file_bytes` and `context_tokens`.
 pub fn memory_need(
@@ -119,22 +155,22 @@ struct SlotInner {
     transition: Option<Arc<Transition>>,
     timer_token: u64,
     reload_requested: bool,
+    load_opts: LoadOptions,
     loaded_file: Option<String>,
-    loaded_vision: bool,
     first_reply_pending: bool,
     state: SlotState,
 }
 
 enum LeaseStep {
     Acquired,
-    RunLoad(Arc<Transition>, bool),
+    RunLoad(Arc<Transition>),
     RunUnload(Arc<Transition>),
     WaitTransition(Arc<Transition>),
 }
 
-/// Manages the lifecycle, leases, eviction, vision reloads, and idle unloading of the active model.
+/// Manages the lifecycle, leases, eviction, and idle unloading of the active model.
 pub struct ModelSlot {
-    engine: Arc<dyn ModelEngine>,
+    runtime: Arc<dyn ModelRuntime>,
     host: Arc<dyn SlotHost>,
     background_unload_ms: u64,
     inner: Mutex<SlotInner>,
@@ -143,13 +179,13 @@ pub struct ModelSlot {
 
 impl ModelSlot {
     pub fn new(
-        engine: Arc<dyn ModelEngine>,
+        runtime: Arc<dyn ModelRuntime>,
         host: Arc<dyn SlotHost>,
         foreground: bool,
         background_unload_ms: u64,
     ) -> Arc<Self> {
         Arc::new(Self {
-            engine,
+            runtime,
             host,
             background_unload_ms,
             inner: Mutex::new(SlotInner {
@@ -162,13 +198,35 @@ impl ModelSlot {
                 transition: None,
                 timer_token: 0,
                 reload_requested: false,
+                load_opts: load_options(&LlmOptions::default()),
                 loaded_file: None,
-                loaded_vision: false,
                 first_reply_pending: false,
                 state: SlotState::Unloaded,
             }),
             cv: Condvar::new(),
         })
+    }
+
+    pub fn set_load_options(&self, opts: LoadOptions) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.load_opts = opts;
+    }
+
+    pub fn info(&self) -> Option<RuntimeInfo> {
+        self.runtime.info()
+    }
+
+    /// Memory estimate for `model`, including any live KV cache bytes reported by the runtime.
+    pub fn memory_need(
+        &self,
+        model: &ModelMemorySpec,
+        file_bytes: i64,
+        context_tokens: i32,
+        vision: bool,
+    ) -> i64 {
+        let base = memory_need(model, file_bytes, context_tokens, vision);
+        let kv = self.runtime.info().map(|i| i.kv_bytes as i64).unwrap_or(0);
+        base + kv
     }
 
     pub fn state(&self) -> SlotState {
@@ -205,7 +263,7 @@ impl ModelSlot {
     }
 
     pub fn available(&self) -> bool {
-        self.engine.is_loaded() || !matches!(self.host.model_file(), Ok(None))
+        self.runtime.is_loaded() || !matches!(self.host.model_file(), Ok(None))
     }
 
     pub fn await_switch(&self) {
@@ -218,7 +276,7 @@ impl ModelSlot {
     }
 
     pub fn warm_up(&self) -> Result<(), LlmError> {
-        self.lease(false, None, None)?;
+        self.lease(None, None)?;
         self.release();
         Ok(())
     }
@@ -244,7 +302,7 @@ impl ModelSlot {
             t.notify_waiters();
         }
         for id in ids {
-            self.engine.cancel_generation(id);
+            self.runtime.cancel(id);
         }
     }
 
@@ -254,9 +312,10 @@ impl ModelSlot {
         sink: Arc<dyn TokenSink>,
         cancel: Option<Arc<AtomicBool>>,
     ) -> Result<(), LlmError> {
+        if !req.images.is_empty() {
+            return Err(LlmError::NoVision);
+        }
         let mut retried = false;
-        let mut vision_retried = false;
-        let need_vision = !req.images.is_empty();
         let gen_id = self.register_generation(cancel.clone());
 
         struct GenGuard<'a> {
@@ -276,14 +335,16 @@ impl ModelSlot {
                     return Err(cancelled_error());
                 }
             }
-            self.lease(need_vision, Some(gen_id), cancel.as_deref())?;
+            self.lease(Some(gen_id), cancel.as_deref())?;
 
             let emitted = Arc::new(AtomicBool::new(false));
             let tracking_sink = Arc::new(TrackingSink {
                 inner: Arc::clone(&sink),
                 emitted: Arc::clone(&emitted),
             });
-            let gen_res = self.engine.generate(gen_id, req.clone(), tracking_sink);
+            let prompt = plain_prompt(&req);
+            let opts = gen_options(&req, req.stop.clone());
+            let gen_res = self.runtime.generate(gen_id, &prompt, opts, tracking_sink);
             self.release();
 
             let did_emit = emitted.load(Ordering::Acquire);
@@ -293,13 +354,13 @@ impl ModelSlot {
                         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
                         if inner.first_reply_pending {
                             inner.first_reply_pending = false;
-                            inner.loaded_file.clone().map(|f| (f, inner.loaded_vision))
+                            inner.loaded_file.clone()
                         } else {
                             None
                         }
                     };
-                    if let Some((file, vision)) = first {
-                        self.host.after_first_reply(file, vision);
+                    if let Some(file) = first {
+                        self.host.after_first_reply(file, false);
                     }
                     return Ok(());
                 }
@@ -307,38 +368,26 @@ impl ModelSlot {
                     if let Some(reason) = self.generation_evicted(gen_id) {
                         return Err(evicted_error(reason));
                     }
+                    if let Some(ref c) = cancel {
+                        if c.load(Ordering::Acquire) {
+                            return Err(cancelled_error());
+                        }
+                    }
                     match err {
                         LlmError::GenerationFailed {
                             evicted_switch,
                             evicted_delete,
                             message,
                         } => {
-                            if evicted_switch || evicted_delete {
+                            if evicted_switch || evicted_delete || did_emit || retried {
                                 return Err(LlmError::GenerationFailed {
                                     evicted_switch,
                                     evicted_delete,
                                     message,
                                 });
                             }
-                            if did_emit || retried || !self.engine.needs_reload() {
-                                return Err(LlmError::GenerationFailed {
-                                    evicted_switch,
-                                    evicted_delete,
-                                    message,
-                                });
-                            }
+                            self.request_reload();
                             retried = true;
-                        }
-                        LlmError::NoVision => {
-                            let already_vision = self
-                                .inner
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .loaded_vision;
-                            if did_emit || vision_retried || !need_vision || already_vision {
-                                return Err(LlmError::NoVision);
-                            }
-                            vision_retried = true;
                         }
                         other => return Err(other),
                     }
@@ -372,7 +421,7 @@ impl ModelSlot {
             self.host.on_switching_changed(switching_now);
         }
         for id in running {
-            self.engine.cancel_generation(id);
+            self.runtime.cancel(id);
         }
 
         // Wait until all active leases have released.
@@ -391,7 +440,7 @@ impl ModelSlot {
                 let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(t) = inner.transition.clone() {
                     Some(LeaseStep::WaitTransition(t))
-                } else if self.engine.is_loaded() {
+                } else if self.runtime.is_loaded() {
                     let t = Transition::new();
                     inner.transition = Some(Arc::clone(&t));
                     Some(LeaseStep::RunUnload(t))
@@ -419,7 +468,7 @@ impl ModelSlot {
                 inner.switching = inner.switching.saturating_sub(1);
             }
             let set_unloaded =
-                inner.evicting == 0 && !self.engine.is_loaded() && inner.transition.is_none();
+                inner.evicting == 0 && !self.runtime.is_loaded() && inner.transition.is_none();
             if set_unloaded {
                 inner.state = SlotState::Unloaded;
             }
@@ -458,7 +507,7 @@ impl ModelSlot {
             if inner.foreground
                 || inner.active > 0
                 || inner.transition.is_some()
-                || !self.engine.is_loaded()
+                || !self.runtime.is_loaded()
             {
                 return;
             }
@@ -493,12 +542,7 @@ impl ModelSlot {
         inner.generations.get(&gen_id).and_then(|g| g.evicted)
     }
 
-    fn lease(
-        &self,
-        need_vision: bool,
-        gen_id: Option<u64>,
-        cancel: Option<&AtomicBool>,
-    ) -> Result<(), LlmError> {
+    fn lease(&self, gen_id: Option<u64>, cancel: Option<&AtomicBool>) -> Result<(), LlmError> {
         loop {
             let step = {
                 let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -521,32 +565,27 @@ impl ModelSlot {
                 inner.timer_token = inner.timer_token.wrapping_add(1);
                 if let Some(t) = inner.transition.clone() {
                     LeaseStep::WaitTransition(t)
-                } else if self.engine.is_loaded()
-                    && (self.engine.needs_reload()
-                        || inner.reload_requested
-                        || (need_vision && !inner.loaded_vision))
-                    && inner.active == 0
-                {
+                } else if self.runtime.is_loaded() && inner.reload_requested && inner.active == 0 {
                     inner.reload_requested = false;
                     let t = Transition::new();
                     inner.transition = Some(Arc::clone(&t));
                     LeaseStep::RunUnload(t)
-                } else if self.engine.is_loaded() {
+                } else if self.runtime.is_loaded() {
                     inner.active += 1;
                     LeaseStep::Acquired
                 } else {
                     inner.reload_requested = false;
                     let t = Transition::new();
                     inner.transition = Some(Arc::clone(&t));
-                    LeaseStep::RunLoad(t, need_vision)
+                    LeaseStep::RunLoad(t)
                 }
             };
             self.host.cancel_unload();
 
             match step {
                 LeaseStep::Acquired => return Ok(()),
-                LeaseStep::RunLoad(t, vision) => {
-                    self.run_load(&t, vision)?;
+                LeaseStep::RunLoad(t) => {
+                    self.run_load(&t)?;
                 }
                 LeaseStep::RunUnload(t) => {
                     self.run_unload(&t);
@@ -597,26 +636,34 @@ impl ModelSlot {
         self.apply_unload_schedule(sched);
     }
 
-    fn run_load(&self, t: &Transition, vision: bool) -> Result<(), LlmError> {
+    fn run_load(&self, t: &Transition) -> Result<(), LlmError> {
         self.set_state(SlotState::Loading);
+        let opts = self
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .load_opts
+            .clone();
         let res = (|| -> Result<(), LlmError> {
             let file = self.host.model_file()?.ok_or(LlmError::NotDownloaded)?;
-            self.engine.await_closed();
-            self.host.gate(file.clone(), vision)?;
-            self.engine.load(file.clone(), vision)?;
+            self.host.gate(file.clone(), false)?;
+            self.runtime.load(&file, opts)?;
             {
                 let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
                 inner.loaded_file = Some(file.clone());
-                inner.loaded_vision = vision;
                 inner.first_reply_pending = true;
             }
-            self.host.on_loaded(file, vision);
+            self.host.on_loaded(file, false);
             Ok(())
         })();
 
         let final_state = match &res {
             Ok(()) => SlotState::Ready {
-                backend: self.engine.backend(),
+                backend: self
+                    .runtime
+                    .info()
+                    .map(|i| i.backend)
+                    .unwrap_or_else(|| "unknown".into()),
             },
             Err(err) => SlotState::Failed { error: err.clone() },
         };
@@ -643,10 +690,9 @@ impl ModelSlot {
         {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             inner.loaded_file = None;
-            inner.loaded_vision = false;
             inner.first_reply_pending = false;
         }
-        self.engine.unload();
+        self.runtime.unload();
         let sched = {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(ref cur) = inner.transition {
@@ -674,7 +720,7 @@ impl ModelSlot {
         if inner.foreground
             || inner.active > 0
             || inner.transition.is_some()
-            || !self.engine.is_loaded()
+            || !self.runtime.is_loaded()
         {
             return None;
         }
@@ -694,11 +740,21 @@ impl ModelSlot {
 pub struct SlotLlmEngine {
     slot: Arc<ModelSlot>,
     cancel: Arc<AtomicBool>,
+    load_opts: Option<LoadOptions>,
 }
 
 impl SlotLlmEngine {
     pub fn new(slot: Arc<ModelSlot>, cancel: Arc<AtomicBool>) -> Self {
-        Self { slot, cancel }
+        Self {
+            slot,
+            cancel,
+            load_opts: None,
+        }
+    }
+
+    pub fn with_load_options(mut self, opts: LoadOptions) -> Self {
+        self.load_opts = Some(opts);
+        self
     }
 }
 
@@ -720,6 +776,9 @@ impl LlmEngine for SlotLlmEngine {
     }
 
     fn generate(&self, req: LlmRequest, sink: Arc<dyn TokenSink>) -> Result<(), LlmError> {
+        if let Some(ref opts) = self.load_opts {
+            self.slot.set_load_options(opts.clone());
+        }
         self.slot
             .generate(req, sink, Some(Arc::clone(&self.cancel)))
     }
@@ -764,126 +823,8 @@ fn cancelled_error() -> LlmError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use runtime_fake::{FakeCall, FakeRuntime};
     use std::sync::atomic::AtomicUsize;
-
-    type Gate = Arc<(Mutex<bool>, Condvar)>;
-
-    struct FakeEngine {
-        loaded: AtomicBool,
-        sees: AtomicBool,
-        needs_reload: AtomicBool,
-        loads: AtomicUsize,
-        unloads: AtomicUsize,
-        await_closed_calls: AtomicUsize,
-        supports_vision: bool,
-        load_gate: Mutex<Option<Gate>>,
-        gen_gate: Mutex<Option<Gate>>,
-        close_gate: Mutex<Option<Gate>>,
-        gen_fail_once: AtomicBool,
-        cancelled_gens: Mutex<Vec<u64>>,
-        order: Mutex<Vec<String>>,
-    }
-
-    impl FakeEngine {
-        fn new(supports_vision: bool) -> Arc<Self> {
-            Arc::new(Self {
-                loaded: AtomicBool::new(false),
-                sees: AtomicBool::new(false),
-                needs_reload: AtomicBool::new(false),
-                loads: AtomicUsize::new(0),
-                unloads: AtomicUsize::new(0),
-                await_closed_calls: AtomicUsize::new(0),
-                supports_vision,
-                load_gate: Mutex::new(None),
-                gen_gate: Mutex::new(None),
-                close_gate: Mutex::new(None),
-                gen_fail_once: AtomicBool::new(false),
-                cancelled_gens: Mutex::new(Vec::new()),
-                order: Mutex::new(Vec::new()),
-            })
-        }
-
-        fn wait_gate(gate: &Mutex<Option<Gate>>) {
-            let g = gate.lock().unwrap().clone();
-            if let Some(pair) = g {
-                let mut open = pair.0.lock().unwrap();
-                while !*open {
-                    open = pair.1.wait(open).unwrap();
-                }
-            }
-        }
-    }
-
-    impl ModelEngine for FakeEngine {
-        fn is_loaded(&self) -> bool {
-            self.loaded.load(Ordering::Acquire)
-        }
-        fn backend(&self) -> String {
-            if self.is_loaded() {
-                "GPU".into()
-            } else {
-                "none".into()
-            }
-        }
-        fn needs_reload(&self) -> bool {
-            self.needs_reload.load(Ordering::Acquire)
-        }
-        fn load(&self, path: String, vision: bool) -> Result<(), LlmError> {
-            self.order
-                .lock()
-                .unwrap()
-                .push(format!("load:{path}:{vision}"));
-            self.loads.fetch_add(1, Ordering::AcqRel);
-            Self::wait_gate(&self.load_gate);
-            self.sees
-                .store(vision && self.supports_vision, Ordering::Release);
-            self.loaded.store(true, Ordering::Release);
-            Ok(())
-        }
-        fn generate(
-            &self,
-            gen_id: u64,
-            req: LlmRequest,
-            sink: Arc<dyn TokenSink>,
-        ) -> Result<(), LlmError> {
-            if !req.images.is_empty() && !self.sees.load(Ordering::Acquire) {
-                return Err(LlmError::NoVision);
-            }
-            if self.gen_fail_once.swap(false, Ordering::AcqRel) {
-                self.needs_reload.store(true, Ordering::Release);
-                return Err(LlmError::GenerationFailed {
-                    evicted_switch: false,
-                    evicted_delete: false,
-                    message: "wedged".into(),
-                });
-            }
-            Self::wait_gate(&self.gen_gate);
-            if self.cancelled_gens.lock().unwrap().contains(&gen_id) {
-                return Err(cancelled_error());
-            }
-            sink.on_chunk("Hi".into());
-            Ok(())
-        }
-        fn cancel_generation(&self, gen_id: u64) {
-            self.cancelled_gens.lock().unwrap().push(gen_id);
-            if let Some(pair) = self.gen_gate.lock().unwrap().clone() {
-                *pair.0.lock().unwrap() = true;
-                pair.1.notify_all();
-            }
-        }
-        fn unload(&self) {
-            self.order.lock().unwrap().push("unload".into());
-            self.unloads.fetch_add(1, Ordering::AcqRel);
-            self.loaded.store(false, Ordering::Release);
-            self.sees.store(false, Ordering::Release);
-            self.needs_reload.store(false, Ordering::Release);
-        }
-        fn await_closed(&self) {
-            self.await_closed_calls.fetch_add(1, Ordering::AcqRel);
-            Self::wait_gate(&self.close_gate);
-            self.order.lock().unwrap().push("await_closed".into());
-        }
-    }
 
     struct FakeHost {
         file: Mutex<Option<String>>,
@@ -986,13 +927,89 @@ mod tests {
     }
 
     #[test]
-    fn concurrent_lease_while_loading_shares_one_load() {
-        let engine = FakeEngine::new(true);
-        let gate = Arc::new((Mutex::new(false), Condvar::new()));
-        *engine.load_gate.lock().unwrap() = Some(Arc::clone(&gate));
-        let host = FakeHost::new(Some("/m.litertlm"));
+    fn gate_runs_before_load() {
+        let runtime = Arc::new(FakeRuntime::new());
+        runtime.set_panic_on_load(true);
+        let host = FakeHost::new(Some("/m.gguf"));
+        *host.gate_error.lock().unwrap() = Some(LlmError::OutOfMemory);
         let slot = ModelSlot::new(
-            Arc::clone(&engine) as Arc<dyn ModelEngine>,
+            Arc::clone(&runtime) as Arc<dyn ModelRuntime>,
+            Arc::clone(&host) as Arc<dyn SlotHost>,
+            true,
+            BACKGROUND_UNLOAD_MS,
+        );
+        let err = slot.warm_up().unwrap_err();
+        assert_eq!(err, LlmError::OutOfMemory);
+        assert_eq!(runtime.load_count(), 0);
+        assert!(matches!(
+            slot.state(),
+            SlotState::Failed {
+                error: LlmError::OutOfMemory
+            }
+        ));
+    }
+
+    #[test]
+    fn slot_calls_runtime_unload_on_evict() {
+        let runtime = Arc::new(FakeRuntime::new());
+        runtime.set_default_reply(Some("Hi".into()));
+        let host = FakeHost::new(Some("/m.gguf"));
+        let slot = ModelSlot::new(
+            Arc::clone(&runtime) as Arc<dyn ModelRuntime>,
+            Arc::clone(&host) as Arc<dyn SlotHost>,
+            true,
+            BACKGROUND_UNLOAD_MS,
+        );
+        slot.warm_up().unwrap();
+        assert!(runtime.is_loaded());
+        slot.evict(EvictReason::Switch, || {
+            assert!(!runtime.is_loaded());
+        });
+        assert_eq!(runtime.unload_count(), 1);
+        assert!(runtime
+            .calls()
+            .iter()
+            .any(|c| matches!(c, FakeCall::Unload)));
+        assert_eq!(slot.state(), SlotState::Unloaded);
+    }
+
+    #[test]
+    fn info_feeds_the_memory_estimate() {
+        let runtime = Arc::new(FakeRuntime::new());
+        let model = ModelMemorySpec {
+            name: "Qwen3.5".into(),
+            memory_bytes: Some(3_000_000_000),
+            measured_peak_bytes: None,
+            measured_vision_peak_bytes: None,
+            min_total_ram_gb: Some(8),
+        };
+        let host = FakeHost::new(Some("/m.gguf"));
+        let slot = ModelSlot::new(
+            Arc::clone(&runtime) as Arc<dyn ModelRuntime>,
+            Arc::clone(&host) as Arc<dyn SlotHost>,
+            true,
+            BACKGROUND_UNLOAD_MS,
+        );
+        let before = slot.memory_need(&model, 2_500_000_000, ESTIMATE_CONTEXT, false);
+        runtime.set_info(Some(RuntimeInfo {
+            backend: "GPU".into(),
+            model_bytes: 2_500_000_000,
+            kv_bytes: 400_000_000,
+            max_context: 8_192,
+        }));
+        let after = slot.memory_need(&model, 2_500_000_000, ESTIMATE_CONTEXT, false);
+        assert_eq!(after, before + 400_000_000);
+    }
+
+    #[test]
+    fn concurrent_lease_while_loading_shares_one_load() {
+        let runtime = Arc::new(FakeRuntime::new());
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        runtime.set_load_gate(Some(Arc::clone(&gate)));
+        runtime.set_default_reply(Some("Hi".into()));
+        let host = FakeHost::new(Some("/m.gguf"));
+        let slot = ModelSlot::new(
+            Arc::clone(&runtime) as Arc<dyn ModelRuntime>,
             Arc::clone(&host) as Arc<dyn SlotHost>,
             true,
             BACKGROUND_UNLOAD_MS,
@@ -1003,8 +1020,7 @@ mod tests {
             let sink = Arc::new(CollectSink::default());
             s1.generate(req(vec![]), sink, None)
         });
-        // Wait until load is in progress.
-        while engine.loads.load(Ordering::Acquire) == 0 {
+        while runtime.load_count() == 0 {
             std::thread::yield_now();
         }
         assert_eq!(slot.state(), SlotState::Loading);
@@ -1020,18 +1036,18 @@ mod tests {
         gate.1.notify_all();
         t1.join().unwrap().unwrap();
         t2.join().unwrap().unwrap();
-        assert_eq!(engine.loads.load(Ordering::Acquire), 1);
+        assert_eq!(runtime.load_count(), 1);
         assert_eq!(host.first_replies.load(Ordering::Acquire), 1);
     }
 
     #[test]
     fn evict_during_generation_cancels_and_unloads() {
-        let engine = FakeEngine::new(true);
+        let runtime = Arc::new(FakeRuntime::new());
         let gate = Arc::new((Mutex::new(false), Condvar::new()));
-        *engine.gen_gate.lock().unwrap() = Some(Arc::clone(&gate));
-        let host = FakeHost::new(Some("/m.litertlm"));
+        runtime.set_gen_gate(Some(Arc::clone(&gate)));
+        let host = FakeHost::new(Some("/m.gguf"));
         let slot = ModelSlot::new(
-            Arc::clone(&engine) as Arc<dyn ModelEngine>,
+            Arc::clone(&runtime) as Arc<dyn ModelRuntime>,
             Arc::clone(&host) as Arc<dyn SlotHost>,
             true,
             BACKGROUND_UNLOAD_MS,
@@ -1042,13 +1058,13 @@ mod tests {
             let sink = Arc::new(CollectSink::default());
             s1.generate(req(vec![]), sink, None)
         });
-        while !engine.is_loaded() {
+        while !runtime.is_loaded() {
             std::thread::yield_now();
         }
         std::thread::sleep(std::time::Duration::from_millis(20));
 
         slot.evict(EvictReason::Delete, || {
-            assert!(!engine.is_loaded());
+            assert!(!runtime.is_loaded());
         });
         let err = t1.join().unwrap().unwrap_err();
         assert!(matches!(
@@ -1063,10 +1079,11 @@ mod tests {
 
     #[test]
     fn idle_unload_fires_only_with_matching_token() {
-        let engine = FakeEngine::new(true);
-        let host = FakeHost::new(Some("/m.litertlm"));
+        let runtime = Arc::new(FakeRuntime::new());
+        runtime.set_default_reply(Some("Hi".into()));
+        let host = FakeHost::new(Some("/m.gguf"));
         let slot = ModelSlot::new(
-            Arc::clone(&engine) as Arc<dyn ModelEngine>,
+            Arc::clone(&runtime) as Arc<dyn ModelRuntime>,
             Arc::clone(&host) as Arc<dyn SlotHost>,
             false,
             BACKGROUND_UNLOAD_MS,
@@ -1075,41 +1092,24 @@ mod tests {
         slot.generate(req(vec![]), sink, None).unwrap();
         let (_, token) = host.scheduled.lock().unwrap().unwrap();
         slot.on_unload_timer(token + 1);
-        assert!(engine.is_loaded());
+        assert!(runtime.is_loaded());
         slot.on_unload_timer(token);
-        assert!(!engine.is_loaded());
+        assert!(!runtime.is_loaded());
         assert_eq!(slot.state(), SlotState::Unloaded);
     }
 
     #[test]
-    fn text_to_vision_reload_waits_for_close_before_gate() {
-        let engine = FakeEngine::new(true);
-        let host = FakeHost::new(Some("/m.litertlm"));
-        let slot = ModelSlot::new(
-            Arc::clone(&engine) as Arc<dyn ModelEngine>,
-            Arc::clone(&host) as Arc<dyn SlotHost>,
-            true,
-            BACKGROUND_UNLOAD_MS,
-        );
-        let sink = Arc::new(CollectSink::default());
-        slot.generate(req(vec![]), sink.clone(), None).unwrap();
-        slot.generate(req(vec!["/a.jpg"]), sink, None).unwrap();
-        assert_eq!(engine.unloads.load(Ordering::Acquire), 1);
-        assert_eq!(engine.loads.load(Ordering::Acquire), 2);
-        assert_eq!(engine.await_closed_calls.load(Ordering::Acquire), 2);
-        let order = engine.order.lock().unwrap();
-        let unload_pos = order.iter().position(|s| s == "unload").unwrap();
-        let close_pos = order.iter().rposition(|s| s == "await_closed").unwrap();
-        assert!(unload_pos < close_pos);
-    }
-
-    #[test]
     fn wedged_generation_reloads_and_retries_once() {
-        let engine = FakeEngine::new(true);
-        engine.gen_fail_once.store(true, Ordering::Release);
-        let host = FakeHost::new(Some("/m.litertlm"));
+        let runtime = Arc::new(FakeRuntime::new());
+        runtime.push_error(LlmError::GenerationFailed {
+            evicted_switch: false,
+            evicted_delete: false,
+            message: "wedged".into(),
+        });
+        runtime.push_reply("Hi");
+        let host = FakeHost::new(Some("/m.gguf"));
         let slot = ModelSlot::new(
-            Arc::clone(&engine) as Arc<dyn ModelEngine>,
+            Arc::clone(&runtime) as Arc<dyn ModelRuntime>,
             Arc::clone(&host) as Arc<dyn SlotHost>,
             true,
             BACKGROUND_UNLOAD_MS,
@@ -1117,26 +1117,43 @@ mod tests {
         let sink = Arc::new(CollectSink::default());
         slot.generate(req(vec![]), sink.clone(), None).unwrap();
         assert_eq!(sink.contents(), "Hi");
-        assert_eq!(engine.unloads.load(Ordering::Acquire), 1);
-        assert_eq!(engine.loads.load(Ordering::Acquire), 2);
+        assert_eq!(runtime.unload_count(), 1);
+        assert_eq!(runtime.load_count(), 2);
     }
 
     #[test]
     fn memory_refusal_sets_failed_state_without_loading() {
-        let engine = FakeEngine::new(true);
-        let host = FakeHost::new(Some("/m.litertlm"));
+        let runtime = Arc::new(FakeRuntime::new());
+        let host = FakeHost::new(Some("/m.gguf"));
         *host.gate_error.lock().unwrap() = Some(LlmError::NotEnoughMemory {
             message: Some("too big".into()),
         });
         let slot = ModelSlot::new(
-            Arc::clone(&engine) as Arc<dyn ModelEngine>,
+            Arc::clone(&runtime) as Arc<dyn ModelRuntime>,
             Arc::clone(&host) as Arc<dyn SlotHost>,
             true,
             BACKGROUND_UNLOAD_MS,
         );
         let err = slot.warm_up().unwrap_err();
         assert!(matches!(err, LlmError::NotEnoughMemory { .. }));
-        assert_eq!(engine.loads.load(Ordering::Acquire), 0);
+        assert_eq!(runtime.load_count(), 0);
         assert!(matches!(slot.state(), SlotState::Failed { .. }));
+    }
+
+    #[test]
+    fn images_are_refused() {
+        let runtime = Arc::new(FakeRuntime::new());
+        runtime.set_panic_on_load(true);
+        let host = FakeHost::new(Some("/m.gguf"));
+        let slot = ModelSlot::new(
+            Arc::clone(&runtime) as Arc<dyn ModelRuntime>,
+            Arc::clone(&host) as Arc<dyn SlotHost>,
+            true,
+            BACKGROUND_UNLOAD_MS,
+        );
+        let sink = Arc::new(CollectSink::default());
+        let err = slot.generate(req(vec!["/a.jpg"]), sink, None).unwrap_err();
+        assert_eq!(err, LlmError::NoVision);
+        assert_eq!(runtime.load_count(), 0);
     }
 }

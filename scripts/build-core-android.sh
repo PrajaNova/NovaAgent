@@ -16,7 +16,7 @@ cd core
 cargo ndk \
     -t arm64-v8a \
     -o ../android/app/src/main/jniLibs \
-    build --release -p nova-ffi
+    build --release -p nova-ffi --features runtime-llamacpp
 
 ADRENO_SO="$(ls -t target/aarch64-linux-android/release/build/runtime-llamacpp/*/out/libadreno-opencl-kernels.so target/aarch64-linux-android/release/build/runtime-llamacpp-*/out/libadreno-opencl-kernels.so 2>/dev/null | head -n 1 || true)"
 if [[ -n "$ADRENO_SO" && -f "$ADRENO_SO" ]]; then

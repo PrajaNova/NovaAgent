@@ -13,6 +13,7 @@ members = [
     "crates/nova-layers",
     "crates/adapters/format-qwen",
     "crates/adapters/runtime-llamacpp",
+    "crates/adapters/runtime-fake",
 ]
 
 [workspace.package]

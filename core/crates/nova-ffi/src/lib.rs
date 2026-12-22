@@ -1075,55 +1075,11 @@ pub trait PhoneHost: Send + Sync {
     fn trace(&self, msg: String);
 }
 
-struct SinkAdapter(Arc<dyn nova_ports::TokenSink>);
-
-impl TokenSink for SinkAdapter {
-    fn on_chunk(&self, chunk: String) {
-        self.0.on_chunk(chunk);
-    }
-}
-
 struct FfiSinkAdapter(Arc<dyn TokenSink>);
 
 impl nova_ports::TokenSink for FfiSinkAdapter {
     fn on_chunk(&self, chunk: String) {
         self.0.on_chunk(chunk);
-    }
-}
-
-struct EngineAdapter(Arc<dyn ModelEngine>);
-
-impl nova_ports::ModelEngine for EngineAdapter {
-    fn is_loaded(&self) -> bool {
-        self.0.is_loaded()
-    }
-    fn backend(&self) -> String {
-        self.0.backend()
-    }
-    fn needs_reload(&self) -> bool {
-        self.0.needs_reload()
-    }
-    fn load(&self, path: String, vision: bool) -> Result<(), nova_types::LlmError> {
-        self.0.load(path, vision).map_err(Into::into)
-    }
-    fn generate(
-        &self,
-        gen_id: u64,
-        req: nova_types::LlmRequest,
-        sink: Arc<dyn nova_ports::TokenSink>,
-    ) -> Result<(), nova_types::LlmError> {
-        self.0
-            .generate(gen_id, req.into(), Arc::new(SinkAdapter(sink)))
-            .map_err(Into::into)
-    }
-    fn cancel_generation(&self, gen_id: u64) {
-        self.0.cancel_generation(gen_id);
-    }
-    fn unload(&self) {
-        self.0.unload();
-    }
-    fn await_closed(&self) {
-        self.0.await_closed();
     }
 }
 
@@ -1254,14 +1210,14 @@ pub struct ModelSlot {
 impl ModelSlot {
     #[uniffi::constructor]
     pub fn new(
-        engine: Arc<dyn ModelEngine>,
+        _engine: Arc<dyn ModelEngine>,
         host: Arc<dyn SlotHost>,
         foreground: bool,
         background_unload_ms: u64,
     ) -> Arc<Self> {
         Arc::new(Self {
             inner: nova_brain::llm::ModelSlot::new(
-                Arc::new(EngineAdapter(engine)),
+                compose::build_runtime(),
                 Arc::new(SlotHostAdapter(host)),
                 foreground,
                 background_unload_ms,
@@ -1414,10 +1370,12 @@ impl TurnBrain {
                     Arc::clone(&handle.cancel),
                 );
             } else {
+                let load_opts = nova_brain::llm::load_options(&host_adapter.options());
                 let llm = nova_brain::llm::SlotLlmEngine::new(
                     Arc::clone(&slot.inner),
                     Arc::clone(&handle.cancel),
-                );
+                )
+                .with_load_options(load_opts);
                 self.inner.run_turn(
                     turn_id,
                     input,
@@ -1472,10 +1430,12 @@ impl TurnBrain {
                 Arc::clone(&handle.cancel),
             );
         } else {
+            let load_opts = nova_brain::llm::load_options(&host_adapter.options());
             let llm = nova_brain::llm::SlotLlmEngine::new(
                 Arc::clone(&slot.inner),
                 Arc::clone(&handle.cancel),
-            );
+            )
+            .with_load_options(load_opts);
             let tracing_llm = trace::TracingLlm {
                 inner: &llm,
                 rec: Arc::clone(&rec),
@@ -1963,6 +1923,7 @@ impl TracesStore {
     }
 }
 
+pub mod compose;
 mod live;
 mod net;
 mod trace;

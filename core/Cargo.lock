@@ -944,6 +944,7 @@ dependencies = [
  "nova-ports",
  "nova-types",
  "regex",
+ "runtime-fake",
  "serde_json",
 ]
 
@@ -957,7 +958,9 @@ dependencies = [
  "nova-ports",
  "nova-store",
  "nova-types",
+ "runtime-fake",
  "runtime-hosted",
+ "runtime-llamacpp",
  "serde_json",
  "source-hf",
  "uniffi",
@@ -1246,6 +1249,14 @@ dependencies = [
  "libc",
  "untrusted",
  "windows-sys 0.52.0",
+]
+
+[[package]]
+name = "runtime-fake"
+version = "0.1.0"
+dependencies = [
+ "nova-ports",
+ "nova-types",
 ]
 
 [[package]]
