@@ -229,7 +229,7 @@ pub(super) fn build_request(
     } else {
         ctx.opts.temperature
     };
-    let user_msg = prompts::user_with_time(ctx.now, ctx.input);
+    let user_msg = ctx.input.to_string();
     if state.exchange.is_empty() {
         LlmRequest {
             system: Some(system),

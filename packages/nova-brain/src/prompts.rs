@@ -120,14 +120,6 @@ pub fn format_time(now_iso: &str) -> String {
     format!("{:02}:{:02} on {}", hh, mm, format_date_parts(y, m, d))
 }
 
-/// Formats an ISO local datetime (`yyyy-MM-ddTHH:mm...`) as `"EEEE d MMMM yyyy, HH:mm"` in English.
-fn format_when(now_iso: &str) -> String {
-    let Some((y, m, d, hh, mm)) = parse_iso_local_datetime(now_iso) else {
-        return now_iso.to_string();
-    };
-    format!("{}, {:02}:{:02}", format_date_parts(y, m, d), hh, mm)
-}
-
 pub(crate) fn parse_iso_local_datetime(s: &str) -> Option<(i32, u32, u32, u32, u32)> {
     let (date_part, time_part) = s.trim().split_once('T')?;
     let mut dp = date_part.split('-');
@@ -153,12 +145,7 @@ pub(crate) fn day_of_week(y: i32, m: u32, d: u32) -> usize {
     ((y + y / 4 - y / 100 + y / 400 + T[(m - 1) as usize] + d as i32).rem_euclid(7)) as usize
 }
 
-/// Formats the current time before the user's message so the system prompt stays stable across turns.
-pub fn user_with_time(now_iso: &str, input: &str) -> String {
-    format!("Now: {}.\n\n{input}", format_when(now_iso))
-}
-
-/// Chat system prompt. The time lives in [`user_with_time`] so this stays stable across turns;
+/// Chat system prompt. Today's date is included so this stays stable within a day;
 /// facts stay here so the model doesn't mistake them for the user telling it new facts.
 pub fn system(
     now_iso: &str,
@@ -381,11 +368,5 @@ mod tests {
     fn bad_now_gives_no_date_line() {
         let p = system("garbage", &[], &[], &[], "", "", false);
         assert!(!p.contains("Today is"), "{p}");
-    }
-
-    #[test]
-    fn user_with_time_formats_line() {
-        let got = user_with_time(NOW, "hi");
-        assert_eq!(got, "Now: Tuesday 15 December 2026, 10:00.\n\nhi");
     }
 }
