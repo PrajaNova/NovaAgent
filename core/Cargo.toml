@@ -9,6 +9,7 @@ members = [
     "crates/nova-net",
     "crates/nova-ffi",
     "crates/nova-layers",
+    "crates/adapters/format-qwen",
 ]
 
 [workspace.package]

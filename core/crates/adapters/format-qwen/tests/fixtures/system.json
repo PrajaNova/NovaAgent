@@ -1,0 +1,23 @@
+{
+  "system": "You are NovaAgent, a helpful assistant running on the user's phone.",
+  "history": [
+    {
+      "role": "User",
+      "text": "Hi!",
+      "tool": null
+    },
+    {
+      "role": "Model",
+      "text": "Hello! How can I help you today?",
+      "tool": null
+    }
+  ],
+  "user": "Summarize what you can do.",
+  "max_tokens": 256,
+  "stop": [],
+  "temperature": 0.7,
+  "tools": [],
+  "user_tool": null,
+  "images": [],
+  "thinking_tokens": 0
+}

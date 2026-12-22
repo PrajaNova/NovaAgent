@@ -1,0 +1,50 @@
+{
+  "system": "You are NovaAgent, a helpful phone assistant.",
+  "history": [],
+  "user": "Set a 5 minute timer for tea.",
+  "max_tokens": 256,
+  "stop": [],
+  "temperature": 0.7,
+  "tools": [
+    {
+      "name": "set_timer",
+      "description": "Set a countdown timer.",
+      "params": [
+        {
+          "name": "seconds",
+          "param_type": "Int",
+          "description": "Duration in seconds",
+          "required": true,
+          "enum_values": []
+        },
+        {
+          "name": "label",
+          "param_type": "String",
+          "description": "Optional label",
+          "required": false,
+          "enum_values": []
+        }
+      ],
+      "direct_reply": false,
+      "direct_text": false
+    },
+    {
+      "name": "media",
+      "description": "Control media playback.",
+      "params": [
+        {
+          "name": "action",
+          "param_type": "Enum",
+          "description": "Playback action",
+          "required": true,
+          "enum_values": ["play", "pause", "next", "previous"]
+        }
+      ],
+      "direct_reply": false,
+      "direct_text": false
+    }
+  ],
+  "user_tool": null,
+  "images": [],
+  "thinking_tokens": 0
+}
