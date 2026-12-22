@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-Status: **planned** (2026-12-22). Branch: `macos` (from `main` at `96e003f`), worktree `../NovaAgent-macos`. Builder: `agy`. Claude writes the brief, reviews, builds and tests on the Mac (AGENTS.md).
+Status: **built** (2026-12-22; Mac test: pending). Branch: `macos` (from `main` at `96e003f`), worktree `../NovaAgent-macos`. Builder: `agy`. Claude writes the brief, reviews, builds and tests on the Mac (AGENTS.md).
 
 **Goal:** A native macOS app, `NovaAgent.app`, that runs the same assistant as the Android app: the same Rust core (`nova-ffi`), the same turn loop (`TurnBrain`), the same ask-first rules (`nova-policy`), the same stores and downloads, with llama.cpp running the model on the Mac (Metal). This is phase 7 of `docs/migration/rust-core.md`, macOS first; iOS comes later on the same Swift package.
 
@@ -136,7 +136,7 @@ Not offered on Mac in this plan: `phone_call`, `message`, `send_whatsapp`, `read
 
 ### Task 7: Docs
 
-- [ ] `docs/features/README.md`: add row 37. This file: Status → **built**, "Mac test: pending". `README.md`: a "Mac app" section with `scripts/build-mac-app.sh`. `docs/migration/rust-core.md` section 3: the Apple app lives in `apps/apple/` (not `apple/`). AGENTS.md: add a line under "Code": "Mac app: `apps/apple/` (SwiftUI, Swift package, no Xcode project); build with `scripts/build-mac-app.sh`." Commit `Docs: Mac app`.
+- [x] `docs/features/README.md`: add row 37. This file: Status → **built**, "Mac test: pending". `README.md`: a "Mac app" section with `scripts/build-mac-app.sh`. `docs/migration/rust-core.md` section 3: the Apple app lives in `apps/apple/` (not `apple/`). AGENTS.md: add a line under "Code": "Mac app: `apps/apple/` (SwiftUI, Swift package, no Xcode project); build with `scripts/build-mac-app.sh`." Commit `Docs: Mac app`.
 
 ### Task 8 (Claude, not agy): Review and Mac test
 
