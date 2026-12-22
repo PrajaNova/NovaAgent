@@ -50,7 +50,7 @@ Why not Flutter: we keep the 15k lines of Compose UI and all Android-only code, 
 
 ```
 NovaAgent/
-  Cargo.toml  Cargo.lock  rust-toolchain.toml   Rust workspace root (excludes experiments/)
+  Cargo.toml  Cargo.lock  rust-toolchain.toml   Rust workspace root
   package.json  pnpm-workspace.yaml             JS/TS workspace scripts (apps/*, e2e)
   packages/
     nova-types/
@@ -76,7 +76,7 @@ NovaAgent/
     build-core-android.sh    cargo ndk … → apps/android/app/src/main/jniLibs + generated Kotlin
     build-core-apple.sh      cargo build for each Apple target → xcframework + generated Swift
     stitch-dl.py
-  docs/  experiments/  designs/ (git-ignored)  AGENTS.md  README.md  FEATURES.md
+  docs/  designs/ (git-ignored)  AGENTS.md  README.md  FEATURES.md
 ```
 
 Generated binding code (Kotlin and Swift) is **not committed**. The build scripts make it, and `.gitignore` lists it.

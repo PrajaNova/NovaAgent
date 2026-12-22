@@ -2,6 +2,8 @@ Note: paths in this document predate the workspace layout (core/crates/X and cor
 
 # Layered core + llama.cpp, LiteRT-LM removed: Implementation Plan
 
+> Note (2026-12-22): the `experiments/` folder named in this document was deleted after the work was merged; the probe code is in git history (commits d9c34fc, 19bad62, 90e084a).
+
 > **For agentic workers:** In this repo `agy` writes the code (AGENTS.md); Claude reviews each task, builds, and tests on the S22. Steps use checkbox (`- [ ]`) syntax for tracking. One task at a time, one commit per task, on branch `llamacpp-core` in one worktree.
 
 **Goal:** Put every swappable piece of the Rust core behind a port, run models through llama.cpp in Rust, and delete LiteRT-LM, in one project.

@@ -1,5 +1,7 @@
 # llama.cpp from Rust: spike results (Task 2)
 
+> Note (2026-12-22): the `experiments/` folder named in this document was deleted after the work was merged; the probe code is in git history (commits d9c34fc, 19bad62, 90e084a).
+
 Date: 2026-12-22. Phone: Galaxy S22 Ultra (12 GB). Model: Qwen3.5-4B, context 4,096, 96 generated tokens, short prompt. Measured with the `probe` CLIs in `experiments/` over `adb shell`; "free drop" is how far the phone's MemAvailable fell during the run (includes GPU buffers).
 
 | Binding | Backend | File | Decode tok/s | Free drop | Process RSS |

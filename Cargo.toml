@@ -15,7 +15,6 @@ members = [
     "packages/runtime-llamacpp",
     "packages/runtime-fake",
 ]
-exclude = ["experiments"]
 
 [workspace.package]
 edition = "2021"

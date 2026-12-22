@@ -8,24 +8,6 @@ It is an early version (0.1.0), developed and tested on a Galaxy S22 Ultra. See 
 
 Get the latest APK from [Releases](https://github.com/PrajaNova/NovaAgent/releases), open it on your phone and allow installing from this source. If an older NovaAgent is installed, uninstall it first: each test build is signed with a different key. Test builds have web search turned off.
 
-## Demo
-
-Recorded on a Galaxy S22 Ultra, everything running on the phone. Tap a picture to play the video (with sound).
-
-| Remember a fact, then ask about it by voice | Open YouTube and play music by voice |
-|---|---|
-| [<img src="docs/demo/memory-chat.jpg" width="240" alt="Talk mode: NovaAgent says it will remember that your favourite food is pizza">](docs/demo/memory-chat.mp4) | [<img src="docs/demo/youtube-voice.jpg" width="240" alt="YouTube opened by NovaAgent from a voice request">](docs/demo/youtube-voice.mp4) |
-
-### Screens
-
-From the app's designs; the text and model names in them are examples.
-
-| Answers | Attachments | Asks before acting |
-|---|---|---|
-| <img src="docs/demo/screen-answer.jpg" width="240" alt="An answer with a comparison table"> | <img src="docs/demo/screen-attachments-in-composer.jpg" width="240" alt="A PDF and two photos attached to a message"> | <img src="docs/demo/screen-confirm-action.jpg" width="240" alt="A drafted text message waiting for Send or Cancel"> |
-| **Models** | **Scheduled tasks** | **Saved chats** |
-| <img src="docs/demo/screen-models.jpg" width="240" alt="The Models screen with downloads"> | <img src="docs/demo/screen-scheduled.jpg" width="240" alt="Scheduled tasks with a morning briefing"> | <img src="docs/demo/screen-sidebar.jpg" width="240" alt="The sidebar with saved chats"> |
-
 ## Features
 
 The full list, with what is only a screen so far and what comes next, is in [FEATURES.md](FEATURES.md).
@@ -111,7 +93,6 @@ packages/
 e2e/                Appium 2 + WebdriverIO end-to-end tests
 scripts/            Build and check scripts
 docs/               Feature designs, migration notes, and plans
-experiments/        Standalone spikes (excluded from the Cargo workspace)
 ```
 
 The Cargo workspace root is the repo root (`Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`). JS/TS scripts live in the root `package.json` / `pnpm-workspace.yaml`:
