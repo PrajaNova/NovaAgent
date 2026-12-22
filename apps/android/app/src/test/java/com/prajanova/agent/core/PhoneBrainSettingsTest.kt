@@ -278,10 +278,10 @@ class PhoneBrainSettingsTest {
         val added = (s.onAdd(e2bUrl, "E2B", null) as AddResult.Added).model
         runCurrent()
 
-        assertEquals(listOf(true, false), s.rows.value.map { it.active })
+        assertEquals(builtInIds.map { it == defaultId } + false, s.rows.value.map { it.active })
 
         s.onUse(added.id); runCurrent()
-        assertEquals(listOf(false, true), s.rows.value.map { it.active })
+        assertEquals(builtInIds.map { false } + true, s.rows.value.map { it.active })
     }
 
     @Test
@@ -392,7 +392,7 @@ class PhoneBrainSettingsTest {
 
         s.onRemove(added.id); runCurrent()
         assertEquals(PhoneBrainPrompt.ConfirmRemove(added.id), s.prompt.value)
-        assertEquals(2, s.rows.value.size)
+        assertEquals(builtInIds.size + 1, s.rows.value.size)
         assertEquals(emptyList<String>(), calls)
 
         s.onConfirmRemove(); runCurrent()

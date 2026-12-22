@@ -44,9 +44,9 @@ class ModelRegistryTest {
     private suspend fun addGemma(token: String? = null): LlmModel =
         (registry.add(gemmaUrl, null, token) as AddResult.Added).model
 
-    @Test fun gemmaIsDefaultActiveAndQwenKeepsItsFolder() = runTest {
+    @Test fun qwen2bIsDefaultActiveAndQwen4bKeepsItsFolder() = runTest {
         assertEquals(BuiltInModels.all, registry.models.first())
-        assertEquals("qwen3_5_4b", registry.active.first().id)
+        assertEquals("qwen3_5_2b", registry.active.first().id)
         assertEquals("llm_qwen3_5_4b", BuiltInModels.QWEN35_4B.folder)
         assertTrue(BuiltInModels.QWEN35_4B.builtIn)
         assertEquals(2_583_221_408L, BuiltInModels.QWEN35_4B.sizeBytes)
@@ -145,13 +145,13 @@ class ModelRegistryTest {
         val unreadable = """{"id":"x1","name":"Old"}"""
         val readable = """{"id":"x2","name":"Ok","url":"https://h/ok.gguf"}"""
         store.edit { it[MODELS] = "[$unreadable,$readable]" }
-        assertEquals(listOf("qwen3_5_4b", "x2"), registry.models.first().map { it.id })
+        assertEquals(listOf("qwen3_5_2b", "qwen3_5_4b", "x2"), registry.models.first().map { it.id })
 
         val model = addGemma()
         val raw = store.data.first()[MODELS]!!
         assertTrue(raw, raw.contains("\"Old\"") && raw.contains("\"x1\""))
         assertTrue(raw, raw.contains("\"x2\"") && raw.contains(model.id))
-        assertEquals(listOf("qwen3_5_4b", "x2", model.id), registry.models.first().map { it.id })
+        assertEquals(listOf("qwen3_5_2b", "qwen3_5_4b", "x2", model.id), registry.models.first().map { it.id })
     }
 
     @Test fun corruptJsonRefusesWrites() = runTest {
@@ -251,10 +251,21 @@ class ModelRegistryTest {
         assertEquals("model", (ok as AddResult.Added).model.name)
     }
 
-    @Test fun default_is_qwen35_4b_gguf() = runTest {
-        assertEquals(listOf(BuiltInModels.QWEN35_4B), BuiltInModels.all)
-        assertEquals(BuiltInModels.QWEN35_4B, BuiltInModels.DEFAULT)
-        assertEquals("qwen3_5_4b", registry.active.first().id)
+    @Test fun default_is_qwen35_2b_q4_0() = runTest {
+        assertEquals(listOf(BuiltInModels.QWEN35_2B, BuiltInModels.QWEN35_4B), BuiltInModels.all)
+        assertEquals(BuiltInModels.QWEN35_2B, BuiltInModels.DEFAULT)
+        assertEquals("qwen3_5_2b", registry.active.first().id)
+        assertEquals(
+            "https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/f6d5376be1edb4d416d56da11e5397a961aca8ae/Qwen3.5-2B-Q4_0.gguf",
+            BuiltInModels.QWEN35_2B.url,
+        )
+        assertEquals(
+            "cd70221bebaee0503e0f6717e174250cd7825aa88438b3aabec9ad55731d9bb1",
+            BuiltInModels.QWEN35_2B.sha256,
+        )
+        assertEquals(1_214_873_856L, BuiltInModels.QWEN35_2B.sizeBytes)
+        assertTrue(BuiltInModels.QWEN35_2B.tools)
+        assertEquals("llm_qwen3_5_2b", BuiltInModels.QWEN35_2B.folder)
         assertEquals(
             "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523/Qwen3.5-4B-Q4_0.gguf",
             BuiltInModels.QWEN35_4B.url,
