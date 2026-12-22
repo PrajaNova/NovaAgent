@@ -9,6 +9,7 @@ struct DisplayMessage: Identifiable, Equatable, Sendable {
     var tainted: Bool
     var fromFile: Bool
     var isStreaming: Bool
+    var stats: ReplyStats?
 
     init(
         id: UUID = UUID(),
@@ -16,7 +17,8 @@ struct DisplayMessage: Identifiable, Equatable, Sendable {
         text: String,
         tainted: Bool = false,
         fromFile: Bool = false,
-        isStreaming: Bool = false
+        isStreaming: Bool = false,
+        stats: ReplyStats? = nil
     ) {
         self.id = id
         self.fromUser = fromUser
@@ -24,6 +26,7 @@ struct DisplayMessage: Identifiable, Equatable, Sendable {
         self.tainted = tainted
         self.fromFile = fromFile
         self.isStreaming = isStreaming
+        self.stats = stats
     }
 }
 
@@ -146,7 +149,8 @@ final class ChatViewModel {
                     text: $0.text,
                     tainted: $0.tainted,
                     fromFile: $0.fromFile,
-                    isStreaming: false
+                    isStreaming: false,
+                    stats: $0.stats
                 )
             }
         } catch {
@@ -333,9 +337,16 @@ final class ChatViewModel {
             if let idx = messages.firstIndex(where: { $0.id == assistantId }) {
                 messages[idx].tainted = true
             }
+        case .stats(let stats):
+            if let idx = messages.firstIndex(where: { $0.id == assistantId }) {
+                messages[idx].stats = stats
+            }
         case .done:
             finishTurn(assistantId: assistantId, cancelFlag: cancelFlag)
         case .failed(let message, let retryable, _):
+            if let idx = messages.firstIndex(where: { $0.id == assistantId }) {
+                messages[idx].stats = nil
+            }
             errorState = ChatErrorState(message: message, retryable: retryable, retryInput: input)
             finishTurn(assistantId: assistantId, cancelFlag: cancelFlag)
         }
@@ -373,7 +384,8 @@ final class ChatViewModel {
                 attachment: nil,
                 fromFile: msg.fromFile,
                 tainted: msg.tainted,
-                thinking: nil
+                thinking: nil,
+                stats: msg.stats
             )
         }
         try? store.saveChat(chat: chatRecord, messages: msgRecords)
