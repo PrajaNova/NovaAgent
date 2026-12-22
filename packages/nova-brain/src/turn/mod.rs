@@ -729,6 +729,51 @@ mod tests {
         assert_eq!(events.last(), Some(&TurnEvent::Done));
     }
 
+    #[test]
+    fn final_whatsapp_result_on_last_round_has_no_step_limit_text() {
+        let brain = TurnBrain::new();
+        let messages =
+            "Test Friend's last message (19:45): Okay\nNewest first:\n1. Test Friend (19:45): Okay";
+        let host = FakeHost::new(vec![
+            ToolResult {
+                text: "ok".into(),
+                is_error: false,
+                ..Default::default()
+            },
+            ToolResult {
+                text: messages.into(),
+                is_error: false,
+                ..Default::default()
+            },
+        ]);
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc("search_tools", r#"{"query":"whatsapp"}"#)]),
+            Ok(vec![tc("device_info", r#"{}"#)]),
+            Ok(vec![tc("whatsapp", r#"{"action":"summarize"}"#)]),
+            Ok(vec!["Test Friend replied okay.".into()]),
+        ]);
+        let listener = Arc::new(CollectListener::default());
+
+        brain.run_turn(
+            1,
+            "summarize that chat".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        assert_eq!(llm.requests.lock().unwrap().len(), 4);
+        assert_eq!(host.step_calls.lock().unwrap().len(), 2);
+        let events = listener.events.lock().unwrap();
+        let text = text_of(&events);
+        assert_eq!(text, "Test Friend replied okay.");
+        assert!(!text.contains(TOO_MANY_STEPS), "got: {text:?}");
+        assert_eq!(events.last(), Some(&TurnEvent::Done));
+    }
+
     fn tc(tool: &str, args_json: &str) -> String {
         format!("<tool_call>\n{{\"name\":\"{tool}\",\"arguments\":{args_json}}}\n</tool_call>")
     }

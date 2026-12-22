@@ -212,7 +212,10 @@ impl TurnBrain {
         };
         state.turns = turns;
 
-        while let Some(gen) = run_generation(&ctx, &mut state) {
+        while state.final_event.is_none() {
+            let Some(gen) = run_generation(&ctx, &mut state) else {
+                break;
+            };
             if let Some(err) = gen.error {
                 if !handle_generation_error(&ctx, &mut state, err) {
                     break;
