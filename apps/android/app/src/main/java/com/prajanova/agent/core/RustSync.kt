@@ -12,8 +12,12 @@ import kotlinx.coroutines.launch
  * Coordinates a Rust worker thread with a Kotlin coroutine caller (including single-threaded
  * `TestDispatcher`s): while Rust is executing, [awaitIdle] blocks until Rust either finishes or
  * parks in [runOnScope] waiting for a Kotlin `suspend` callback.
+ *
+ * When [waitAfterCallback] is `true` (tests only), [runOnScope] also calls [awaitIdle] after the
+ * callback finishes so a single-threaded test dispatcher stays synchronized with Rust. Production
+ * leaves it `false` so callbacks never block the caller thread (e.g. Android main) while Rust runs.
  */
-internal class RustSync {
+internal class RustSync(private val waitAfterCallback: Boolean = false) {
     private val lock = Object()
     private var busy = true
     private var parked = 0
@@ -78,12 +82,14 @@ internal class RustSync {
                     val value = block()
                     sync?.park(-1)
                     result.complete(value)
-                    sync?.awaitIdle()
+                    if (sync?.waitAfterCallback == true) {
+                        sync.awaitIdle()
+                    }
                 } catch (t: Throwable) {
                     sync?.park(-1)
                     result.completeExceptionally(t)
-                    if (!cancelled() && t !is CancellationException) {
-                        sync?.awaitIdle()
+                    if (sync?.waitAfterCallback == true && !cancelled() && t !is CancellationException) {
+                        sync.awaitIdle()
                     }
                 }
             }
