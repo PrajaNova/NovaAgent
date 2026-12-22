@@ -1216,6 +1216,10 @@ impl ModelSlot {
         self.inner.on_background();
     }
 
+    pub fn set_bubble_on(&self, on: bool) {
+        self.inner.set_bubble_on(on);
+    }
+
     pub fn available(&self) -> bool {
         self.inner.available()
     }

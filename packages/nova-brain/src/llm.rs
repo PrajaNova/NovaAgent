@@ -133,6 +133,7 @@ impl Transition {
 
 struct SlotInner {
     foreground: bool,
+    bubble_on: bool,
     evicting: u32,
     switching: u32,
     active: u32,
@@ -176,6 +177,7 @@ impl ModelSlot {
             background_unload_ms,
             inner: Mutex::new(SlotInner {
                 foreground,
+                bubble_on: false,
                 evicting: 0,
                 switching: 0,
                 active: 0,
@@ -246,6 +248,24 @@ impl ModelSlot {
         let sched = self.prepare_schedule_unload_locked(&mut inner);
         drop(inner);
         self.apply_unload_schedule(sched);
+    }
+
+    /// Keeps the model loaded while the floating voice bubble is on (docs/features/42-faster-turns.md).
+    pub fn set_bubble_on(&self, on: bool) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.bubble_on = on;
+        let sched = if on {
+            inner.timer_token = inner.timer_token.wrapping_add(1);
+            None
+        } else {
+            self.prepare_schedule_unload_locked(&mut inner)
+        };
+        drop(inner);
+        if on {
+            self.host.cancel_unload();
+        } else {
+            self.apply_unload_schedule(sched);
+        }
     }
 
     pub fn available(&self) -> bool {
@@ -490,6 +510,7 @@ impl ModelSlot {
                 return;
             }
             if inner.foreground
+                || inner.bubble_on
                 || inner.active > 0
                 || inner.transition.is_some()
                 || !self.runtime.is_loaded()
@@ -703,6 +724,7 @@ impl ModelSlot {
 
     fn prepare_schedule_unload_locked(&self, inner: &mut SlotInner) -> Option<(u64, u64)> {
         if inner.foreground
+            || inner.bubble_on
             || inner.active > 0
             || inner.transition.is_some()
             || !self.runtime.is_loaded()
@@ -1174,5 +1196,58 @@ mod tests {
             c,
             FakeCall::Generate { req, .. } if req.user == "hi"
         )));
+    }
+
+    #[test]
+    fn no_unload_while_bubble_on() {
+        let runtime = Arc::new(FakeRuntime::new());
+        runtime.set_default_reply(Some("Hi".into()));
+        let host = FakeHost::new(Some("/m.gguf"));
+        let slot = ModelSlot::new(
+            Arc::clone(&runtime) as Arc<dyn ModelRuntime>,
+            Arc::clone(&host) as Arc<dyn SlotHost>,
+            true,
+            BACKGROUND_UNLOAD_MS,
+        );
+        slot.generate(req(vec![]), Arc::new(CollectSink::default()), None)
+            .unwrap();
+        assert!(runtime.is_loaded());
+
+        slot.set_bubble_on(true);
+        slot.on_background();
+        assert!(
+            host.scheduled.lock().unwrap().is_none(),
+            "unload timer must not start while bubble is on"
+        );
+        assert!(runtime.is_loaded());
+    }
+
+    #[test]
+    fn unload_after_bubble_closed() {
+        let runtime = Arc::new(FakeRuntime::new());
+        runtime.set_default_reply(Some("Hi".into()));
+        let host = FakeHost::new(Some("/m.gguf"));
+        let slot = ModelSlot::new(
+            Arc::clone(&runtime) as Arc<dyn ModelRuntime>,
+            Arc::clone(&host) as Arc<dyn SlotHost>,
+            true,
+            BACKGROUND_UNLOAD_MS,
+        );
+        slot.generate(req(vec![]), Arc::new(CollectSink::default()), None)
+            .unwrap();
+        slot.set_bubble_on(true);
+        slot.on_background();
+        assert!(host.scheduled.lock().unwrap().is_none());
+
+        slot.set_bubble_on(false);
+        let (delay, token) = host
+            .scheduled
+            .lock()
+            .unwrap()
+            .expect("unload timer must start after bubble closes in background");
+        assert_eq!(delay, BACKGROUND_UNLOAD_MS);
+        slot.on_unload_timer(token);
+        assert!(!runtime.is_loaded());
+        assert_eq!(slot.state(), SlotState::Unloaded);
     }
 }

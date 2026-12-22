@@ -248,4 +248,10 @@ Task 3 failed (callable 0/36 against shown 33/36): with only `search_tools` and 
 - Fixed a pre-existing clippy lint (`match_like_matches_macro`) in `packages/runtime-llamacpp/tests/round2_quality.rs`.
 - `corrupt_disk_snapshot_falls_back` flips the first 64 bytes of the state blob (recomputing the checksum) so `llama_state_seq_set_data_ext` rejects the header (`written=0`); the file is deleted and write-back is skipped for that single turn so the file remains deleted and the next turn can save cleanly again.
 
+### Task 5: Model stays loaded while the bubble is on
+- Added `bubble_on: bool` and `set_bubble_on(&self, on: bool)` to `nova_brain::llm::ModelSlot` (single owner of the unload timer rule); both `prepare_schedule_unload_locked` and `on_unload_timer` guard on `inner.bubble_on`.
+- Exposed `set_bubble_on` through `nova-ffi` and `ModelSlot.kt`.
+- Tracked `bubbleOn` alongside `appForeground` under `slotLock` in `AppGraph.kt`, wired from `BubbleOverlay.kt` (`onAppOpened` → `true`, `hideByUser`/`destroy` → `false`, `onHostResumed` leaves it unchanged).
+- Android build (`scripts/build-core-android.sh` + `./gradlew :app:assembleDebug`) will run after Task 3b once all `nova-types`/`nova-ffi` edits are in place.
+
 
