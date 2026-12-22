@@ -735,7 +735,7 @@ mod tests {
 
         let reqs = llm.requests.lock().unwrap();
         let first_tools: Vec<&str> = reqs[0].tools.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(first_tools, vec!["search_tools"]);
+        assert_eq!(first_tools, vec!["search_tools", "get_time"]);
         assert!(
             reqs[1].tools.iter().any(|t| t.name == "skill_read"),
             "search returning a skill must offer skill_read"
@@ -1234,7 +1234,7 @@ mod tests {
         let reqs = llm.requests.lock().unwrap();
         assert_eq!(reqs.len(), 3);
         let first_names: Vec<&str> = reqs[0].tools.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(first_names, vec!["search_tools"]);
+        assert_eq!(first_names, vec!["search_tools", "get_time"]);
         let skill_names: Vec<&str> = reqs[2].tools.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(skill_names.first().copied(), Some("use_app"));
     }
@@ -1275,7 +1275,7 @@ mod tests {
         let reqs = llm.requests.lock().unwrap();
         assert_eq!(reqs.len(), 1);
         let offered_names: Vec<&str> = reqs[0].tools.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(offered_names, vec!["search_tools"]);
+        assert_eq!(offered_names, vec!["search_tools", "get_time"]);
     }
 
     #[test]
@@ -1466,7 +1466,7 @@ mod tests {
     }
 
     #[test]
-    fn first_round_offers_only_search_tools() {
+    fn first_round_offers_search_and_get_time() {
         let brain = TurnBrain::new();
         let llm = ScriptedLlm::new(vec![Ok(vec!["Searching.".into()])]);
         let host = FakeHost::new(vec![]);
@@ -1489,7 +1489,7 @@ mod tests {
         let reqs = llm.requests.lock().unwrap();
         assert_eq!(reqs.len(), 1);
         let tool_names: Vec<&str> = reqs[0].tools.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(tool_names, vec!["search_tools"]);
+        assert_eq!(tool_names, vec!["search_tools", "get_time"]);
         let sys = reqs[0].system.as_deref().unwrap_or("");
         assert!(!sys.contains("Skills:"), "{sys}");
         assert!(!sys.contains("call it right away"), "{sys}");
@@ -1500,6 +1500,38 @@ mod tests {
         let est = estimated_prompt_tokens(&reqs[0]);
         println!("ESTIMATED_FIRST_ROUND_TOKENS={est}");
         assert!(est < 900, "first round prompt too large: {est} tokens");
+    }
+
+    #[test]
+    fn get_time_answers_from_now() {
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc("get_time", "{}")]),
+            Ok(vec!["It is 9:30.".into()]),
+        ]);
+        let host = FakeHost::new(vec![]);
+        let listener = Arc::new(CollectListener::default());
+
+        brain.run_turn(
+            1,
+            "what time is it".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let reqs = llm.requests.lock().unwrap();
+        assert_eq!(reqs.len(), 2);
+        assert_eq!(reqs[1].user, "It is 09:30 on Tuesday 15 December 2026.");
+        assert_eq!(reqs[1].user_tool.as_deref(), Some("get_time"));
+        assert!(host.step_calls.lock().unwrap().is_empty());
+        let events = listener.events.lock().unwrap();
+        assert!(!events.contains(&TurnEvent::ReplyTainted));
+        assert_eq!(text_of(&events), "It is 9:30.");
+        assert_eq!(events.last(), Some(&TurnEvent::Done));
     }
 
     #[test]
@@ -1579,7 +1611,7 @@ mod tests {
         assert_eq!(reqs.len(), 1);
         assert_eq!(reqs[0].user, "what is 2+2", "{}", reqs[0].user);
         let tool_names: Vec<&str> = reqs[0].tools.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(tool_names, vec!["search_tools"]);
+        assert_eq!(tool_names, vec!["search_tools", "get_time"]);
         let sys = reqs[0].system.as_deref().unwrap_or("");
         assert!(sys.contains("search_tools"), "{sys}");
         assert!(!sys.contains("Skills:"), "{sys}");
@@ -1617,7 +1649,7 @@ mod tests {
         let reqs = llm.requests.lock().unwrap();
         assert_eq!(reqs.len(), 3);
         let first_tools: Vec<&str> = reqs[0].tools.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(first_tools, vec!["search_tools"]);
+        assert_eq!(first_tools, vec!["search_tools", "get_time"]);
         let second_tools: Vec<&str> = reqs[1].tools.iter().map(|t| t.name.as_str()).collect();
         assert!(
             second_tools.contains(&"set_timer"),

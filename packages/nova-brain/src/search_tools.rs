@@ -62,6 +62,7 @@ const KEYWORDS: &[(&str, &[&str])] = &[
         "skill_read",
         &["guide", "steps", "instructions", "playbook"],
     ),
+    ("get_time", &["time", "clock", "date", "day"]),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -396,6 +397,14 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn time_query_finds_get_time() {
+        let specs = all_specs();
+        let res = search("time", &specs, &[]);
+        let names: Vec<&str> = res.hits.iter().map(|h| h.name.as_str()).collect();
+        assert!(names.contains(&"get_time"), "{names:?}");
     }
 
     #[test]

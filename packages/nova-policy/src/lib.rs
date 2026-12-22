@@ -38,6 +38,7 @@ pub const TOOL_TABLE: &[(&str, ToolClass)] = &[
     ("open_file", ToolClass::ReadOnly),
     ("skill_read", ToolClass::ReadOnly),
     ("search_tools", ToolClass::ReadOnly),
+    ("get_time", ToolClass::ReadOnly),
     ("device_info", ToolClass::ReadOnly),
     // ReadsUserData
     ("find_files", ToolClass::ReadsUserData),
@@ -530,5 +531,30 @@ mod tests {
         }
         // ReadOnly tools never ask, so they are not outward / always-allow-able actions.
         assert_ne!(classify_tool("search_tools"), Some(ToolClass::Outward));
+    }
+
+    #[test]
+    fn get_time_is_readonly_runs_without_asking_and_does_not_taint() {
+        assert_eq!(classify_tool("get_time"), Some(ToolClass::ReadOnly));
+        assert_eq!(classify_tool("get_time"), classify_tool("search_tools"));
+        assert!(!taints_turn("get_time"));
+        for tainted in [false, true] {
+            for holds_attachment in [false, true] {
+                for source in [
+                    TurnSource::Brain,
+                    TurnSource::Local,
+                    TurnSource::Voice,
+                    TurnSource::Bubble,
+                    TurnSource::Task,
+                ] {
+                    assert_eq!(
+                        decide("get_time", ctx(tainted, holds_attachment, source)),
+                        Decision::Run,
+                        "get_time must run without asking (tainted={tainted}, attach={holds_attachment}, source={source:?})"
+                    );
+                }
+            }
+        }
+        assert_ne!(classify_tool("get_time"), Some(ToolClass::Outward));
     }
 }

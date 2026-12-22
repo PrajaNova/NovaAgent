@@ -205,6 +205,11 @@ fn execute_validated_call(
         state.fallback_text = Some(res.text.clone());
         return Some(res.text);
     }
+    if call.tool == "get_time" {
+        check_permission(ctx, state, call)?;
+        state.ran_tool = true;
+        return Some(format!("It is {}.", prompts::format_time(ctx.now)));
+    }
 
     let confirm = check_permission(ctx, state, call)?;
     let normalized = tool_registry::normalize(&ctx.config.specs, call);
@@ -376,12 +381,9 @@ pub(super) fn fallback_tools(
     known: &Known,
     config: &TurnConfig,
 ) -> Vec<ToolSpec> {
-    let mut specs: Vec<ToolSpec> = config
-        .specs
-        .iter()
-        .find(|s| s.name == "search_tools")
-        .cloned()
+    let mut specs: Vec<ToolSpec> = ["search_tools", "get_time"]
         .into_iter()
+        .filter_map(|name| config.specs.iter().find(|s| s.name == name).cloned())
         .collect();
     while !specs.is_empty() && !fits_with(now, &specs, &[], window, known, config) {
         specs.pop();

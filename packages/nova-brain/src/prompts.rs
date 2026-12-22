@@ -5,7 +5,7 @@ pub const HOSTED_LINE: &str =
     "You run on a server the user connected; your tools act on this phone.";
 
 const SEARCH_TOOLS_HINT: &str =
-    "To do anything on the phone or get live information, call search_tools first with 1 to 3 keywords, then call the tool it finds. Never guess a tool name. Answer plain questions, maths and small talk directly with no tool. One tool at a time. Never say an action is done until its tool result says so.";
+    "To do anything on the phone or get live information, call search_tools first with 1 to 3 keywords, then call the tool it finds. For the current time, call get_time. Never guess a tool name. Answer plain questions, maths and small talk directly with no tool. One tool at a time. Never say an action is done until its tool result says so.";
 
 const WITH_TOOLS: &str =
     "When a tool below can do what the user asks, call it right away. Don't ask what they mean, don't \
@@ -156,7 +156,10 @@ pub fn system(
     summary: &str,
     voice: bool,
 ) -> String {
-    let only_search = tools.len() == 1 && tools[0].name == "search_tools";
+    let only_search = tools.iter().any(|t| t.name == "search_tools")
+        && tools
+            .iter()
+            .all(|t| matches!(t.name.as_str(), "search_tools" | "get_time"));
     let mode = if tools.is_empty() || only_search {
         SEARCH_TOOLS_HINT.to_string()
     } else {
@@ -362,6 +365,21 @@ mod tests {
         let late = system("2026-12-15T23:59", &[], &[], &[], "", "", false);
         let next = system("2026-12-16T00:00", &[], &[], &[], "", "", false);
         assert_ne!(late, next);
+    }
+
+    #[test]
+    fn search_hint_kept_with_get_time() {
+        let p = system(
+            NOW,
+            &[spec("search_tools"), spec("get_time")],
+            &[],
+            &[],
+            "",
+            "",
+            false,
+        );
+        assert!(p.contains(SEARCH_TOOLS_HINT), "{p}");
+        assert!(!p.contains(WITH_TOOLS), "{p}");
     }
 
     #[test]
