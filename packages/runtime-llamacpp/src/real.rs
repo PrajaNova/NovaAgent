@@ -4,12 +4,17 @@ use std::ffi::CString;
 use std::path::Path;
 use std::ptr;
 use std::sync::Once;
+use std::time::Instant;
 
 use nova_ports::{LoadOptions, RuntimeInfo};
 use nova_types::LlmError;
 
 use crate::backend::{Backend, ParsedMsg, SamplerConfig, TokenId, TurnStart};
 use crate::chat::{NativeChat, NativeTurn};
+use crate::log;
+use crate::prompt_cache::{PromptCache, Reuse, Snapshot};
+
+const PROMPT_CACHE_MAX_BYTES: usize = 192 * 1024 * 1024;
 
 static BACKEND_INIT: Once = Once::new();
 
@@ -45,6 +50,9 @@ pub(crate) struct RealBackend {
     chunk_size: usize,
     ctx_size: u32,
     pos: i32,
+    live: Vec<TokenId>,
+    cache: PromptCache,
+    cache_enabled: bool,
     info: Option<RuntimeInfo>,
 }
 
@@ -63,8 +71,68 @@ impl RealBackend {
             chunk_size: 0,
             ctx_size: 0,
             pos: 0,
+            live: Vec::new(),
+            cache: PromptCache::new(PROMPT_CACHE_MAX_BYTES),
+            cache_enabled: true,
             info: None,
         }
+    }
+
+    fn clear_memory(&mut self) {
+        if !self.ctx.is_null() {
+            unsafe {
+                let mem = ffi::llama_get_memory(self.ctx);
+                if !mem.is_null() {
+                    ffi::llama_memory_clear(mem, true);
+                }
+            }
+        }
+        self.pos = 0;
+        self.live.clear();
+    }
+
+    fn capture_snapshot(&self, tokens: &[TokenId]) -> Option<Snapshot> {
+        let size = unsafe { ffi::llama_state_seq_get_size_ext(self.ctx, 0, 0) };
+        if size == 0 || size > PROMPT_CACHE_MAX_BYTES {
+            log::info(&format!(
+                "cache skip snapshot tokens={} size_bytes={size} max_bytes={PROMPT_CACHE_MAX_BYTES}",
+                tokens.len()
+            ));
+            return None;
+        }
+        let mut buf = vec![0u8; size];
+        let written =
+            unsafe { ffi::llama_state_seq_get_data_ext(self.ctx, buf.as_mut_ptr(), size, 0, 0) };
+        if written == 0 || written > size {
+            log::info(&format!(
+                "cache snapshot failed tokens={} written={written} size={size}",
+                tokens.len()
+            ));
+            return None;
+        }
+        buf.truncate(written);
+        log::info(&format!(
+            "cache saved tokens={} bytes={written}",
+            tokens.len()
+        ));
+        Some(Snapshot {
+            tokens: tokens.to_vec(),
+            state: buf,
+        })
+    }
+
+    fn decode_range(
+        &mut self,
+        tokens: &[TokenId],
+        output_last_logits: bool,
+    ) -> Result<(), LlmError> {
+        let total = tokens.len();
+        let chunk_size = self.chunk_size.max(1);
+        for (idx, chunk) in tokens.chunks(chunk_size).enumerate() {
+            let is_last = output_last_logits && (idx + 1) * chunk_size >= total;
+            self.decode_chunk(chunk, is_last)?;
+        }
+        Ok(())
     }
 
     fn decode_chunk(
@@ -99,12 +167,15 @@ impl RealBackend {
 
         let rc = unsafe { ffi::llama_decode(self.ctx, batch) };
         if rc == 1 {
+            self.clear_memory();
             return Err(LlmError::ContextOverflow);
         }
         if rc != 0 {
+            self.clear_memory();
             return Err(gen_err(format!("llama_decode failed with code {rc}")));
         }
         self.pos += n as i32;
+        self.live.extend_from_slice(tokens);
         Ok(())
     }
 }
@@ -206,6 +277,8 @@ impl Backend for RealBackend {
             self.chunk_size = chunk_size as usize;
             self.ctx_size = ctx_size;
             self.pos = 0;
+            self.live.clear();
+            self.cache.clear();
             self.info = Some(info.clone());
             Ok(info)
         }
@@ -262,25 +335,114 @@ impl Backend for RealBackend {
         Ok(tokens)
     }
 
-    fn prefill(&mut self, tokens: &[TokenId]) -> Result<(), LlmError> {
+    fn prefill(&mut self, tokens: &[TokenId]) -> Result<usize, LlmError> {
         if self.ctx.is_null() {
             return Err(gen_err("model is not loaded"));
         }
-        unsafe {
-            let mem = ffi::llama_get_memory(self.ctx);
-            if !mem.is_null() {
-                ffi::llama_memory_clear(mem, true);
+
+        let mut hit = "none";
+        let mut reused = 0usize;
+        let mut save_ms = 0u128;
+        let mut restore_ms = 0u128;
+
+        let reuse = if self.cache_enabled {
+            self.cache.choose(tokens, &self.live)
+        } else {
+            Reuse::None
+        };
+
+        match reuse {
+            Reuse::None => {
+                self.clear_memory();
+            }
+            Reuse::Live { keep } => {
+                debug_assert_eq!(self.pos as usize, self.live.len());
+                hit = "live";
+                reused = keep;
+            }
+            Reuse::Snapshot { index, keep } => {
+                let restore_start = Instant::now();
+                self.clear_memory();
+                let (written, expected) = {
+                    let snap = self.cache.snapshot(index);
+                    let expected = snap.state.len();
+                    let written = unsafe {
+                        ffi::llama_state_seq_set_data_ext(
+                            self.ctx,
+                            snap.state.as_ptr(),
+                            expected,
+                            0,
+                            0,
+                        )
+                    };
+                    (written, expected)
+                };
+                restore_ms = restore_start.elapsed().as_millis();
+                if written > 0 && written == expected {
+                    hit = "snapshot";
+                    reused = keep;
+                    self.pos = keep as i32;
+                    self.live.extend_from_slice(&tokens[..keep]);
+                } else {
+                    log::info(&format!(
+                        "cache restore failed written={written} expected={expected}"
+                    ));
+                    self.clear_memory();
+                }
             }
         }
-        self.pos = 0;
 
-        let total = tokens.len();
-        let chunk_size = self.chunk_size.max(1);
-        for (idx, chunk) in tokens.chunks(chunk_size).enumerate() {
-            let is_last = (idx + 1) * chunk_size >= total;
-            self.decode_chunk(chunk, is_last)?;
+        let user_cp = if self.cache_enabled {
+            self.turn
+                .as_ref()
+                .and_then(|t| t.message_starts(tokens).ok())
+                .and_then(|starts| {
+                    starts
+                        .iter()
+                        .rev()
+                        .find(|(role, _)| role == "user")
+                        .map(|(_, pos)| *pos)
+                })
+                .filter(|&u| u > reused && u < tokens.len() && !self.cache.has(&tokens[..u]))
+        } else {
+            None
+        };
+
+        let mut decode_from = reused;
+        if let Some(u) = user_cp {
+            self.decode_range(&tokens[decode_from..u], false)?;
+            let save_start = Instant::now();
+            if let Some(snap) = self.capture_snapshot(&tokens[..u]) {
+                self.cache.insert_user(snap);
+            }
+            save_ms += save_start.elapsed().as_millis();
+            decode_from = u;
         }
-        Ok(())
+
+        self.decode_range(&tokens[decode_from..], true)?;
+
+        if self.cache_enabled && !self.cache.has(tokens) {
+            let save_start = Instant::now();
+            if let Some(snap) = self.capture_snapshot(tokens) {
+                self.cache.insert_end(snap);
+            }
+            save_ms += save_start.elapsed().as_millis();
+        }
+
+        log::info(&format!(
+            "cache hit={hit} reused={reused} save_ms={save_ms} restore_ms={restore_ms} bytes_total={}",
+            self.cache.total_bytes()
+        ));
+        Ok(reused)
+    }
+
+    fn set_prompt_cache(&mut self, enabled: bool) {
+        self.cache_enabled = enabled;
+    }
+
+    #[cfg(test)]
+    fn corrupt_prompt_cache(&mut self) {
+        self.cache.corrupt_all();
     }
 
     fn begin_turn(
@@ -407,6 +569,8 @@ impl Backend for RealBackend {
         self.chunk_size = 0;
         self.ctx_size = 0;
         self.pos = 0;
+        self.live.clear();
+        self.cache.clear();
         self.info = None;
     }
 }

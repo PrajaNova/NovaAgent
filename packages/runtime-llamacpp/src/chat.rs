@@ -121,7 +121,6 @@ impl NativeTurn {
         ParsedMsg::from_json(&raw)
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn message_starts(
         &self,
         tokens: &[TokenId],

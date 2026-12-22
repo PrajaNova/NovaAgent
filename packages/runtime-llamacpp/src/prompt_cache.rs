@@ -6,13 +6,11 @@ use crate::backend::TokenId;
 const MAX_USER_SNAPSHOTS: usize = 3;
 const END_SNAP_INDEX: usize = usize::MAX;
 
-#[cfg_attr(not(feature = "native"), allow(dead_code))]
 pub(crate) struct Snapshot {
     pub tokens: Vec<TokenId>,
     pub state: Vec<u8>,
 }
 
-#[cfg_attr(not(feature = "native"), allow(dead_code))]
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Reuse {
     None,
@@ -20,13 +18,11 @@ pub(crate) enum Reuse {
     Snapshot { index: usize, keep: usize },
 }
 
-#[cfg_attr(not(feature = "native"), allow(dead_code))]
 struct UserEntry {
     snap: Snapshot,
     last_used: Cell<u64>,
 }
 
-#[cfg_attr(not(feature = "native"), allow(dead_code))]
 pub(crate) struct PromptCache {
     user_snaps: VecDeque<UserEntry>,
     end_snap: Option<Snapshot>,

@@ -68,7 +68,7 @@ impl Backend for StubBackend {
         Err(LlmError::NotDownloaded)
     }
 
-    fn prefill(&mut self, _tokens: &[backend::TokenId]) -> Result<(), LlmError> {
+    fn prefill(&mut self, _tokens: &[backend::TokenId]) -> Result<usize, LlmError> {
         Err(LlmError::NotDownloaded)
     }
 
@@ -130,6 +130,7 @@ fn gen_err(message: impl Into<String>) -> LlmError {
 
 fn format_gen_line(
     prompt_tokens: usize,
+    reused: usize,
     prefill_ms: u128,
     out_tokens: u32,
     decode_ms: u128,
@@ -146,8 +147,16 @@ fn format_gen_line(
         out_tokens as f64 * 1000.0 / decode_ms as f64
     };
     format!(
-        "gen prompt_tokens={prompt_tokens} prefill_ms={prefill_ms} prefill_tok_s={prefill_tok_s:.1} out_tokens={out_tokens} decode_ms={decode_ms} decode_tok_s={decode_tok_s:.1} stop={stop}"
+        "gen prompt_tokens={prompt_tokens} reused={reused} prefill_ms={prefill_ms} prefill_tok_s={prefill_tok_s:.1} out_tokens={out_tokens} decode_ms={decode_ms} decode_tok_s={decode_tok_s:.1} stop={stop}"
     )
+}
+
+#[cfg(test)]
+#[derive(Default)]
+struct LastGenStats {
+    prompt_tokens: usize,
+    reused: usize,
+    line: String,
 }
 
 /// On-device inference runtime backed by llama.cpp (C API).
@@ -155,6 +164,8 @@ pub struct LlamaRuntime {
     backend: Mutex<Box<dyn Backend>>,
     cached_info: Mutex<Option<RuntimeInfo>>,
     cancel: Mutex<CancelState>,
+    #[cfg(test)]
+    last_stats: Mutex<LastGenStats>,
 }
 
 impl Default for LlamaRuntime {
@@ -177,7 +188,45 @@ impl LlamaRuntime {
             backend: Mutex::new(backend),
             cached_info: Mutex::new(None),
             cancel: Mutex::new(CancelState::default()),
+            #[cfg(test)]
+            last_stats: Mutex::new(LastGenStats::default()),
         }
+    }
+
+    pub fn set_prompt_cache(&self, enabled: bool) {
+        let mut backend = self.backend.lock().unwrap_or_else(|e| e.into_inner());
+        backend.set_prompt_cache(enabled);
+    }
+
+    #[cfg(test)]
+    fn corrupt_prompt_cache(&self) {
+        let mut backend = self.backend.lock().unwrap_or_else(|e| e.into_inner());
+        backend.corrupt_prompt_cache();
+    }
+
+    #[cfg(test)]
+    fn last_reused(&self) -> usize {
+        self.last_stats
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .reused
+    }
+
+    #[cfg(test)]
+    fn last_prompt_tokens(&self) -> usize {
+        self.last_stats
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .prompt_tokens
+    }
+
+    #[cfg(test)]
+    fn last_gen_line(&self) -> String {
+        self.last_stats
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .line
+            .clone()
     }
 
     fn is_cancelled(&self, gen_id: u64) -> bool {
@@ -264,7 +313,7 @@ impl ModelRuntime for LlamaRuntime {
     ) -> Result<(), LlmError> {
         let mut backend = self.backend.lock().unwrap_or_else(|e| e.into_inner());
         if !backend.is_loaded() {
-            log::info(&format_gen_line(0, 0, 0, 0, "error"));
+            log::info(&format_gen_line(0, 0, 0, 0, 0, "error"));
             return Err(LlmError::NotDownloaded);
         }
 
@@ -285,6 +334,7 @@ impl ModelRuntime for LlamaRuntime {
 
         let gen_start = Instant::now();
         let mut prompt_len = 0usize;
+        let mut reused = 0usize;
         let mut prefill_ms: u128 = 0;
         let mut decode_start: Option<Instant> = None;
         let mut generated: u32 = 0;
@@ -333,7 +383,7 @@ impl ModelRuntime for LlamaRuntime {
                 return Ok(());
             }
 
-            backend.prefill(&prompt_tokens)?;
+            reused = backend.prefill(&prompt_tokens)?;
             prefill_ms = gen_start.elapsed().as_millis();
             decode_start = Some(Instant::now());
 
@@ -447,13 +497,23 @@ impl ModelRuntime for LlamaRuntime {
         if result.is_err() {
             stop_reason = "error";
         }
-        log::info(&format_gen_line(
+        let gen_line = format_gen_line(
             prompt_len,
+            reused,
             prefill_ms,
             generated,
             decode_ms,
             stop_reason,
-        ));
+        );
+        #[cfg(test)]
+        {
+            *self.last_stats.lock().unwrap_or_else(|e| e.into_inner()) = LastGenStats {
+                prompt_tokens: prompt_len,
+                reused,
+                line: gen_line.clone(),
+            };
+        }
+        log::info(&gen_line);
         if let Some(raw) = raw_output {
             for line in log::chunk_for_log("reply", &raw) {
                 log::dbg(&line);
@@ -538,6 +598,7 @@ mod tests {
         cursor: usize,
         decode_calls: Arc<AtomicUsize>,
         prefill_calls: Arc<AtomicUsize>,
+        prefill_reused: usize,
         begin_turn_calls: Arc<AtomicUsize>,
         end_turn_calls: Arc<AtomicUsize>,
         freed: Arc<AtomicBool>,
@@ -563,6 +624,7 @@ mod tests {
                 cursor: 0,
                 decode_calls: Arc::new(AtomicUsize::new(0)),
                 prefill_calls: Arc::new(AtomicUsize::new(0)),
+                prefill_reused: 0,
                 begin_turn_calls: Arc::new(AtomicUsize::new(0)),
                 end_turn_calls: Arc::new(AtomicUsize::new(0)),
                 freed: Arc::new(AtomicBool::new(false)),
@@ -625,13 +687,13 @@ mod tests {
             Ok(self.prompt_tokens.clone())
         }
 
-        fn prefill(&mut self, _tokens: &[TokenId]) -> Result<(), LlmError> {
+        fn prefill(&mut self, _tokens: &[TokenId]) -> Result<usize, LlmError> {
             self.prefill_calls.fetch_add(1, Ordering::SeqCst);
             if let Some(next) = self.queued_runs.pop_front() {
                 self.pieces = next;
             }
             self.cursor = 0;
-            Ok(())
+            Ok(self.prefill_reused)
         }
 
         fn begin_turn(
@@ -1052,16 +1114,39 @@ mod tests {
     #[test]
     fn format_gen_line_matches_expected_output() {
         assert_eq!(
-            format_gen_line(120, 400, 50, 2000, "eos"),
-            "gen prompt_tokens=120 prefill_ms=400 prefill_tok_s=300.0 out_tokens=50 decode_ms=2000 decode_tok_s=25.0 stop=eos"
+            format_gen_line(120, 0, 400, 50, 2000, "eos"),
+            "gen prompt_tokens=120 reused=0 prefill_ms=400 prefill_tok_s=300.0 out_tokens=50 decode_ms=2000 decode_tok_s=25.0 stop=eos"
         );
         assert_eq!(
-            format_gen_line(15, 250, 7, 300, "stop_string"),
-            "gen prompt_tokens=15 prefill_ms=250 prefill_tok_s=60.0 out_tokens=7 decode_ms=300 decode_tok_s=23.3 stop=stop_string"
+            format_gen_line(15, 5, 250, 7, 300, "stop_string"),
+            "gen prompt_tokens=15 reused=5 prefill_ms=250 prefill_tok_s=60.0 out_tokens=7 decode_ms=300 decode_tok_s=23.3 stop=stop_string"
         );
         assert_eq!(
-            format_gen_line(10, 0, 5, 0, "cancelled"),
-            "gen prompt_tokens=10 prefill_ms=0 prefill_tok_s=0.0 out_tokens=5 decode_ms=0 decode_tok_s=0.0 stop=cancelled"
+            format_gen_line(10, 0, 0, 5, 0, "cancelled"),
+            "gen prompt_tokens=10 reused=0 prefill_ms=0 prefill_tok_s=0.0 out_tokens=5 decode_ms=0 decode_tok_s=0.0 stop=cancelled"
+        );
+    }
+
+    #[test]
+    fn gen_line_reports_reused() {
+        let fake = FakeBackend {
+            prefill_reused: 5,
+            ..Default::default()
+        };
+        let rt = LlamaRuntime::with_backend(Box::new(fake));
+        rt.load("model.gguf", load_opts(16, true)).unwrap();
+        rt.generate(
+            1,
+            &text_req("hi"),
+            gen_opts(4, vec![]),
+            Arc::new(CollectSink::new()),
+        )
+        .unwrap();
+        assert_eq!(rt.last_reused(), 5);
+        assert!(
+            rt.last_gen_line().contains("reused=5"),
+            "{}",
+            rt.last_gen_line()
         );
     }
 
@@ -1117,5 +1202,171 @@ mod tests {
         let body = &answer[start + "<tool_call>\n".len()..start + end];
         let parsed: serde_json::Value = serde_json::from_str(body).expect("wire JSON");
         assert_eq!(parsed["name"], "set_timer");
+    }
+
+    fn parse_timer_call(answer: &str) -> serde_json::Value {
+        let start = answer
+            .find("<tool_call>\n")
+            .unwrap_or_else(|| panic!("expected <tool_call> in reply: {answer:?}"));
+        let end = answer[start..]
+            .find("\n</tool_call>")
+            .unwrap_or_else(|| panic!("expected </tool_call> in reply: {answer:?}"));
+        let body = &answer[start + "<tool_call>\n".len()..start + end];
+        let parsed: serde_json::Value = serde_json::from_str(body).expect("wire JSON");
+        assert_eq!(parsed["name"], "set_timer", "reply={answer:?}");
+        parsed
+    }
+
+    fn assert_timer_60(answer: &str) {
+        let parsed = parse_timer_call(answer);
+        let secs = &parsed["arguments"]["seconds"];
+        assert!(
+            secs.as_i64() == Some(60) || secs.as_str() == Some("60"),
+            "expected seconds=60, got {parsed:?}"
+        );
+    }
+
+    fn timer_req() -> LlmRequest {
+        let mut req = text_req("Set a timer for 60 seconds.");
+        req.tools = vec![request_json::tests::set_timer_spec()];
+        req
+    }
+
+    #[test]
+    #[ignore = "requires NOVA_TEST_GGUF pointing to a local .gguf model"]
+    fn second_identical_request_reuses_prompt() {
+        let path = std::env::var("NOVA_TEST_GGUF")
+            .expect("set NOVA_TEST_GGUF to a local .gguf model path");
+        let rt = LlamaRuntime::new();
+        rt.load(&path, load_opts(2048, true))
+            .expect("load real model on CPU");
+
+        let req = timer_req();
+        let sink1 = Arc::new(CollectSink::new());
+        rt.generate(1, &req, gen_opts(256, vec![]), sink1.clone())
+            .expect("first generate");
+        assert_eq!(rt.last_reused(), 0);
+        assert_timer_60(&sink1.joined());
+
+        let sink2 = Arc::new(CollectSink::new());
+        rt.generate(2, &req, gen_opts(256, vec![]), sink2.clone())
+            .expect("second generate");
+        assert!(
+            rt.last_reused() > 0,
+            "expected reused > 0 on second identical request, got {}",
+            rt.last_reused()
+        );
+        assert_timer_60(&sink2.joined());
+    }
+
+    #[test]
+    #[ignore = "requires NOVA_TEST_GGUF pointing to a local .gguf model"]
+    fn tool_round_reuses_previous_prompt() {
+        let path = std::env::var("NOVA_TEST_GGUF")
+            .expect("set NOVA_TEST_GGUF to a local .gguf model path");
+        let rt = LlamaRuntime::new();
+        rt.load(&path, load_opts(2048, true))
+            .expect("load real model on CPU");
+
+        let req_a = timer_req();
+        let sink_a = Arc::new(CollectSink::new());
+        rt.generate(1, &req_a, gen_opts(256, vec![]), sink_a.clone())
+            .expect("generate A");
+        let prompt_a = rt.last_prompt_tokens();
+
+        let mut req_b = req_a.clone();
+        req_b.history = vec![
+            nova_types::LlmTurn {
+                role: nova_types::LlmRole::User,
+                text: req_a.user.clone(),
+                tool: None,
+            },
+            nova_types::LlmTurn {
+                role: nova_types::LlmRole::Model,
+                text: wire::call_to_wire("set_timer", r#"{"seconds":60}"#).unwrap(),
+                tool: None,
+            },
+        ];
+        req_b.user = "Timer set for 1 min".into();
+        req_b.user_tool = Some("set_timer".into());
+
+        let sink_b = Arc::new(CollectSink::new());
+        rt.generate(2, &req_b, gen_opts(256, vec![]), sink_b.clone())
+            .expect("generate B with cache");
+        let reused_b = rt.last_reused();
+        let reply_b = sink_b.joined();
+        assert!(
+            reused_b >= prompt_a / 2,
+            "expected reused_b ({reused_b}) >= prompt_a / 2 ({})",
+            prompt_a / 2
+        );
+        assert!(
+            !reply_b.contains("<tool_call>"),
+            "expected no tool call in cached B reply: {reply_b:?}"
+        );
+        assert!(!reply_b.trim().is_empty(), "expected non-empty B reply");
+
+        rt.set_prompt_cache(false);
+        let sink_b_nocache = Arc::new(CollectSink::new());
+        rt.generate(3, &req_b, gen_opts(256, vec![]), sink_b_nocache.clone())
+            .expect("generate B without cache");
+        assert_eq!(rt.last_reused(), 0);
+        let reply_b_nocache = sink_b_nocache.joined();
+        assert!(
+            !reply_b_nocache.contains("<tool_call>"),
+            "expected no tool call in uncached B reply: {reply_b_nocache:?}"
+        );
+        assert!(
+            !reply_b_nocache.trim().is_empty(),
+            "expected non-empty uncached B reply"
+        );
+    }
+
+    #[test]
+    #[ignore = "requires NOVA_TEST_GGUF pointing to a local .gguf model"]
+    fn failed_restore_falls_back_to_full_prefill() {
+        let path = std::env::var("NOVA_TEST_GGUF")
+            .expect("set NOVA_TEST_GGUF to a local .gguf model path");
+        let rt = LlamaRuntime::new();
+        rt.load(&path, load_opts(2048, true))
+            .expect("load real model on CPU");
+
+        let req = timer_req();
+        let sink1 = Arc::new(CollectSink::new());
+        rt.generate(1, &req, gen_opts(256, vec![]), sink1.clone())
+            .expect("first generate");
+        assert_timer_60(&sink1.joined());
+
+        rt.corrupt_prompt_cache();
+
+        let sink2 = Arc::new(CollectSink::new());
+        rt.generate(2, &req, gen_opts(256, vec![]), sink2.clone())
+            .expect("second generate after corruption");
+        assert_eq!(rt.last_reused(), 0);
+        assert_timer_60(&sink2.joined());
+    }
+
+    #[test]
+    #[ignore = "requires NOVA_TEST_GGUF pointing to a local .gguf model"]
+    fn cache_is_dropped_on_load_and_free() {
+        let path = std::env::var("NOVA_TEST_GGUF")
+            .expect("set NOVA_TEST_GGUF to a local .gguf model path");
+        let rt = LlamaRuntime::new();
+        rt.load(&path, load_opts(2048, true))
+            .expect("load real model on CPU");
+
+        let req = timer_req();
+        rt.generate(1, &req, gen_opts(256, vec![]), Arc::new(CollectSink::new()))
+            .expect("first generate");
+
+        rt.unload();
+        rt.load(&path, load_opts(2048, true))
+            .expect("reload real model on CPU");
+
+        let sink2 = Arc::new(CollectSink::new());
+        rt.generate(2, &req, gen_opts(256, vec![]), sink2.clone())
+            .expect("generate after reload");
+        assert_eq!(rt.last_reused(), 0);
+        assert_timer_60(&sink2.joined());
     }
 }
