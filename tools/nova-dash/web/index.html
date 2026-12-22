@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Nova Dash</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-dot" aria-hidden="true"></span>
+      <h1>Nova Dash</h1>
+      <span class="brand-sub">NovaAgent</span>
+    </div>
+
+    <div id="conn-pill" class="conn-pill conn-red">
+      <span class="conn-dot"></span>
+      <span id="conn-text">No device</span>
+    </div>
+
+    <div class="metrics">
+      <div class="metric">
+        <span class="metric-label">PSS</span>
+        <span id="metric-pss" class="metric-val">—</span>
+        <svg id="spark-pss" class="spark" viewBox="0 0 80 20" width="80" height="20" aria-hidden="true"></svg>
+      </div>
+      <div class="metric">
+        <span class="metric-label">Temp</span>
+        <span id="metric-temp" class="metric-val">—</span>
+        <svg id="spark-temp" class="spark" viewBox="0 0 80 20" width="80" height="20" aria-hidden="true"></svg>
+      </div>
+      <div class="metric">
+        <span class="metric-label">Thermal</span>
+        <span id="metric-thermal" class="metric-val">—</span>
+      </div>
+    </div>
+
+    <div class="topbar-actions">
+      <span id="import-status" class="import-status" aria-live="polite"></span>
+      <button id="btn-import" class="btn" type="button">Import from phone</button>
+      <button id="btn-pause" class="btn btn-toggle" type="button" aria-pressed="false">Pause live</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <aside class="panel panel-left">
+      <div class="panel-head">
+        <span class="panel-title">Turns</span>
+        <span id="turns-count" class="muted">0</span>
+      </div>
+      <div class="filters">
+        <input id="filter-q" class="input" type="search" placeholder="Search input, reply, model…">
+        <div class="filter-row">
+          <select id="filter-source" class="select" aria-label="Source filter">
+            <option value="">All sources</option>
+            <option value="brain">brain</option>
+            <option value="voice">voice</option>
+            <option value="bubble">bubble</option>
+            <option value="task">task</option>
+            <option value="local">local</option>
+          </select>
+          <select id="filter-status" class="select" aria-label="Status filter">
+            <option value="">All status</option>
+            <option value="running">running</option>
+            <option value="ok">ok</option>
+            <option value="failed">failed</option>
+            <option value="cancelled">cancelled</option>
+          </select>
+        </div>
+      </div>
+      <div id="turns-list" class="turns-list" role="list"></div>
+    </aside>
+
+    <section class="panel panel-center">
+      <div id="detail-empty" class="empty">Select a turn or run one on the phone.</div>
+      <div id="detail-content" class="detail-content hidden">
+        <div class="detail-header">
+          <div class="detail-meta">
+            <span id="detail-status" class="badge"></span>
+            <span id="detail-source" class="chip"></span>
+            <span id="detail-tainted" class="badge badge-warn hidden">tainted</span>
+            <span id="detail-origin" class="chip chip-muted"></span>
+            <span id="detail-model" class="muted mono"></span>
+            <span id="detail-duration" class="muted mono"></span>
+            <span id="detail-turn-id" class="muted mono"></span>
+          </div>
+          <div class="detail-io">
+            <div class="io-block">
+              <div class="io-label">Input</div>
+              <pre id="detail-input" class="io-text"></pre>
+            </div>
+            <div class="io-block">
+              <div class="io-label">Reply</div>
+              <pre id="detail-output" class="io-text"></pre>
+            </div>
+            <div id="detail-error-block" class="io-block io-error hidden">
+              <div class="io-label">Error</div>
+              <pre id="detail-error" class="io-text"></pre>
+            </div>
+          </div>
+        </div>
+        <div class="waterfall-head">
+          <span class="panel-title">Waterfall</span>
+          <span id="waterfall-legend" class="legend">
+            <span class="legend-item"><i class="sw sw-llm"></i>llm</span>
+            <span class="legend-item"><i class="sw sw-tool"></i>tool</span>
+            <span class="legend-item"><i class="sw sw-screen"></i>screen</span>
+            <span class="legend-item"><i class="sw sw-note"></i>note</span>
+          </span>
+        </div>
+        <div id="waterfall" class="waterfall"></div>
+      </div>
+    </section>
+
+    <aside class="panel panel-right">
+      <div class="tabs" role="tablist">
+        <button id="tab-log" class="tab active" type="button" role="tab" aria-selected="true">Log</button>
+        <button id="tab-stats" class="tab" type="button" role="tab" aria-selected="false">Stats</button>
+      </div>
+
+      <div id="pane-log" class="tab-pane">
+        <div class="log-controls">
+          <div id="tag-chips" class="tag-chips"></div>
+          <div class="filter-row">
+            <input id="log-filter" class="input" type="search" placeholder="Filter logcat…">
+            <button id="btn-log-pause" class="btn btn-sm" type="button" aria-pressed="false">Pause</button>
+            <button id="btn-log-scroll" class="btn btn-sm active" type="button" aria-pressed="true">Auto</button>
+          </div>
+        </div>
+        <div id="log-list" class="log-list mono"></div>
+      </div>
+
+      <div id="pane-stats" class="tab-pane hidden">
+        <div id="stats-content" class="stats-content"></div>
+      </div>
+    </aside>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>

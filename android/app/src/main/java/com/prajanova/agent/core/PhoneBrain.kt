@@ -21,6 +21,7 @@ import uniffi.nova_ffi.LlmOptions as FfiLlmOptions
 import uniffi.nova_ffi.PhoneHost as FfiPhoneHost
 import uniffi.nova_ffi.ToolOutcome as FfiToolOutcome
 import uniffi.nova_ffi.ToolResult as FfiToolResult
+import uniffi.nova_ffi.TracesStore
 import uniffi.nova_ffi.TurnAction as FfiTurnAction
 import uniffi.nova_ffi.TurnBrain as RustTurnBrain
 import uniffi.nova_ffi.TurnConfig as FfiTurnConfig
@@ -58,6 +59,7 @@ class PhoneBrain(
     private val source: FfiTurnSource = FfiTurnSource.BRAIN,
     private val hostedConfig: suspend () -> FfiHostedConfig? = { null },
     private val frontPackage: () -> String? = { null },
+    private val traces: TracesStore? = null,
 ) : PhoneTurns {
     private val rustBrain = RustTurnBrain()
 
@@ -187,7 +189,7 @@ class PhoneBrain(
             {
                 RustSync.withThread(sync) {
                     try {
-                        rustBrain.runTurn(turnId, input, ffiHistory, config, host, slot.rustSlot, activeHosted, effectiveSource, listener, handle)
+                        rustBrain.runTurn(turnId, input, ffiHistory, config, host, slot.rustSlot, activeHosted, effectiveSource, listener, handle, traces)
                     } finally {
                         events.close()
                     }

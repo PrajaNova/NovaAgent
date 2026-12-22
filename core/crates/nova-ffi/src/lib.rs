@@ -1388,22 +1388,88 @@ impl TurnBrain {
         source: TurnSource,
         listener: Arc<dyn TurnListener>,
         handle: Arc<TurnHandle>,
+        traces: Option<Arc<TracesStore>>,
     ) {
+        use nova_brain::turn::PhoneHost as _;
+
         let host_adapter = HostAdapter(host);
         let listener_adapter: Arc<dyn nova_brain::turn::TurnListener> =
             Arc::new(ListenerAdapter(listener));
         let mut brain_config: nova_brain::turn::TurnConfig = config.into();
         brain_config.source = source.into();
-        if let Some(cfg) = hosted.filter(|_| nova_policy::may_use_hosted(source.into())) {
+        let hosted_cfg = hosted.filter(|_| nova_policy::may_use_hosted(source.into()));
+        let history_turns: Vec<nova_types::ChatTurn> =
+            history.into_iter().map(Into::into).collect();
+
+        let Some(store) = traces else {
+            if let Some(cfg) = hosted_cfg {
+                let llm = HostedLlmEngine::new(cfg.into(), Arc::clone(&handle.cancel));
+                self.inner.run_turn(
+                    turn_id,
+                    input,
+                    history_turns,
+                    brain_config,
+                    &host_adapter,
+                    &llm,
+                    listener_adapter,
+                    Arc::clone(&handle.cancel),
+                );
+            } else {
+                let llm = nova_brain::llm::SlotLlmEngine::new(
+                    Arc::clone(&slot.inner),
+                    Arc::clone(&handle.cancel),
+                );
+                self.inner.run_turn(
+                    turn_id,
+                    input,
+                    history_turns,
+                    brain_config,
+                    &host_adapter,
+                    &llm,
+                    listener_adapter,
+                    Arc::clone(&handle.cancel),
+                );
+            }
+            return;
+        };
+
+        let model_name = match &hosted_cfg {
+            Some(cfg) => cfg.model.clone(),
+            None => host_adapter.model_id(),
+        };
+        let src_name = trace::source_name(source);
+        let live = store.live_port.map(live::Live::new);
+        let rec = Arc::new(trace::Recorder::start(
+            turn_id,
+            src_name,
+            &model_name,
+            &input,
+            store.text_cap,
+            live,
+        ));
+        let tracing_host = trace::TracingHost {
+            inner: &host_adapter,
+            rec: &rec,
+        };
+        let tracing_listener: Arc<dyn nova_brain::turn::TurnListener> =
+            Arc::new(trace::TracingListener {
+                inner: listener_adapter,
+                rec: Arc::clone(&rec),
+            });
+        if let Some(cfg) = hosted_cfg {
             let llm = HostedLlmEngine::new(cfg.into(), Arc::clone(&handle.cancel));
+            let tracing_llm = trace::TracingLlm {
+                inner: &llm,
+                rec: Arc::clone(&rec),
+            };
             self.inner.run_turn(
                 turn_id,
-                input,
-                history.into_iter().map(Into::into).collect(),
+                input.clone(),
+                history_turns,
                 brain_config,
-                &host_adapter,
-                &llm,
-                listener_adapter,
+                &tracing_host,
+                &tracing_llm,
+                tracing_listener,
                 Arc::clone(&handle.cancel),
             );
         } else {
@@ -1411,17 +1477,27 @@ impl TurnBrain {
                 Arc::clone(&slot.inner),
                 Arc::clone(&handle.cancel),
             );
+            let tracing_llm = trace::TracingLlm {
+                inner: &llm,
+                rec: Arc::clone(&rec),
+            };
             self.inner.run_turn(
                 turn_id,
-                input,
-                history.into_iter().map(Into::into).collect(),
+                input.clone(),
+                history_turns,
                 brain_config,
-                &host_adapter,
-                &llm,
-                listener_adapter,
+                &tracing_host,
+                &tracing_llm,
+                tracing_listener,
                 Arc::clone(&handle.cancel),
             );
         }
+        let cancelled = handle.cancel.load(Ordering::Acquire);
+        let (record, spans) = rec.finish(turn_id, src_name, &model_name, &input, cancelled);
+        let trace_id = trace::save_with(&record, &spans, turn_id, &host_adapter, |t, s| {
+            store.inner.insert(t, s)
+        });
+        rec.emit_turn_end(&record, trace_id);
     }
 }
 
@@ -1851,5 +1927,44 @@ impl ChatsStore {
     }
 }
 
+#[derive(uniffi::Object)]
+pub struct TracesStore {
+    inner: nova_store::TracesStore,
+    text_cap: usize,
+    live_port: Option<u16>,
+}
+
+#[uniffi::export]
+impl TracesStore {
+    #[uniffi::constructor]
+    pub fn open(
+        path: String,
+        text_cap: u32,
+        live_port: Option<u16>,
+    ) -> Result<Arc<Self>, FfiStoreError> {
+        let cap = text_cap as usize;
+        Ok(Arc::new(Self {
+            inner: nova_store::TracesStore::open(path, cap)?,
+            text_cap: cap,
+            live_port,
+        }))
+    }
+
+    #[uniffi::constructor]
+    pub fn open_in_memory(
+        text_cap: u32,
+        live_port: Option<u16>,
+    ) -> Result<Arc<Self>, FfiStoreError> {
+        let cap = text_cap as usize;
+        Ok(Arc::new(Self {
+            inner: nova_store::TracesStore::open_in_memory(cap)?,
+            text_cap: cap,
+            live_port,
+        }))
+    }
+}
+
+mod live;
 mod net;
+mod trace;
 pub use net::*;
