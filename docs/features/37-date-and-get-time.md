@@ -134,3 +134,4 @@ Status: **built** (2026-12-22; phone test: pending). Branch: `date-get-time` (fr
 - Task 3 also updated `plain_chat_makes_one_model_call` and `tool_turn_searches_then_calls` in `packages/nova-brain/src/turn/mod.rs` to expect `["search_tools", "get_time"]` on the first round.
 - `scripts/build-core-android.sh` printed pre-existing warnings (`rust-objcopy` missing `libLLVM.dylib` and unused `runtime-fake` dependency in `nova-ffi/Cargo.toml`) and exited 0.
 - `scripts/check-kotlin-imports.sh` failed identically to `main` (same 3 `BubbleController.kt` imports).
+- Follow-up (phone finding): added `GetTime.kt` (`core = true`, `CoreHolder.spec("get_time")`, host fallback format matching `prompts::format_time`) to `ALL_TOOLS` right after `SearchTools`; updated `AllToolsTest.kt` (`everyRustToolSpecIsInAllTools` against `CoreHolder.allToolSpecs()`, and added `"get_time"` to `theAlwaysOfferedToolsAreCore`) and `ToolRegistryTest.kt` (41 → 42).
