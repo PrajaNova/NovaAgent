@@ -22,7 +22,7 @@ Goal: Gemma 4 E2B operating the apps on the phone.
 | 41 | [NovaAgent for macOS (SwiftUI on the Rust core)](41-mac-app.md) | **built** (Mac test pending) | native Mac app sharing the Rust core, policy, and stores |
 | 42 | [Faster turns (stable tool list, saved prompt memory, model stays loaded)](42-faster-turns.md) | **built, phone-tested** (round 2 still slow) | cut prefill waits; keep prompt cache on disk and model loaded while bubble is on |
 | 43 | [Reply stats in chat](43-reply-stats.md) | **built, phone-tested** | shows tokens, tok/s, and llama.cpp time under each on-device reply |
-| 44 | [A fast round after `search_tools`](44-fast-round-two.md) | **built** | result-line fixes and `skill_read` scoping; callable modes failed held-out gate so `Shown` is kept |
+| 44 | [A fast round after `search_tools`](44-fast-round-two.md) | **built, phone-tested** (fast mode off) | result-line fixes and `skill_read` scoping; callable modes failed held-out gate so `Shown` is kept |
 | 11 | [Action gate and untrusted tags](11-risk-gate-and-untrusted-tags.md) | partly built | before the loop is used for real |
 | 18 | [Hand back to the user](18-hand-back-to-user.md) | with 03 | logins, OTPs, payments |
 | 21 | [Tool-loop limits](21-tool-loop-limits.md) | one item, with 03 | end with an answer |

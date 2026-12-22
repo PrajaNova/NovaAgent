@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-Status: **built** (2026-12-23), phone test: pending. Branch: `fast-round2` (from `main` at `bc85116`), worktree `../NovaAgent-fast-round2`. Builder: `agy`. Claude reviews, builds and tests on the phone (AGENTS.md).
+Status: **built, phone-tested** (2026-12-23); `FoundToolsMode::Shown` kept: the callable modes failed the held-out gate. Branch: `fast-round2` (from `main` at `bc85116`), worktree `../NovaAgent-fast-round2`. Builder: `agy`. Claude reviews, builds and tests on the phone (AGENTS.md).
 
 **Goal:** A request that needs `search_tools` ("turn on the torch") takes about 38 s on the S22. About 20 s of that is round 2: `search_tools` adds the found tools to `<tools>`, which is the start of the prompt, so the whole prompt (~1200–1400 tokens) is read again. Feature 42 built the fix: `<tools>` stays `[search_tools, get_time]`, found tools go into `callable_tools` (in the grammar but not printed), and the round after a search may only call those (`FoundToolsMode::CallableLazy` / `CallableRequired`). It cut round-2 prefill about 8× on the Mac (3.6 s → 0.46 s), but lost on quality, so `main` keeps `FoundToolsMode::Shown`:
 
@@ -602,3 +602,17 @@ Real spec parameter notes (used without changing expected tools):
   - `LLAMA_CPP_DIR=$HOME/bench-llamacpp/llama.cpp NOVA_TEST_GGUF=$HOME/bench-llamacpp/models/qwen35-2b-q40.gguf NOVA_GGUF=$HOME/bench-llamacpp/models/qwen35-2b-q40.gguf cargo test -p runtime-llamacpp --features native --lib -- --ignored --test-threads=1`: PASS (18 passed, 43.93s)
   - `LLAMA_CPP_DIR=$HOME/bench-llamacpp/llama.cpp scripts/build-core-android.sh`: PASS
   - `cd apps/android && ./gradlew :app:assembleDebug`: PASS
+
+### Phone test (Claude, S22, 2026-12-23 07:30–07:33, `FoundToolsMode::Shown`)
+
+Silent requests, each in a new chat. Only the new result wording is active (tools before skills, skill line wording, `open_app`/`use_app` descriptions); the enum lists in `format_tool_line` show only in the callable modes.
+
+| Request | Total | Result |
+|---|---|---|
+| turn on the torch | 51.8 s | ✓ `flashlight` on (prefill ran at ~50 tok/s this morning, against ~69 last night, so not comparable with feature 42's 38 s) |
+| turn off the torch | 17.1 s | ✓ `flashlight` off (camera log 07:32:17) |
+| open the calculator | 3.0 s / 5.1 s | ✗ "already open" with no call; on a retry it called `get_time` and gave the time |
+| what is the capital of France | 0.8 s | ✓ "Paris", no tool |
+
+- The calculator miss predates this branch: on `main` and here alike, `search_tools::search("calculator", all_specs(), &[])` returns "No tool matches", because search knows nothing about installed app names. Only queries containing "open" or "app" find `open_app`.
+- **Decision:** merge with `FoundToolsMode::Shown`. The callable modes stay in the code, off, with the harness for future models.
