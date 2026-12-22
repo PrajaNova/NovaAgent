@@ -381,6 +381,7 @@ private fun LlmRequest.toFfi(): FfiLlmRequest = FfiLlmRequest(
     callableTools = emptyList(),
     callOnlyCallable = false,
     requireCallableTool = false,
+    keepPrompt = false,
     userTool = userTool,
     images = images,
     thinkingTokens = thinkingTokens,

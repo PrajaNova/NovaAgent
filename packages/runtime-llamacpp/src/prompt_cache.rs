@@ -23,6 +23,7 @@ struct UserEntry {
     snap: Snapshot,
     last_used: Cell<u64>,
     from_disk: bool,
+    keep_prompt: bool,
 }
 
 pub(crate) struct PromptCache {
@@ -105,12 +106,20 @@ impl PromptCache {
     }
 
     fn evict_lru_user(&mut self) -> bool {
-        let Some((pos, _)) = self
+        let pos = self
             .user_snaps
             .iter()
             .enumerate()
+            .filter(|(_, e)| !e.keep_prompt)
             .min_by_key(|(_, e)| e.last_used.get())
-        else {
+            .or_else(|| {
+                self.user_snaps
+                    .iter()
+                    .enumerate()
+                    .min_by_key(|(_, e)| e.last_used.get())
+            })
+            .map(|(i, _)| i);
+        let Some(pos) = pos else {
             return false;
         };
         self.user_snaps.remove(pos);
@@ -130,15 +139,26 @@ impl PromptCache {
         }
     }
 
+    fn clear_keep_prompt(&mut self) {
+        for entry in &mut self.user_snaps {
+            entry.keep_prompt = false;
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn insert_user(&mut self, snap: Snapshot) {
-        self.insert_user_inner(snap, false);
+        self.insert_user_inner(snap, false, false);
+    }
+
+    pub(crate) fn insert_user_with_keep(&mut self, snap: Snapshot, keep_prompt: bool) {
+        self.insert_user_inner(snap, false, keep_prompt);
     }
 
     pub(crate) fn insert_user_from_disk(&mut self, snap: Snapshot) {
-        self.insert_user_inner(snap, true);
+        self.insert_user_inner(snap, true, true);
     }
 
-    fn insert_user_inner(&mut self, snap: Snapshot, from_disk: bool) {
+    fn insert_user_inner(&mut self, snap: Snapshot, from_disk: bool, keep_prompt: bool) {
         if snap.tokens.is_empty() || snap.state.len() > self.max_bytes {
             return;
         }
@@ -150,17 +170,33 @@ impl PromptCache {
         {
             self.end_snap = None;
         }
+        if keep_prompt {
+            self.clear_keep_prompt();
+        }
         let stamp = self.tick();
         self.user_snaps.push_back(UserEntry {
             snap,
             last_used: Cell::new(stamp),
             from_disk,
+            keep_prompt,
         });
         self.enforce_limits();
     }
 
-    pub(crate) fn newest_user(&self) -> Option<&Snapshot> {
-        self.user_snaps.back().map(|e| &e.snap)
+    pub(crate) fn mark_keep_by_tokens(&mut self, tokens: &[TokenId]) -> bool {
+        let Some(pos) = self.user_snaps.iter().position(|e| e.snap.tokens == tokens) else {
+            return false;
+        };
+        self.clear_keep_prompt();
+        self.user_snaps[pos].keep_prompt = true;
+        true
+    }
+
+    pub(crate) fn user_by_tokens(&self, tokens: &[TokenId]) -> Option<&Snapshot> {
+        self.user_snaps
+            .iter()
+            .find(|e| e.snap.tokens == tokens)
+            .map(|e| &e.snap)
     }
 
     pub(crate) fn is_from_disk(&self, index: usize) -> bool {
@@ -333,5 +369,28 @@ mod tests {
         assert!(!cache.has(&[2]));
         assert!(cache.has(&[3]));
         assert!(cache.has(&[4]));
+    }
+
+    #[test]
+    fn eviction_keeps_latest_keep_prompt_snapshot() {
+        let mut cache = PromptCache::new(1024);
+        cache.insert_user_with_keep(snap(&[1], 4), true);
+        cache.insert_user_with_keep(snap(&[2], 4), false);
+        cache.insert_user_with_keep(snap(&[3], 4), false);
+        cache.insert_user_with_keep(snap(&[4], 4), false);
+        assert!(cache.has(&[1]), "keep_prompt snapshot [1] must survive");
+        assert!(
+            !cache.has(&[2]),
+            "oldest non-keep_prompt [2] must be evicted"
+        );
+        assert!(cache.has(&[3]));
+        assert!(cache.has(&[4]));
+
+        // A newer keep_prompt snapshot replaces protection from [1].
+        cache.insert_user_with_keep(snap(&[5], 4), true);
+        assert!(!cache.has(&[1]), "older keep_prompt [1] may now be evicted");
+        assert!(cache.has(&[3]));
+        assert!(cache.has(&[4]));
+        assert!(cache.has(&[5]));
     }
 }

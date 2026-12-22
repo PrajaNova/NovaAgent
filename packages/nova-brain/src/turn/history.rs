@@ -234,6 +234,7 @@ mod tests {
             callable_tools: vec![],
             call_only_callable: false,
             require_callable_tool: false,
+            keep_prompt: false,
             user_tool: None,
             images: vec![],
             thinking_tokens: 0,

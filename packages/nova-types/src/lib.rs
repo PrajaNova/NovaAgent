@@ -108,6 +108,8 @@ pub struct LlmRequest {
     pub call_only_callable: bool,
     #[serde(default)]
     pub require_callable_tool: bool,
+    #[serde(default)]
+    pub keep_prompt: bool,
     pub user_tool: Option<String>,
     pub images: Vec<String>,
     pub thinking_tokens: i32,

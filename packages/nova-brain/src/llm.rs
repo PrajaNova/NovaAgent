@@ -912,6 +912,7 @@ mod tests {
             callable_tools: Vec::new(),
             call_only_callable: false,
             require_callable_tool: false,
+            keep_prompt: false,
             user_tool: None,
             images: images.into_iter().map(str::to_string).collect(),
             thinking_tokens: 0,

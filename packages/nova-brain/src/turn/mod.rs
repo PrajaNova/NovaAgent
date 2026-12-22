@@ -1511,6 +1511,7 @@ mod tests {
             callable_tools: Vec::new(),
             call_only_callable: false,
             require_callable_tool: false,
+            keep_prompt: false,
             user_tool: None,
             images: Vec::new(),
             thinking_tokens: 0,
@@ -1858,6 +1859,39 @@ mod tests {
     }
 
     #[test]
+    fn first_request_only_sets_keep_prompt() {
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc("search_tools", r#"{"query":"timer"}"#)]),
+            Ok(vec![tc("set_timer", r#"{"seconds":"60"}"#)]),
+            Ok(vec!["Timer set for 1 minute.".into()]),
+        ]);
+        let host = FakeHost::new(vec![ToolResult {
+            text: "Timer set".into(),
+            is_error: false,
+            ..Default::default()
+        }]);
+        let listener = Arc::new(CollectListener::default());
+
+        brain.run_turn(
+            1,
+            "set a timer for 1 minute".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let reqs = llm.requests.lock().unwrap();
+        assert_eq!(reqs.len(), 3);
+        assert!(reqs[0].keep_prompt, "round 1 must set keep_prompt");
+        assert!(!reqs[1].keep_prompt, "round 2 must not set keep_prompt");
+        assert!(!reqs[2].keep_prompt, "round 3 must not set keep_prompt");
+    }
+
+    #[test]
     fn uncalled_unknown_tool_still_refused() {
         let brain = TurnBrain::new();
         let llm = ScriptedLlm::new(vec![
@@ -1969,6 +2003,7 @@ mod tests {
             callable_tools: Vec::new(),
             call_only_callable: false,
             require_callable_tool: false,
+            keep_prompt: false,
             user_tool: None,
             images: Vec::new(),
             thinking_tokens: 0,

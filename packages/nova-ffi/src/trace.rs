@@ -705,6 +705,7 @@ mod tests {
             callable_tools: Vec::new(),
             call_only_callable: false,
             require_callable_tool: false,
+            keep_prompt: false,
             user_tool: None,
             images: Vec::new(),
             thinking_tokens: 0,

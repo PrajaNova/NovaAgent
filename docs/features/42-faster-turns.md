@@ -321,5 +321,16 @@ On the S22, the disk file held the newest user snapshot. After a tool turn that 
 - **Why:** `call_only_callable` eliminated the `search_tools` loop completely (0 re-calls across all 72 runs), and `required` fixed `phone_call` prose replies (`1/3 → 3/3` tool). However, `format_tool_line` does not list allowed enum values, so the 2B guessed wrong values for `flashlight` (`"true"` instead of `"on"`), `volume` (`"volume_set"` level 50 instead of `"volume_down"`), and `brightness` (`"set_brightness"` instead of `"brightness_up"`/`"brightness_set"`), and without full tool definitions it also preferred `use_app` over `open_app` (0/3) and `skill_read` on `volume`/`brightness`/`message`.
 - **Action taken:** Kept `FOUND_TOOLS_CALL_MODE = FoundToolsMode::Shown`.
 
+### Task 4b: Save the first round's snapshot to disk
+- Added `#[serde(default)] pub keep_prompt: bool` to `nova_types::LlmRequest`, mirrored it in `nova-ffi`, and initialized `keep_prompt: false` at all other construction sites (`ModelSlot.kt` included).
+- `build_request` in `packages/nova-brain/src/turn/loop_.rs` sets `keep_prompt: true` only when `state.exchange.is_empty()` (round 1).
+- `PromptCache` tracks `keep_prompt: bool` on each `UserEntry` (snapshots loaded from disk are marked `keep_prompt: true`; saving or marking a newer `keep_prompt` snapshot clears the flag on older entries). `evict_lru_user` evicts the least-recently-used non-`keep_prompt` entry first, falling back to any entry only if all are protected (e.g., byte cap).
+- `Backend::prefill` takes `keep_prompt: bool`; `RealBackend` tracks `disk_keep_tokens` (set on a `keep_prompt` request to the newly saved user snapshot, or else the existing user snapshot matching `last_user_pos`, or else the restored user snapshot; cleared on failed disk restore and `free`). `save_disk_cache` writes only `disk_keep_tokens`, never `newest_user()`, so non-`keep_prompt` rounds never overwrite the disk snapshot.
+- `timer_req()` in `runtime-llamacpp` sets `keep_prompt: true` (and `req_b` in `tool_round_reuses_previous_prompt` sets `keep_prompt: false`) so existing Task 4 disk tests still behave as real round-1 requests.
+- Verified test-first: `first_request_only_sets_keep_prompt`, `eviction_keeps_latest_keep_prompt_snapshot`, and `disk_keeps_first_round_snapshot` all failed before the implementation (the native test reproduced `disk cache read=ok tokens=455` followed by `reused=0` on `req_c`), and passed after.
+- Checks: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, native `clippy` (`--features native --all-targets -- -D warnings`), native ignored `--lib` tests (`17 passed; 0 failed`), `scripts/build-core-android.sh`, and `./gradlew :app:assembleDebug` all passed. `scripts/check-kotlin-imports.sh` reported only the 3 pre-existing `BubbleController.kt` lines.
+- Note: `packages/runtime-llamacpp/src/lib.rs` `#[ignore]` integration test `tests/round2_quality.rs` was not re-run (unchanged benchmark harness).
+
+
 
 
