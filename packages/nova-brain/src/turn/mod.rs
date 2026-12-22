@@ -271,6 +271,7 @@ mod tests {
         step_results: Mutex<VecDeque<ToolResult>>,
         step_calls: Mutex<Vec<(ToolCall, bool)>>,
         after_turns: Mutex<Vec<String>>,
+        facts: String,
     }
 
     impl FakeHost {
@@ -279,6 +280,7 @@ mod tests {
                 step_results: Mutex::new(results.into()),
                 step_calls: Mutex::new(Vec::new()),
                 after_turns: Mutex::new(Vec::new()),
+                facts: String::new(),
             }
         }
     }
@@ -303,7 +305,7 @@ mod tests {
             _max_facts_chars: i32,
         ) -> KnownContext {
             KnownContext {
-                facts: String::new(),
+                facts: self.facts.clone(),
                 summary: String::new(),
                 unsummarised: history,
             }
@@ -1416,7 +1418,7 @@ mod tests {
                 matches!(cfg.source, TurnSource::Voice | TurnSource::Bubble),
             )),
             history: Vec::new(),
-            user: prompts::user_with_context(now, &known.facts, ""),
+            user: prompts::user_with_time(now, ""),
             max_tokens: cfg.max_tokens,
             stop: Vec::new(),
             temperature: 0.7,
@@ -1507,7 +1509,8 @@ mod tests {
             Ok(vec![tc("search_tools", r#"{"query":"timer"}"#)]),
             Ok(vec!["Done.".into()]),
         ]);
-        let host = FakeHost::new(vec![]);
+        let mut host = FakeHost::new(vec![]);
+        host.facts = "- likes tea".into();
         let listener = Arc::new(CollectListener::default());
         let mut cfg = test_config();
         cfg.skills = vec![alarms_timers_skill()];
@@ -1526,14 +1529,16 @@ mod tests {
         let reqs = llm.requests.lock().unwrap();
         assert_eq!(reqs.len(), 2);
         assert!(
-            reqs[0].user.starts_with("Now: ") && reqs[0].user.ends_with("\n\nset a timer"),
+            reqs[0].user.starts_with("Now: ")
+                && reqs[0].user.ends_with("\n\nset a timer")
+                && !reqs[0].user.contains("likes tea"),
             "first req user={:?}",
             reqs[0].user
         );
+        let sys0 = reqs[0].system.as_deref().unwrap_or("");
         assert!(
-            !reqs[0].system.as_deref().unwrap_or("").contains("Now:"),
-            "first req system={:?}",
-            reqs[0].system
+            sys0.contains("likes tea") && !sys0.contains("Now:"),
+            "first req system={sys0:?}"
         );
         let user_turn = reqs[1]
             .history
@@ -1541,14 +1546,16 @@ mod tests {
             .find(|t| t.role == nova_types::LlmRole::User && t.tool.is_none())
             .expect("user turn in tool round history");
         assert!(
-            user_turn.text.starts_with("Now: ") && user_turn.text.ends_with("\n\nset a timer"),
+            user_turn.text.starts_with("Now: ")
+                && user_turn.text.ends_with("\n\nset a timer")
+                && !user_turn.text.contains("likes tea"),
             "tool round user turn={:?}",
             user_turn.text
         );
+        let sys1 = reqs[1].system.as_deref().unwrap_or("");
         assert!(
-            !reqs[1].system.as_deref().unwrap_or("").contains("Now:"),
-            "tool round system={:?}",
-            reqs[1].system
+            sys1.contains("likes tea") && !sys1.contains("Now:"),
+            "tool round system={sys1:?}"
         );
     }
 
@@ -1716,7 +1723,7 @@ mod tests {
                 false,
             )),
             history: Vec::new(),
-            user: prompts::user_with_context(now, &known.facts, ""),
+            user: prompts::user_with_time(now, ""),
             max_tokens: cfg.max_tokens,
             stop: Vec::new(),
             temperature: 0.7,

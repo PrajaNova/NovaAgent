@@ -408,7 +408,7 @@ fn fits_with(
             matches!(config.source, TurnSource::Voice | TurnSource::Bubble),
         )),
         history: Vec::new(),
-        user: prompts::user_with_context(now, &known.facts, ""),
+        user: prompts::user_with_time(now, ""),
         max_tokens: config.max_tokens,
         stop: Vec::new(),
         temperature: 0.7,

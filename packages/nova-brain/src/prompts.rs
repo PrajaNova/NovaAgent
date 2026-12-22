@@ -140,25 +140,19 @@ pub(crate) fn day_of_week(y: i32, m: u32, d: u32) -> usize {
     ((y + y / 4 - y / 100 + y / 400 + T[(m - 1) as usize] + d as i32).rem_euclid(7)) as usize
 }
 
-/// Formats the current time and user facts as a context block before the user's message.
-pub fn user_with_context(now_iso: &str, facts: &str, input: &str) -> String {
-    let when = format_when(now_iso);
-    if facts.is_empty() {
-        format!("Now: {when}.\n\n{input}")
-    } else {
-        format!(
-            "Now: {when}.\nThe user told you these facts about themselves. You know them: answer from them, and respect them in what you suggest:\n{facts}\n\n{input}"
-        )
-    }
+/// Formats the current time before the user's message so the system prompt stays stable across turns.
+pub fn user_with_time(now_iso: &str, input: &str) -> String {
+    format!("Now: {}.\n\n{input}", format_when(now_iso))
 }
 
-/// Chat system prompt. Time and facts live in [`user_with_context`] so this stays stable across turns.
+/// Chat system prompt. The time lives in [`user_with_time`] so this stays stable across turns;
+/// facts stay here so the model doesn't mistake them for the user telling it new facts.
 pub fn system(
     _now_iso: &str,
     tools: &[ToolSpec],
     _skills: &[Skill],
     active: &[Skill],
-    _facts: &str,
+    facts: &str,
     summary: &str,
     voice: bool,
 ) -> String {
@@ -181,6 +175,10 @@ If you weren't told something about the user or their phone, say you don't know 
     if voice {
         chat.push('\n');
         chat.push_str(VOICE_LINE);
+    }
+    if !facts.is_empty() {
+        chat.push_str("\nThe user told you these facts about themselves. You know them: answer from them, and respect them in what you suggest:\n");
+        chat.push_str(facts);
     }
     if !summary.is_empty() {
         chat.push_str("\nNotes on the older part of this chat, before the messages below (not what the user just said): ");
@@ -325,7 +323,7 @@ mod tests {
     }
 
     #[test]
-    fn system_has_no_time_or_facts() {
+    fn system_has_facts_but_no_time() {
         let p = system(
             NOW,
             &[spec("set_alarm")],
@@ -335,26 +333,13 @@ mod tests {
             "",
             false,
         );
+        assert!(p.contains("likes tea"), "{p}");
         assert!(!p.contains("Now:"), "{p}");
-        assert!(!p.contains("likes tea"), "{p}");
     }
 
     #[test]
-    fn user_with_context_formats_block() {
-        let got = user_with_context(NOW, "- likes tea", "hi");
-        assert_eq!(
-            got,
-            "Now: Tuesday 15 December 2026, 10:00.\n\
-The user told you these facts about themselves. You know them: answer from them, and respect them in what you suggest:\n\
-- likes tea\n\
-\n\
-hi"
-        );
-    }
-
-    #[test]
-    fn user_with_context_without_facts() {
-        let got = user_with_context(NOW, "", "hi");
+    fn user_with_time_formats_line() {
+        let got = user_with_time(NOW, "hi");
         assert_eq!(got, "Now: Tuesday 15 December 2026, 10:00.\n\nhi");
     }
 }

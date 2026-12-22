@@ -139,29 +139,26 @@ Rules:
 
 ---
 
-### Task 4: Time and facts move from the system prompt to the user message
+### Task 4: Time moves from the system prompt to the user message (updated 2026-12-22)
 
 **Files:** Modify `packages/nova-brain/src/prompts.rs`, `src/turn/loop_.rs` (`build_request`), `src/turn/tools.rs` (`fits_with`), and the tests that build system prompts (`turn/mod.rs` about lines 1409 and 1653).
 
 **Interfaces:**
-- Produces: `pub fn user_with_context(now_iso: &str, facts: &str, input: &str) -> String`.
-- `prompts::system(…)` keeps its signature but no longer writes the `Now:` line or the facts block. `facts` becomes unused there; keep the parameter as `_facts` so call sites don't change.
+- Produces: `pub fn user_with_time(now_iso: &str, input: &str) -> String`.
+- `prompts::system(…)` keeps its signature: it no longer writes the `Now:` line, and keeps the `facts` block after the voice line when `facts` is non-empty (owner decision 2026-12-22, replacing the earlier move of facts into the user message).
 
-Exact text of `user_with_context` (`{when}` = `format_when(now_iso)`):
+Exact text of `user_with_time` (`{when}` = `format_when(now_iso)`):
 ```
 Now: {when}.
-The user told you these facts about themselves. You know them: answer from them, and respect them in what you suggest:
-{facts}
 
 {input}
 ```
-The facts lines (the second and third) appear only when `facts` is non-empty. There is always one blank line before `{input}`.
 
-`build_request`: in both branches, the current user message (`user` when `exchange` is empty, otherwise the `LlmTurn` built from `ctx.input`) uses `user_with_context(ctx.now, &ctx.known.facts, ctx.input)`. Older history turns are unchanged. `fits_with` puts the same block in its estimate's `user`, so the size check stays honest.
+`build_request`: in both branches, the current user message (`user` when `exchange` is empty, otherwise the `LlmTurn` built from `ctx.input`) uses `user_with_time(ctx.now, ctx.input)`. Older history turns are unchanged. `fits_with` puts the same line in its estimate's `user`, so the size check stays honest.
 
 - [x] **Step 1: Write the failing tests:**
-  - `prompts.rs`: `system_has_no_time_or_facts` (`system(NOW, …, facts = "- likes tea", …)` contains neither `"Now:"` nor `"likes tea"`). `user_with_context_formats_block` (exact string for non-empty facts). `user_with_context_without_facts` (exact string: `"Now: {when}.\n\nhi"`).
-  - `turn/mod.rs`: `request_user_message_carries_context` (the first request's `user` starts with `"Now: "` and ends with the input. In a tool round, the `LlmTurn` for the user message starts with `"Now: "`, and `system` contains no `"Now:"`).
+  - `prompts.rs`: `system_has_facts_but_no_time` (`system(NOW, …, facts = "- likes tea", …)` contains `"likes tea"` and not `"Now:"`). `user_with_time_formats_line` (exact string: `"Now: {when}.\n\nhi"`).
+  - `turn/mod.rs`: `request_user_message_carries_context` (the first request's `user` starts with `"Now: "`, ends with `"\n\nset a timer"`, and does not contain the facts; in a tool round, the `LlmTurn` for the user message does the same; `system` contains the facts and no `"Now:"`).
 - [x] **Step 2: Run** `cargo test -p nova-brain` → the new tests fail.
 - [x] **Step 3: Implement**, and update the existing tests that expected `Now:` in the system prompt.
 - [x] **Step 4: Run** all the checks → PASS.
@@ -200,6 +197,7 @@ The facts lines (the second and third) appear only when `facts` is non-empty. Th
 
 ## Builder notes
 
+- **Task 4 follow-up (2026-12-22, phone finding):** With the facts block at the start of the user message, Qwen3.5 treated it as the user telling it new facts (`"hi"` got `"Understood, Mahi! I've remembered that your name is ..."`). Owner decision: only the time (`Now: ...`) goes at the start of the user message; the facts stay in the system prompt where they were before Task 4.
 - **Snapshot sizes (Qwen3.5-4B-Q4_K_M, CPU, ctx=2048):**
   - 305 tokens (user boundary): `62,693,324` bytes (59.8 MiB)
   - 326 tokens (end of request A): `63,381,956` bytes (60.4 MiB)
