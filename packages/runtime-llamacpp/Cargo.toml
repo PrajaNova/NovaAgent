@@ -12,6 +12,7 @@ native = ["dep:bindgen", "dep:cmake"]
 [dependencies]
 nova-ports = { path = "../nova-ports" }
 nova-types = { path = "../nova-types" }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
 
 [build-dependencies]
 bindgen = { version = "0.72.1", optional = true }

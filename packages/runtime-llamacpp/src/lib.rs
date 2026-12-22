@@ -8,7 +8,9 @@ mod backend;
 mod log;
 #[cfg(feature = "native")]
 mod real;
+mod request_json;
 mod stream;
+mod wire;
 
 use backend::{Backend, SamplerConfig};
 use stream::{StopFilter, Utf8Decoder};
