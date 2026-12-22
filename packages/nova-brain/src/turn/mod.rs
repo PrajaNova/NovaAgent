@@ -13,6 +13,7 @@ mod taint;
 mod tools;
 
 pub use history::{cap_lines, estimated_prompt_tokens};
+pub(crate) use recall::RECALL_TOOLS;
 pub use taint::sanitize_markup;
 pub use tools::schedule_without_when;
 
@@ -121,8 +122,10 @@ impl Default for TurnConfig {
     }
 }
 
-/// Stateless per-brain turn runner.
-pub struct TurnBrain;
+/// Per-brain turn runner that holds the most recent WhatsApp exchange in memory.
+pub struct TurnBrain {
+    recall: Mutex<Option<recall::Remembered>>,
+}
 
 impl Default for TurnBrain {
     fn default() -> Self {
@@ -147,11 +150,14 @@ pub(super) struct TurnState {
     pub(super) offered: Vec<ToolSpec>,
     pub(super) exchange: Vec<LlmTurn>,
     pub(super) turns: Vec<LlmTurn>,
+    pub(super) reply: String,
+    pub(super) completed: Vec<(ToolCall, String)>,
     pub(super) final_event: Option<TurnEvent>,
 }
 
 impl TurnState {
     pub(super) fn emit_text(&mut self, ctx: &TurnCtx<'_>, delta: String) {
+        self.reply.push_str(&delta);
         ctx.listener.on_event(TurnEvent::TextDelta { text: delta });
     }
 
@@ -273,6 +279,7 @@ mod tests {
         step_calls: Mutex<Vec<(ToolCall, bool)>>,
         after_turns: Mutex<Vec<String>>,
         facts: String,
+        now: Mutex<String>,
     }
 
     impl FakeHost {
@@ -282,13 +289,18 @@ mod tests {
                 step_calls: Mutex::new(Vec::new()),
                 after_turns: Mutex::new(Vec::new()),
                 facts: String::new(),
+                now: Mutex::new("2026-12-15T09:30".to_string()),
             }
+        }
+
+        fn set_now(&self, now: &str) {
+            *self.now.lock().unwrap() = now.to_string();
         }
     }
 
     impl PhoneHost for FakeHost {
         fn now_local(&self) -> String {
-            "2026-12-15T09:30".to_string()
+            self.now.lock().unwrap().clone()
         }
         fn apps(&self) -> Vec<AppSearchItem> {
             Vec::new()
@@ -1798,6 +1810,8 @@ mod tests {
             offered: vec![search_spec],
             exchange: Vec::new(),
             turns: Vec::new(),
+            reply: String::new(),
+            completed: Vec::new(),
             final_event: None,
         };
 
@@ -1851,5 +1865,328 @@ mod tests {
             .find(|t| t.role == nova_types::LlmRole::User && t.tool.is_none())
             .expect("user turn in tool round history");
         assert_eq!(user_turn.text, "set a timer for 1 minute");
+    }
+
+    fn chat_turn(from_user: bool, text: &str) -> ChatTurn {
+        ChatTurn {
+            from_user,
+            text: text.to_string(),
+            tainted: false,
+            from_file: false,
+        }
+    }
+
+    fn run_send_whatsapp_turn(brain: &TurnBrain, host: &FakeHost) -> (LlmRequest, String) {
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc(
+                "send_whatsapp",
+                r#"{"chat":"Mahendra","text":"test 1"}"#,
+            )]),
+            Ok(vec!["Sent.".into()]),
+        ]);
+        let listener = Arc::new(CollectListener::default());
+        brain.run_turn(
+            1,
+            "send a WhatsApp to Mahendra saying test 1".into(),
+            vec![],
+            test_config(),
+            host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+        let reqs = llm.requests.lock().unwrap();
+        let req0 = reqs[0].clone();
+        let reply = text_of(&listener.events.lock().unwrap());
+        (req0, reply)
+    }
+
+    #[test]
+    fn follow_up_sees_last_whatsapp_exchange() {
+        let brain = TurnBrain::new();
+        let host = FakeHost::new(vec![ToolResult {
+            text: "Sent to MAHENDRA".into(),
+            is_error: false,
+            ..Default::default()
+        }]);
+        run_send_whatsapp_turn(&brain, &host);
+
+        let llm_b = ScriptedLlm::new(vec![Ok(vec!["Which message?".into()])]);
+        let listener_b = Arc::new(CollectListener::default());
+        let history = vec![
+            chat_turn(true, "send a WhatsApp to Mahendra saying test 1"),
+            chat_turn(false, "Sent."),
+        ];
+        brain.run_turn(
+            2,
+            "send another one saying test 2".into(),
+            history,
+            test_config(),
+            &host,
+            &llm_b,
+            Arc::clone(&listener_b) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let reqs_b = llm_b.requests.lock().unwrap();
+        let h = &reqs_b[0].history;
+        assert_eq!(h.len(), 4, "expected exchange inserted: {h:?}");
+        assert_eq!(h[0].role, nova_types::LlmRole::User);
+        assert_eq!(h[0].text, "send a WhatsApp to Mahendra saying test 1");
+        assert_eq!(h[0].tool, None);
+        assert_eq!(h[1].role, nova_types::LlmRole::Model);
+        let expected_call = super::history::replay_call(&ToolCall {
+            tool: "send_whatsapp".into(),
+            args: [
+                ("chat".into(), "Mahendra".into()),
+                ("text".into(), "test 1".into()),
+            ]
+            .into_iter()
+            .collect(),
+        });
+        assert_eq!(h[1].text, expected_call);
+        assert_eq!(h[2].role, nova_types::LlmRole::User);
+        assert_eq!(h[2].tool.as_deref(), Some("send_whatsapp"));
+        assert_eq!(h[2].text, "Sent to MAHENDRA");
+        assert_eq!(h[3].role, nova_types::LlmRole::Model);
+        assert_eq!(h[3].text, "Sent.");
+
+        let tool_names: Vec<&str> = reqs_b[0].tools.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(
+            tool_names,
+            vec![
+                "search_tools",
+                "get_time",
+                "read_whatsapp_chat",
+                "send_whatsapp",
+                "read_notifications",
+                "reply_notification",
+            ]
+        );
+    }
+
+    #[test]
+    fn hello_after_whatsapp_keeps_raw_input() {
+        let brain = TurnBrain::new();
+        let host = FakeHost::new(vec![ToolResult {
+            text: "Sent to MAHENDRA".into(),
+            is_error: false,
+            ..Default::default()
+        }]);
+        let (req_a0, _) = run_send_whatsapp_turn(&brain, &host);
+
+        let llm_b = ScriptedLlm::new(vec![Ok(vec!["Hello!".into()])]);
+        let listener_b = Arc::new(CollectListener::default());
+        let history = vec![
+            chat_turn(true, "send a WhatsApp to Mahendra saying test 1"),
+            chat_turn(false, "Sent."),
+        ];
+        brain.run_turn(
+            2,
+            "hello".into(),
+            history,
+            test_config(),
+            &host,
+            &llm_b,
+            Arc::clone(&listener_b) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let reqs_b = llm_b.requests.lock().unwrap();
+        assert_eq!(reqs_b[0].user, "hello");
+        assert_eq!(reqs_b[0].system, req_a0.system);
+        assert_eq!(reqs_b[0].history.len(), 4);
+    }
+
+    #[test]
+    fn recall_expires_after_ten_minutes() {
+        let brain = TurnBrain::new();
+        let host = FakeHost::new(vec![ToolResult {
+            text: "Sent to MAHENDRA".into(),
+            is_error: false,
+            ..Default::default()
+        }]);
+        run_send_whatsapp_turn(&brain, &host);
+
+        host.set_now("2026-12-15T09:40");
+        let llm_b = ScriptedLlm::new(vec![Ok(vec!["Hi".into()])]);
+        let listener_b = Arc::new(CollectListener::default());
+        let history = vec![
+            chat_turn(true, "send a WhatsApp to Mahendra saying test 1"),
+            chat_turn(false, "Sent."),
+        ];
+        brain.run_turn(
+            2,
+            "send another one".into(),
+            history,
+            test_config(),
+            &host,
+            &llm_b,
+            Arc::clone(&listener_b) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let reqs_b = llm_b.requests.lock().unwrap();
+        assert_eq!(reqs_b[0].history.len(), 2);
+        let tool_names: Vec<&str> = reqs_b[0].tools.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(tool_names, vec!["search_tools", "get_time"]);
+    }
+
+    #[test]
+    fn other_tool_clears_recall() {
+        let brain = TurnBrain::new();
+        let host = FakeHost::new(vec![
+            ToolResult {
+                text: "Sent to MAHENDRA".into(),
+                is_error: false,
+                ..Default::default()
+            },
+            ToolResult {
+                text: "Timer set".into(),
+                is_error: false,
+                ..Default::default()
+            },
+        ]);
+        run_send_whatsapp_turn(&brain, &host);
+
+        let llm_b = ScriptedLlm::new(vec![
+            Ok(vec![tc("set_timer", r#"{"seconds":"60"}"#)]),
+            Ok(vec!["Timer set.".into()]),
+        ]);
+        let history_b = vec![
+            chat_turn(true, "send a WhatsApp to Mahendra saying test 1"),
+            chat_turn(false, "Sent."),
+        ];
+        brain.run_turn(
+            2,
+            "timer".into(),
+            history_b.clone(),
+            test_config(),
+            &host,
+            &llm_b,
+            Arc::new(CollectListener::default()),
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let llm_c = ScriptedLlm::new(vec![Ok(vec!["Ok.".into()])]);
+        let mut history_c = history_b;
+        history_c.push(chat_turn(true, "timer"));
+        history_c.push(chat_turn(false, "Timer set."));
+        brain.run_turn(
+            3,
+            "send another one".into(),
+            history_c,
+            test_config(),
+            &host,
+            &llm_c,
+            Arc::new(CollectListener::default()),
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let reqs_c = llm_c.requests.lock().unwrap();
+        assert_eq!(reqs_c[0].history.len(), 4);
+        assert!(reqs_c[0].history.iter().all(|t| t.tool.is_none()));
+        let tool_names: Vec<&str> = reqs_c[0].tools.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(tool_names, vec!["search_tools", "get_time"]);
+    }
+
+    #[test]
+    fn empty_history_clears_recall() {
+        let brain = TurnBrain::new();
+        let host = FakeHost::new(vec![ToolResult {
+            text: "Sent to MAHENDRA".into(),
+            is_error: false,
+            ..Default::default()
+        }]);
+        run_send_whatsapp_turn(&brain, &host);
+
+        let llm_b = ScriptedLlm::new(vec![Ok(vec!["Hi".into()])]);
+        brain.run_turn(
+            2,
+            "new chat".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm_b,
+            Arc::new(CollectListener::default()),
+            Arc::new(AtomicBool::new(false)),
+        );
+        assert!(llm_b.requests.lock().unwrap()[0].history.is_empty());
+
+        let llm_c = ScriptedLlm::new(vec![Ok(vec!["Hi".into()])]);
+        let history_c = vec![
+            chat_turn(true, "send a WhatsApp to Mahendra saying test 1"),
+            chat_turn(false, "Sent."),
+        ];
+        brain.run_turn(
+            3,
+            "send another one".into(),
+            history_c,
+            test_config(),
+            &host,
+            &llm_c,
+            Arc::new(CollectListener::default()),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let reqs_c = llm_c.requests.lock().unwrap();
+        assert_eq!(reqs_c[0].history.len(), 2);
+        let tool_names: Vec<&str> = reqs_c[0].tools.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(tool_names, vec!["search_tools", "get_time"]);
+    }
+
+    #[test]
+    fn recalled_turn_is_tainted() {
+        let brain = TurnBrain::new();
+        let host = FakeHost::new(vec![ToolResult {
+            text: "Chat: Mahendra\n1. Mahendra: Hi".into(),
+            is_error: false,
+            ..Default::default()
+        }]);
+        let llm_a = ScriptedLlm::new(vec![
+            Ok(vec![tc("read_whatsapp_chat", r#"{"chat":"Mahendra"}"#)]),
+            Ok(vec!["He said Hi.".into()]),
+        ]);
+        brain.run_turn(
+            1,
+            "read Mahendra chat".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm_a,
+            Arc::new(CollectListener::default()),
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let llm_b = ScriptedLlm::new(vec![Ok(vec!["Okay.".into()])]);
+        let listener_b = Arc::new(CollectListener::default());
+        let history = vec![
+            chat_turn(true, "read Mahendra chat"),
+            chat_turn(false, "He said Hi."),
+        ];
+        brain.run_turn(
+            2,
+            "hello".into(),
+            history,
+            test_config(),
+            &host,
+            &llm_b,
+            Arc::clone(&listener_b) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let events = listener_b.events.lock().unwrap();
+        assert!(
+            events.contains(&TurnEvent::ReplyTainted),
+            "expected ReplyTainted: {events:?}"
+        );
+        let taint_idx = events
+            .iter()
+            .position(|e| matches!(e, TurnEvent::ReplyTainted))
+            .unwrap();
+        let text_idx = events
+            .iter()
+            .position(|e| matches!(e, TurnEvent::TextDelta { .. }))
+            .unwrap();
+        assert!(taint_idx < text_idx);
     }
 }

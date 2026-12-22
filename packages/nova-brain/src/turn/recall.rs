@@ -6,8 +6,7 @@ use super::taint::sanitize_markup;
 
 pub(super) const RECALL_MINUTES: i64 = 10;
 pub(super) const RECALL_SCAN_TURNS: usize = 6;
-#[allow(dead_code)]
-pub(super) const RECALL_TOOLS: [&str; 4] = [
+pub(crate) const RECALL_TOOLS: [&str; 4] = [
     "read_whatsapp_chat",
     "send_whatsapp",
     "read_notifications",
@@ -22,7 +21,6 @@ pub(super) struct Remembered {
     pub at: String,
 }
 
-#[allow(dead_code)]
 pub(super) fn is_whatsapp_call(call: &ToolCall, result: &str) -> bool {
     match call.tool.as_str() {
         "read_whatsapp_chat" | "send_whatsapp" => true,
@@ -48,7 +46,6 @@ fn days_from_civil(y: i32, m: u32, d: u32) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
-#[allow(dead_code)]
 pub(super) fn minutes_between(from_iso: &str, to_iso: &str) -> Option<i64> {
     let (y1, m1, d1, h1, min1) = parse_iso_local_datetime(from_iso)?;
     let (y2, m2, d2, h2, min2) = parse_iso_local_datetime(to_iso)?;
@@ -57,12 +54,10 @@ pub(super) fn minutes_between(from_iso: &str, to_iso: &str) -> Option<i64> {
     Some(t2 - t1)
 }
 
-#[allow(dead_code)]
 pub(super) fn is_fresh(r: &Remembered, now_iso: &str) -> bool {
     matches!(minutes_between(&r.at, now_iso), Some(m) if (0..RECALL_MINUTES).contains(&m))
 }
 
-#[allow(dead_code)]
 pub(super) fn insert_into(history: &[LlmTurn], r: &Remembered) -> Option<Vec<LlmTurn>> {
     if history.len() < 2 {
         return None;

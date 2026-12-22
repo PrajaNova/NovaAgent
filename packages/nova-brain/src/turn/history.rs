@@ -47,7 +47,7 @@ pub(super) fn clean(turns: Vec<LlmTurn>) -> Vec<LlmTurn> {
     let mut merged: Vec<LlmTurn> = Vec::with_capacity(turns.len());
     for t in turns {
         if let Some(last) = merged.last_mut() {
-            if last.role == t.role {
+            if last.role == t.role && last.tool.is_none() && t.tool.is_none() {
                 last.text.push('\n');
                 last.text.push_str(&t.text);
                 continue;
@@ -55,7 +55,10 @@ pub(super) fn clean(turns: Vec<LlmTurn>) -> Vec<LlmTurn> {
         }
         merged.push(t);
     }
-    while merged.first().is_some_and(|t| t.role == LlmRole::Model) {
+    while merged
+        .first()
+        .is_some_and(|t| t.role == LlmRole::Model || t.tool.is_some())
+    {
         merged.remove(0);
     }
     merged
@@ -205,4 +208,68 @@ pub fn cap_lines(text: &str, max: usize) -> String {
 
 fn take_chars(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn req_with(history: &[LlmTurn]) -> LlmRequest {
+        LlmRequest {
+            system: None,
+            history: history.to_vec(),
+            user: "next".into(),
+            max_tokens: 10,
+            stop: vec![],
+            temperature: 0.0,
+            tools: vec![],
+            user_tool: None,
+            images: vec![],
+            thinking_tokens: 0,
+        }
+    }
+
+    #[test]
+    fn trim_never_leaves_orphan_tool_result() {
+        let turns = vec![
+            LlmTurn {
+                role: LlmRole::User,
+                text: "send test 1".into(),
+                tool: None,
+            },
+            LlmTurn {
+                role: LlmRole::Model,
+                text: "<tool_call>send</tool_call>".into(),
+                tool: None,
+            },
+            LlmTurn {
+                role: LlmRole::User,
+                text: "Sent to MAHENDRA".into(),
+                tool: Some("send_whatsapp".into()),
+            },
+            LlmTurn {
+                role: LlmRole::Model,
+                text: "Sent.".into(),
+                tool: None,
+            },
+            LlmTurn {
+                role: LlmRole::User,
+                text: "hello".into(),
+                tool: None,
+            },
+            LlmTurn {
+                role: LlmRole::Model,
+                text: "Hi!".into(),
+                tool: None,
+            },
+        ];
+        // Window fits [U(tool), M, U, M] so without dropping leading tool results, fit() would stop at turns[2].
+        let with_orphan = req_with(&turns[2..]);
+        let window = estimated_prompt_tokens(&with_orphan) + 10;
+        let fitted = fit(turns, window, 10, req_with).expect("fits");
+        let first = fitted.first().expect("non-empty fitted history");
+        assert_eq!(first.role, LlmRole::User);
+        assert_eq!(first.tool, None);
+        assert_eq!(first.text, "hello");
+    }
 }

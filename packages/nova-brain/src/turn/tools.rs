@@ -203,12 +203,15 @@ fn execute_validated_call(
             join_tool_names(&state.offered)
         ));
         state.fallback_text = Some(res.text.clone());
+        state.completed.push((call.clone(), res.text.clone()));
         return Some(res.text);
     }
     if call.tool == "get_time" {
         check_permission(ctx, state, call)?;
         state.ran_tool = true;
-        return Some(format!("It is {}.", prompts::format_time(ctx.now)));
+        let text = format!("It is {}.", prompts::format_time(ctx.now));
+        state.completed.push((call.clone(), text.clone()));
+        return Some(text);
     }
 
     let confirm = check_permission(ctx, state, call)?;
@@ -224,6 +227,7 @@ fn execute_validated_call(
         state.final_event = Some(TurnEvent::Done);
         return None;
     }
+    state.completed.push((call.clone(), r.text.clone()));
 
     if call.tool == "use_app" && !r.is_error {
         if let (Some(app), Some(goal)) = (call.args.get("app"), call.args.get("task")) {
@@ -380,9 +384,11 @@ pub(super) fn fallback_tools(
     window: i32,
     known: &Known,
     config: &TurnConfig,
+    extra: &[&str],
 ) -> Vec<ToolSpec> {
     let mut specs: Vec<ToolSpec> = ["search_tools", "get_time"]
         .into_iter()
+        .chain(extra.iter().copied())
         .filter_map(|name| config.specs.iter().find(|s| s.name == name).cloned())
         .collect();
     while !specs.is_empty() && !fits_with(now, &specs, &[], window, known, config) {

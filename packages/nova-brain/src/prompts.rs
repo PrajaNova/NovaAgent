@@ -157,9 +157,10 @@ pub fn system(
     voice: bool,
 ) -> String {
     let only_search = tools.iter().any(|t| t.name == "search_tools")
-        && tools
-            .iter()
-            .all(|t| matches!(t.name.as_str(), "search_tools" | "get_time"));
+        && tools.iter().all(|t| {
+            matches!(t.name.as_str(), "search_tools" | "get_time")
+                || crate::turn::RECALL_TOOLS.contains(&t.name.as_str())
+        });
     let mode = if tools.is_empty() || only_search {
         SEARCH_TOOLS_HINT.to_string()
     } else {
