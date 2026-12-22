@@ -164,7 +164,7 @@ final class MacHost: PhoneHost, @unchecked Sendable {
             maxChars: Int(maxFactsChars),
             core: env.core
         )
-        return KnownContext(facts: factsText, summary: "", unsummarised: history)
+        return KnownContext(facts: factsText, summary: "", unsummarised: history, frontApp: "")
     }
 
     func runStep(turnId: Int64, call: ToolCall, requireConfirm: Bool) -> ToolResult {
