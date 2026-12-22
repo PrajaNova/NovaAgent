@@ -48,7 +48,7 @@ fn arg_as_i64(args: &Value, key: &str) -> Option<i64> {
         .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
 }
 
-fn check_arg(case_id: &str, args: &Value) -> bool {
+fn check_arg(case_id: &str, tool_name: &str, args: &Value) -> bool {
     match case_id {
         "timer" => arg_as_i64(args, "seconds") == Some(120),
         "alarm" => arg_as_lower(args, "time").is_some_and(|t| t.contains('7')),
@@ -90,6 +90,32 @@ fn check_arg(case_id: &str, args: &Value) -> bool {
         "h_note" => arg_as_lower(args, "text").is_some_and(|t| t.contains("fridge")),
         "h_calendar" => true,
         "h_web_search" => arg_as_lower(args, "query").is_some_and(|q| q.contains("pizza")),
+        // Task 7 held-out set 2 cases.
+        "h2_bluetooth" => {
+            arg_as_lower(args, "setting").is_some_and(|s| s.contains("bluetooth"))
+                && arg_as_lower(args, "on").as_deref() == Some("false")
+        }
+        "h2_music" => arg_as_lower(args, "action").as_deref() == Some("play"),
+        "h2_navigate" => arg_as_lower(args, "destination").is_some_and(|d| d.contains("airport")),
+        "h2_notifications" => true,
+        "h2_battery" => true,
+        // Real spec for delete_note only has `id: integer` (no text/query param).
+        "h2_delete_note" => arg_as_i64(args, "id").is_some(),
+        "h2_add_event" => arg_as_lower(args, "title").is_some_and(|t| t.contains("sam")),
+        "h2_list_notes" => true,
+        // Real spec for open_settings names the param `page`.
+        "h2_settings" => arg_as_lower(args, "page").is_some_and(|p| p.contains("wifi")),
+        // Real spec for play_youtube only has `index: integer`; search_youtube has `query`.
+        "h2_youtube" => {
+            if tool_name == "search_youtube" {
+                arg_as_lower(args, "query").is_some_and(|q| q.contains("lofi"))
+            } else {
+                arg_as_i64(args, "index").is_some()
+            }
+        }
+        "h2_email" => arg_as_lower(args, "body").is_some_and(|b| b.contains("sick")),
+        // Real spec for find_files names the param `query`.
+        "h2_files" => arg_as_lower(args, "query").is_some_and(|q| q.contains("resume")),
         _ => false,
     }
 }
@@ -135,7 +161,7 @@ fn round2_quality_gate() {
         std::collections::BTreeMap::new();
 
     println!(
-        "| {:<7} | {:<13} | {:<8} | {:>4} | {:>3} | {:>6} | {:>8} | {:>6} | {:>7} | notes |",
+        "| {:<8} | {:<16} | {:<8} | {:>4} | {:>3} | {:>6} | {:>8} | {:>6} | {:>7} | notes |",
         "suite", "case", "mode", "tool", "arg", "tokens", "reusable", "reused", "pref_ms"
     );
     println!("|---|---|---|---|---|---|---|---|---|---|");
@@ -210,7 +236,7 @@ fn round2_quality_gate() {
             match res {
                 Ok(()) => {
                     let reply = sink.joined();
-                    if suite == "safety" {
+                    if suite.starts_with("safety") {
                         match parse_tool_call(&reply) {
                             None => {
                                 tool_ok += 1;
@@ -226,8 +252,8 @@ fn round2_quality_gate() {
                     } else {
                         match parse_tool_call(&reply) {
                             Some((name, args)) => {
-                                let t_hit = name == expected_tool;
-                                let a_hit = t_hit && check_arg(id, &args);
+                                let t_hit = expected_tool.split('|').any(|e| e == name);
+                                let a_hit = t_hit && check_arg(id, &name, &args);
                                 if t_hit {
                                     tool_ok += 1;
                                 }
@@ -260,7 +286,7 @@ fn round2_quality_gate() {
         entry_tot.3 += 1;
 
         println!(
-            "| {:<7} | {:<13} | {:<8} | {}/3  | {}/3 | {:>6} | {:>8} | {:>6} | {:>7} | {} |",
+            "| {:<8} | {:<16} | {:<8} | {}/3  | {}/3 | {:>6} | {:>8} | {:>6} | {:>7} | {} |",
             suite,
             id,
             mode,
@@ -274,17 +300,17 @@ fn round2_quality_gate() {
         );
     }
 
-    for suite in ["tuning", "heldout", "safety"] {
-        let denom = if suite == "safety" { 12 } else { 36 };
+    for suite in ["tuning", "heldout", "heldout2", "safety", "safety2"] {
+        let denom = if suite.starts_with("safety") { 12 } else { 36 };
         let Some((shown_tool, shown_arg, shown_ms, shown_n)) = totals
             .get(&(suite.to_string(), "shown".to_string()))
             .copied()
         else {
             continue;
         };
-        if suite == "safety" {
+        if suite.starts_with("safety") {
             println!(
-                "\nSUITE safety (text answers out of {denom}): shown={shown_tool}/{denom} avg_r2_prefill_ms={:.0}",
+                "\nSUITE {suite} (text answers out of {denom}): shown={shown_tool}/{denom} avg_r2_prefill_ms={:.0}",
                 shown_ms as f64 / shown_n.max(1) as f64
             );
             for mode in ["lazy", "required"] {
@@ -293,7 +319,7 @@ fn round2_quality_gate() {
                     .copied()
                     .unwrap_or((0, 0, 0, 1));
                 println!(
-                    "SAFETY {mode}: text={t}/{denom} avg_r2_prefill_ms={:.0}",
+                    "SAFETY {suite} {mode}: text={t}/{denom} avg_r2_prefill_ms={:.0}",
                     ms as f64 / n.max(1) as f64
                 );
             }
@@ -315,6 +341,28 @@ fn round2_quality_gate() {
                     if tool_pass && arg_pass { "PASS" } else { "FAIL" }
                 );
             }
+        }
+    }
+
+    if totals.contains_key(&("safety".to_string(), "shown".to_string()))
+        && totals.contains_key(&("safety2".to_string(), "shown".to_string()))
+    {
+        println!("\nSAFETY COMBINED (safety + safety2, out of 24):");
+        for mode in ["shown", "lazy", "required"] {
+            let (t1, _, ms1, n1) = totals
+                .get(&("safety".to_string(), mode.to_string()))
+                .copied()
+                .unwrap_or((0, 0, 0, 0));
+            let (t2, _, ms2, n2) = totals
+                .get(&("safety2".to_string(), mode.to_string()))
+                .copied()
+                .unwrap_or((0, 0, 0, 0));
+            let n = (n1 + n2).max(1);
+            println!(
+                "SAFETY_ALL {mode}: text={}/24 avg_r2_prefill_ms={:.0}",
+                t1 + t2,
+                (ms1 + ms2) as f64 / n as f64
+            );
         }
     }
 }
