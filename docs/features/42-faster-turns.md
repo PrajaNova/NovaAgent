@@ -1,0 +1,176 @@
+# Feature 42: Faster turns (stable tool list, saved prompt memory, model stays loaded) — Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+Status: **planned** (2026-12-22). Branch: `faster-turns` (from `main` at `c82d2e0`), worktree `../NovaAgent-faster-turns`. Builder: `agy`. Claude reviews, builds and tests on the phone (AGENTS.md).
+
+**Goal:** A request takes 25–55 s on the S22, and most of that is reading the prompt. Measured 2026-12-22 23:01 (unsloth Qwen3.5-2B Q4_0, CPU, 4 threads), "set a timer for 2 minutes" took **43.4 s**:
+
+| Round | Prompt tokens | Reused | Prefill | Why |
+|---|---|---|---|---|
+| 1 → `search_tools` | 793 | 0 | 11.4 s | first request after the model loaded: the prompt cache (feature 36) is empty |
+| 2 → `set_timer` | 1235 | 0 | **19.4 s** | `search_tools` added 4 tools to `<tools>`, which is the **start** of the prompt, so everything after it is read again |
+| 3 → reply | 1298 | 1235 | 1.2 s | cache hit |
+
+Afterwards "hi" took 1.6 s and "what is the time" 4.0 s (both cache hits). On top of that, `ModelSlot.BACKGROUND_UNLOAD_MS` unloads the model 2 minutes after NovaAgent leaves the front. But the bubble is always there (owner decision 2026-12-20), so a voice request after a short pause also pays the load (3.3 s) and loses the cache: 3.3 + 11.4 + 19.4 + decode ≈ 40–45 s.
+
+Prefill speed itself can't be raised: `llama-bench` pp512 on the S22 gives 58.7 tok/s at 3 threads, **67.2 at 4** (today's setting), 54.7 at 5, 57.1 at 6, 58.1 at 8, and 31.4 when pinned to the big cores. The only lever is reading fewer tokens.
+
+**Target:** the timer request in **under 10 s** with the model loaded, and under 14 s right after a load. Every round after the first reuses the prompt up to the newest message.
+
+**Why it's built this way:**
+- **Found tools are callable but not printed.** Qwen3.5's GGUF template puts `<tools>` at the very top of the system message, before ~180 tokens of template text, our ~350-token system prompt and the history. Any change to the tool list makes the cache miss on everything after it. So `<tools>` always lists only the first-round tools (`search_tools`, `get_time`). The tools that `search_tools` (or `skill_read`) finds go into a second list, `callable_tools`. llama.cpp's grammar and parser are built from both lists, so the model can still only call real tools with well-formed arguments (native tool calling, feature 35, stays). The `search_tools` result tells the model each found tool's arguments, which it reads as a normal tool result at the end of the prompt.
+- **This changes what the model sees,** so Task 3 measures tool-call quality on the Mac before anything goes to the phone. If the 2B gets worse, `FOUND_TOOLS_CALLABLE_ONLY` (Task 2) goes back to `false`, and the rest of this feature still ships.
+- **Saved prompt memory on disk.** The snapshot at the start of the newest user message (feature 36's "user" snapshot) is written next to the model file after each turn, and read back on load. It is keyed by model file and context settings, so a stale or foreign file is never used. A failed restore already falls back to a full read (feature 36).
+- **The model stays loaded while the bubble is on.** An idle loaded model costs no CPU. It keeps about 2.1 GB of app memory, which the S22 (12 GB) can hold. When the bubble is closed (dragged onto ✕), the 2-minute unload applies as today.
+
+**Tech Stack:** Rust (`nova-types`, `nova-brain`, `runtime-llamacpp`, `runtime-hosted`, `nova-ffi`), the `nova_chat` C++ wrapper, llama.cpp at `8fc9d4a`, Kotlin (`ModelSlot`, `AppGraph`).
+
+## Global Constraints
+
+- llama.cpp stays at `8fc9d4a`; never edit the checkout. No new Rust or Android dependencies.
+- Every new or changed C function in `nova_chat.cpp` catches all exceptions, like the existing ones.
+- **With `callable_tools` empty, everything is byte-for-byte as today**: the same prompt, grammar and parsing.
+- `nova-policy` is untouched: which tools *run, ask or are refused* doesn't change. Policy is checked on the call, not on which list a tool came from.
+- Chat and bubble stay one path (`TurnEngine`). The hosted model gets the same requests: `runtime-hosted` sends `tools` + `callable_tools` together as its tool list.
+- Layer rules (`nova-layers`) still pass; `runtime-llamacpp` does not depend on `nova-brain`.
+- Before review, from the repo root: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `scripts/check-kotlin-imports.sh` (no worse than `main`), then:
+  `LLAMA_CPP_DIR=$HOME/bench-llamacpp/llama.cpp cargo clippy -p runtime-llamacpp --features native --all-targets -- -D warnings`
+  `LLAMA_CPP_DIR=$HOME/bench-llamacpp/llama.cpp NOVA_TEST_GGUF=$HOME/bench-llamacpp/models/qwen35-2b-q40.gguf cargo test -p runtime-llamacpp --features native -- --ignored --test-threads=1`
+  `LLAMA_CPP_DIR=$HOME/bench-llamacpp/llama.cpp scripts/build-core-android.sh`
+  `cd apps/android && ./gradlew :app:assembleDebug`
+  Toolchain PATH: `$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin:$HOME/.avm/tools/android/37.2/sdk/cmake/3.22.1/bin`.
+- Commit after each task on `faster-turns`. Never push, merge or touch `main`. `agy` never uses the phone. Never commit model files, snapshot files, secrets or `designs/`.
+
+## Review Focus
+
+1. **A tool that's neither shown nor callable can't be called**, and a callable one can (grammar and parser both). Test: Task 1 `callable_tool_is_in_grammar_not_prompt`.
+2. **The prompt start is identical across all rounds of a turn** (system message, tools). Test: Task 2 `rounds_share_prompt_start`.
+3. **Tool-call quality doesn't drop.** Task 3's numbers, recorded under "## Builder notes".
+4. **A saved snapshot from another model or settings is never restored.** Test: Task 4 `disk_snapshot_key_mismatch_is_ignored`.
+5. **A truncated or corrupt snapshot file** falls back to a full read and is deleted. Test: Task 4 `corrupt_disk_snapshot_falls_back`.
+6. **Writing the snapshot never delays the reply**: it happens after the reply is complete, off the generation path.
+
+---
+
+### Task 1: `callable_tools` in the request, the runtime and the shim
+
+**Files:** Modify `packages/nova-types/src/lib.rs` (`LlmRequest`), `packages/nova-ffi` (the FFI mirror of `LlmRequest` and its conversions), `packages/runtime-llamacpp/src/request_json.rs`, `shim/nova_chat.cpp`, `packages/runtime-hosted` (tool list), any other place that builds an `LlmRequest` (use `..Default::default()` or add the field).
+
+**Interfaces:**
+- `LlmRequest.callable_tools: Vec<ToolSpec>` (serde default empty).
+- Request JSON to the shim gains `"callable_tools": [...]` in the same OpenAI format as `"tools"`, only when non-empty.
+- `nova_turn_begin`: the grammar, grammar triggers and parser come from `tools + callable_tools`. The **prompt** that `nova_turn_prompt` returns is rendered with `tools` only. At `8fc9d4a`, check how `common_chat_session` / `common_chat_templates_apply` produce the prompt and the grammar; if one call can't do both, apply the templates a second time with only `tools` and keep that prompt in `nova_turn`. Check that the generation prompt ending (`<think>\n\n</think>\n\n`) and the parser's start state are the same either way, and note what you found under "## Builder notes".
+- `runtime-hosted`: sends `tools` followed by `callable_tools` (dropping duplicates by name).
+
+- [ ] **Step 1: Write the failing tests:**
+  - `request_json.rs`: `callable_tools_serialized_only_when_present`.
+  - `runtime-hosted`: `callable_tools_are_sent_as_tools`.
+  - Native ignored (2B Q4_0): `callable_tool_is_in_grammar_not_prompt`: request with tools `[search_tools, get_time]`, callable `[set_timer]`, history = user "set a timer for 2 minutes", assistant call `search_tools {"query":"timer"}`, tool result `Call set_timer(seconds: integer, required; label: string): Start a countdown timer.`. The prompt does not contain `"name": "set_timer"` inside `<tools>`. Generating (temp 0) gives a parsed call to `set_timer` with `seconds` 120.
+  - Native ignored: `empty_callable_tools_prompt_unchanged`: the prompt with `callable_tools: []` equals the prompt from a request without the field, and equals today's prompt for the same request (compare against `main`'s rendering of the same JSON).
+- [ ] **Step 2: Run** → the new tests fail.
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run** all the checks in Global Constraints → PASS.
+- [ ] **Step 5: Commit** `runtime: callable_tools are in the grammar but not printed`.
+
+---
+
+### Task 2: The brain keeps `<tools>` fixed and puts found tools in `callable_tools`
+
+**Files:** Modify `packages/nova-brain/src/turn/mod.rs` (`TurnState`), `turn/tools.rs` (`add_offered_tools`, the skill path around line 312, the "is this tool offered" check around line 100, `fits_with`), `turn/loop_.rs` (`build_request`), `search_tools.rs` (result text).
+
+**Interfaces:**
+- `const FOUND_TOOLS_CALLABLE_ONLY: bool = true;` in `turn/tools.rs`, with a comment pointing to this doc.
+- `TurnState.callable: Vec<ToolSpec>`. When the flag is on, every place that adds tools after the first round (`add_offered_tools` from `search_tools`, skill tools from `skill_read`) adds them to `callable`, never to `offered`. `offered` stays what round 1 had for the whole turn. When the flag is off, behaviour is exactly today's.
+- `build_request` sets `tools: state.offered.clone()`, `callable_tools: state.callable.clone()`.
+- Every check that asks "was this tool offered" also accepts `callable`.
+- `fits_with` counts `offered` plus the length of the tool-result lines (the callable tools aren't printed in `<tools>`).
+- `search_tools` result line for a tool, when the flag is on: `Call {name}({args}): {description}`, where `{args}` lists each parameter as `{param}: {type}` followed by `, required` when required, separated by `; `, in the schema's order. A tool without parameters gives `Call {name}(): …`. Skill lines are unchanged. When the flag is off, lines are as today.
+
+- [ ] **Step 1: Write the failing tests:**
+  - `search_tools.rs`: `result_line_lists_arguments` (`set_timer` → `Call set_timer(seconds: integer, required; label: string): Start a countdown timer.`, using the real spec).
+  - `turn/mod.rs`, with the existing fake-LLM helpers: `rounds_share_prompt_start` (timer turn: `reqs[0].tools` == `reqs[1].tools` == `reqs[2].tools` == `[search_tools, get_time]`, `reqs[0].system` == `reqs[1].system`; `reqs[1].callable_tools` contains `set_timer`).
+  - `callable_tool_call_runs`: the fake LLM calls `set_timer` in round 2 → the host gets the `set_timer` call, as today.
+  - `uncalled_unknown_tool_still_refused`: a call to a tool in neither list is refused, as today.
+  - Update the existing tests that expected found tools in `tools` (e.g. `"Call set_timer: Start a countdown timer."` at `turn/mod.rs:1742`, `search_tools.rs:326`).
+- [ ] **Step 2: Run** `cargo test -p nova-brain` → the new tests fail.
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run** all the checks → PASS.
+- [ ] **Step 5: Commit** `brain: found tools are callable, the tool list stays fixed`.
+
+---
+
+### Task 3: Quality gate on the Mac (before any phone test)
+
+**Files:** Create `packages/nova-brain/tests/round2_fixtures.rs` (ignored test that writes fixtures) and `packages/runtime-llamacpp/tests/round2_quality.rs` (ignored native test that reads them). Fixtures go to `target/round2/` (not committed).
+
+- The fixture writer runs real `TurnEngine` round 1 → `search_tools` with a fake LLM that returns `search_tools {"query": <q>}` for each case, and dumps the **round-2** `LlmRequest` as JSON twice: flag on (callable) and flag off (today). Give the writer a way to set the mode per run (a `#[cfg(test)]`/`#[doc(hidden)]` override of the flag is fine; the shipped const stays the switch).
+- Cases (input → search query → expected tool, expected argument check):
+  1. "set a timer for 2 minutes" → "timer" → `set_timer`, seconds 120
+  2. "wake me up at 7 tomorrow" → "alarm" → `set_alarm`, a time with 7
+  3. "turn on the torch" → "flashlight" → `flashlight`, on
+  4. "remind me to call mom at 6pm" → "remind" → `remind`, text mentions mom
+  5. "turn the volume down" → "volume" → the volume tool, a lower level
+  6. "make the screen brighter" → "brightness" → the brightness tool
+  7. "save a note: buy milk" → "note" → the note tool, text "buy milk"
+  8. "open spotify" → "open app" → `open_app`, spotify
+  9. "what's on my calendar today" → "calendar" → `read_calendar`
+  10. "text mom I'm running late" → "message" → `message`, mom
+  11. "call dad" → "call" → `phone_call`, dad
+  12. "what's the weather in Pune" → "weather" → the weather tool, Pune
+- The native test runs each case in both modes with 3 seeds (temp 0.7, top_k 20, top_p 0.8, as the app), on `qwen35-2b-q40.gguf`, and prints one table: case, mode, correct tool (of 3), correct argument (of 3), prompt tokens, and the tokens reusable from round 1 (shared prefix length with the round-1 prompt).
+- **Gate:** callable mode is no worse than today's mode by more than 2 of the 36 calls on the tool name and on the argument. Record the table under "## Builder notes". If the gate fails, set `FOUND_TOOLS_CALLABLE_ONLY = false`, write down which cases failed, and continue with Task 4.
+
+- [ ] **Step 1: Write both tests.**
+- [ ] **Step 2: Run** the writer, then the native test. Record the table.
+- [ ] **Step 3: Commit** `test: round-2 tool-call quality, shown vs callable tools`.
+
+---
+
+### Task 4: Saved prompt memory on disk
+
+**Files:** Modify `packages/runtime-llamacpp/src/prompt_cache.rs`, `src/real.rs`, `src/lib.rs`. Create `src/disk_cache.rs`.
+
+**Interfaces:**
+- File: `{model_path}.nova-prompt` (one file). Format: magic `NOVAPC01`, a key string, token count (u32 LE), tokens (i32 LE each), state length (u64 LE), state bytes, then a trailing u64 LE checksum of everything before it (FNV-1a 64 is enough; no new dependencies).
+- Key: model file size, model file mtime, `n_ctx`, `n_batch`, the backend (CPU/GPU), and llama.cpp's commit if the build exposes it. Any difference → the file is ignored and deleted.
+- **Write:** after a `generate` finishes (reply complete), if the newest user snapshot changed since the last write, hand a copy of it to a background thread that writes `*.tmp` then renames. Only one write at a time; a newer one replaces a pending one. A write error is logged, never returned.
+- **Read:** on `load`, after the context is made, read the file if present; if magic, key, length and checksum are all right, `insert_user` it into the cache (restore happens on the next prefill, as feature 36 already does). Otherwise delete the file. Log `disk cache read=ok|miss|bad tokens=N bytes=N ms=N` and `disk cache wrote tokens=N bytes=N ms=N`.
+- `unload` keeps the file (that's the point). Deleting or replacing the model file deletes it too (the app's model delete path: find it and remove `{path}.nova-prompt` as well).
+
+- [ ] **Step 1: Write the failing tests:**
+  - Pure Rust (`disk_cache.rs`): `round_trip`, `disk_snapshot_key_mismatch_is_ignored`, `truncated_file_is_rejected`, `bad_checksum_is_rejected`.
+  - Native ignored (2B Q4_0): `snapshot_survives_unload`: request A, unload, load, request A again → the second prefill reports `reused > 0` and the same tool call. `corrupt_disk_snapshot_falls_back`: flip bytes in the file's state part (keeping the checksum valid by rewriting it, so the restore itself fails) → `reused == 0`, a correct reply, and the file is deleted.
+- [ ] **Step 2: Run** → the new tests fail.
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run** all the checks → PASS. Record file size and read/write times under "## Builder notes".
+- [ ] **Step 5: Commit** `runtime-llamacpp: prompt memory saved next to the model`.
+
+---
+
+### Task 5: The model stays loaded while the bubble is on
+
+**Files:** Modify `apps/android/app/src/main/java/com/prajanova/agent/core/ModelSlot.kt`, `app/AppGraph.kt` (around line 485, where `slot?.onBackground()` is called), and wherever the bubble's shown/closed state lives.
+
+- When NovaAgent goes to the background **and the bubble will show**, don't start the 2-minute unload timer. When the bubble is closed (dragged onto ✕) while NovaAgent is in the background, start it then. When the user opens NovaAgent again, as today.
+- Keep the rule in one place (`ModelSlot` or the Rust `nova_brain::llm::ModelSlot`, whichever owns the timer today), with a one-line comment pointing to this doc.
+- Don't change the bubble's own behaviour or any other owner rule about it.
+
+- [ ] **Step 1: Write the change**, with a Rust unit test if the timer lives in `nova_brain::llm::ModelSlot` (`no_unload_while_bubble_on`, `unload_after_bubble_closed`).
+- [ ] **Step 2: Run** all the checks, including `./gradlew :app:assembleDebug` → PASS.
+- [ ] **Step 3: Commit** `android: the model stays loaded while the bubble is on`.
+
+---
+
+### Task 6: Docs, then Claude's review and phone test
+
+- [ ] (agy) `docs/features/README.md`: add row 42, status **built**. This file: Status → **built**, "phone test: pending". Commit `Docs: faster turns`.
+- [ ] (Claude) Review the branch against this plan and the Review Focus list, and run every check.
+- [ ] (Claude) Phone test, after telling the owner (one agent on the phone; check that NovaAgent is in front; ✗ only on confirm cards). Through `BubbleSayReceiver`, with the model freshly loaded and again after a force-stop and relaunch:
+  - "set a timer for 2 minutes", "hi", "what is the time", "turn on the torch", "wake me up at 7 tomorrow".
+  - Record every `gen … reused= prefill_ms=` and `cache …`/`disk cache …` line and the `NovaSay` total. Compare with the table at the top.
+  - Leave NovaAgent in the background with the bubble on for 3 minutes, then send "set a timer for 1 minute": no `load ok` line, and round 1 reuses the prompt.
+  - Check `pss=` stays within ~200 MB of the baseline (2.15 GB).
+
+## Builder notes
+
