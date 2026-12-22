@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-Status: **planned** (2026-12-22). Branch: `faster-turns` (from `main` at `c82d2e0`), worktree `../NovaAgent-faster-turns`. Builder: `agy`. Claude reviews, builds and tests on the phone (AGENTS.md).
+Status: **built** (phone test: pending) (2026-12-22). Branch: `faster-turns` (from `main` at `c82d2e0`), worktree `../NovaAgent-faster-turns`. Builder: `agy`. Claude reviews, builds and tests on the phone (AGENTS.md).
 
 **Goal:** A request takes 25–55 s on the S22, and most of that is reading the prompt. Measured 2026-12-22 23:01 (unsloth Qwen3.5-2B Q4_0, CPU, 4 threads), "set a timer for 2 minutes" took **43.4 s**:
 
