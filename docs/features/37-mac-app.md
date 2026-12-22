@@ -113,7 +113,7 @@ Not offered on Mac in this plan: `phone_call`, `message`, `send_whatsapp`, `read
 
 **Files:** `Models/*`, `Host/MacSlotHost.swift`.
 
-- [ ] **Step 1:** Same built-in list as Android (`apps/android/app/.../core/LlmModels.kt`, `BuiltInModels`: Qwen3.5 2B Q4_0 default, Qwen3.5 4B). Copy ids, URLs and SHA-256 exactly. If the list can move into Rust cheaply (one function in `nova-ffi` returning the built-ins), prefer that and make Kotlin use it too, but only if Android keeps building and behaves the same; otherwise copy and note it.
+- [ ] **Step 1:** Same built-in list as Android (`apps/android/app/.../core/LlmModel.kt`, `BuiltInModels`: Qwen3.5 2B Q4_0 default, Qwen3.5 4B). Copy ids, URLs and SHA-256 exactly. If the list can move into Rust cheaply (one function in `nova-ffi` returning the built-ins), prefer that and make Kotlin use it too, but only if Android keeps building and behaves the same; otherwise copy and note it.
 - [ ] **Step 2:** Download with `NetClient` + `DownloadListener` (progress, cancel, resume, SHA-256), into `models/llm_<id>/`.
 - [ ] **Step 3:** `MacSlotHost` implements `SlotHost` (model file, memory gate using `ProcessInfo.physicalMemory`, state → `@MainActor` UI). Background unload: on app hide/deactivate, call `on_background`; on activate `on_foreground` (same as Android).
 - [ ] **Step 4:** Models screen: list, size, progress bar, "Use this model", current state (not loaded / loading / ready / error). Commit `Mac: models`.
