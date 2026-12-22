@@ -231,6 +231,7 @@ mod tests {
             stop: vec![],
             temperature: 0.0,
             tools: vec![],
+            callable_tools: vec![],
             user_tool: None,
             images: vec![],
             thinking_tokens: 0,

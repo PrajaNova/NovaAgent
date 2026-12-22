@@ -702,6 +702,7 @@ mod tests {
                     direct_text: false,
                 },
             ],
+            callable_tools: Vec::new(),
             user_tool: None,
             images: Vec::new(),
             thinking_tokens: 0,

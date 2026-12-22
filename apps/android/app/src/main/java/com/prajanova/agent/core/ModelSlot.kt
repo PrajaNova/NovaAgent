@@ -375,6 +375,7 @@ private fun LlmRequest.toFfi(): FfiLlmRequest = FfiLlmRequest(
     stop = stop,
     temperature = temperature,
     tools = tools.map { it.toFfi() },
+    callableTools = emptyList(),
     userTool = userTool,
     images = images,
     thinkingTokens = thinkingTokens,

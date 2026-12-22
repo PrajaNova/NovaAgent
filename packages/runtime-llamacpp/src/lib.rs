@@ -158,6 +158,7 @@ struct LastGenStats {
     prompt_tokens: usize,
     reused: usize,
     line: String,
+    prompt: String,
 }
 
 /// On-device inference runtime backed by llama.cpp (C API).
@@ -227,6 +228,15 @@ impl LlamaRuntime {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .line
+            .clone()
+    }
+
+    #[cfg(test)]
+    fn last_prompt(&self) -> String {
+        self.last_stats
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .prompt
             .clone()
     }
 
@@ -345,6 +355,8 @@ impl ModelRuntime for LlamaRuntime {
         let mut generated: u32 = 0;
         let mut stop_reason = "error";
         let mut turn_started = false;
+        #[cfg(test)]
+        let mut last_prompt = String::new();
 
         let result = (|| -> Result<(), LlmError> {
             let request_json = request_json::to_chat_json(req).to_string();
@@ -355,6 +367,10 @@ impl ModelRuntime for LlamaRuntime {
             };
             let start = backend.begin_turn(&request_json, &sampler)?;
             turn_started = true;
+            #[cfg(test)]
+            {
+                last_prompt = start.prompt.clone();
+            }
 
             if verbose {
                 for line in log::chunk_for_log("prompt", &start.prompt) {
@@ -516,6 +532,7 @@ impl ModelRuntime for LlamaRuntime {
                 prompt_tokens: prompt_len,
                 reused,
                 line: gen_line.clone(),
+                prompt: last_prompt,
             };
         }
         log::info(&gen_line);
@@ -795,6 +812,7 @@ mod tests {
             stop: vec![],
             temperature: 0.0,
             tools: vec![],
+            callable_tools: vec![],
             user_tool: None,
             images: vec![],
             thinking_tokens: 0,
@@ -1373,5 +1391,164 @@ mod tests {
             .expect("generate after reload");
         assert_eq!(rt.last_reused(), 0);
         assert_timer_60(&sink2.joined());
+    }
+
+    #[test]
+    #[ignore = "requires NOVA_TEST_GGUF pointing to a local .gguf model"]
+    fn callable_tool_is_in_grammar_not_prompt() {
+        let path = std::env::var("NOVA_TEST_GGUF")
+            .expect("set NOVA_TEST_GGUF to a local .gguf model path");
+        let rt = LlamaRuntime::new();
+        rt.load(&path, load_opts(2048, true))
+            .expect("load real model on CPU");
+
+        let search_spec = nova_types::ToolSpec {
+            name: "search_tools".into(),
+            description: "Find tools by keyword.".into(),
+            params: vec![nova_types::ParamSpec {
+                name: "query".into(),
+                param_type: nova_types::ParamType::String,
+                description: "Search words.".into(),
+                required: true,
+                enum_values: vec![],
+            }],
+            direct_reply: false,
+            direct_text: false,
+        };
+        let get_time_spec = nova_types::ToolSpec {
+            name: "get_time".into(),
+            description: "Get the current local time.".into(),
+            params: vec![],
+            direct_reply: false,
+            direct_text: false,
+        };
+        let timer_spec = nova_types::ToolSpec {
+            name: "set_timer".into(),
+            description: "Start a countdown timer.".into(),
+            params: vec![
+                nova_types::ParamSpec {
+                    name: "seconds".into(),
+                    param_type: nova_types::ParamType::Int,
+                    description: "Duration in seconds.".into(),
+                    required: true,
+                    enum_values: vec![],
+                },
+                nova_types::ParamSpec {
+                    name: "label".into(),
+                    param_type: nova_types::ParamType::String,
+                    description: "Optional label.".into(),
+                    required: false,
+                    enum_values: vec![],
+                },
+            ],
+            direct_reply: false,
+            direct_text: false,
+        };
+
+        let req = LlmRequest {
+            system: Some("You are NovaAgent. To do anything on the phone, call search_tools first, then call the tool it finds.".into()),
+            history: vec![
+                nova_types::LlmTurn {
+                    role: nova_types::LlmRole::User,
+                    text: "set a timer for 2 minutes".into(),
+                    tool: None,
+                },
+                nova_types::LlmTurn {
+                    role: nova_types::LlmRole::Model,
+                    text: wire::call_to_wire("search_tools", r#"{"query":"timer"}"#).unwrap(),
+                    tool: None,
+                },
+            ],
+            user: "Call set_timer(seconds: integer, required; label: string): Start a countdown timer.".into(),
+            max_tokens: 256,
+            stop: vec![],
+            temperature: 0.0,
+            tools: vec![search_spec, get_time_spec],
+            callable_tools: vec![timer_spec],
+            user_tool: Some("search_tools".into()),
+            images: vec![],
+            thinking_tokens: 0,
+        };
+
+        let sink = Arc::new(CollectSink::new());
+        rt.generate(1, &req, gen_opts(256, vec![]), sink.clone())
+            .expect("generate with callable tool");
+
+        let prompt = rt.last_prompt();
+        assert!(
+            prompt.ends_with("<|im_start|>assistant\n<think>\n\n</think>\n\n"),
+            "unexpected generation prompt ending: {prompt:?}"
+        );
+        let tools_start = prompt.find("<tools>").expect("<tools> block in prompt");
+        let tools_end = prompt[tools_start..]
+            .find("</tools>")
+            .map(|i| tools_start + i)
+            .expect("</tools> block in prompt");
+        let tools_block = &prompt[tools_start..tools_end];
+        assert!(
+            !tools_block.contains("\"name\": \"set_timer\""),
+            "callable tool leaked into <tools>: {tools_block}"
+        );
+        assert!(
+            tools_block.contains("\"name\": \"search_tools\""),
+            "visible tool missing from <tools>: {tools_block}"
+        );
+
+        let reply = sink.joined();
+        let open = "<tool_call>\n";
+        let close = "\n</tool_call>";
+        let start = reply
+            .find(open)
+            .unwrap_or_else(|| panic!("expected <tool_call> in reply: {reply:?}"));
+        let body_start = start + open.len();
+        let end = reply[body_start..]
+            .find(close)
+            .map(|i| body_start + i)
+            .unwrap_or_else(|| panic!("expected </tool_call> in reply: {reply:?}"));
+        let parsed: serde_json::Value =
+            serde_json::from_str(&reply[body_start..end]).expect("valid tool_call JSON");
+        assert_eq!(parsed["name"], serde_json::json!("set_timer"), "{parsed}");
+        let secs = &parsed["arguments"]["seconds"];
+        assert!(
+            secs.as_i64() == Some(120) || secs.as_str() == Some("120"),
+            "expected seconds=120, got {parsed:?}"
+        );
+    }
+
+    #[cfg(feature = "native")]
+    #[test]
+    #[ignore = "requires NOVA_TEST_GGUF pointing to a local .gguf model"]
+    fn empty_callable_tools_prompt_unchanged() {
+        let path = std::env::var("NOVA_TEST_GGUF")
+            .expect("set NOVA_TEST_GGUF to a local .gguf model path");
+        let c_path = std::ffi::CString::new(path).expect("valid model path");
+        let model = unsafe {
+            ffi::llama_backend_init();
+            let mut params = ffi::llama_model_default_params();
+            params.n_gpu_layers = 0;
+            ffi::llama_model_load_from_file(c_path.as_ptr(), params)
+        };
+        assert!(!model.is_null(), "failed to load test model");
+        let chat = chat::NativeChat::new(model).expect("init chat");
+        let sampler = SamplerConfig {
+            temperature: 0.0,
+            top_k: 40,
+            top_p: 0.95,
+        };
+
+        let req = timer_req();
+        let mut with_empty = request_json::to_chat_json(&req);
+        let without_field = with_empty.to_string();
+        with_empty["callable_tools"] = serde_json::json!([]);
+        let with_empty_str = with_empty.to_string();
+
+        let (_t1, s1) = chat::NativeTurn::begin(&chat, model, &without_field, &sampler)
+            .expect("begin without field");
+        let (_t2, s2) = chat::NativeTurn::begin(&chat, model, &with_empty_str, &sampler)
+            .expect("begin with empty callable_tools");
+        unsafe { ffi::llama_model_free(model) };
+
+        assert_eq!(s1.prompt, s2.prompt, "prompts differ");
+        assert_eq!(s1.stops, s2.stops, "stops differ");
     }
 }

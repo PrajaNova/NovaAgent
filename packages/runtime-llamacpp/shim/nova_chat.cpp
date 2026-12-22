@@ -20,6 +20,10 @@ struct nova_turn {
     common_chat_session       session;
     const llama_vocab *       vocab    = nullptr;
     common_chat_parser_params parse_params;
+    std::string               prompt_text;
+    std::vector<std::string>  stops;
+    common_chat_msg_delimiters prompt_delimiters;
+    bool                      use_prompt_override = false;
     std::string               raw_text;
     common_chat_msg           last_msg;
     common_sampler *          sampler  = nullptr;
@@ -120,8 +124,17 @@ nova_turn * nova_turn_begin(const nova_chat * chat, const struct llama_model * m
 
         common_chat_templates_inputs inputs;
         inputs.messages = common_chat_msgs_parse_oaicompat(j.at("messages"));
+        std::vector<common_chat_tool> visible_tools;
         if (j.contains("tools")) {
-            inputs.tools = common_chat_tools_parse_oaicompat(j.at("tools"));
+            visible_tools = common_chat_tools_parse_oaicompat(j.at("tools"));
+        }
+        std::vector<common_chat_tool> callable_tools;
+        if (j.contains("callable_tools") && j.at("callable_tools").is_array()) {
+            callable_tools = common_chat_tools_parse_oaicompat(j.at("callable_tools"));
+        }
+        inputs.tools = visible_tools;
+        for (const auto & tool : callable_tools) {
+            inputs.tools.push_back(tool);
         }
         inputs.enable_thinking       = j.value("enable_thinking", false);
         inputs.reasoning_format      = COMMON_REASONING_FORMAT_AUTO;
@@ -136,6 +149,16 @@ nova_turn * nova_turn_begin(const nova_chat * chat, const struct llama_model * m
         }
 
         auto turn = std::make_unique<nova_turn>(chat->tmpls.get(), vocab, inputs);
+        if (!callable_tools.empty()) {
+            common_chat_templates_inputs prompt_inputs = inputs;
+            prompt_inputs.tools = std::move(visible_tools);
+            auto applied_prompt = common_chat_templates_apply(chat->tmpls.get(), prompt_inputs);
+            turn->prompt_text         = applied_prompt.prompt.str();
+            turn->stops               = std::move(applied_prompt.additional_stops);
+            turn->prompt_delimiters   = std::move(applied_prompt.message_delimiters);
+            turn->prompt_delimiters.tokenize(vocab);
+            turn->use_prompt_override = true;
+        }
 
         common_params_sampling sp;
         sp.temp  = sampling.temperature;
@@ -177,11 +200,12 @@ char * nova_turn_prompt(const nova_turn * turn) {
             return nullptr;
         }
         common_json stops = common_json::array();
-        for (const auto & s : turn->session.additional_stops()) {
+        const auto & src_stops = turn->use_prompt_override ? turn->stops : turn->session.additional_stops();
+        for (const auto & s : src_stops) {
             stops.push_back(s);
         }
         common_json out = common_json::object();
-        out["prompt"] = turn->session.prompt().str();
+        out["prompt"] = turn->use_prompt_override ? turn->prompt_text : turn->session.prompt().str();
         out["stops"]  = std::move(stops);
         return dup_cstr(out.dump_safe());
     } catch (...) {
@@ -274,7 +298,10 @@ char * nova_turn_message_starts(const nova_turn * turn, const llama_token * toke
         if (n_tokens > 0) {
             tok_vec.assign(tokens, tokens + n_tokens);
         }
-        common_chat_msg_spans spans = turn->session.message_delimiters().split(tok_vec);
+        const auto & delims = turn->use_prompt_override
+            ? turn->prompt_delimiters
+            : turn->session.message_delimiters();
+        common_chat_msg_spans spans = delims.split(tok_vec);
         common_json out = common_json::array();
         for (const auto & span : spans.spans) {
             if (!span.valid()) {

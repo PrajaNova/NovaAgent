@@ -76,6 +76,7 @@ pub fn request(message: &str, keys: &[String]) -> LlmRequest {
         stop: Vec::new(),
         temperature: 0.0,
         tools: Vec::new(),
+        callable_tools: Vec::new(),
         user_tool: None,
         images: Vec::new(),
         thinking_tokens: 0,

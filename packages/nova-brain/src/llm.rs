@@ -887,6 +887,7 @@ mod tests {
             stop: Vec::new(),
             temperature: 0.7,
             tools: Vec::new(),
+            callable_tools: Vec::new(),
             user_tool: None,
             images: images.into_iter().map(str::to_string).collect(),
             thinking_tokens: 0,

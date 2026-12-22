@@ -8,6 +8,7 @@ pub type Gate = Arc<(Mutex<bool>, Condvar)>;
 
 /// Recorded call made to [`FakeRuntime`].
 #[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::large_enum_variant)]
 pub enum FakeCall {
     Load {
         path: String,
