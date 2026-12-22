@@ -1,0 +1,16 @@
+[package]
+name = "runtime-llamacpp"
+version = "0.1.0"
+edition = "2021"
+
+[features]
+default = ["native"]
+native = []
+
+[dependencies]
+nova-ports = { path = "../../nova-ports" }
+nova-types = { path = "../../nova-types" }
+
+[build-dependencies]
+bindgen = "0.72.1"
+cmake = "0.1.58"
