@@ -217,7 +217,7 @@ final class ChatViewModel {
 
         messages.append(DisplayMessage(fromUser: true, text: input))
         let assistantId = UUID()
-        messages.append(DisplayMessage(fromUser: false, text: "", isStreaming: true))
+        messages.append(DisplayMessage(id: assistantId, fromUser: false, text: "", isStreaming: true))
         persistActiveChat()
 
         turnCounter += 1
@@ -261,7 +261,12 @@ final class ChatViewModel {
             modelId: modelId,
             onConfirmRequest: { [weak self] request in
                 Task { @MainActor in
-                    self?.pendingConfirm = request
+                    // Stop (or a closed chat) before the card appeared: answer No instead of waiting.
+                    guard let self, !cancelFlag.isCancelled else {
+                        request.resolve(.decline)
+                        return
+                    }
+                    self.pendingConfirm = request
                 }
             },
             onConfirmFinished: { [weak self] id in
