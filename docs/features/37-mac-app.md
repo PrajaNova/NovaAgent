@@ -132,7 +132,7 @@ Not offered on Mac in this plan: `phone_call`, `message`, `send_whatsapp`, `read
 
 **Files:** `Notes/*`, `Settings/*`, `Host/Keychain.swift`.
 
-- [ ] Notes and memory lists (view, delete with a confirm dialog). Settings: theme follows the system; Brave token, hosted model (provider, URL, key, model; off by default) stored in the Keychain; context size per model like Android. Commit `Mac: notes, memory, settings`.
+- [x] Notes and memory lists (view, delete with a confirm dialog). Settings: theme follows the system; Brave token, hosted model (provider, URL, key, model; off by default) stored in the Keychain; context size per model like Android. Commit `Mac: notes, memory, settings`.
 
 ### Task 7: Docs
 

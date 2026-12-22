@@ -23,7 +23,7 @@ struct NovaAgentApp: App {
                 }
         }
         Settings {
-            SettingsView()
+            SettingsView(modelsViewModel: appModel.modelsViewModel)
         }
     }
 }
@@ -63,9 +63,9 @@ private struct RootView: View {
                 case .models, .none:
                     ModelsView(viewModel: appModel.modelsViewModel)
                 case .notes:
-                    ContentUnavailableView("Notes", systemImage: "note.text", description: Text("Saved notes will appear here."))
+                    NotesView(store: appModel.notesStore, refreshToken: appModel.notesVersion)
                 case .memory:
-                    ContentUnavailableView("Memory", systemImage: "brain", description: Text("Remembered facts will appear here."))
+                    MemoryView(store: appModel.memoryStore, refreshToken: appModel.memoryVersion)
                 }
             }
         }
