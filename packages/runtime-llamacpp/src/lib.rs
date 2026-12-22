@@ -200,6 +200,29 @@ impl LlamaRuntime {
         backend.set_prompt_cache(enabled);
     }
 
+    #[doc(hidden)]
+    pub fn set_seed_for_test(&self, seed: Option<u32>) {
+        #[cfg(feature = "native")]
+        chat::set_seed_override(seed);
+        #[cfg(not(feature = "native"))]
+        let _ = seed;
+    }
+
+    #[doc(hidden)]
+    pub fn render_prompt_tokens(&self, req: &LlmRequest) -> Result<Vec<i32>, LlmError> {
+        let mut backend = self.backend.lock().unwrap_or_else(|e| e.into_inner());
+        let request_json = request_json::to_chat_json(req).to_string();
+        let sampler = SamplerConfig {
+            temperature: 0.0,
+            top_k: 1,
+            top_p: 1.0,
+        };
+        let start = backend.begin_turn(&request_json, &sampler)?;
+        let tokens = backend.tokenize(&start.prompt);
+        backend.end_turn();
+        tokens
+    }
+
     #[cfg(test)]
     fn corrupt_prompt_cache(&self) {
         let mut backend = self.backend.lock().unwrap_or_else(|e| e.into_inner());

@@ -820,11 +820,8 @@ mod tests {
         let first_tools: Vec<&str> = reqs[0].tools.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(first_tools, vec!["search_tools", "get_time"]);
         assert!(
-            reqs[1]
-                .callable_tools
-                .iter()
-                .any(|t| t.name == "skill_read"),
-            "search returning a skill must make skill_read callable"
+            reqs[1].tools.iter().any(|t| t.name == "skill_read"),
+            "search returning a skill must offer skill_read"
         );
         assert!(
             reqs[1]
@@ -834,14 +831,8 @@ mod tests {
             reqs[1].user
         );
         let third_tools: Vec<&str> = reqs[2].tools.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(third_tools, vec!["search_tools", "get_time"]);
-        let third_callable: Vec<&str> = reqs[2]
-            .callable_tools
-            .iter()
-            .map(|t| t.name.as_str())
-            .collect();
         assert_eq!(
-            third_callable,
+            third_tools,
             vec!["find_files", "open_file", "use_app", "open_app"]
         );
         let sys = reqs[2].system.as_deref().unwrap_or("");
@@ -1327,13 +1318,7 @@ mod tests {
         assert_eq!(reqs.len(), 3);
         let first_names: Vec<&str> = reqs[0].tools.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(first_names, vec!["search_tools", "get_time"]);
-        let third_names: Vec<&str> = reqs[2].tools.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(third_names, vec!["search_tools", "get_time"]);
-        let skill_names: Vec<&str> = reqs[2]
-            .callable_tools
-            .iter()
-            .map(|t| t.name.as_str())
-            .collect();
+        let skill_names: Vec<&str> = reqs[2].tools.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(skill_names.first().copied(), Some("use_app"));
     }
 
@@ -1751,21 +1736,15 @@ mod tests {
         let first_tools: Vec<&str> = reqs[0].tools.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(first_tools, vec!["search_tools", "get_time"]);
         let second_tools: Vec<&str> = reqs[1].tools.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(second_tools, vec!["search_tools", "get_time"]);
-        let second_callable: Vec<&str> = reqs[1]
-            .callable_tools
-            .iter()
-            .map(|t| t.name.as_str())
-            .collect();
         assert!(
-            second_callable.contains(&"set_timer"),
-            "expected set_timer in {second_callable:?}"
+            second_tools.contains(&"set_timer"),
+            "expected set_timer in {second_tools:?}"
         );
         assert!(
             reqs[1]
                 .user
-                .contains("Call set_timer(seconds: integer, required; label: string): Start a countdown timer."),
-            "expected search result to name Call set_timer with args: {}",
+                .contains("Call set_timer: Start a countdown timer."),
+            "expected search result to name Call set_timer: {}",
             reqs[1].user
         );
         let calls = host.step_calls.lock().unwrap();
@@ -1777,8 +1756,22 @@ mod tests {
         assert_eq!(events.last(), Some(&TurnEvent::Done));
     }
 
+    struct CallableFlagGuard;
+    impl CallableFlagGuard {
+        fn set(on: bool) -> Self {
+            super::tools::set_found_tools_callable_only_for_test(Some(on));
+            Self
+        }
+    }
+    impl Drop for CallableFlagGuard {
+        fn drop(&mut self) {
+            super::tools::set_found_tools_callable_only_for_test(None);
+        }
+    }
+
     #[test]
     fn rounds_share_prompt_start() {
+        let _flag = CallableFlagGuard::set(true);
         let brain = TurnBrain::new();
         let llm = ScriptedLlm::new(vec![
             Ok(vec![tc("search_tools", r#"{"query":"timer"}"#)]),
@@ -1823,6 +1816,7 @@ mod tests {
 
     #[test]
     fn callable_tool_call_runs() {
+        let _flag = CallableFlagGuard::set(true);
         let brain = TurnBrain::new();
         let llm = ScriptedLlm::new(vec![
             Ok(vec![tc("search_tools", r#"{"query":"timer"}"#)]),
@@ -2019,10 +2013,8 @@ mod tests {
         };
 
         super::tools::add_offered_tools(&ctx, &mut state, &["small_widget", "huge_widget"]);
-        let offered_names: Vec<&str> = state.offered.iter().map(|s| s.name.as_str()).collect();
-        let callable_names: Vec<&str> = state.callable.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(offered_names, vec!["search_tools"]);
-        assert_eq!(callable_names, vec!["small_widget"]);
+        let names: Vec<&str> = state.offered.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, vec!["search_tools", "small_widget"]);
     }
 
     #[test]

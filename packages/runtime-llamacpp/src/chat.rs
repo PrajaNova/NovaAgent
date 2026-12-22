@@ -55,6 +55,14 @@ pub(crate) struct NativeTurn {
 // Safety: accessed only under LlamaRuntime's Mutex.
 unsafe impl Send for NativeTurn {}
 
+thread_local! {
+    static SEED_OVERRIDE: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
+pub(crate) fn set_seed_override(seed: Option<u32>) {
+    SEED_OVERRIDE.with(|c| c.set(seed));
+}
+
 impl NativeTurn {
     pub(crate) fn begin(
         chat: &NativeChat,
@@ -67,7 +75,9 @@ impl NativeTurn {
             temperature: s.temperature,
             top_k: s.top_k as i32,
             top_p: s.top_p,
-            seed: ffi::LLAMA_DEFAULT_SEED,
+            seed: SEED_OVERRIDE
+                .with(std::cell::Cell::get)
+                .unwrap_or(ffi::LLAMA_DEFAULT_SEED),
         };
         let mut err: *mut c_char = ptr::null_mut();
         let ptr =

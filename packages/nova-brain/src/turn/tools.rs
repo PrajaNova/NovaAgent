@@ -26,8 +26,9 @@ use super::{
 
 /// When true, tools found by `search_tools` or `skill_read` stay out of `<tools>` and are passed
 /// only in `callable_tools`, keeping the prompt prefix fixed across rounds.
+/// Disabled after Task 3 quality gate failed on Qwen3.5-2B (shown 33/36 vs callable 0/36).
 /// See `docs/features/42-faster-turns.md`.
-const FOUND_TOOLS_CALLABLE_ONLY: bool = true;
+const FOUND_TOOLS_CALLABLE_ONLY: bool = false;
 
 thread_local! {
     static FOUND_TOOLS_CALLABLE_OVERRIDE: std::cell::Cell<Option<bool>> =

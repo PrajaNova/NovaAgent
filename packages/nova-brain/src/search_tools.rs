@@ -354,9 +354,9 @@ mod tests {
         let lines: Vec<&str> = res.text.lines().collect();
         assert_eq!(lines.len(), res.hits.len());
         assert!(
-            lines.iter().any(|l| l.starts_with(
-                "Call set_timer(seconds: integer, required; label: string): Start a countdown timer."
-            )),
+            lines
+                .iter()
+                .any(|l| l.starts_with("Call set_timer: Start a countdown timer.")),
             "{}",
             res.text
         );
@@ -530,6 +530,14 @@ mod tests {
 
     #[test]
     fn result_line_lists_arguments() {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                crate::turn::tools::set_found_tools_callable_only_for_test(None);
+            }
+        }
+        let _reset = Reset;
+        crate::turn::tools::set_found_tools_callable_only_for_test(Some(true));
         let specs = all_specs();
         let res = search("timer", &specs, &[]);
         let lines: Vec<&str> = res.text.lines().collect();

@@ -127,6 +127,25 @@ Prefill speed itself can't be raised: `llama-bench` pp512 on the S22 gives 58.7 
 
 ---
 
+### Task 3b: Second try at a fixed tool list (Mac only, after Task 4–5)
+
+Task 3 failed (callable 0/36 against shown 33/36): with only `search_tools` and `get_time` in `<tools>`, the 2B calls `search_tools` again instead of the tool it found. This task measures whether the grammar can stop that loop. In the round **right after a `search_tools` call that found at least one tool**, the grammar allows only the found tools (`callable_tools`), not `search_tools` or `get_time`. `<tools>` in the prompt stays `[search_tools, get_time]` as in Task 3. Every other round is unchanged.
+
+**Interfaces:**
+- `LlmRequest.call_only_callable: bool` (serde default false). When true, the shim builds grammar, triggers and parser from `callable_tools` only (the prompt is still rendered from `tools`). Two variants, both measured:
+  - **(A) lazy:** tool choice auto. The model may still answer in text; if it calls, it can only call a found tool.
+  - **(B) required:** tool choice required. The model must call one of the found tools.
+- The `search_tools` result line also carries each parameter's description, when the schema has one: `Call set_timer(seconds: integer, required — Timer duration in seconds, e.g. 300 for 5 minutes; label: string — Timer label): Start a countdown timer.`
+- Brain: `const FOUND_TOOLS_CALL_MODE: FoundToolsMode = FoundToolsMode::Shown;` with `Shown` (today), `CallableLazy` (A) and `CallableRequired` (B). `FOUND_TOOLS_CALLABLE_ONLY` folds into this enum. Only the round right after a successful search sets `call_only_callable`.
+
+- [ ] **Step 1: Implement** the shim and brain parts, test-first (`call_only_callable_excludes_search_tools`: native ignored, the request from `callable_tool_is_in_grammar_not_prompt` plus `call_only_callable: true` → never a `search_tools` call over 3 seeds).
+- [ ] **Step 2: Run** the Task 3 harness in all three modes (`shown`, `lazy`, `required`), same 12 cases × 3 seeds. Also time each round-2 prefill when restoring the round-1 snapshot (reused tokens and ms), so the gain is a number.
+- [ ] **Step 3: Gate**, as in Task 3: a variant passes if it's within 2 of 36 of `shown` on tool and argument. If one or both pass, set `FOUND_TOOLS_CALL_MODE` to the one that scores higher (prefer `CallableLazy` on a tie). If neither passes, keep `Shown`. Record the table under "## Builder notes".
+- [ ] **Step 4: Run** all the checks → PASS.
+- [ ] **Step 5: Commit** `brain: round after search_tools may call only the found tools (measured)`.
+
+---
+
 ### Task 4: Saved prompt memory on disk
 
 **Files:** Modify `packages/runtime-llamacpp/src/prompt_cache.rs`, `src/real.rs`, `src/lib.rs`. Create `src/disk_cache.rs`.
@@ -173,4 +192,46 @@ Prefill speed itself can't be raised: `llama-bench` pp512 on the S22 gives 58.7 
   - Check `pss=` stays within ~200 MB of the baseline (2.15 GB).
 
 ## Builder notes
+
+### Task 1: `callable_tools` and template behaviour at `8fc9d4a`
+- In llama.cpp `8fc9d4a`, `common_chat_session::common_chat_session` calls `common_chat_templates_apply(tmpls, inputs)` once and stores prompt, grammar, triggers, preserved tokens, stops, delimiters, and parser together. It cannot render the prompt from one tool list and build the grammar from another in a single call.
+- When `callable_tools` is non-empty, `nova_turn_begin` constructs `common_chat_session` with `tools + callable_tools` (so the grammar, triggers, preserved tokens, and parser cover both lists), then calls `common_chat_templates_apply` a second time with only `tools` and stores that prompt, `additional_stops`, and tokenized `message_delimiters` inside `nova_turn`.
+- When `callable_tools` is absent or empty, `nova_turn_begin` takes the original single-call path (`empty_callable_tools_prompt_unchanged` passes).
+- Verified with `qwen35-2b-q40.gguf` that the generation prompt ending with `callable_tools` non-empty is still `<|im_start|>assistant\n<think>\n\n</think>\n\n`, matching `session.generation_prompt()` and the parser's start state (`callable_tool_is_in_grammar_not_prompt` passes and calls `set_timer` with `seconds: 120` while `set_timer` is absent from `<tools>`).
+- Note on `callable_tool_is_in_grammar_not_prompt`: with a bare `"You are NovaAgent."` system prompt, Qwen3.5-2B replied in prose asking for confirmation of the label/seconds; adding the app's instruction `"To do anything on the phone, call search_tools first, then call the tool it finds."` made it emit the `set_timer` call cleanly.
+- `packages/runtime-fake/src/lib.rs`: added `#[allow(clippy::large_enum_variant)]` on `FakeCall` after `LlmRequest` grew by `Vec<ToolSpec>`.
+
+### Task 3: Round-2 quality gate (`qwen35-2b-q40.gguf`, CPU, 4 threads, temp 0.7, top_k 20, top_p 0.8, seeds 1/2/3)
+
+| case       | mode     | tool | arg | tokens | reusable | notes |
+|---|---|---|---|---|---|---|
+| timer      | shown    | 3/3  | 3/3 |   1110 |      183 |  |
+| timer      | callable | 0/3  | 0/3 |    753 |      668 | s1:search_tools({"query":"set timer 2 minutes"}); s2:search_tools({"query":"set timer"}); s3:search_tools({"query":"set timer 2 minutes"}) |
+| alarm      | shown    | 3/3  | 3/3 |   1529 |      183 |  |
+| alarm      | callable | 0/3  | 0/3 |    807 |      668 | s1:search_tools({"query":"set alarm time"}); s2:search_tools({"query":"alarm set"}); s3:search_tools({"query":"set alarm time"}) |
+| flashlight | shown    | 3/3  | 3/3 |   1333 |      183 |  |
+| flashlight | callable | 0/3  | 0/3 |    754 |      665 | s1:search_tools({"query":"flashlight state"}); s2:search_tools({"query":"turn on flashlight"}); s3:search_tools({"query":"flashlight state"}) |
+| remind     | shown    | 3/3  | 3/3 |    838 |      183 |  |
+| remind     | callable | 0/3  | 0/3 |    737 |      671 | s1:search_tools({"query":"call"}); s2:search_tools({"query":"call"}); s3:search_tools({"query":"call"}) |
+| volume     | shown    | 3/3  | 3/3 |   1335 |      183 |  |
+| volume     | callable | 0/3  | 0/3 |    764 |      665 | s1:search_tools({"query":"volume down"}); s2:search_tools({"query":"volume down"}); s3:search_tools({"query":"volume down"}) |
+| brightness | shown    | 3/3  | 3/3 |   1335 |      183 |  |
+| brightness | callable | 0/3  | 0/3 |    764 |      665 | s1:search_tools({"query":"brightness"}); s2:search_tools({"query":"flashlight"}); s3:search_tools({"query":"brightness"}) |
+| note       | shown    | 3/3  | 3/3 |   1530 |      183 |  |
+| note       | callable | 0/3  | 0/3 |    802 |      667 | s1:search_tools({"query":"save a note"}); s2:search_tools({"query":"save note"}); s3:search_tools({"query":"save a note"}) |
+| open_app   | shown    | 3/3  | 3/3 |   1349 |      183 |  |
+| open_app   | callable | 0/3  | 0/3 |    864 |      663 | s1:search_tools({"query":"spotify"}); s2:search_tools({"query":"spotify"}); s3:search_tools({"query":"spotify"}) |
+| calendar   | shown    | 3/3  | 3/3 |   1687 |      183 |  |
+| calendar   | callable | 0/3  | 0/3 |    841 |      667 | s1:search_tools({"query":"read_calendar"}); s2:search_tools({"query":"read_calendar"}); s3:search_tools({"query":"read_calendar"}) |
+| message    | shown    | 0/3  | 0/3 |   1666 |      183 | s1:whatsapp({"action":"send","text":"I'm running late"}); s2:whatsapp({"action":"send","text":"text mom I'm running late"}); s3:whatsapp({"action":"send","text":"text mom I'm running late"}) |
+| message    | callable | 0/3  | 0/3 |    880 |      667 | s1:search_tools({"query":"text message send"}); s2:search_tools({"query":"calendar"}); s3:search_tools({"query":"text message send"}) |
+| phone_call | shown    | 3/3  | 3/3 |    990 |      183 |  |
+| phone_call | callable | 0/3  | 0/3 |    749 |      663 | s1:search_tools({"query":"call dad"}); s2:text(I need to know who you are calling. Plea); s3:text(I need a phone number to call. Please pr) |
+| weather    | shown    | 3/3  | 3/3 |   1154 |      183 |  |
+| weather    | callable | 0/3  | 0/3 |    810 |      667 | s1:get_time({}); s2:get_time({}); s3:get_time({}) |
+
+- **TOTALS:** `shown tool=33/36 arg=33/36 | callable tool=0/36 arg=0/36`
+- **GATE: FAIL** (`tool_pass=false arg_pass=false`). All 12 cases failed in `callable` mode (`timer`, `alarm`, `flashlight`, `remind`, `volume`, `brightness`, `note`, `open_app`, `calendar`, `message`, `phone_call`, `weather`); in `shown` mode only `message` failed (picked `whatsapp` 3/3 instead of `message`).
+- **Why:** Reusable prefix jumped from **183** tokens (shown) to **663–671** tokens (callable), and total round-2 tokens dropped from 838–1687 to 737–880. However, with the full NovaAgent system prompt and Qwen3.5's built-in tool template (`You have access to the following functions: <tools>...</tools>`), Qwen3.5-2B treated `<tools>` as the exhaustive list of callable functions and repeatedly re-called `search_tools` (31/36 calls), called `get_time` (3/36 on `weather`), or replied in prose (2/36 on `phone_call`).
+- **Action taken:** Set `FOUND_TOOLS_CALLABLE_ONLY = false` in `packages/nova-brain/src/turn/tools.rs`, keeping the runtime/brain `callable_tools` plumbing behind the flag and updating unit tests to check the `false` default plus explicit `true` overrides.
 
