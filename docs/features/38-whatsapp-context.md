@@ -1,6 +1,6 @@
 # Feature 38: WhatsApp that remembers the chat
 
-Status: **design approved, plan written** (2026-12-22). Plan: below the design.
+Status: **built** (2026-12-22). phone test: pending. Plan: below the design.
 
 ## Why
 
@@ -299,3 +299,16 @@ Behaviour in `run_turn`:
   5. "summarize that chat" → `read_whatsapp_chat`, a 1-3 line summary.
   6. (owner sends a message from the other phone) "read my notifications", then "reply to that saying got it" → a `reply_notification` card; sent after ✓.
   - Record each reply, its time and tool calls. Compare with the 2026-12-22 table in the design. No reply may say "sent" without a completed send.
+
+## Builder notes
+
+- `RECALL_TOOLS` is `pub(crate)` (re-exported from `packages/nova-brain/src/turn/mod.rs`) so `prompts.rs` checks the single list without duplicating it.
+- `TurnBrain.recall` is private rather than `pub(super)` because `Remembered` is `pub(in crate::turn)` and `-D warnings` rejects `private_interfaces`. `turn/loop_.rs` is a child module and accesses `self.recall` directly.
+- `TurnState.reply` collects text from both `TurnState::emit_text` and `StreamState::show` (in `turn/loop_.rs`), so streamed text is included in both `claims_sent` checks and `Remembered.reply_text`.
+- `history::clean` avoids merging consecutive same-role turns when either has `tool.is_some()`, and drops leading turns where `role == LlmRole::Model || tool.is_some()`. `trim_never_leaves_orphan_tool_result` sets `window` large enough to fit `[U(tool), M, U, M]` so it exercises the leading-tool-result drop rather than skipping past it by size alone.
+- `claims_sent` strips straight and curly double-quoted segments (`"..."` and `“...”`) and matches straight or curly apostrophes in `I've`.
+- `claims_sent` check runs when `state.final_event` is `Some(TurnEvent::Done)` and not cancelled; on a fake claim, `state.say(&ctx, NOT_SENT)` appends the line and keeps the prior `recalled` exchange instead of storing the fake-claim turn.
+- Updated existing test `timed_out_tool_ends_turn_with_code_reply_and_blocks_model_reply` in `turn/mod.rs` to expect `"I didn't turn Wi-Fi off: you didn't answer in time."`.
+- `WhatsAppScreen.lastOutgoing` reuses `chatLines(r)` to avoid duplicating label parsing. Both `formatChat` and `ToolTexts.whatsappSent` omit ` (time)` when `time` is blank.
+- Updated four existing assertions in `WhatsAppToolsTest.kt` (`readReturnsLastTenMessages`, `readsTheOpenChatWhenNoNameIsGiven`, `sendTypesIntoEntryAndTapsSendThenChecks`, `sendWaitsForSendToReplaceTheMic`) to match the new newest-first chat format and `Sent to ...: "...".` result format.
+- `approvalTimeoutIsSixtySeconds` was added in `WhatsAppToolsTest.kt` checking `AgentEngine.TOOL_APPROVAL_TIMEOUT_MS == 60_000L`.
