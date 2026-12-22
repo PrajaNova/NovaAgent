@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-Status: **planned** (2026-12-23). Branch: `fast-round2` (from `main` at `bc85116`), worktree `../NovaAgent-fast-round2`. Builder: `agy`. Claude reviews, builds and tests on the phone (AGENTS.md).
+Status: **built** (2026-12-23), phone test: pending. Branch: `fast-round2` (from `main` at `bc85116`), worktree `../NovaAgent-fast-round2`. Builder: `agy`. Claude reviews, builds and tests on the phone (AGENTS.md).
 
 **Goal:** A request that needs `search_tools` ("turn on the torch") takes about 38 s on the S22. About 20 s of that is round 2: `search_tools` adds the found tools to `<tools>`, which is the start of the prompt, so the whole prompt (~1200–1400 tokens) is read again. Feature 42 built the fix: `<tools>` stays `[search_tools, get_time]`, found tools go into `callable_tools` (in the grammar but not printed), and the round after a search may only call those (`FoundToolsMode::CallableLazy` / `CallableRequired`). It cut round-2 prefill about 8× on the Mac (3.6 s → 0.46 s), but lost on quality, so `main` keeps `FoundToolsMode::Shown`:
 
@@ -320,3 +320,16 @@ All 12 held-out cases and 4 no-tool safety cases were added exactly as written i
 - Commands run:
   - `cargo test -p nova-brain --test round2_fixtures -- --ignored --nocapture` (84 fixtures written)
   - `LLAMA_CPP_DIR=$HOME/bench-llamacpp/llama.cpp NOVA_TEST_GGUF=$HOME/bench-llamacpp/models/qwen35-2b-q40.gguf cargo test -p runtime-llamacpp --features native --test round2_quality -- --ignored --nocapture --test-threads=1` (PASS, 335.59s)
+
+### Task 5: Docs and final checks
+
+- Updated `docs/features/README.md` (added row 44, status **built**) and set this file's status line to **built**, phone test: pending.
+- Note for review/phone test: `FOUND_TOOLS_CALL_MODE` remained `FoundToolsMode::Shown` after the Task 4 decision rule, so only the Task 1 result-line wording and `open_app`/`use_app` descriptions affect `Shown` mode (and Task 2's `skill_read` scoping applies only in callable modes).
+- All Global Constraints checks passed on `fast-round2`:
+  - `cargo fmt --check`: PASS
+  - `cargo clippy --workspace --all-targets -- -D warnings`: PASS
+  - `cargo test --workspace`: PASS
+  - `LLAMA_CPP_DIR=$HOME/bench-llamacpp/llama.cpp cargo clippy -p runtime-llamacpp --features native --all-targets -- -D warnings`: PASS
+  - `LLAMA_CPP_DIR=$HOME/bench-llamacpp/llama.cpp NOVA_TEST_GGUF=$HOME/bench-llamacpp/models/qwen35-2b-q40.gguf NOVA_GGUF=$HOME/bench-llamacpp/models/qwen35-2b-q40.gguf cargo test -p runtime-llamacpp --features native --lib -- --ignored --test-threads=1`: PASS (18 passed)
+  - `LLAMA_CPP_DIR=$HOME/bench-llamacpp/llama.cpp scripts/build-core-android.sh`: PASS
+  - `cd apps/android && ./gradlew :app:assembleDebug`: PASS (note: run with toolchain `PATH` and `LLAMA_CPP_DIR` exported so `:app:buildRustCoreHost` finds `cargo`)
