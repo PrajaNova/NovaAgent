@@ -8,6 +8,7 @@ import com.prajanova.agent.host.phone.ContactOption
 import com.prajanova.agent.host.phone.PreparedStep
 import com.prajanova.agent.platform.attach.Attachment
 import com.prajanova.agent.voice.MdBlockList
+import uniffi.nova_ffi.ReplyStats
 
 /** Result card shown in the agent chat thread above the bar. */
 sealed interface AgentCard {
@@ -72,6 +73,7 @@ sealed interface AgentCard {
         val moreOnScreen: Boolean = false,
         val tainted: Boolean = false,
         val fromFile: Boolean = false,
+        val stats: ReplyStats? = null,
     ) : AgentCard {
         data class Failure(val message: String, val retryable: Boolean, val action: TurnAction? = null)
 

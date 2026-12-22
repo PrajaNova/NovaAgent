@@ -78,6 +78,9 @@ import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import com.prajanova.agent.voice.PERMISSION_ARM_MS
+import java.util.Locale
+import uniffi.nova_ffi.ReplyStats
+import uniffi.nova_ffi.formatReplyStats
 import com.prajanova.agent.voice.permissionClockMs
 
 private val UserBubbleShape = RoundedCornerShape(28.dp)
@@ -547,6 +550,7 @@ private fun StreamCardBody(
             readingAloud = readingAloud,
             onReadAloud = onReadAloud,
             onStopReading = onStopReading,
+            stats = card.stats,
         ) {
             SelectionContainer(Modifier.padding(horizontal = 16.dp)) {
                 if (card.blocks.items.isNotEmpty()) {
@@ -606,6 +610,7 @@ private fun ReplyCard(
     onReadAloud: (String) -> Unit,
     onStopReading: () -> Unit,
     modifier: Modifier = Modifier,
+    stats: ReplyStats? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Column(
@@ -625,6 +630,9 @@ private fun ReplyCard(
                 onReadAloud = onReadAloud,
                 onStopReading = onStopReading,
             )
+            if (stats != null) {
+                ReplyStatsLine(stats)
+            }
             if (showDisclaimer) {
                 Text(
                     text = "NovaAgent can make mistakes.",
@@ -635,6 +643,45 @@ private fun ReplyCard(
             }
         }
     }
+}
+
+@Composable
+private fun ReplyStatsLine(stats: ReplyStats) {
+    val text = remember(stats) { formatReplyStats(stats) }
+    val description = remember(stats) { replyStatsContentDescription(stats) }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val innerWidth = (maxWidth - 16.dp).coerceAtLeast(0.dp)
+        val buttonWidth = minOf(48.dp, innerWidth / 7)
+        val iconStart = 8.dp + ((buttonWidth - 18.dp) / 2).coerceAtLeast(0.dp)
+        Text(
+            text = text,
+            style = NovaType.labelSm,
+            color = NovaColors.onSurfaceVariant,
+            modifier = Modifier
+                .padding(start = iconStart, end = 16.dp)
+                .semantics { contentDescription = description },
+        )
+    }
+}
+
+internal fun replyStatsContentDescription(stats: ReplyStats): String {
+    val tokenWord = if (stats.outTokens == 1u) "token" else "tokens"
+    val totalMs = stats.prefillMs + stats.decodeMs
+    val secs = totalMs.toDouble() / 1000.0
+    val timeText = if (totalMs < 10_000uL) {
+        String.format(Locale.US, "%.1f seconds", secs)
+    } else {
+        val whole = Math.round(secs)
+        val secWord = if (whole == 1L) "second" else "seconds"
+        "$whole $secWord"
+    }
+    val speedText = if (stats.decodeMs > 0uL && stats.outTokens > 0u) {
+        val tps = stats.outTokens.toDouble() * 1000.0 / stats.decodeMs.toDouble()
+        String.format(Locale.US, ", %.1f tokens per second", tps)
+    } else {
+        ""
+    }
+    return "Reply took ${stats.outTokens} $tokenWord$speedText, $timeText"
 }
 
 @Composable

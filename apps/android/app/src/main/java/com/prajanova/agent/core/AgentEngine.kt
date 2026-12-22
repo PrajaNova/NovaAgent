@@ -43,6 +43,9 @@ sealed interface TurnEvent {
     /** Marks the current turn's reply tainted because a read/web/screen tool ran or history was tainted. */
     data object ReplyTainted : TurnEvent
 
+    /** On-device generation stats summed across all rounds of the turn. */
+    data class Stats(val stats: uniffi.nova_ffi.ReplyStats) : TurnEvent
+
     data object Done : TurnEvent
 
     /** [action], when set, is a button on the failure card (e.g. open Settings → Phone brain). */

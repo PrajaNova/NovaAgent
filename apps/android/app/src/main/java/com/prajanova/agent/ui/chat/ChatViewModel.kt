@@ -47,6 +47,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.prajanova.agent.core.ChatEntity
+import uniffi.nova_ffi.ReplyStats
 import uniffi.nova_ffi.TurnSource
 
 class ChatViewModel(
@@ -100,6 +101,7 @@ class ChatViewModel(
     /** Turns whose engine flow is still being collected (until its Done/Failed). */
     private val engineTurns = mutableSetOf<Long>()
     private val taintedTurns = mutableSetOf<Long>()
+    private val statsTurns = mutableMapOf<Long, ReplyStats>()
     private val markdown = ReplyMarkdown(chat, viewModelScope, compute, uptimeMs, parseMarkdown)
     private val cards = ToolCardQueue(this, chat, toolExecutor, clock, io, uptimeMs, viewModelScope)
 
@@ -283,6 +285,7 @@ class ChatViewModel(
         removeAttachment()
         attachmentTurns.clear()
         taintedTurns.clear()
+        statsTurns.clear()
         local.update {
             it.copy(
                 chatId = null,
@@ -305,6 +308,7 @@ class ChatViewModel(
             removeAttachment()
             attachmentTurns.clear()
             taintedTurns.clear()
+            statsTurns.clear()
             local.update {
                 it.copy(
                     chatId = id,
@@ -335,6 +339,7 @@ class ChatViewModel(
         val history = historyFrom(thread.subList(0, historyEnd))
         supersedeInFlight()
         taintedTurns.remove(turnId)
+        statsTurns.remove(turnId)
         chat.setAgentCard(turnId, AgentCard.Working(THINKING_TEXT), actionable = turnId)
         runTurn(turnId, stream.input, history)
     }
@@ -396,6 +401,7 @@ class ChatViewModel(
                 if (current == null || current === coroutineContext[Job]) {
                     engineTurns -= turnId
                     taintedTurns -= turnId
+                    statsTurns.remove(turnId)
                 }
             }
         }
@@ -439,6 +445,9 @@ class ChatViewModel(
             is TurnEvent.ReplyTainted -> {
                 taintedTurns += turnId
             }
+            is TurnEvent.Stats -> {
+                statsTurns[turnId] = ev.stats
+            }
             is TurnEvent.Done -> {
                 cards.cancelTurnTools(turnId)
                 val alreadyParsed = markdown.parsedText(turnId)
@@ -447,6 +456,7 @@ class ChatViewModel(
                 val finalText = bufferedText ?: (card as? AgentCard.Stream)?.text.orEmpty()
                 if (card is AgentCard.Working && finalText.isEmpty()) {
                     markdown.dropBuffer(turnId)
+                    statsTurns.remove(turnId)
                     finishTurn(turnId, AgentCard.Status(NO_REPLY_TEXT))
                 } else {
                     val stream = card as? AgentCard.Stream
@@ -454,6 +464,7 @@ class ChatViewModel(
                     val textFiles = withContext(io) { extractFileCardsFromText(finalText) }
                     markdown.dropBuffer(turnId)
                     val tainted = taintedTurns.remove(turnId)
+                    val stats = statsTurns.remove(turnId)
                     val fromFile = turnId in attachmentTurns
                     chat.updateStream(turnId, input) { s ->
                         if (!s.running) return@updateStream s
@@ -473,6 +484,7 @@ class ChatViewModel(
                             media = s.media + appended,
                             tainted = s.tainted || tainted || fromFile,
                             fromFile = s.fromFile || fromFile,
+                            stats = stats ?: s.stats,
                         )
                     }
                     chat.clearActionable(turnId)
@@ -491,6 +503,7 @@ class ChatViewModel(
                 if (finalText.isEmpty()) voice.send(turnId, ev.message)
                 voice.close(turnId)
                 val tainted = taintedTurns.remove(turnId)
+                statsTurns.remove(turnId)
                 val fromFile = turnId in attachmentTurns
                 chat.updateStream(turnId, input) {
                     if (!it.running) return@updateStream it
@@ -518,6 +531,7 @@ class ChatViewModel(
         val alreadyParsed = markdown.parsedText(turnId)
         val buffered = markdown.takeBufferedText(turnId)
         markdown.cancelMarkdownParse(turnId)
+        statsTurns.remove(turnId)
         chat.markStopped(
             turnId,
             buffered,

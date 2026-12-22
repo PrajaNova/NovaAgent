@@ -13,6 +13,7 @@ import kotlinx.coroutines.withContext
 import uniffi.nova_ffi.ChatRecord
 import uniffi.nova_ffi.ChatsStore
 import uniffi.nova_ffi.MessageRecord
+import uniffi.nova_ffi.ReplyStats
 
 data class ChatEntity(
     val id: String,
@@ -30,6 +31,7 @@ data class MessageEntity(
     val fromFile: Boolean = false,
     val tainted: Boolean = false,
     val thinking: String? = null,
+    val stats: ReplyStats? = null,
 )
 
 /** One persisted message in a saved chat. */
@@ -40,6 +42,7 @@ data class ChatMessage(
     val fromFile: Boolean = false,
     val tainted: Boolean = false,
     val thinking: String? = null,
+    val stats: ReplyStats? = null,
 )
 
 /**
@@ -101,7 +104,8 @@ class ChatStore(
                             m.attachment == next.attachment &&
                             m.fromFile == next.fromFile &&
                             m.tainted == next.tainted &&
-                            m.thinking == next.thinking
+                            m.thinking == next.thinking &&
+                            m.stats == next.stats
                     }
                 ) {
                     return
@@ -117,6 +121,7 @@ class ChatStore(
                         fromFile = m.fromFile,
                         tainted = m.tainted,
                         thinking = m.thinking,
+                        stats = m.stats,
                     )
                 }
                 withContext(Dispatchers.IO) {
@@ -200,4 +205,5 @@ private fun MessageRecord.toEntity(): MessageEntity =
         fromFile = fromFile,
         tainted = tainted,
         thinking = thinking,
+        stats = stats,
     )

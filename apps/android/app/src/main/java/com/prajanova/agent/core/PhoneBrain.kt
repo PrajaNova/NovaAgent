@@ -299,6 +299,7 @@ private fun FfiTurnEvent.toKt(): TurnEvent = when (this) {
     is FfiTurnEvent.Status -> TurnEvent.Status(text)
     is FfiTurnEvent.TextDelta -> TurnEvent.TextDelta(text)
     is FfiTurnEvent.ReplyTainted -> TurnEvent.ReplyTainted
+    is FfiTurnEvent.Stats -> TurnEvent.Stats(stats)
     is FfiTurnEvent.Done -> TurnEvent.Done
     is FfiTurnEvent.Failed -> TurnEvent.Failed(
         message = message,
