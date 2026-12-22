@@ -3,6 +3,7 @@ fn main() {}
 
 #[cfg(feature = "native")]
 fn main() {
+    use std::collections::BTreeSet;
     use std::env;
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -15,8 +16,34 @@ fn main() {
         PathBuf::from(home).join(default_rel)
     }
 
+    fn find_archive_dir(root: &Path, file_name: &str) -> Option<PathBuf> {
+        let entries = fs::read_dir(root).ok()?;
+        let mut subdirs = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                subdirs.push(path);
+            } else if path.file_name().and_then(|n| n.to_str()) == Some(file_name) {
+                return path.parent().map(Path::to_path_buf);
+            }
+        }
+        for dir in subdirs {
+            if let Some(found) = find_archive_dir(&dir, file_name) {
+                return Some(found);
+            }
+        }
+        None
+    }
+
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let is_android = target_os == "android";
+
+    let manifest_dir =
+        PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR unset"));
+    let shim_dir = manifest_dir.join("shim");
+    let shim_header = shim_dir.join("nova_chat.h");
+    let shim_cpp = shim_dir.join("nova_chat.cpp");
+    let shim_cmake = shim_dir.join("CMakeLists.txt");
 
     let llama_dir = env_path("LLAMA_CPP_DIR", "bench-llamacpp/llama.cpp");
     let header = llama_dir.join("include/llama.h");
@@ -33,10 +60,14 @@ fn main() {
     println!("cargo:rerun-if-env-changed=OPENCL_LIBRARY");
     println!("cargo:rerun-if-env-changed=ANDROID_NDK_HOME");
     println!("cargo:rerun-if-changed={}", header.display());
+    println!("cargo:rerun-if-changed={}", shim_header.display());
+    println!("cargo:rerun-if-changed={}", shim_cpp.display());
+    println!("cargo:rerun-if-changed={}", shim_cmake.display());
 
-    let mut config = cmake::Config::new(&llama_dir);
+    let mut config = cmake::Config::new(&shim_dir);
     config
         .profile("Release")
+        .define("LLAMA_CPP_DIR", &llama_dir)
         .define("CMAKE_BUILD_TYPE", "Release")
         .define("CMAKE_INSTALL_LIBDIR", "lib")
         .define("BUILD_SHARED_LIBS", "OFF")
@@ -44,7 +75,7 @@ fn main() {
         .define("GGML_OPENMP", "OFF")
         .define("GGML_LLAMAFILE", "OFF")
         .define("LLAMA_OPENSSL", "OFF")
-        .define("LLAMA_BUILD_COMMON", "OFF")
+        .define("LLAMA_BUILD_COMMON", "ON")
         .define("LLAMA_BUILD_APP", "OFF")
         .define("LLAMA_BUILD_TOOLS", "OFF")
         .define("LLAMA_BUILD_EXAMPLES", "OFF")
@@ -85,13 +116,15 @@ fn main() {
 
     let dst = config.build();
     let lib_dir = dst.join("lib");
-    let kleidiai_dir = dst.join("build/_deps/kleidiai-build");
+    let build_dir = dst.join("build");
+    let kleidiai_dir = build_dir.join("llama.cpp/_deps/kleidiai-build");
     let out_path = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR unset"));
 
     if is_android {
         let candidates = [
             lib_dir.join("libadreno-opencl-kernels.so"),
-            dst.join("build/bin/libadreno-opencl-kernels.so"),
+            build_dir.join("bin/libadreno-opencl-kernels.so"),
+            build_dir.join("llama.cpp/bin/libadreno-opencl-kernels.so"),
         ];
         if let Some(src) = candidates.iter().find(|p| p.is_file()) {
             let dest = out_path.join("libadreno-opencl-kernels.so");
@@ -102,21 +135,54 @@ fn main() {
         }
     }
 
-    println!("cargo:rustc-link-search=native={}", lib_dir.display());
+    let mut search_dirs = BTreeSet::new();
+    search_dirs.insert(lib_dir.clone());
     if kleidiai_dir.is_dir() {
-        println!("cargo:rustc-link-search=native={}", kleidiai_dir.display());
+        search_dirs.insert(kleidiai_dir.clone());
+    }
+
+    let mut static_libs = vec![
+        "nova_chat",
+        "llama-common",
+        "llama-common-base",
+        "cpp-httplib",
+        "llama",
+        "ggml",
+    ];
+    if is_android {
+        static_libs.push("ggml-opencl");
+    }
+    static_libs.push("ggml-cpu");
+    static_libs.push("ggml-base");
+
+    for lib in &static_libs {
+        let archive = format!("lib{lib}.a");
+        if !lib_dir.join(&archive).is_file() {
+            if let Some(dir) = find_archive_dir(&build_dir, &archive) {
+                search_dirs.insert(dir);
+            }
+        }
+    }
+    if is_android
+        && !lib_dir.join("libkleidiai.a").is_file()
+        && !kleidiai_dir.join("libkleidiai.a").is_file()
+    {
+        if let Some(dir) = find_archive_dir(&build_dir, "libkleidiai.a") {
+            search_dirs.insert(dir);
+        }
+    }
+    for dir in &search_dirs {
+        println!("cargo:rustc-link-search=native={}", dir.display());
     }
 
     // Link order matters for static archives.
-    println!("cargo:rustc-link-lib=static=llama");
-    println!("cargo:rustc-link-lib=static=ggml");
-    if is_android {
-        println!("cargo:rustc-link-lib=static=ggml-opencl");
+    for lib in &static_libs {
+        println!("cargo:rustc-link-lib=static={lib}");
     }
-    println!("cargo:rustc-link-lib=static=ggml-cpu");
-    println!("cargo:rustc-link-lib=static=ggml-base");
     if is_android
-        && (lib_dir.join("libkleidiai.a").is_file() || kleidiai_dir.join("libkleidiai.a").is_file())
+        && search_dirs
+            .iter()
+            .any(|d| d.join("libkleidiai.a").is_file())
     {
         println!("cargo:rustc-link-lib=static=kleidiai");
     }
@@ -140,7 +206,7 @@ fn main() {
             // those static copies over the system's shared libraries, embedding a private bionic
             // whose getauxval() crashes at startup. Copy only the two C++ archives we need.
             let arch_lib = sysroot.join("usr/lib/aarch64-linux-android");
-            let stl_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR")).join("ndk-stl");
+            let stl_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR unset")).join("ndk-stl");
             fs::create_dir_all(&stl_dir).expect("create ndk-stl dir");
             for name in ["libc++_static.a", "libc++abi.a"] {
                 let src = arch_lib.join(name);
@@ -160,11 +226,14 @@ fn main() {
         println!("cargo:rustc-link-lib=dylib=m");
         println!("cargo:rustc-link-lib=dylib=log");
     } else if target_os == "macos" {
-        if lib_dir.join("libggml-metal.a").is_file() {
-            println!("cargo:rustc-link-lib=static=ggml-metal");
-        }
-        if lib_dir.join("libggml-blas.a").is_file() {
-            println!("cargo:rustc-link-lib=static=ggml-blas");
+        for extra in ["ggml-metal", "ggml-blas"] {
+            let archive = format!("lib{extra}.a");
+            if lib_dir.join(&archive).is_file() {
+                println!("cargo:rustc-link-lib=static={extra}");
+            } else if let Some(dir) = find_archive_dir(&build_dir, &archive) {
+                println!("cargo:rustc-link-search=native={}", dir.display());
+                println!("cargo:rustc-link-lib=static={extra}");
+            }
         }
         println!("cargo:rustc-link-lib=c++");
         println!("cargo:rustc-link-lib=framework=Accelerate");
@@ -174,12 +243,15 @@ fn main() {
     }
 
     let mut bindgen = bindgen::Builder::default()
-        .header(header.to_str().unwrap())
+        .header(shim_header.to_str().unwrap())
+        .clang_arg(format!("-I{}", shim_dir.display()))
         .clang_arg(format!("-I{}", llama_dir.join("include").display()))
         .clang_arg(format!("-I{}", llama_dir.join("ggml/include").display()))
         .allowlist_function("llama_.*")
         .allowlist_type("llama_.*")
         .allowlist_var("LLAMA_.*")
+        .allowlist_function("nova_.*")
+        .allowlist_type("nova_.*")
         .parse_callbacks(Box::new(bindgen::CargoCallbacks::new()));
 
     if is_android {
@@ -193,7 +265,7 @@ fn main() {
 
     bindgen
         .generate()
-        .expect("unable to generate llama.h bindings")
+        .expect("unable to generate nova_chat.h bindings")
         .write_to_file(out_path.join("bindings.rs"))
         .expect("unable to write bindings.rs");
 }

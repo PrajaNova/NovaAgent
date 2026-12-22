@@ -5,6 +5,20 @@ use nova_ports::{GenOptions, LoadOptions, ModelRuntime, RuntimeInfo, TokenSink};
 use nova_types::LlmError;
 
 mod backend;
+#[cfg(feature = "native")]
+mod chat;
+#[cfg(feature = "native")]
+#[allow(
+    dead_code,
+    non_camel_case_types,
+    non_snake_case,
+    non_upper_case_globals,
+    unnecessary_transmutes,
+    clippy::all
+)]
+pub(crate) mod ffi {
+    include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
+}
 mod log;
 #[cfg(feature = "native")]
 mod real;

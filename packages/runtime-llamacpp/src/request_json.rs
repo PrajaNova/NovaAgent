@@ -129,7 +129,7 @@ fn tool_to_json(spec: &ToolSpec) -> Value {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use nova_types::{LlmRequest, LlmRole, LlmTurn, ParamSpec, ParamType, ToolSpec};
     use serde_json::json;

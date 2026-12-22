@@ -1,0 +1,257 @@
+use std::ffi::{c_char, CStr, CString};
+use std::ptr;
+
+use crate::backend::{ParsedMsg, SamplerConfig, TokenId, TurnStart};
+use crate::ffi;
+
+fn take_c_string(ptr: *mut c_char) -> Option<String> {
+    if ptr.is_null() {
+        return None;
+    }
+    unsafe {
+        let s = CStr::from_ptr(ptr).to_string_lossy().into_owned();
+        ffi::nova_free_string(ptr);
+        Some(s)
+    }
+}
+
+fn take_err(err: *mut c_char, fallback: &str) -> String {
+    take_c_string(err).unwrap_or_else(|| fallback.to_string())
+}
+
+#[allow(dead_code)]
+pub(crate) struct NativeChat {
+    ptr: *mut ffi::nova_chat,
+}
+
+// Safety: accessed only under LlamaRuntime's Mutex.
+unsafe impl Send for NativeChat {}
+
+#[allow(dead_code)]
+impl NativeChat {
+    pub(crate) fn new(model: *const ffi::llama_model) -> Result<Self, String> {
+        let mut err: *mut c_char = ptr::null_mut();
+        let ptr = unsafe { ffi::nova_chat_init(model, &mut err) };
+        if ptr.is_null() {
+            return Err(take_err(err, "nova_chat_init failed"));
+        }
+        Ok(Self { ptr })
+    }
+}
+
+impl Drop for NativeChat {
+    fn drop(&mut self) {
+        if !self.ptr.is_null() {
+            unsafe {
+                ffi::nova_chat_free(self.ptr);
+            }
+            self.ptr = ptr::null_mut();
+        }
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) struct NativeTurn {
+    ptr: *mut ffi::nova_turn,
+}
+
+// Safety: accessed only under LlamaRuntime's Mutex.
+unsafe impl Send for NativeTurn {}
+
+#[allow(dead_code)]
+impl NativeTurn {
+    pub(crate) fn begin(
+        chat: &NativeChat,
+        model: *const ffi::llama_model,
+        request_json: &str,
+        s: &SamplerConfig,
+    ) -> Result<(Self, TurnStart), String> {
+        let c_req = CString::new(request_json).map_err(|_| "request JSON contains NUL byte")?;
+        let sampling = ffi::nova_sampling {
+            temperature: s.temperature,
+            top_k: s.top_k as i32,
+            top_p: s.top_p,
+            seed: ffi::LLAMA_DEFAULT_SEED,
+        };
+        let mut err: *mut c_char = ptr::null_mut();
+        let ptr = unsafe { ffi::nova_turn_begin(chat.ptr, model, c_req.as_ptr(), sampling, &mut err) };
+        if ptr.is_null() {
+            return Err(take_err(err, "nova_turn_begin failed"));
+        }
+        let turn = Self { ptr };
+        let raw_prompt = take_c_string(unsafe { ffi::nova_turn_prompt(turn.ptr) })
+            .ok_or_else(|| "nova_turn_prompt returned null".to_string())?;
+        let val: serde_json::Value = serde_json::from_str(&raw_prompt)
+            .map_err(|e| format!("invalid prompt json from nova_turn_prompt: {e}"))?;
+        let prompt = val
+            .get("prompt")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| "prompt json missing prompt string".to_string())?
+            .to_string();
+        let stops = val
+            .get("stops")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok((turn, TurnStart { prompt, stops }))
+    }
+
+    pub(crate) fn sample(&mut self, ctx: *mut ffi::llama_context) -> Result<TokenId, String> {
+        let mut err: *mut c_char = ptr::null_mut();
+        let tok = unsafe { ffi::nova_turn_sample(self.ptr, ctx, &mut err) };
+        if tok < 0 {
+            return Err(take_err(err, "nova_turn_sample failed"));
+        }
+        Ok(tok)
+    }
+
+    pub(crate) fn feed(&mut self, text: &str) -> Result<ParsedMsg, String> {
+        let c_text = CString::new(text).map_err(|_| "feed text contains NUL byte")?;
+        let mut err: *mut c_char = ptr::null_mut();
+        let ptr = unsafe { ffi::nova_turn_feed(self.ptr, c_text.as_ptr(), &mut err) };
+        let raw = take_c_string(ptr).ok_or_else(|| take_err(err, "nova_turn_feed failed"))?;
+        ParsedMsg::from_json(&raw)
+    }
+
+    pub(crate) fn finish(&mut self) -> Result<ParsedMsg, String> {
+        let mut err: *mut c_char = ptr::null_mut();
+        let ptr = unsafe { ffi::nova_turn_finish(self.ptr, &mut err) };
+        let raw = take_c_string(ptr).ok_or_else(|| take_err(err, "nova_turn_finish failed"))?;
+        ParsedMsg::from_json(&raw)
+    }
+}
+
+impl Drop for NativeTurn {
+    fn drop(&mut self) {
+        if !self.ptr.is_null() {
+            unsafe {
+                ffi::nova_turn_free(self.ptr);
+            }
+            self.ptr = ptr::null_mut();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::request_json::{tests::set_timer_spec, to_chat_json};
+    use nova_types::LlmRequest;
+    use serde_json::Value;
+
+    struct TestModel(*mut ffi::llama_model);
+
+    impl TestModel {
+        fn load_from_env() -> Self {
+            let path = std::env::var("NOVA_TEST_GGUF")
+                .expect("set NOVA_TEST_GGUF to a local .gguf model path");
+            let c_path = CString::new(path).expect("valid model path");
+            unsafe {
+                ffi::llama_backend_init();
+                let mut params = ffi::llama_model_default_params();
+                params.n_gpu_layers = 0;
+                let model = ffi::llama_model_load_from_file(c_path.as_ptr(), params);
+                assert!(!model.is_null(), "failed to load test model");
+                Self(model)
+            }
+        }
+    }
+
+    impl Drop for TestModel {
+        fn drop(&mut self) {
+            unsafe {
+                ffi::llama_model_free(self.0);
+            }
+        }
+    }
+
+    fn hi_timer_req_json() -> String {
+        let req = LlmRequest {
+            system: None,
+            history: vec![],
+            user: "hi".into(),
+            max_tokens: 128,
+            stop: vec![],
+            temperature: 0.0,
+            tools: vec![set_timer_spec()],
+            user_tool: None,
+            images: vec![],
+            thinking_tokens: 0,
+        };
+        to_chat_json(&req).to_string()
+    }
+
+    fn greedy_sampler() -> SamplerConfig {
+        SamplerConfig {
+            temperature: 0.0,
+            top_k: 40,
+            top_p: 0.95,
+        }
+    }
+
+    #[test]
+    #[ignore = "requires NOVA_TEST_GGUF"]
+    fn native_prompt_uses_gguf_template_and_tools() {
+        let model = TestModel::load_from_env();
+        let chat = NativeChat::new(model.0).expect("init chat");
+        let (_turn, start) = NativeTurn::begin(&chat, model.0, &hi_timer_req_json(), &greedy_sampler())
+            .expect("begin turn");
+        assert!(start.prompt.contains("<|im_start|>system"), "{}", start.prompt);
+        assert!(start.prompt.contains("set_timer"), "{}", start.prompt);
+        assert!(start.prompt.contains("<|im_start|>user\nhi"), "{}", start.prompt);
+        let idx = start
+            .prompt
+            .rfind("<|im_start|>assistant\n")
+            .expect("prompt should contain assistant turn header");
+        assert!(idx + "<|im_start|>assistant\n".len() <= start.prompt.len());
+    }
+
+    #[test]
+    #[ignore = "requires NOVA_TEST_GGUF"]
+    fn native_parses_qwen_xml_tool_call() {
+        let model = TestModel::load_from_env();
+        let chat = NativeChat::new(model.0).expect("init chat");
+        let (mut turn, _start) =
+            NativeTurn::begin(&chat, model.0, &hi_timer_req_json(), &greedy_sampler())
+                .expect("begin turn");
+        let xml = "<tool_call>\n<function=set_timer>\n<parameter=seconds>\n60\n</parameter>\n</function>\n</tool_call>";
+        turn.feed(xml).expect("feed xml");
+        let msg = turn.finish().expect("finish xml");
+        assert_eq!(msg.tool_calls.len(), 1, "msg={msg:?}");
+        assert_eq!(msg.tool_calls[0].name, "set_timer");
+        let args: Value =
+            serde_json::from_str(&msg.tool_calls[0].arguments).expect("arguments json");
+        let secs = args.get("seconds").expect("seconds key");
+        assert!(
+            secs.as_i64() == Some(60) || secs.as_str() == Some("60"),
+            "unexpected seconds value: {secs:?}"
+        );
+    }
+
+    #[test]
+    #[ignore = "requires NOVA_TEST_GGUF"]
+    fn native_plain_text_has_no_tool_calls() {
+        let model = TestModel::load_from_env();
+        let chat = NativeChat::new(model.0).expect("init chat");
+        let (mut turn, _start) =
+            NativeTurn::begin(&chat, model.0, &hi_timer_req_json(), &greedy_sampler())
+                .expect("begin turn");
+        turn.feed("Hello!").expect("feed text");
+        let msg = turn.finish().expect("finish text");
+        assert_eq!(msg.content, "Hello!");
+        assert!(msg.tool_calls.is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires NOVA_TEST_GGUF"]
+    fn native_bad_request_json_is_an_error() {
+        let model = TestModel::load_from_env();
+        let chat = NativeChat::new(model.0).expect("init chat");
+        let res = NativeTurn::begin(&chat, model.0, "not json", &greedy_sampler());
+        assert!(res.is_err());
+    }
+}

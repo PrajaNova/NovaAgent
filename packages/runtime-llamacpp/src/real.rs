@@ -1,14 +1,4 @@
-#[allow(
-    dead_code,
-    non_camel_case_types,
-    non_snake_case,
-    non_upper_case_globals,
-    unnecessary_transmutes,
-    clippy::all
-)]
-mod ffi {
-    include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
-}
+use crate::ffi;
 
 use std::ffi::CString;
 use std::path::Path;
