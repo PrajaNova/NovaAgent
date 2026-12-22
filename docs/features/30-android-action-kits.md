@@ -35,7 +35,7 @@ A kit is one tool name in `nova-policy`'s `TOOL_TABLE`, like any tool. All its a
 ### Where things live
 | Part | Place |
 |---|---|
-| Kit spec (name, description, `action` enum with a short description per action, optional params) | `core/crates/nova-brain/src/tool_specs.rs`, like other tools |
+| Kit spec (name, description, `action` enum with a short description per action, optional params) | `packages/nova-brain/src/tool_specs.rs`, like other tools |
 | Policy row (one per kit) | `nova-policy` `TOOL_TABLE` |
 | Trigger words (one regex per kit) | `prompts.rs` `matches_trigger`, like other tools |
 | Action table | the kit's Kotlin file in `host/phone/`: `action name → Intent` or `action name → handler` |

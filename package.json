@@ -1,0 +1,14 @@
+{
+  "name": "novaagent",
+  "private": true,
+  "description": "NovaAgent monorepo: apps/ (android, nova-dash), packages/ (Rust core crates, skills), e2e/.",
+  "scripts": {
+    "core:fmt": "cargo fmt --check",
+    "core:lint": "cargo clippy --workspace --all-targets -- -D warnings",
+    "core:test": "cargo test --workspace",
+    "core:layers": "cargo test -p nova-layers",
+    "android:test": "cd apps/android && ./gradlew :app:testDebugUnitTest --offline -q",
+    "android:build": "cd apps/android && ./gradlew :app:assembleDebug --offline -q",
+    "dash": "pnpm --filter nova-dash start"
+  }
+}

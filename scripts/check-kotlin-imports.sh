@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-SRC="$ROOT/android/app/src/main/java/com/prajanova/agent"
+SRC="$ROOT/apps/android/app/src/main/java/com/prajanova/agent"
 
 # Doc section 5:
 # - voice/ and platform/ never import ui
@@ -22,7 +22,7 @@ if [[ -n "$violations" ]]; then
 fi
 
 litert_violations=$(
-  grep -rnE 'com\.google\.ai\.edge\.litertlm' "$ROOT/android/app/src" || true
+  grep -rnE 'com\.google\.ai\.edge\.litertlm' "$ROOT/apps/android/app/src" || true
 )
 
 if [[ -n "$litert_violations" ]]; then

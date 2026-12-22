@@ -1,0 +1,8 @@
+[package]
+name = "runtime-fake"
+version = "0.1.0"
+edition.workspace = true
+
+[dependencies]
+nova-ports = { path = "../nova-ports" }
+nova-types = { path = "../nova-types" }

@@ -39,7 +39,7 @@ Why not Flutter: we keep the 15k lines of Compose UI and all Android-only code, 
 | `brain/models/LlmModels.kt`, `ModelRegistry.kt`, `voice/models/ResumableFetch.kt`, `ModelManager.kt` (download + verify + unpack) | Rust `nova-net` | Downloads, SHA-256, resume and tar safety |
 | `agent/tools/BraveSearch.kt`, `PageFetch.kt` | Rust `nova-net` | HTTP is the same everywhere |
 | `chats/`, `memory/MemoryDb.kt`, `notes/NotesDb.kt`, `notes/NotesRepository.kt`, `schedule/ScheduledTask.kt` (Room) | Rust `nova-store` (SQLite) | Same files, see section 7 |
-| `skills/SkillCatalog.kt` | Rust `nova-brain`; skill text files move to `core/skills/` | Both apps ship the same skills |
+| `skills/SkillCatalog.kt` | Rust `nova-brain`; skill text files move to `packages/skills/` | Both apps ship the same skills |
 | `voice/VoiceController.kt` policy (spoken-confirm phrases, talk end phrases, barge-in gate, `SpeechText`) | Rust `nova-brain` (`voice` module), later | Shared rules; audio stays native |
 | `voice/audio`, `voice/asr/WhisperStt.kt`, `voice/vad/SileroVad.kt`, `voice/tts/*` | **Stays Kotlin** for now | Mic, audio out and native engines. Revisit after phase 5. |
 | `agent/NovaAccessibilityService.kt`, `agent/bubble/*`, `ui/bubble/*`, `agent/NovaNotificationListener.kt`, `agent/TurnService.kt`, `agent/exec/*`, Shizuku, `apps/`, `attach/AttachmentStore.kt`, `notes/Reminder*`, `schedule/TaskScheduler.kt`, `TaskWorker.kt`, `security/` | **Stays Kotlin** for good | Android-only. Apple doesn't allow most of it. |
@@ -50,27 +50,33 @@ Why not Flutter: we keep the 15k lines of Compose UI and all Android-only code, 
 
 ```
 NovaAgent/
-  core/                      Rust workspace (Cargo.toml at this level)
-    crates/
-      nova-types/
-      nova-policy/
-      nova-brain/
-      nova-store/
-      nova-net/
-      nova-ffi/              the only crate UniFFI sees
+  Cargo.toml  Cargo.lock  rust-toolchain.toml   Rust workspace root (excludes experiments/)
+  package.json  pnpm-workspace.yaml             JS/TS workspace scripts (apps/*, e2e)
+  packages/
+    nova-types/
+    nova-policy/
+    nova-ports/
+    nova-brain/
+    nova-store/
+    nova-net/
+    nova-ffi/                the only crate UniFFI sees
+    nova-layers/
+    runtime-llamacpp/  runtime-hosted/  runtime-fake/  format-qwen/  source-hf/
     skills/                  skill text files, shared by both apps
-    Cargo.toml  Cargo.lock  rust-toolchain.toml
-  android/                   Gradle root (today's root files move here)
-    app/
-    settings.gradle.kts  build.gradle.kts  gradle/  gradlew
+  apps/
+    android/                 Gradle root
+      app/
+      settings.gradle.kts  build.gradle.kts  gradle/  gradlew
+    nova-dash/               local Python live trace dashboard
+  e2e/                       Appium 2 + WebdriverIO end-to-end tests
   apple/                     added in phase 7
     NovaAgent.xcodeproj      iOS + macOS targets
     Packages/NovaCore/       Swift package: generated Swift + NovaCore.xcframework
   scripts/
-    build-core-android.sh    cargo ndk … → android/app/src/main/jniLibs + generated Kotlin
+    build-core-android.sh    cargo ndk … → apps/android/app/src/main/jniLibs + generated Kotlin
     build-core-apple.sh      cargo build for each Apple target → xcframework + generated Swift
     stitch-dl.py
-  docs/  designs/ (git-ignored)  AGENTS.md  README.md  FEATURES.md
+  docs/  experiments/  designs/ (git-ignored)  AGENTS.md  README.md  FEATURES.md
 ```
 
 Generated binding code (Kotlin and Swift) is **not committed**. The build scripts make it, and `.gitignore` lists it.
@@ -106,7 +112,7 @@ UI (Compose / SwiftUI)
 | `nova-net` | HTTP: web search, page fetch with the local-address guard | `nova-types`, `reqwest` (rustls) | Business rules |
 | `nova-ffi` | Composition root (`compose.rs`) and public API for the apps: UniFFI exports, the host traits, the async runtime | everything above (the only crate that depends on adapters), `uniffi`, `tokio` | Logic of its own. It only wires things together. |
 
-Layer rules (enforced by `core/crates/nova-layers/tests/layers.rs` using `cargo metadata`):
+Layer rules (enforced by `packages/nova-layers/tests/layers.rs` using `cargo metadata`):
 - `nova-brain` may depend on `nova-types`, `nova-policy`, `nova-ports` and nothing else in the workspace.
 - An adapter may depend on `nova-types`, `nova-ports` and its own libraries; never on `nova-brain` or another adapter.
 - `nova-ffi` is the only crate that depends on adapters. Choosing one is a `[features]` entry plus one `match` in `compose.rs`.
@@ -118,7 +124,7 @@ Rules:
 - No `unsafe`, no `unwrap()` on input from the model, the user or the web.
 - Every crate's tests run on the laptop with `cargo test`. No phone needed.
 
-## 5. Kotlin packages after the move (`android/app/src/main/java/com/prajanova/agent/`)
+## 5. Kotlin packages after the move (`apps/android/app/src/main/java/com/prajanova/agent/`)
 
 ```
 app/        NovaApp (was LauncherApp), MainActivity, AppGraph
@@ -207,7 +213,7 @@ Room databases are plain SQLite files, so Rust can open the same files.
 2. For each one: copy the table layout from Room's schema, turn on `exportSchema = true` first so the layout is in git, and write the same layout in `nova-store`.
 3. In the release where Rust takes over a file, Kotlin stops opening it with Room in the same build. The two must never open one file at once.
 4. `nova-store` reads `PRAGMA user_version` and Room's `room_master_table`. It upgrades from the last Room version with its own migration and leaves Room's table alone.
-5. A test opens a real Room-made file (kept under `core/crates/nova-store/tests/fixtures/`) and checks that every row survives.
+5. A test opens a real Room-made file (kept under `packages/nova-store/tests/fixtures/`) and checks that every row survives.
 6. Never delete a database file on a failed migration. Show an error and keep the file.
 
 DataStore settings (`settings/`, `launcher_settings`) stay in Kotlin. They are UI preferences, not shared logic. Keep the `launcher_settings` file name, or saved settings are lost.
@@ -225,8 +231,8 @@ DataStore settings (`settings/`, `launcher_settings`) stay in Kotlin. They are U
 - NDK: already at `~/.avm/tools/android/37.2/sdk/ndk/27.1.12297006`.
 
 **Android:**
-- `scripts/build-core-android.sh` runs `cargo ndk -t arm64-v8a -o android/app/src/main/jniLibs build --release -p nova-ffi`.
-- It then runs `uniffi-bindgen generate --language kotlin` into `android/app/build/generated/uniffi/`.
+- `scripts/build-core-android.sh` runs `cargo ndk -t arm64-v8a -o apps/android/app/src/main/jniLibs build --release -p nova-ffi --features runtime-llamacpp`.
+- It then runs `uniffi-bindgen generate --language kotlin` into `apps/android/app/build/generated/uniffi/`.
 - A Gradle task (`buildRustCore`) runs the script before `preBuild`, the same way `fetchSherpaAar` works today. The generated folder is added to the Kotlin source set.
 - Only arm64 is built, matching `abiFilters`. Add `x86_64` only if an emulator is ever needed.
 - The Kotlin bindings use JNA. Add `net.java.dev.jna:jna:<ver>@aar` and keep it in `proguard-rules.pro`. That is the one new Android dependency, and AGENTS.md must allow it.
@@ -247,17 +253,17 @@ Each phase ends with the app on the S22 and every test passing. Nothing from a l
 | # | Phase | Done when |
 |---|---|---|
 | 0 | **Fix the audit's must-fix findings 1–12 in Kotlin** (on `main`, separate from this branch) | The ask-first gaps are closed in the app people install |
-| 1 | **Scaffold + policy.** Move the Gradle root to `android/`. Create `core/` with `nova-types`, `nova-policy` and `nova-ffi`. Get the Android build pipeline working. Port the ask-first table and risky-tap words. Kotlin calls `Core.decide()` and `tap_risk()`, and the four Kotlin lists and the `ScreenTask` word list are deleted. | `cargo test` passes, including a test that walks every tool. `./gradlew :app:testDebugUnitTest` passes. On the phone, "set an alarm" runs without a card, while "message Ravi", "take me to office" and a web search after "read my notes" all show a card. |
-| 2 | **Pure brain pieces** to `nova-brain`: ToolCallParser, ToolWire, ThinkFilter, Prompts, LocalParser, tool specs and triggers, FactFinder, skills | **done:** `nova-brain` holds `tool_call_parser`, `tool_wire`, `think_filter`, `prompts`, `local_parser`, `app_search`, `native_tools`, `fact_finder`, `tool_specs`, `tool_registry`, `skills` (65 Rust tests pass). `core/skills/` holds shared skill files and Gradle packs them into `assets/skills/`. Kotlin tools pull specs via `CoreHolder.spec(...)`, `ToolRegistry` and `SkillCatalog` delegate to Rust, and ported Kotlin tests were deleted. |
+| 1 | **Scaffold + policy.** Move the Gradle root to `apps/android/`. Create the Rust workspace with `nova-types`, `nova-policy` and `nova-ffi`. Get the Android build pipeline working. Port the ask-first table and risky-tap words. Kotlin calls `Core.decide()` and `tap_risk()`, and the four Kotlin lists and the `ScreenTask` word list are deleted. | `cargo test` passes, including a test that walks every tool. `./gradlew :app:testDebugUnitTest` passes. On the phone, "set an alarm" runs without a card, while "message Ravi", "take me to office" and a web search after "read my notes" all show a card. |
+| 2 | **Pure brain pieces** to `nova-brain`: ToolCallParser, ToolWire, ThinkFilter, Prompts, LocalParser, tool specs and triggers, FactFinder, skills | **done:** `nova-brain` holds `tool_call_parser`, `tool_wire`, `think_filter`, `prompts`, `local_parser`, `app_search`, `native_tools`, `fact_finder`, `tool_specs`, `tool_registry`, `skills` (65 Rust tests pass). `packages/skills/` holds shared skill files and Gradle packs them into `assets/skills/`. Kotlin tools pull specs via `CoreHolder.spec(...)`, `ToolRegistry` and `SkillCatalog` delegate to Rust, and ported Kotlin tests were deleted. |
 | 3 | **The turn loop.** `PhoneBrain` and `AgentEngine` move to Rust. `LiteRtLlm` (later removed and replaced by `runtime-llamacpp`) becomes the Kotlin `LlmEngine`, and each tool's `prepare()` becomes `PhoneHost.run_step`. ModelSlot and MemoryGate move too (fix audit finding 9 in the port). | **done:** `nova-brain::turn` (`TurnBrain`, `PhoneHost`, `TurnListener`, `TokenSink`, `TurnConfig`, `estimated_prompt_tokens`, `schedule_without_when`, taint/attachment LRU), `nova-brain::llm` (`ModelSlot`, `SlotLlmEngine`, `ModelEngine`, `SlotHost`, `memory_need`, `memory_check`, `below_min_ram`, `likely_too_big`; 7 new Rust tests pass), and `nova-ffi` (`TurnBrain`, `TurnHandle`, `ModelSlot`, `CancelToken`, foreign traits `ModelEngine`, `SlotHost`, `PhoneHost`, `TurnListener`, `TokenSink`) run the turn loop, model slot state machine, and memory gate in Rust. Kotlin `PhoneBrain`, `ModelSlot`, and `MemoryGate` are thin adapters; `LiteRtLlm` (later removed), `ScreenTask`, `AgentEngine` lifecycle plumbing, and tools' I/O stay in Kotlin. |
-| 4 | **Storage** to `nova-store`, one database per step (section 7) | **done:** 4a (`notes.db`, `memory.db` → `NotesStore`, `MemoryStore`) and 4b (`tasks.db` with v1→v2 migration, `chats.db` with FK cascade → `TasksStore`, `ChatsStore`) moved to `nova-store`, exposed via `nova-ffi`, Room schemas exported under `android/app/schemas/`, fixture + v1-upgrade + WAL + migration-safety tests in `nova-store`, `NotesDb`/`MemoryDb`/`ChatDb`/`ScheduledTaskDb` and Room/KSP dependencies deleted. |
+| 4 | **Storage** to `nova-store`, one database per step (section 7) | **done:** 4a (`notes.db`, `memory.db` → `NotesStore`, `MemoryStore`) and 4b (`tasks.db` with v1→v2 migration, `chats.db` with FK cascade → `TasksStore`, `ChatsStore`) moved to `nova-store`, exposed via `nova-ffi`, Room schemas exported under `apps/android/app/schemas/`, fixture + v1-upgrade + WAL + migration-safety tests in `nova-store`, `NotesDb`/`MemoryDb`/`ChatDb`/`ScheduledTaskDb` and Room/KSP dependencies deleted. |
 | 5 | **Network** to `nova-net`: web search, fetch page, model and voice downloads | **done:** `nova-net` (`brave_search`, `page_fetch` with SSRF/DNS/redirect local-address guard and `http->https` upgrade, `resumable_fetch` with Range/If-Range `.part` resume and `X-Linked-Size` probing, `models` with SHA-256 verification and tar-slip-safe `.tar.bz2` extraction; 30 Rust tests pass) wired through `nova-ffi` (`NetClient`, `DownloadListener`, `FfiDownloadError`, `CancelToken`). `ResumableFetch.kt` deleted; `BraveSearch`, `PageFetcher`, `ModelManager`, and `LlmModels` delegate to `nova-net`; OkHttp and commons-compress removed from main dependencies. |
 | 6 | **Kotlin clean-up.** Delete the launcher leftovers, put the packages in section 5's layout, split the three big classes | **6a done:** deleted `AppIconLoader`, `IconCoverage`, `LaunchStats` and `HomeViewModel`/settings launcher leftovers; renamed `LauncherApp` → `NovaApp` and `LiteRtLlm` → `LiteRtEngine` (later removed and replaced by `runtime-llamacpp`); moved main and test sources into section 5 packages; added `scripts/check-kotlin-imports.sh` (clean). **6b done:** `HomeViewModel` → `ChatViewModel` (turns and streaming) with `ChatCards`, `ChatThread` (thread state and card changes), `ReplyMarkdown` (streamed text and throttled parse), `ToolCardQueue`, `ChatPersistence` and `HomeVoiceHost`; `VoiceController` → state and policy with `VoiceEngines`, `Listener`, `Speaker`, `VoiceChatHost` and `SpokenPhrases`; `BubbleController` → bubble host and state with `ScreenCommandRunner`. Each class is under 600 lines, with no behaviour change. `RustSync` stays: the Rust worker blocks on Kotlin callbacks, and its park/idle lockstep is what keeps the `TestDispatcher` tests deterministic. |
 | 7 | **Apple app.** SwiftUI for iOS and macOS on the same core: chat, talk, models, notes and settings. The engine is MLX or llama.cpp behind `LlmEngine`. | It runs on an iPhone and a Mac with the same ask-first behaviour, checked by the same Rust tests |
 
 ## 10. AGENTS.md changes (make them in phase 1)
 
-- "NovaAgent is a Kotlin/Compose Android app" → "Android (Kotlin/Compose) and later Apple (SwiftUI) apps on a shared Rust core in `core/`."
+- "NovaAgent is a Kotlin/Compose Android app" → "Android (Kotlin/Compose) and later Apple (SwiftUI) apps on a shared Rust core in `packages/` (Cargo workspace at the repo root)."
 - "No new dependencies" → add: "except the ones listed in `docs/migration/rust-core.md` section 8 (UniFFI, JNA, rusqlite, reqwest, tokio, serde, sha2, tar)."
 - New rule: "Any rule that decides whether something runs, asks or is refused lives in `nova-policy` and nowhere else."
 - New rule: "Rust code: `cargo fmt`, `cargo clippy -D warnings` and `cargo test` must pass before review."

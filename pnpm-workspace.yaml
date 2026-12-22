@@ -1,0 +1,5 @@
+# JavaScript/TypeScript packages only. Rust is the Cargo workspace (Cargo.toml, members packages/*),
+# Android is the Gradle build in apps/android, nova-dash is plain Python with a package.json for scripts.
+packages:
+  - "apps/*"
+  - "e2e"

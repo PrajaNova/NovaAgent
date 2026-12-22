@@ -96,7 +96,7 @@ model: phone
 
 ## Safety (`nova-policy`)
 
-- **Every allow/ask/refuse rule stays in `core/crates/nova-policy/src/lib.rs`.**
+- **Every allow/ask/refuse rule stays in `packages/nova-policy/src/lib.rs`.**
 - `save_user_skill` and `append_skill_rule` are classified as `ToolClass::Outward` (**always ask first**, tap-only confirm card showing the exact skill text or rule being written, and the tools it declares). Spoken "yes" never approves saving a skill or rule.
 - `list_user_skills` is `ToolClass::ReadOnly` (does not taint the turn).
 - **Prompt-injection defense:** Because a skill can be drafted after reading untrusted notifications or web pages (a tainted turn), the confirm card must show the full body and `tools:` list in plain text. A user skill can never grant permission to bypass `nova-policy`: every tool call a skill instructs still goes through `nova-policy::decide` and taint checks as normal.
@@ -104,12 +104,12 @@ model: phone
 
 ## Where the code goes
 
-- **`core/crates/nova-policy/src/lib.rs`:** Add `save_user_skill` (`Outward`), `append_skill_rule` (`Outward`), `list_user_skills` (`ReadOnly`) to `TOOL_TABLE` and tests.
-- **`core/crates/nova-brain/src/tool_specs.rs`:** Add specs for the three tools.
-- **`core/crates/nova-brain/src/skills.rs`:** Support `domain` and optional `model` frontmatter fields, user skill validation (length cap, 5-rule cap, tool allowlist check), and two-tier domain index builder.
-- **`android/.../host/phone/UserSkillTools.kt` (new):** Implement `SaveUserSkill`, `AppendSkillRule`, `ListUserSkills` writing to `files/skills/user_<id>/SKILL.md`, registered in `AllTools.kt`.
-- **`android/.../schedule/`:** Optional staged-card payload on scheduled task notifications; tapping opens `ChatViewModel` with the confirm card.
-- **`android/.../ui/settings/`:** User Skills list screen (view, enable/disable, delete) — design from Stitch before building.
+- **`packages/nova-policy/src/lib.rs`:** Add `save_user_skill` (`Outward`), `append_skill_rule` (`Outward`), `list_user_skills` (`ReadOnly`) to `TOOL_TABLE` and tests.
+- **`packages/nova-brain/src/tool_specs.rs`:** Add specs for the three tools.
+- **`packages/nova-brain/src/skills.rs`:** Support `domain` and optional `model` frontmatter fields, user skill validation (length cap, 5-rule cap, tool allowlist check), and two-tier domain index builder.
+- **`apps/android/.../host/phone/UserSkillTools.kt` (new):** Implement `SaveUserSkill`, `AppendSkillRule`, `ListUserSkills` writing to `files/skills/user_<id>/SKILL.md`, registered in `AllTools.kt`.
+- **`apps/android/.../schedule/`:** Optional staged-card payload on scheduled task notifications; tapping opens `ChatViewModel` with the confirm card.
+- **`apps/android/.../ui/settings/`:** User Skills list screen (view, enable/disable, delete) — design from Stitch before building.
 
 ## Related follow-up (Feature 29 addendum)
 

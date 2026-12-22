@@ -63,8 +63,8 @@ The full list, with what is only a screen so far and what comes next, is in [FEA
 ## Build and install
 
 ```sh
-./gradlew :app:assembleDebug
-adb install -r app/build/outputs/apk/debug/app-debug.apk
+cd apps/android && ./gradlew :app:assembleDebug
+adb install -r apps/android/app/build/outputs/apk/debug/app-debug.apk
 ```
 
 To publish a release, push a tag such as `v0.1.1`: the [Release APK](.github/workflows/release-apk.yml) workflow runs the tests, builds the APK and attaches it to a GitHub release. Running the workflow by hand makes a pre-release of the current commit.
@@ -87,7 +87,7 @@ Create a `.env` file in the project root. Git ignores it; never commit it.
 ## Tests
 
 ```sh
-./gradlew :app:testDebugUnitTest
+cd apps/android && ./gradlew :app:testDebugUnitTest
 ```
 
 ## Privacy
@@ -97,17 +97,41 @@ Create a `.env` file in the project root. Git ignores it; never commit it.
 - Contacts, calendar, microphone, files, notifications and screen control each need their own Android permission.
 - Preparing messages, deleting and controlling other apps ask for your approval first.
 
-## Project layout
+## Repository layout
+
+```
+apps/
+  android/          Android Gradle root (Kotlin/Compose app)
+  nova-dash/        Local Python live trace dashboard
+packages/
+  nova-types/  nova-policy/  nova-ports/  nova-brain/  nova-store/  nova-net/
+  nova-ffi/  nova-layers/
+  runtime-llamacpp/  runtime-hosted/  runtime-fake/  format-qwen/  source-hf/
+  skills/           Shared skill Markdown files (not a Cargo crate)
+e2e/                Appium 2 + WebdriverIO end-to-end tests
+scripts/            Build and check scripts
+docs/               Feature designs, migration notes, and plans
+experiments/        Standalone spikes (excluded from the Cargo workspace)
+```
+
+The Cargo workspace root is the repo root (`Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`). JS/TS scripts live in the root `package.json` / `pnpm-workspace.yaml`:
+
+| Command | Runs |
+|---|---|
+| `pnpm run core:fmt` | `cargo fmt --check` |
+| `pnpm run core:lint` | `cargo clippy --workspace --all-targets -- -D warnings` |
+| `pnpm run core:test` | `cargo test --workspace` |
+| `pnpm run core:layers` | `cargo test -p nova-layers` |
+| `pnpm run android:test` | `cd apps/android && ./gradlew :app:testDebugUnitTest --offline -q` |
+| `pnpm run android:build` | `cd apps/android && ./gradlew :app:assembleDebug --offline -q` |
+| `pnpm run dash` | `pnpm --filter nova-dash start` |
+
+### Android app layout (`apps/android/`)
 
 | Path | Contents |
 |---|---|
-| `app/src/main/java/com/prajanova/agent/agent/` | Turns, tools (one file each in `tools/`), notifications, screen control |
-| `.../brain/` | On-device model, prompts, memory checks, model downloads |
-| `.../voice/` | Listening, speech recognition, speaking |
-| `.../attach/` | Attachments and document search |
-| `.../memory/`, `notes/`, `schedule/` | Memory, notes and reminders, scheduled tasks |
-| `.../ui/` | Compose screens and theme |
-| `app/src/main/assets/skills/` | Skills, as text files |
+| `apps/android/app/src/main/java/com/prajanova/agent/` | Kotlin/Compose app (`app/`, `core/`, `host/`, `platform/`, `voice/`, `ui/`) |
+| `packages/skills/` | Shared skills, copied into APK `assets/skills/` at build time |
 | `designs/` | Screens downloaded from Stitch with `scripts/stitch-dl.py`. Local only, not in git |
 | `docs/features/` | Feature designs and build order |
 

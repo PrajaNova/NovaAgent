@@ -6,7 +6,7 @@ Appium 2 + WebdriverIO (Mocha, TypeScript) end-to-end suite for NovaAgent on And
 
 1. Build the debug APK (needs `cargo` on PATH, e.g. `/opt/homebrew/opt/rustup/bin`):
    ```bash
-   cd android && ./gradlew :app:assembleDebug
+   cd apps/android && ./gradlew :app:assembleDebug
    ```
 2. Install Node dependencies, Appium UiAutomator2 driver, and download the cached model (`~2.4 GB`):
    ```bash
@@ -39,7 +39,7 @@ npm run prepare:android
 ## What `prepare-android.sh` does
 
 1. Verifies `e2e/models/gemma-4-E2B-it-gpu.litertlm` exists and matches its SHA-256.
-2. Checks `android/app/build/outputs/apk/debug/app-debug.apk` exists.
+2. Checks `apps/android/app/build/outputs/apk/debug/app-debug.apk` exists.
 3. Ensures one Android device is attached (or uses `ANDROID_SERIAL`).
 4. Installs the debug APK (`adb install -r`), clears app data (`pm clear com.prajanova.agent`), pushes the model to `/data/local/tmp`, copies it into `files/voice/llm_gemma4_e2b/` with `.verified` via `run-as`, and deletes the `/data/local/tmp` copy.
 

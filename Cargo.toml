@@ -1,0 +1,27 @@
+[workspace]
+resolver = "2"
+members = [
+    "packages/nova-types",
+    "packages/nova-policy",
+    "packages/nova-ports",
+    "packages/nova-brain",
+    "packages/nova-store",
+    "packages/nova-net",
+    "packages/nova-ffi",
+    "packages/nova-layers",
+    "packages/runtime-hosted",
+    "packages/source-hf",
+    "packages/format-qwen",
+    "packages/runtime-llamacpp",
+    "packages/runtime-fake",
+]
+exclude = ["experiments"]
+
+[workspace.package]
+edition = "2021"
+
+[profile.release]
+panic = "unwind"
+strip = true
+lto = true
+codegen-units = 1

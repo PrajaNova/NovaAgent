@@ -1,0 +1,9 @@
+{
+  "name": "nova-dash",
+  "private": true,
+  "description": "Live local dashboard for NovaAgent run traces (Python, standard library only).",
+  "scripts": {
+    "start": "python3 server.py",
+    "test": "python3 -m unittest test_server.py"
+  }
+}

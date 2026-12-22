@@ -1,3 +1,5 @@
+Note: paths in this document predate the workspace layout (core/crates/X and core/crates/adapters/X are now packages/X, android/ is apps/android/).
+
 # Layered core: swappable ports, llama.cpp in Rust, LiteRT-LM removed
 
 Status: design, 2026-12-22. Owner decisions in this chat: approach A (ports crate + adapter crates in one workspace); do the layering, add llama.cpp and delete LiteRT-LM in the same project; `agy` writes the code, Claude plans, briefs, reviews, builds and tests on the phone (AGENTS.md). Replaces the parked decision "stay on LiteRT-LM" in `~/.claude-personal/.../runtime-benchmark-2026-12-22.md`.

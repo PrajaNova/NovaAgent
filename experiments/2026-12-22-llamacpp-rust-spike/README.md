@@ -1,6 +1,6 @@
 # llama.cpp Rust Spike (`probe`)
 
-Standalone Rust CLI (not a workspace member of `core/Cargo.toml`) for Task 2 Steps 1–2 of `docs/superpowers/plans/2026-12-22-layered-core-llamacpp.md`.
+Standalone Rust CLI (not a workspace member of the root `Cargo.toml`) for Task 2 Steps 1–2 of `docs/superpowers/plans/2026-12-22-layered-core-llamacpp.md`.
 
 ## Binding choice: `llama-cpp-2` (`0.1.161`)
 

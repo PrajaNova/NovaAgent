@@ -1,6 +1,6 @@
 # llama.cpp Rust Spike — Raw C API (`probe`)
 
-Standalone Rust CLI (not a workspace member of `core/Cargo.toml`) with a thin `bindgen` binding directly to the llama.cpp C API at `~/bench-llamacpp/llama.cpp` (commit `8fc9d4a`, untouched).
+Standalone Rust CLI (not a workspace member of the root `Cargo.toml`) with a thin `bindgen` binding directly to the llama.cpp C API at `~/bench-llamacpp/llama.cpp` (commit `8fc9d4a`, untouched).
 
 Built as Stage B after Stage A (`../2026-12-22-llamacpp-rust-spike/`) confirmed `GGML_OPENCL_ADRENO_BIN_KERNELS_FETCH` does not exist in `llama-cpp-sys-2` `0.1.161`'s bundled `0.6.0-dev` ggml (which also has only 18 `get_adreno_bin_kernel` sites vs 34 in `8fc9d4a`).
 

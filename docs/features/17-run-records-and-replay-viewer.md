@@ -133,13 +133,13 @@ NovaAgent never runs an HTTP server on the phone (consistent with Feature 28; An
 
 ## Where the code goes
 
-- **`core/crates/nova-types`:** `TraceSpan`, `SpanKind`, `TraceEvent`, `TraceSummary`.
-- **`core/crates/nova-store/src/traces.rs` (new):** `TraceStore` with `traces.db` schema, insert/finish/query/prune/export-JSON, and unit tests.
-- **`core/crates/nova-brain/src/turn.rs`:** `TraceSink` trait + span emission at route, LLM, policy, and tool boundaries.
-- **`core/crates/nova-net/src/otlp.rs` (new, optional dev):** OTLP/HTTP JSON serializer + async fire-and-forget POST (loopback/LAN plain HTTP or HTTPS only).
-- **`core/crates/nova-ffi`:** Expose `trace_start`, `trace_add_span`, `trace_add_event`, `trace_finish`, `trace_list`, `trace_get`, `trace_export_json`, `trace_clear`.
+- **`packages/nova-types`:** `TraceSpan`, `SpanKind`, `TraceEvent`, `TraceSummary`.
+- **`packages/nova-store/src/traces.rs` (new):** `TraceStore` with `traces.db` schema, insert/finish/query/prune/export-JSON, and unit tests.
+- **`packages/nova-brain/src/turn.rs`:** `TraceSink` trait + span emission at route, LLM, policy, and tool boundaries.
+- **`packages/nova-net/src/otlp.rs` (new, optional dev):** OTLP/HTTP JSON serializer + async fire-and-forget POST (loopback/LAN plain HTTP or HTTPS only).
+- **`packages/nova-ffi`:** Expose `trace_start`, `trace_add_span`, `trace_add_event`, `trace_finish`, `trace_list`, `trace_get`, `trace_export_json`, `trace_clear`.
 - **`scripts/trace-viewer.py` (new, dev tool):** Zero-dependency local Mac web viewer + optional live ingest server for `traces.db`.
-- **`android/`:** Wire `trace_id` across `VoiceController`, `ChatViewModel`, `BubbleController`, `PhoneBrain` (`BenchmarkInfo` + `Debug.MemoryInfo`), `ScreenTask`, and `TaskWorker`; add Settings → Run Inspector UI (Stitch design before building).
+- **`apps/android/`:** Wire `trace_id` across `VoiceController`, `ChatViewModel`, `BubbleController`, `PhoneBrain` (`BenchmarkInfo` + `Debug.MemoryInfo`), `ScreenTask`, and `TaskWorker`; add Settings → Run Inspector UI (Stitch design before building).
 
 ## Build order
 

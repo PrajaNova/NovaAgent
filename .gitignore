@@ -9,16 +9,19 @@ build/
 *.apk
 .kotlin/
 __pycache__/
-android/app/libs/*.aar
-android/app/src/main/jniLibs/**/*.so
-/android/app/build/generated/uniffi/
+apps/android/app/libs/*.aar
+apps/android/app/src/main/jniLibs/**/*.so
+/apps/android/app/build/generated/uniffi/
 /designs/
-/android/app/reports/
+/apps/android/app/reports/
 .avm.json
 .avm.json.lock
 
 # Rust build output
-/core/target/
+/target/
+
+# JS workspace
+/node_modules/
 
 # Appium e2e
 /e2e/models/
