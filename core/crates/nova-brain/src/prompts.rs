@@ -5,9 +5,7 @@ pub const HOSTED_LINE: &str =
     "You run on a server the user connected; your tools act on this phone.";
 
 const SEARCH_TOOLS_HINT: &str =
-    "When a request needs the phone (alarms, timers, messages, settings, notes, calendar, files, web, apps), \
-call search_tools with a few keywords first, then call the tool it found. Answer plain questions, maths \
-and small talk directly without any tool.";
+    "To do anything on the phone or get live information, call search_tools first with 1 to 3 keywords, then call the tool it finds. Never guess a tool name. Answer plain questions, maths and small talk directly with no tool. One tool at a time. Never say an action is done until its tool result says so.";
 
 const WITH_TOOLS: &str =
     "When a tool below can do what the user asks, call it right away. Don't ask what they mean, don't \
@@ -146,16 +144,15 @@ pub(crate) fn day_of_week(y: i32, m: u32, d: u32) -> usize {
 pub fn system(
     now_iso: &str,
     tools: &[ToolSpec],
-    skills: &[Skill],
+    _skills: &[Skill],
     active: &[Skill],
     facts: &str,
     summary: &str,
     voice: bool,
 ) -> String {
-    let mode = if tools.is_empty() {
+    let only_search = tools.len() == 1 && tools[0].name == "search_tools";
+    let mode = if tools.is_empty() || only_search {
         SEARCH_TOOLS_HINT.to_string()
-    } else if tools.iter().any(|t| t.name == "search_tools") {
-        format!("{SEARCH_TOOLS_HINT}\n{WITH_TOOLS}")
     } else {
         WITH_TOOLS.to_string()
     };
@@ -193,15 +190,6 @@ Now: {}.",
     {
         chat.push('\n');
         chat.push_str(UNTRUSTED_HINT);
-    }
-    if active.is_empty() && !skills.is_empty() && tools.iter().any(|t| t.name == "skill_read") {
-        chat.push_str("\nSkills: for these tasks call the tool skill_read with id set to the skill id (not a tool of its own), then follow its steps:\n");
-        let index = skills
-            .iter()
-            .map(|s| format!("- {}: {}", s.id, s.description))
-            .collect::<Vec<_>>()
-            .join("\n");
-        chat.push_str(&index);
     }
     for s in active {
         chat.push_str(&format!(
@@ -269,14 +257,28 @@ mod tests {
     }
 
     #[test]
-    fn index_appears_when_skills_exist() {
+    fn search_only_prompt_has_search_hint_and_no_contradictions() {
+        let p = system(NOW, &[spec("search_tools")], &[], &[], "", "", false);
+        assert!(
+            p.contains("call search_tools first with 1 to 3 keywords"),
+            "{p}"
+        );
+        assert!(p.contains("Never guess a tool name."), "{p}");
+        assert!(p.contains("One tool at a time."), "{p}");
+        assert!(
+            p.contains("Never say an action is done until its tool result says so."),
+            "{p}"
+        );
+        assert!(!p.contains("call it right away"), "{p}");
+        assert!(!p.contains("navigate, not web_search"), "{p}");
+    }
+
+    #[test]
+    fn index_never_appears_in_system_prompt() {
         let catalog = sample_catalog();
         let tools = vec![spec("open_app"), spec("web_search"), spec("skill_read")];
         let p = system(NOW, &tools, &catalog, &[], "", "", false);
-        assert!(
-            p.contains("call the tool skill_read with id set to the skill id (not a tool of its own), then follow its steps:\n- find_my_file: Find a file."),
-            "{p}"
-        );
+        assert!(!p.contains("Skills:"), "{p}");
     }
 
     #[test]

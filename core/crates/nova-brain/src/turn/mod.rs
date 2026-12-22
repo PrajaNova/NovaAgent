@@ -712,6 +712,7 @@ mod tests {
         config.skills = vec![s1];
         let brain = TurnBrain::new();
         let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc("search_tools", r#"{"query":"find file"}"#)]),
             Ok(vec![tc("skill_read", r#"{"id":"find_my_file"}"#)]),
             Ok(vec!["Found it.".into()]),
         ]);
@@ -734,13 +735,25 @@ mod tests {
         );
 
         let reqs = llm.requests.lock().unwrap();
-        assert!(reqs[0].tools.iter().any(|t| t.name == "skill_read"));
-        let second_tools: Vec<&str> = reqs[1].tools.iter().map(|t| t.name.as_str()).collect();
+        let first_tools: Vec<&str> = reqs[0].tools.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(first_tools, vec!["search_tools"]);
+        assert!(
+            reqs[1].tools.iter().any(|t| t.name == "skill_read"),
+            "search returning a skill must offer skill_read"
+        );
+        assert!(
+            reqs[1]
+                .user
+                .contains("Skill find_my_file (read with skill_read): Find a file."),
+            "{}",
+            reqs[1].user
+        );
+        let third_tools: Vec<&str> = reqs[2].tools.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(
-            second_tools,
+            third_tools,
             vec!["find_files", "open_file", "use_app", "open_app"]
         );
-        let sys = reqs[1].system.as_deref().unwrap_or("");
+        let sys = reqs[2].system.as_deref().unwrap_or("");
         assert!(!sys.contains("Skills:"), "{sys}");
         assert!(sys.contains("1. Find it."), "{sys}");
     }
@@ -1183,10 +1196,18 @@ mod tests {
     }
 
     #[test]
-    fn bubble_turn_with_front_app_offers_use_app_when_no_skill_matches() {
+    fn bubble_turn_starts_with_search_tools_only_and_prioritizes_use_app_for_skills() {
         let brain = TurnBrain::new();
-        let llm = ScriptedLlm::new(vec![Ok(vec!["Scrolling down.".into()])]);
-        let host = FakeHost::new(vec![]);
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc("search_tools", r#"{"query":"notes"}"#)]),
+            Ok(vec![tc("skill_read", r#"{"id":"notes"}"#)]),
+            Ok(vec!["Scrolling down.".into()]),
+        ]);
+        let host = FakeHost::new(vec![ToolResult {
+            text: "Use note.".into(),
+            is_error: false,
+            ..Default::default()
+        }]);
         let listener = Arc::new(CollectListener::default());
         let cancel = Arc::new(AtomicBool::new(false));
         let mut cfg = test_config();
@@ -1196,8 +1217,8 @@ mod tests {
             id: "notes".into(),
             name: "Notes".into(),
             description: "Save a note".into(),
-            tools: vec!["save_note".into()],
-            body: "Use save_note.".into(),
+            tools: vec!["note".into()],
+            body: "Use note.".into(),
         }];
 
         brain.run_turn(
@@ -1212,17 +1233,11 @@ mod tests {
         );
 
         let reqs = llm.requests.lock().unwrap();
-        assert_eq!(reqs.len(), 1);
-        let offered_names: Vec<&str> = reqs[0].tools.iter().map(|t| t.name.as_str()).collect();
-        assert!(
-            offered_names.contains(&"use_app"),
-            "expected use_app in {offered_names:?}"
-        );
-        assert!(
-            offered_names.contains(&"search_tools"),
-            "expected search_tools in {offered_names:?}"
-        );
-        assert!(offered_names.len() <= 4, "{offered_names:?}");
+        assert_eq!(reqs.len(), 3);
+        let first_names: Vec<&str> = reqs[0].tools.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(first_names, vec!["search_tools"]);
+        let skill_names: Vec<&str> = reqs[2].tools.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(skill_names.first().copied(), Some("use_app"));
     }
 
     fn whatsapp_skill() -> Skill {
@@ -1261,10 +1276,7 @@ mod tests {
         let reqs = llm.requests.lock().unwrap();
         assert_eq!(reqs.len(), 1);
         let offered_names: Vec<&str> = reqs[0].tools.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(
-            offered_names,
-            vec!["search_tools", "open_app", "web_search", "skill_read"]
-        );
+        assert_eq!(offered_names, vec!["search_tools"]);
     }
 
     #[test]
@@ -1432,6 +1444,65 @@ mod tests {
         }
     }
 
+    fn all_shipped_skills() -> Vec<Skill> {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../skills");
+        let mut folders: Vec<std::path::PathBuf> = std::fs::read_dir(&root)
+            .expect("core/skills exists")
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.is_dir())
+            .collect();
+        folders.sort();
+        let names: std::collections::HashSet<String> = tool_specs::all_specs()
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
+        folders
+            .into_iter()
+            .filter_map(|dir| {
+                let id = dir.file_name()?.to_str()?;
+                let text = std::fs::read_to_string(dir.join("SKILL.md")).ok()?;
+                crate::skills::parse_skill(id, &text, &names)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn first_round_offers_only_search_tools() {
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![Ok(vec!["Searching.".into()])]);
+        let host = FakeHost::new(vec![]);
+        let listener = Arc::new(CollectListener::default());
+        let mut cfg = test_config();
+        cfg.skills = all_shipped_skills();
+        assert_eq!(cfg.skills.len(), 20);
+
+        brain.run_turn(
+            1,
+            "Set a timer for 1 minute.".into(),
+            vec![],
+            cfg,
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let reqs = llm.requests.lock().unwrap();
+        assert_eq!(reqs.len(), 1);
+        let tool_names: Vec<&str> = reqs[0].tools.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(tool_names, vec!["search_tools"]);
+        let sys = reqs[0].system.as_deref().unwrap_or("");
+        assert!(!sys.contains("Skills:"), "{sys}");
+        assert!(!sys.contains("call it right away"), "{sys}");
+        assert!(
+            sys.contains("call search_tools first with 1 to 3 keywords"),
+            "{sys}"
+        );
+        let est = estimated_prompt_tokens(&reqs[0]);
+        println!("ESTIMATED_FIRST_ROUND_TOKENS={est}");
+        assert!(est < 900, "first round prompt too large: {est} tokens");
+    }
+
     #[test]
     fn plain_chat_makes_one_model_call() {
         let brain = TurnBrain::new();
@@ -1456,12 +1527,10 @@ mod tests {
         assert_eq!(reqs.len(), 1);
         assert_eq!(reqs[0].user, "what is 2+2");
         let tool_names: Vec<&str> = reqs[0].tools.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(
-            tool_names,
-            vec!["search_tools", "open_app", "web_search", "skill_read"]
-        );
+        assert_eq!(tool_names, vec!["search_tools"]);
         let sys = reqs[0].system.as_deref().unwrap_or("");
         assert!(sys.contains("search_tools"), "{sys}");
+        assert!(!sys.contains("Skills:"), "{sys}");
         assert!(!sys.contains("can't change settings"), "{sys}");
     }
 
@@ -1495,14 +1564,18 @@ mod tests {
 
         let reqs = llm.requests.lock().unwrap();
         assert_eq!(reqs.len(), 3);
+        let first_tools: Vec<&str> = reqs[0].tools.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(first_tools, vec!["search_tools"]);
         let second_tools: Vec<&str> = reqs[1].tools.iter().map(|t| t.name.as_str()).collect();
         assert!(
             second_tools.contains(&"set_timer"),
             "expected set_timer in {second_tools:?}"
         );
         assert!(
-            reqs[1].user.contains("set_timer"),
-            "expected search result to mention set_timer: {}",
+            reqs[1]
+                .user
+                .contains("Call set_timer: Start a countdown timer."),
+            "expected search result to name Call set_timer: {}",
             reqs[1].user
         );
         let calls = host.step_calls.lock().unwrap();
