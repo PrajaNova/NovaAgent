@@ -7,16 +7,20 @@ use reqwest::blocking::Client;
 use serde::{Deserialize, Deserializer};
 
 const HF_BASE_URL: &str = "https://huggingface.co";
+// Intentionally omits pipeline_tag=text-generation because multimodal Qwen3.5 GGUFs
+// (such as unsloth/Qwen3.5-4B-GGUF) are tagged image-text-to-text, and several Qwen3
+// GGUFs omit pipeline_tag; is_chat_pipeline filters the response instead.
+const CATALOG_URL: &str = "https://huggingface.co/api/models?filter=gguf&sort=downloads&direction=-1&limit=100&expand[]=gguf&expand[]=downloads&expand[]=likes&expand[]=tags&expand[]=lastModified&expand[]=siblings&expand[]=gated&expand[]=pipeline_tag&expand[]=sha";
 const TIMEOUT_SECS: u64 = 20;
 const MAX_LANGUAGES: usize = 6;
 
-const SPECIFIC_SOCS: &[&str] = &[
-    "mt6989", "mt6991", "mt6993", "sm8550", "sm8650", "sm8750", "sm8850",
-];
-const VENDOR_SOC_MARKERS: &[&str] = &["google_tensor", "intel_", "qualcomm"];
+/// Architectures that have a matching `ChatFormat` adapter (today: `format-qwen`).
+/// An architecture belongs in this list only when a `ChatFormat` adapter exists for it,
+/// so adding a model family later means adding one format crate and one entry here.
+pub const SUPPORTED_ARCHITECTURES: &[&str] = &["qwen35", "qwen3"];
 
-static EKV_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)ekv(\d+)").expect("valid ekv regex"));
+static SPLIT_SHARD_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)-\d{5}-of-\d{5}\.gguf$").expect("valid split shard regex"));
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HfCatalogError {
@@ -45,8 +49,6 @@ pub struct HfModelFeatures {
     pub tools: bool,
     pub long_context: bool,
     pub moe: bool,
-    pub gpu_build: bool,
-    pub npu_build: bool,
     pub quantization: Option<String>,
     pub context_window: Option<u32>,
     pub languages: Vec<String>,
@@ -58,6 +60,7 @@ pub struct HfCatalogEntry {
     pub id: String,
     pub name: String,
     pub sha: String,
+    pub architecture: String,
     pub file_name: String,
     pub download_url: String,
     pub downloads: u64,
@@ -74,11 +77,21 @@ pub struct HfFileInfo {
 }
 
 #[derive(Debug, Deserialize)]
+struct RawGguf {
+    #[serde(default)]
+    architecture: Option<String>,
+    #[serde(default)]
+    context_length: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
 struct RawRepo {
     #[serde(default)]
     id: String,
     #[serde(default)]
     sha: String,
+    #[serde(default)]
+    gguf: Option<RawGguf>,
     #[serde(default)]
     tags: Vec<String>,
     #[serde(default)]
@@ -151,10 +164,10 @@ impl HfCatalogClient {
         Self { client }
     }
 
-    /// Fetches and filters the Hugging Face GGUF model catalog.
-    /// ponytail: remote catalog discovery is disabled until a GGUF author/query is chosen.
-    pub fn fetch_catalog(&self, _soc_model: &str) -> Result<Vec<HfCatalogEntry>, HfCatalogError> {
-        Ok(Vec::new())
+    /// Fetches and filters the public Hugging Face GGUF model catalog (unauthenticated).
+    pub fn fetch_catalog(&self) -> Result<Vec<HfCatalogEntry>, HfCatalogError> {
+        let body = self.get_https_text(CATALOG_URL)?;
+        parse_catalog_json(&body)
     }
 
     /// Lazily fetches size and LFS SHA-256 for a single file at the pinned commit `sha`.
@@ -204,35 +217,39 @@ fn is_safe_path_part(s: &str) -> bool {
         && s.split('/').all(|seg| !seg.is_empty())
 }
 
-pub fn parse_catalog_json(
-    json: &str,
-    soc_model: &str,
-) -> Result<Vec<HfCatalogEntry>, HfCatalogError> {
+pub fn parse_catalog_json(json: &str) -> Result<Vec<HfCatalogEntry>, HfCatalogError> {
     let raw: Vec<RawRepo> =
         serde_json::from_str(json).map_err(|e| HfCatalogError::Parse(e.to_string()))?;
-    let soc = soc_model.trim().to_ascii_lowercase();
     let mut entries = Vec::with_capacity(raw.len());
 
     for repo in raw {
         if repo.id.is_empty() || repo.sha.is_empty() {
             continue;
         }
+        let Some(arch) = repo
+            .gguf
+            .as_ref()
+            .and_then(|g| g.architecture.as_deref())
+            .filter(|a| SUPPORTED_ARCHITECTURES.contains(a))
+        else {
+            continue;
+        };
         if !is_chat_pipeline(repo.pipeline_tag.as_deref()) {
             continue;
         }
         if is_embedding_repo(&repo.id, &repo.tags) {
             continue;
         }
-        let Some((file_name, is_npu, is_gpu)) = choose_gguf_file(&repo.siblings, &soc) else {
+        let Some((file_name, quantization)) = choose_gguf_file(&repo.siblings) else {
             continue;
         };
+        let context_window = repo.gguf.as_ref().and_then(|g| g.context_length);
         let features = extract_features(
             repo.pipeline_tag.as_deref(),
             &repo.tags,
-            &file_name,
             repo.gated,
-            is_npu,
-            is_gpu,
+            Some(quantization.to_string()),
+            context_window,
         );
         let download_url = format!(
             "{HF_BASE_URL}/{}/resolve/{}/{}",
@@ -243,6 +260,7 @@ pub fn parse_catalog_json(
             id: repo.id,
             name,
             sha: repo.sha,
+            architecture: arch.to_string(),
             file_name,
             download_url,
             downloads: repo.downloads,
@@ -294,75 +312,53 @@ fn is_embedding_repo(id: &str, tags: &[String]) -> bool {
     })
 }
 
-fn choose_gguf_file(siblings: &[RawSibling], soc_lower: &str) -> Option<(String, bool, bool)> {
-    let mut best: Option<(u8, String, bool, bool)> = None;
+fn choose_gguf_file(siblings: &[RawSibling]) -> Option<(String, &'static str)> {
+    let mut best: Option<(u8, String, &'static str)> = None;
 
     for sibling in siblings {
         let name = &sibling.rfilename;
+        // Skip subdirectory files (e.g. MTP draft sidecars) since tree/{sha} lists root entries only.
+        if name.contains('/') {
+            continue;
+        }
         let lower = name.to_ascii_lowercase();
         if !lower.ends_with(".gguf") {
             continue;
         }
-        if lower.contains("-web") || lower.contains("_web") {
+        if lower.starts_with("mmproj-")
+            || lower.contains("imatrix")
+            || SPLIT_SHARD_RE.is_match(&lower)
+        {
             continue;
         }
 
-        let is_npu_build = is_npu_filename(&lower);
-        if is_npu_build && !matches_soc(&lower, soc_lower) {
-            continue;
-        }
-
-        let is_gpu = lower.contains("gpu");
-        let rank = if is_npu_build {
-            0
-        } else if is_gpu {
-            1
+        let (rank, quant) = if lower.contains("q4_0") {
+            (0, "Q4_0")
+        } else if lower.contains("q4_k_m") {
+            (1, "Q4_K_M")
+        } else if lower.contains("q4_k_s") {
+            (2, "Q4_K_S")
         } else {
-            2
+            continue;
         };
 
         if best
             .as_ref()
             .is_none_or(|(best_rank, ..)| rank < *best_rank)
         {
-            best = Some((rank, name.clone(), is_npu_build, is_gpu));
+            best = Some((rank, name.clone(), quant));
         }
     }
 
-    best.map(|(_, name, is_npu, is_gpu)| (name, is_npu, is_gpu))
-}
-
-fn is_npu_filename(lower_name: &str) -> bool {
-    SPECIFIC_SOCS.iter().any(|s| lower_name.contains(s))
-        || VENDOR_SOC_MARKERS.iter().any(|m| lower_name.contains(m))
-}
-
-fn matches_soc(lower_name: &str, soc_lower: &str) -> bool {
-    if soc_lower.is_empty() {
-        return false;
-    }
-    if let Some(soc_code) = SPECIFIC_SOCS.iter().find(|&&s| lower_name.contains(s)) {
-        return soc_lower.contains(soc_code);
-    }
-    if lower_name.contains("google_tensor") {
-        return soc_lower.contains("tensor");
-    }
-    if lower_name.contains("intel_") {
-        return soc_lower.contains("intel");
-    }
-    if lower_name.contains("qualcomm") {
-        return soc_lower.contains("qualcomm");
-    }
-    false
+    best.map(|(_, name, quant)| (name, quant))
 }
 
 pub fn extract_features(
     pipeline_tag: Option<&str>,
     tags: &[String],
-    file_name: &str,
     gated: bool,
-    npu_build: bool,
-    gpu_build: bool,
+    quantization: Option<String>,
+    context_window: Option<u32>,
 ) -> HfModelFeatures {
     let lower_tags: Vec<String> = tags.iter().map(|t| t.to_ascii_lowercase()).collect();
     let has_tag = |needle: &str| lower_tags.iter().any(|t| t == needle);
@@ -377,22 +373,6 @@ pub fn extract_features(
     let tools = has_tag("agentic") || has_tag("tool-use") || has_tag("function-calling");
     let long_context = has_tag("long-context");
     let moe = has_tag("moe");
-
-    let lower_file = file_name.to_ascii_lowercase();
-    let quantization = if lower_file.contains("mixed") {
-        Some("mixed".to_string())
-    } else if lower_file.contains("int4") || lower_file.contains("q4") {
-        Some("4-bit".to_string())
-    } else if lower_file.contains("int8") || lower_file.contains("q8") {
-        Some("8-bit".to_string())
-    } else {
-        None
-    };
-
-    let context_window = EKV_RE
-        .captures(file_name)
-        .and_then(|caps| caps.get(1))
-        .and_then(|m| m.as_str().parse::<u32>().ok());
 
     let mut languages = Vec::with_capacity(MAX_LANGUAGES);
     for tag in &lower_tags {
@@ -412,8 +392,6 @@ pub fn extract_features(
         tools,
         long_context,
         moe,
-        gpu_build,
-        npu_build,
         quantization,
         context_window,
         languages,
@@ -428,83 +406,97 @@ mod tests {
     const SAMPLE_JSON: &str = include_str!("../tests/testdata/hf_catalog_sample.json");
 
     #[test]
-    fn filters_and_prefers_gpu_without_soc() {
-        let entries = parse_catalog_json(SAMPLE_JSON, "").expect("sample parses");
+    fn filters_supported_architectures_and_picks_q4_0_over_q4_k_m_and_skips_mmproj() {
+        let entries = parse_catalog_json(SAMPLE_JSON).expect("sample parses");
         let ids: Vec<&str> = entries.iter().map(|e| e.id.as_str()).collect();
         assert_eq!(
             ids,
             vec![
-                "example-community/gemma-4-E2B-it-GGUF",
-                "example-community/Qwen3.5-4B",
-                "example-community/SmolLM3-3B",
+                "unsloth/Qwen3.5-4B-GGUF",
+                "orcarouter/Qwen3.8-27B-Uncensored-GGUF",
+                "Qwen/Qwen3-4B-GGUF",
             ]
         );
-        assert!(!ids.iter().any(|id| id.contains("embedding")));
 
-        let gemma = &entries[0];
-        assert_eq!(gemma.name, "gemma-4-E2B-it-GGUF");
-        assert_eq!(gemma.file_name, "gemma-4-E2B-it-gpu.gguf");
+        let qwen35 = &entries[0];
+        assert_eq!(qwen35.name, "Qwen3.5-4B-GGUF");
+        assert_eq!(qwen35.architecture, "qwen35");
+        assert_eq!(qwen35.file_name, "Qwen3.5-4B-Q4_0.gguf");
         assert_eq!(
-            gemma.download_url,
-            "https://huggingface.co/example-community/gemma-4-E2B-it-GGUF/resolve/c6a1202a829ddd234650c1adaebfa7215c935c8b/gemma-4-E2B-it-gpu.gguf"
+            qwen35.download_url,
+            "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523/Qwen3.5-4B-Q4_0.gguf"
         );
-        assert!(gemma.features.gpu_build);
-        assert!(!gemma.features.npu_build);
-        assert!(gemma.features.vision);
-        assert!(gemma.features.audio_input);
-        assert!(gemma.features.reasoning);
-        assert!(gemma.features.tools);
-        assert_eq!(
-            gemma.features.languages,
-            vec!["en", "hi", "zh", "ja", "fr", "es"]
-        );
-        assert!(!gemma.features.needs_sign_in);
+        assert_eq!(qwen35.features.quantization.as_deref(), Some("Q4_0"));
+        assert_eq!(qwen35.features.context_window, Some(262_144));
+        assert!(qwen35.features.vision);
+        assert!(!qwen35.features.needs_sign_in);
+
+        let qwen3 = &entries[2];
+        assert_eq!(qwen3.architecture, "qwen3");
+        assert_eq!(qwen3.file_name, "Qwen3-4B-Q4_K_M.gguf");
+        assert_eq!(qwen3.features.quantization.as_deref(), Some("Q4_K_M"));
+        assert_eq!(qwen3.features.context_window, Some(40_960));
     }
 
     #[test]
-    fn prefers_matching_npu_build_when_soc_matches() {
-        let entries = parse_catalog_json(SAMPLE_JSON, "sm8650").expect("sample parses");
-        let gemma = &entries[0];
-        assert_eq!(gemma.file_name, "gemma-4-E2B-it_sm8650.gguf");
-        assert!(gemma.features.npu_build);
-        assert!(!gemma.features.gpu_build);
+    fn skips_split_only_unsupported_arch_and_missing_q4_quants() {
+        let entries = parse_catalog_json(SAMPLE_JSON).expect("sample parses");
+        let ids: Vec<&str> = entries.iter().map(|e| e.id.as_str()).collect();
+        assert!(!ids.contains(&"example/SplitOnly-Qwen3-GGUF"));
+        assert!(!ids.contains(&"unsloth/Qwen4-35B-A3B-GGUF"));
+        assert!(!ids.contains(&"example/Qwen3-OnlyQ8-GGUF"));
     }
 
     #[test]
-    fn extracts_quantization_ekv_and_gated() {
-        let entries = parse_catalog_json(SAMPLE_JSON, "").expect("sample parses");
+    fn marks_gated_repo_as_needs_sign_in_and_picks_q4_k_m_without_q4_0() {
+        let entries = parse_catalog_json(SAMPLE_JSON).expect("sample parses");
+        let gated = &entries[1];
+        assert_eq!(gated.id, "orcarouter/Qwen3.8-27B-Uncensored-GGUF");
+        assert_eq!(gated.file_name, "Qwen3.8-27B-Uncensored-Q4_K_M.gguf");
+        assert_eq!(gated.features.quantization.as_deref(), Some("Q4_K_M"));
+        assert!(gated.features.vision);
+        assert!(gated.features.reasoning);
+        assert!(gated.features.tools);
+        assert_eq!(gated.features.languages, vec!["en", "zh"]);
+        assert!(gated.features.needs_sign_in);
+    }
 
-        let qwen = &entries[1];
-        assert_eq!(
-            qwen.file_name,
-            "Qwen3.5-4B_mixed_int4_gpu_composite_v0200.gguf"
-        );
-        assert_eq!(qwen.features.quantization.as_deref(), Some("mixed"));
-        assert!(qwen.features.reasoning);
-        assert!(qwen.features.tools);
-        assert!(qwen.features.long_context);
-        assert!(qwen.features.moe);
-        assert_eq!(qwen.features.context_window, None);
-
-        let smol = &entries[2];
-        assert_eq!(smol.file_name, "SmolLM3-3B_q4_block32_ekv4096.gguf");
-        assert_eq!(smol.features.quantization.as_deref(), Some("4-bit"));
-        assert_eq!(smol.features.context_window, Some(4096));
-        assert!(smol.features.needs_sign_in);
+    #[test]
+    fn falls_back_to_q4_k_s_and_skips_subdir_draft_files() {
+        let json = r#"[
+            {
+                "id": "example/Q4KS-And-Subdir-GGUF",
+                "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "gguf": { "architecture": "qwen35", "context_length": 32768 },
+                "tags": ["gguf"],
+                "pipeline_tag": "text-generation",
+                "downloads": 10,
+                "likes": 1,
+                "gated": false,
+                "lastModified": "2026-12-10T00:00:00.000Z",
+                "siblings": [
+                    { "rfilename": "MTP/mtp-Q4_0.gguf" },
+                    { "rfilename": "Q4KS-Q4_K_S.gguf" }
+                ]
+            }
+        ]"#;
+        let entries = parse_catalog_json(json).expect("parses");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].file_name, "Q4KS-Q4_K_S.gguf");
+        assert_eq!(entries[0].features.quantization.as_deref(), Some("Q4_K_S"));
     }
 
     #[test]
     fn parses_tree_file_info() {
         let tree_json = r#"[
             {"type":"file","path":"README.md","size":1234},
-            {"type":"file","path":"SmolLM3-3B_q4_block32_ekv4096.gguf","size":2004664320,"lfs":{"oid":"7ff3bf595a29cc8784d0cb6f68325922e70c2e5f3ac2e0050eb6a0bd5290468c","size":2004664320}}
+            {"type":"file","path":"Qwen3.5-4B-Q4_0.gguf","size":2583221408,"lfs":{"oid":"298fcb5fe7a77ccc79745ae24751560c5ac56874caff4bb39b1f2055bd72b8bb","size":2583221408}}
         ]"#;
-        let info = parse_tree_file_info(tree_json, "SmolLM3-3B_q4_block32_ekv4096.gguf")
-            .expect("tree parses");
-        assert_eq!(info.size_bytes, Some(2_004_664_320));
+        let info = parse_tree_file_info(tree_json, "Qwen3.5-4B-Q4_0.gguf").expect("tree parses");
+        assert_eq!(info.size_bytes, Some(2_583_221_408));
         assert_eq!(
             info.sha256.as_deref(),
-            Some("7ff3bf595a29cc8784d0cb6f68325922e70c2e5f3ac2e0050eb6a0bd5290468c")
+            Some("298fcb5fe7a77ccc79745ae24751560c5ac56874caff4bb39b1f2055bd72b8bb")
         );
     }
 }

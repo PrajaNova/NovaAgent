@@ -1,93 +1,94 @@
 [
   {
-    "id": "example-community/gemma-4-E2B-it-GGUF",
-    "sha": "c6a1202a829ddd234650c1adaebfa7215c935c8b",
+    "id": "unsloth/Qwen3.5-4B-GGUF",
+    "sha": "e87f176479d0855a907a41277aca2f8ee7a09523",
+    "gguf": {
+      "architecture": "qwen35",
+      "context_length": 262144
+    },
     "tags": [
+      "transformers",
       "gguf",
-      "multimodal",
-      "audio",
-      "reasoning",
-      "tool-use",
-      "en",
-      "hi",
-      "zh",
-      "ja",
-      "fr",
-      "es",
-      "de"
+      "unsloth",
+      "image-text-to-text",
+      "license:apache-2.0"
     ],
-    "pipeline_tag": "any-to-any",
-    "downloads": 42500,
-    "likes": 180,
+    "pipeline_tag": "image-text-to-text",
+    "downloads": 2164037,
+    "likes": 670,
     "gated": false,
     "lastModified": "2026-12-01T10:00:00.000Z",
     "siblings": [
       { "rfilename": "README.md" },
-      { "rfilename": "gemma-4-E2B-it.gguf" },
-      { "rfilename": "gemma-4-E2B-it-gpu.gguf" },
-      { "rfilename": "gemma-4-E2B-it-web.gguf" },
-      { "rfilename": "gemma-4-E2B-it_sm8650.gguf" },
-      { "rfilename": "gemma-4-E2B-it_mt6989.gguf" }
+      { "rfilename": "Qwen3.5-4B-Q4_0.gguf" },
+      { "rfilename": "Qwen3.5-4B-Q4_K_M.gguf" },
+      { "rfilename": "Qwen3.5-4B-Q4_K_S.gguf" },
+      { "rfilename": "imatrix_unsloth.gguf_file" },
+      { "rfilename": "mmproj-F16.gguf" }
     ]
   },
   {
-    "id": "example-community/Qwen3.5-4B",
-    "sha": "fbb2224ddec0ae5e4c834547c2e2fc326736477a",
+    "id": "orcarouter/Qwen3.8-27B-Uncensored-GGUF",
+    "sha": "5675e6442292523505cb269a89ee9db9393e76c4",
+    "gguf": {
+      "architecture": "qwen35",
+      "context_length": 262144
+    },
     "tags": [
+      "gguf",
+      "vision-language",
+      "function-calling",
+      "reasoning",
+      "image-text-to-text",
+      "en",
+      "zh"
+    ],
+    "pipeline_tag": "image-text-to-text",
+    "downloads": 112160,
+    "likes": 2207,
+    "gated": "auto",
+    "lastModified": "2026-12-05T10:00:00.000Z",
+    "siblings": [
+      { "rfilename": "Qwen3.8-27B-Uncensored-F16-00001-of-00002.gguf" },
+      { "rfilename": "Qwen3.8-27B-Uncensored-F16-00002-of-00002.gguf" },
+      { "rfilename": "Qwen3.8-27B-Uncensored-Q4_K_M.gguf" },
+      { "rfilename": "Qwen3.8-27B-Uncensored-Q4_K_S.gguf" },
+      { "rfilename": "mmproj-Qwen3.8-27B-Uncensored-f16.gguf" }
+    ]
+  },
+  {
+    "id": "Qwen/Qwen3-4B-GGUF",
+    "sha": "bc640142c66e1fdd12af0bd68f40445458f3869b",
+    "gguf": {
+      "architecture": "qwen3",
+      "context_length": 40960
+    },
+    "tags": [
+      "gguf",
       "text-generation",
-      "thinking",
-      "agentic",
-      "long-context",
-      "moe",
-      "en"
+      "license:apache-2.0"
     ],
     "pipeline_tag": "text-generation",
-    "downloads": 18900,
-    "likes": 95,
+    "downloads": 1372426,
+    "likes": 249,
     "gated": false,
-    "lastModified": "2026-12-10T15:30:00.000Z",
-    "siblings": [
-      { "rfilename": "Qwen3.5-4B_mixed_int4_gpu_composite_v0200.gguf" },
-      { "rfilename": "Qwen3.5-4B_q8_ekv8192.gguf" }
-    ]
-  },
-  {
-    "id": "example-community/SmolLM3-3B",
-    "sha": "31b930cf81cb1dbb99154d225989706d6468a26e",
-    "tags": [
-      "en"
-    ],
-    "pipeline_tag": null,
-    "downloads": 7400,
-    "likes": 40,
-    "gated": "manual",
     "lastModified": "2026-11-20T08:00:00.000Z",
     "siblings": [
-      { "rfilename": "SmolLM3-3B_q4_block32_ekv4096.gguf" },
-      { "rfilename": "SmolLM3-3B_web.gguf" }
+      { "rfilename": "README.md" },
+      { "rfilename": "Qwen3-4B-Q4_K_M.gguf" },
+      { "rfilename": "Qwen3-4B-Q8_0.gguf" }
     ]
   },
   {
-    "id": "example-community/Kokoro-82M-TTS",
+    "id": "example/SplitOnly-Qwen3-GGUF",
     "sha": "1111111111111111111111111111111111111111",
+    "gguf": {
+      "architecture": "qwen3",
+      "context_length": 40960
+    },
     "tags": [
-      "tts",
-      "en"
-    ],
-    "pipeline_tag": "text-to-speech",
-    "downloads": 99000,
-    "likes": 300,
-    "gated": false,
-    "lastModified": "2026-12-15T12:00:00.000Z",
-    "siblings": [
-      { "rfilename": "kokoro-82m.gguf" }
-    ]
-  },
-  {
-    "id": "example-community/WebOnly-1B",
-    "sha": "2222222222222222222222222222222222222222",
-    "tags": [
-      "en"
+      "gguf",
+      "text-generation"
     ],
     "pipeline_tag": "text-generation",
     "downloads": 500,
@@ -95,23 +96,50 @@
     "gated": false,
     "lastModified": "2026-12-16T12:00:00.000Z",
     "siblings": [
-      { "rfilename": "WebOnly-1B-web.gguf" }
+      { "rfilename": "SplitOnly-Qwen3-Q4_K_M-00001-of-00002.gguf" },
+      { "rfilename": "SplitOnly-Qwen3-Q4_K_M-00002-of-00002.gguf" },
+      { "rfilename": "imatrix-Q4_0.gguf" },
+      { "rfilename": "mmproj-Q4_0.gguf" }
     ]
   },
   {
-    "id": "example-community/embeddinggemma-2-740m",
-    "sha": "3333333333333333333333333333333333333333",
+    "id": "unsloth/Qwen4-35B-A3B-GGUF",
+    "sha": "3260a77d6f04ad2a5b227b1915b6a1d148140fad",
+    "gguf": {
+      "architecture": "qwen4exp",
+      "context_length": 1048576
+    },
     "tags": [
-      "sentence-similarity",
-      "en"
+      "gguf",
+      "image-text-to-text"
     ],
-    "pipeline_tag": null,
-    "downloads": 12000,
-    "likes": 50,
+    "pipeline_tag": "image-text-to-text",
+    "downloads": 40032138,
+    "likes": 4556,
     "gated": false,
     "lastModified": "2026-12-17T12:00:00.000Z",
     "siblings": [
-      { "rfilename": "embeddinggemma-2-740m.gguf" }
+      { "rfilename": "Qwen4-35B-A3B-Q4_0.gguf" }
+    ]
+  },
+  {
+    "id": "example/Qwen3-OnlyQ8-GGUF",
+    "sha": "2222222222222222222222222222222222222222",
+    "gguf": {
+      "architecture": "qwen3",
+      "context_length": 40960
+    },
+    "tags": [
+      "gguf",
+      "text-generation"
+    ],
+    "pipeline_tag": "text-generation",
+    "downloads": 120,
+    "likes": 1,
+    "gated": false,
+    "lastModified": "2026-12-18T12:00:00.000Z",
+    "siblings": [
+      { "rfilename": "Qwen3-OnlyQ8-Q8_0.gguf" }
     ]
   }
 ]

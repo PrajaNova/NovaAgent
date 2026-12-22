@@ -122,8 +122,6 @@ pub struct FfiHfModelFeatures {
     pub tools: bool,
     pub long_context: bool,
     pub moe: bool,
-    pub gpu_build: bool,
-    pub npu_build: bool,
     pub quantization: Option<String>,
     pub context_window: Option<u32>,
     pub languages: Vec<String>,
@@ -139,8 +137,6 @@ impl From<source_hf::hf_catalog::HfModelFeatures> for FfiHfModelFeatures {
             tools: v.tools,
             long_context: v.long_context,
             moe: v.moe,
-            gpu_build: v.gpu_build,
-            npu_build: v.npu_build,
             quantization: v.quantization,
             context_window: v.context_window,
             languages: v.languages,
@@ -253,12 +249,9 @@ impl NetClient {
         self.resumable.probe_size(&url, &headers)
     }
 
-    pub fn fetch_hf_catalog(
-        &self,
-        soc_model: String,
-    ) -> Result<Vec<FfiHfCatalogEntry>, FfiCatalogError> {
+    pub fn fetch_hf_catalog(&self) -> Result<Vec<FfiHfCatalogEntry>, FfiCatalogError> {
         self.hf_catalog
-            .fetch_catalog(&soc_model)
+            .fetch_catalog()
             .map(|items| items.into_iter().map(Into::into).collect())
             .map_err(Into::into)
     }

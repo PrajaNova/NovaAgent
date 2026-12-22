@@ -1,6 +1,5 @@
 package com.prajanova.agent.core
 
-import android.os.Build
 import java.io.File
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -37,8 +36,6 @@ data class HfCatalogEntry(
     val tools: Boolean,
     val longContext: Boolean,
     val moe: Boolean,
-    val gpuBuild: Boolean,
-    val npuBuild: Boolean,
     val quantization: String? = null,
     val contextWindow: Int? = null,
     val languages: List<String> = emptyList(),
@@ -52,8 +49,25 @@ data class HfCatalogEntry(
         url = downloadUrl,
         sha256 = sha256,
         sizeBytes = sizeBytes,
+        minTotalRamGb = minTotalRamGbForSize(sizeBytes),
         maxContextTokens = contextWindow,
+        // Image input is paused until an mmproj adapter exists.
+        vision = false,
+        tools = tools,
     )
+}
+
+/** Suggested minimum device RAM (marketed GB) derived from GGUF file size. */
+internal fun minTotalRamGbForSize(sizeBytes: Long?): Int? {
+    val bytes = sizeBytes ?: return null
+    val gb = bytes / 1_000_000_000.0
+    return when {
+        gb < 1.5 -> 4
+        gb < 3.0 -> 6
+        gb < 4.5 -> 8
+        gb < 7.0 -> 12
+        else -> null
+    }
 }
 
 @Serializable
@@ -76,7 +90,6 @@ class HfCatalogRepository(
     private val cacheFile: File,
     private val scope: CoroutineScope,
     private val net: NetClient = NetClient(null),
-    private val socModel: String = Build.SOC_MODEL.lowercase(),
     private val io: CoroutineDispatcher = Dispatchers.IO,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
@@ -109,7 +122,7 @@ class HfCatalogRepository(
                 _state.update { it.copy(loading = true, error = null) }
                 val fetched = try {
                     withContext(io) {
-                        net.fetchHfCatalog(socModel).map { it.toEntry() }
+                        net.fetchHfCatalog().map { it.toEntry() }
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -213,8 +226,6 @@ private fun FfiHfCatalogEntry.toEntry(): HfCatalogEntry = HfCatalogEntry(
     tools = features.tools,
     longContext = features.longContext,
     moe = features.moe,
-    gpuBuild = features.gpuBuild,
-    npuBuild = features.npuBuild,
     quantization = features.quantization,
     contextWindow = features.contextWindow?.toInt(),
     languages = features.languages,
