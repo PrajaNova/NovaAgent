@@ -1,4 +1,6 @@
-use nova_types::{ParamType, Skill, ToolSpec};
+use nova_types::{AppSearchItem, ParamType, Skill, ToolSpec};
+
+use crate::app_search;
 
 pub const MAX_HITS: usize = 5;
 pub const MAX_TOOL_HITS: usize = 5;
@@ -189,8 +191,91 @@ pub(crate) fn format_tool_line(spec: &ToolSpec) -> String {
     )
 }
 
-/// Deterministic keyword search over tool specs and skills (registry order breaks ties).
-pub fn search(query: &str, specs: &[ToolSpec], skills: &[Skill]) -> SearchResult {
+const MAX_APP_MATCHES: usize = 2;
+const APP_STOP_WORDS: &[&str] = &[
+    "about", "back", "call", "check", "find", "from", "good", "help", "home", "info", "list",
+    "make", "mode", "more", "name", "need", "news", "note", "open", "page", "play", "plus", "read",
+    "save", "send", "show", "some", "task", "text", "that", "this", "time", "turn", "view", "what",
+    "when", "with", "work", "your", "lite", "mini", "free", "live", "auto", "easy", "fast", "sync",
+    "main", "the", "set", "app",
+];
+
+fn is_ignored_app_word(word: &str) -> bool {
+    let s = stem(word);
+    if APP_STOP_WORDS.contains(&word) || APP_STOP_WORDS.contains(&s) {
+        return true;
+    }
+    KEYWORDS.iter().any(|(name, words)| {
+        tokenize(name).iter().any(|t| t == word || t == s)
+            || words
+                .iter()
+                .flat_map(|w| tokenize(w))
+                .any(|t| t == word || t == s)
+    })
+}
+
+fn contains_phrase(haystack: &str, needle: &str) -> bool {
+    let mut start = 0;
+    while let Some(rel) = haystack[start..].find(needle) {
+        let idx = start + rel;
+        let end = idx + needle.len();
+        let before_ok = idx == 0 || haystack.as_bytes()[idx - 1] == b' ';
+        let after_ok = end == haystack.len() || haystack.as_bytes()[end] == b' ';
+        if before_ok && after_ok {
+            return true;
+        }
+        start = idx + 1;
+        while start < haystack.len() && !haystack.is_char_boundary(start) {
+            start += 1;
+        }
+    }
+    false
+}
+
+fn matching_apps(query: &str, apps: &[AppSearchItem]) -> Vec<String> {
+    if apps.is_empty() {
+        return Vec::new();
+    }
+    let q_norm = app_search::normalize(query);
+    if q_norm.is_empty() {
+        return Vec::new();
+    }
+    let q_words: Vec<&str> = q_norm.split(' ').collect();
+    let q_stems: Vec<&str> = q_words.iter().map(|w| stem(w)).collect();
+    let mut matched: Vec<String> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+
+    for app in apps {
+        let label_norm = app_search::normalize(&app.label);
+        if label_norm.is_empty() || seen.contains(&label_norm) {
+            continue;
+        }
+        let label_words: Vec<&str> = label_norm.split(' ').collect();
+        let full_match = contains_phrase(&q_norm, &label_norm)
+            && (label_words.len() > 1 || !is_ignored_app_word(label_words[0]));
+        let word_match = label_words.iter().any(|w| {
+            w.chars().count() >= 4
+                && !is_ignored_app_word(w)
+                && (q_words.contains(w) || q_stems.contains(&stem(w)))
+        });
+        if full_match || word_match {
+            seen.push(label_norm);
+            matched.push(app.label.trim().to_string());
+            if matched.len() >= MAX_APP_MATCHES {
+                break;
+            }
+        }
+    }
+    matched
+}
+
+/// Deterministic keyword search over tool specs, skills, and installed apps (registry order breaks ties).
+pub fn search(
+    query: &str,
+    specs: &[ToolSpec],
+    skills: &[Skill],
+    apps: &[AppSearchItem],
+) -> SearchResult {
     let q_tokens = unique_tokens(query);
     if q_tokens.is_empty() {
         return SearchResult {
@@ -199,11 +284,21 @@ pub fn search(query: &str, specs: &[ToolSpec], skills: &[Skill]) -> SearchResult
         };
     }
 
+    let matched_apps = matching_apps(query, apps);
+    let open_app_spec = if matched_apps.is_empty() {
+        None
+    } else {
+        specs.iter().find(|s| s.name == "open_app")
+    };
+
     let hide_notifications = query.to_ascii_lowercase().contains("whatsapp");
     let mut ranked: Vec<(usize, SearchHit)> = Vec::new();
 
     for spec in specs {
         if spec.name == "search_tools" {
+            continue;
+        }
+        if open_app_spec.is_some() && spec.name == "open_app" {
             continue;
         }
         if hide_notifications
@@ -258,6 +353,15 @@ pub fn search(query: &str, specs: &[ToolSpec], skills: &[Skill]) -> SearchResult
     let tool_cap = max_tool_hits();
     let mut tool_count = 0usize;
     let mut hits: Vec<SearchHit> = Vec::new();
+    if let Some(spec) = open_app_spec {
+        hits.push(SearchHit {
+            name: spec.name.clone(),
+            description: one_line(&spec.description),
+            tools: vec![spec.name.clone()],
+            is_skill: false,
+        });
+        tool_count = 1;
+    }
     for (_, h) in ranked {
         if hits.len() >= MAX_HITS {
             break;
@@ -271,6 +375,14 @@ pub fn search(query: &str, specs: &[ToolSpec], skills: &[Skill]) -> SearchResult
         hits.push(h);
     }
     let callable_only = crate::turn::tools::found_tools_callable_only();
+    let app_suffix = if open_app_spec.is_some() {
+        format!(
+            " Installed app matching your search: {}.",
+            matched_apps.join(", ")
+        )
+    } else {
+        String::new()
+    };
     let text = if hits.is_empty() {
         NO_MATCH.to_string()
     } else {
@@ -283,13 +395,19 @@ pub fn search(query: &str, specs: &[ToolSpec], skills: &[Skill]) -> SearchResult
                         "Skill {} (read with skill_read, only for tasks with several steps): {}",
                         h.name, h.description
                     )
-                } else if callable_only {
-                    match specs.iter().find(|s| s.name == h.name) {
-                        Some(spec) => format_tool_line(spec),
-                        None => format!("Call {}: {}", h.name, h.description),
-                    }
                 } else {
-                    format!("Call {}: {}", h.name, h.description)
+                    let mut line = if callable_only {
+                        match specs.iter().find(|s| s.name == h.name) {
+                            Some(spec) => format_tool_line(spec),
+                            None => format!("Call {}: {}", h.name, h.description),
+                        }
+                    } else {
+                        format!("Call {}: {}", h.name, h.description)
+                    };
+                    if h.name == "open_app" && !app_suffix.is_empty() {
+                        line.push_str(&app_suffix);
+                    }
+                    line
                 }
             })
             .collect::<Vec<_>>()
@@ -341,27 +459,27 @@ mod tests {
             "zzzz",
         ];
         for q in cases {
-            let res = search(q, &specs, &skills);
+            let res = search(q, &specs, &skills, &[]);
             println!("QUERY: {q}\n{}\n---", res.text);
         }
 
-        let timer = search("timer", &specs, &skills);
+        let timer = search("timer", &specs, &skills, &[]);
         let timer_names: Vec<&str> = timer.hits.iter().map(|h| h.name.as_str()).collect();
         assert!(timer.hits.len() <= MAX_HITS);
         assert!(timer_names.contains(&"set_timer"), "{timer_names:?}");
         assert!(timer_names.contains(&"alarms_timers"), "{timer_names:?}");
 
-        let alarm = search("set an alarm", &specs, &skills);
+        let alarm = search("set an alarm", &specs, &skills, &[]);
         let alarm_names: Vec<&str> = alarm.hits.iter().map(|h| h.name.as_str()).collect();
         assert!(alarm.hits.len() <= MAX_HITS);
         assert!(alarm_names.contains(&"set_alarm"), "{alarm_names:?}");
 
-        let flash = search("flashlight", &specs, &skills);
+        let flash = search("flashlight", &specs, &skills, &[]);
         let flash_names: Vec<&str> = flash.hits.iter().map(|h| h.name.as_str()).collect();
         assert!(flash.hits.len() <= MAX_HITS);
         assert!(flash_names.contains(&"flashlight"), "{flash_names:?}");
 
-        let wa = search("send a whatsapp message", &specs, &skills);
+        let wa = search("send a whatsapp message", &specs, &skills, &[]);
         let wa_names: Vec<&str> = wa.hits.iter().map(|h| h.name.as_str()).collect();
         assert!(wa.hits.len() <= MAX_HITS);
         assert!(wa_names.contains(&"whatsapp"), "{wa_names:?}");
@@ -373,7 +491,7 @@ mod tests {
             "chat",
             "summarize",
         ] {
-            let res = search(kw, &specs, &skills);
+            let res = search(kw, &specs, &skills, &[]);
             let names: Vec<&str> = res.hits.iter().map(|h| h.name.as_str()).collect();
             assert!(
                 names.contains(&"whatsapp"),
@@ -385,7 +503,7 @@ mod tests {
             "{wa_names:?}"
         );
 
-        let none = search("zzzz", &specs, &skills);
+        let none = search("zzzz", &specs, &skills, &[]);
         assert!(none.hits.is_empty());
         assert_eq!(none.text, NO_MATCH);
     }
@@ -394,7 +512,7 @@ mod tests {
     fn hit_lines_name_exact_tool_or_skill_read() {
         let specs = all_specs();
         let skills = shipped_skills();
-        let res = search("timer", &specs, &skills);
+        let res = search("timer", &specs, &skills, &[]);
         assert!(res.hits.len() <= MAX_HITS);
         let lines: Vec<&str> = res.text.lines().collect();
         assert_eq!(lines.len(), res.hits.len());
@@ -418,11 +536,11 @@ mod tests {
     fn weather_query_finds_web_search() {
         let specs = all_specs();
         let skills = shipped_skills();
-        let weather = search("weather", &specs, &skills);
+        let weather = search("weather", &specs, &skills, &[]);
         let weather_names: Vec<&str> = weather.hits.iter().map(|h| h.name.as_str()).collect();
         assert!(weather_names.contains(&"web_search"), "{weather_names:?}");
 
-        let news = search("news", &specs, &skills);
+        let news = search("news", &specs, &skills, &[]);
         let news_names: Vec<&str> = news.hits.iter().map(|h| h.name.as_str()).collect();
         assert!(news_names.contains(&"web_search"), "{news_names:?}");
     }
@@ -432,11 +550,11 @@ mod tests {
         let specs = all_specs();
         let skills = shipped_skills();
         for q in ["open the camera", "open app"] {
-            let res = search(q, &specs, &skills);
+            let res = search(q, &specs, &skills, &[]);
             let names: Vec<&str> = res.hits.iter().map(|h| h.name.as_str()).collect();
             assert!(names.contains(&"open_app"), "{q}: {names:?}");
         }
-        let skill_res = search("skill steps", &specs, &skills);
+        let skill_res = search("skill steps", &specs, &skills, &[]);
         let skill_names: Vec<&str> = skill_res.hits.iter().map(|h| h.name.as_str()).collect();
         assert!(skill_names.contains(&"skill_read"), "{skill_names:?}");
     }
@@ -445,7 +563,7 @@ mod tests {
     fn stems_trailing_s_and_ignores_punctuation_and_case() {
         let specs = all_specs();
         let skills = shipped_skills();
-        let res = search("TIMERS, alarms!", &specs, &skills);
+        let res = search("TIMERS, alarms!", &specs, &skills, &[]);
         let names: Vec<&str> = res.hits.iter().map(|h| h.name.as_str()).collect();
         assert!(names.contains(&"set_timer"), "{names:?}");
         assert!(names.contains(&"set_alarm"), "{names:?}");
@@ -469,7 +587,7 @@ mod tests {
                 direct_text: false,
             },
         ];
-        let res = search("widget", &specs, &[]);
+        let res = search("widget", &specs, &[], &[]);
         let names: Vec<&str> = res.hits.iter().map(|h| h.name.as_str()).collect();
         assert_eq!(names, vec!["alpha", "beta"]);
     }
@@ -510,7 +628,7 @@ mod tests {
     #[test]
     fn time_query_finds_get_time() {
         let specs = all_specs();
-        let res = search("time", &specs, &[]);
+        let res = search("time", &specs, &[], &[]);
         let names: Vec<&str> = res.hits.iter().map(|h| h.name.as_str()).collect();
         assert!(names.contains(&"get_time"), "{names:?}");
     }
@@ -526,7 +644,7 @@ mod tests {
             ("ring mom", "phone_call"),
         ];
         for (query, expected) in cases {
-            let res = search(query, &specs, &[]);
+            let res = search(query, &specs, &[], &[]);
             let names: Vec<&str> = res.hits.iter().map(|h| h.name.as_str()).collect();
             assert!(
                 names.contains(&expected),
@@ -540,7 +658,7 @@ mod tests {
         let specs = all_specs();
         let skills = shipped_skills();
         for q in ["WhatsApp messages", "whatsapp", "unread whatsapp"] {
-            let res = search(q, &specs, &skills);
+            let res = search(q, &specs, &skills, &[]);
             let names: Vec<&str> = res.hits.iter().map(|h| h.name.as_str()).collect();
             assert!(
                 names.contains(&"whatsapp"),
@@ -561,7 +679,7 @@ mod tests {
     fn notification_query_still_finds_notification_tools() {
         let specs = all_specs();
         let skills = shipped_skills();
-        let res = search("notifications", &specs, &skills);
+        let res = search("notifications", &specs, &skills, &[]);
         let names: Vec<&str> = res.hits.iter().map(|h| h.name.as_str()).collect();
         assert!(
             names.contains(&"read_notifications"),
@@ -586,13 +704,13 @@ mod tests {
             crate::turn::tools::FoundToolsMode::CallableLazy,
         ));
         let specs = all_specs();
-        let res = search("timer", &specs, &[]);
+        let res = search("timer", &specs, &[], &[]);
         let lines: Vec<&str> = res.text.lines().collect();
         assert!(
             lines.contains(&"Call set_timer(seconds: integer, required — Duration, e.g. 5 minutes; label: string — Timer label): Start a countdown timer."),
             "unexpected lines: {lines:?}"
         );
-        let time_res = search("time", &specs, &[]);
+        let time_res = search("time", &specs, &[], &[]);
         let time_lines: Vec<&str> = time_res.text.lines().collect();
         assert!(
             time_lines
@@ -634,7 +752,7 @@ mod tests {
             body: "1. Do widget.".into(),
         }];
         // Skill scores higher (matches id + name + description), tool only matches description.
-        let res = search("widget guide", &specs, &skills);
+        let res = search("widget guide", &specs, &skills, &[]);
         let lines: Vec<&str> = res.text.lines().collect();
         assert_eq!(lines.len(), 2, "{lines:?}");
         assert!(
@@ -662,7 +780,7 @@ mod tests {
         let skills = shipped_skills();
 
         // Confirm default cap allows more than 2 tool hits for a broad query.
-        let uncapped = search("open", &specs, &skills);
+        let uncapped = search("open", &specs, &skills, &[]);
         let uncapped_calls = uncapped
             .text
             .lines()
@@ -676,7 +794,7 @@ mod tests {
 
         set_max_tool_hits_for_test(Some(2));
         for q in ["flashlight", "open", "note"] {
-            let res = search(q, &specs, &skills);
+            let res = search(q, &specs, &skills, &[]);
             let call_lines = res.text.lines().filter(|l| l.starts_with("Call ")).count();
             assert!(
                 call_lines <= 2,
@@ -690,5 +808,136 @@ mod tests {
                 res.hits
             );
         }
+    }
+
+    fn test_app(label: &str, is_work: bool) -> AppSearchItem {
+        AppSearchItem {
+            id: format!("pkg.{label}/Main#{}", if is_work { 10 } else { 0 }),
+            label: label.into(),
+            search_key: crate::app_search::normalize(label),
+            is_work,
+        }
+    }
+
+    #[test]
+    fn app_name_finds_open_app() {
+        let specs = all_specs();
+        let skills = shipped_skills();
+        let apps = vec![test_app("Calculator", false), test_app("Spotify", false)];
+
+        let calc = search("calculator", &specs, &skills, &apps);
+        assert_eq!(
+            calc.hits.first().map(|h| h.name.as_str()),
+            Some("open_app"),
+            "calculator should put open_app first: {:?}",
+            calc.hits
+        );
+        let first_line = calc.text.lines().next().unwrap_or("");
+        assert!(
+            first_line.ends_with(" Installed app matching your search: Calculator."),
+            "unexpected calculator line: {first_line:?}"
+        );
+
+        let spot = search("spotify", &specs, &skills, &apps);
+        assert_eq!(
+            spot.hits.first().map(|h| h.name.as_str()),
+            Some("open_app"),
+            "spotify should put open_app first: {:?}",
+            spot.hits
+        );
+        let first_line = spot.text.lines().next().unwrap_or("");
+        assert!(
+            first_line.ends_with(" Installed app matching your search: Spotify."),
+            "unexpected spotify line: {first_line:?}"
+        );
+
+        // Work apps match like any other.
+        let work_apps = vec![test_app("Slack", true)];
+        let slack = search("slack", &specs, &skills, &work_apps);
+        assert_eq!(
+            slack.hits.first().map(|h| h.name.as_str()),
+            Some("open_app"),
+            "work app should match: {:?}",
+            slack.hits
+        );
+        assert!(slack
+            .text
+            .lines()
+            .next()
+            .unwrap_or("")
+            .ends_with(" Installed app matching your search: Slack."));
+
+        // Duplicate labels (personal + work) are listed once; at most 2 labels total.
+        let many = vec![
+            test_app("Calculator", false),
+            test_app("Calculator", true),
+            test_app("Spotify", false),
+            test_app("Notion", false),
+        ];
+        let multi = search("calculator spotify notion", &specs, &skills, &many);
+        let first_line = multi.text.lines().next().unwrap_or("");
+        assert!(
+            first_line.ends_with(" Installed app matching your search: Calculator, Spotify."),
+            "expected at most 2 deduplicated labels: {first_line:?}"
+        );
+    }
+
+    #[test]
+    fn app_match_ignores_common_words() {
+        let specs = all_specs();
+        let skills = shipped_skills();
+        let apps = vec![
+            test_app("Notes", false),
+            test_app("Call Recorder", false),
+            test_app("Set Reminder", false),
+            test_app("The Weather", false),
+            test_app("YouTube", false),
+        ];
+
+        let note = search("save a note", &specs, &skills, &apps);
+        assert_ne!(
+            note.hits.first().map(|h| h.name.as_str()),
+            Some("open_app"),
+            "Notes app must not hijack 'save a note':\n{}",
+            note.text
+        );
+        assert!(!note.text.contains("Installed app matching your search:"));
+
+        let show_notes = search("show my notes", &specs, &skills, &apps);
+        assert_ne!(
+            show_notes.hits.first().map(|h| h.name.as_str()),
+            Some("open_app"),
+            "Notes app must not hijack 'show my notes':\n{}",
+            show_notes.text
+        );
+
+        let call = search("call mom", &specs, &skills, &apps);
+        assert_eq!(
+            call.hits.first().map(|h| h.name.as_str()),
+            Some("phone_call"),
+            "Call Recorder must not hijack 'call mom':\n{}",
+            call.text
+        );
+        assert!(!call.text.contains("Installed app matching your search:"));
+
+        let set_q = search("set the alarm", &specs, &skills, &apps);
+        assert!(!set_q.text.contains("Installed app matching your search:"));
+
+        let yt = search("youtube", &specs, &skills, &apps);
+        assert_ne!(
+            yt.hits.first().map(|h| h.name.as_str()),
+            Some("open_app"),
+            "YouTube app must not hijack youtube tool query:\n{}",
+            yt.text
+        );
+    }
+
+    #[test]
+    fn no_apps_no_change() {
+        let specs = all_specs();
+        let skills = shipped_skills();
+        let calc = search("calculator", &specs, &skills, &[]);
+        assert!(calc.hits.is_empty());
+        assert_eq!(calc.text, NO_MATCH);
     }
 }

@@ -242,7 +242,8 @@ fn execute_validated_call(
     if call.tool == "search_tools" {
         check_permission(ctx, state, call)?;
         let query = call.args.get("query").map(String::as_str).unwrap_or("");
-        let res = search_tools::search(query, &ctx.config.specs, &ctx.config.skills);
+        let apps = ctx.host.apps();
+        let res = search_tools::search(query, &ctx.config.specs, &ctx.config.skills, &apps);
         state.ran_tool = true;
         let callable_only = found_tools_callable_only();
         let mut found_names: Vec<&str> = Vec::new();
