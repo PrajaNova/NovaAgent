@@ -2336,6 +2336,93 @@ mod tests {
     }
 
     #[test]
+    fn offered_tools_match_result_lines() {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                super::tools::set_found_tools_call_mode_for_test(None);
+                crate::search_tools::set_max_tool_hits_for_test(None);
+            }
+        }
+        let _reset = Reset;
+        super::tools::set_found_tools_call_mode_for_test(Some(super::tools::FoundToolsMode::Shown));
+        let queries = [
+            "timer",
+            "alarm",
+            "flashlight",
+            "remind",
+            "volume",
+            "brightness",
+            "note",
+            "open app",
+            "calendar",
+            "message",
+            "call",
+            "weather",
+            "web search",
+        ];
+        for cap in [2usize, 3, 5] {
+            crate::search_tools::set_max_tool_hits_for_test(Some(cap));
+            for query in queries {
+                let mut cfg = test_config();
+                cfg.skills = all_shipped_skills();
+                let brain = TurnBrain::new();
+                let args = format!(r#"{{"query":"{query}"}}"#);
+                let llm = ScriptedLlm::new(vec![
+                    Ok(vec![tc("search_tools", &args)]),
+                    Ok(vec!["Done.".into()]),
+                ]);
+                let host = FakeHost::new(vec![]);
+                let listener = Arc::new(CollectListener::default());
+
+                brain.run_turn(
+                    1,
+                    format!("help with {query}"),
+                    vec![],
+                    cfg,
+                    &host,
+                    &llm,
+                    Arc::clone(&listener) as Arc<dyn TurnListener>,
+                    Arc::new(AtomicBool::new(false)),
+                );
+
+                let reqs = llm.requests.lock().unwrap();
+                assert_eq!(reqs.len(), 2, "cap={cap} query={query}");
+                assert_eq!(reqs[1].user_tool.as_deref(), Some("search_tools"));
+                let base: std::collections::HashSet<&str> =
+                    reqs[0].tools.iter().map(|t| t.name.as_str()).collect();
+                let added: std::collections::HashSet<&str> = reqs[1]
+                    .tools
+                    .iter()
+                    .map(|t| t.name.as_str())
+                    .filter(|n| !base.contains(n))
+                    .collect();
+                let mut expected: std::collections::HashSet<&str> =
+                    std::collections::HashSet::new();
+                let mut has_skill = false;
+                for line in reqs[1].user.lines() {
+                    if let Some(rest) = line.strip_prefix("Call ") {
+                        let name = rest.split(['(', ':']).next().unwrap_or("");
+                        if !name.is_empty() && !base.contains(name) {
+                            expected.insert(name);
+                        }
+                    } else if line.starts_with("Skill ") {
+                        has_skill = true;
+                    }
+                }
+                if has_skill && !base.contains("skill_read") {
+                    expected.insert("skill_read");
+                }
+                assert_eq!(
+                    added, expected,
+                    "cap={cap} query={query}: offered tools mismatch result lines:\n{}",
+                    reqs[1].user
+                );
+            }
+        }
+    }
+
+    #[test]
     fn first_request_only_sets_keep_prompt() {
         let brain = TurnBrain::new();
         let llm = ScriptedLlm::new(vec![

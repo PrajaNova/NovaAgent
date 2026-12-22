@@ -1,7 +1,24 @@
 use nova_types::{ParamType, Skill, ToolSpec};
 
 pub const MAX_HITS: usize = 5;
+pub const MAX_TOOL_HITS: usize = 5;
 pub const NO_MATCH: &str = "No tool matches. Answer without a tool.";
+
+thread_local! {
+    static MAX_TOOL_HITS_OVERRIDE: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
+}
+
+pub(crate) fn max_tool_hits() -> usize {
+    MAX_TOOL_HITS_OVERRIDE
+        .with(std::cell::Cell::get)
+        .unwrap_or(MAX_TOOL_HITS)
+}
+
+#[doc(hidden)]
+pub fn set_max_tool_hits_for_test(cap: Option<usize>) {
+    MAX_TOOL_HITS_OVERRIDE.with(|c| c.set(cap));
+}
 
 const KEYWORDS: &[(&str, &[&str])] = &[
     ("open_app", &["launch", "start", "run", "switch"]),
@@ -238,7 +255,21 @@ pub fn search(query: &str, specs: &[ToolSpec], skills: &[Skill]) -> SearchResult
 
     // Rust's sort_by is stable, so ties keep registry order (tools first, then skills).
     ranked.sort_by_key(|a| std::cmp::Reverse(a.0));
-    let hits: Vec<SearchHit> = ranked.into_iter().take(MAX_HITS).map(|(_, h)| h).collect();
+    let tool_cap = max_tool_hits();
+    let mut tool_count = 0usize;
+    let mut hits: Vec<SearchHit> = Vec::new();
+    for (_, h) in ranked {
+        if hits.len() >= MAX_HITS {
+            break;
+        }
+        if !h.is_skill {
+            if tool_count >= tool_cap {
+                continue;
+            }
+            tool_count += 1;
+        }
+        hits.push(h);
+    }
     let callable_only = crate::turn::tools::found_tools_callable_only();
     let text = if hits.is_empty() {
         NO_MATCH.to_string()
@@ -616,5 +647,48 @@ mod tests {
             ),
             "unexpected skill line: {lines:?}"
         );
+    }
+
+    #[test]
+    fn tool_hits_capped() {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                set_max_tool_hits_for_test(None);
+            }
+        }
+        let _reset = Reset;
+        let specs = all_specs();
+        let skills = shipped_skills();
+
+        // Confirm default cap allows more than 2 tool hits for a broad query.
+        let uncapped = search("open", &specs, &skills);
+        let uncapped_calls = uncapped
+            .text
+            .lines()
+            .filter(|l| l.starts_with("Call "))
+            .count();
+        assert!(
+            uncapped_calls > 2,
+            "expected > 2 Call lines by default for 'open', got:\n{}",
+            uncapped.text
+        );
+
+        set_max_tool_hits_for_test(Some(2));
+        for q in ["flashlight", "open", "note"] {
+            let res = search(q, &specs, &skills);
+            let call_lines = res.text.lines().filter(|l| l.starts_with("Call ")).count();
+            assert!(
+                call_lines <= 2,
+                "query {q:?} exceeded cap of 2 Call lines ({call_lines}):\n{}",
+                res.text
+            );
+            assert!(
+                res.hits.len() <= MAX_HITS,
+                "query {q:?} exceeded MAX_HITS ({}): {:?}",
+                res.hits.len(),
+                res.hits
+            );
+        }
     }
 }
