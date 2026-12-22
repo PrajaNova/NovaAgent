@@ -186,9 +186,9 @@ Task 3 failed (callable 0/36 against shown 33/36): with only `search_tools` and 
 - [ ] (agy) `docs/features/README.md`: add row 42, status **built**. This file: Status → **built**, "phone test: pending". Commit `Docs: faster turns`.
 - [ ] (Claude) Review the branch against this plan and the Review Focus list, and run every check.
 - [ ] (Claude) Phone test, after telling the owner (one agent on the phone; check that NovaAgent is in front; ✗ only on confirm cards). Through `BubbleSayReceiver`, with the model freshly loaded and again after a force-stop and relaunch:
-  - "set a timer for 2 minutes", "hi", "what is the time", "turn on the torch", "wake me up at 7 tomorrow".
+  - Silent requests only at night (AGENTS.md, 22:00–08:00): "turn on the torch", "turn off the torch", "hi", "what is the time". By day, also "set a timer for 2 minutes" and "wake me up at 7 tomorrow" (then delete that alarm).
   - Record every `gen … reused= prefill_ms=` and `cache …`/`disk cache …` line and the `NovaSay` total. Compare with the table at the top.
-  - Leave NovaAgent in the background with the bubble on for 3 minutes, then send "set a timer for 1 minute": no `load ok` line, and round 1 reuses the prompt.
+  - Leave NovaAgent in the background with the bubble on for 3 minutes, then send "what is the time" ("set a timer for 1 minute" by day): no `load ok` line, and round 1 reuses the prompt.
   - Check `pss=` stays within ~200 MB of the baseline (2.15 GB).
 
 ## Builder notes
