@@ -169,6 +169,13 @@ object WhatsAppFlows {
     ): Pair<Boolean, String> {
         val pkg = opened.screen.pkg
         val wa = AppScreens.forPkg(pkg) as WhatsAppScreen
+        val wanted = text.replace(WHITESPACE_RE, " ").trim()
+        fun countWanted(r: ScreenReading.Outline): Int =
+            wa.chatLines(r).count {
+                it.text.replace(WHITESPACE_RE, " ").trim().equals(wanted, ignoreCase = true)
+            }
+        val beforeCount = countWanted(opened.screen)
+
         val readyToSend = if (alreadyFilled && wa.byId(opened.screen, "send") != null) {
             opened.screen
         } else {
@@ -183,13 +190,10 @@ object WhatsAppFlows {
         val sendBtn = wa.byId(readyToSend, "send") ?: return false to ToolTexts.WHATSAPP_NO_SEND
         if (!env.screen.tap(sendBtn.id)) return false to ToolTexts.WHATSAPP_NO_SEND
 
-        val wanted = text.replace(WHITESPACE_RE, " ").trim()
         var lastRead: ScreenReading.Outline? = null
         fun matchesWanted(r: ScreenReading.Outline): Boolean {
             lastRead = r
-            if (wa.lastOutgoing(r) == wanted) return true
-            val newest = wa.chatLines(r).lastOrNull() ?: return false
-            return newest.text.replace(WHITESPACE_RE, " ").trim() == wanted
+            return countWanted(r) > beforeCount
         }
 
         var confirmed = env.screen.readWhenReady(

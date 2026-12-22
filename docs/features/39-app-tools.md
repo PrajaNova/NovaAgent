@@ -148,3 +148,27 @@ The owner decided: for now, in all builds, `whatsapp.send` and `whatsapp.reply` 
 - `AGENTS.md`, "Owner decisions": add `- **WhatsApp send and reply run without asking, for now** (2026-12-22, docs/features/39-app-tools.md): in every build, whatsapp.send and whatsapp.reply skip the confirm card, also in a tainted turn. Safety returns as feature 40 (docs/features/40-send-safety.md). Every other send still asks.` and in the "Always ask first" line add `(except WhatsApp send and reply, for now)` after "sending a message".
 - New `docs/features/40-send-safety.md`, a short stub: why (the 2B once picked the wrong contact, "Mahi", from saved facts; a read message could tell the model to send), and the ideas to choose from later: an undo window (a few seconds to cancel, shown in the chat and the bubble), the card only when the contact wasn't named in the user's words, a per-contact always-allow, asking in a tainted turn, and a daily limit.
 - Commit `policy: whatsapp send and reply run without asking, for now`.
+
+## Fix round 6 (phone test 2026-12-22 20:03, no cards)
+
+Send ✅ ("Sent to MAHENDRA BAGHEL: "App tools test 5"", 52 s). "send another one" ✅ sent, but the check said unconfirmed; the new log: `last lines: You|App tools test 5|20:05 || You|App tools test 6| || MAHENDRA BAGHEL|Okay|19:45`: the just-sent message has no time yet and is not first, and the times are shifted by one line. "what did he say" ✅ through the Task 9 retry ("MAHENDRA BAGHEL's last message (19:45): Okay"), after the streamed refusal. "summarize that chat" ❌: the model first wrote its own summary from the remembered read result, with the senders swapped; the Task 8 retry then wandered (search "app tools test 5", open_app whatsapp, search) and the `whatsapp(summarize)` call came on the last round, so the reply was the wrong summary plus "That needs more steps than I can take." On the Mac, the clean summarize call with these same messages names the senders right 6/6.
+
+### Task 11: Send check by count
+
+- `sendInOpenChat`: before typing, count the chat lines whose text equals `wanted` (whitespace-normalized, case-insensitive). A read confirms the send when that count is higher than before, whatever the sender, time or order. Keep the unconfirmed log.
+- Tests: `send_confirmed_when_new_line_is_out_of_order_without_time` (fake: after Send, the new line sits above the previous own message and has no time); `send_of_same_text_twice_needs_a_new_line` (the text already exists once before: one line after Send is not enough, two is).
+- Commit `android: whatsapp send check counts the new line`.
+
+### Task 12: The remembered exchange keeps only the first line of a WhatsApp result; the retry names the action
+
+- `recall.rs` / where the exchange is saved: for `whatsapp` results keep only the first line (e.g. `MAHENDRA BAGHEL's last message (19:45): Okay` or `Sent to …`). The model then has nothing to summarize from and must call the tool; the prompt is also shorter.
+- The Task 9 hint (whatsapp recall) picks the action from the input: `summarize|summarise|summary` → `Call whatsapp with action summarize now.`; `unread|new message|new messages` → `Call whatsapp with action unread now.`; otherwise the current read hint.
+- The retry also fires (still at most once) when the reply is a plain answer and the input has `summarize|summarise|summary`, and when recall is used.
+- Tests: `recalled_whatsapp_result_is_one_line`; `summarize_follow_up_retry_names_summarize` (first reply a made-up summary → second request's last user turn is the summarize hint).
+- Commit `brain: remembered whatsapp results are one line; the retry names the action`.
+
+### Task 13: A final result is never followed by the step-limit message
+
+- In the loop: when a round produced a final result (`final_event` set, e.g. a `whatsapp` result or the summary), the turn ends there and `TOO_MANY_STEPS` is not added, even on the last allowed round.
+- Test: `final_whatsapp_result_on_last_round_has_no_step_limit_text`.
+- Commit `brain: a final result on the last round ends the turn cleanly`.

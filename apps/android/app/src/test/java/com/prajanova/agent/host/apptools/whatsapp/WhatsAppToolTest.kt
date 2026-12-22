@@ -514,6 +514,113 @@ class WhatsAppToolTest {
         assertTrue(delays.isEmpty())
     }
 
+    @Test fun send_confirmed_when_new_line_is_out_of_order_without_time() = runTest {
+        val pkg = "com.whatsapp"
+        val sentText = "App tools test 6"
+        val screen = FakeWhatsAppScreen(
+            front = pkg,
+            nodes = chatScreenNodes(pkg, "Test Friend", listOf(false to "Okay", true to "App tools test 5"), hasSend = false),
+            onType = { line, text ->
+                if (line.node.viewId == "$pkg:id/entry") {
+                    nodes = chatScreenNodes(pkg, "Test Friend", listOf(false to "Okay", true to "App tools test 5"), hasSend = true, entryText = text)
+                    true
+                } else {
+                    false
+                }
+            },
+            onTap = { line ->
+                if (line.node.viewId == "$pkg:id/send") {
+                    nodes = buildList {
+                        add(headerNode(pkg, "Test Friend"))
+                        // New line sits above the previous own message and has no time node.
+                        add(ScreenNode(text = sentText, bounds = ScreenRect(195, 260, 932, 320), viewId = "$pkg:id/message_text"))
+                        addAll(msgNodes(pkg, "App tools test 5", "20:05", 340, own = true))
+                        addAll(msgNodes(pkg, "Okay", "19:45", 480, own = false))
+                        add(entryNode(pkg, "Message"))
+                        add(micNode(pkg))
+                    }
+                    true
+                } else {
+                    false
+                }
+            },
+        )
+        val tool = newTool()
+        val step = tool.prepare(
+            ToolCall("whatsapp", mapOf("action" to "send", "contact" to "Test Friend", "text" to sentText)),
+            env(screen),
+            now,
+        ) as Ready
+        assertEquals("Sent to Test Friend: \"$sentText\".", step.run())
+        assertTrue(delays.isEmpty())
+    }
+
+    @Test fun send_of_same_text_twice_needs_a_new_line() = runTest {
+        val pkg = "com.whatsapp"
+        val repeated = "Okay"
+        val screen = FakeWhatsAppScreen(
+            front = pkg,
+            nodes = chatScreenNodes(pkg, "Test Friend", listOf(true to repeated), hasSend = false),
+            onType = { line, text ->
+                if (line.node.viewId == "$pkg:id/entry") {
+                    nodes = chatScreenNodes(pkg, "Test Friend", listOf(true to repeated), hasSend = true, entryText = text)
+                    true
+                } else {
+                    false
+                }
+            },
+            onTap = { line ->
+                if (line.node.viewId == "$pkg:id/send") {
+                    // Only the old single line is visible right after tapping Send.
+                    nodes = chatScreenNodes(pkg, "Test Friend", listOf(true to repeated), hasSend = false)
+                    true
+                } else {
+                    false
+                }
+            },
+        )
+        val tool = newTool()
+        val step = tool.prepare(
+            ToolCall("whatsapp", mapOf("action" to "send", "contact" to "Test Friend", "text" to repeated)),
+            env(screen),
+            now,
+        ) as Ready
+        assertEquals(
+            "I tapped Send to Test Friend but couldn't see the message yet. Check WhatsApp before sending it again.",
+            step.run(),
+        )
+        assertEquals(listOf(1_000L, 1_000L, 1_000L), delays)
+
+        delays.clear()
+        val screenTwo = FakeWhatsAppScreen(
+            front = pkg,
+            nodes = chatScreenNodes(pkg, "Test Friend", listOf(true to repeated), hasSend = false),
+            onType = { line, text ->
+                if (line.node.viewId == "$pkg:id/entry") {
+                    nodes = chatScreenNodes(pkg, "Test Friend", listOf(true to repeated), hasSend = true, entryText = text)
+                    true
+                } else {
+                    false
+                }
+            },
+            onTap = { line ->
+                if (line.node.viewId == "$pkg:id/send") {
+                    nodes = chatScreenNodes(pkg, "Test Friend", listOf(true to repeated, true to repeated), hasSend = false)
+                    true
+                } else {
+                    false
+                }
+            },
+        )
+        val stepTwo = tool.prepare(
+            ToolCall("whatsapp", mapOf("action" to "send", "contact" to "Test Friend", "text" to repeated)),
+            env(screenTwo),
+            now,
+        ) as Ready
+        assertEquals("Sent to Test Friend: \"$repeated\".", stepTwo.run())
+        assertTrue(delays.isEmpty())
+    }
+
     @Test fun sendUnconfirmedAfterThreeReads() = runTest {
         ShadowLog.clear()
         val screen = searchFlowScreen(
