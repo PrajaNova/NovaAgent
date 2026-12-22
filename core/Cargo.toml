@@ -11,6 +11,7 @@ members = [
     "crates/adapters/source-hf",
     "crates/nova-ffi",
     "crates/nova-layers",
+    "crates/adapters/format-qwen",
 ]
 
 [workspace.package]

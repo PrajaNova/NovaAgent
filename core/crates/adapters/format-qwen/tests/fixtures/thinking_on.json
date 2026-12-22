@@ -1,0 +1,12 @@
+{
+  "system": "You are NovaAgent.",
+  "history": [],
+  "user": "What is 17 times 23?",
+  "max_tokens": 512,
+  "stop": [],
+  "temperature": 0.6,
+  "tools": [],
+  "user_tool": null,
+  "images": [],
+  "thinking_tokens": 256
+}

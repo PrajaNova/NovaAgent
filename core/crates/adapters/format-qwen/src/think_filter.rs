@@ -1,0 +1,193 @@
+/// Hides `<think>…</think>` (or dialect-specific reasoning / fake-result) blocks from a
+/// streamed reply, with state across chunk boundaries.
+#[derive(Debug, Clone)]
+pub struct ThinkFilter {
+    open_tag: String,
+    close_tag: String,
+    release_unclosed: bool,
+    buf: String,
+    thinking: String,
+    captured_thinking: String,
+    in_think: bool,
+    trim_leading: bool,
+}
+
+impl Default for ThinkFilter {
+    fn default() -> Self {
+        Self::new("<think>", "</think>", true)
+    }
+}
+
+impl ThinkFilter {
+    pub fn new(
+        open_tag: impl Into<String>,
+        close_tag: impl Into<String>,
+        release_unclosed: bool,
+    ) -> Self {
+        Self {
+            open_tag: open_tag.into(),
+            close_tag: close_tag.into(),
+            release_unclosed,
+            buf: String::new(),
+            thinking: String::new(),
+            captured_thinking: String::new(),
+            in_think: false,
+            trim_leading: false,
+        }
+    }
+
+    /// Returns and clears reasoning captured from closed `<think>…</think>` blocks.
+    pub fn take_thinking(&mut self) -> String {
+        std::mem::take(&mut self.captured_thinking)
+    }
+
+    pub fn feed(&mut self, chunk: &str) -> String {
+        self.buf.push_str(chunk);
+        let mut out = String::new();
+        loop {
+            if self.in_think {
+                let Some(end) = self.buf.find(&self.close_tag) else {
+                    let keep = self.partial_suffix(&self.close_tag);
+                    let cut = self.buf.len() - keep;
+                    self.thinking.push_str(&self.buf[..cut]);
+                    self.buf.drain(..cut);
+                    break;
+                };
+                self.thinking.push_str(&self.buf[..end]);
+                if !self.captured_thinking.is_empty() && !self.thinking.is_empty() {
+                    self.captured_thinking.push('\n');
+                }
+                self.captured_thinking.push_str(&self.thinking);
+                self.buf.drain(..end + self.close_tag.len());
+                self.thinking.clear();
+                self.in_think = false;
+                self.trim_leading = true;
+            } else {
+                let open = self.buf.find(&self.open_tag);
+                let stray = self.buf.find(&self.close_tag);
+                match (stray, open) {
+                    (Some(s), _) if open.is_none_or(|o| s < o) => {
+                        let text = self.buf[..s].to_string();
+                        self.visible(&mut out, &text);
+                        self.buf.drain(..s + self.close_tag.len());
+                    }
+                    (_, Some(o)) => {
+                        let text = self.buf[..o].to_string();
+                        self.visible(&mut out, &text);
+                        self.buf.drain(..o + self.open_tag.len());
+                        self.in_think = true;
+                    }
+                    _ => {
+                        let keep = self
+                            .partial_suffix(&self.open_tag)
+                            .max(self.partial_suffix(&self.close_tag));
+                        let cut = self.buf.len() - keep;
+                        let text = self.buf[..cut].to_string();
+                        self.visible(&mut out, &text);
+                        self.buf.drain(..cut);
+                        break;
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    pub fn flush(&mut self) -> String {
+        let mut out = String::new();
+        let buf = std::mem::take(&mut self.buf);
+        let thinking = std::mem::take(&mut self.thinking);
+        if self.in_think {
+            self.trim_leading = true;
+            if self.release_unclosed {
+                let combined = format!("{thinking}{buf}");
+                self.visible(&mut out, &combined);
+            }
+            self.in_think = false;
+        } else {
+            self.visible(&mut out, &buf);
+        }
+        out
+    }
+
+    fn visible(&mut self, out: &mut String, text: &str) {
+        let t = if self.trim_leading {
+            let trimmed = text.trim_start();
+            if !trimmed.is_empty() {
+                self.trim_leading = false;
+            }
+            trimmed
+        } else {
+            text
+        };
+        out.push_str(t);
+    }
+
+    fn partial_suffix(&self, tag: &str) -> usize {
+        let max_n = tag.len().saturating_sub(1).min(self.buf.len());
+        for n in (1..=max_n).rev() {
+            if tag.is_char_boundary(n) && self.buf.as_bytes().ends_with(&tag.as_bytes()[..n]) {
+                return n;
+            }
+        }
+        0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(chunks: &[&str]) -> Vec<String> {
+        let mut f = ThinkFilter::default();
+        let mut out: Vec<String> = chunks.iter().map(|c| f.feed(c)).collect();
+        out.push(f.flush());
+        out.into_iter().filter(|s| !s.is_empty()).collect()
+    }
+
+    #[test]
+    fn plain_text_passes_through() {
+        assert_eq!("Hello world", run(&["Hello", " world"]).concat());
+    }
+
+    #[test]
+    fn drops_think_block_split_across_chunks_and_trims_whitespace_after_it() {
+        assert_eq!(
+            "Hello world",
+            run(&["<thi", "nk>reason", "ing</th", "ink>\n\nHello", " world"]).concat()
+        );
+    }
+
+    #[test]
+    fn empty_think_prefix_leaves_only_the_answer() {
+        assert_eq!(vec!["Hi"], run(&["<think>\n\n</think>\n\n", "Hi"]));
+    }
+
+    #[test]
+    fn holds_back_a_partial_tag_prefix_and_releases_it_when_it_is_not_a_tag() {
+        let mut f = ThinkFilter::default();
+        assert_eq!("a ", f.feed("a <"));
+        assert_eq!("<b", f.feed("b"));
+        assert_eq!("x", f.feed("x<"));
+        assert_eq!("<", f.flush());
+    }
+
+    #[test]
+    fn an_unclosed_think_block_releases_its_text_at_flush() {
+        assert_eq!(
+            "Paris is the capital.",
+            run(&["<think>\n", "Paris is ", "the capital."]).concat()
+        );
+    }
+
+    #[test]
+    fn a_stray_close_tag_outside_a_block_is_dropped() {
+        assert_eq!("Hi there", run(&["Hi</think> there"]).concat());
+        assert_eq!("Hi there", run(&["Hi</th", "ink> there"]).concat());
+    }
+
+    #[test]
+    fn a_think_block_mid_reply_is_dropped() {
+        assert_eq!("A B", run(&["A <think>x</think>", "B"]).concat());
+    }
+}
