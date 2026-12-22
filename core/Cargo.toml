@@ -12,6 +12,7 @@ members = [
     "crates/nova-ffi",
     "crates/nova-layers",
     "crates/adapters/format-qwen",
+    "crates/adapters/runtime-llamacpp",
 ]
 
 [workspace.package]
