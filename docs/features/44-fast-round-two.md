@@ -142,3 +142,58 @@ Every miss in the callable modes has a cause we can fix in the `search_tools` re
 
 ## Builder notes
 
+
+### Task 3: Tuning set after Tasks 1–2 (`qwen35-2b-q40.gguf`, CPU, 4 threads, temp 0.7, top_k 20, top_p 0.8, seeds 1/2/3)
+
+| case | mode | tool | arg | tokens | reusable | reused | pref_ms | notes |
+|---|---|---|---|---|---|---|---|---|
+| timer | shown | 3/3 | 3/3 | 1117 | 183 | 0 | 3253 | |
+| timer | lazy | 3/3 | 3/3 | 772 | 668 | 668 | 317 | |
+| timer | required | 3/3 | 3/3 | 772 | 668 | 668 | 317 | |
+| alarm | shown | 3/3 | 3/3 | 1543 | 183 | 0 | 4530 | |
+| alarm | lazy | 3/3 | 3/3 | 888 | 668 | 668 | 651 | |
+| alarm | required | 3/3 | 3/3 | 888 | 668 | 668 | 649 | |
+| flashlight | shown | 3/3 | 3/3 | 1340 | 183 | 0 | 3924 | |
+| flashlight | lazy | 3/3 | 2/3 | 769 | 665 | 665 | 317 | s1:flashlight({"state":"one"}) |
+| flashlight | required | 3/3 | 2/3 | 769 | 665 | 665 | 317 | s1:flashlight({"state":"one"}) |
+| remind | shown | 3/3 | 3/3 | 838 | 183 | 0 | 2432 | |
+| remind | lazy | 3/3 | 3/3 | 756 | 671 | 671 | 266 | |
+| remind | required | 3/3 | 3/3 | 756 | 671 | 671 | 265 | |
+| volume | shown | 3/3 | 3/3 | 1342 | 183 | 0 | 3919 | |
+| volume | lazy | 3/3 | 3/3 | 819 | 665 | 665 | 468 | |
+| volume | required | 3/3 | 3/3 | 819 | 665 | 665 | 465 | |
+| brightness | shown | 3/3 | 3/3 | 1342 | 183 | 1233 | 348 | |
+| brightness | lazy | 3/3 | 3/3 | 819 | 665 | 665 | 466 | |
+| brightness | required | 3/3 | 3/3 | 819 | 665 | 665 | 466 | |
+| note | shown | 3/3 | 3/3 | 1544 | 183 | 0 | 4537 | |
+| note | lazy | 3/3 | 3/3 | 822 | 667 | 667 | 472 | |
+| note | required | 3/3 | 3/3 | 822 | 667 | 667 | 474 | |
+| open_app | shown | 3/3 | 3/3 | 1389 | 183 | 0 | 4059 | |
+| open_app | lazy | 2/3 | 2/3 | 972 | 663 | 663 | 909 | s1:use_app({"app":"spotify","task":"open"}) |
+| open_app | required | 2/3 | 2/3 | 972 | 663 | 663 | 909 | s1:use_app({"app":"spotify","task":"open"}) |
+| calendar | shown | 3/3 | 3/3 | 1701 | 183 | 0 | 4998 | |
+| calendar | lazy | 3/3 | 3/3 | 903 | 667 | 667 | 696 | |
+| calendar | required | 3/3 | 3/3 | 903 | 667 | 667 | 696 | |
+| message | shown | 0/3 | 0/3 | 1680 | 183 | 0 | 4949 | s1:whatsapp({"action":"send","text":"I'm running late"}); s2:whatsapp({"action":"send","text":"text mom I'm running late"}); s3:whatsapp({"action":"send","text":"text mom I'm running late"}) |
+| message | lazy | 0/3 | 0/3 | 979 | 667 | 667 | 917 | s1:skill_read({"id":"skill_send_message"}); s2:skill_read({"id":"0"}); s3:skill_read({"id":"send"}) |
+| message | required | 0/3 | 0/3 | 979 | 667 | 667 | 916 | s1:skill_read({"id":"skill_send_message"}); s2:skill_read({"id":"0"}); s3:skill_read({"id":"send"}) |
+| phone_call | shown | 3/3 | 3/3 | 997 | 183 | 0 | 2880 | |
+| phone_call | lazy | 1/3 | 1/3 | 762 | 663 | 663 | 309 | s2:text(I need your dad's name or phone number t); s3:text(I need a phone number to call. Please pr) |
+| phone_call | required | 3/3 | 1/3 | 762 | 663 | 663 | 307 | s2:phone_call({"who":"[phone number]"}); s3:phone_call({"who":"123456789"}) |
+| weather | shown | 3/3 | 3/3 | 1161 | 183 | 0 | 3381 | |
+| weather | lazy | 3/3 | 3/3 | 820 | 667 | 667 | 463 | |
+| weather | required | 3/3 | 3/3 | 820 | 667 | 667 | 462 | |
+
+- **TOTALS:** `shown tool=33/36 arg=33/36 avg_r2_prefill_ms=3601`
+- `lazy`: `tool=30/36 arg=29/36 avg_r2_prefill_ms=521` (`tool_pass=false arg_pass=false => FAIL`)
+- `required`: `tool=32/36 arg=29/36 avg_r2_prefill_ms=520` (`tool_pass=true arg_pass=false => FAIL`)
+- Note: `brightness | shown` reused 1233 tokens (348 ms) from the `volume | shown` run immediately before it because both share the same tool list prefix.
+- Commands run:
+  - `cargo test -p nova-brain --test round2_fixtures -- --ignored --nocapture` (36 fixtures written)
+  - `LLAMA_CPP_DIR=$HOME/bench-llamacpp/llama.cpp NOVA_TEST_GGUF=$HOME/bench-llamacpp/models/qwen35-2b-q40.gguf cargo test -p runtime-llamacpp --features native --test round2_quality -- --ignored --nocapture --test-threads=1` (PASS, 149.76s)
+
+#### Failures in both callable modes (not tuned here; Task 4 decides)
+- **`flashlight` (lazy/required 3/3 tool, 2/3 arg):** `s1:flashlight({"state":"one"})`. Both `target/round2/flashlight-lazy.json` and `request_json.rs` emit `"enum": ["on", "off"]` for `flashlight.state`, yet `"one"` bypassed the grammar. **Possible fix:** check why llama.cpp `8fc9d4a`'s grammar for Qwen3.5 tool calls does not enforce parameter `enum` constraints (XML/PEG tool-call grammar vs JSON schema).
+- **`open_app` (lazy/required 2/3 tool, 2/3 arg):** `s1:use_app({"app":"spotify","task":"open"})`. **Possible fix:** clarify `use_app` / `open_app` in the `search_tools` result or omit `use_app` from single-word "open app" results.
+- **`message` (shown 0/3, lazy/required 0/3):** `shown` called `whatsapp` on all 3 seeds; both callable modes called `skill_read` with invalid ids (`"skill_send_message"`, `"0"`, `"send"`). `target/round2/message-lazy.json` sets `skill_read.id` to `ParamType::Enum` with `enum_values: ["calls", "messaging"]`, so the same un-enforced `enum` issue in llama.cpp `8fc9d4a` let invented ids through. **Possible fix:** fix enum enforcement in the llama.cpp/shim grammar, and note in `search_tools` output not to call `skill_read` for simple single-step send requests.
+- **`phone_call` (lazy 1/3, required 3/3 tool / 1/3 arg):** `lazy` asked in text for dad's phone number on s2/s3; `required` invented `"[phone number]"` and `"123456789"`. **Possible fix:** state in `phone_call`'s `who` param description that a contact name like `"dad"` is sufficient without a phone number.
