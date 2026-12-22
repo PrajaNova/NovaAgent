@@ -255,7 +255,7 @@ class PhoneBrain(
         is LlmError.NotEnoughMemory -> TurnEvent.Failed(
             error.message ?: OUT_OF_MEMORY,
             retryable = true,
-            action = TurnAction.USE_DEFAULT_MODEL.takeIf { modelId() != BuiltInModels.QWEN.id },
+            action = TurnAction.USE_DEFAULT_MODEL.takeIf { modelId() != BuiltInModels.DEFAULT.id },
         )
         is LlmError.OutOfMemory -> TurnEvent.Failed(OUT_OF_MEMORY, retryable = true)
         is LlmError.LoadFailed -> TurnEvent.Failed(LOAD_FAILED, retryable = true)

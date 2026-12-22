@@ -110,8 +110,7 @@ object VoiceSettings {
             }
             add(VoiceLicenseItem(name, spec.license, detail))
         }
-        add(VoiceLicenseItem("Gemma 4 E2B (LiteRT-LM)", "Apache-2.0", "On-device phone brain language model"))
-        add(VoiceLicenseItem("Qwen3 1.7B (LiteRT-LM)", "Apache-2.0", "On-device phone brain language model"))
+        add(VoiceLicenseItem("Qwen3.5 4B (llama.cpp)", "Apache-2.0", "On-device phone brain language model"))
         add(VoiceLicenseItem("Apache Commons Compress", "Apache-2.0", "Model archive extraction"))
     }
 

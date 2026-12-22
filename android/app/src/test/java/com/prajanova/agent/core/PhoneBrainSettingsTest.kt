@@ -56,10 +56,10 @@ class PhoneBrainSettingsTest {
     }
 
     private val defaultId = BuiltInModels.DEFAULT.id
-    private val qwenId = BuiltInModels.QWEN.id
+    private val qwenId = BuiltInModels.QWEN35_4B.id
     private val builtInIds = BuiltInModels.all.map { it.id }
-    private val gemmaUrl = "https://huggingface.co/litert-community/gemma-4-E4B-it-litert-lm/resolve/main/gemma-4-E4B-it.litertlm"
-    private val e2bUrl = "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it.litertlm"
+    private val gemmaUrl = "https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF/resolve/main/gemma-4-E4B-it.gguf"
+    private val e2bUrl = "https://huggingface.co/ggml-org/gemma-4-E2B-it-GGUF/resolve/main/gemma-4-E2B-it.gguf"
 
     private val modelStates = mutableMapOf<String, MutableStateFlow<ModelState>>()
     private val slot = MutableStateFlow<SlotState>(SlotState.Unloaded)
@@ -278,10 +278,10 @@ class PhoneBrainSettingsTest {
         val added = (s.onAdd(e2bUrl, "E2B", null) as AddResult.Added).model
         runCurrent()
 
-        assertEquals(listOf(true, false, false), s.rows.value.map { it.active })
+        assertEquals(listOf(true, false), s.rows.value.map { it.active })
 
         s.onUse(added.id); runCurrent()
-        assertEquals(listOf(false, false, true), s.rows.value.map { it.active })
+        assertEquals(listOf(false, true), s.rows.value.map { it.active })
     }
 
     @Test
@@ -380,7 +380,7 @@ class PhoneBrainSettingsTest {
     fun memoryLabelIncludesTheLaunchersReserve() = runTest {
         val s = settings()
         val qwen = s.rows.value.first { it.model.id == qwenId }
-        assertEquals(BuiltInModels.QWEN.memoryBytes!! + MemoryGate.RESERVE_BYTES, qwen.memoryNeedBytes)
+        assertEquals(BuiltInModels.QWEN35_4B.memoryBytes!! + MemoryGate.RESERVE_BYTES, qwen.memoryNeedBytes)
     }
 
     @Test
@@ -392,7 +392,7 @@ class PhoneBrainSettingsTest {
 
         s.onRemove(added.id); runCurrent()
         assertEquals(PhoneBrainPrompt.ConfirmRemove(added.id), s.prompt.value)
-        assertEquals(3, s.rows.value.size)
+        assertEquals(2, s.rows.value.size)
         assertEquals(emptyList<String>(), calls)
 
         s.onConfirmRemove(); runCurrent()
@@ -440,7 +440,7 @@ class PhoneBrainSettingsTest {
     fun memoryNeedAndMeasuredPeakAndTokenSavedOnRows() = runTest {
         val s = settings()
         val qwenRow = s.rows.value.first { it.model.id == qwenId }
-        assertEquals(3_300_000_000L + MemoryGate.RESERVE_BYTES, qwenRow.memoryNeedBytes)
+        assertEquals(3_900_000_000L + MemoryGate.RESERVE_BYTES, qwenRow.memoryNeedBytes)
         assertFalse(qwenRow.hasToken)
 
         registry.recordPeak(qwenId, 3_050_000_000L); runCurrent()

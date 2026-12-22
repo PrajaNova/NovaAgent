@@ -61,8 +61,8 @@ class ModelRegistry(
         maxContextTokens: Int? = null,
     ): AddResult {
         val link = url.trim()
-        val fileName = litertlmFileName(link)
-            ?: return AddResult.Invalid("Use an https link to a .litertlm file")
+        val fileName = ggufFileName(link)
+            ?: return AddResult.Invalid("Use an https link to a .gguf file")
         var result: AddResult = AddResult.Invalid("Already added")
         store.edit { prefs ->
             val saved = saved(prefs) ?: return@edit run { result = AddResult.Invalid("Saved models can't be read") }
@@ -260,8 +260,8 @@ class ModelRegistry(
 
         private fun tokenName(id: String) = "hf_token_$id"
 
-        /** The file name without `.litertlm` for an https link whose path ends in `.litertlm`, else null. */
-        internal fun litertlmFileName(link: String): String? {
+        /** The file name without `.gguf` for an https link whose path ends in `.gguf`, else null. */
+        internal fun ggufFileName(link: String): String? {
             val uri = runCatching { URI(link) }.getOrNull() ?: return null
             if (!uri.scheme.equals("https", ignoreCase = true) || uri.host.isNullOrEmpty()) return null
             val file = uri.path.orEmpty().substringAfterLast('/')
@@ -269,6 +269,6 @@ class ModelRegistry(
             return file.dropLast(EXTENSION.length)
         }
 
-        private const val EXTENSION = ".litertlm"
+        private const val EXTENSION = ".gguf"
     }
 }
