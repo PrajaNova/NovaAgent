@@ -1,9 +1,11 @@
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use nova_ports::{GenOptions, LoadOptions, ModelRuntime, RuntimeInfo, TokenSink};
 use nova_types::LlmError;
 
 mod backend;
+mod log;
 #[cfg(feature = "native")]
 mod real;
 mod stream;
@@ -89,6 +91,28 @@ fn gen_err(message: impl Into<String>) -> LlmError {
     }
 }
 
+fn format_gen_line(
+    prompt_tokens: usize,
+    prefill_ms: u128,
+    out_tokens: u32,
+    decode_ms: u128,
+    stop: &str,
+) -> String {
+    let prefill_tok_s = if prefill_ms == 0 {
+        0.0
+    } else {
+        prompt_tokens as f64 * 1000.0 / prefill_ms as f64
+    };
+    let decode_tok_s = if decode_ms == 0 {
+        0.0
+    } else {
+        out_tokens as f64 * 1000.0 / decode_ms as f64
+    };
+    format!(
+        "gen prompt_tokens={prompt_tokens} prefill_ms={prefill_ms} prefill_tok_s={prefill_tok_s:.1} out_tokens={out_tokens} decode_ms={decode_ms} decode_tok_s={decode_tok_s:.1} stop={stop}"
+    )
+}
+
 /// On-device inference runtime backed by llama.cpp (C API).
 pub struct LlamaRuntime {
     backend: Mutex<Box<dyn Backend>>,
@@ -142,6 +166,7 @@ impl LlamaRuntime {
 impl ModelRuntime for LlamaRuntime {
     fn load(&self, path: &str, opts: LoadOptions) -> Result<(), LlmError> {
         let mut backend = self.backend.lock().unwrap_or_else(|e| e.into_inner());
+        let start = Instant::now();
         let try_gpu = !opts.cpu_only && backend.gpu_available();
         let res = if try_gpu {
             backend
@@ -150,15 +175,31 @@ impl ModelRuntime for LlamaRuntime {
         } else {
             backend.load(path, &opts, false)
         };
+        let load_ms = start.elapsed().as_millis();
 
         match res {
             Ok(info) => {
+                let file_mb = std::fs::metadata(path)
+                    .map(|m| m.len() / (1024 * 1024))
+                    .unwrap_or(0);
+                let ctx = backend.context_size();
+                let threads = if opts.threads == 0 { 4 } else { opts.threads };
+                log::info(&format!(
+                    "load ok backend={} file_mb={file_mb} ctx={ctx} threads={threads} load_ms={load_ms}",
+                    info.backend
+                ));
                 *self.cached_info.lock().unwrap_or_else(|e| e.into_inner()) = Some(info);
                 Ok(())
             }
             Err(err) => {
+                let err = with_path_in_load_err(path, err);
+                let msg = match &err {
+                    LlmError::LoadFailed { message } => message.clone(),
+                    other => format!("{other:?}"),
+                };
+                log::info(&format!("load failed: {msg}"));
                 *self.cached_info.lock().unwrap_or_else(|e| e.into_inner()) = None;
-                Err(with_path_in_load_err(path, err))
+                Err(err)
             }
         }
     }
@@ -186,6 +227,7 @@ impl ModelRuntime for LlamaRuntime {
     ) -> Result<(), LlmError> {
         let mut backend = self.backend.lock().unwrap_or_else(|e| e.into_inner());
         if !backend.is_loaded() {
+            log::info(&format_gen_line(0, 0, 0, 0, "error"));
             return Err(LlmError::NotDownloaded);
         }
 
@@ -201,37 +243,58 @@ impl ModelRuntime for LlamaRuntime {
         }
         let _guard = GenGuard { rt: self, gen_id };
 
-        let ctx_size = backend.context_size() as usize;
-        let prompt_tokens = backend.tokenize(prompt)?;
-        if prompt_tokens.is_empty() {
-            return Err(gen_err("prompt tokenized to 0 tokens"));
-        }
-        if prompt_tokens.len() >= ctx_size {
-            return Err(LlmError::ContextOverflow);
-        }
-
-        if self.is_cancelled(gen_id) || opts.max_tokens == 0 {
-            return Ok(());
-        }
-
-        backend.prefill(&prompt_tokens)?;
-        let sampler = SamplerConfig {
-            temperature: opts.temperature,
-            top_k: opts.top_k,
-            top_p: opts.top_p,
-        };
-        let mut utf8 = Utf8Decoder::default();
-        let mut stop_filter = StopFilter::new(opts.stop);
-        let mut pos = prompt_tokens.len();
-        let mut hit_stop = false;
+        let gen_start = Instant::now();
+        let mut prompt_len = 0usize;
+        let mut prefill_ms: u128 = 0;
+        let mut decode_start: Option<Instant> = None;
         let mut generated: u32 = 0;
+        let mut stop_reason = "error";
+        let mut prefilled = false;
 
         let result = (|| -> Result<(), LlmError> {
+            let ctx_size = backend.context_size() as usize;
+            let prompt_tokens = backend.tokenize(prompt)?;
+            prompt_len = prompt_tokens.len();
+            if prompt_tokens.is_empty() {
+                return Err(gen_err("prompt tokenized to 0 tokens"));
+            }
+            if prompt_tokens.len() >= ctx_size {
+                return Err(LlmError::ContextOverflow);
+            }
+
+            if self.is_cancelled(gen_id) {
+                stop_reason = "cancelled";
+                return Ok(());
+            }
+            if opts.max_tokens == 0 {
+                stop_reason = "max_tokens";
+                return Ok(());
+            }
+
+            backend.prefill(&prompt_tokens)?;
+            prefilled = true;
+            prefill_ms = gen_start.elapsed().as_millis();
+            decode_start = Some(Instant::now());
+
+            let sampler = SamplerConfig {
+                temperature: opts.temperature,
+                top_k: opts.top_k,
+                top_p: opts.top_p,
+            };
+            let mut utf8 = Utf8Decoder::default();
+            let mut stop_filter = StopFilter::new(opts.stop);
+            let mut pos = prompt_tokens.len();
+            let mut hit_stop = false;
+            let mut cancelled = false;
+            let mut hit_eos = false;
+
             while generated < opts.max_tokens {
                 if self.is_cancelled(gen_id) {
-                    return Ok(());
+                    cancelled = true;
+                    break;
                 }
                 let Some(token) = backend.sample(&sampler)? else {
+                    hit_eos = true;
                     break;
                 };
                 let piece = backend.token_to_piece(token)?;
@@ -245,7 +308,8 @@ impl ModelRuntime for LlamaRuntime {
                     break;
                 }
                 if self.is_cancelled(gen_id) {
-                    return Ok(());
+                    cancelled = true;
+                    break;
                 }
                 generated += 1;
                 if generated >= opts.max_tokens || pos >= ctx_size {
@@ -255,23 +319,60 @@ impl ModelRuntime for LlamaRuntime {
                 pos += 1;
             }
 
-            if !hit_stop && !self.is_cancelled(gen_id) {
-                let tail_utf8 = utf8.finish();
-                let (emit, stopped) = stop_filter.push(&tail_utf8);
-                if !emit.is_empty() {
-                    sink.on_chunk(emit);
-                }
-                if !stopped && !self.is_cancelled(gen_id) {
-                    let rem = stop_filter.finish();
-                    if !rem.is_empty() {
-                        sink.on_chunk(rem);
+            if !hit_stop && !cancelled {
+                if self.is_cancelled(gen_id) {
+                    cancelled = true;
+                } else {
+                    let tail_utf8 = utf8.finish();
+                    let (emit, stopped) = stop_filter.push(&tail_utf8);
+                    if !emit.is_empty() {
+                        sink.on_chunk(emit);
+                    }
+                    if stopped {
+                        hit_stop = true;
+                    } else if self.is_cancelled(gen_id) {
+                        cancelled = true;
+                    } else {
+                        let rem = stop_filter.finish();
+                        if !rem.is_empty() {
+                            sink.on_chunk(rem);
+                        }
                     }
                 }
             }
+
+            stop_reason = if cancelled {
+                "cancelled"
+            } else if hit_stop {
+                "stop_string"
+            } else if hit_eos {
+                "eos"
+            } else {
+                "max_tokens"
+            };
             Ok(())
         })();
 
-        backend.reset_sampler();
+        let decode_ms = if let Some(ds) = decode_start {
+            ds.elapsed().as_millis()
+        } else {
+            prefill_ms = gen_start.elapsed().as_millis();
+            0
+        };
+        if result.is_err() {
+            stop_reason = "error";
+        }
+        log::info(&format_gen_line(
+            prompt_len,
+            prefill_ms,
+            generated,
+            decode_ms,
+            stop_reason,
+        ));
+
+        if prefilled {
+            backend.reset_sampler();
+        }
         result
     }
 
@@ -604,6 +705,22 @@ mod tests {
         }
         assert!(!rt.is_loaded());
         assert!(rt.info().is_none());
+    }
+
+    #[test]
+    fn format_gen_line_matches_expected_output() {
+        assert_eq!(
+            format_gen_line(120, 400, 50, 2000, "eos"),
+            "gen prompt_tokens=120 prefill_ms=400 prefill_tok_s=300.0 out_tokens=50 decode_ms=2000 decode_tok_s=25.0 stop=eos"
+        );
+        assert_eq!(
+            format_gen_line(15, 250, 7, 300, "stop_string"),
+            "gen prompt_tokens=15 prefill_ms=250 prefill_tok_s=60.0 out_tokens=7 decode_ms=300 decode_tok_s=23.3 stop=stop_string"
+        );
+        assert_eq!(
+            format_gen_line(10, 0, 5, 0, "cancelled"),
+            "gen prompt_tokens=10 prefill_ms=0 prefill_tok_s=0.0 out_tokens=5 decode_ms=0 decode_tok_s=0.0 stop=cancelled"
+        );
     }
 
     #[test]
