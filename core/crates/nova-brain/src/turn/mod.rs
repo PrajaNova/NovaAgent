@@ -210,7 +210,6 @@ mod tests {
 
     struct ScriptedLlm {
         replies: Mutex<VecDeque<Result<Vec<String>, LlmError>>>,
-        router_replies: Mutex<VecDeque<Result<Vec<String>, LlmError>>>,
         requests: Mutex<Vec<LlmRequest>>,
         available: bool,
         ready: AtomicBool,
@@ -222,22 +221,11 @@ mod tests {
         fn new(replies: Vec<Result<Vec<String>, LlmError>>) -> Self {
             Self {
                 replies: Mutex::new(replies.into()),
-                router_replies: Mutex::new(VecDeque::new()),
                 requests: Mutex::new(Vec::new()),
                 available: true,
                 ready: AtomicBool::new(true),
                 cancelled: AtomicBool::new(false),
                 cancel_after_chunks: None,
-            }
-        }
-
-        fn with_router(
-            router_replies: Vec<Result<Vec<String>, LlmError>>,
-            replies: Vec<Result<Vec<String>, LlmError>>,
-        ) -> Self {
-            Self {
-                router_replies: Mutex::new(router_replies.into()),
-                ..Self::new(replies)
             }
         }
     }
@@ -254,24 +242,13 @@ mod tests {
             self.ready.store(false, Ordering::Release);
         }
         fn generate(&self, req: LlmRequest, sink: Arc<dyn TokenSink>) -> Result<(), LlmError> {
-            let is_router = req
-                .system
-                .as_deref()
-                .is_some_and(|s| s.starts_with(crate::router::ROUTER_MARKER));
             self.requests.lock().unwrap().push(req);
-            let next = if is_router {
-                self.router_replies
-                    .lock()
-                    .unwrap()
-                    .pop_front()
-                    .unwrap_or_else(|| Ok(Vec::new()))
-            } else {
-                self.replies
-                    .lock()
-                    .unwrap()
-                    .pop_front()
-                    .unwrap_or_else(|| Ok(vec!["fallback".to_string()]))
-            };
+            let next = self
+                .replies
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| Ok(vec!["fallback".to_string()]));
             match next {
                 Ok(chunks) => {
                     for (i, ch) in chunks.into_iter().enumerate() {
@@ -451,9 +428,9 @@ mod tests {
         assert_eq!(calls[0].0.tool, "device_info");
         assert!(!calls[0].1); // read-only: no confirm
         let reqs = llm.requests.lock().unwrap();
-        assert_eq!(reqs.len(), 3);
-        assert_eq!(reqs[2].user, "Battery 80%");
-        assert_eq!(reqs[2].user_tool.as_deref(), Some("device_info"));
+        assert_eq!(reqs.len(), 2);
+        assert_eq!(reqs[1].user, "Battery 80%");
+        assert_eq!(reqs[1].user_tool.as_deref(), Some("device_info"));
     }
 
     #[test]
@@ -504,7 +481,7 @@ mod tests {
             Arc::clone(&cancel),
         );
         assert!(host2.step_calls.lock().unwrap()[0].1);
-        assert_eq!(llm2.requests.lock().unwrap().len(), 2);
+        assert_eq!(llm2.requests.lock().unwrap().len(), 1);
         let events2 = listener2.events.lock().unwrap();
         assert_eq!(
             text_of(&events2),
@@ -605,14 +582,7 @@ mod tests {
                 true
             }
             fn request_reload(&self) {}
-            fn generate(&self, req: LlmRequest, sink: Arc<dyn TokenSink>) -> Result<(), LlmError> {
-                if req
-                    .system
-                    .as_deref()
-                    .is_some_and(|s| s.starts_with(crate::router::ROUTER_MARKER))
-                {
-                    return Ok(());
-                }
+            fn generate(&self, _req: LlmRequest, sink: Arc<dyn TokenSink>) -> Result<(), LlmError> {
                 sink.on_chunk("first ".into());
                 self.cancel.store(true, Ordering::Release);
                 sink.on_chunk("second".into());
@@ -662,14 +632,7 @@ mod tests {
                 true
             }
             fn request_reload(&self) {}
-            fn generate(&self, req: LlmRequest, sink: Arc<dyn TokenSink>) -> Result<(), LlmError> {
-                if req
-                    .system
-                    .as_deref()
-                    .is_some_and(|s| s.starts_with(crate::router::ROUTER_MARKER))
-                {
-                    return Ok(());
-                }
+            fn generate(&self, _req: LlmRequest, sink: Arc<dyn TokenSink>) -> Result<(), LlmError> {
                 self.calls.fetch_add(1, Ordering::AcqRel);
                 self.cancel.store(true, Ordering::Release);
                 sink.on_chunk("dropped".into());
@@ -737,54 +700,6 @@ mod tests {
         format!("<tool_call>\n{{\"name\":\"{tool}\",\"arguments\":{args_json}}}\n</tool_call>")
     }
     #[test]
-    fn youtube_skill_scopes_tools_and_omits_skills_index() {
-        let yt = Skill {
-            id: "youtube".into(),
-            name: "YouTube".into(),
-            description: "Play on YouTube.".into(),
-            tools: vec!["open_link".into(), "open_app".into(), "media".into()],
-            body: "SKILL BODY lofi".into(),
-        };
-        let other = Skill {
-            id: "notes".into(),
-            name: "Notes".into(),
-            description: "Save a note.".into(),
-            tools: vec!["note".into()],
-            body: "Other".into(),
-        };
-        let mut config = test_config();
-        config.skills = vec![yt, other];
-        let brain = TurnBrain::new();
-        let llm = ScriptedLlm::with_router(
-            vec![Ok(vec!["route: youtube".into()])],
-            vec![Ok(vec!["Ok.".into()])],
-        );
-        let host = FakeHost::new(vec![]);
-        let listener = Arc::new(CollectListener::default());
-
-        brain.run_turn(
-            1,
-            "play lofi on YouTube".to_string(),
-            Vec::new(),
-            config,
-            &host,
-            &llm,
-            Arc::clone(&listener) as Arc<dyn TurnListener>,
-            Arc::new(AtomicBool::new(false)),
-        );
-
-        let reqs = llm.requests.lock().unwrap();
-        let tool_names: Vec<&str> = reqs[1].tools.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(
-            tool_names,
-            vec!["open_link", "open_app", "media", "use_app"]
-        );
-        let sys = reqs[1].system.as_deref().unwrap_or("");
-        assert!(!sys.contains("Skills:"), "{sys}");
-        assert!(sys.contains("SKILL BODY lofi"), "{sys}");
-    }
-
-    #[test]
     fn skill_read_scopes_tools_and_omits_skills_index() {
         let s1 = Skill {
             id: "find_my_file".into(),
@@ -819,85 +734,15 @@ mod tests {
         );
 
         let reqs = llm.requests.lock().unwrap();
-        assert!(reqs[1].tools.iter().any(|t| t.name == "skill_read"));
-        let second_tools: Vec<&str> = reqs[2].tools.iter().map(|t| t.name.as_str()).collect();
+        assert!(reqs[0].tools.iter().any(|t| t.name == "skill_read"));
+        let second_tools: Vec<&str> = reqs[1].tools.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(
             second_tools,
             vec!["find_files", "open_file", "use_app", "open_app"]
         );
-        let sys = reqs[2].system.as_deref().unwrap_or("");
+        let sys = reqs[1].system.as_deref().unwrap_or("");
         assert!(!sys.contains("Skills:"), "{sys}");
         assert!(sys.contains("1. Find it."), "{sys}");
-    }
-
-    #[test]
-    fn turn_offered_tools_for_one_two_and_no_skills() {
-        let skills = vec![
-            Skill {
-                id: "phone_settings".into(),
-                name: "Phone settings".into(),
-                description: "Settings.".into(),
-                tools: vec!["flashlight".into(), "toggle".into()],
-                body: "BODY_SETTINGS".into(),
-            },
-            Skill {
-                id: "alarms_timers".into(),
-                name: "Alarms".into(),
-                description: "Timers.".into(),
-                tools: vec!["set_timer".into(), "toggle".into()],
-                body: "BODY_TIMERS".into(),
-            },
-        ];
-
-        let run = |input: &str, router_reply: &str| -> (Vec<String>, String) {
-            let brain = TurnBrain::new();
-            let llm = ScriptedLlm::with_router(
-                vec![Ok(vec![router_reply.into()])],
-                vec![Ok(vec!["Ok.".into()])],
-            );
-            let host = FakeHost::new(vec![]);
-            let listener = Arc::new(CollectListener::default());
-            let mut config = test_config();
-            config.skills = skills.clone();
-            brain.run_turn(
-                1,
-                input.into(),
-                Vec::new(),
-                config,
-                &host,
-                &llm,
-                Arc::clone(&listener) as Arc<dyn TurnListener>,
-                Arc::new(AtomicBool::new(false)),
-            );
-            let reqs = llm.requests.lock().unwrap();
-            let tools = reqs[1].tools.iter().map(|t| t.name.clone()).collect();
-            let sys = reqs[1].system.clone().unwrap_or_default();
-            (tools, sys)
-        };
-
-        let (one_tools, one_sys) = run("please turn on the torch", "route: phone_settings");
-        assert_eq!(
-            one_tools,
-            vec!["flashlight", "toggle", "use_app", "open_app"]
-        );
-        assert!(one_sys.contains("BODY_SETTINGS"));
-        assert!(!one_sys.contains("Skills:"));
-
-        let (two_tools, two_sys) = run(
-            "turn on the torch and set a timer",
-            "route: phone_settings, alarms_timers",
-        );
-        assert_eq!(
-            two_tools,
-            vec!["flashlight", "toggle", "set_timer", "use_app", "open_app"]
-        );
-        assert!(two_sys.contains("BODY_SETTINGS"));
-        assert!(two_sys.contains("BODY_TIMERS"));
-        assert!(!two_sys.contains("Skills:"));
-
-        let (none_tools, none_sys) = run("hello there", "");
-        assert_eq!(none_tools, vec!["open_app", "web_search", "skill_read"]);
-        assert!(none_sys.contains("Skills:"));
     }
 
     #[test]
@@ -1135,14 +980,7 @@ mod tests {
             }
             fn await_switch(&self) {}
             fn request_reload(&self) {}
-            fn generate(&self, req: LlmRequest, sink: Arc<dyn TokenSink>) -> Result<(), LlmError> {
-                if req
-                    .system
-                    .as_deref()
-                    .is_some_and(|s| s.starts_with(crate::router::ROUTER_MARKER))
-                {
-                    return Ok(());
-                }
+            fn generate(&self, _req: LlmRequest, sink: Arc<dyn TokenSink>) -> Result<(), LlmError> {
                 let n = self.step.fetch_add(1, Ordering::AcqRel);
                 if n == 0 {
                     sink.on_chunk(tc("read_file", r#"{"path":"a.txt"}"#));
@@ -1228,7 +1066,7 @@ mod tests {
             Arc::clone(&cancel),
         );
 
-        assert_eq!(llm.requests.lock().unwrap().len(), 2);
+        assert_eq!(llm.requests.lock().unwrap().len(), 1);
         let events = listener.events.lock().unwrap();
         assert_eq!(
             text_of(&events),
@@ -1266,7 +1104,7 @@ mod tests {
             Arc::clone(&cancel),
         );
 
-        assert_eq!(llm.requests.lock().unwrap().len(), 2);
+        assert_eq!(llm.requests.lock().unwrap().len(), 1);
         let events = listener.events.lock().unwrap();
         assert_eq!(text_of(&events), reply);
         assert!(events.contains(&TurnEvent::ReplyTainted));
@@ -1301,7 +1139,7 @@ mod tests {
             Arc::clone(&cancel),
         );
 
-        assert_eq!(llm.requests.lock().unwrap().len(), 2);
+        assert_eq!(llm.requests.lock().unwrap().len(), 1);
         let events = listener.events.lock().unwrap();
         assert_eq!(text_of(&events), err_text);
         assert!(!events.contains(&TurnEvent::ReplyTainted));
@@ -1335,7 +1173,7 @@ mod tests {
             Arc::clone(&cancel),
         );
 
-        assert_eq!(llm.requests.lock().unwrap().len(), 2);
+        assert_eq!(llm.requests.lock().unwrap().len(), 1);
         let events = listener.events.lock().unwrap();
         assert_eq!(
             text_of(&events),
@@ -1374,12 +1212,17 @@ mod tests {
         );
 
         let reqs = llm.requests.lock().unwrap();
-        assert_eq!(reqs.len(), 2);
-        let offered_names: Vec<&str> = reqs[1].tools.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(reqs.len(), 1);
+        let offered_names: Vec<&str> = reqs[0].tools.iter().map(|t| t.name.as_str()).collect();
         assert!(
             offered_names.contains(&"use_app"),
             "expected use_app in {offered_names:?}"
         );
+        assert!(
+            offered_names.contains(&"search_tools"),
+            "expected search_tools in {offered_names:?}"
+        );
+        assert!(offered_names.len() <= 4, "{offered_names:?}");
     }
 
     fn whatsapp_skill() -> Skill {
@@ -1390,45 +1233,6 @@ mod tests {
             tools: vec!["read_whatsapp_chat".into(), "send_whatsapp".into()],
             body: "Use read_whatsapp_chat or send_whatsapp.".into(),
         }
-    }
-
-    #[test]
-    fn bubble_turn_with_front_app_activates_matching_skill() {
-        let brain = TurnBrain::new();
-        let llm = ScriptedLlm::with_router(
-            vec![Ok(vec!["route: whatsapp".into()])],
-            vec![Ok(vec!["Checking the chat.".into()])],
-        );
-        let host = FakeHost::new(vec![]);
-        let listener = Arc::new(CollectListener::default());
-        let cancel = Arc::new(AtomicBool::new(false));
-        let mut cfg = test_config();
-        cfg.source = TurnSource::Bubble;
-        cfg.front_app = Some("WhatsApp Business".into());
-        cfg.skills = vec![whatsapp_skill()];
-
-        brain.run_turn(
-            1,
-            "What we have discussed in this chat".into(),
-            vec![],
-            cfg,
-            &host,
-            &llm,
-            Arc::clone(&listener) as Arc<dyn TurnListener>,
-            Arc::clone(&cancel),
-        );
-
-        let reqs = llm.requests.lock().unwrap();
-        assert_eq!(reqs.len(), 2);
-        let offered_names: Vec<&str> = reqs[1].tools.iter().map(|t| t.name.as_str()).collect();
-        assert!(
-            offered_names.contains(&"read_whatsapp_chat"),
-            "expected read_whatsapp_chat in {offered_names:?}"
-        );
-        assert!(
-            offered_names.contains(&"send_whatsapp"),
-            "expected send_whatsapp in {offered_names:?}"
-        );
     }
 
     #[test]
@@ -1455,15 +1259,11 @@ mod tests {
         );
 
         let reqs = llm.requests.lock().unwrap();
-        assert_eq!(reqs.len(), 2);
-        let offered_names: Vec<&str> = reqs[1].tools.iter().map(|t| t.name.as_str()).collect();
-        assert!(
-            !offered_names.contains(&"read_whatsapp_chat"),
-            "did not expect read_whatsapp_chat in {offered_names:?}"
-        );
-        assert!(
-            !offered_names.contains(&"send_whatsapp"),
-            "did not expect send_whatsapp in {offered_names:?}"
+        assert_eq!(reqs.len(), 1);
+        let offered_names: Vec<&str> = reqs[0].tools.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(
+            offered_names,
+            vec!["search_tools", "open_app", "web_search", "skill_read"]
         );
     }
 
@@ -1492,10 +1292,10 @@ mod tests {
         );
 
         let reqs = llm.requests.lock().unwrap();
-        assert_eq!(reqs.len(), 3);
-        assert!(!reqs[1].tools.is_empty());
-        assert!((reqs[1].temperature - LlmOptions::default().temperature).abs() < 1e-6);
-        assert!(reqs[2].temperature <= TOOL_CALL_MAX_TEMPERATURE);
+        assert_eq!(reqs.len(), 2);
+        assert!(!reqs[0].tools.is_empty());
+        assert!((reqs[0].temperature - LlmOptions::default().temperature).abs() < 1e-6);
+        assert!(reqs[1].temperature <= TOOL_CALL_MAX_TEMPERATURE);
     }
 
     #[test]
@@ -1523,8 +1323,8 @@ mod tests {
         );
 
         let reqs = llm.requests.lock().unwrap();
-        assert_eq!(reqs.len(), 3);
-        assert_eq!(reqs[2].user, TOOL_PARSE_REPAIR_HINT);
+        assert_eq!(reqs.len(), 2);
+        assert_eq!(reqs[1].user, TOOL_PARSE_REPAIR_HINT);
         let events = listener.events.lock().unwrap();
         assert_eq!(text_of(&events), "Here is the answer.");
         assert_eq!(events.last(), Some(&TurnEvent::Done));
@@ -1553,8 +1353,8 @@ mod tests {
         );
 
         let reqs = llm.requests.lock().unwrap();
-        assert_eq!(reqs.len(), 3);
-        assert_eq!(reqs[2].user, TOOL_PARSE_REPAIR_HINT);
+        assert_eq!(reqs.len(), 2);
+        assert_eq!(reqs[1].user, TOOL_PARSE_REPAIR_HINT);
         let events = listener.events.lock().unwrap();
         assert_eq!(text_of(&events), "Recovered.");
         assert_eq!(events.last(), Some(&TurnEvent::Done));
@@ -1622,32 +1422,28 @@ mod tests {
         assert_eq!(names, vec!["small_tool"]);
     }
 
-    fn yt_skill() -> Skill {
+    fn alarms_timers_skill() -> Skill {
         Skill {
-            id: "youtube".into(),
-            name: "YouTube".into(),
-            description: "Search YouTube or play a video.".into(),
-            tools: vec!["search_youtube".into(), "media".into()],
-            body: "Use search_youtube or media.".into(),
+            id: "alarms_timers".into(),
+            name: "Alarms and timers".into(),
+            description: "Set an alarm, start a countdown timer, or set a reminder.".into(),
+            tools: vec!["set_alarm".into(), "set_timer".into(), "remind".into()],
+            body: "Call set_timer for a countdown.".into(),
         }
     }
 
     #[test]
-    fn router_skill_route_offers_skill_tools() {
-        let router_text = "route: youtube";
+    fn plain_chat_makes_one_model_call() {
         let brain = TurnBrain::new();
-        let llm = ScriptedLlm::with_router(
-            vec![Ok(vec![router_text.into()])],
-            vec![Ok(vec!["Playing.".into()])],
-        );
+        let llm = ScriptedLlm::new(vec![Ok(vec!["4.".into()])]);
         let host = FakeHost::new(vec![]);
         let listener = Arc::new(CollectListener::default());
         let mut cfg = test_config();
-        cfg.skills = vec![yt_skill()];
+        cfg.skills = vec![alarms_timers_skill()];
 
         brain.run_turn(
             1,
-            "play arjit".into(),
+            "what is 2+2".into(),
             vec![],
             cfg,
             &host,
@@ -1657,103 +1453,87 @@ mod tests {
         );
 
         let reqs = llm.requests.lock().unwrap();
-        assert_eq!(reqs.len(), 2);
-        let tool_names: Vec<&str> = reqs[1].tools.iter().map(|t| t.name.as_str()).collect();
-        assert!(tool_names.contains(&"search_youtube"), "{tool_names:?}");
-        assert!(!tool_names.contains(&"web_search"), "{tool_names:?}");
+        assert_eq!(reqs.len(), 1);
+        assert_eq!(reqs[0].user, "what is 2+2");
+        let tool_names: Vec<&str> = reqs[0].tools.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(
+            tool_names,
+            vec!["search_tools", "open_app", "web_search", "skill_read"]
+        );
+        let sys = reqs[0].system.as_deref().unwrap_or("");
+        assert!(sys.contains("search_tools"), "{sys}");
+        assert!(!sys.contains("can't change settings"), "{sys}");
+    }
+
+    #[test]
+    fn tool_turn_searches_then_calls() {
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc("search_tools", r#"{"query":"timer"}"#)]),
+            Ok(vec![tc("set_timer", r#"{"seconds":"60"}"#)]),
+            Ok(vec!["Timer set for 1 minute.".into()]),
+        ]);
+        let host = FakeHost::new(vec![ToolResult {
+            text: "Timer set".into(),
+            is_error: false,
+            ..Default::default()
+        }]);
+        let listener = Arc::new(CollectListener::default());
+        let mut cfg = test_config();
+        cfg.skills = vec![alarms_timers_skill()];
+
+        brain.run_turn(
+            1,
+            "set a timer for 1 minute".into(),
+            vec![],
+            cfg,
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let reqs = llm.requests.lock().unwrap();
+        assert_eq!(reqs.len(), 3);
+        let second_tools: Vec<&str> = reqs[1].tools.iter().map(|t| t.name.as_str()).collect();
+        assert!(
+            second_tools.contains(&"set_timer"),
+            "expected set_timer in {second_tools:?}"
+        );
+        assert!(
+            reqs[1].user.contains("set_timer"),
+            "expected search result to mention set_timer: {}",
+            reqs[1].user
+        );
+        let calls = host.step_calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0.tool, "set_timer");
+        assert!(!calls[0].1);
         let events = listener.events.lock().unwrap();
-        assert!(events.contains(&TurnEvent::Routed {
-            thinking: router_text.to_string()
-        }));
+        assert_eq!(text_of(&events), "Timer set for 1 minute.");
+        assert_eq!(events.last(), Some(&TurnEvent::Done));
     }
 
     #[test]
-    fn app_route_offers_open_app() {
+    fn search_does_not_taint_the_turn() {
         let brain = TurnBrain::new();
-        let llm = ScriptedLlm::with_router(
-            vec![Ok(vec!["route: app:Spotify".into()])],
-            vec![Ok(vec!["Opening Spotify.".into()])],
-        );
-        let host = FakeHost::new(vec![]);
-        let listener = Arc::new(CollectListener::default());
-
-        brain.run_turn(
-            1,
-            "search Arijit Singh on Spotify".into(),
-            vec![],
-            test_config(),
-            &host,
-            &llm,
-            Arc::clone(&listener) as Arc<dyn TurnListener>,
-            Arc::new(AtomicBool::new(false)),
-        );
-
-        let reqs = llm.requests.lock().unwrap();
-        let tool_names: Vec<&str> = reqs[1].tools.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(tool_names, vec!["open_app"]);
-
-        let brain2 = TurnBrain::new();
-        let llm2 = ScriptedLlm::with_router(
-            vec![Ok(vec!["route: app:Spotify".into()])],
-            vec![Ok(vec!["Opening.".into()])],
-        );
-        let mut cfg2 = test_config();
-        cfg2.source = TurnSource::Bubble;
-        cfg2.front_app = Some("Spotify".into());
-        brain2.run_turn(
-            2,
-            "search Arijit Singh".into(),
-            vec![],
-            cfg2,
-            &host,
-            &llm2,
-            Arc::new(CollectListener::default()),
-            Arc::new(AtomicBool::new(false)),
-        );
-        let reqs2 = llm2.requests.lock().unwrap();
-        let tool_names2: Vec<&str> = reqs2[1].tools.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(tool_names2, vec!["use_app", "open_app"]);
-    }
-
-    #[test]
-    fn chat_route_offers_no_tools() {
-        let brain = TurnBrain::new();
-        let llm = ScriptedLlm::with_router(
-            vec![Ok(vec!["route: chat".into()])],
-            vec![Ok(vec!["4.".into()])],
-        );
-        let host = FakeHost::new(vec![]);
-        let listener = Arc::new(CollectListener::default());
-
-        brain.run_turn(
-            1,
-            "what is 2+2".into(),
-            vec![],
-            test_config(),
-            &host,
-            &llm,
-            Arc::clone(&listener) as Arc<dyn TurnListener>,
-            Arc::new(AtomicBool::new(false)),
-        );
-
-        let reqs = llm.requests.lock().unwrap();
-        assert_eq!(reqs.len(), 2);
-        assert!(reqs[1].tools.is_empty());
-    }
-
-    #[test]
-    fn garbage_route_uses_fallback_tools() {
-        let brain = TurnBrain::new();
-        let llm =
-            ScriptedLlm::with_router(vec![Ok(vec!["hello".into()])], vec![Ok(vec!["Hi.".into()])]);
-        let host = FakeHost::new(vec![]);
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc("search_tools", r#"{"query":"timer"}"#)]),
+            Ok(vec![tc("set_timer", r#"{"seconds":"30"}"#)]),
+            Ok(vec!["Done.".into()]),
+        ]);
+        let host = FakeHost::new(vec![ToolResult {
+            text: "Timer started".into(),
+            is_error: false,
+            ..Default::default()
+        }]);
         let listener = Arc::new(CollectListener::default());
         let mut cfg = test_config();
-        cfg.skills = vec![yt_skill()];
+        cfg.skills = vec![alarms_timers_skill()];
 
         brain.run_turn(
             1,
-            "something vague".into(),
+            "30 second timer".into(),
             vec![],
             cfg,
             &host,
@@ -1762,69 +1542,112 @@ mod tests {
             Arc::new(AtomicBool::new(false)),
         );
 
-        let reqs = llm.requests.lock().unwrap();
-        let tool_names: Vec<&str> = reqs[1].tools.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(tool_names, vec!["open_app", "web_search", "skill_read"]);
+        let events = listener.events.lock().unwrap();
+        assert!(!events.contains(&TurnEvent::ReplyTainted));
+        let calls = host.step_calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert!(!calls[0].1, "harmless tool must not ask after search_tools");
     }
 
     #[test]
-    fn main_loop_gets_exact_words() {
-        let brain = TurnBrain::new();
-        let llm = ScriptedLlm::with_router(
-            vec![Ok(vec!["route: youtube".into()])],
-            vec![Ok(vec!["Playing.".into()])],
-        );
+    fn search_hits_are_trimmed_to_the_window() {
+        let small = ToolSpec {
+            name: "small_widget".into(),
+            description: "Widget.".into(),
+            params: Vec::new(),
+            direct_reply: false,
+            direct_text: false,
+        };
+        let huge = ToolSpec {
+            name: "huge_widget".into(),
+            description: "Widget ".repeat(120),
+            params: Vec::new(),
+            direct_reply: false,
+            direct_text: false,
+        };
+        let search_spec = tool_specs::all_specs()
+            .into_iter()
+            .find(|s| s.name == "search_tools")
+            .unwrap();
+        let now = "2026-12-15T10:00";
+        let cfg = TurnConfig {
+            specs: vec![search_spec.clone(), small.clone(), huge.clone()],
+            ..test_config()
+        };
+        let known = Known {
+            facts: String::new(),
+            summary: String::new(),
+        };
+        let with_small = vec![search_spec.clone(), small.clone()];
+        let base_tokens = estimated_prompt_tokens(&LlmRequest {
+            system: Some(prompts::system(
+                now,
+                &with_small,
+                &cfg.skills,
+                &[],
+                &known.facts,
+                &known.summary,
+                false,
+            )),
+            history: Vec::new(),
+            user: String::new(),
+            max_tokens: cfg.max_tokens,
+            stop: Vec::new(),
+            temperature: 0.7,
+            tools: with_small,
+            user_tool: None,
+            images: Vec::new(),
+            thinking_tokens: 0,
+        });
+        let tight_window = base_tokens + cfg.max_tokens + cfg.min_free_tokens + 40;
+        let opts = LlmOptions {
+            context_tokens: tight_window,
+            thinking_tokens: 0,
+            ..LlmOptions::default()
+        };
         let host = FakeHost::new(vec![]);
-        let listener = Arc::new(CollectListener::default());
-        let mut cfg = test_config();
-        cfg.skills = vec![yt_skill()];
+        let llm = ScriptedLlm::new(vec![]);
+        let listener: Arc<dyn TurnListener> = Arc::new(CollectListener::default());
+        let cancel = Arc::new(AtomicBool::new(false));
+        let format = crate::llm::PassThroughFormat;
+        let ctx = TurnCtx {
+            turn_id: 1,
+            input: "widget",
+            now,
+            opts: &opts,
+            window: tight_window,
+            known: &known,
+            config: &cfg,
+            holds_attachment: false,
+            host: &host,
+            llm: &llm,
+            format: &format,
+            listener: &listener,
+            cancel: &cancel,
+        };
+        let mut state = TurnState {
+            trimmed: false,
+            reloading: false,
+            retried_empty: false,
+            repair_retry: false,
+            emitted: false,
+            rounds: 0,
+            refused: false,
+            ran_tool: false,
+            tainted: false,
+            tainted_sent: false,
+            fallback_text: None,
+            active_skills: Vec::new(),
+            skill_reads: 0,
+            offered: vec![search_spec],
+            exchange: Vec::new(),
+            turns: Vec::new(),
+            final_event: None,
+        };
 
-        brain.run_turn(
-            1,
-            "play arjit".into(),
-            vec![],
-            cfg,
-            &host,
-            &llm,
-            Arc::clone(&listener) as Arc<dyn TurnListener>,
-            Arc::new(AtomicBool::new(false)),
-        );
-
-        let reqs = llm.requests.lock().unwrap();
-        assert_eq!(reqs[1].user, "play arjit");
-    }
-
-    #[test]
-    fn router_request_is_first_and_has_no_tools() {
-        let brain = TurnBrain::new();
-        let llm = ScriptedLlm::with_router(
-            vec![Ok(vec!["route: chat".into()])],
-            vec![Ok(vec!["4.".into()])],
-        );
-        let host = FakeHost::new(vec![]);
-        let listener = Arc::new(CollectListener::default());
-
-        brain.run_turn(
-            1,
-            "what is 2+2".into(),
-            vec![],
-            test_config(),
-            &host,
-            &llm,
-            Arc::clone(&listener) as Arc<dyn TurnListener>,
-            Arc::new(AtomicBool::new(false)),
-        );
-
-        let reqs = llm.requests.lock().unwrap();
-        assert_eq!(reqs.len(), 2);
-        assert!(reqs[0]
-            .system
-            .as_deref()
-            .is_some_and(|s| s.starts_with(crate::router::ROUTER_MARKER)));
-        assert!(reqs[0].tools.is_empty());
-        assert_eq!(reqs[0].temperature, 0.0);
-        assert_eq!(reqs[0].max_tokens, crate::router::MAX_ROUTER_TOKENS);
-        assert_eq!(reqs[0].thinking_tokens, 0);
+        super::tools::add_offered_tools(&ctx, &mut state, &["small_widget", "huge_widget"]);
+        let names: Vec<&str> = state.offered.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, vec!["search_tools", "small_widget"]);
     }
 
     #[test]

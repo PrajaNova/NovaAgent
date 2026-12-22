@@ -518,7 +518,7 @@ impl TurnListener for TracingListener {
             TurnEvent::ReplyTainted => {
                 self.rec.tainted.store(true, Ordering::Release);
             }
-            TurnEvent::Status { .. } | TurnEvent::Routed { .. } | TurnEvent::Done => {}
+            TurnEvent::Status { .. } | TurnEvent::Done => {}
         }
         self.inner.on_event(event);
     }
@@ -773,9 +773,6 @@ mod tests {
         let events = vec![
             TurnEvent::Status {
                 text: "working".into(),
-            },
-            TurnEvent::Routed {
-                thinking: "chat".into(),
             },
             TurnEvent::TextDelta { text: "ok ".into() },
             TurnEvent::ReplyTainted,

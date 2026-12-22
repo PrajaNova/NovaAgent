@@ -553,7 +553,6 @@ class ChatViewModelTest {
             vm.onQueryChange("play arjit"); vm.onSubmit(); runCurrent()
             val chatId = vm.state.value.chatId!!
 
-            events.send(TurnEvent.Routed("route: youtube"))
             events.send(TurnEvent.TextDelta("Playing."))
             events.send(TurnEvent.Done)
             runCurrent()
@@ -567,12 +566,11 @@ class ChatViewModelTest {
             for (i in 0 until 200) {
                 runCurrent()
                 saved = kotlinx.coroutines.withContext(Dispatchers.IO) { store.messages(chatId) }
-                if (saved.size >= 2 && saved[0].thinking != null) break
+                if (saved.size >= 2) break
                 Thread.sleep(5)
             }
             assertEquals(2, saved.size)
             assertEquals("play arjit", saved[0].text)
-            assertEquals("route: youtube", saved[0].thinking)
             assertEquals("Playing.", saved[1].text)
         } finally {
             vmStore.clear()

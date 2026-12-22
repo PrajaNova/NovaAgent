@@ -1,6 +1,5 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
 
 use nova_ports::{LlmEngine, PhoneHost, TokenSink, TurnListener};
 use nova_types::{
@@ -8,20 +7,17 @@ use nova_types::{
 };
 
 use crate::prompts;
-use crate::router;
 use crate::think_filter::ThinkFilter;
 use crate::tool_call_parser::ToolCallFilter;
 
 use super::history::{clean, estimated_prompt_tokens, fit, recent, refit_turns};
 use super::taint::{is_history_tainted, sanitize_markup};
-use super::tools::{
-    fallback_tools, handle_tool_call, join_tool_names, parse_and_trace_call, route_tools,
-};
+use super::tools::{fallback_tools, handle_tool_call, join_tool_names, parse_and_trace_call};
 use super::{
-    CollectSink, GenOutput, Known, TurnBrain, TurnConfig, TurnCtx, TurnState, CUT_SHORT,
-    DOWNLOAD_MESSAGE, GENERATION_FAILED, HISTORY_TURNS, LOADING, LOAD_FAILED, MAX_FACTS_CHARS,
-    NOT_MODEL_OUTPUT, NO_ANSWER, OUT_OF_MEMORY, QWEN_MODEL_ID, SMALL_CONTEXT,
-    TOOL_CALL_MAX_TEMPERATURE, TOOL_PARSE_REPAIR_HINT, TOO_LONG, TOO_LONG_CHAT,
+    GenOutput, Known, TurnBrain, TurnConfig, TurnCtx, TurnState, CUT_SHORT, DOWNLOAD_MESSAGE,
+    GENERATION_FAILED, HISTORY_TURNS, LOADING, LOAD_FAILED, MAX_FACTS_CHARS, NOT_MODEL_OUTPUT,
+    NO_ANSWER, OUT_OF_MEMORY, QWEN_MODEL_ID, SMALL_CONTEXT, TOOL_CALL_MAX_TEMPERATURE,
+    TOOL_PARSE_REPAIR_HINT, TOO_LONG, TOO_LONG_CHAT,
 };
 
 impl TurnBrain {
@@ -99,12 +95,6 @@ impl TurnBrain {
         if cancel.load(Ordering::Acquire) {
             return;
         }
-        let router_req = router::request(
-            &config.skills,
-            config.front_app.as_deref(),
-            &history,
-            &input,
-        );
         let input_only_tokens = estimated_prompt_tokens(&LlmRequest {
             system: None,
             history: Vec::new(),
@@ -125,74 +115,18 @@ impl TurnBrain {
             });
             return;
         }
-        if !llm.is_ready() {
-            listener.on_event(TurnEvent::Status {
-                text: LOADING.to_string(),
-            });
-        }
-        let router_start = Instant::now();
-        let router_sink = Arc::new(CollectSink::default());
-        let router_res = llm.generate(router_req, Arc::clone(&router_sink) as Arc<dyn TokenSink>);
-        let router_ms = router_start.elapsed().as_millis();
-        if cancel.load(Ordering::Acquire) {
-            return;
-        }
-        let raw_route = router_sink.take();
-        let raw_trimmed = raw_route.trim().to_string();
-        let route = match &router_res {
-            Ok(()) => {
-                let apps = host.apps();
-                router::parse(&raw_route, &config.skills, &apps)
-                    .map(|r| router::apply_named_app(r, &input, &config.skills, &apps))
-            }
-            Err(err) => {
-                host.trace(format!("turn={turn_id} router_err={err:?}"));
-                None
-            }
-        };
-        let route_label = match &route {
-            Some(r) => r
-                .targets
-                .iter()
-                .map(router::Target::to_wire)
-                .collect::<Vec<_>>()
-                .join(","),
-            None => "fallback".to_string(),
-        };
-        host.trace(format!(
-            "turn={turn_id} route={route_label} router_ms={router_ms}"
-        ));
-        if router_res.is_ok() && !raw_trimmed.is_empty() {
-            listener.on_event(TurnEvent::Routed {
-                thinking: raw_trimmed,
-            });
-        }
 
-        let (active_skills, offered) = match &route {
-            Some(r) => route_tools(r, &now, window, &known, &config),
-            None => (
-                Vec::new(),
-                fallback_tools(&now, window, &known, &config, false),
-            ),
-        };
+        let active_skills = Vec::new();
+        let offered = fallback_tools(&now, window, &known, &config);
 
         let model_id = host.model_id();
         if cancel.load(Ordering::Acquire) {
             return;
         }
-        if active_skills.is_empty() {
-            host.trace(format!(
-                "turn={turn_id} model={model_id} tools={}",
-                join_tool_names(&offered)
-            ));
-        } else {
-            let ids: Vec<&str> = active_skills.iter().map(|s| s.id.as_str()).collect();
-            host.trace(format!(
-                "turn={turn_id} model={model_id} auto-skill={} tools={}",
-                ids.join(","),
-                join_tool_names(&offered)
-            ));
-        }
+        host.trace(format!(
+            "turn={turn_id} model={model_id} tools={}",
+            join_tool_names(&offered)
+        ));
 
         let holds_attachment = history.iter().any(|t| !t.from_user && t.from_file);
         let mut state = TurnState {

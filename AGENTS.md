@@ -25,6 +25,7 @@ The app was called Draco before. The designs still say "Draco": always write "No
 - Only one agent uses the phone (Galaxy S22 Ultra) at a time. Tell the owner before and after.
 
 ## Owner decisions
+- **No router** (2026-12-22): the model finds tools with `search_tools` (read-only, runs without asking); there is no routing step. `search_tools` lives in `nova-policy` like every other tool.
 - **The runtime is llama.cpp in the Rust core** (2026-12-22, `docs/superpowers/specs/2026-12-22-layered-core-llamacpp-design.md`): LiteRT-LM is removed; layers and rules are those in the spec; vision is paused until an mmproj adapter exists.
 - **The brain runs on the phone.** One exception (2026-12-19, `docs/features/28-hosted-models.md`): one hosted model (Claude with the user's own key, or an OpenAI-compatible server), off by default, typed chat only. It runs the same tool loop under the same `nova-policy` rules; never an outside agent runner.
 - **MCP server tools** (2026-12-19, `docs/features/29-mcp-servers.md`) always ask first and taint the turn.

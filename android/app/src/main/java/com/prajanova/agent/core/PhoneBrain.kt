@@ -296,7 +296,6 @@ private fun FfiChatTurn.toKt(): ChatTurn = ChatTurn(fromUser, text, tainted, fro
 
 private fun FfiTurnEvent.toKt(): TurnEvent = when (this) {
     is FfiTurnEvent.Status -> TurnEvent.Status(text)
-    is FfiTurnEvent.Routed -> TurnEvent.Routed(thinking)
     is FfiTurnEvent.TextDelta -> TurnEvent.TextDelta(text)
     is FfiTurnEvent.ReplyTainted -> TurnEvent.ReplyTainted
     is FfiTurnEvent.Done -> TurnEvent.Done

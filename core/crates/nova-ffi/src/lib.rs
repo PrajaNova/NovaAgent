@@ -611,30 +611,19 @@ impl Core {
         nova_brain::skills::index(&sk)
     }
 
-    pub fn route(
+    pub fn search_tools(
         &self,
-        input: String,
+        query: String,
+        specs: Vec<ToolSpec>,
         skills: Vec<Skill>,
-        apps: Vec<AppSearchItem>,
-        slot: Arc<ModelSlot>,
-    ) -> Option<Vec<String>> {
-        use nova_ports::LlmEngine;
+    ) -> Vec<String> {
+        let sp: Vec<nova_types::ToolSpec> = specs.into_iter().map(Into::into).collect();
         let sk: Vec<nova_types::Skill> = skills.into_iter().map(Into::into).collect();
-        let app_items: Vec<nova_types::AppSearchItem> = apps.into_iter().map(Into::into).collect();
-        let req = nova_brain::router::request(&sk, None, &[], &input);
-        let cancel = Arc::new(AtomicBool::new(false));
-        let llm = nova_brain::llm::SlotLlmEngine::new(Arc::clone(&slot.inner), cancel);
-        llm.await_switch();
-        if !llm.is_available() {
-            return None;
-        }
-        let sink = Arc::new(nova_brain::turn::CollectSink::default());
-        llm.generate(req, Arc::clone(&sink) as Arc<dyn nova_ports::TokenSink>)
-            .ok()?;
-        let raw = sink.take();
-        nova_brain::router::parse(&raw, &sk, &app_items)
-            .map(|r| nova_brain::router::apply_named_app(r, &input, &sk, &app_items))
-            .map(|r| r.targets.into_iter().map(|t| t.to_wire()).collect())
+        nova_brain::search_tools::search(&query, &sp, &sk)
+            .hits
+            .into_iter()
+            .map(|h| h.name)
+            .collect()
     }
 }
 
@@ -937,9 +926,6 @@ pub enum TurnEvent {
     Status {
         text: String,
     },
-    Routed {
-        thinking: String,
-    },
     TextDelta {
         text: String,
     },
@@ -956,7 +942,6 @@ impl From<nova_types::TurnEvent> for TurnEvent {
     fn from(v: nova_types::TurnEvent) -> Self {
         match v {
             nova_types::TurnEvent::Status { text } => Self::Status { text },
-            nova_types::TurnEvent::Routed { thinking } => Self::Routed { thinking },
             nova_types::TurnEvent::TextDelta { text } => Self::TextDelta { text },
             nova_types::TurnEvent::ReplyTainted => Self::ReplyTainted,
             nova_types::TurnEvent::Done => Self::Done,

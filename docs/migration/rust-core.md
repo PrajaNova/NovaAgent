@@ -96,7 +96,7 @@ UI (Compose / SwiftUI)
 | `nova-types` | Plain data: `ToolSpec`, `ToolCall`, `Risk`, `ParamSpec`, `LlmTurn`, `LlmRequest`, error enums | `serde` | Any I/O |
 | `nova-policy` | Decide "run, ask first, or refuse" for a tool call or a screen tap. Holds the one rule table and the taint rules. | `nova-types` | Any I/O, any async |
 | `nova-ports` | Interfaces (traits) only: `ModelRuntime`, `ChatFormat`, `ModelSource`, `ToolHost`, `Store`, `TurnListener` | `nova-types` | Logic or I/O |
-| `nova-brain` | Turn loop, router, prompts, tool-call parsing, think filter, local parser, tool registry, skills, memory facts, model slot, memory gate | `nova-types`, `nova-policy`, `nova-ports` (nothing else in the workspace) | OS APIs, adapters, `nova-net`, `nova-store` |
+| `nova-brain` | Turn loop, `search_tools`, prompts, tool-call parsing, think filter, local parser, tool registry, skills, memory facts, model slot, memory gate | `nova-types`, `nova-policy`, `nova-ports` (nothing else in the workspace) | OS APIs, adapters, `nova-net`, `nova-store` |
 | `runtime-llamacpp` | On-device llama.cpp adapter implementing `ModelRuntime` (pinned at `8fc9d4a`, OpenCL/KleidiAI) | `nova-types`, `nova-ports`, our own thin llama.cpp C-API binding (`cmake`, `bindgen` as build tools; spike results 2026-12-22) | `nova-brain` or another adapter |
 | `runtime-hosted` | Hosted model adapter (Claude / OpenAI-compatible) implementing `ModelRuntime` | `nova-types`, `nova-ports`, HTTP libs | `nova-brain` or another adapter |
 | `runtime-fake` | Test double implementing `ModelRuntime` | `nova-types`, `nova-ports` | `nova-brain` or another adapter |

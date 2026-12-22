@@ -48,14 +48,11 @@ class TaskWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
                     task.request,
                     LocalDateTime.now(),
                     route = { req ->
-                        withContext(Dispatchers.IO) {
-                            CoreHolder.route(
-                                req,
-                                AppGraph.skills.skills,
-                                AppGraph.appRepository.apps.value,
-                                AppGraph.modelSlot.rustSlot,
-                            ).orEmpty()
-                        }
+                        CoreHolder.searchTools(
+                            req,
+                            AppGraph.toolRegistry.specs,
+                            AppGraph.skills.skills,
+                        )
                     },
                 )
             } ?: TOO_SLOW
@@ -158,12 +155,12 @@ internal fun readsFor(request: String, routes: List<String> = emptyList()): List
     val ids = routes.map { it.lowercase() }.toSet()
     val range = listOf("tomorrow", "week").firstOrNull { Regex("\\b$it\\b", RegexOption.IGNORE_CASE).containsMatchIn(request) } ?: "today"
     return buildList {
-        if (briefing || "calendar" in ids) add(ToolCall(ReadCalendar.spec.name, mapOf("range" to range)))
-        if (briefing || "notes" in ids) add(ToolCall(ListNotes.spec.name, emptyMap()))
-        if (briefing || "gmail" in ids || "messaging" in ids || "whatsapp" in ids || MAIL.containsMatchIn(request)) {
+        if (briefing || "calendar" in ids || "read_calendar" in ids) add(ToolCall(ReadCalendar.spec.name, mapOf("range" to range)))
+        if (briefing || "notes" in ids || "list_notes" in ids) add(ToolCall(ListNotes.spec.name, emptyMap()))
+        if (briefing || "gmail" in ids || "messaging" in ids || "whatsapp" in ids || "read_notifications" in ids || MAIL.containsMatchIn(request)) {
             add(ToolCall(ReadNotifications.spec.name, emptyMap()))
         }
-        if (briefing || "device" in ids) add(ToolCall(DeviceInfoTool.spec.name, emptyMap()))
-        if ("web" in ids || "research" in ids) add(ToolCall(WebSearch.spec.name, mapOf("query" to request)))
+        if (briefing || "device" in ids || "device_info" in ids) add(ToolCall(DeviceInfoTool.spec.name, emptyMap()))
+        if ("web" in ids || "research" in ids || "web_search" in ids) add(ToolCall(WebSearch.spec.name, mapOf("query" to request)))
     }
 }

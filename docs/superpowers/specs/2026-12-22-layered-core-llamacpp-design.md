@@ -34,7 +34,7 @@ Diagrams: https://claude.ai/artifact/MAwAeyNL8ZGkCPhknrJrqM
 ```
 UI (Compose / SwiftUI)
   -> nova-ffi            composition root: picks adapters by Cargo feature, no logic
-     -> nova-brain       turn loop, router, prompts, model slot, memory gate
+     -> nova-brain       turn loop, search_tools, prompts, model slot, memory gate
         -> nova-policy   the only run / ask / refuse rules (not swappable)
         -> nova-ports    traits only
      adapters (each its own crate, implements one port):

@@ -226,7 +226,12 @@ mod tests {
         let uncovered: Vec<String> = all_specs()
             .into_iter()
             .map(|s| s.name)
-            .filter(|n| !matches!(n.as_str(), "screen_confirm" | "skill_read" | "use_app"))
+            .filter(|n| {
+                !matches!(
+                    n.as_str(),
+                    "screen_confirm" | "search_tools" | "skill_read" | "use_app"
+                )
+            })
             .filter(|n| !covered.contains(n.as_str()))
             .collect();
         assert!(uncovered.is_empty(), "uncovered tools: {uncovered:?}");

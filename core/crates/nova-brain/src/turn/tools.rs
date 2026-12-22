@@ -9,7 +9,7 @@ use nova_types::{
 use regex::Regex;
 
 use crate::prompts;
-use crate::router;
+use crate::search_tools;
 use crate::skills;
 use crate::tool_registry;
 use crate::when_args;
@@ -183,6 +183,27 @@ fn execute_validated_call(
     if ctx.cancel.load(Ordering::Acquire) {
         return None;
     }
+    if call.tool == "search_tools" {
+        check_permission(ctx, state, call)?;
+        let query = call.args.get("query").map(String::as_str).unwrap_or("");
+        let res = search_tools::search(query, &ctx.config.specs, &ctx.config.skills);
+        state.ran_tool = true;
+        let found_names: Vec<&str> = res
+            .hits
+            .iter()
+            .flat_map(|h| h.tools.iter().map(String::as_str))
+            .collect();
+        add_offered_tools(ctx, state, &found_names);
+        ctx.host.trace(format!(
+            "turn={} search_tools={:?} tools={}",
+            ctx.turn_id,
+            query,
+            join_tool_names(&state.offered)
+        ));
+        state.fallback_text = Some(res.text.clone());
+        return Some(res.text);
+    }
+
     let confirm = check_permission(ctx, state, call)?;
     let normalized = tool_registry::normalize(&ctx.config.specs, call);
     let r = ctx.host.run_step(ctx.turn_id, normalized, confirm);
@@ -347,28 +368,29 @@ fn has_bubble_front_app(config: &TurnConfig) -> bool {
             .is_some_and(|s| !s.trim().is_empty())
 }
 
+const MAX_INITIAL_TOOLS: usize = 4;
+
 pub(super) fn fallback_tools(
     now: &str,
     window: i32,
     known: &Known,
     config: &TurnConfig,
-    include_schedule: bool,
 ) -> Vec<ToolSpec> {
-    let mut names: Vec<&str> = Vec::new();
-    if include_schedule {
-        names.push("schedule_task");
-    }
+    let mut names: Vec<&str> = vec!["search_tools"];
     if has_bubble_front_app(config) {
         names.push("use_app");
     }
     names.push("open_app");
-    names.push("web_search");
+    if !has_bubble_front_app(config) || config.skills.is_empty() {
+        names.push("web_search");
+    }
     if !config.skills.is_empty() {
         names.push("skill_read");
     }
     let mut specs: Vec<ToolSpec> = names
         .into_iter()
         .filter_map(|name| config.specs.iter().find(|s| s.name == name).cloned())
+        .take(MAX_INITIAL_TOOLS)
         .collect();
     while !specs.is_empty() && !fits_with(now, &specs, &[], window, known, config) {
         specs.pop();
@@ -440,70 +462,27 @@ pub(super) fn with_skill_tools(
     specs
 }
 
-pub(super) fn route_tools(
-    route: &router::Route,
-    now: &str,
-    window: i32,
-    known: &Known,
-    config: &TurnConfig,
-) -> (Vec<Skill>, Vec<ToolSpec>) {
-    let mut active_skills: Vec<Skill> = Vec::new();
-    let mut names: Vec<&str> = Vec::new();
-    fn push_unique<'a>(names: &mut Vec<&'a str>, name: &'a str) {
-        if !names.contains(&name) {
-            names.push(name);
-        }
-    }
-
-    if has_bubble_front_app(config)
-        && route
-            .targets
-            .iter()
-            .any(|t| matches!(t, router::Target::Skill(_) | router::Target::App(_)))
-    {
-        push_unique(&mut names, "use_app");
-    }
-
-    for target in &route.targets {
-        match target {
-            router::Target::Skill(id) => {
-                let Some(skill) = config.skills.iter().find(|s| s.id == *id) else {
-                    continue;
-                };
-                if !active_skills.iter().any(|s| s.id == *id) {
-                    active_skills.push(skill.clone());
-                }
-                for t in &skill.tools {
-                    push_unique(&mut names, t);
-                }
-            }
-            router::Target::App(_) => {
-                push_unique(&mut names, "open_app");
-            }
-            router::Target::Schedule => {
-                push_unique(&mut names, "schedule_task");
-            }
-            router::Target::Chat => {}
-        }
-    }
-
-    if !active_skills.is_empty() {
-        push_unique(&mut names, "use_app");
-        push_unique(&mut names, "open_app");
-    }
-
-    let mut offered = Vec::new();
+pub(super) fn add_offered_tools(ctx: &TurnCtx<'_>, state: &mut TurnState, names: &[&str]) {
     for name in names {
-        let Some(spec) = config.specs.iter().find(|s| s.name == name) else {
+        if state.offered.iter().any(|s| s.name == *name) {
+            continue;
+        }
+        let Some(spec) = ctx.config.specs.iter().find(|s| s.name == *name) else {
             continue;
         };
-        let mut candidate = offered.clone();
+        let mut candidate = state.offered.clone();
         candidate.push(spec.clone());
-        if fits_with(now, &candidate, &active_skills, window, known, config) {
-            offered = candidate;
+        if fits_with(
+            ctx.now,
+            &candidate,
+            &state.active_skills,
+            ctx.window,
+            ctx.known,
+            ctx.config,
+        ) {
+            state.offered = candidate;
         }
     }
-    (active_skills, offered)
 }
 
 pub(super) fn result_limit(tool: &str, context_tokens: i32) -> usize {

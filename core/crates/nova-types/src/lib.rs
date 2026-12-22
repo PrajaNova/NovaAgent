@@ -216,9 +216,6 @@ pub enum TurnEvent {
     Status {
         text: String,
     },
-    Routed {
-        thinking: String,
-    },
     TextDelta {
         text: String,
     },
