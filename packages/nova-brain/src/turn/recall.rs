@@ -95,20 +95,18 @@ pub(super) fn asks_to_summarize(input: &str) -> bool {
         .is_match(input)
 }
 
-pub(super) fn asks_for_unread(input: &str) -> bool {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"(?i)\b(unread|new messages?)\b").unwrap())
-        .is_match(input)
-}
-
 pub(super) fn whatsapp_retry_hint(input: &str) -> &'static str {
     if asks_to_summarize(input) {
         "Call whatsapp with action summarize now."
-    } else if asks_for_unread(input) {
-        "Call whatsapp with action unread now."
     } else {
         WHATSAPP_FOLLOW_UP_RETRY_HINT
     }
+}
+
+/// Any `notifications` call is recall-eligible, so "send 2" after a `suggest`
+/// still has the tool, whatever app the chat was in.
+pub(super) fn is_notifications_call(call: &ToolCall) -> bool {
+    call.tool == "notifications"
 }
 
 pub(super) fn is_youtube_call(call: &ToolCall) -> bool {
@@ -219,6 +217,21 @@ mod tests {
             turn(LlmRole::User, "Mom: lunch?", Some("notifications")),
         ];
         assert_eq!(recall_tools(&ex), &["notifications"]);
+    }
+
+    #[test]
+    fn unread_question_gets_generic_whatsapp_hint() {
+        assert_eq!(
+            whatsapp_retry_hint("any unread messages?"),
+            WHATSAPP_FOLLOW_UP_RETRY_HINT
+        );
+        assert!(!whatsapp_retry_hint("any unread messages?").contains("unread now"));
+    }
+
+    #[test]
+    fn notifications_calls_are_recall_eligible() {
+        assert!(is_notifications_call(&call("notifications", &[])));
+        assert!(!is_notifications_call(&call("whatsapp", &[])));
     }
 
     #[test]

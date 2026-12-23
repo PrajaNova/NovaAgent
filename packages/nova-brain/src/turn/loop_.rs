@@ -15,7 +15,7 @@ use crate::tool_call_parser::ToolCallFilter;
 use super::claims::{asks_for_action, asks_to_send, claims_sent, is_refusal, NOT_SENT};
 use super::history::{clean, estimated_prompt_tokens, fit, recent, refit_turns};
 use super::recall::{
-    asks_for_unread, asks_to_summarize, insert_into, is_fresh, is_recall_follow_up,
+    asks_to_summarize, insert_into, is_fresh, is_notifications_call, is_recall_follow_up,
     is_whatsapp_call, is_youtube_call, recall_tools, trim_whatsapp_results, whatsapp_retry_hint,
     Remembered,
 };
@@ -288,12 +288,19 @@ impl TurnBrain {
                 }
                 let has_whatsapp = state.completed.iter().any(|(c, r)| is_whatsapp_call(c, r));
                 let has_youtube = state.completed.iter().any(|(c, _)| is_youtube_call(c));
+                let has_notifications = state
+                    .completed
+                    .iter()
+                    .any(|(c, _)| is_notifications_call(c));
                 let has_other = state.completed.iter().any(|(c, r)| {
-                    !is_whatsapp_call(c, r) && !is_youtube_call(c) && !is_helper(&c.tool)
+                    !is_whatsapp_call(c, r)
+                        && !is_youtube_call(c)
+                        && !is_notifications_call(c)
+                        && !is_helper(&c.tool)
                 });
                 let next_recall = if fake_claim {
                     kept_recall
-                } else if (has_whatsapp || has_youtube) && !has_other {
+                } else if (has_whatsapp || has_youtube || has_notifications) && !has_other {
                     Some(Remembered {
                         user_text: input.clone(),
                         reply_text: state.reply.clone(),
@@ -609,14 +616,12 @@ fn finish_no_call(
                 ctx.recall_used && is_recall_follow_up(ctx.recall_youtube, ctx.input);
             let summarize_request =
                 ctx.recall_used && !ctx.recall_youtube && asks_to_summarize(ctx.input);
-            let unread_request =
-                ctx.recall_used && !ctx.recall_youtube && asks_for_unread(ctx.input);
             let hint = if let Some(tool) = search_retry_tool(ctx, state) {
                 found_tool_retry_hint(tool)
             } else if ctx.recall_youtube && follow_up_retry {
                 YOUTUBE_FOLLOW_UP_RETRY_HINT.to_string()
             } else if ctx.recall_whatsapp
-                && (summarize_request || unread_request || (!action_request && follow_up_retry))
+                && (summarize_request || (!action_request && follow_up_retry))
             {
                 whatsapp_retry_hint(ctx.input).to_string()
             } else {

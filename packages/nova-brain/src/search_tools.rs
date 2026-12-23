@@ -70,14 +70,7 @@ const KEYWORDS: &[(&str, &[&str])] = &[
     ("youtube", &["youtube", "video", "watch", "pause", "back"]),
     (
         "whatsapp",
-        &[
-            "whatsapp",
-            "message",
-            "reply",
-            "unread",
-            "chat",
-            "summarize",
-        ],
+        &["whatsapp", "message", "reply", "chat", "summarize"],
     ),
     (
         "skill_read",
@@ -470,14 +463,7 @@ mod tests {
         let wa_names: Vec<&str> = wa.hits.iter().map(|h| h.name.as_str()).collect();
         assert!(wa.hits.len() <= MAX_HITS);
         assert!(wa_names.contains(&"whatsapp"), "{wa_names:?}");
-        for kw in [
-            "whatsapp",
-            "message",
-            "reply",
-            "unread",
-            "chat",
-            "summarize",
-        ] {
+        for kw in ["whatsapp", "message", "reply", "chat", "summarize"] {
             let res = search(kw, &specs, &skills, &[]);
             let names: Vec<&str> = res.hits.iter().map(|h| h.name.as_str()).collect();
             assert!(
@@ -644,7 +630,13 @@ mod tests {
     fn notification_queries_find_notifications_tool() {
         let specs = all_specs();
         let skills = shipped_skills();
-        for q in ["missed", "notifications", "suggest a reply", "inbox"] {
+        for q in [
+            "missed",
+            "notifications",
+            "suggest a reply",
+            "inbox",
+            "unread",
+        ] {
             let res = search(q, &specs, &skills, &[]);
             let names: Vec<&str> = res.hits.iter().map(|h| h.name.as_str()).collect();
             assert!(

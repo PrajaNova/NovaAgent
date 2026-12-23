@@ -3067,6 +3067,51 @@ mod tests {
         );
     }
 
+    #[test]
+    fn suggest_on_messages_chat_keeps_notifications_for_send_n() {
+        let brain = TurnBrain::new();
+        let host = FakeHost::new(vec![ToolResult {
+            text: "Chat: Mom (Messages), reply id 3\nMom: lunch?".into(),
+            is_error: false,
+            ..Default::default()
+        }]);
+        let options = "1. Sure, when? 2. Not today.";
+        let llm1 = ScriptedLlm::new(vec![
+            Ok(vec![tc(
+                "notifications",
+                r#"{"action":"suggest","who":"Mom"}"#,
+            )]),
+            Ok(vec![options.into()]),
+        ]);
+        brain.run_turn(
+            1,
+            "suggest something for Mom".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm1,
+            Arc::new(CollectListener::default()),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let llm2 = ScriptedLlm::new(vec![Ok(vec!["Sending.".into()])]);
+        brain.run_turn(
+            2,
+            "send 2".into(),
+            vec![
+                chat_turn(true, "suggest something for Mom"),
+                chat_turn(false, options),
+            ],
+            test_config(),
+            &host,
+            &llm2,
+            Arc::new(CollectListener::default()),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let reqs = llm2.requests.lock().unwrap();
+        let tools: Vec<&str> = reqs[0].tools.iter().map(|t| t.name.as_str()).collect();
+        assert!(tools.contains(&"notifications"), "{tools:?}");
+    }
+
     fn run_notifications(
         script: Vec<Result<Vec<String>, LlmError>>,
         result: ToolResult,

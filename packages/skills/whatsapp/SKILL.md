@@ -7,5 +7,6 @@ tools: whatsapp, notifications, open_app
 2. Leave `contact` empty for the chat open on screen or the last chat used. Pass a name or phone number for a specific chat.
 3. For `send` and `reply`, the user confirms first. Never say a message was sent unless the tool result says so.
 4. For `summarize`, use `action: summarize` (not `read`).
-5. To just open the app, call open_app with name WhatsApp.
+5. For new or missed messages across apps, call notifications: action `read` with `who` WhatsApp. To reply to one, use action `reply` with the `id` from `read` and `text` = the user's exact words (leave `text` out if they have not said it). For "suggest something", call action `suggest`, list the 2 or 3 options, then on "send N" call `reply` with that option's text and the id from `suggest`.
+6. To just open the app, call open_app with name WhatsApp.
 Never tap Call, Pay, Delete or Archive.

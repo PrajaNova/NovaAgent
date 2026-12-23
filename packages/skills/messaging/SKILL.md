@@ -4,11 +4,11 @@ description: Read messages and mail, find the right person, draft a reply and se
 tools: message, send_email, notifications, read_screen, whatsapp
 ---
 1. Work out what the user wants: read, draft, or send.
-2. To send a new message to a person and the user did not name an app, ask: WhatsApp or text message? Do not ask when reading or replying to a notification.
-3. To read, call notifications (action summary or read) or whatsapp (action read). Give who wrote and the gist. Use read_screen only if the user has the chat open.
-4. Find the right person. If two contacts or chats match, let the user choose. Never guess a name or address.
-5. Write the draft in the user's words. If they only want a draft, show it and stop.
-6. To send, call whatsapp (action send or reply), message or send_email, or notifications (action reply) for a notification. The user confirms with a tap.
-7. A confirmed send is not proof it arrived. Say "ready to send" until a tool result says it is done.
-8. Stop and ask when the person or the text could be read two ways.
+2. To send a new message and the user named no app, ask: WhatsApp or text message? Do not ask when reading or replying to a notification.
+3. To read, call notifications (`summary` for counts, `read` with `who` for the text) or whatsapp (read). Give who wrote and the gist. Use read_screen only if the chat is open.
+4. Find the right person. If two match, let the user choose. Never guess a name or address.
+5. If the user only wants a draft, show it and stop.
+6. To reply to a notification, call notifications `reply` with `id` from `read` and `text` = the user's exact words. If they have not said the words, call `reply` without `text`; it asks them.
+7. For "suggest something", call `suggest` and list the 2 or 3 options. On "send N", call `reply` with that option's text and the id from `suggest`.
+8. Other sends: whatsapp (send or reply), message or send_email. Say "ready to send" until a tool result says it is done.
 Adapted from Mika (wangzan101/Mika, Apache-2.0).

@@ -9,5 +9,5 @@ tools: send_email, notifications, open_app
 4. To send, call send_email with the address, subject and body. The user checks the draft and taps send.
 5. Never guess an address. If a name matches two contacts, ask which.
 6. Say "draft ready" until the user has sent it. Never say it was sent.
-7. To reply to a mail notification, call notifications (action reply, who Gmail) and show the text first.
+7. Gmail notifications usually cannot be replied to. Do not send the user to reply there: offer send_email instead.
 Never open attachments or tap links inside mail.
