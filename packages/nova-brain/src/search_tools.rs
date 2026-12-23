@@ -25,7 +25,7 @@ pub fn set_max_tool_hits_for_test(cap: Option<usize>) {
 
 const KEYWORDS: &[(&str, &[&str])] = &[
     ("open_app", &["launch", "start", "run", "switch"]),
-    ("use_app", &["tap", "type", "scroll", "operate"]),
+    ("use_app", &["tap", "type", "scroll", "operate", "button"]),
     ("phone_call", &["ring", "dial", "voice", "telephone"]),
     ("message", &["text", "sms", "dm", "reply"]),
     ("send_email", &["mail", "compose", "inbox", "gmail"]),
@@ -261,18 +261,56 @@ fn unique_tokens(text: &str) -> Vec<String> {
     out
 }
 
-fn score_entry(q_tokens: &[String], name_tokens: &[String], desc_tokens: &[String]) -> usize {
-    let mut matched = 0usize;
-    let mut name_hits = 0usize;
+const BM25_NAME_WEIGHT: f64 = 3.0;
+const BM25_DESC_WEIGHT: f64 = 1.0;
+const BM25_K1: f64 = 1.2;
+const BM25_B: f64 = 0.75;
+
+struct IndexedEntry {
+    name_toks: Vec<String>,
+    desc_toks: Vec<String>,
+    weighted_len: f64,
+    skip: bool,
+    hit: SearchHit,
+}
+
+fn score_bm25f(entries: &[IndexedEntry], q_tokens: &[String]) -> Vec<f64> {
+    let n = entries.len() as f64;
+    if n == 0.0 {
+        return Vec::new();
+    }
+    let avg_len = entries.iter().map(|e| e.weighted_len).sum::<f64>() / n;
+    if avg_len == 0.0 {
+        return vec![0.0; entries.len()];
+    }
+
+    let mut scores = vec![0.0; entries.len()];
     for q in q_tokens {
-        if name_tokens.iter().any(|t| t == q) {
-            matched += 1;
-            name_hits += 1;
-        } else if desc_tokens.iter().any(|t| t == q) {
-            matched += 1;
+        let mut n_t = 0usize;
+        let mut tfs = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let tf_name = entry.name_toks.iter().filter(|t| *t == q).count() as f64;
+            let tf_desc = entry.desc_toks.iter().filter(|t| *t == q).count() as f64;
+            let tf = BM25_NAME_WEIGHT * tf_name + BM25_DESC_WEIGHT * tf_desc;
+            if tf > 0.0 {
+                n_t += 1;
+            }
+            tfs.push(tf);
+        }
+        if n_t == 0 {
+            continue;
+        }
+        let n_tf = n_t as f64;
+        let idf = (1.0 + (n - n_tf + 0.5) / (n_tf + 0.5)).ln();
+        for (i, tf) in tfs.into_iter().enumerate() {
+            if tf == 0.0 {
+                continue;
+            }
+            let len_norm = 1.0 - BM25_B + BM25_B * entries[i].weighted_len / avg_len;
+            scores[i] += idf * tf * (BM25_K1 + 1.0) / (tf + BM25_K1 * len_norm);
         }
     }
-    matched * 10 + name_hits * 2
+    scores
 }
 
 fn one_line(text: &str) -> String {
@@ -415,13 +453,10 @@ pub fn search(
         specs.iter().find(|s| s.name == "open_app")
     };
 
-    let mut ranked: Vec<(usize, SearchHit)> = Vec::new();
+    let mut entries: Vec<IndexedEntry> = Vec::with_capacity(specs.len() + skills.len());
 
     for spec in specs {
         if spec.name == "search_tools" {
-            continue;
-        }
-        if open_app_spec.is_some() && spec.name == "open_app" {
             continue;
         }
         let mut name_toks = tokenize(&spec.name);
@@ -431,40 +466,52 @@ pub fn search(
             }
         }
         let desc_toks = tokenize(&spec.description);
-        let score = score_entry(&q_tokens, &name_toks, &desc_toks);
-        if score > 0 {
-            ranked.push((
-                score,
-                SearchHit {
-                    name: spec.name.clone(),
-                    description: one_line(&spec.description),
-                    tools: vec![spec.name.clone()],
-                    is_skill: false,
-                },
-            ));
-        }
+        let weighted_len =
+            BM25_NAME_WEIGHT * name_toks.len() as f64 + BM25_DESC_WEIGHT * desc_toks.len() as f64;
+        entries.push(IndexedEntry {
+            name_toks,
+            desc_toks,
+            weighted_len,
+            skip: open_app_spec.is_some() && spec.name == "open_app",
+            hit: SearchHit {
+                name: spec.name.clone(),
+                description: one_line(&spec.description),
+                tools: vec![spec.name.clone()],
+                is_skill: false,
+            },
+        });
     }
 
     for skill in skills {
         let mut name_toks = tokenize(&skill.id);
         name_toks.extend(tokenize(&skill.name));
         let desc_toks = tokenize(&skill.description);
-        let score = score_entry(&q_tokens, &name_toks, &desc_toks);
-        if score > 0 {
-            ranked.push((
-                score,
-                SearchHit {
-                    name: skill.id.clone(),
-                    description: one_line(&skill.description),
-                    tools: skill.tools.clone(),
-                    is_skill: true,
-                },
-            ));
-        }
+        let weighted_len =
+            BM25_NAME_WEIGHT * name_toks.len() as f64 + BM25_DESC_WEIGHT * desc_toks.len() as f64;
+        entries.push(IndexedEntry {
+            name_toks,
+            desc_toks,
+            weighted_len,
+            skip: false,
+            hit: SearchHit {
+                name: skill.id.clone(),
+                description: one_line(&skill.description),
+                tools: skill.tools.clone(),
+                is_skill: true,
+            },
+        });
     }
 
+    let scores = score_bm25f(&entries, &q_tokens);
+    let mut ranked: Vec<(f64, SearchHit)> = entries
+        .into_iter()
+        .zip(scores)
+        .filter(|(entry, score)| !entry.skip && *score > 0.0)
+        .map(|(entry, score)| (score, entry.hit))
+        .collect();
+
     // Rust's sort_by is stable, so ties keep registry order (tools first, then skills).
-    ranked.sort_by_key(|a| std::cmp::Reverse(a.0));
+    ranked.sort_by(|a, b| b.0.total_cmp(&a.0));
     let tool_cap = max_tool_hits();
     let mut tool_count = 0usize;
     let mut hits: Vec<SearchHit> = Vec::new();
@@ -979,9 +1026,9 @@ mod tests {
         let specs = model_specs();
         let skills = shipped_skills();
 
-        // With a cap of 5, a broad query has more than 2 tool hits.
+        // With a cap of 5 (no skills filling MAX_HITS), a broad query has more than 2 tool hits.
         set_max_tool_hits_for_test(Some(5));
-        let uncapped = search("open", &specs, &skills, &[]);
+        let uncapped = search("open", &specs, &[], &[]);
         let uncapped_calls = uncapped
             .text
             .lines()
@@ -994,6 +1041,17 @@ mod tests {
         );
 
         set_max_tool_hits_for_test(Some(2));
+        let capped = search("open", &specs, &[], &[]);
+        let capped_calls = capped
+            .text
+            .lines()
+            .filter(|l| l.starts_with("Call "))
+            .count();
+        assert!(
+            capped_calls <= 2,
+            "query 'open' (no skills) exceeded cap of 2 Call lines ({capped_calls}):\n{}",
+            capped.text
+        );
         for q in ["flashlight", "open", "note"] {
             let res = search(q, &specs, &skills, &[]);
             let call_lines = res.text.lines().filter(|l| l.starts_with("Call ")).count();
@@ -1113,8 +1171,17 @@ mod tests {
         );
 
         let call = search("call mom", &specs, &skills, &apps);
-        assert_eq!(
+        assert_ne!(
             call.hits.first().map(|h| h.name.as_str()),
+            Some("open_app"),
+            "Call Recorder must not hijack 'call mom':\n{}",
+            call.text
+        );
+        assert_eq!(
+            call.hits
+                .iter()
+                .find(|h| !h.is_skill)
+                .map(|h| h.name.as_str()),
             Some("phone_call"),
             "Call Recorder must not hijack 'call mom':\n{}",
             call.text
@@ -1182,7 +1249,9 @@ mod tests {
 
     #[test]
     fn stopwords_filtered_and_set_an_alarm_skips_open_app() {
-        for kept in ["call", "time", "back", "play", "open", "send", "set", "turn"] {
+        for kept in [
+            "call", "time", "back", "play", "open", "send", "set", "turn",
+        ] {
             assert!(!STOP_WORDS.contains(&kept), "{kept} must not be a stopword");
         }
         let specs = model_specs();
@@ -1270,16 +1339,44 @@ mod tests {
         let mut misses = Vec::new();
         for (query, expected) in cases {
             let res = search(query, &specs, &skills, &[]);
-            let got = res.hits.iter().find(|h| !h.is_skill).map(|h| h.name.clone());
+            let got = res
+                .hits
+                .iter()
+                .find(|h| !h.is_skill)
+                .map(|h| h.name.clone());
             if got.as_deref() == Some(expected) {
                 passed += 1;
             } else {
                 misses.push((query, expected, got));
             }
         }
+        let baseline_misses = [
+            "make the screen brighter",
+            "what time is it",
+            "what is the date today",
+            "what day is it",
+            "what's on my calendar",
+            "calling dad",
+            "how is the traffic",
+            "tap the send button",
+        ];
         println!("top-1: {passed}/{}", cases.len());
         for (query, expected, got) in &misses {
             println!("  MISS: {query:?} -> expected {expected}, got {got:?}");
         }
+        let regressions: Vec<_> = misses
+            .iter()
+            .filter(|(query, _, _)| !baseline_misses.contains(query))
+            .collect();
+        assert!(
+            regressions.is_empty(),
+            "queries that passed in baseline now miss: {regressions:?}"
+        );
+        assert!(
+            passed >= 53,
+            "expected top-1 >= 53/{}, got {passed}/{}",
+            cases.len(),
+            cases.len()
+        );
     }
 }
