@@ -771,6 +771,35 @@ class BubbleControllerTest {
         assertEquals(1, ends)
     }
 
+    @Test fun closeBubbleKeepsWake() = runTest(main) {
+        val wakeOn = true
+        var serviceStopped = false
+        val voice = testVoice()
+        val session = object : VoiceSession {
+            override fun begin() = Unit
+            override fun end() {
+                if (!wakeOn) serviceStopped = true
+            }
+        }
+        val chat = vm()
+        val b = BubbleController(
+            chat = chat,
+            voiceProvider = { voice },
+            voiceSession = session,
+            scope = backgroundScope,
+            trace = {},
+        )
+        runCurrent()
+
+        b.onBubbleTap(); runCurrent()
+        assertTrue(voice.bubbleConversation.value)
+
+        b.closeBubble(); runCurrent()
+        assertFalse(voice.bubbleConversation.value)
+        assertTrue(wakeOn)
+        assertFalse(serviceStopped)
+    }
+
     @Test fun firstTapWaitsForPackCheck() = runTest(main) {
         val spoken = ArrayList<String>()
         var listenCalls = 0

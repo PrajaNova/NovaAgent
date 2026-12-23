@@ -165,6 +165,11 @@ class NovaAccessibilityService : AccessibilityService() {
             if (Looper.myLooper() == Looper.getMainLooper()) show() else mainHandler.post(show)
         }
 
+        fun showBubbleForWake() {
+            val show = { service?.overlay?.showForWake(); Unit }
+            if (Looper.myLooper() == Looper.getMainLooper()) show() else mainHandler.post(show)
+        }
+
         fun hideBubble() {
             val hide = { service?.overlay?.onHostResumed(); Unit }
             if (Looper.myLooper() == Looper.getMainLooper()) hide() else mainHandler.post(hide)

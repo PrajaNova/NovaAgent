@@ -60,6 +60,7 @@ import com.prajanova.agent.ui.settings.openNotificationListenerSettings
 import com.prajanova.agent.ui.settings.openWriteSettings
 import com.prajanova.agent.ui.design.NovaColors
 import com.prajanova.agent.ui.design.NovaTheme
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import com.prajanova.agent.core.Memory
@@ -342,6 +343,11 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         AppGraph.onAppForeground()
+        lifecycleScope.launch {
+            if (AppGraph.settingsRepository.settings.first().wakeWord) {
+                VoiceService.start(this@MainActivity)
+            }
+        }
     }
 }
 
