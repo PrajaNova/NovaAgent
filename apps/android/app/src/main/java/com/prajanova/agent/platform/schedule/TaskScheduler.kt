@@ -103,6 +103,18 @@ class TaskScheduler(private val context: Context, private val store: TasksStore,
         )
     }
 
+    /** Runs message rule [id] for the notification [noticeId] that fired it. A run already going on isn't started twice. */
+    fun runForMessage(id: Long, noticeId: Int) {
+        WorkManager.getInstance(context).enqueueUniqueWork(
+            "rule_$id",
+            ExistingWorkPolicy.KEEP,
+            OneTimeWorkRequestBuilder<TaskWorker>()
+                .setInputData(workDataOf(TaskWorker.KEY_ID to id, TaskWorker.KEY_NOTICE to noticeId))
+                .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+                .build(),
+        )
+    }
+
     /** Alarms are lost on reboot and force-stop, and a new time zone moves them; safe to call at any time. */
     suspend fun armAll() {
         tasks.first().forEach(::arm)

@@ -49,6 +49,12 @@ class NoticeStore(
     private val entries = ArrayList<Entry>()
     private var nextId = 1
 
+    /** Called after a reply went out through a notification's Reply action (the rules' loop guard listens). */
+    @Volatile var onReplied: (id: Int) -> Unit = {}
+
+    @Synchronized
+    fun idFor(key: String): Int? = entries.firstOrNull { it.key == key }?.view?.id
+
     @Synchronized
     fun add(key: String, pkg: String, app: String, title: String, text: String, postedMs: Long, reply: ((String) -> Boolean)?) {
         val old = entries.indexOfFirst { it.key == key }
@@ -83,7 +89,7 @@ class NoticeStore(
 
     override fun reply(id: Int, text: String): Boolean {
         val send = synchronized(this) { entries.firstOrNull { it.view.id == id }?.reply } ?: return false
-        return send(text)
+        return send(text).also { if (it) onReplied(id) }
     }
 
     companion object {

@@ -126,7 +126,15 @@ object AppGraph {
     val notices: NoticeStore by lazy {
         NoticeStore(enabled = {
             androidx.core.app.NotificationManagerCompat.getEnabledListenerPackages(appContext).contains(appContext.packageName)
-        })
+        }).apply { onReplied = { ruleMatcher.markOwnReply(it) } }
+    }
+
+    /** Fires message rules ("when Mom messages me") from new notifications. */
+    val ruleMatcher: com.prajanova.agent.platform.schedule.RuleMatcher by lazy {
+        com.prajanova.agent.platform.schedule.RuleMatcher(
+            rules = { taskScheduler.messageRules },
+            enqueue = { id, notice -> taskScheduler.runForMessage(id, notice) },
+        )
     }
 
     val toolRegistry = ToolRegistry()
