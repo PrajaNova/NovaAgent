@@ -123,7 +123,7 @@ class PhoneBrain(
                 runOnCaller({ FfiKnownContext("", "", emptyList(), "") }) {
                     val ktHistory = history.map { it.toKt() }
                     val (notes, unsummarised) = memory?.split(ktHistory) ?: ("" to ktHistory)
-                    val facts = memory?.facts(input, maxFactsChars).orEmpty()
+                    val facts = memory?.facts(maxFactsChars).orEmpty()
                     FfiKnownContext(facts, notes, unsummarised.map { it.toFfi() }, frontLabel.orEmpty())
                 }
             override fun runStep(turnId: Long, call: uniffi.nova_ffi.ToolCall, requireConfirm: Boolean): FfiToolResult {

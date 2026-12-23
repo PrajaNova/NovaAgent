@@ -65,12 +65,14 @@ class ChatMemoryTest {
         assertEquals(0, requests.size)
     }
 
-    @Test fun factsThatDontFitAreChosenByTheQuestion() = test { m ->
+    @Test fun factsThatDontFitAreTheNewestWhateverTheQuestion() = test { m ->
         m.say("My dog is called Biscuit", "pet: User's dog is called Biscuit")
         m.say("I play the cello", "instrument: User plays the cello")
-        assertTrue(m.facts("anything", 500).lines().size == 2)
-        assertEquals("- User's dog is called Biscuit", m.facts("what is my dog called", 40))
-        assertEquals("- User plays the cello", m.facts("hello", 40))
+        assertTrue(m.facts(500).lines().size == 2)
+        // No question picks the facts: "what is my dog called" and "hello" get the same prompt.
+        assertEquals("- User plays the cello", m.facts(40))
+        m.say("I'm allergic to peanuts", "allergy: User is allergic to peanuts")
+        assertEquals("- User is allergic to peanuts", m.facts(40))
     }
 
     @Test fun forgetFindsTheClosestMemory() = test { m ->

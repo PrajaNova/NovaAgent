@@ -5808,4 +5808,62 @@ mod tests {
             callable_names(&reqs[7])
         );
     }
+
+    #[test]
+    fn skill_call_lines_are_never_cut() {
+        let skills = all_shipped_skills();
+        for id in ["messaging", "whatsapp"] {
+            let skill = skills
+                .iter()
+                .find(|s| s.id == id)
+                .expect("shipped skill")
+                .clone();
+            assert!(
+                skill.body.chars().count() > 800,
+                "{id}: body too short to test the cap"
+            );
+            let mut cfg = test_config();
+            cfg.skills = skills.clone();
+            let brain = TurnBrain::new();
+            let llm = ScriptedLlm::new(vec![
+                Ok(vec![tc("skill_read", &format!(r#"{{"id":"{id}"}}"#))]),
+                Ok(vec!["Done.".into()]),
+            ]);
+            let host = FakeHost::new(vec![ToolResult {
+                text: skill.body.clone(),
+                is_error: false,
+                ..Default::default()
+            }]);
+            brain.run_turn(
+                1,
+                "do it".into(),
+                vec![],
+                cfg,
+                &host,
+                &llm,
+                Arc::new(CollectListener::default()),
+                Arc::new(AtomicBool::new(false)),
+            );
+            let reqs = llm.requests.lock().unwrap();
+            assert_eq!(reqs.len(), 2, "{id}");
+            let fed = &reqs[1].user;
+            let callable = callable_names(&reqs[1]);
+            for tool in &skill.tools {
+                assert!(
+                    callable.contains(&tool.as_str()),
+                    "{id}: {tool} not callable: {callable:?}"
+                );
+            }
+            for spec in &reqs[1].callable_tools {
+                let line = crate::search_tools::format_tool_line(spec);
+                assert!(
+                    fed.lines().any(|l| l == line),
+                    "{id}: call line for {} missing or cut:\n{fed}",
+                    spec.name
+                );
+            }
+            let first_line = skill.body.lines().next().unwrap_or("");
+            assert!(fed.starts_with(first_line), "{id}: {fed}");
+        }
+    }
 }

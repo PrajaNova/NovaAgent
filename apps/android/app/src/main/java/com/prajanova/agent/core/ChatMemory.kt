@@ -58,13 +58,15 @@ class ChatMemory(
         return memories.first().map { it to overlap(it, asked) }.filter { it.second > 0 }.maxByOrNull { it.second }?.first
     }
 
-    /** Facts for the prompt, one per line: all of them while they fit in [maxChars], else those closest to [input], then the newest. */
-    suspend fun facts(input: String, maxChars: Int): String = try {
-        val asked = topicWords(input)
+    /**
+     * Facts for the prompt, one per line: all of them while they fit in [maxChars], else health facts, then the newest.
+     * The pick never depends on the message, so the system prompt stays the same from turn to turn.
+     */
+    suspend fun facts(maxChars: Int): String = try {
         var left = maxChars
         memories.first()
-            .sortedByDescending { overlap(it, asked) } // stable: ties stay newest first
-            .sortedByDescending { HEALTH.containsMatchIn(it.text) } // never left out because the question has other words
+            .sortedByDescending { it.updatedAt }
+            .sortedByDescending { HEALTH.containsMatchIn(it.text) } // stable: ties stay newest first
             .map { it.key to "- ${it.text}${saidOn(it)}" }
             .filter { (_, line) -> (line.length < left).also { if (it) left -= line.length + 1 } }
             .sortedBy { it.first } // a steady order keeps the prompt's start the same from turn to turn

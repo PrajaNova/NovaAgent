@@ -147,6 +147,8 @@ pub(super) fn handle_tool_call(
     let call = tool_registry::normalize(&ctx.config.specs, &call);
     // What policy and the host see: the older tool behind a merged call.
     let exec = tool_registry::normalize(ctx.host_specs, &merged_tools::to_exec(&call));
+    // How to call the tools a skill_read made callable; added after the capped result, never cut.
+    let mut call_lines: Vec<String> = Vec::new();
     let rejection = if let Some(inv) = tool_registry::validate(&ctx.config.specs, &call) {
         Some(format!("Error: {inv}"))
     } else if let Some(inv) = merged_tools::unused_key_error(&call) {
@@ -200,7 +202,7 @@ pub(super) fn handle_tool_call(
         state.fallback_text = Some(COULDNT.to_string());
         err_msg
     } else {
-        let Some(out) = execute_validated_call(ctx, state, &call, &exec) else {
+        let Some(out) = execute_validated_call(ctx, state, &call, &exec, &mut call_lines) else {
             return false;
         };
         out
@@ -240,14 +242,19 @@ pub(super) fn handle_tool_call(
         tool: Some(sanitized_tool.clone()),
     };
     state.exchange.push(fed(limit));
-    while limit > MAX_RESULT_CHARS
-        && estimated_prompt_tokens(&build_request(ctx, state, &[])) + ctx.config.max_tokens
+    let too_big = |state: &TurnState| {
+        estimated_prompt_tokens(&build_request(ctx, state, &[])) + ctx.config.max_tokens
             > ctx.window
-    {
-        limit = (limit * 3 / 4).max(MAX_RESULT_CHARS);
-        if let Some(last) = state.exchange.last_mut() {
-            *last = fed(limit);
+    };
+    if call_lines.is_empty() {
+        while limit > MAX_RESULT_CHARS && too_big(state) {
+            limit = (limit * 3 / 4).max(MAX_RESULT_CHARS);
+            if let Some(last) = state.exchange.last_mut() {
+                *last = fed(limit);
+            }
         }
+    } else {
+        fit_call_lines(ctx, state, &result, limit, call_lines, too_big);
     }
     refit_turns(ctx, state);
     state.retried_empty = false;
@@ -255,13 +262,80 @@ pub(super) fn handle_tool_call(
     true
 }
 
+/// Sets the last exchange turn to the capped `body` followed by whole `lines`. Shrinks the body
+/// first (to nothing if need be), then drops whole lines from the end, with their tools.
+fn fit_call_lines(
+    ctx: &TurnCtx<'_>,
+    state: &mut TurnState,
+    body: &str,
+    mut limit: usize,
+    mut lines: Vec<String>,
+    too_big: impl Fn(&TurnState) -> bool,
+) {
+    let tool = state.exchange.last().and_then(|t| t.tool.clone());
+    let fed = |lim: usize, lines: &[String]| {
+        let body = if lim == 0 {
+            String::new()
+        } else {
+            cap(body, lim)
+        };
+        let lines = lines
+            .iter()
+            .map(|l| sanitize_markup(l))
+            .collect::<Vec<_>>()
+            .join("\n");
+        LlmTurn {
+            role: LlmRole::User,
+            text: if body.is_empty() {
+                lines
+            } else if lines.is_empty() {
+                body
+            } else {
+                format!("{body}\n{lines}")
+            },
+            tool: tool.clone(),
+        }
+    };
+    let set = |state: &mut TurnState, lim: usize, lines: &[String]| {
+        if let Some(last) = state.exchange.last_mut() {
+            *last = fed(lim, lines);
+        }
+    };
+    set(state, limit, &lines);
+    while limit > 0 && too_big(state) {
+        limit = if limit <= MAX_RESULT_CHARS / 4 {
+            0
+        } else {
+            limit * 3 / 4
+        };
+        set(state, limit, &lines);
+    }
+    let described = lines.len();
+    while !lines.is_empty() && too_big(state) {
+        lines.pop();
+        set(state, limit, &lines);
+    }
+    if lines.len() < described {
+        // A tool whose call line was dropped is not callable either; the lines follow
+        // `state.callable` (the skill's tools) in order.
+        state.callable.truncate(lines.len());
+        ctx.host.trace(format!(
+            "turn={} skill_call_lines_dropped={}",
+            ctx.turn_id,
+            described - lines.len()
+        ));
+    }
+}
+
 /// Runs a validated call. `call` is what the model wrote (its words go back into the exchange);
 /// `exec` is the older tool behind it, which policy, the host and the turn's records see.
+/// For a `skill_read` in callable mode, `call_lines` gets the skill tools' call lines.
 fn execute_validated_call(
     ctx: &TurnCtx<'_>,
     state: &mut TurnState,
     call: &ToolCall,
     exec: &ToolCall,
+    call_lines: &mut Vec<String>,
 ) -> Option<String> {
     if ctx.cancel.load(Ordering::Acquire) {
         return None;
@@ -446,7 +520,6 @@ fn execute_validated_call(
         state.final_event = Some(TurnEvent::Done);
         return None;
     }
-    let mut skill_lines = String::new();
     if call.tool == "skill_read" && !r.is_error {
         let id = call.args.get("id").map(|s| s.trim()).unwrap_or("");
         if let Some(skill) = ctx.config.skills.iter().find(|s| s.id == id) {
@@ -459,11 +532,10 @@ fn execute_validated_call(
                 ctx.config,
             );
             if found_tools_callable_only() {
-                skill_lines = skill_tools
+                *call_lines = skill_tools
                     .iter()
                     .map(search_tools::format_tool_line)
-                    .collect::<Vec<_>>()
-                    .join("\n");
+                    .collect();
                 state.callable = skill_tools;
             } else {
                 state.offered = skill_tools;
@@ -505,10 +577,8 @@ fn execute_validated_call(
 
     Some(if r.is_error {
         format!("Error: {}", r.text)
-    } else if skill_lines.is_empty() {
-        r.text
     } else {
-        format!("{}\n{skill_lines}", r.text)
+        r.text
     })
 }
 
