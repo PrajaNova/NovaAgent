@@ -507,7 +507,7 @@ pub fn all_specs() -> Vec<ToolSpec> {
         ),
         spec(
             "youtube",
-            "YouTube: search videos, list the videos on screen, play one by its number (or resume), pause, or go back. Reply with the tool's text.",
+            "YouTube: search videos (put the search words in query), list the videos on screen, play one by its number (index 0 resumes), pause, or go back. Reply with the tool's text.",
             vec![
                 enum_p(
                     "action",
@@ -515,11 +515,15 @@ pub fn all_specs() -> Vec<ToolSpec> {
                     &["search", "list", "play", "pause", "back"],
                     true,
                 ),
-                str_p("query", "Search words, for search", false),
+                str_p(
+                    "query",
+                    "Search words the user said, e.g. rain sounds. Use \"\" for list, play, pause and back",
+                    true,
+                ),
                 int_p(
                     "index",
-                    "Number from the list, for play. Leave empty to resume",
-                    false,
+                    "Video number from the list for play. Use 0 to resume, and 0 for other actions",
+                    true,
                 ),
             ],
             false,
@@ -629,6 +633,26 @@ mod tests {
             .as_str();
         assert!(contact_desc.contains("\"send another one\""));
         assert!(desc("reply_notification").contains("reply to that"));
+    }
+
+    #[test]
+    fn youtube_spec_requires_action_query_and_index() {
+        let specs = all_specs();
+        let yt = specs
+            .iter()
+            .find(|s| s.name == "youtube")
+            .expect("missing youtube spec");
+        let required: Vec<&str> = yt
+            .params
+            .iter()
+            .filter(|p| p.required)
+            .map(|p| p.name.as_str())
+            .collect();
+        assert_eq!(required, vec!["action", "query", "index"]);
+        let query = yt.params.iter().find(|p| p.name == "query").unwrap();
+        let index = yt.params.iter().find(|p| p.name == "index").unwrap();
+        assert_eq!(query.param_type, ParamType::String);
+        assert_eq!(index.param_type, ParamType::Int);
     }
 
     #[test]

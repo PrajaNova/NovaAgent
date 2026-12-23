@@ -1212,7 +1212,10 @@ mod tests {
         let reply =
             "Top two: Song A, and Song B. Which one should I play?\n1. Song A | Ch\n2. Song B | Ch";
         let llm = ScriptedLlm::new(vec![
-            Ok(vec![tc("youtube", r#"{"action":"search","query":"lofi"}"#)]),
+            Ok(vec![tc(
+                "youtube",
+                r#"{"action":"search","query":"lofi","index":0}"#,
+            )]),
             Ok(vec!["I found a few videos for you.".into()]),
         ]);
         let host = FakeHost::new(vec![ToolResult {
@@ -1247,7 +1250,10 @@ mod tests {
         let brain = TurnBrain::new();
         let err_text = "I couldn't start Song A.";
         let llm = ScriptedLlm::new(vec![
-            Ok(vec![tc("youtube", r#"{"action":"play","index":1}"#)]),
+            Ok(vec![tc(
+                "youtube",
+                r#"{"action":"play","query":"","index":1}"#,
+            )]),
             Ok(vec!["I'm playing Song A.".into()]),
         ]);
         let host = FakeHost::new(vec![ToolResult {
@@ -1283,7 +1289,10 @@ mod tests {
         let reply =
             "Top two: Song A, and Song B. Which one should I play?\n1. Song A | Ch\n2. Song B | Ch";
         let llm = ScriptedLlm::new(vec![
-            Ok(vec![tc("youtube", r#"{"action":"list"}"#)]),
+            Ok(vec![tc(
+                "youtube",
+                r#"{"action":"list","query":"","index":0}"#,
+            )]),
             Ok(vec!["Here are some videos.".into()]),
         ]);
         let host = FakeHost::new(vec![ToolResult {

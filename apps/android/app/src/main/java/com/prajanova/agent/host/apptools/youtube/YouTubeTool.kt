@@ -68,7 +68,7 @@ object YouTubeTool : AgentTool {
 
     private fun preparePlay(call: ToolCall, env: ToolEnv): PreparedStep {
         val rawIndex = call.args["index"]?.trim()
-        if (rawIndex.isNullOrEmpty()) {
+        if (rawIndex.isNullOrEmpty() || rawIndex == "0") {
             return PreparedStep.Ready("Resume YouTube") {
                 env.system.mediaKey("play")
                 ToolTexts.YOUTUBE_RESUMED
