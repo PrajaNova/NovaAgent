@@ -1,4 +1,4 @@
-//! The model sees 22 tools. Seven of them take an `action` and stand for older tools
+//! The model sees 23 tools. Seven of them take an `action` and stand for older tools
 //! (`clock` alarm is `set_alarm`, and so on). Hosts and `nova-policy` only know the older tools,
 //! so every call is turned back with [`to_exec`] before policy, time parsing or the host see it.
 
@@ -19,8 +19,9 @@ pub const MERGED_TOOLS: &[&str] = &[
     "phone_settings",
 ];
 
-/// Host tools the model is never offered (`read_screen` and `screen_confirm` run inside `use_app`).
-pub const HOST_ONLY: &[&str] = &["read_screen", "screen_confirm"];
+/// Host tools the model is never offered: `screen_confirm` is only called by the host's screen
+/// task (`PhoneBrain` asks it to approve a risky tap), never by the model.
+pub const HOST_ONLY: &[&str] = &["screen_confirm"];
 
 /// One merged `tool` + `action` and the older tool it runs as.
 pub(crate) struct Route {
@@ -750,6 +751,6 @@ mod tests {
         });
         let model = model_specs(&host);
         assert!(model.iter().any(|s| s.name == "mcp_weather"));
-        assert_eq!(model.len(), 23);
+        assert_eq!(model.len(), 24);
     }
 }

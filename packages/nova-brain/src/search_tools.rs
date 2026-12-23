@@ -126,6 +126,10 @@ const KEYWORDS: &[(&str, &[&str])] = &[
         "notifications",
         &["alerts", "missed", "unread", "inbox", "suggest"],
     ),
+    (
+        "read_screen",
+        &["screen", "visible", "inspect", "buttons", "showing"],
+    ),
     ("youtube", &["youtube", "video", "watch", "pause", "back"]),
     (
         "whatsapp",
@@ -690,6 +694,9 @@ mod tests {
             ("what's on my schedule today", "calendar"),
             ("save a note", "notes"),
             ("delete note", "notes"),
+            ("what's on my screen", "read_screen"),
+            ("read this screen", "read_screen"),
+            ("summarize this chat on screen", "read_screen"),
         ];
         for (q, expected) in cases {
             let res = search(q, &specs, &skills, &[]);

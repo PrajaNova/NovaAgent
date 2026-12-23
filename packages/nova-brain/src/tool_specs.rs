@@ -484,7 +484,7 @@ pub fn all_specs() -> Vec<ToolSpec> {
         ),
         spec(
             "read_screen",
-            "Read what is on the screen right now as a numbered list of buttons, inputs and text.",
+            "Read what is on the screen now: a numbered list of buttons and text.",
             vec![],
             false,
             false,

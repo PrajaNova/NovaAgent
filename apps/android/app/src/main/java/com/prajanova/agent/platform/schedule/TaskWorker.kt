@@ -160,7 +160,7 @@ internal fun readsFor(request: String, routes: List<String> = emptyList()): List
         if (briefing || "gmail" in ids || "messaging" in ids || "whatsapp" in ids || "notifications" in ids || MAIL.containsMatchIn(request)) {
             add(ToolCall(NotificationsTool.spec.name, mapOf("action" to "read")))
         }
-        if (briefing || "device" in ids || "device_info" in ids) add(ToolCall(DeviceInfoTool.spec.name, emptyMap()))
+        if (briefing || "device" in ids || "device_info" in ids || "phone_settings" in ids) add(ToolCall(DeviceInfoTool.spec.name, emptyMap()))
         if ("web" in ids || "research" in ids || "web_search" in ids) add(ToolCall(WebSearch.spec.name, mapOf("query" to request)))
     }
 }

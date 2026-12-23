@@ -1002,6 +1002,14 @@ mod tests {
     }
 
     #[test]
+    fn read_screen_stays_a_model_tool_that_runs_and_taints() {
+        let (steps, reqs, events) = run_merged("what's on my screen", &[tc("read_screen", "{}")]);
+        assert_eq!(steps, vec![(call_of("read_screen", &[]), false)]);
+        assert_eq!(reqs[1].user_tool.as_deref(), Some("read_screen"));
+        assert!(events.contains(&TurnEvent::ReplyTainted));
+    }
+
+    #[test]
     fn merged_call_missing_a_required_arg_names_merged_params() {
         let (steps, reqs, _) = run_merged(
             "remind me",
