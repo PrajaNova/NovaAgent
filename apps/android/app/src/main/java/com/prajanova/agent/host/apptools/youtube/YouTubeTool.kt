@@ -12,7 +12,7 @@ import com.prajanova.agent.host.phone.needAccessibility
 import com.prajanova.agent.host.phone.readWhenReady
 import java.time.LocalDateTime
 
-/** Single YouTube app tool: search, list, play (by index or resume), pause, and back. */
+/** Single YouTube app tool: search, list, play (by index), resume, pause, and back. */
 object YouTubeTool : AgentTool {
     override val spec = CoreHolder.spec("youtube")
 
@@ -22,6 +22,10 @@ object YouTubeTool : AgentTool {
             "search" -> prepareSearch(call, env)
             "list" -> prepareList(env)
             "play" -> preparePlay(call, env)
+            "resume" -> PreparedStep.Ready("Resume YouTube") {
+                env.system.mediaKey("play")
+                ToolTexts.YOUTUBE_RESUMED
+            }
             "pause" -> PreparedStep.Ready("Pause YouTube") {
                 env.system.mediaKey("pause")
                 ToolTexts.YOUTUBE_PAUSED
@@ -68,7 +72,7 @@ object YouTubeTool : AgentTool {
 
     private fun preparePlay(call: ToolCall, env: ToolEnv): PreparedStep {
         val rawIndex = call.args["index"]?.trim()
-        if (rawIndex.isNullOrEmpty() || rawIndex == "0") {
+        if (rawIndex.isNullOrEmpty()) {
             return PreparedStep.Ready("Resume YouTube") {
                 env.system.mediaKey("play")
                 ToolTexts.YOUTUBE_RESUMED

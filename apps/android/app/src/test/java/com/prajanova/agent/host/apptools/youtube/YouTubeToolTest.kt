@@ -2,8 +2,11 @@ package com.prajanova.agent.host.apptools.youtube
 
 import android.app.Application
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.media.AudioManager
+import android.view.KeyEvent
 import androidx.test.core.app.ApplicationProvider
 import com.prajanova.agent.core.NotesRepository
 import com.prajanova.agent.core.ToolCall
@@ -543,10 +546,22 @@ class YouTubeToolTest {
         assertEquals("Playing.", e.runAll(listOf(step)).single())
     }
 
-    @Test fun playIndexZeroResumes() = runTest {
+    @Test fun resumeSendsPlayKey() = runTest {
         val e = exec(NoScreen)
-        val step = e.prepare(listOf(ToolCall("youtube", mapOf("action" to "play", "query" to "", "index" to "0"))), now).single() as Ready
+        val step = e.prepare(listOf(ToolCall("youtube", mapOf("action" to "resume", "query" to "", "index" to "1"))), now).single() as Ready
         assertEquals("Playing.", e.runAll(listOf(step)).single())
+        val audio = app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val events = shadowOf(audio).dispatchedMediaKeyEvents
+        assertEquals(2, events.size)
+        assertTrue(events.all { it.keyCode == KeyEvent.KEYCODE_MEDIA_PLAY })
+    }
+
+    @Test fun playIndexZeroIsBadIndex() = runTest {
+        YouTubeResults.query = "lofi"
+        YouTubeResults.titles = listOf("A", "B")
+        val e = exec(FakeYouTubeScreen())
+        val u = e.prepare(listOf(ToolCall("youtube", mapOf("action" to "play", "query" to "", "index" to "0"))), now).single() as Unavailable
+        assertEquals(ToolTexts.youtubeBadIndex(2), u.message)
     }
 
     @Test fun pauseIgnoresQuery() = runTest {
@@ -619,7 +634,7 @@ class YouTubeToolTest {
     )
 
     @Test fun unknownActionIsInvalid() = runTest {
-        val u = YouTubeTool.prepare(ToolCall("youtube", mapOf("action" to "resume")), toolEnv(FakeYouTubeScreen()), now) as Unavailable
+        val u = YouTubeTool.prepare(ToolCall("youtube", mapOf("action" to "dislike")), toolEnv(FakeYouTubeScreen()), now) as Unavailable
         assertEquals(ToolTexts.invalid("unknown action"), u.message)
     }
 

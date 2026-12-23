@@ -507,12 +507,12 @@ pub fn all_specs() -> Vec<ToolSpec> {
         ),
         spec(
             "youtube",
-            "YouTube: search videos (put the search words in query), list the videos on screen, play one by its number (index 0 resumes), pause, or go back. Reply with the tool's text.",
+            "YouTube: search videos (put the search words in query), list the videos on screen, play a video by the number the user said, resume, pause, or go back. Reply with the tool's text.",
             vec![
                 enum_p(
                     "action",
                     "What to do",
-                    &["search", "list", "play", "pause", "back"],
+                    &["search", "list", "play", "resume", "pause", "back"],
                     true,
                 ),
                 str_p(
@@ -522,7 +522,7 @@ pub fn all_specs() -> Vec<ToolSpec> {
                 ),
                 int_p(
                     "index",
-                    "Video number from the list for play. Use 0 to resume, and 0 for other actions",
+                    "The video number the user said, 1 for the first. Use 1 when no number is needed",
                     true,
                 ),
             ],
@@ -649,10 +649,16 @@ mod tests {
             .map(|p| p.name.as_str())
             .collect();
         assert_eq!(required, vec!["action", "query", "index"]);
+        let action = yt.params.iter().find(|p| p.name == "action").unwrap();
         let query = yt.params.iter().find(|p| p.name == "query").unwrap();
         let index = yt.params.iter().find(|p| p.name == "index").unwrap();
+        assert_eq!(
+            action.enum_values,
+            vec!["search", "list", "play", "resume", "pause", "back"]
+        );
         assert_eq!(query.param_type, ParamType::String);
         assert_eq!(index.param_type, ParamType::Int);
+        assert!(index.description.contains("1 for the first"));
     }
 
     #[test]

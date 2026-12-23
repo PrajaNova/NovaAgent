@@ -22,9 +22,14 @@ pub enum ToolClass {
 pub const ACTION_TOOLS: &[&str] = &["whatsapp", "youtube"];
 
 /// YouTube actions that run without asking, even in a tainted turn (owner decision 2026-12-21,
-/// extended 2026-12-23): `play` only plays from NovaAgent's own list, and `pause`/`back` only
-/// press a key in YouTube.
-pub const YOUTUBE_ALWAYS_RUN: &[&str] = &["youtube.play", "youtube.pause", "youtube.back"];
+/// extended 2026-12-23): `play` only plays from NovaAgent's own list, and `resume`/`pause`/`back`
+/// only press a key in YouTube.
+pub const YOUTUBE_ALWAYS_RUN: &[&str] = &[
+    "youtube.play",
+    "youtube.resume",
+    "youtube.pause",
+    "youtube.back",
+];
 
 /// Outward policy keys that run without a confirm card for now, even in a tainted turn
 /// (owner decision 2026-12-22; safety returns in `docs/features/safety.md`).
@@ -57,6 +62,7 @@ pub const TOOL_TABLE: &[(&str, ToolClass)] = &[
     ("add_event", ToolClass::Harmless),
     ("create_file", ToolClass::Harmless),
     ("youtube.play", ToolClass::Harmless),
+    ("youtube.resume", ToolClass::Harmless),
     ("youtube.pause", ToolClass::Harmless),
     ("youtube.back", ToolClass::Harmless),
     // ReadOnly
@@ -134,9 +140,10 @@ pub fn may_use_hosted(source: TurnSource) -> bool {
 /// Decides whether a tool call may run, must ask first, or is refused.
 ///
 /// All sources follow this same table, with three exceptions:
-/// - Keys in `YOUTUBE_ALWAYS_RUN` (`youtube.play`, `youtube.pause`, `youtube.back`) always run,
-///   even in a tainted turn (owner decision, 2026-12-21, extended 2026-12-23): `play` only plays
-///   from NovaAgent's own list, and `pause` and `back` only press a key in YouTube.
+/// - Keys in `YOUTUBE_ALWAYS_RUN` (`youtube.play`, `youtube.resume`, `youtube.pause`,
+///   `youtube.back`) always run, even in a tainted turn (owner decision, 2026-12-21, extended
+///   2026-12-23): `play` only plays from NovaAgent's own list, and `resume`, `pause` and `back`
+///   only press a key in YouTube.
 /// - Keys in `RUN_WITHOUT_ASKING_FOR_NOW` (`whatsapp.send`, `whatsapp.reply`) always run for now,
 ///   even in a tainted turn (owner decision, 2026-12-22; `docs/features/safety.md`).
 /// - `use_app` in an untainted `Bubble` turn: the spoken bubble command is permission for
@@ -147,7 +154,7 @@ pub fn decide(tool: &str, ctx: TurnContext) -> Decision {
         return Decision::Refuse;
     };
     // Owner decision (2026-12-21, extended 2026-12-23): always run; play only plays from
-    // NovaAgent's own list, and pause/back only press a key in YouTube.
+    // NovaAgent's own list, and resume/pause/back only press a key in YouTube.
     if YOUTUBE_ALWAYS_RUN.contains(&tool) {
         return Decision::Run;
     }
@@ -537,6 +544,7 @@ mod tests {
         assert!(taints_turn("youtube.list"));
         assert!(taints_turn("whatsapp.read"));
         assert!(!taints_turn("youtube.play"));
+        assert!(!taints_turn("youtube.resume"));
         assert!(!taints_turn("youtube.back"));
     }
 
@@ -693,7 +701,7 @@ mod tests {
     #[test]
     fn unknown_youtube_action_asks() {
         assert_eq!(
-            decide("youtube.resume", ctx(false, false, TurnSource::Brain)),
+            decide("youtube.dislike", ctx(false, false, TurnSource::Brain)),
             Decision::AskFirst
         );
     }

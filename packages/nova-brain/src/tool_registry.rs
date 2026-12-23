@@ -415,7 +415,7 @@ mod tests {
     #[test]
     fn youtube_allows_empty_query_and_zero_index_except_search() {
         let specs = all_specs();
-        for action in ["list", "play", "pause", "back"] {
+        for action in ["list", "play", "resume", "pause", "back"] {
             assert_eq!(
                 validate(
                     &specs,
@@ -450,7 +450,7 @@ mod tests {
             &specs,
             &call(
                 "youtube",
-                &[("action", "resume"), ("query", ""), ("index", "0")]
+                &[("action", "dislike"), ("query", ""), ("index", "1")]
             )
         )
         .is_some());
