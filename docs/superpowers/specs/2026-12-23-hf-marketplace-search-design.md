@@ -86,7 +86,7 @@ Sort: Trending ▾
 - HF rate limits unauthenticated calls; the debounce and 50-per-page limit keep calls low.
 
 ## Calls made in writing this up (not discussed with the owner)
-- One installed file per repo: the model id stays the repo id, so picking another quant of an installed model replaces it (download the new file, then remove the old one).
+- Each quant file is its own model: the registry keys added models by download URL (`ModelRegistry.add`), so two quants of one repo can both be installed and each gets its own Load button.
 - 50 results per page, 400 ms debounce.
 - Excluded-architecture list above.
 
