@@ -5,7 +5,7 @@ use nova_types::{ChatTurn, LlmRequest, LlmRole, LlmTurn, ToolCall};
 use crate::native_tools::to_open_api_json;
 use crate::tool_wire;
 
-use super::claims::is_refusal;
+use super::claims::{is_options_list, is_refusal};
 use super::loop_::build_request;
 use super::taint::sanitize_markup;
 use super::{
@@ -27,7 +27,10 @@ pub(super) fn recent(history: &[ChatTurn], max: usize) -> Vec<LlmTurn> {
         if t.text.trim().is_empty() || (!t.from_user && NOT_MODEL_OUTPUT.contains(&t.text.trim())) {
             continue;
         }
-        if !t.from_user && (is_refusal(&t.text) || t.text.contains("you didn't answer in time")) {
+        if !t.from_user
+            && ((is_refusal(&t.text) && !is_options_list(&t.text))
+                || t.text.contains("you didn't answer in time"))
+        {
             if filtered.last().is_some_and(|prev| prev.from_user) {
                 filtered.pop();
             }

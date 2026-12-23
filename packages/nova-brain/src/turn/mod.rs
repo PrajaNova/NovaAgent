@@ -3075,7 +3075,7 @@ mod tests {
             is_error: false,
             ..Default::default()
         }]);
-        let options = "1. Sure, when? 2. Not today.";
+        let options = "1. Can't today, sorry 2. Call you later 3. On my way";
         let llm1 = ScriptedLlm::new(vec![
             Ok(vec![tc(
                 "notifications",
@@ -3110,6 +3110,31 @@ mod tests {
         let reqs = llm2.requests.lock().unwrap();
         let tools: Vec<&str> = reqs[0].tools.iter().map(|t| t.name.as_str()).collect();
         assert!(tools.contains(&"notifications"), "{tools:?}");
+    }
+
+    #[test]
+    fn suggest_options_with_cant_are_not_a_refusal() {
+        let (events, model_calls) = run_notifications(
+            vec![
+                Ok(vec![tc(
+                    "notifications",
+                    r#"{"action":"suggest","who":"Mom"}"#,
+                )]),
+                Ok(vec![
+                    "1. Can't today, sorry 2. Call you later 3. On my way".into()
+                ]),
+            ],
+            ToolResult {
+                text: "Chat: Mom (Messages), reply id 3\nMom: dinner?".into(),
+                is_error: false,
+                ..Default::default()
+            },
+        );
+        assert_eq!(model_calls, 2, "no refusal retry");
+        assert_eq!(
+            text_of(&events),
+            "1. Can't today, sorry 2. Call you later 3. On my way"
+        );
     }
 
     fn run_notifications(

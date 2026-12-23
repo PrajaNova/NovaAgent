@@ -603,10 +603,18 @@ fn finish_no_call(
         let recall_wants_tool = ctx.recall_used
             && (is_recall_follow_up(ctx.recall_youtube, ctx.input)
                 || (!ctx.recall_youtube && asks_to_summarize(ctx.input)));
+        // Options written after `notifications suggest` ("Can't today") are not refusals.
+        let suggested = state.completed.iter().any(|(c, _)| {
+            c.tool == "notifications"
+                && c.args
+                    .get("action")
+                    .is_some_and(|a| a.trim().eq_ignore_ascii_case("suggest"))
+        });
+        let refusal = is_refusal(reply) && !suggested;
         let should_retry_text = if state.ran_tool {
-            is_refusal(reply) || (recall_wants_tool && !reply.trim_end().ends_with('?'))
+            refusal || (recall_wants_tool && !reply.trim_end().ends_with('?'))
         } else {
-            is_refusal(reply) || !reply.trim_end().ends_with('?')
+            refusal || !reply.trim_end().ends_with('?')
         };
         if can_retry_reply(ctx, state) && should_retry_text {
             state.retried_refusal = true;
