@@ -382,6 +382,16 @@ fn execute_validated_call(
         }
     }
     if call.tool == "youtube" {
+        state.exchange.push(LlmTurn {
+            role: LlmRole::Model,
+            text: replay_call(call),
+            tool: None,
+        });
+        state.exchange.push(LlmTurn {
+            role: LlmRole::User,
+            text: cap(&r.text, result_limit(&call.tool, ctx.opts.context_tokens)),
+            tool: Some(sanitize_markup(&call.tool)),
+        });
         state.say(ctx, &r.text);
         state.final_event = Some(TurnEvent::Done);
         return None;

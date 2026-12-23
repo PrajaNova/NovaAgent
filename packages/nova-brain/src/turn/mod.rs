@@ -55,6 +55,8 @@ pub(super) const REFUSAL_RETRY_HINT: &str =
     "You can do this with your tools. Call search_tools with 1 to 3 keywords now.";
 pub(super) const WHATSAPP_FOLLOW_UP_RETRY_HINT: &str =
     "Use your tools. Call whatsapp with action read to see what was said, or the tool that fits.";
+pub(super) const YOUTUBE_FOLLOW_UP_RETRY_HINT: &str =
+    "Use your tools. Call youtube with the action that fits: play, resume, pause, back or list.";
 pub(super) const SCREEN_CUT: &str = "(more items not shown)";
 pub(super) const QWEN_MODEL_ID: &str = "qwen3_1_7b";
 pub(super) const LATIN_MAX_CODE_POINT: u32 = 0x024F;
@@ -152,7 +154,7 @@ impl Default for TurnConfig {
     }
 }
 
-/// Per-brain turn runner that holds the most recent WhatsApp exchange in memory.
+/// Per-brain turn runner that holds the most recent WhatsApp or YouTube exchange in memory.
 pub struct TurnBrain {
     recall: Mutex<Option<recall::Remembered>>,
 }
@@ -217,6 +219,7 @@ pub(super) struct TurnCtx<'a> {
     pub(super) holds_attachment: bool,
     pub(super) recall_used: bool,
     pub(super) recall_whatsapp: bool,
+    pub(super) recall_youtube: bool,
     pub(super) host: &'a dyn PhoneHost,
     pub(super) llm: &'a dyn LlmEngine,
     pub(super) listener: &'a Arc<dyn TurnListener>,
@@ -1320,6 +1323,183 @@ mod tests {
         assert_eq!(text_of(&events), reply);
         assert!(events.contains(&TurnEvent::ReplyTainted));
         assert_eq!(events.last(), Some(&TurnEvent::Done));
+    }
+
+    #[test]
+    fn youtube_follow_up_offers_youtube_tool() {
+        let brain = TurnBrain::new();
+        let list =
+            "Top two: Rain 1, and Rain 2. Which one should I play?\n1. Rain 1 | Ch\n2. Rain 2 | Ch";
+        let host = FakeHost::new(vec![ToolResult {
+            text: list.into(),
+            is_error: false,
+            ..Default::default()
+        }]);
+        let llm_1 = ScriptedLlm::new(vec![Ok(vec![tc(
+            "youtube",
+            r#"{"action":"search","query":"rain sounds","index":1}"#,
+        )])]);
+        brain.run_turn(
+            1,
+            "search for rain sounds on youtube".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm_1,
+            Arc::new(CollectListener::default()),
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        host.set_now("2026-12-15T09:35");
+        let llm_2 = ScriptedLlm::new(vec![Ok(vec![tc(
+            "youtube",
+            r#"{"action":"pause","query":"","index":1}"#,
+        )])]);
+        let history = vec![
+            chat_turn(true, "search for rain sounds on youtube"),
+            chat_turn(false, list),
+        ];
+        brain.run_turn(
+            2,
+            "pause".into(),
+            history,
+            test_config(),
+            &host,
+            &llm_2,
+            Arc::new(CollectListener::default()),
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let reqs = llm_2.requests.lock().unwrap();
+        let offered: Vec<&str> = reqs[0].tools.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(offered, vec!["search_tools", "get_time", "youtube"]);
+        assert!(
+            reqs[0]
+                .history
+                .iter()
+                .any(|t| t.tool.as_deref() == Some("youtube")
+                    && t.text.contains("1. Rain 1 | Ch")
+                    && t.text.contains("2. Rain 2 | Ch")),
+            "expected numbered list in remembered youtube exchange, got: {:?}",
+            reqs[0].history
+        );
+    }
+
+    #[test]
+    fn youtube_follow_up_expires_after_recall_minutes() {
+        let brain = TurnBrain::new();
+        let list =
+            "Top two: Rain 1, and Rain 2. Which one should I play?\n1. Rain 1 | Ch\n2. Rain 2 | Ch";
+        let host = FakeHost::new(vec![ToolResult {
+            text: list.into(),
+            is_error: false,
+            ..Default::default()
+        }]);
+        let llm_1 = ScriptedLlm::new(vec![Ok(vec![tc(
+            "youtube",
+            r#"{"action":"search","query":"rain sounds","index":1}"#,
+        )])]);
+        brain.run_turn(
+            1,
+            "search for rain sounds on youtube".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm_1,
+            Arc::new(CollectListener::default()),
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        host.set_now("2026-12-15T09:41");
+        let llm_2 = ScriptedLlm::new(vec![Ok(vec!["Paused.".into()])]);
+        let history = vec![
+            chat_turn(true, "search for rain sounds on youtube"),
+            chat_turn(false, list),
+        ];
+        brain.run_turn(
+            2,
+            "pause".into(),
+            history,
+            test_config(),
+            &host,
+            &llm_2,
+            Arc::new(CollectListener::default()),
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let reqs = llm_2.requests.lock().unwrap();
+        let offered: Vec<&str> = reqs[0].tools.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(offered, vec!["search_tools", "get_time"]);
+    }
+
+    #[test]
+    fn youtube_follow_up_no_tool_retries_with_hint() {
+        let brain = TurnBrain::new();
+        let list =
+            "Top two: Rain 1, and Rain 2. Which one should I play?\n1. Rain 1 | Ch\n2. Rain 2 | Ch";
+        let host = FakeHost::new(vec![
+            ToolResult {
+                text: list.into(),
+                is_error: false,
+                ..Default::default()
+            },
+            ToolResult {
+                text: "Went back.".into(),
+                is_error: false,
+                ..Default::default()
+            },
+        ]);
+        let llm_1 = ScriptedLlm::new(vec![Ok(vec![tc(
+            "youtube",
+            r#"{"action":"search","query":"rain sounds","index":1}"#,
+        )])]);
+        brain.run_turn(
+            1,
+            "search for rain sounds on youtube".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm_1,
+            Arc::new(CollectListener::default()),
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        host.set_now("2026-12-15T09:32");
+        let llm_2 = ScriptedLlm::new(vec![
+            Ok(vec!["Okay, going back.".into()]),
+            Ok(vec![tc(
+                "youtube",
+                r#"{"action":"back","query":"","index":1}"#,
+            )]),
+        ]);
+        let listener_2 = Arc::new(CollectListener::default());
+        let history = vec![
+            chat_turn(true, "search for rain sounds on youtube"),
+            chat_turn(false, list),
+        ];
+        brain.run_turn(
+            2,
+            "go back".into(),
+            history,
+            test_config(),
+            &host,
+            &llm_2,
+            Arc::clone(&listener_2) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let reqs = llm_2.requests.lock().unwrap();
+        assert_eq!(
+            reqs.len(),
+            2,
+            "no-tool reply -> retry(youtube back) -> done"
+        );
+        assert_eq!(reqs[1].user, YOUTUBE_FOLLOW_UP_RETRY_HINT);
+        assert_eq!(reqs[1].user_tool, None);
+        assert!(reqs[1].temperature <= TOOL_CALL_MAX_TEMPERATURE);
+        let events = listener_2.events.lock().unwrap();
+        assert_eq!(text_of(&events), "Went back.");
+        assert!(matches!(events.last(), Some(TurnEvent::Done)));
     }
 
     #[test]
@@ -2638,6 +2818,7 @@ mod tests {
             holds_attachment: false,
             recall_used: false,
             recall_whatsapp: false,
+            recall_youtube: false,
             host: &host,
             llm: &llm,
             listener: &listener,
