@@ -21,6 +21,17 @@ import kotlinx.coroutines.launch
 
 enum class BubbleLook { Idle, Listening, Working, Speaking, Approval, Done, Failed }
 
+/** Keeps the microphone foreground service running while a bubble conversation is active. */
+interface VoiceSession {
+    fun begin()
+    fun end()
+}
+
+object NoVoiceSession : VoiceSession {
+    override fun begin() = Unit
+    override fun end() = Unit
+}
+
 /**
  * Hosts the floating voice bubble over other apps: attaches [chat] to the shared [VoiceController]
  * while in use, derives the bubble's look from [chat]'s active turn, and forwards tap, approve,
@@ -33,11 +44,13 @@ class BubbleController(
     private val isVoicePackReady: () -> Boolean = { true },
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
     private val trace: (String) -> Unit = { if (BuildConfig.DEBUG) Log.d("NovaBubble", it) },
+    private val voiceSession: VoiceSession = NoVoiceSession,
 ) {
     private val voicePhase = MutableStateFlow(VoicePhase.Idle)
     private val _outcome = MutableStateFlow<BubbleLook?>(null)
     private var attachedVoice: VoiceController? = null
     private var voicePhaseJob: Job? = null
+    private var voiceConversationJob: Job? = null
     private var outcomeJob: Job? = null
     private var activeTurnId: Long? = null
     private var pickerPromptedTurnId: Long? = null
@@ -129,6 +142,7 @@ class BubbleController(
             v.readAloud(MIC_PERMISSION_SPEECH, allowBackground = true)
             return
         }
+        voiceSession.begin()
         if (!isVoicePackReady() && !packNoticeSpoken) {
             packNoticeSpoken = true
             trace("tap=pack_missing_notice")
@@ -143,6 +157,7 @@ class BubbleController(
     /** Closes the bubble from the ✕ target: ends any conversation and detaches. */
     fun closeBubble() {
         attachedVoice?.endBubbleConversation()
+        voiceSession.end()
         detach()
     }
 
@@ -178,6 +193,8 @@ class BubbleController(
         attachedVoice = null
         voicePhaseJob?.cancel()
         voicePhaseJob = null
+        voiceConversationJob?.cancel()
+        voiceConversationJob = null
         voicePhase.value = VoicePhase.Idle
         v.detach(chat)
     }
@@ -191,6 +208,14 @@ class BubbleController(
             voicePhaseJob?.cancel()
             voicePhaseJob = scope.launch {
                 v.phase.collect { voicePhase.value = it }
+            }
+            voiceConversationJob?.cancel()
+            voiceConversationJob = scope.launch {
+                var wasActive = v.bubbleConversation.value
+                v.bubbleConversation.collect { active ->
+                    if (wasActive && !active) voiceSession.end()
+                    wasActive = active
+                }
             }
         }
         return v

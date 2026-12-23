@@ -690,4 +690,82 @@ class BubbleControllerTest {
         assertFalse(voice.bubbleConversation.value)
         assertEquals(BubbleLook.Idle, b.look.value)
     }
+
+    @Test fun conversationBeginsVoiceSession() = runTest(main) {
+        val events = ArrayList<String>()
+        val voice = testVoice(onStartListen = { events += "listen" })
+        val session = object : VoiceSession {
+            override fun begin() { events += "begin" }
+            override fun end() { events += "end" }
+        }
+        val chat = vm()
+        val b = BubbleController(
+            chat = chat,
+            voiceProvider = { voice },
+            voiceSession = session,
+            scope = backgroundScope,
+            trace = {},
+        )
+        runCurrent()
+
+        b.onBubbleTap(); runCurrent()
+        assertEquals(listOf("begin", "listen"), events)
+        assertTrue(voice.bubbleConversation.value)
+    }
+
+    @Test fun conversationEndEndsVoiceSession() = runTest(main) {
+        var begins = 0
+        var ends = 0
+        val voice = testVoice()
+        val session = object : VoiceSession {
+            override fun begin() { begins++ }
+            override fun end() { ends++ }
+        }
+        val chat = vm()
+        val b = BubbleController(
+            chat = chat,
+            voiceProvider = { voice },
+            voiceSession = session,
+            scope = backgroundScope,
+            trace = {},
+        )
+        runCurrent()
+
+        b.onBubbleTap(); runCurrent()
+        assertEquals(1, begins)
+        assertEquals(0, ends)
+        assertTrue(voice.bubbleConversation.value)
+
+        advanceTimeBy(VoiceController.BUBBLE_SILENCE_TIMEOUT_MS)
+        runCurrent()
+        assertFalse(voice.bubbleConversation.value)
+        assertEquals(1, ends)
+    }
+
+    @Test fun closeBubbleEndsVoiceSession() = runTest(main) {
+        var begins = 0
+        var ends = 0
+        val voice = testVoice()
+        val session = object : VoiceSession {
+            override fun begin() { begins++ }
+            override fun end() { ends++ }
+        }
+        val chat = vm()
+        val b = BubbleController(
+            chat = chat,
+            voiceProvider = { voice },
+            voiceSession = session,
+            scope = backgroundScope,
+            trace = {},
+        )
+        runCurrent()
+
+        b.onBubbleTap(); runCurrent()
+        assertEquals(1, begins)
+        assertEquals(0, ends)
+
+        b.closeBubble(); runCurrent()
+        assertFalse(voice.bubbleConversation.value)
+        assertEquals(1, ends)
+    }
 }

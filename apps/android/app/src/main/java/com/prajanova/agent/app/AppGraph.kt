@@ -579,6 +579,10 @@ object AppGraph {
                 },
                 isVoicePackReady = { modelManager.pack.value is PackState.Ready },
                 scope = scope,
+                voiceSession = object : com.prajanova.agent.platform.bubble.VoiceSession {
+                    override fun begin() = VoiceService.start(appContext)
+                    override fun end() = VoiceService.stop(appContext)
+                },
             )
         }
         synchronized(slotLock) {
