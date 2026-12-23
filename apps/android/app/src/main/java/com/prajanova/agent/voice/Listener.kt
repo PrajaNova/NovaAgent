@@ -27,7 +27,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 
-internal enum class ListenMode { TAP, HOLD, TALK }
+internal enum class ListenMode { TAP, HOLD, TALK, BUBBLE }
 
 internal class StopCapture : CancellationException("stop capture")
 
@@ -106,7 +106,7 @@ internal class Listener(
                 throw e
             } catch (t: Throwable) {
                 if (c.sessionId == mySession) {
-                    c._talkMode.value = false
+                    c.clearLoopModes()
                     c._partial.value = ""
                     c._level.value = 0f
                     c._phase.value = VoicePhase.Idle
@@ -121,7 +121,7 @@ internal class Listener(
         holdSignal: CompletableDeferred<Unit>?,
         timeoutMs: Long?,
     ) {
-        if (c.sessionId != mySession || !c.inForeground) return
+        if (c.sessionId != mySession || !c.canRunVoice()) return
         if (holdSignal?.isCompleted == true) {
             c._partial.value = ""
             c._phase.value = VoicePhase.Idle
@@ -142,7 +142,7 @@ internal class Listener(
                     c.sessionId++
                     usingFallback = false
                     fallback.stopListening()
-                    if (activeListenMode == ListenMode.TALK) c._talkMode.value = false
+                    c.clearLoopMode(activeListenMode)
                     c._partial.value = ""
                     c._level.value = 0f
                     c._phase.value = VoicePhase.Idle
@@ -177,7 +177,7 @@ internal class Listener(
                 fallbackTimeoutJob?.cancel()
                 if (c.sessionId == mySession) {
                     usingFallback = false
-                    c._talkMode.value = false
+                    c.clearLoopModes()
                     c._partial.value = ""
                     c._level.value = 0f
                     c._phase.value = VoicePhase.Idle
@@ -227,7 +227,7 @@ internal class Listener(
                 var localInHangover = false
                 try {
                     mic.frames().collect { frame ->
-                        if (c.sessionId != mySession || !c.inForeground) throw StopCapture()
+                        if (c.sessionId != mySession || !c.canRunVoice()) throw StopCapture()
                         val events = detector.feed(frame)
                         val endsOrEntersHangover = events.any {
                             it is DetectorEvent.SpeechEnd || it is DetectorEvent.SpeechEnding
@@ -296,7 +296,7 @@ internal class Listener(
             coroutineScope {
                 val captureJob = launch {
                     detectorFlow.collect { frame ->
-                        if (c.sessionId != mySession || !c.inForeground) throw StopCapture()
+                        if (c.sessionId != mySession || !c.canRunVoice()) throw StopCapture()
                         val events = frame.events
                         val endsOrEntersHangover = events.any {
                             it is DetectorEvent.SpeechEnd || it is DetectorEvent.SpeechEnding
@@ -387,7 +387,7 @@ internal class Listener(
             }
         } catch (e: MicException) {
             if (c.sessionId == mySession) {
-                c._talkMode.value = false
+                c.clearLoopModes()
                 c._partial.value = ""
                 c._level.value = 0f
                 c._phase.value = VoicePhase.Idle
@@ -401,7 +401,7 @@ internal class Listener(
             c._level.value = 0f
         }
 
-        if (c.sessionId != mySession || !c.inForeground) return
+        if (c.sessionId != mySession || !c.canRunVoice()) return
 
         val finishAudio = when {
             endedByVad -> {
@@ -420,7 +420,7 @@ internal class Listener(
         }
 
         if (finishAudio == null || finishAudio.isEmpty()) {
-            if (mode == ListenMode.TALK) c._talkMode.value = false
+            c.clearLoopMode(mode)
             c._partial.value = ""
             c._phase.value = VoicePhase.Idle
             return
@@ -437,7 +437,7 @@ internal class Listener(
         } catch (e: Exception) {
             if (!engines.isSttUsable(currentStt)) engines.releaseStt()
             if (c.sessionId == mySession) {
-                c._talkMode.value = false
+                c.clearLoopModes()
                 c._partial.value = ""
                 c._phase.value = VoicePhase.Idle
                 c._message.value = e.message ?: "Speech recognition failed"
@@ -445,7 +445,7 @@ internal class Listener(
             return
         }
 
-        if (c.sessionId != mySession || !c.inForeground) return
+        if (c.sessionId != mySession || !c.canRunVoice()) return
         c._partial.value = ""
         c.handleTranscript(
             mySession = mySession,
