@@ -33,11 +33,18 @@ Words never stemmed: `news`, `bus`, `this`, `morning`, `evening`, `during`. Hyph
 
 ### BM25F scoring
 Each tool and each skill is one entry with two fields:
-- **name**: tool name tokens + its `KEYWORDS` (skill: id + name), weight 3
-- **desc**: description tokens, weight 1
+- **name**: deduplicated tool name tokens + its `KEYWORDS` (skill: id + name), weight 3, `b_name = 0` (no length penalty for keyword lists)
+- **desc**: description tokens, weight 1, `b_desc = 0.75` (normalized by average desc length)
 
-For each entry, per query token t: `tf = 3·tf_name + 1·tf_desc`, entry length `len = 3·len_name + len_desc`.
-`score = Σ IDF(t) · tf·(k1+1) / (tf + k1·(1 − b + b·len/avg_len))`, `IDF(t) = ln(1 + (N − n_t + 0.5)/(n_t + 0.5))`, `k1 = 1.2`, `b = 0.75`, N = entries (tools except `search_tools`, plus skills), n_t = entries containing t in either field.
+Each token in the name field is counted at most once per entry (`tf_name` is 0 or 1), so a word appearing in both the tool name and its `KEYWORDS` (such as `screen` in `read_screen`) does not get double weight.
+
+For each entry, per query token t:
+- `norm_name = 1 − b_name + b_name·len_name/avg_len_name` (= 1 when `b_name = 0`)
+- `norm_desc = 1 − b_desc + b_desc·len_desc/avg_len_desc`
+- `tf = 3·tf_name/norm_name + 1·tf_desc/norm_desc`
+- `score = Σ IDF(t) · tf·(k1+1) / (tf + k1)`
+
+with `IDF(t) = ln(1 + (N − n_t + 0.5)/(n_t + 0.5))`, `k1 = 1.2`, `b_name = 0`, `b_desc = 0.75`, N = entries (tools except `search_tools`, plus skills), n_t = entries containing t in either field.
 Computed inside `search` from the specs and skills it is given (about 42 short entries: no cache). Score is `f64`; an entry scores only when > 0. Ties keep registry order (stable sort).
 
 ## Checks
@@ -105,3 +112,35 @@ Computed inside `search` from the specs and skills it is given (about 42 short e
 | run my morning routine every day | schedule_task |
 
 Baseline (old scorer): 46/54 top-1. Misses: "make the screen brighter" → `read_screen` (expected `phone_settings`), "what time is it" → `maps` (expected `get_time`), "what is the date today" → `read_screen` (expected `get_time`), "what day is it" → `read_screen` (expected `get_time`), "what's on my calendar" → `notifications` (expected `calendar`), "calling dad" → none (expected `phone_call`), "how is the traffic" → `read_screen` (expected `maps`), "tap the send button" → `read_screen` (expected `use_app`). New scorer: 53/54 top-1 (with `"button"` added to `use_app` `KEYWORDS`; without that keyword it was 52/54 with `"tap the send button"` → `read_screen`). Remaining miss: "make the screen brighter" → `read_screen` (expected `phone_settings`). No regression from baseline.
+
+### Model-style queries
+Short keyword queries matching what the model actually sends to `search_tools` (checked by `model_style_queries`; expected first tool hit):
+
+| query | tool |
+|---|---|
+| screen brightness | phone_settings |
+| brightness | phone_settings |
+| torch | phone_settings |
+| save note | notes |
+| downloads | files |
+| calendar | calendar |
+| calendar today | calendar |
+| volume | phone_settings |
+| screen | read_screen |
+| send message | message |
+| whatsapp message | whatsapp |
+| call | phone_call |
+| timer | clock |
+| alarm | clock |
+| weather | web |
+| note | notes |
+| open app | open_app |
+| missed notifications | notifications |
+| play music | media |
+| directions | maps |
+| brightness_up | phone_settings |
+| flashlight on | phone_settings |
+| read screen | read_screen |
+| youtube video | youtube |
+
+With deduped name tokens and per-field length normalization (`b_name = 0`, `b_desc = 0.75`), `model_style_queries` scores 24/24 top-1 and `search_quality_table` stays at 53/54 top-1 (same remaining miss: "make the screen brighter" → `read_screen`).

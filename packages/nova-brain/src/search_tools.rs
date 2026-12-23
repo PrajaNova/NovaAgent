@@ -251,9 +251,9 @@ fn tokenize(text: &str) -> Vec<String> {
     out
 }
 
-fn unique_tokens(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    for tok in tokenize(text) {
+fn dedupe(tokens: Vec<String>) -> Vec<String> {
+    let mut out = Vec::with_capacity(tokens.len());
+    for tok in tokens {
         if !out.contains(&tok) {
             out.push(tok);
         }
@@ -261,15 +261,19 @@ fn unique_tokens(text: &str) -> Vec<String> {
     out
 }
 
+fn unique_tokens(text: &str) -> Vec<String> {
+    dedupe(tokenize(text))
+}
+
 const BM25_NAME_WEIGHT: f64 = 3.0;
 const BM25_DESC_WEIGHT: f64 = 1.0;
 const BM25_K1: f64 = 1.2;
-const BM25_B: f64 = 0.75;
+const BM25_B_NAME: f64 = 0.0;
+const BM25_B_DESC: f64 = 0.75;
 
 struct IndexedEntry {
     name_toks: Vec<String>,
     desc_toks: Vec<String>,
-    weighted_len: f64,
     skip: bool,
     hit: SearchHit,
 }
@@ -279,22 +283,35 @@ fn score_bm25f(entries: &[IndexedEntry], q_tokens: &[String]) -> Vec<f64> {
     if n == 0.0 {
         return Vec::new();
     }
-    let avg_len = entries.iter().map(|e| e.weighted_len).sum::<f64>() / n;
-    if avg_len == 0.0 {
-        return vec![0.0; entries.len()];
-    }
+    let avg_name_len = entries.iter().map(|e| e.name_toks.len()).sum::<usize>() as f64 / n;
+    let avg_desc_len = entries.iter().map(|e| e.desc_toks.len()).sum::<usize>() as f64 / n;
 
     let mut scores = vec![0.0; entries.len()];
     for q in q_tokens {
         let mut n_t = 0usize;
         let mut tfs = Vec::with_capacity(entries.len());
         for entry in entries {
-            let tf_name = entry.name_toks.iter().filter(|t| *t == q).count() as f64;
+            let tf_name = if entry.name_toks.contains(q) {
+                1.0
+            } else {
+                0.0
+            };
             let tf_desc = entry.desc_toks.iter().filter(|t| *t == q).count() as f64;
-            let tf = BM25_NAME_WEIGHT * tf_name + BM25_DESC_WEIGHT * tf_desc;
-            if tf > 0.0 {
+            if tf_name > 0.0 || tf_desc > 0.0 {
                 n_t += 1;
             }
+            let norm_name = if avg_name_len > 0.0 {
+                1.0 - BM25_B_NAME + BM25_B_NAME * entry.name_toks.len() as f64 / avg_name_len
+            } else {
+                1.0
+            };
+            let norm_desc = if avg_desc_len > 0.0 {
+                1.0 - BM25_B_DESC + BM25_B_DESC * entry.desc_toks.len() as f64 / avg_desc_len
+            } else {
+                1.0
+            };
+            let tf =
+                BM25_NAME_WEIGHT * tf_name / norm_name + BM25_DESC_WEIGHT * tf_desc / norm_desc;
             tfs.push(tf);
         }
         if n_t == 0 {
@@ -306,8 +323,7 @@ fn score_bm25f(entries: &[IndexedEntry], q_tokens: &[String]) -> Vec<f64> {
             if tf == 0.0 {
                 continue;
             }
-            let len_norm = 1.0 - BM25_B + BM25_B * entries[i].weighted_len / avg_len;
-            scores[i] += idf * tf * (BM25_K1 + 1.0) / (tf + BM25_K1 * len_norm);
+            scores[i] += idf * tf * (BM25_K1 + 1.0) / (tf + BM25_K1);
         }
     }
     scores
@@ -465,13 +481,11 @@ pub fn search(
                 name_toks.extend(tokenize(word));
             }
         }
+        let name_toks = dedupe(name_toks);
         let desc_toks = tokenize(&spec.description);
-        let weighted_len =
-            BM25_NAME_WEIGHT * name_toks.len() as f64 + BM25_DESC_WEIGHT * desc_toks.len() as f64;
         entries.push(IndexedEntry {
             name_toks,
             desc_toks,
-            weighted_len,
             skip: open_app_spec.is_some() && spec.name == "open_app",
             hit: SearchHit {
                 name: spec.name.clone(),
@@ -485,13 +499,11 @@ pub fn search(
     for skill in skills {
         let mut name_toks = tokenize(&skill.id);
         name_toks.extend(tokenize(&skill.name));
+        let name_toks = dedupe(name_toks);
         let desc_toks = tokenize(&skill.description);
-        let weighted_len =
-            BM25_NAME_WEIGHT * name_toks.len() as f64 + BM25_DESC_WEIGHT * desc_toks.len() as f64;
         entries.push(IndexedEntry {
             name_toks,
             desc_toks,
-            weighted_len,
             skip: false,
             hit: SearchHit {
                 name: skill.id.clone(),
@@ -1376,6 +1388,63 @@ mod tests {
             passed >= 53,
             "expected top-1 >= 53/{}, got {passed}/{}",
             cases.len(),
+            cases.len()
+        );
+    }
+
+    #[test]
+    fn model_style_queries() {
+        let specs = model_specs();
+        let skills = shipped_skills();
+        let cases = [
+            ("screen brightness", "phone_settings"),
+            ("brightness", "phone_settings"),
+            ("torch", "phone_settings"),
+            ("save note", "notes"),
+            ("downloads", "files"),
+            ("calendar", "calendar"),
+            ("calendar today", "calendar"),
+            ("volume", "phone_settings"),
+            ("screen", "read_screen"),
+            ("send message", "message"),
+            ("whatsapp message", "whatsapp"),
+            ("call", "phone_call"),
+            ("timer", "clock"),
+            ("alarm", "clock"),
+            ("weather", "web"),
+            ("note", "notes"),
+            ("open app", "open_app"),
+            ("missed notifications", "notifications"),
+            ("play music", "media"),
+            ("directions", "maps"),
+            ("brightness_up", "phone_settings"),
+            ("flashlight on", "phone_settings"),
+            ("read screen", "read_screen"),
+            ("youtube video", "youtube"),
+        ];
+
+        let mut passed = 0usize;
+        let mut misses = Vec::new();
+        for (query, expected) in cases {
+            let res = search(query, &specs, &skills, &[]);
+            let got = res
+                .hits
+                .iter()
+                .find(|h| !h.is_skill)
+                .map(|h| h.name.clone());
+            if got.as_deref() == Some(expected) {
+                passed += 1;
+            } else {
+                misses.push((query, expected, got));
+            }
+        }
+        println!("model-style top-1: {passed}/{}", cases.len());
+        for (query, expected, got) in &misses {
+            println!("  MISS: {query:?} -> expected {expected}, got {got:?}");
+        }
+        assert!(
+            misses.is_empty(),
+            "model-style query misses ({passed}/{}): {misses:?}",
             cases.len()
         );
     }
