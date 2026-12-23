@@ -35,6 +35,30 @@ suspend fun handleAskMeTap(
     return send(p)
 }
 
+/** Sends an "ask me first" run after the user's tap, from the notification or the rule's history. Returns its result. */
+suspend fun sendAskMe(context: Context, p: AskMePayload): String {
+    val scheduler = AppGraph.taskScheduler
+    val rule = scheduler.get(p.ruleId)
+    val poster = AndroidRulePoster(context)
+    val text = handleAskMeTap(p, System.currentTimeMillis(), currentRun = { rule?.lastRunMs }) { payload ->
+        val runner = RuleRunner(
+            tools = AppGraph.toolExecutor,
+            notices = AppGraph.notices,
+            brain = AppGraph.unattendedBrain,
+            isLocked = { AppGraph.isKeyguardLocked(context) },
+            post = poster,
+            agent = { "" },
+        )
+        val result = runner.deliver(rule!!, payload.actionKey, payload.contact, payload.text, payload.noticeId, LocalDateTime.now())
+        scheduler.recordRun(rule.id, result.record, result.detail, atMs = payload.createdMs)
+        result.record
+    }
+    if (text == ASK_ME_EXPIRED || text == ASK_ME_REFUSED) {
+        rule?.let { poster.failed(it, text.trimEnd('.')) }
+    }
+    return text
+}
+
 /** Receives the Send tap. Android asks for the unlock first ([NotificationCompat.Action.Builder.setAuthenticationRequired]). */
 class AskMeReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -42,25 +66,7 @@ class AskMeReceiver : BroadcastReceiver() {
         val pending = goAsync()
         AppGraph.bgScope.launch {
             try {
-                val scheduler = AppGraph.taskScheduler
-                val rule = scheduler.get(p.ruleId)
-                val poster = AndroidRulePoster(context)
-                val text = handleAskMeTap(p, System.currentTimeMillis(), currentRun = { rule?.lastRunMs }) { payload ->
-                    val runner = RuleRunner(
-                        tools = AppGraph.toolExecutor,
-                        notices = AppGraph.notices,
-                        brain = AppGraph.unattendedBrain,
-                        isLocked = { AppGraph.isKeyguardLocked(context) },
-                        post = poster,
-                        agent = { "" },
-                    )
-                    val result = runner.deliver(rule!!, payload.actionKey, payload.contact, payload.text, payload.noticeId, LocalDateTime.now())
-                    scheduler.recordRun(rule.id, result.record, atMs = payload.createdMs)
-                    result.record
-                }
-                if (text == ASK_ME_EXPIRED || text == ASK_ME_REFUSED) {
-                    rule?.let { poster.failed(it, text.trimEnd('.')) }
-                }
+                sendAskMe(context, p)
             } finally {
                 pending.finish()
             }

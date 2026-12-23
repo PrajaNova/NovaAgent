@@ -97,30 +97,65 @@ const V3_COLUMNS: &[&str] = &[
     "`last_result` TEXT NOT NULL DEFAULT ''",
 ];
 
+/// One past run of a rule, for its history (newest last; the last [`MAX_RUNS`] per rule are kept).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunRecord {
+    pub id: i64,
+    pub task_id: i64,
+    pub at_ms: i64,
+    /// "sent", "notified", "waiting for your tap" or "failed: <why>".
+    pub result: String,
+    /// What was sent or shown, or why it failed.
+    pub text: String,
+}
+
+pub const MAX_RUNS: i64 = 30;
+
+const RUNS_CREATE_SQL: &str = "CREATE TABLE IF NOT EXISTS `rule_runs` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `task_id` INTEGER NOT NULL, `at_ms` INTEGER NOT NULL, `result` TEXT NOT NULL, `text` TEXT NOT NULL)";
+
+const TASKS_V3_TABLE: TableSpec = TableSpec {
+    name: "tasks",
+    create_sql: "",
+    expected_columns: TASKS_COLUMNS,
+};
+
+const TASKS_COLUMNS: &[(&str, &str, i32, i32)] = &[
+    ("id", "INTEGER", 1, 1),
+    ("request", "TEXT", 1, 0),
+    ("time", "TEXT", 1, 0),
+    ("days", "TEXT", 1, 0),
+    ("enabled", "INTEGER", 1, 0),
+    ("trigger", "TEXT", 1, 0),
+    ("contact", "TEXT", 1, 0),
+    ("app", "TEXT", 1, 0),
+    ("window_from", "TEXT", 1, 0),
+    ("window_to", "TEXT", 1, 0),
+    ("action", "TEXT", 1, 0),
+    ("text", "TEXT", 1, 0),
+    ("note", "TEXT", 1, 0),
+    ("deliver", "TEXT", 1, 0),
+    ("mode", "TEXT", 1, 0),
+    ("last_run_ms", "INTEGER", 1, 0),
+    ("last_result", "TEXT", 1, 0),
+];
+
 const TASKS_SCHEMA: SchemaSpec = SchemaSpec {
-    version: 3,
+    version: 4,
     identity_hash: "b1c4e9a07d3f4e2a9c6b5d8e1f203a47",
     tables: &[TableSpec {
         name: "tasks",
         create_sql: "CREATE TABLE IF NOT EXISTS `tasks` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `request` TEXT NOT NULL, `time` TEXT NOT NULL, `days` TEXT NOT NULL, `enabled` INTEGER NOT NULL DEFAULT 1, `trigger` TEXT NOT NULL DEFAULT 'time', `contact` TEXT NOT NULL DEFAULT '', `app` TEXT NOT NULL DEFAULT '', `window_from` TEXT NOT NULL DEFAULT '', `window_to` TEXT NOT NULL DEFAULT '', `action` TEXT NOT NULL DEFAULT 'agent', `text` TEXT NOT NULL DEFAULT '', `note` TEXT NOT NULL DEFAULT '', `deliver` TEXT NOT NULL DEFAULT 'notify', `mode` TEXT NOT NULL DEFAULT 'auto', `last_run_ms` INTEGER NOT NULL DEFAULT 0, `last_result` TEXT NOT NULL DEFAULT '')",
+        expected_columns: TASKS_COLUMNS,
+    },
+    TableSpec {
+        name: "rule_runs",
+        create_sql: RUNS_CREATE_SQL,
         expected_columns: &[
             ("id", "INTEGER", 1, 1),
-            ("request", "TEXT", 1, 0),
-            ("time", "TEXT", 1, 0),
-            ("days", "TEXT", 1, 0),
-            ("enabled", "INTEGER", 1, 0),
-            ("trigger", "TEXT", 1, 0),
-            ("contact", "TEXT", 1, 0),
-            ("app", "TEXT", 1, 0),
-            ("window_from", "TEXT", 1, 0),
-            ("window_to", "TEXT", 1, 0),
-            ("action", "TEXT", 1, 0),
+            ("task_id", "INTEGER", 1, 0),
+            ("at_ms", "INTEGER", 1, 0),
+            ("result", "TEXT", 1, 0),
             ("text", "TEXT", 1, 0),
-            ("note", "TEXT", 1, 0),
-            ("deliver", "TEXT", 1, 0),
-            ("mode", "TEXT", 1, 0),
-            ("last_run_ms", "INTEGER", 1, 0),
-            ("last_result", "TEXT", 1, 0),
         ],
     }],
     migrate: Some(migrate_tasks),
@@ -130,16 +165,20 @@ fn migrate_tasks(conn: &Connection, from_version: i32) -> Result<bool, StoreErro
     match from_version {
         1 => verify_columns(conn, &TASKS_V1_TABLE)?,
         2 => verify_columns(conn, &TASKS_V2_TABLE)?,
+        3 => verify_columns(conn, &TASKS_V3_TABLE)?,
         _ => return Ok(false),
     }
     let tx = conn.unchecked_transaction()?;
     if from_version == 1 {
         tx.execute_batch("ALTER TABLE tasks ADD COLUMN `enabled` INTEGER NOT NULL DEFAULT 1")?;
     }
-    for col in V3_COLUMNS {
-        tx.execute_batch(&format!("ALTER TABLE tasks ADD COLUMN {col}"))?;
+    if from_version <= 2 {
+        for col in V3_COLUMNS {
+            tx.execute_batch(&format!("ALTER TABLE tasks ADD COLUMN {col}"))?;
+        }
     }
-    tx.pragma_update(None, "user_version", 3)?;
+    tx.execute_batch(RUNS_CREATE_SQL)?;
+    tx.pragma_update(None, "user_version", 4)?;
     tx.commit()?;
     Ok(true)
 }
@@ -197,13 +236,50 @@ impl TasksStore {
         Ok(())
     }
 
-    pub fn record_run(&self, id: i64, at_ms: i64, result: &str) -> Result<(), StoreError> {
+    /// Saves a run as the rule's last run and in its history, keeping the last [`MAX_RUNS`].
+    pub fn record_run(
+        &self,
+        id: i64,
+        at_ms: i64,
+        result: &str,
+        text: &str,
+    ) -> Result<(), StoreError> {
         let conn = self.lock()?;
-        conn.execute(
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
             "UPDATE tasks SET last_run_ms = ?1, last_result = ?2 WHERE id = ?3",
             params![at_ms, result, id],
         )?;
+        tx.execute(
+            "INSERT INTO rule_runs (task_id, at_ms, result, text) VALUES (?1, ?2, ?3, ?4)",
+            params![id, at_ms, result, text],
+        )?;
+        tx.execute(
+            "DELETE FROM rule_runs WHERE task_id = ?1 AND id NOT IN \
+             (SELECT id FROM rule_runs WHERE task_id = ?1 ORDER BY id DESC LIMIT ?2)",
+            params![id, MAX_RUNS],
+        )?;
+        tx.commit()?;
         Ok(())
+    }
+
+    /// The rule's past runs, oldest first.
+    pub fn runs(&self, task_id: i64) -> Result<Vec<RunRecord>, StoreError> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, task_id, at_ms, result, text FROM rule_runs WHERE task_id = ?1 ORDER BY id",
+        )?;
+        let rows = stmt.query_map(params![task_id], |r| {
+            Ok(RunRecord {
+                id: r.get(0)?,
+                task_id: r.get(1)?,
+                at_ms: r.get(2)?,
+                result: r.get(3)?,
+                text: r.get(4)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(StoreError::from)
     }
 
     pub fn all(&self) -> Result<Vec<TaskRecord>, StoreError> {
@@ -227,6 +303,7 @@ impl TasksStore {
 
     pub fn delete(&self, id: i64) -> Result<u64, StoreError> {
         let conn = self.lock()?;
+        conn.execute("DELETE FROM rule_runs WHERE task_id = ?1", params![id])?;
         let changed = conn.execute("DELETE FROM tasks WHERE id = ?1", params![id])?;
         Ok(changed as u64)
     }

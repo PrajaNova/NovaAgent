@@ -407,7 +407,7 @@ fn tasks_fixture_reads_writes_and_preserves_room_metadata() {
     let user_version: i32 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .expect("user_version");
-    assert_eq!(user_version, 3);
+    assert_eq!(user_version, 4);
 }
 
 #[test]
@@ -434,7 +434,7 @@ fn tasks_v1_fixture_upgrades_to_v3_and_preserves_rows() {
     let user_version: i32 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .expect("user_version");
-    assert_eq!(user_version, 3);
+    assert_eq!(user_version, 4);
     let hash: String = conn
         .query_row(
             "SELECT identity_hash FROM room_master_table WHERE id = 42",
@@ -1038,7 +1038,7 @@ fn v2_rows_migrate_to_time_agent_notify() {
     let v: i32 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .expect("user_version");
-    assert_eq!(v, 3);
+    assert_eq!(v, 4);
 }
 
 #[test]
@@ -1069,8 +1069,38 @@ fn record_run_updates_last_run() {
     let id = store
         .insert(&timed(0, "brief", "07:00", "daily", true))
         .expect("insert");
-    store.record_run(id, 1234, "sent").expect("record");
+    store
+        .record_run(id, 1234, "sent", "Sent to Mom")
+        .expect("record");
     let got = store.get(id).expect("get").expect("exists");
     assert_eq!(got.last_run_ms, 1234);
     assert_eq!(got.last_result, "sent");
+}
+
+#[test]
+fn runs_keep_the_last_30_newest_last() {
+    let store = TasksStore::open_in_memory().expect("open");
+    let id = store
+        .insert(&timed(0, "brief", "07:00", "daily", true))
+        .expect("insert");
+    let other = store
+        .insert(&timed(0, "news", "08:00", "daily", true))
+        .expect("insert");
+    for i in 0..35 {
+        store
+            .record_run(id, i, "sent", &format!("run {i}"))
+            .expect("record");
+    }
+    store
+        .record_run(other, 99, "failed: x", "why")
+        .expect("record");
+    let runs = store.runs(id).expect("runs");
+    assert_eq!(runs.len(), 30);
+    assert_eq!(runs.first().unwrap().text, "run 5");
+    assert_eq!(runs.last().unwrap().text, "run 34");
+    assert_eq!(runs.last().unwrap().at_ms, 34);
+    assert_eq!(runs.last().unwrap().result, "sent");
+    assert_eq!(store.runs(other).expect("runs").len(), 1);
+    store.delete(id).expect("delete");
+    assert!(store.runs(id).expect("runs").is_empty());
 }

@@ -173,7 +173,8 @@ class ScheduledTaskTest {
         assertEquals(1, alarms.scheduledAlarms.size)
         assertEquals(1, s.messageRules.size)
         val id = s.tasks.first().first { it.trigger == "time" }.id
-        s.recordRun(id, "sent")
+        s.recordRun(id, "sent", "Sent to Mom")
+        assertEquals(listOf("Sent to Mom"), s.runs(id).first().map { it.text })
         assertEquals("sent", s.get(id)!!.lastResult)
         store.close()
     }

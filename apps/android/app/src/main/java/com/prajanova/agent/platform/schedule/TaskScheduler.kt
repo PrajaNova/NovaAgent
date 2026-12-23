@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import uniffi.nova_ffi.RunRecord
 import uniffi.nova_ffi.TasksStore
 import com.prajanova.agent.core.ScheduledTask
 
@@ -84,11 +85,14 @@ class TaskScheduler(private val context: Context, private val store: TasksStore,
         alarms.cancel(alarmIntent(id))
     }
 
-    /** Saves when [id] last ran and how it went ("sent", "failed: phone was locked"). */
-    suspend fun recordRun(id: Long, result: String, atMs: Long = System.currentTimeMillis()) = withContext(NonCancellable) {
-        withContext(Dispatchers.IO) { store.recordRun(id, atMs, result) }
+    /** Saves when [id] ran and how it went ("sent", "failed: phone was locked"), with [text] for its history. */
+    suspend fun recordRun(id: Long, result: String, text: String = "", atMs: Long = System.currentTimeMillis()) = withContext(NonCancellable) {
+        withContext(Dispatchers.IO) { store.recordRun(id, atMs, result, text) }
         changes.update { it + 1 }
     }
+
+    /** [id]'s past runs, oldest first (the last 30), refreshed after every change. */
+    fun runs(id: Long): Flow<List<RunRecord>> = changes.map { withContext(Dispatchers.IO) { store.runs(id) } }
 
     /** Runs the task once, now; its schedule stays. A run already going on isn't started twice. */
     fun runNow(id: Long) {

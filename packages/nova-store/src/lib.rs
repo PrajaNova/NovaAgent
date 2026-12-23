@@ -9,5 +9,5 @@ pub use chats::{ChatRecord, ChatsStore, MessageRecord};
 pub use memory::{MemoryRecord, MemoryStore};
 pub use notes::{NoteRecord, NotesStore};
 pub use sqlite::StoreError;
-pub use tasks::{TaskRecord, TasksStore};
+pub use tasks::{RunRecord, TaskRecord, TasksStore, MAX_RUNS};
 pub use traces::{SpanRecord, TraceRecord, TracesStore};

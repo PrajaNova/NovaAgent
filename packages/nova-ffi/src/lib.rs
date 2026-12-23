@@ -1862,6 +1862,15 @@ task_record_conv!(nova_store::TaskRecord => TaskRecord);
 task_record_conv!(TaskRecord => nova_store::TaskRecord);
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct RunRecord {
+    pub id: i64,
+    pub task_id: i64,
+    pub at_ms: i64,
+    pub result: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct RuleCheck {
     pub record: Option<TaskRecord>,
     pub error: Option<String>,
@@ -1936,10 +1945,32 @@ impl TasksStore {
         self.inner.update(&record.into()).map_err(Into::into)
     }
 
-    pub fn record_run(&self, id: i64, at_ms: i64, result: String) -> Result<(), FfiStoreError> {
+    pub fn record_run(
+        &self,
+        id: i64,
+        at_ms: i64,
+        result: String,
+        text: String,
+    ) -> Result<(), FfiStoreError> {
         self.inner
-            .record_run(id, at_ms, &result)
+            .record_run(id, at_ms, &result, &text)
             .map_err(Into::into)
+    }
+
+    /// The rule's past runs, oldest first (the last 30).
+    pub fn runs(&self, task_id: i64) -> Result<Vec<RunRecord>, FfiStoreError> {
+        Ok(self
+            .inner
+            .runs(task_id)?
+            .into_iter()
+            .map(|r| RunRecord {
+                id: r.id,
+                task_id: r.task_id,
+                at_ms: r.at_ms,
+                result: r.result,
+                text: r.text,
+            })
+            .collect())
     }
 
     pub fn all(&self) -> Result<Vec<TaskRecord>, FfiStoreError> {

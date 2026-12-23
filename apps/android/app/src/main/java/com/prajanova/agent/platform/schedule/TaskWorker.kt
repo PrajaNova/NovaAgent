@@ -62,7 +62,7 @@ class TaskWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             Log.w("NovaTask", "Rule failed", e)
             RunResult.Failed("something went wrong").also { poster.failed(task, it.why) }
         }
-        scheduler.recordRun(task.id, result.record, atMs = startMs)
+        scheduler.recordRun(task.id, result.record, result.detail, atMs = startMs)
         return Result.success()
     }
 

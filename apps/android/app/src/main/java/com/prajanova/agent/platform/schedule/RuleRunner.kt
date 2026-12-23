@@ -16,10 +16,25 @@ import uniffi.nova_ffi.Decision
 sealed interface RunResult {
     val record: String
 
-    data class Sent(val contact: String, val text: String) : RunResult { override val record get() = "sent" }
-    data class Notified(val text: String) : RunResult { override val record get() = "notified" }
-    data class AskPosted(val text: String) : RunResult { override val record get() = "waiting for your tap" }
-    data class Failed(val why: String) : RunResult { override val record get() = "failed: $why" }
+    /** What the rule's history shows for this run. */
+    val detail: String
+
+    data class Sent(val contact: String, val text: String) : RunResult {
+        override val record get() = "sent"
+        override val detail get() = "Sent to $contact: “$text”"
+    }
+    data class Notified(val text: String) : RunResult {
+        override val record get() = "notified"
+        override val detail get() = text
+    }
+    data class AskPosted(val text: String) : RunResult {
+        override val record get() = "waiting for your tap"
+        override val detail get() = text
+    }
+    data class Failed(val why: String) : RunResult {
+        override val record get() = "failed: $why"
+        override val detail get() = why
+    }
 }
 
 /** What an "ask me first" notification's Send button will do once tapped. */
