@@ -17,8 +17,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -46,37 +48,33 @@ import com.prajanova.agent.ui.models.NovaDialog
 import com.prajanova.agent.ui.models.NovaSwitch
 import com.prajanova.agent.ui.design.NovaColors
 import com.prajanova.agent.ui.design.NovaType
+import java.time.LocalDateTime
 import kotlinx.coroutines.launch
 
+/** A suggestion: [request] makes a timed brief straight away; null opens the chat, since it needs a contact. */
 private data class SuggestedTask(
     val title: String,
     val description: String,
-    val request: String,
-    val time: String,
-    val days: String,
+    val request: String? = null,
+    val time: String = "",
+    val days: String = "",
 )
 
 private val SUGGESTED_TASKS = listOf(
     SuggestedTask(
+        title = "Goodnight message",
+        description = "Send the same words to someone every night",
+    ),
+    SuggestedTask(
+        title = "Auto reply at night",
+        description = "Answer a contact while you sleep",
+    ),
+    SuggestedTask(
         title = "News digest",
-        description = "Get a daily summary of the top news.",
+        description = "Get a daily summary on topics you follow",
         request = "Search the web for the top world news",
         time = "08:00",
         days = "daily",
-    ),
-    SuggestedTask(
-        title = "Study quiz",
-        description = "Test your knowledge with daily practice questions.",
-        request = "Quiz me with three general knowledge questions, and put the answers at the end",
-        time = "18:00",
-        days = "daily",
-    ),
-    SuggestedTask(
-        title = "Weekly meal plan",
-        description = "Set up a weekly meal plan and shopping list.",
-        request = "Plan dinners for the week and write a shopping list",
-        time = "10:00",
-        days = "sunday",
     ),
 )
 
@@ -118,7 +116,7 @@ internal fun ScheduledScreen(
         ) {
             item(key = "intro") {
                 Text(
-                    text = "NovaAgent can do things for you at set times.",
+                    text = "NovaAgent can do things for you by itself: at set times, or when someone messages.",
                     style = NovaType.bodyMd,
                     color = NovaColors.onSurfaceVariant,
                     modifier = Modifier.padding(bottom = 8.dp),
@@ -134,7 +132,7 @@ internal fun ScheduledScreen(
                 if (loaded.isEmpty()) {
                     item(key = "active_empty") {
                         Text(
-                            text = "Nothing yet. Try \"Every morning at 7 give me my briefing\" in the chat.",
+                            text = "Nothing yet. Try \"Every night at 10 send Mom goodnight\" in the chat.",
                             style = NovaType.bodyMd,
                             color = NovaColors.onSurfaceVariant,
                             modifier = Modifier.padding(bottom = 8.dp),
@@ -172,14 +170,15 @@ internal fun ScheduledScreen(
                         suggested = suggested,
                         enabled = !addingSuggestion,
                         onAdd = {
-                            gate {
+                            val request = suggested.request
+                            if (request == null) onAskNova() else gate {
                                 if (addingSuggestion) return@gate
                                 addingSuggestion = true
                                 scope.launch {
                                     try {
                                         val newId = tasks.add(
                                             ScheduledTask(
-                                                request = suggested.request,
+                                                request = request,
                                                 time = suggested.time,
                                                 days = suggested.days,
                                             ),
@@ -201,7 +200,7 @@ internal fun ScheduledScreen(
                 .fillMaxWidth()
                 .padding(start = 24.dp, end = 24.dp, top = 8.dp, bottom = 16.dp),
         ) {
-            AskNovaBarButton(text = "Ask NovaAgent", onClick = onAskNova)
+            AskNovaBarButton(text = "Say what to schedule, e.g. every night at 10 send Mom goodnight", onClick = onAskNova)
         }
     }
 }
@@ -223,31 +222,37 @@ private fun ScheduledTaskRow(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(Modifier.weight(1f).padding(end = 16.dp)) {
-            Text(
-                text = if (task.action == "agent") task.request else task.describe.substringAfter(" · "),
-                style = NovaType.bodyLg,
-                color = NovaColors.onSurface,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
+        Row(
+            Modifier.weight(1f).padding(end = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            Icon(
+                if (task.isTimed) GlassIcons.Schedule else GlassIcons.ChatBubble,
+                contentDescription = null,
+                tint = NovaColors.onSurfaceVariant,
+                modifier = Modifier.padding(top = 2.dp).size(20.dp),
             )
-            Text(
-                text = if (task.isTimed) task.whenText else task.describe.substringBefore(" · "),
-                style = NovaType.labelSm.copy(fontFeatureSettings = "tnum"),
-                color = NovaColors.onSurfaceVariant,
-            )
-            if (task.lastResult.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    text = "Last run: ${task.lastResult}",
-                    style = NovaType.labelSm,
+                    text = RuleText.title(task),
+                    style = NovaType.bodyLg,
+                    color = NovaColors.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = RuleText.subtitle(task),
+                    style = NovaType.labelSm.copy(fontFeatureSettings = "tnum"),
                     color = NovaColors.onSurfaceVariant,
                 )
+                RuleText.lastRun(task, LocalDateTime.now())?.let { RunStatusLine(RunStatus.of(task.lastResult), it) }
             }
         }
         NovaSwitch(
             checked = task.enabled,
             onCheckedChange = onToggle,
-            contentDescription = "Toggle ${task.request.ifEmpty { task.describe }}",
+            contentDescription = "Toggle ${RuleText.title(task)}",
         )
     }
 }
@@ -333,5 +338,31 @@ internal fun rememberNotificationGate(): (action: () -> Unit) -> Unit {
                 launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
         }
+    }
+}
+
+/** A run's result with its icon: teal check when done, hourglass while waiting, red when it failed. */
+@Composable
+internal fun RunStatusLine(status: RunStatus, text: String) {
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(
+            when (status) {
+                RunStatus.Done -> GlassIcons.CheckCircle
+                RunStatus.Waiting -> GlassIcons.Hourglass
+                RunStatus.Failed -> GlassIcons.Error
+            },
+            contentDescription = null,
+            tint = when (status) {
+                RunStatus.Done -> NovaColors.accent
+                RunStatus.Waiting -> NovaColors.onSurfaceVariant
+                RunStatus.Failed -> NovaColors.destructive
+            },
+            modifier = Modifier.size(16.dp),
+        )
+        Text(
+            text = text,
+            style = NovaType.labelSm.copy(fontFeatureSettings = "tnum"),
+            color = NovaColors.onSurfaceVariant,
+        )
     }
 }
