@@ -136,6 +136,9 @@ pub struct TurnConfig {
     pub initial_tainted: bool,
     pub source: TurnSource,
     pub front_app: Option<String>,
+    /// The recording of a voice turn (a WAV path). Only the first model step hears it; later
+    /// steps carry `input`, its transcript.
+    pub audio: Option<String>,
 }
 
 impl Default for TurnConfig {
@@ -149,6 +152,7 @@ impl Default for TurnConfig {
             initial_tainted: false,
             source: TurnSource::Brain,
             front_app: None,
+            audio: None,
         }
     }
 }
@@ -574,6 +578,77 @@ mod tests {
             "I didn't email Mom: hi: you didn't approve it."
         );
         assert_eq!(events2.last(), Some(&TurnEvent::Done));
+    }
+
+    fn audio_of_requests(llm: &ScriptedLlm) -> Vec<Vec<String>> {
+        llm.requests
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|r| r.audio.clone())
+            .collect()
+    }
+
+    #[test]
+    fn first_step_carries_audio_later_steps_text() {
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc("search_tools", "{\"query\":\"timer\"}")]),
+            Ok(vec![tc(
+                "clock",
+                "{\"action\":\"timer\",\"duration\":\"10m\"}",
+            )]),
+            Ok(vec!["Timer set for ten minutes.".into()]),
+        ]);
+        let host = FakeHost::new(vec![]);
+        let listener = Arc::new(CollectListener::default());
+        let config = TurnConfig {
+            audio: Some("v.wav".into()),
+            ..test_config()
+        };
+
+        brain.run_turn(
+            1,
+            "set a timer for ten minutes".into(),
+            vec![],
+            config,
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        assert_eq!(
+            audio_of_requests(&llm),
+            vec![vec!["v.wav".to_string()], vec![], vec![]]
+        );
+        let reqs = llm.requests.lock().unwrap();
+        assert_eq!(reqs[0].user, "set a timer for ten minutes");
+        assert!(reqs[1]
+            .history
+            .iter()
+            .any(|t| t.text == "set a timer for ten minutes"));
+    }
+
+    #[test]
+    fn typed_turn_has_no_audio() {
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![Ok(vec!["Hello!".into()])]);
+        let host = FakeHost::new(vec![]);
+        let listener = Arc::new(CollectListener::default());
+
+        brain.run_turn(
+            1,
+            "hi".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        assert_eq!(audio_of_requests(&llm), vec![Vec::<String>::new()]);
     }
 
     #[test]

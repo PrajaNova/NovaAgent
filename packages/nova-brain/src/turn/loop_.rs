@@ -441,7 +441,7 @@ pub(super) fn build_request(
             keep_prompt: true,
             user_tool: None,
             images: Vec::new(),
-            audio: Vec::new(),
+            audio: ctx.config.audio.iter().cloned().collect(),
             thinking_tokens: ctx.opts.thinking_tokens,
         }
     } else {
