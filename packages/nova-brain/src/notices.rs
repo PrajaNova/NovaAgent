@@ -100,7 +100,7 @@ pub fn suggest_context(items: &[NoticeItem], target_id: u32) -> Option<String> {
         out.push_str(t);
     }
     out.push_str(&format!(
-        "\nWrite 3 short replies the user could send, numbered 1 to 3, each under 12 words. Do not send anything yet: when the user picks one (\"send 2\"), call notifications with action reply, id {} and that reply's text.",
+        "\nWrite 3 short replies the user could send, numbered 1 to 3, one option per line, starting with its number, each under 12 words. Do not send anything yet: when the user picks one (\"send 2\"), call notifications with action reply, id {} and that reply's text.",
         target.id
     ));
     Some(out)
@@ -177,7 +177,7 @@ mod tests {
         let s = suggest_context(&items, 1).unwrap();
         assert_eq!(
             s,
-            "Chat: Mom (WhatsApp), reply id 1\n- m5\n- m4\n- m3\n- m2\n- m1\nWrite 3 short replies the user could send, numbered 1 to 3, each under 12 words. Do not send anything yet: when the user picks one (\"send 2\"), call notifications with action reply, id 1 and that reply's text."
+            "Chat: Mom (WhatsApp), reply id 1\n- m5\n- m4\n- m3\n- m2\n- m1\nWrite 3 short replies the user could send, numbered 1 to 3, one option per line, starting with its number, each under 12 words. Do not send anything yet: when the user picks one (\"send 2\"), call notifications with action reply, id 1 and that reply's text."
         );
     }
 
@@ -191,7 +191,7 @@ mod tests {
         ];
         assert_eq!(
             suggest_context(&items, 12).unwrap(),
-            "Chat: Mom (WhatsApp), reply id 12\n- are you free?\n- call me when free\nWrite 3 short replies the user could send, numbered 1 to 3, each under 12 words. Do not send anything yet: when the user picks one (\"send 2\"), call notifications with action reply, id 12 and that reply's text."
+            "Chat: Mom (WhatsApp), reply id 12\n- are you free?\n- call me when free\nWrite 3 short replies the user could send, numbered 1 to 3, one option per line, starting with its number, each under 12 words. Do not send anything yet: when the user picks one (\"send 2\"), call notifications with action reply, id 12 and that reply's text."
         );
     }
 
@@ -211,7 +211,16 @@ mod tests {
         let s = suggest_context(&items, 7).unwrap();
         assert_eq!(
             s,
-            "Chat: Mom (WhatsApp), reply id 7\n- m7\n- m4\n- m3\n- m2\n- m1\nWrite 3 short replies the user could send, numbered 1 to 3, each under 12 words. Do not send anything yet: when the user picks one (\"send 2\"), call notifications with action reply, id 7 and that reply's text."
+            "Chat: Mom (WhatsApp), reply id 7\n- m7\n- m4\n- m3\n- m2\n- m1\nWrite 3 short replies the user could send, numbered 1 to 3, one option per line, starting with its number, each under 12 words. Do not send anything yet: when the user picks one (\"send 2\"), call notifications with action reply, id 7 and that reply's text."
+        );
+    }
+
+    #[test]
+    fn suggest_context_asks_for_one_option_per_line() {
+        let s = suggest_context(&[n(1, "A", "B", "c", true)], 1).unwrap();
+        assert!(
+            s.contains("one option per line, starting with its number"),
+            "{s}"
         );
     }
 

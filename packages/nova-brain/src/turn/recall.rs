@@ -226,13 +226,15 @@ impl Suggested {
     }
 }
 
-/// The options of a numbered list, in order: one per line, or all on the line that starts
-/// with "1." ("1. A 2. B 3. C"). Numbers inside prose ("at 1. Then 2.") are not options.
+/// The options of a numbered list, in order: one per line, or all on the line where "1." starts
+/// the line or follows a colon ("1. A 2. B 3. C", "Options: 1. A 2. B"). Numbers inside prose
+/// ("at 1. Then 2.") are not options.
 pub(super) fn numbered_options(text: &str) -> Vec<String> {
     let bytes = text.as_bytes();
+    // A line start, or right after a colon ("Here are three options: 1. A 2. B").
     let line_start = |i: usize| {
         let before = text[..i].trim_end_matches([' ', '\t']);
-        before.is_empty() || before.ends_with('\n')
+        before.is_empty() || before.ends_with('\n') || before.ends_with(':')
     };
     let mut starts: Vec<(usize, usize)> = Vec::new();
     let mut from = 0;
@@ -560,6 +562,13 @@ mod tests {
         let lines = Suggested::from_turn(SUGGEST_RESULT, "1) \"Yes\"\n2) No\n", "t").unwrap();
         assert_eq!(lines.options, vec!["Yes", "No"]);
         assert_eq!(Suggested::from_turn(SUGGEST_RESULT, "Sure.", "t"), None);
+        let colon = Suggested::from_turn(
+            SUGGEST_RESULT,
+            "Here are three options: 1. Yes 2. No 3. Later",
+            "t",
+        )
+        .unwrap();
+        assert_eq!(colon.options, vec!["Yes", "No", "Later"]);
         assert_eq!(Suggested::from_turn("Mom: hi", "1. a 2. b", "t"), None);
         assert!(s.is_fresh("2026-12-22T16:26"));
         assert!(!s.is_fresh("2026-12-22T16:27"));
@@ -655,6 +664,14 @@ mod tests {
     #[test]
     fn options_start_at_a_line_start() {
         assert!(numbered_options("Meet at 1. Then 2. ok").is_empty());
+        assert_eq!(
+            numbered_options("Here are three options: 1. A 2. B 3. C"),
+            vec!["A", "B", "C"]
+        );
+        assert_eq!(
+            numbered_options("You could say:\n1. A\n2. B"),
+            vec!["A", "B"]
+        );
         assert_eq!(numbered_options("Sure:\n1. A\n2. B"), vec!["A", "B"]);
         assert_eq!(numbered_options("1. A 2. B 3. C"), vec!["A", "B", "C"]);
         assert_eq!(
