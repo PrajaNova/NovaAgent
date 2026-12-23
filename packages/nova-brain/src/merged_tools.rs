@@ -11,19 +11,20 @@ use regex::Regex;
 
 use crate::{tool_specs, when_args};
 
-/// Unit words in the user's message for a bare-number timer: (regex, seconds per unit).
-static UNIT_WORDS: LazyLock<[(Regex, i64); 3]> = LazyLock::new(|| {
-    let word = |re: &str| Regex::new(&format!(r"(?i)\b(?:{re})\b")).expect("valid unit word");
-    [
-        (word("secs?|seconds?"), 1),
-        (word("mins?|minutes?"), 60),
-        (word("hrs?|hours?"), 3600),
-    ]
+/// A digit duration in the user's message: "10 minutes", "10-minute", "10min", "1.5 hours".
+/// Decimals are matched so "1.5 hours" never reads as "5 hours".
+static DIGIT_DURATION: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)\b(\d+(?:[.,]\d+)?)\s*-?\s*(secs?|seconds?|s|mins?|minutes?|m|hrs?|hours?|h)\b",
+    )
+    .expect("valid DIGIT_DURATION")
 });
-/// One spoken duration with one or more parts: "2 hours 30 seconds", "5 minutes and 30 seconds".
-static DUR_PHRASE: LazyLock<Regex> = LazyLock::new(|| {
-    let part = r"\d+\s*(?:secs?|seconds?|mins?|minutes?|hrs?|hours?)\b";
-    Regex::new(&format!(r"(?i)\b{part}(?:\s*(?:,|and)?\s*{part})*")).expect("valid DUR_PHRASE")
+/// A duration in words: "two hours", "thirty-minute", "half an hour", "an hour", "a minute".
+static WORD_DURATION: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)\b(?:an?|half|quarter|couple|few|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred)(?:\s*-?\s*(?:an?|of\s+an?))?\s*-?\s*(?:secs?|seconds?|mins?|minutes?|hrs?|hours?)\b",
+    )
+    .expect("valid WORD_DURATION")
 });
 
 /// Merged tool names the model sees.
@@ -364,36 +365,33 @@ pub fn unused_key_error(call: &ToolCall) -> Option<String> {
     })
 }
 
-/// A timer length from a `time` the model wrote. A bare number takes the one unit kind the
-/// user's `input` names (seconds, minutes or hours; none means minutes); with mixed kinds the
-/// single duration in `input` ("2 hours 30 seconds") is used, else `None`. Any other `time` is
-/// read as a duration ("10 minutes", "90s", "1h30m"). A time of day gives `None`.
+/// A timer length from a `time` the model wrote. A duration with a unit ("10 minutes", "90s",
+/// "1h30m", "half an hour") must parse fully. A bare whole number is used only when the user's
+/// `input` says exactly that number with a unit ("10 minutes", "10-minute") and holds no other
+/// duration; its unit is then used. Anything else gives `None`: `seconds` stays missing, the
+/// call is refused and the model retries with `seconds`.
 fn timer_secs(time: &str, input: &str) -> Option<i64> {
     let t = time.trim();
-    if !t.is_empty() && t.chars().all(|c| c.is_ascii_digit()) {
-        let n: i64 = t.parse().ok()?;
-        if n <= 0 {
-            return None;
-        }
-        let units: Vec<i64> = UNIT_WORDS
-            .iter()
-            .filter(|(re, _)| re.is_match(input))
-            .map(|(_, u)| *u)
-            .collect();
-        return match units.as_slice() {
-            [] => n.checked_mul(60),
-            [unit] => n.checked_mul(*unit),
-            // Mixed units: only one whole duration in the message counts; never guess.
-            _ => {
-                let mut phrases = DUR_PHRASE.find_iter(input);
-                match (phrases.next(), phrases.next()) {
-                    (Some(p), None) => when_args::duration_secs(p.as_str()),
-                    _ => None,
-                }
-            }
-        };
+    if t.is_empty() || !t.chars().all(|c| c.is_ascii_digit()) {
+        return when_args::duration_secs(t);
     }
-    when_args::duration_secs(t)
+    let n: i64 = t.parse().ok()?;
+    if n <= 0 || WORD_DURATION.is_match(input) {
+        return None;
+    }
+    let mut said = DIGIT_DURATION.captures_iter(input);
+    let (Some(caps), None) = (said.next(), said.next()) else {
+        return None;
+    };
+    if caps[1].parse::<i64>().ok()? != n {
+        return None;
+    }
+    let unit = match caps[2].chars().next()?.to_ascii_lowercase() {
+        's' => 1,
+        'm' => 60,
+        _ => 3600,
+    };
+    n.checked_mul(unit)
 }
 
 /// Parses time words (`7am`, `tomorrow 9am`, `5 minutes`) the way the older tool's spec wants
@@ -859,24 +857,6 @@ mod tests {
     }
 
     #[test]
-    fn timer_time_duration_is_seconds() {
-        for (time, secs) in [
-            ("10", "600"),
-            (" 5 ", "300"),
-            ("10 minutes", "600"),
-            ("90s", "90"),
-            ("1h30m", "5400"),
-            ("1 hour", "3600"),
-        ] {
-            assert_eq!(
-                shaped("clock", &[("action", "timer"), ("time", time)]),
-                call("set_timer", &[("seconds", secs)]),
-                "{time}"
-            );
-        }
-    }
-
-    #[test]
     fn timer_time_of_day_stays_an_error() {
         for time in ["7:30", "7am", "0"] {
             assert_eq!(
@@ -985,25 +965,18 @@ mod tests {
     }
 
     #[test]
-    fn timer_bare_number_takes_the_unit_the_user_said() {
-        for (input, secs) in [
-            ("set a timer for 30 seconds", "30"),
-            ("timer 30 sec", "30"),
-            ("set a timer for 2 hours", "7200"),
-            ("timer for 2 hrs", "7200"),
-            ("set a timer for 30", "1800"),
-            ("set a timer for 30 minutes", "1800"),
-            ("set a timer for thirty minutes, three times", "1800"),
-            ("timer 30, I'm in a hurry", "1800"),
+    fn timer_time_duration_is_seconds() {
+        for (time, secs) in [
+            ("10 minutes", "600"),
+            ("90s", "90"),
+            ("1h30m", "5400"),
+            ("1 hour", "3600"),
+            ("half an hour", "1800"),
         ] {
-            let time = if secs == "7200" { "2" } else { "30" };
             assert_eq!(
-                to_exec(&accept_shapes(
-                    &call("clock", &[("action", "timer"), ("time", time)]),
-                    input
-                )),
+                shaped("clock", &[("action", "timer"), ("time", time)]),
                 call("set_timer", &[("seconds", secs)]),
-                "{input}"
+                "{time}"
             );
         }
     }
@@ -1016,31 +989,44 @@ mod tests {
     }
 
     #[test]
-    fn timer_with_mixed_units_uses_the_one_duration_the_user_said() {
+    fn timer_number_is_used_only_as_the_user_said_it() {
         for (input, time, secs) in [
-            ("set a timer for 2 hours 30 seconds", "2", "7230"),
-            ("timer for 5 minutes 30 seconds", "5", "330"),
-            ("timer for 5 minutes and 30 seconds", "5", "330"),
+            ("set a timer for 10 minutes", "10", "600"),
             ("set a timer for 30 seconds", "30", "30"),
-            ("set a timer for 10", "10", "600"),
+            ("a 10-minute timer", "10", "600"),
+            ("timer 10min", "10", "600"),
+            ("timer for 2 hrs", "2", "7200"),
+            ("set a timer for 10 minutes", "10 minutes", "600"),
+            ("set a timer for an hour and a half", "1h30m", "5400"),
         ] {
             assert_eq!(
                 timer_from(input, time),
                 call("set_timer", &[("seconds", secs)]),
-                "{input}"
+                "{input} / {time}"
             );
         }
     }
 
     #[test]
-    fn timer_with_mixed_units_and_two_durations_is_refused() {
-        // Two separate durations: no single one to pick, so `seconds` stays missing and the
-        // call is refused (the model asks or retries).
-        for input in [
-            "timer for 10 minutes, ping me in 30 seconds",
-            "a 10 minute timer, not 30 seconds",
+    fn timer_number_the_user_did_not_say_with_one_unit_is_refused() {
+        for (input, time) in [
+            ("timer for 5 minutes", "10"),
+            ("set a timer for half an hour", "30"),
+            ("timer for 1.5 hours", "1"),
+            ("timer for 1.5 hours", "1.5"),
+            ("timer for 10, my meeting is in 2 hours", "10"),
+            ("set a timer for an hour and 30 minutes", "30"),
+            ("timer for two hours 30 seconds", "30"),
+            ("timer for 10", "10"),
+            ("", "10"),
+            ("timer for 10 minutes and 30 seconds", "10"),
+            ("timer for 10 minutes, not 10 seconds", "10"),
         ] {
-            assert_eq!(timer_from(input, "10"), call("set_timer", &[]), "{input}");
+            assert_eq!(
+                timer_from(input, time),
+                call("set_timer", &[]),
+                "{input} / {time}"
+            );
         }
     }
 
