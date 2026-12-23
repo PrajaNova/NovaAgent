@@ -61,6 +61,10 @@ class LlmModels internal constructor(
     private val builtIns: List<LlmModel> = BuiltInModels.all,
     private val net: NetClient = NetClient(null),
     private val notifier: ModelDownloadNotifier = ModelDownloadNotifier.NoOp,
+    private val newCancelToken: () -> CancelToken = ::CancelToken,
+    /** Downloads and verifies one file (Rust `nova-net`); blocking. */
+    private val installFile: (LlmInstallArgs, CancelToken, DownloadListener) -> ULong? =
+        { args, token, listener -> net.installLlmModel(args, token, listener) },
 ) {
     private val scope = CoroutineScope(SupervisorJob() + io)
     private val states = ConcurrentHashMap<String, MutableStateFlow<ModelState>>()
@@ -183,7 +187,6 @@ class LlmModels internal constructor(
         val knownTotal = (if (modelMissing) model.sizeBytes ?: 0L else 0L) + (projector?.sizeBytes ?: 0L)
         // Bytes of files already finished in this download, so progress runs once from 0 to the sum.
         var done = 0L
-        val cancelToken = CancelToken()
         var lastPct = -1
         val listener = object : DownloadListener {
             override fun onProgress(bytes: ULong, total: ULong?) {
@@ -205,7 +208,9 @@ class LlmModels internal constructor(
             override fun onExtracting() = Unit
         }
 
+        // One token per file: the guard cancels its token when the install ends, so a shared one would stop the next file.
         suspend fun install(args: LlmInstallArgs): ULong? = coroutineScope {
+            val cancelToken = newCancelToken()
             val guard = launch(start = CoroutineStart.UNDISPATCHED) {
                 try {
                     awaitCancellation()
@@ -214,7 +219,7 @@ class LlmModels internal constructor(
                 }
             }
             try {
-                withContext(io) { net.installLlmModel(args, cancelToken, listener) }
+                withContext(io) { installFile(args, cancelToken, listener) }
             } finally {
                 guard.cancel()
             }

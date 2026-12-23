@@ -21,6 +21,9 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import uniffi.nova_ffi.NoHandle
+import uniffi.nova_ffi.FfiDownloadException
+import uniffi.nova_ffi.CancelToken
 
 class LlmModelsTest {
     @get:Rule val tmp = TemporaryFolder()
@@ -97,6 +100,34 @@ class LlmModelsTest {
         // A truncated projector: not ready.
         java.io.RandomAccessFile(File(dir, "mmproj.gguf"), "rw").use { it.setLength(10) }
         assertNull(models.readyFile(omni.id))
+    }
+
+    /** A token that remembers [cancel], as the Rust one does: an install given a cancelled token stops at once. */
+    private class FakeToken : CancelToken(NoHandle) {
+        var cancelled = false
+        override fun cancel() { cancelled = true }
+    }
+
+    @Test fun fresh_download_installs_model_and_projector() = runTest {
+        val omni = BuiltInModels.LFM3_OMNI_2B
+        val installed = ArrayList<String>()
+        val downloads = LlmModels(
+            rootDir, registry, Dispatchers.IO,
+            newCancelToken = ::FakeToken,
+            installFile = { args, token, _ ->
+                if ((token as FakeToken).cancelled) throw FfiDownloadException.Cancelled()
+                val dir = File(args.destDir)
+                dir.deleteRecursively(); dir.mkdirs()
+                val size = if (args.fileName == "mmproj.gguf") omni.projector!!.sizeBytes else omni.sizeBytes!!
+                java.io.RandomAccessFile(File(dir, args.fileName), "rw").use { it.setLength(size) }
+                File(dir, ".verified").writeText(args.sha256!!)
+                installed += args.fileName
+                size.toULong()
+            },
+        )
+        downloads.download(omni.id)
+        assertEquals(listOf("LFM3-Omni-2B-Q4_0.gguf", "mmproj.gguf"), installed)
+        assertNotNull(downloads.readyFile(omni.id))
     }
 
     @Test fun resume_fetches_only_projector() = runTest {
