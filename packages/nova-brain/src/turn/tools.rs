@@ -263,6 +263,7 @@ fn execute_validated_call(
             }
         }
         add_offered_tools(ctx, state, &found_names);
+        state.searched_tools = found_names.iter().map(|s| (*s).to_string()).collect();
         if callable_only {
             state.callable.retain(|s| s.name != "skill_read");
             if !found_skill_ids.is_empty() {
