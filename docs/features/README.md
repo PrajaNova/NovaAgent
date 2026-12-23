@@ -1,63 +1,30 @@
-# Draco feature docs
+# NovaAgent feature docs
 
-Each file is one feature: why, how Mika (or another reference) does it, our design, safety, prerequisites. We build them one at a time, in the order below. Mika's documents were read, not its code; verify before copying. AnythingLLM Mobile (features 21 to 23) is GPL-3.0: copy ideas only, never code.
+One doc per area. Each says what is built, what is left (small, in order), and what we are not doing. What the app does today is in [FEATURES.md](../../FEATURES.md).
 
-## To build, in order
-
-Goal: Gemma 4 E2B operating the apps on the phone.
-
-| # | Feature | Status | Why this position |
-|---|---|---|---|
-| 03 | [Screen control](03-accessibility-screen-control.md) | **in progress** | the task loop is the core of the goal |
-| 27 | [Voice bubble over other apps](27-voice-bubble.md) | **in progress** | quick spoken commands in any app |
-| 32 | [Voice quality: short spoken replies, Moonshine, Supertonic, one voice pack](32-voice-quality.md) | **plan** | voice should feel like talking to a person |
-| 33 | [ScreenReader: clean screen list, YouTube search-and-pick, WhatsApp read-and-send](33-screen-reader.md) | **built** (known issues listed) | the model can't pick the right item on busy screens |
-| 34 | [Skill builder, hero routing, and edge-case learning](34-skill-builder-and-learning.md) | **draft** | user-authored playbooks, 2-tier routing, learn from corrections, prepare-and-ask triage |
-| 35 | [Native tool calling with llama.cpp](35-native-tool-calling.md) | **built** | the model's tool calls were dropped; llama.cpp parses them natively |
-| 36 | [Prompt reuse, stable system prompt, tool keywords](36-prompt-reuse.md) | **built** | stop re-reading the whole prompt on every model call |
-| 37 | [Today's date in the system prompt, `get_time` tool](37-date-and-get-time.md) | **built** | stop the model answering the `Now:` line instead of the user |
-| 38 | [WhatsApp that remembers the chat](38-whatsapp-context.md) | **built** | follow-ups without repeating the chat, newest-first reads, no fake send claims, 60 s confirm |
-| 39 | [App tools: one WhatsApp tool, the code does the work](39-app-tools.md) | **built** | send, read, summarize, reply and unread; the model only fills in parameters; WhatsApp send and reply run without asking for now |
-| 40 | [Send safety](40-send-safety.md) | planned | bring back a safe check for WhatsApp sends (undo window, per-contact allow, ...) |
-| 41 | [NovaAgent for macOS (SwiftUI on the Rust core)](41-mac-app.md) | **built** (Mac test pending) | native Mac app sharing the Rust core, policy, and stores |
-| 42 | [Faster turns (stable tool list, saved prompt memory, model stays loaded)](42-faster-turns.md) | **built, phone-tested** (round 2 still slow) | cut prefill waits; keep prompt cache on disk and model loaded while bubble is on |
-| 43 | [Reply stats in chat](43-reply-stats.md) | **built, phone-tested** | shows tokens, tok/s, and llama.cpp time under each on-device reply |
-| 44 | [A fast round after `search_tools`](44-fast-round-two.md) | **built, phone-tested** (fast mode off) | result-line fixes and `skill_read` scoping; callable modes failed held-out gate so `Shown` is kept |
-| 45 | [A shorter round after `search_tools`](45-short-round-two.md) | **built, phone-tested** | skill tools wait for `skill_read`, 2 tool hits, app names find `open_app`; torch round 2 1404 → 983 tokens |
-| 11 | [Action gate and untrusted tags](11-risk-gate-and-untrusted-tags.md) | partly built | before the loop is used for real |
-| 18 | [Hand back to the user](18-hand-back-to-user.md) | with 03 | logins, OTPs, payments |
-| 21 | [Tool-loop limits](21-tool-loop-limits.md) | one item, with 03 | end with an answer |
-| 17 | [Run records](17-run-records-and-replay-viewer.md) | small | shows why a task failed |
-| 06 | [Capability groups](06-capability-groups.md) | due | 34 tools now |
-| 24 | [Move memory between phones, refine it on the Mac](24-memory-transfer-and-mac-refine.md) | planned | after 07 has real memories in it |
-| 14 | [Check numbers and names](14-answer-evidence-sources.md) | small | fewer wrong answers |
-| 10 | ["What did I miss?"](10-notification-triage.md) | partly built | reading and replying work |
-| 12 | [Correct a running task](12-steer-a-running-task.md) | after 03 | long tasks only |
-| 08 | [Named routines](08-route-replay-macros.md) | after 17 | "bedtime" |
-| 26 | [Widgets made by Claude](26-widgets-made-by-claude.md) | replaced | now a separate app, not part of Draco |
-
-## Done
-
-| # | Feature | Still to check on the phone |
+| Area | Doc | Next |
 |---|---|---|
-| 01 | [LiteRT-LM native tool calling](01-litertlm-native-tool-calling.md) | |
-| 02 | [Model memory requirements](02-model-memory-requirements.md) | |
-| 04 | [Skills as text files](04-skills-as-text-files.md) | the first skills |
-| 05 | [App knowledge files](05-app-knowledge-files.md) | WhatsApp |
-| 07 | [Memory](07-memory-from-user-words.md) | long everyday use |
-| 09 | [Scheduled tasks](09-scheduled-and-triggered-tasks.md) (times only) | an overnight run, a reboot |
-| 22 | [Create files](22-create-files.md) | `create_file` |
-| 23 | [Tool review vs AnythingLLM Mobile](23-tool-review-vs-anythingllm-mobile.md) | `fetch_page` |
-| 25 | Attach photos, files and scans | Scan paper (camera), real paper and handwriting, scans of several pages |
+| Operate other apps | [operate-apps.md](operate-apps.md) | hand back for logins, codes and payments |
+| Safety | [safety.md](safety.md) | send safety for WhatsApp |
+| Notifications | [notifications.md](notifications.md) | hide OTPs and banking, then a grouped summary |
+| Scheduled tasks | [scheduled-tasks.md](scheduled-tasks.md) | named routines, if really repeated |
+| Skills | [skills.md](skills.md) | user skills |
+| Memory | [memory.md](memory.md) | keep prompt reuse when facts don't fit |
+| Tools and the turn loop | [tools.md](tools.md) | end with an answer at the round limit |
+| Phone checks | [phone-checks.md](phone-checks.md) | built features not yet checked on the phone |
 
-## Dropped (2026-12-16)
+## Build order
+1. Hide OTPs and banking in notifications (privacy, small).
+2. Phone checks that are due.
+3. End with an answer at the round limit (small).
+4. Hand back for logins, codes and payments (needed before screen control is used for real).
+5. Send safety for WhatsApp.
+6. Grouped notification summary.
+7. Keep prompt reuse when facts don't fit.
+8. User skills, then named routines, memory export, MCP servers, battery triggers: only when a real need shows up.
 
-Numbers are not reused; the old docs are in git history.
+## Paused
+Vision (photos and scans): paused until an mmproj adapter exists for the default model (owner decision 2026-12-22).
 
-- 13 Front desk and workers: one task loop is enough with one model.
-- 15 Mini apps: unrelated to the goal.
-- 16 Plugins and MCP: more risk, no clear use yet.
-- 19 Background virtual screen: unproven on Android 16.
-- 20 Model browser and fit badge: the plan is E2B, and adding by link works.
-
-Rules for every feature: tools stay one file each (`agent/tools/`), outward actions keep their confirm card, text from outside the phone is untrusted, and each change is built test-first and checked on the phone with real, variable requests (not fixed prompts).
+## Rules for every feature
+Policy only in `nova-policy`; outward actions keep their card; text from outside the phone is untrusted; built test-first and checked on the phone with real, varied requests. The old numbered docs (01–45) were removed on 2026-12-23 and are in git history.

@@ -25,7 +25,7 @@ use super::{
 };
 
 /// How tools found by `search_tools` or `skill_read` are presented on later rounds.
-/// See `docs/features/42-faster-turns.md`.
+/// See feature 42 (faster turns).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FoundToolsMode {
     Shown,

@@ -3,7 +3,7 @@ use nova_types::{AppSearchItem, ParamType, Skill, ToolSpec};
 use crate::app_search;
 
 pub const MAX_HITS: usize = 5;
-/// Chosen by the round-2 harness (docs/features/45-short-round-two.md, Task 4): 2 scores the same as 5 with shorter prompts.
+/// Chosen by the round-2 harness (feature 45, short round two): 2 scores the same as 5 with shorter prompts.
 pub const MAX_TOOL_HITS: usize = 2;
 pub const NO_MATCH: &str = "No tool matches. Answer without a tool.";
 

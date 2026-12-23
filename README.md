@@ -127,7 +127,7 @@ A native macOS SwiftUI app lives in `apps/apple/` (Swift package, no Xcode proje
 open apps/apple/build/NovaAgent.app
 ```
 
-See [docs/features/41-mac-app.md](docs/features/41-mac-app.md) for the Mac tool list and current status.
+See [FEATURES.md](FEATURES.md) for what the Mac app does; its test is in [docs/features/phone-checks.md](docs/features/phone-checks.md).
 
 ## Contributing
 

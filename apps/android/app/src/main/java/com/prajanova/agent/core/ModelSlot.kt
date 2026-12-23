@@ -272,7 +272,7 @@ class ModelSlot(
 
     fun onBackground() = rustSlot.onBackground()
 
-    /** Keeps the model loaded while the floating voice bubble is on (docs/features/42-faster-turns.md). */
+    /** Keeps the model loaded while the floating voice bubble is on (feature 42, faster turns). */
     fun setBubbleOn(on: Boolean) = rustSlot.setBubbleOn(on)
 
     private suspend fun <T> runWorker(name: String, block: () -> T): T {
