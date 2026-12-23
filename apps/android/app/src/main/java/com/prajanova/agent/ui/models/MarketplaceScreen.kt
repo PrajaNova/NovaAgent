@@ -81,6 +81,7 @@ import com.prajanova.agent.core.ModelRow
 import com.prajanova.agent.core.ModelRowUi
 import com.prajanova.agent.core.PhoneBrainSettings
 import com.prajanova.agent.core.SlotState
+import com.prajanova.agent.core.downloadBytes
 import com.prajanova.agent.core.formatGb
 import com.prajanova.agent.core.formatModelSize
 import com.prajanova.agent.core.minTotalRamGbForSize
@@ -2250,7 +2251,8 @@ private fun buildMarketplaceSections(
                 row.model
             }
             val sizeBytes = row.model.sizeBytes
-            val sizeText = sizeBytes?.let(::formatModelSize)
+            // The label counts every file to download (a projector too); the memory check uses the model alone.
+            val sizeText = row.model.downloadBytes?.let(::formatModelSize)
             val installedQuant = installedFile?.let(ffiCache::quantLabel)
             val key = "chat:${row.model.id}"
             val hfId = matchedHf?.id ?: repoId
@@ -2318,7 +2320,7 @@ private fun buildMarketplaceSections(
                 if (ffiCache.recommendedFile(recId, recSha, arch, params, files) == null) continue
             }
             val sizeBytes = entry.model.sizeBytes
-            val sizeText = sizeBytes?.let(::formatModelSize)
+            val sizeText = entry.model.downloadBytes?.let(::formatModelSize)
             val tooBig = sizeBytes != null && ffiCache.likelyTooBig(
                 entryId = "curated:${entry.model.id}",
                 fileName = curatedFile,
