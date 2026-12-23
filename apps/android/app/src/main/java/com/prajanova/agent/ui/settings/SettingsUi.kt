@@ -157,21 +157,31 @@ internal fun SettingsToggleRow(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     enabled: Boolean = true,
+    subtitle: String? = null,
+    subtitleColor: Color = NovaColors.onSurfaceVariant,
 ) {
     Row(
         Modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 48.dp)
-            .padding(horizontal = 24.dp, vertical = 4.dp),
+            .padding(horizontal = 24.dp, vertical = if (subtitle != null) 8.dp else 4.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            text = label,
-            style = NovaType.bodyMd,
-            color = NovaColors.onSurface,
-            modifier = Modifier.weight(1f).padding(end = 16.dp),
-        )
+        Column(Modifier.weight(1f).padding(end = 16.dp)) {
+            Text(
+                text = label,
+                style = NovaType.bodyMd,
+                color = NovaColors.onSurface,
+            )
+            if (subtitle != null) {
+                Text(
+                    text = subtitle,
+                    style = NovaType.labelSm,
+                    color = subtitleColor,
+                )
+            }
+        }
         NovaSwitch(
             checked = checked,
             onCheckedChange = onCheckedChange,

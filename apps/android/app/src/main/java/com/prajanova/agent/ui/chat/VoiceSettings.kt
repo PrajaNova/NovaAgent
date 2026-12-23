@@ -123,3 +123,39 @@ object VoiceSettings {
         }
     }
 }
+
+/** Coordinates the "Hey Nova" switch: permissions, KWS model download, setting save, and service start/stop. */
+class WakeToggleController(
+    private val hasMicPermission: () -> Boolean,
+    private val requestMicPermission: () -> Unit,
+    private val hasOverlayPermission: () -> Boolean,
+    private val requestOverlayPermission: () -> Unit,
+    private val isKwsReady: suspend () -> Boolean,
+    private val downloadKws: suspend () -> ModelState,
+    private val saveWakeWord: suspend (Boolean) -> Unit,
+    private val startWakeService: () -> Unit,
+    private val stopWakeService: () -> Unit,
+) {
+    /** Applies a toggle of "Hey Nova"; returns true if wake mode ended up enabled. */
+    suspend fun setEnabled(enabled: Boolean): Boolean {
+        if (!enabled) {
+            saveWakeWord(false)
+            stopWakeService()
+            return false
+        }
+        if (!hasMicPermission()) {
+            requestMicPermission()
+            return false
+        }
+        if (!hasOverlayPermission()) {
+            requestOverlayPermission()
+            return false
+        }
+        if (!isKwsReady() && downloadKws() !is ModelState.Ready) {
+            return false
+        }
+        saveWakeWord(true)
+        startWakeService()
+        return true
+    }
+}

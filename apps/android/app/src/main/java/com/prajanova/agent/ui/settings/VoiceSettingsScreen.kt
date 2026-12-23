@@ -1,5 +1,8 @@
 package com.prajanova.agent.ui.settings
 
+import android.Manifest
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,6 +25,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -31,6 +35,7 @@ import com.prajanova.agent.core.LauncherSettings
 import com.prajanova.agent.core.MAX_VOICE_SPEED
 import com.prajanova.agent.core.MIN_VOICE_SPEED
 import com.prajanova.agent.core.SettingsRepository
+import com.prajanova.agent.ui.chat.WakeToggleController
 import com.prajanova.agent.ui.design.GlassIcons
 import com.prajanova.agent.ui.design.NovaColors
 import com.prajanova.agent.ui.design.NovaType
@@ -44,10 +49,12 @@ import com.prajanova.agent.ui.models.NovaPillButton
 import com.prajanova.agent.ui.models.NovaSlider
 import com.prajanova.agent.voice.ListenSensitivity
 import com.prajanova.agent.voice.VoicePacing
+import com.prajanova.agent.voice.models.ModelState
 import com.prajanova.agent.voice.models.PackState
 import com.prajanova.agent.voice.tts.SupertonicVoices
 import java.util.Locale
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
 @Composable
@@ -55,15 +62,46 @@ internal fun VoiceSettingsScreen(
     settings: LauncherSettings,
     repo: SettingsRepository,
     packState: PackState = PackState.Missing,
+    kwsState: ModelState = ModelState.Missing,
+    isKwsReady: suspend () -> Boolean = { kwsState is ModelState.Ready },
     onDownloadPack: () -> Unit = {},
     onDeletePack: () -> Unit = {},
+    onDownloadKws: suspend () -> ModelState = { ModelState.Missing },
+    onStartWake: () -> Unit = {},
+    onStopWake: () -> Unit = {},
     onPreviewVoice: suspend (LauncherSettings) -> Unit,
+    actionScope: CoroutineScope = rememberCoroutineScope(),
     onBack: () -> Unit,
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var voiceMenuOpen by remember { mutableStateOf(false) }
     var confirmRemovePack by remember { mutableStateOf(false) }
     val selectedVoiceIndex = SupertonicVoices.clamp(settings.voiceSpeakerId)
+
+    lateinit var wakeToggle: WakeToggleController
+    val micPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            actionScope.launch { wakeToggle.setEnabled(true) }
+        }
+    }
+    wakeToggle = remember(context, repo, isKwsReady, onDownloadKws, onStartWake, onStopWake) {
+        WakeToggleController(
+            hasMicPermission = { hasPermission(context, Manifest.permission.RECORD_AUDIO) },
+            requestMicPermission = { micPermLauncher.launch(Manifest.permission.RECORD_AUDIO) },
+            hasOverlayPermission = { isAccessibilityServiceEnabled(context) },
+            requestOverlayPermission = { openAccessibilitySettings(context) },
+            isKwsReady = isKwsReady,
+            downloadKws = onDownloadKws,
+            saveWakeWord = { enabled -> repo.setWakeWord(enabled) },
+            startWakeService = onStartWake,
+            stopWakeService = onStopWake,
+        )
+    }
+    val wakeDownloading = kwsState is ModelState.Downloading || kwsState is ModelState.Extracting
+    val (wakeSubtitle, wakeSubtitleColor) = wakeSubtitle(kwsState)
 
     ModelsScaffold {
         ModelsHeader(title = "Voice settings", onBack = onBack)
@@ -96,6 +134,23 @@ internal fun VoiceSettingsScreen(
                     checked = settings.voiceHandsFree,
                     onCheckedChange = { scope.launch { repo.setVoiceHandsFree(it) } },
                 )
+                NovaDivider()
+                SettingsToggleRow(
+                    label = "Hey Nova",
+                    subtitle = wakeSubtitle,
+                    subtitleColor = wakeSubtitleColor,
+                    checked = settings.wakeWord,
+                    enabled = !wakeDownloading,
+                    onCheckedChange = { enabled -> actionScope.launch { wakeToggle.setEnabled(enabled) } },
+                )
+                if (settings.wakeWord) {
+                    NovaDivider()
+                    SettingsToggleRow(
+                        label = "Also with screen off",
+                        checked = settings.wakeScreenOff,
+                        onCheckedChange = { scope.launch { repo.setWakeScreenOff(it) } },
+                    )
+                }
                 NovaDivider()
                 Box(Modifier.fillMaxWidth()) {
                     Row(
@@ -369,6 +424,21 @@ private fun VoiceSliderRow(
             },
         )
     }
+}
+
+private fun wakeSubtitle(state: ModelState): Pair<String, Color> = when (state) {
+    is ModelState.Downloading -> {
+        val pct = if (state.total > 0L) {
+            ((state.bytes * 100L) / state.total).toInt().coerceIn(0, 100)
+        } else {
+            null
+        }
+        val text = if (pct != null) "Downloading… $pct%" else "Downloading…"
+        text to NovaColors.onSurfaceVariant
+    }
+    ModelState.Extracting -> "Extracting…" to NovaColors.onSurfaceVariant
+    is ModelState.Failed -> state.reason.ifBlank { "Download failed. Try again." } to NovaColors.destructive
+    ModelState.Missing, is ModelState.Ready -> "Say Hey Nova to start talking" to NovaColors.onSurfaceVariant
 }
 
 private fun formatSpeed(speed: Float): String =

@@ -54,6 +54,7 @@ import com.prajanova.agent.ui.settings.TurnOnScreenControlScreen
 import com.prajanova.agent.ui.settings.VoiceSettingsScreen
 import com.prajanova.agent.ui.settings.VoiceSetupScreen
 import com.prajanova.agent.voice.models.PackState
+import com.prajanova.agent.voice.models.VoiceModelId
 import com.prajanova.agent.ui.settings.openAccessibilitySettings
 import com.prajanova.agent.ui.settings.openDndAccessSettings
 import com.prajanova.agent.ui.settings.openNotificationListenerSettings
@@ -198,13 +199,28 @@ class MainActivity : ComponentActivity() {
                             )
                             AppRoute.VoiceSettings -> {
                                 val packState by AppGraph.modelManager.pack.collectAsState()
+                                val kwsState by remember {
+                                    AppGraph.modelManager.state(VoiceModelId.KWS_EN)
+                                }.collectAsState()
                                 VoiceSettingsScreen(
                                     settings = state.settings,
                                     repo = AppGraph.settingsRepository,
                                     packState = packState,
+                                    kwsState = kwsState,
+                                    isKwsReady = { AppGraph.modelManager.ready(VoiceModelId.KWS_EN) != null },
                                     onDownloadPack = { lifecycleScope.launch { AppGraph.modelManager.downloadPack() } },
                                     onDeletePack = { lifecycleScope.launch { AppGraph.modelManager.deletePack() } },
+                                    onDownloadKws = {
+                                        AppGraph.modelManager.download(VoiceModelId.KWS_EN)
+                                        AppGraph.modelManager.state(VoiceModelId.KWS_EN).value
+                                    },
+                                    onStartWake = { VoiceService.start(this@MainActivity) },
+                                    onStopWake = {
+                                        AppGraph.bubbleControllerIfCreated()?.stop()
+                                        VoiceService.stop(this@MainActivity)
+                                    },
                                     onPreviewVoice = { s -> AppGraph.voiceController.previewVoice(s) },
+                                    actionScope = lifecycleScope,
                                     onBack = ::pop,
                                 )
                             }
