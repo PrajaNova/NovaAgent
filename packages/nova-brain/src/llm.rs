@@ -212,7 +212,18 @@ pub fn recommend_model(
         return None;
     }
     let arch = architecture.map(str::trim).filter(|a| !a.is_empty())?;
-    let params = parameter_count.filter(|&n| n > 0)?;
+    let reported = parameter_count.filter(|&n| n > 0).map(|n| n as u64);
+    let name_max = file_names
+        .iter()
+        .filter_map(|f| nova_types::parse_name_parameter_count(f))
+        .max();
+    let effective_u64 = match (reported, name_max) {
+        (Some(r), Some(n)) => r.max(n),
+        (Some(r), None) => r,
+        (None, Some(n)) => n,
+        (None, None) => return None,
+    };
+    let params = i64::try_from(effective_u64).ok()?;
     let max_params = max_recommended_parameters_for_ram(total_ram_bytes);
     if params > max_params {
         return None;
@@ -1261,7 +1272,7 @@ mod tests {
             None
         );
 
-        // 30B -> not recommended.
+        // 30B -> not recommended, even if Hub gguf.total is understated.
         assert_eq!(
             recommend_model(
                 s22_ram,
@@ -1269,6 +1280,37 @@ mod tests {
                 Some("llama"),
                 Some(30_000_000_000),
                 &files(&["Big-30B-Q4_0.gguf"]),
+            ),
+            None
+        );
+        assert_eq!(
+            recommend_model(
+                s22_ram,
+                true,
+                Some("muse-glimmer"),
+                Some(100_000_000),
+                &files(&["Muse-Glimmer-1.5-30B-abliterated-Q4_K_M.gguf"]),
+            ),
+            None
+        );
+        assert_eq!(
+            recommend_model(
+                s22_ram,
+                true,
+                Some("qwen35"),
+                Some(26_817_024),
+                &files(&["Qwen4-35B-A3B-Uncensored-Q4_0.gguf"]),
+            ),
+            None
+        );
+        // Missing gguf.total falls back to size from file name.
+        assert_eq!(
+            recommend_model(
+                s22_ram,
+                true,
+                Some("llama"),
+                None,
+                &files(&["Muse-Glimmer-1.5-30B-abliterated-Q4_K_M.gguf"]),
             ),
             None
         );

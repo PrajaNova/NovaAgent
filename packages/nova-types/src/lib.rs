@@ -438,3 +438,157 @@ fn is_quant_token(s: &str) -> bool {
     }
     false
 }
+
+/// Largest parameter count token (e.g. `30B`, `1.5B`, `135M`, `0.8B`) found in a model/repo name.
+///
+/// Matches decimal or integer counts immediately followed by `B`/`b` or `M`/`m`, bounded by
+/// start/end, `-`, `_`, or `.` (where `.` after a digit is treated as a decimal point, not a
+/// boundary). Only the segment after the last `/` is scanned so author names are ignored.
+/// Prefixed forms like `A3B` (active MoE params) and `E2B` (effective params) and byte sizes
+/// like `6gb` do not match.
+pub fn parse_name_parameter_count(name: &str) -> Option<u64> {
+    let seg = name.rsplit('/').next().unwrap_or(name);
+    let b = seg.as_bytes();
+    let mut best: Option<u64> = None;
+    let mut i = 0;
+    while i < b.len() {
+        let is_boundary = if i == 0 {
+            true
+        } else {
+            match b[i - 1] {
+                b'-' | b'_' => true,
+                b'.' => i < 2 || !b[i - 2].is_ascii_digit(),
+                _ => false,
+            }
+        };
+        if !is_boundary || !b[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        let int_start = i;
+        while i < b.len() && b[i].is_ascii_digit() {
+            i += 1;
+        }
+        let int_end = i;
+        let mut frac = (i, i);
+        if i < b.len() && b[i] == b'.' && i + 1 < b.len() && b[i + 1].is_ascii_digit() {
+            let frac_start = i + 1;
+            i = frac_start;
+            while i < b.len() && b[i].is_ascii_digit() {
+                i += 1;
+            }
+            frac = (frac_start, i);
+        }
+        let unit = b.get(i).copied().map(|c| c.to_ascii_uppercase());
+        let scale: Option<u64> = match unit {
+            Some(b'B') => Some(1_000_000_000),
+            Some(b'M') => Some(1_000_000),
+            _ => None,
+        };
+        let end_ok = i + 1 == b.len() || matches!(b.get(i + 1), Some(b'-' | b'_' | b'.'));
+        if let Some(scale) = scale.filter(|_| end_ok) {
+            if let Some(count) =
+                parse_scaled_decimal(&seg[int_start..int_end], &seg[frac.0..frac.1], scale)
+            {
+                if count > 0 {
+                    best = Some(best.map_or(count, |prev| prev.max(count)));
+                }
+            }
+            i += 1;
+        }
+    }
+    best
+}
+
+fn parse_scaled_decimal(int_part: &str, frac_part: &str, scale: u64) -> Option<u64> {
+    let whole = int_part.parse::<u64>().ok()?.checked_mul(scale)?;
+    let mut frac_val = 0u64;
+    let mut place = scale;
+    for byte in frac_part.bytes() {
+        place /= 10;
+        if place == 0 {
+            break;
+        }
+        frac_val = frac_val.checked_add(u64::from(byte - b'0').checked_mul(place)?)?;
+    }
+    whole.checked_add(frac_val)
+}
+
+/// Effective parameter count for recommendation checks: `max(reported, parsed_from_name)` when
+/// either is present.
+pub fn effective_parameter_count(reported: Option<u64>, name: &str) -> Option<u64> {
+    match (
+        reported.filter(|&n| n > 0),
+        parse_name_parameter_count(name),
+    ) {
+        (Some(r), Some(n)) => Some(r.max(n)),
+        (Some(r), None) => Some(r),
+        (None, Some(n)) => Some(n),
+        (None, None) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_name_parameter_count_cases() {
+        assert_eq!(
+            parse_name_parameter_count("Muse-Glimmer-1.5-30B-abliterated-GGUF"),
+            Some(30_000_000_000)
+        );
+        assert_eq!(
+            parse_name_parameter_count("Qwen4-35B-A3B-Uncensored-GGUF"),
+            Some(35_000_000_000)
+        );
+        assert_eq!(
+            parse_name_parameter_count("Qwen3.5-0.8B-GGUF"),
+            Some(800_000_000)
+        );
+        assert_eq!(
+            parse_name_parameter_count("SmolLM2-135M-Instruct-GGUF"),
+            Some(135_000_000)
+        );
+        assert_eq!(
+            parse_name_parameter_count("LFM3-1.7B-GGUF"),
+            Some(1_700_000_000)
+        );
+        assert_eq!(
+            parse_name_parameter_count("Qwen3.5-2B-Artemis-GGUF"),
+            Some(2_000_000_000)
+        );
+        assert_eq!(parse_name_parameter_count("loyal-6gb"), None);
+        // E2B means "effective 2B"; strict digit-only boundary rule skips prefixed E2B.
+        assert_eq!(parse_name_parameter_count("gemma-4-E2B-it-qat-GGUF"), None);
+
+        // Extra boundary/case/org/largest/effective checks.
+        assert_eq!(
+            parse_name_parameter_count("100B-org/qwen3.5_1.5b.gguf"),
+            Some(1_500_000_000)
+        );
+        assert_eq!(
+            parse_name_parameter_count("mix-1.5B-and-7b-GGUF"),
+            Some(7_000_000_000)
+        );
+        assert_eq!(parse_name_parameter_count("foo-1.5.2B"), None);
+        assert_eq!(
+            parse_name_parameter_count("model.1.7B.gguf"),
+            Some(1_700_000_000)
+        );
+        assert_eq!(parse_name_parameter_count("foo-0B-GGUF"), None);
+        assert_eq!(
+            effective_parameter_count(Some(26_817_024), "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF"),
+            Some(35_000_000_000)
+        );
+        assert_eq!(
+            effective_parameter_count(None, "Muse-Glimmer-1.5-30B-abliterated-GGUF"),
+            Some(30_000_000_000)
+        );
+        assert_eq!(
+            effective_parameter_count(Some(2_200_000_000), "Qwen3.5-2B-GGUF"),
+            Some(2_200_000_000)
+        );
+        assert_eq!(effective_parameter_count(None, "loyal-6gb"), None);
+    }
+}

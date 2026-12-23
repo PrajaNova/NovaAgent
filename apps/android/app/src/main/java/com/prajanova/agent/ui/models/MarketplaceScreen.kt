@@ -40,6 +40,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -47,7 +48,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -102,10 +102,12 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
@@ -133,6 +135,9 @@ private const val SIZE_LOOKUP_DEBOUNCE_MS = 250L
 
 /** Minimum interval between batched size updates applied to the catalog state. */
 private const val SIZE_BATCH_INTERVAL_MS = 400L
+
+/** Combined minimum interval between publishing HF-only updates (page appends + size batches). */
+private const val PUBLISH_INTERVAL_MS = 250L
 
 private val CompactCardShape = RoundedCornerShape(12.dp)
 private val COMPACT_CARD_HEIGHT = 40.dp
@@ -242,10 +247,46 @@ private data class MarketplaceListInputs(
 )
 
 private data class MarketplaceListSnapshot(
-    val items: List<MarketplaceRowItem> = emptyList(),
+    val cards: List<CompactCardUi> = emptyList(),
+    val itemsByKey: Map<String, MarketplaceRowItem> = emptyMap(),
     val hfShownCount: Int = 0,
     val missingSizeEntries: Map<String, HfCatalogEntry> = emptyMap(),
+    val missingVersion: Int = 0,
     val built: Boolean = false,
+)
+
+@Immutable
+private data class CompactCardUi(
+    val key: String,
+    val name: String,
+    val sizeLabel: String,
+    val installed: Boolean,
+    val isDownloading: Boolean,
+    val isExtracting: Boolean,
+    val downloadingPercent: Int?,
+    val progressDescription: String?,
+    val hasError: Boolean,
+)
+
+@Immutable
+private data class CatalogFooterState(
+    val loading: Boolean = false,
+    val loadingMore: Boolean = false,
+    val error: String? = null,
+    val hasEntries: Boolean = false,
+    val hasNextCursor: Boolean = false,
+)
+
+private fun MarketplaceRowItem.toCompactCard(): CompactCardUi = CompactCardUi(
+    key = key,
+    name = name,
+    sizeLabel = sizeLabel,
+    installed = installed,
+    isDownloading = isDownloading,
+    isExtracting = isExtracting,
+    downloadingPercent = downloadingPercent,
+    progressDescription = progressDescription,
+    hasError = errorText != null,
 )
 
 private data class SheetVersionRowUi(
@@ -411,8 +452,6 @@ internal fun MarketplaceScreen(
     onOpenHfToken: () -> Unit,
     onBack: () -> Unit,
 ) {
-    val notice by phoneBrain.notice.collectAsState()
-    val catalogState by hfCatalog.state.collectAsState()
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
 
@@ -435,15 +474,16 @@ internal fun MarketplaceScreen(
         )
     }
 
-    val latestCatalog by rememberUpdatedState(catalogState)
-    var autoLoadsWithoutRows by remember { mutableStateOf(0) }
-    var searchText by remember { mutableStateOf(hfCatalog.state.value.query.text) }
-    var sortMenuOpen by remember { mutableStateOf(false) }
-    var detailTarget by remember { mutableStateOf<DetailTarget?>(null) }
+    val cardsFlow = remember { MutableStateFlow<List<CompactCardUi>>(emptyList()) }
+    val itemsByKeyFlow = remember { MutableStateFlow<Map<String, MarketplaceRowItem>>(emptyMap()) }
+    val builtFlow = remember { MutableStateFlow(false) }
+    val hfShownFlow = remember { MutableStateFlow(0) }
+    val missingVersionFlow = remember { MutableStateFlow(0) }
+    val missingRef = remember { AtomicReference<Map<String, HfCatalogEntry>>(emptyMap()) }
+    val limitReachedFlow = remember { MutableStateFlow(false) }
+    val autoLoadsRef = remember { IntArray(1) }
 
-    var addingIds by remember { mutableStateOf(emptySet<String>()) }
-    var lookedUpEntries by remember { mutableStateOf<Map<String, HfCatalogEntry>>(emptyMap()) }
-    var triedLookups by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var detailTarget by remember { mutableStateOf<DetailTarget?>(null) }
     var confirmDeleteChat by remember { mutableStateOf<ModelRowUi?>(null) }
     var confirmDeleteVoice by remember { mutableStateOf<VoiceModelRow?>(null) }
 
@@ -451,10 +491,9 @@ internal fun MarketplaceScreen(
         hfCatalog.ensureLoaded()
     }
 
-    // Build rows, counts, and missing-size index off the main thread. conflate() keeps only the newest inputs
-    // while a build runs, and the previous snapshot stays on screen until the next one is ready.
-    val listSnapshot by produceState(
-        initialValue = MarketplaceListSnapshot(),
+    // Build rows incrementally off the main thread. conflate() keeps only the newest inputs while a build runs,
+    // and HF-only updates (page appends + size batches) share a combined PUBLISH_INTERVAL_MS throttle.
+    LaunchedEffect(
         phoneBrain,
         voiceRowsFlow,
         hfCatalog,
@@ -462,6 +501,13 @@ internal fun MarketplaceScreen(
         ffiCache,
         totalRamBytes,
     ) {
+        val builder = MarketplaceListBuilder(
+            curated = ModelMarketplace.all,
+            ffiCache = ffiCache,
+            totalRamBytes = totalRamBytes,
+            cachedHf = hfCatalog::cachedEntry,
+        )
+        var lastHfPublishNs = 0L
         val catalogListFlow = hfCatalog.state
             .map { it.query to it.entries }
             .distinctUntilChanged()
@@ -487,48 +533,74 @@ internal fun MarketplaceScreen(
         }
             .conflate()
             .map { inputs ->
-                buildMarketplaceSnapshot(
-                    inputs = inputs,
-                    curated = ModelMarketplace.all,
-                    ffiCache = ffiCache,
-                    totalRamBytes = totalRamBytes,
-                    cachedHf = hfCatalog::cachedEntry,
-                )
+                val isHfOnly = builder.canUpdateIncrementally(inputs)
+                if (isHfOnly) {
+                    val elapsedMs = (System.nanoTime() - lastHfPublishNs) / 1_000_000L
+                    val waitMs = PUBLISH_INTERVAL_MS - elapsedMs
+                    if (waitMs > 0L) delay(waitMs)
+                    lastHfPublishNs = System.nanoTime()
+                }
+                builder.build(inputs)
             }
             .flowOn(Dispatchers.Default)
-            .collect { value = it }
+            .collect { snapshot ->
+                missingRef.set(snapshot.missingSizeEntries)
+                if (cardsFlow.value !== snapshot.cards) cardsFlow.value = snapshot.cards
+                if (itemsByKeyFlow.value !== snapshot.itemsByKey) itemsByKeyFlow.value = snapshot.itemsByKey
+                if (builtFlow.value != snapshot.built) builtFlow.value = snapshot.built
+                if (hfShownFlow.value != snapshot.hfShownCount) hfShownFlow.value = snapshot.hfShownCount
+                if (missingVersionFlow.value != snapshot.missingVersion) missingVersionFlow.value = snapshot.missingVersion
+            }
     }
 
-    val allItems = listSnapshot.items
-    val currentHfShown by rememberUpdatedState(listSnapshot.hfShownCount)
-    val currentMissingEntries by rememberUpdatedState(listSnapshot.missingSizeEntries)
-
     // A new search or Recommended toggle starts the automatic page count again.
-    LaunchedEffect(catalogState.query) { autoLoadsWithoutRows = 0 }
+    LaunchedEffect(hfCatalog) {
+        hfCatalog.state
+            .map { it.query }
+            .distinctUntilChanged()
+            .collect {
+                autoLoadsRef[0] = 0
+                limitReachedFlow.value = false
+            }
+    }
 
-    // Next Hugging Face page near the end of the list. When filters hide whole pages, it stops after
-    // AUTO_PAGES_WITHOUT_ROWS pages that added no visible row and shows "Load more" instead of paging all of HF.
-    LaunchedEffect(Unit) {
+    // Next Hugging Face page near the end of the list. Reads only two Ints from layoutInfo per frame.
+    LaunchedEffect(hfCatalog, listState) {
         var lastShown = -1
-        snapshotFlow {
-            val s = latestCatalog
-            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
-            val total = listState.layoutInfo.totalItemsCount
-            val ready = s.nextCursor != null && !s.loading && !s.loadingMore && s.error == null
-            Triple(ready && lastVisible >= total - 5, currentHfShown, s.entries.size)
-        }.distinctUntilChanged().collect { (nearEnd, hfShown, _) ->
-            if (hfShown > lastShown) autoLoadsWithoutRows = 0
+        val nearEndFlow = snapshotFlow {
+            val info = listState.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+            val total = info.totalItemsCount
+            total > 0 && lastVisible >= total - 5
+        }.distinctUntilChanged()
+        val readyFlow = hfCatalog.state
+            .map { it.nextCursor != null && !it.loading && !it.loadingMore && it.error == null }
+            .distinctUntilChanged()
+        combine(nearEndFlow, readyFlow, hfShownFlow) { nearEnd, ready, hfShown ->
+            val shownChanged = hfShown > lastShown
+            if (shownChanged) {
+                autoLoadsRef[0] = 0
+                limitReachedFlow.value = false
+            }
             lastShown = hfShown
-            if (nearEnd && autoLoadsWithoutRows < autoPageLimit(latestCatalog.query)) {
-                autoLoadsWithoutRows++
+            nearEnd && ready
+        }.distinctUntilChanged().collect { shouldLoad ->
+            if (!shouldLoad) return@collect
+            val limit = autoPageLimit(hfCatalog.state.value.query)
+            if (autoLoadsRef[0] < limit) {
+                autoLoadsRef[0]++
+                if (autoLoadsRef[0] >= limit) limitReachedFlow.value = true
                 hfCatalog.loadMore()
+            } else {
+                limitReachedFlow.value = true
             }
         }
     }
 
     // Lazily fetch file size for visible Hugging Face rows (max 3 concurrent), debounced on scroll
     // and batched into at most one state update per SIZE_BATCH_INTERVAL_MS.
-    LaunchedEffect(Unit) {
+    // The snapshotFlow lambda packs first/last visible indices into a primitive Long (zero allocations per frame).
+    LaunchedEffect(hfCatalog, listState) {
         val failedIds = mutableSetOf<String>()
         val inFlight = mutableSetOf<String>()
         val semaphore = Semaphore(3)
@@ -548,44 +620,434 @@ internal fun MarketplaceScreen(
         }
 
         try {
-            snapshotFlow {
-                val missing = currentMissingEntries
-                if (missing.isEmpty()) {
-                    emptyList()
-                } else {
-                    listState.layoutInfo.visibleItemsInfo.mapNotNull { info ->
-                        val key = info.key as? String ?: return@mapNotNull null
-                        missing[key]
-                    }
-                }
-            }.distinctUntilChanged { old, new ->
-                old.size == new.size && old.indices.all { i ->
-                    old[i].id == new[i].id && old[i].fileName == new[i].fileName
-                }
-            }.debounce(SIZE_LOOKUP_DEBOUNCE_MS).collect { visibleUnknown ->
-                for (entry in visibleUnknown) {
-                    val requestKey = "${entry.id}:${entry.fileName}"
-                    if (requestKey in failedIds || requestKey in inFlight) continue
-                    inFlight += requestKey
-                    launch {
-                        try {
-                            val update = semaphore.withPermit {
-                                hfCatalog.loadFileInfo(entry.id, entry.sha, entry.fileName)
+            val visibleRangeFlow = snapshotFlow {
+                val visible = listState.layoutInfo.visibleItemsInfo
+                val first = visible.firstOrNull()?.index ?: -1
+                val last = visible.lastOrNull()?.index ?: -1
+                (first.toLong() shl 32) or (last.toLong() and 0xffffffffL)
+            }.distinctUntilChanged()
+
+            combine(visibleRangeFlow, missingVersionFlow) { packed, _ -> packed }
+                .debounce(SIZE_LOOKUP_DEBOUNCE_MS)
+                .collect { packed ->
+                    val first = (packed shr 32).toInt()
+                    val last = packed.toInt()
+                    if (first < 0 || last < first) return@collect
+                    val missing = missingRef.get()
+                    if (missing.isEmpty()) return@collect
+                    val cards = cardsFlow.value
+                    val end = last.coerceAtMost(cards.lastIndex)
+                    for (idx in first..end) {
+                        val entry = missing[cards[idx].key] ?: continue
+                        val requestKey = "${entry.id}:${entry.fileName}"
+                        if (requestKey in failedIds || requestKey in inFlight) continue
+                        inFlight += requestKey
+                        launch {
+                            try {
+                                val update = semaphore.withPermit {
+                                    hfCatalog.loadFileInfo(entry.id, entry.sha, entry.fileName)
+                                }
+                                if (update?.sizeBytes != null) {
+                                    results.send(update)
+                                } else {
+                                    failedIds += requestKey
+                                }
+                            } finally {
+                                inFlight -= requestKey
                             }
-                            if (update?.sizeBytes != null) {
-                                results.send(update)
-                            } else {
-                                failedIds += requestKey
-                            }
-                        } finally {
-                            inFlight -= requestKey
                         }
                     }
                 }
-            }
         } finally {
             flusher.cancel()
             results.close()
+        }
+    }
+
+    val onCardClick: (String) -> Unit = remember(itemsByKeyFlow) {
+        { key ->
+            itemsByKeyFlow.value[key]?.detailTarget?.let { detailTarget = it }
+        }
+    }
+    val onLoadMoreClick = remember(hfCatalog, autoLoadsRef, limitReachedFlow) {
+        {
+            autoLoadsRef[0] = 0
+            limitReachedFlow.value = false
+            hfCatalog.loadMore()
+        }
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        ModelsScaffold {
+            ModelsHeader(
+                title = "Models",
+                onBack = onBack,
+            )
+
+            Column(
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(start = 24.dp, end = 24.dp, top = 0.dp, bottom = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                MarketplaceSearchContainer(hfCatalog = hfCatalog)
+                MarketplaceFilterRow(
+                    hfCatalog = hfCatalog,
+                    memoryGate = memoryGate,
+                    totalRamBytes = totalRamBytes,
+                )
+                MarketplaceNoticeBanner(noticeFlow = phoneBrain.notice)
+                MarketplaceListSection(
+                    cardsFlow = cardsFlow,
+                    builtFlow = builtFlow,
+                    hfCatalog = hfCatalog,
+                    limitReachedFlow = limitReachedFlow,
+                    listState = listState,
+                    onCardClick = onCardClick,
+                    onLoadMoreClick = onLoadMoreClick,
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                )
+            }
+        }
+
+        // Model detail bottom sheet (screens 82 & 83), isolated so scrolling never observes entries directly.
+        detailTarget?.let { target ->
+            MarketplaceDetailHost(
+                target = target,
+                itemsByKeyFlow = itemsByKeyFlow,
+                phoneBrain = phoneBrain,
+                voiceModels = voiceModels,
+                hfCatalog = hfCatalog,
+                ffiCache = ffiCache,
+                totalRamBytes = totalRamBytes,
+                scope = scope,
+                onOpenHfToken = onOpenHfToken,
+                onConfirmDeleteChat = { confirmDeleteChat = it },
+                onConfirmDeleteVoice = { confirmDeleteVoice = it },
+                onDismiss = { detailTarget = null },
+            )
+        }
+    }
+
+    PhoneBrainPromptDialog(phoneBrain)
+
+    confirmDeleteChat?.let { target ->
+        NovaDialog(
+            title = "Delete ${target.model.name}?",
+            message = "You can download it again later.",
+            onDismiss = { confirmDeleteChat = null },
+            dismissText = "Cancel",
+            confirmText = "Delete",
+            onConfirm = {
+                confirmDeleteChat = null
+                phoneBrain.onDelete(target.model.id)
+            },
+            destructiveConfirm = true,
+        )
+    }
+
+    confirmDeleteVoice?.let { target ->
+        val modelName = target.subtitle.substringBefore(" · ")
+        NovaDialog(
+            title = "Delete $modelName?",
+            message = "You can download it again later.",
+            onDismiss = { confirmDeleteVoice = null },
+            dismissText = "Cancel",
+            confirmText = "Delete",
+            onConfirm = {
+                confirmDeleteVoice = null
+                scope.launch { voiceModels.delete(target.id) }
+            },
+            destructiveConfirm = true,
+        )
+    }
+}
+
+@Composable
+private fun MarketplaceSearchContainer(hfCatalog: HfCatalogRepository) {
+    var searchText by remember(hfCatalog) { mutableStateOf(hfCatalog.state.value.query.text) }
+    MarketplaceSearchField(
+        value = searchText,
+        onValueChange = {
+            searchText = it
+            hfCatalog.search(hfCatalog.state.value.query.copy(text = it))
+        },
+    )
+}
+
+@Composable
+private fun MarketplaceFilterRow(
+    hfCatalog: HfCatalogRepository,
+    memoryGate: MemoryGate,
+    totalRamBytes: Long,
+) {
+    val queryFlow = remember(hfCatalog) {
+        hfCatalog.state.map { it.query }.distinctUntilChanged()
+    }
+    val query by queryFlow.collectAsState(initial = hfCatalog.state.value.query)
+    var sortMenuOpen by remember { mutableStateOf(false) }
+
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RecommendedChip(
+            selected = query.recommendedOnly,
+            onToggle = {
+                val cur = hfCatalog.state.value.query
+                val next = !cur.recommendedOnly
+                val maxParams = memoryGate.maxRecommendedParametersForRam(totalRamBytes).takeIf { it > 0L }
+                hfCatalog.search(
+                    cur.copy(
+                        recommendedOnly = next,
+                        maxParameters = if (next) maxParams else null,
+                    ),
+                    debounce = false,
+                )
+            },
+        )
+        Box {
+            Row(
+                Modifier
+                    .defaultMinSize(minHeight = 48.dp)
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button, onClick = { sortMenuOpen = true })
+                    .padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = "Sort: ${query.sort.label}",
+                    style = NovaType.labelLg,
+                    color = NovaColors.onSurface,
+                )
+                Icon(
+                    GlassIcons.ExpandMore,
+                    contentDescription = null,
+                    tint = NovaColors.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            DropdownMenu(
+                expanded = sortMenuOpen,
+                onDismissRequest = { sortMenuOpen = false },
+                containerColor = NovaColors.surfaceContainerHigh,
+            ) {
+                HfSort.entries.forEach { sort ->
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = sort.label,
+                                style = NovaType.bodyMd,
+                                color = if (sort == query.sort) NovaColors.accent else NovaColors.onSurface,
+                            )
+                        },
+                        onClick = {
+                            sortMenuOpen = false
+                            hfCatalog.search(
+                                hfCatalog.state.value.query.copy(sort = sort),
+                                debounce = false,
+                            )
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MarketplaceNoticeBanner(noticeFlow: StateFlow<String?>) {
+    val notice by noticeFlow.collectAsState()
+    notice?.let { message ->
+        Text(
+            text = message,
+            style = NovaType.bodySm,
+            color = NovaColors.destructive,
+            modifier = Modifier.padding(bottom = 4.dp),
+        )
+    }
+}
+
+@Composable
+private fun MarketplaceListSection(
+    cardsFlow: StateFlow<List<CompactCardUi>>,
+    builtFlow: StateFlow<Boolean>,
+    hfCatalog: HfCatalogRepository,
+    limitReachedFlow: StateFlow<Boolean>,
+    listState: androidx.compose.foundation.lazy.LazyListState,
+    onCardClick: (String) -> Unit,
+    onLoadMoreClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val cards by cardsFlow.collectAsState()
+    LazyColumn(
+        modifier = modifier,
+        state = listState,
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+        contentPadding = PaddingValues(bottom = 8.dp),
+    ) {
+        items(
+            items = cards,
+            key = { it.key },
+            contentType = { "model_card" },
+        ) { card ->
+            CompactModelCard(
+                card = card,
+                onClick = onCardClick,
+            )
+        }
+
+        item(key = "footer", contentType = "footer") {
+            MarketplaceFooterItem(
+                hfCatalog = hfCatalog,
+                builtFlow = builtFlow,
+                isEmptyFlow = remember(cardsFlow) { cardsFlow.map { it.isEmpty() }.distinctUntilChanged() },
+                limitReachedFlow = limitReachedFlow,
+                onLoadMoreClick = onLoadMoreClick,
+            )
+        }
+    }
+}
+
+@Composable
+private fun MarketplaceFooterItem(
+    hfCatalog: HfCatalogRepository,
+    builtFlow: StateFlow<Boolean>,
+    isEmptyFlow: kotlinx.coroutines.flow.Flow<Boolean>,
+    limitReachedFlow: StateFlow<Boolean>,
+    onLoadMoreClick: () -> Unit,
+) {
+    val footerFlow = remember(hfCatalog) {
+        hfCatalog.state.map {
+            CatalogFooterState(
+                loading = it.loading,
+                loadingMore = it.loadingMore,
+                error = it.error,
+                hasEntries = it.entries.isNotEmpty(),
+                hasNextCursor = it.nextCursor != null,
+            )
+        }.distinctUntilChanged()
+    }
+    val footer by footerFlow.collectAsState(initial = CatalogFooterState())
+    val built by builtFlow.collectAsState()
+    val isEmpty by isEmptyFlow.collectAsState(initial = true)
+    val limitReached by limitReachedFlow.collectAsState()
+
+    when {
+        footer.error != null && !footer.hasEntries -> {
+            ModelRowCard {
+                Text(
+                    text = footer.error.orEmpty(),
+                    style = NovaType.bodyMd,
+                    color = NovaColors.onSurfaceVariant,
+                )
+                NovaPillButton(
+                    text = "Retry",
+                    onClick = { hfCatalog.refresh() },
+                    style = NovaButtonStyle.Primary,
+                )
+            }
+        }
+        footer.loading && !footer.hasEntries -> LoadingMoreRow("Loading models…")
+        footer.error != null -> {
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = footer.error.orEmpty(),
+                    style = NovaType.labelSm,
+                    color = NovaColors.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                NovaPillButton(
+                    text = "Retry",
+                    onClick = {
+                        if (footer.hasNextCursor) hfCatalog.loadMore() else hfCatalog.refresh()
+                    },
+                    style = NovaButtonStyle.Outlined,
+                )
+            }
+        }
+        footer.loadingMore -> LoadingMoreRow("Loading more models…")
+        footer.hasNextCursor && limitReached -> {
+            NovaPillButton(
+                text = "Load more",
+                onClick = onLoadMoreClick,
+                style = NovaButtonStyle.Outlined,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        built && isEmpty && !footer.loading && !footer.hasNextCursor -> {
+            Text(
+                text = "No models found",
+                style = NovaType.bodyMd,
+                color = NovaColors.onSurfaceVariant,
+                modifier = Modifier.padding(vertical = 8.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun MarketplaceDetailHost(
+    target: DetailTarget,
+    itemsByKeyFlow: StateFlow<Map<String, MarketplaceRowItem>>,
+    phoneBrain: PhoneBrainSettings,
+    voiceModels: VoiceModelActions,
+    hfCatalog: HfCatalogRepository,
+    ffiCache: MarketplaceFfiCache,
+    totalRamBytes: Long,
+    scope: kotlinx.coroutines.CoroutineScope,
+    onOpenHfToken: () -> Unit,
+    onConfirmDeleteChat: (ModelRowUi) -> Unit,
+    onConfirmDeleteVoice: (VoiceModelRow) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val itemsByKey by itemsByKeyFlow.collectAsState()
+    val catalogEntries by remember(hfCatalog) {
+        hfCatalog.state.map { it.entries }.distinctUntilChanged()
+    }.collectAsState(initial = hfCatalog.state.value.entries)
+
+    var addingIds by remember { mutableStateOf(emptySet<String>()) }
+    var lookedUpEntries by remember { mutableStateOf<Map<String, HfCatalogEntry>>(emptyMap()) }
+    var triedLookups by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    val activeItem = remember(itemsByKey, target) {
+        itemsByKey[target.key]
+            ?: target.hfId?.let { id -> itemsByKey.values.firstOrNull { it.hfId == id } }
+            ?: target.url?.let { u -> itemsByKey.values.firstOrNull { it.url == u } }
+    }
+    if (activeItem == null) {
+        LaunchedEffect(target) { onDismiss() }
+        return
+    }
+
+    val repoId = target.hfId ?: activeItem.url?.let(::hfRepoIdFromUrl)
+    val hfEntry = remember(catalogEntries, repoId, activeItem.url) {
+        catalogEntries.firstOrNull { entry ->
+            (repoId != null && entry.id.equals(repoId, ignoreCase = true)) ||
+                (activeItem.url != null && entry.downloadUrl == activeItem.url)
+        }
+    }
+    val factsHfEntry = hfEntry ?: repoId?.let { id -> lookedUpEntries[id] ?: hfCatalog.cachedEntry(id) }
+
+    LaunchedEffect(hfEntry?.id, hfEntry?.fileName) {
+        val entry = hfEntry ?: return@LaunchedEffect
+        if (entry.sizeBytes == null) {
+            hfCatalog.fetchFileInfo(entry.id)
+        }
+    }
+    LaunchedEffect(repoId, factsHfEntry == null) {
+        if (repoId != null && factsHfEntry == null && repoId !in triedLookups) {
+            triedLookups = triedLookups + repoId
+            hfCatalog.lookupRepo(repoId)?.let { found ->
+                lookedUpEntries = lookedUpEntries + (repoId to found)
+            }
         }
     }
 
@@ -594,7 +1056,7 @@ internal fun MarketplaceScreen(
             is MarketplaceRowAction.Chat -> {
                 val row = action.row
                 when (row.row) {
-                    ModelRow.Ready -> confirmDeleteChat = row
+                    ModelRow.Ready -> onConfirmDeleteChat(row)
                     is ModelRow.Downloading -> phoneBrain.onCancel(row.model.id)
                     ModelRow.NotDownloaded, is ModelRow.Error -> {
                         if (!row.maybeTooBig) phoneBrain.onDownload(row.model.id)
@@ -668,7 +1130,7 @@ internal fun MarketplaceScreen(
             is MarketplaceRowAction.Voice -> {
                 val row = action.row
                 if (row.state is ModelState.Ready) {
-                    confirmDeleteVoice = row
+                    onConfirmDeleteVoice(row)
                 } else {
                     scope.launch {
                         VoiceSettings.triggerModelAction(voiceModels, row.id, row.state)
@@ -678,309 +1140,40 @@ internal fun MarketplaceScreen(
         }
     }
 
-    Box(Modifier.fillMaxSize()) {
-        ModelsScaffold {
-            ModelsHeader(
-                title = "Models",
-                onBack = onBack,
-            )
-
-            Column(
-                Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .padding(start = 24.dp, end = 24.dp, top = 0.dp, bottom = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                MarketplaceSearchField(
-                    value = searchText,
-                    onValueChange = {
-                        searchText = it
-                        hfCatalog.search(hfCatalog.state.value.query.copy(text = it))
-                    },
-                )
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    RecommendedChip(
-                        selected = catalogState.query.recommendedOnly,
-                        onToggle = {
-                            val next = !catalogState.query.recommendedOnly
-                            val maxParams = memoryGate.maxRecommendedParametersForRam(totalRamBytes).takeIf { it > 0L }
-                            hfCatalog.search(
-                                hfCatalog.state.value.query.copy(
-                                    recommendedOnly = next,
-                                    maxParameters = if (next) maxParams else null,
-                                ),
-                                debounce = false,
-                            )
-                        },
-                    )
-                    Box {
-                        Row(
-                            Modifier
-                                .defaultMinSize(minHeight = 48.dp)
-                                .clip(CircleShape)
-                                .clickable(role = Role.Button, onClick = { sortMenuOpen = true })
-                                .padding(horizontal = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Text(
-                                text = "Sort: ${catalogState.query.sort.label}",
-                                style = NovaType.labelLg,
-                                color = NovaColors.onSurface,
-                            )
-                            Icon(
-                                GlassIcons.ExpandMore,
-                                contentDescription = null,
-                                tint = NovaColors.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                        DropdownMenu(
-                            expanded = sortMenuOpen,
-                            onDismissRequest = { sortMenuOpen = false },
-                            containerColor = NovaColors.surfaceContainerHigh,
-                        ) {
-                            HfSort.entries.forEach { sort ->
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            text = sort.label,
-                                            style = NovaType.bodyMd,
-                                            color = if (sort == catalogState.query.sort) NovaColors.accent else NovaColors.onSurface,
-                                        )
-                                    },
-                                    onClick = {
-                                        sortMenuOpen = false
-                                        hfCatalog.search(
-                                            hfCatalog.state.value.query.copy(sort = sort),
-                                            debounce = false,
-                                        )
-                                    },
-                                )
-                            }
-                        }
-                    }
-                }
-
-                LazyColumn(
-                    Modifier.weight(1f).fillMaxWidth(),
-                    state = listState,
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
-                    contentPadding = PaddingValues(bottom = 8.dp),
-                ) {
-                    // At the top, so a failed Load or Use is seen however long the list is.
-                    notice?.let { message ->
-                        item(key = "notice", contentType = "notice") {
-                            Text(
-                                text = message,
-                                style = NovaType.bodySm,
-                                color = NovaColors.destructive,
-                                modifier = Modifier.padding(bottom = 4.dp),
-                            )
-                        }
-                    }
-
-                    items(
-                        items = allItems,
-                        key = { it.key },
-                        contentType = { "model_card" },
-                    ) { item ->
-                        val onClick = remember(item.detailTarget) {
-                            { detailTarget = item.detailTarget }
-                        }
-                        CompactModelCard(
-                            name = item.name,
-                            sizeLabel = item.sizeLabel,
-                            installed = item.installed,
-                            isDownloading = item.isDownloading,
-                            isExtracting = item.isExtracting,
-                            downloadingPercent = item.downloadingPercent,
-                            progressDescription = item.progressDescription,
-                            hasError = item.errorText != null,
-                            onClick = onClick,
-                        )
-                    }
-
-                    if (catalogState.error != null && catalogState.entries.isEmpty()) {
-                        item(key = "catalog-error", contentType = "error") {
-                            ModelRowCard {
-                                Text(
-                                    text = catalogState.error.orEmpty(),
-                                    style = NovaType.bodyMd,
-                                    color = NovaColors.onSurfaceVariant,
-                                )
-                                NovaPillButton(
-                                    text = "Retry",
-                                    onClick = { hfCatalog.refresh() },
-                                    style = NovaButtonStyle.Primary,
-                                )
-                            }
-                        }
-                    } else if (catalogState.loading && catalogState.entries.isEmpty()) {
-                        item(key = "catalog-loading", contentType = "loading") {
-                            LoadingMoreRow("Loading models…")
-                        }
-                    } else if (catalogState.error != null) {
-                        item(key = "catalog-error-more", contentType = "error") {
-                            Row(
-                                Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = catalogState.error.orEmpty(),
-                                    style = NovaType.labelSm,
-                                    color = NovaColors.onSurfaceVariant,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                NovaPillButton(
-                                    text = "Retry",
-                                    onClick = {
-                                        if (catalogState.nextCursor != null) hfCatalog.loadMore() else hfCatalog.refresh()
-                                    },
-                                    style = NovaButtonStyle.Outlined,
-                                )
-                            }
-                        }
-                    } else if (catalogState.loadingMore) {
-                        item(key = "catalog-loading-more", contentType = "loading") {
-                            LoadingMoreRow("Loading more models…")
-                        }
-                    } else if (catalogState.nextCursor != null && autoLoadsWithoutRows >= autoPageLimit(catalogState.query)) {
-                        item(key = "catalog-load-more", contentType = "load_more") {
-                            NovaPillButton(
-                                text = "Load more",
-                                onClick = {
-                                    autoLoadsWithoutRows = 0
-                                    hfCatalog.loadMore()
-                                },
-                                style = NovaButtonStyle.Outlined,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-                    } else if (listSnapshot.built && allItems.isEmpty() && !catalogState.loading && catalogState.nextCursor == null) {
-                        item(key = "catalog-empty", contentType = "empty") {
-                            Text(
-                                text = "No models found",
-                                style = NovaType.bodyMd,
-                                color = NovaColors.onSurfaceVariant,
-                                modifier = Modifier.padding(vertical = 8.dp),
-                            )
-                        }
-                    }
-                }
+    BackHandler(onBack = onDismiss)
+    ModelDetailSheet(
+        item = activeItem,
+        hfEntry = hfEntry,
+        factsHfEntry = factsHfEntry,
+        ffiCache = ffiCache,
+        totalRamBytes = totalRamBytes,
+        busy = (activeItem.hfId != null && activeItem.hfId in addingIds) || activeItem.key in addingIds,
+        onChooseFile = { fileName ->
+            hfEntry?.let { entry ->
+                hfCatalog.chooseFile(entry.id, fileName)
             }
-        }
-
-        // Model detail bottom sheet (screens 82 & 83).
-        detailTarget?.let { target ->
-            val activeItem = allItems.firstOrNull { it.key == target.key }
-                ?: target.hfId?.let { id -> allItems.firstOrNull { it.hfId == id } }
-                ?: target.url?.let { u -> allItems.firstOrNull { it.url == u } }
-            if (activeItem == null) {
-                LaunchedEffect(target) { detailTarget = null }
-            } else {
-                val repoId = target.hfId ?: activeItem.url?.let(::hfRepoIdFromUrl)
-                val hfEntry = catalogState.entries.firstOrNull { entry ->
-                    (repoId != null && entry.id.equals(repoId, ignoreCase = true)) ||
-                        (activeItem.url != null && entry.downloadUrl == activeItem.url)
-                }
-                val factsHfEntry = hfEntry ?: repoId?.let { id -> lookedUpEntries[id] ?: hfCatalog.cachedEntry(id) }
-                LaunchedEffect(hfEntry?.id, hfEntry?.fileName) {
-                    val entry = hfEntry ?: return@LaunchedEffect
-                    if (entry.sizeBytes == null) {
-                        hfCatalog.fetchFileInfo(entry.id)
-                    }
-                }
-                LaunchedEffect(repoId, factsHfEntry == null) {
-                    if (repoId != null && factsHfEntry == null && repoId !in triedLookups) {
-                        triedLookups = triedLookups + repoId
-                        hfCatalog.lookupRepo(repoId)?.let { found ->
-                            lookedUpEntries = lookedUpEntries + (repoId to found)
-                        }
-                    }
-                }
-                BackHandler { detailTarget = null }
-                ModelDetailSheet(
-                    item = activeItem,
-                    hfEntry = hfEntry,
-                    factsHfEntry = factsHfEntry,
-                    ffiCache = ffiCache,
-                    totalRamBytes = totalRamBytes,
-                    busy = (activeItem.hfId != null && activeItem.hfId in addingIds) || activeItem.key in addingIds,
-                    onChooseFile = { fileName ->
-                        hfEntry?.let { entry ->
-                            hfCatalog.chooseFile(entry.id, fileName)
-                        }
-                    },
-                    onAction = { triggerPrimaryAction(activeItem) },
-                    onLoad = (activeItem.action as? MarketplaceRowAction.Chat)?.let { chat ->
-                        { phoneBrain.onLoad(chat.row.model.id) }
-                    },
-                    onDismiss = { detailTarget = null },
-                )
-            }
-        }
-    }
-
-    PhoneBrainPromptDialog(phoneBrain)
-
-    confirmDeleteChat?.let { target ->
-        NovaDialog(
-            title = "Delete ${target.model.name}?",
-            message = "You can download it again later.",
-            onDismiss = { confirmDeleteChat = null },
-            dismissText = "Cancel",
-            confirmText = "Delete",
-            onConfirm = {
-                confirmDeleteChat = null
-                phoneBrain.onDelete(target.model.id)
-            },
-            destructiveConfirm = true,
-        )
-    }
-
-    confirmDeleteVoice?.let { target ->
-        val modelName = target.subtitle.substringBefore(" · ")
-        NovaDialog(
-            title = "Delete $modelName?",
-            message = "You can download it again later.",
-            onDismiss = { confirmDeleteVoice = null },
-            dismissText = "Cancel",
-            confirmText = "Delete",
-            onConfirm = {
-                confirmDeleteVoice = null
-                scope.launch { voiceModels.delete(target.id) }
-            },
-            destructiveConfirm = true,
-        )
-    }
+        },
+        onAction = { triggerPrimaryAction(activeItem) },
+        onLoad = (activeItem.action as? MarketplaceRowAction.Chat)?.let { chat ->
+            { phoneBrain.onLoad(chat.row.model.id) }
+        },
+        onDismiss = onDismiss,
+    )
 }
 
 @Composable
 private fun CompactModelCard(
-    name: String,
-    sizeLabel: String,
-    installed: Boolean,
-    isDownloading: Boolean,
-    isExtracting: Boolean,
-    downloadingPercent: Int?,
-    progressDescription: String?,
-    hasError: Boolean,
-    onClick: () -> Unit,
+    card: CompactCardUi,
+    onClick: (String) -> Unit,
 ) {
+    val cardClick = remember(card.key, onClick) { { onClick(card.key) } }
     Row(
         Modifier
             .fillMaxWidth()
             .height(COMPACT_CARD_HEIGHT)
             .clip(CompactCardShape)
             .background(NovaColors.surfaceContainer)
-            .clickable(role = Role.Button, onClick = onClick)
+            .clickable(role = Role.Button, onClick = cardClick)
             .padding(horizontal = 14.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -990,14 +1183,14 @@ private fun CompactModelCard(
             verticalArrangement = Arrangement.Center,
         ) {
             Text(
-                text = name,
+                text = card.name,
                 style = CompactNameStyle,
                 color = NovaColors.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text = sizeLabel,
+                text = card.sizeLabel,
                 style = CompactSizeStyle,
                 color = NovaColors.onSurfaceVariant,
                 maxLines = 1,
@@ -1006,7 +1199,7 @@ private fun CompactModelCard(
         }
 
         when {
-            installed -> Row(
+            card.installed -> Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
@@ -1022,9 +1215,9 @@ private fun CompactModelCard(
                     modifier = Modifier.size(16.dp),
                 )
             }
-            isDownloading || isExtracting -> {
-                val pct = if (isExtracting) null else downloadingPercent
-                val desc = progressDescription ?: if (isExtracting) "Extracting" else "Downloading"
+            card.isDownloading || card.isExtracting -> {
+                val pct = if (card.isExtracting) null else card.downloadingPercent
+                val desc = card.progressDescription ?: if (card.isExtracting) "Extracting" else "Downloading"
                 if (pct != null && pct > 0) {
                     CircularProgressIndicator(
                         progress = { (pct / 100f).coerceIn(0f, 1f) },
@@ -1046,7 +1239,7 @@ private fun CompactModelCard(
                     )
                 }
             }
-            hasError -> Icon(
+            card.hasError -> Icon(
                 GlassIcons.Error,
                 contentDescription = "Download failed",
                 tint = NovaColors.destructive,
@@ -1739,41 +1932,247 @@ private fun RecommendedChip(
     }
 }
 
-private fun buildMarketplaceSnapshot(
-    inputs: MarketplaceListInputs,
-    curated: List<MarketplaceEntry>,
+private fun buildHfRow(
+    entry: HfCatalogEntry,
+    tokenSet: Boolean,
     ffiCache: MarketplaceFfiCache,
     totalRamBytes: Long,
-    cachedHf: (String) -> HfCatalogEntry?,
-): MarketplaceListSnapshot {
-    val items = buildMarketplaceItems(
-        chatRows = inputs.chatRows,
-        slot = inputs.slot,
-        loadingIds = inputs.loadingIds,
-        query = inputs.query,
-        tokenSet = inputs.tokenSet,
-        curated = curated,
-        hfEntries = inputs.hfEntries,
-        voiceRows = inputs.voiceRows,
-        ffiCache = ffiCache,
-        totalRamBytes = totalRamBytes,
-        cachedHf = cachedHf,
+): MarketplaceRowItem {
+    val sizeBytes = entry.sizeBytes
+    val tooBig = sizeBytes != null && totalRamBytes > 0L && ffiCache.likelyTooBig(
+        entryId = entry.id,
+        fileName = entry.fileName,
+        sizeBytes = sizeBytes,
+        model = entry::toLlmModel,
     )
-    var hfShownCount = 0
-    val missingSizeEntries = HashMap<String, HfCatalogEntry>()
-    for (item in items) {
-        if (item.hfId != null) hfShownCount++
-        if (item.hfSizeMissing && item.action is MarketplaceRowAction.Hf) {
-            missingSizeEntries[item.key] = item.action.entry
-        }
-    }
-    return MarketplaceListSnapshot(
-        items = items,
-        hfShownCount = hfShownCount,
-        missingSizeEntries = missingSizeEntries,
-        built = true,
+    val sizeText = sizeBytes?.let(::formatModelSize)
+    val key = "hf:${entry.id}"
+    return MarketplaceRowItem(
+        key = key,
+        name = entry.name,
+        source = hfSourceLine(entry.id),
+        url = entry.downloadUrl,
+        description = null,
+        chips = hfChipsFor(entry),
+        sizeText = sizeText,
+        sizeLabel = sizeText ?: "—",
+        tooBig = tooBig,
+        installed = false,
+        downloadingPercent = null,
+        isDownloading = false,
+        isExtracting = false,
+        progressDescription = null,
+        errorText = null,
+        hfId = entry.id,
+        hfSizeMissing = sizeBytes == null,
+        detailTarget = DetailTarget(key = key, url = entry.downloadUrl, hfId = entry.id),
+        contextTokens = entry.contextWindow,
+        downloads = entry.downloads,
+        likes = entry.likes,
+        lastModified = entry.lastModified.takeIf { it.isNotBlank() },
+        quantization = entry.quantization,
+        badge = if (entry.tested) "Tested" else "Untested",
+        gated = entry.needsSignIn,
+        needsToken = entry.needsSignIn && !tokenSet,
+        action = MarketplaceRowAction.Hf(entry),
     )
 }
+
+/**
+ * Stateful single-threaded builder (run on [Dispatchers.Default]) that appends new HF pages and patches
+ * size-batch updates in place instead of rebuilding the whole list. Full rebuild runs only for query,
+ * Recommended, sort, chat/download, slot, token, voice, or HF prefix/file changes.
+ */
+private class MarketplaceListBuilder(
+    private val curated: List<MarketplaceEntry>,
+    private val ffiCache: MarketplaceFfiCache,
+    private val totalRamBytes: Long,
+    private val cachedHf: (String) -> HfCatalogEntry?,
+) {
+    private var prevInputs: MarketplaceListInputs? = null
+    private var prevHfEntries: List<HfCatalogEntry> = emptyList()
+    private val prevCards = ArrayList<CompactCardUi>()
+    private val itemsByKey = HashMap<String, MarketplaceRowItem>()
+    private val hfIndexByKey = HashMap<String, Int>()
+    private val seenUrlsBeforeHf = HashSet<String>()
+    private val hfSeenUrls = HashSet<String>()
+    private var hfInsertIndex = 0
+    private val missingSizeEntries = HashMap<String, HfCatalogEntry>()
+    private var missingVersion = 0
+    private var hfShownCount = 0
+
+    private var publishedCards: List<CompactCardUi> = emptyList()
+    private var publishedItemsByKey: Map<String, MarketplaceRowItem> = emptyMap()
+    private var publishedMissing: Map<String, HfCatalogEntry> = emptyMap()
+
+    fun canUpdateIncrementally(inputs: MarketplaceListInputs): Boolean {
+        val prev = prevInputs ?: return false
+        if (prev.query != inputs.query ||
+            prev.chatRows != inputs.chatRows ||
+            prev.slot != inputs.slot ||
+            prev.loadingIds != inputs.loadingIds ||
+            prev.tokenSet != inputs.tokenSet ||
+            prev.voiceRows != inputs.voiceRows
+        ) {
+            return false
+        }
+        val nextHf = inputs.hfEntries
+        if (nextHf.size < prevHfEntries.size) return false
+        for (i in prevHfEntries.indices) {
+            val old = prevHfEntries[i]
+            val cur = nextHf[i]
+            if (old === cur) continue
+            if (old.id != cur.id ||
+                old.sha != cur.sha ||
+                old.fileName != cur.fileName ||
+                old.downloadUrl != cur.downloadUrl
+            ) {
+                return false
+            }
+        }
+        return true
+    }
+
+    fun build(inputs: MarketplaceListInputs): MarketplaceListSnapshot {
+        if (canUpdateIncrementally(inputs)) {
+            return updateIncrementally(inputs)
+        }
+        return rebuildAll(inputs)
+    }
+
+    private fun updateIncrementally(inputs: MarketplaceListInputs): MarketplaceListSnapshot {
+        val nextHf = inputs.hfEntries
+        var cardsChanged = false
+        var itemsChanged = false
+        var missingChanged = false
+        var newMissingAdded = false
+
+        // 1. Patch changed entries inside the existing prefix by key (typically size batches).
+        for (i in prevHfEntries.indices) {
+            val old = prevHfEntries[i]
+            val cur = nextHf[i]
+            if (old === cur) continue
+            val key = "hf:${cur.id}"
+            val idx = hfIndexByKey[key] ?: continue
+            val updatedItem = buildHfRow(cur, inputs.tokenSet, ffiCache, totalRamBytes)
+            itemsByKey[key] = updatedItem
+            itemsChanged = true
+            val newCard = updatedItem.toCompactCard()
+            if (newCard != prevCards[idx]) {
+                prevCards[idx] = newCard
+                cardsChanged = true
+            }
+            if (cur.sizeBytes != null) {
+                if (missingSizeEntries.remove(key) != null) missingChanged = true
+            } else if (key !in missingSizeEntries) {
+                missingSizeEntries[key] = cur
+                missingChanged = true
+                newMissingAdded = true
+            }
+        }
+
+        // 2. Append only the new page's rows.
+        if (nextHf.size > prevHfEntries.size) {
+            val addedCards = ArrayList<CompactCardUi>(nextHf.size - prevHfEntries.size)
+            for (i in prevHfEntries.size until nextHf.size) {
+                val entry = nextHf[i]
+                if (entry.downloadUrl in seenUrlsBeforeHf || !hfSeenUrls.add(entry.downloadUrl)) continue
+                val item = buildHfRow(entry, inputs.tokenSet, ffiCache, totalRamBytes)
+                val card = item.toCompactCard()
+                val idx = hfInsertIndex + addedCards.size
+                addedCards += card
+                itemsByKey[item.key] = item
+                hfIndexByKey[item.key] = idx
+                hfShownCount++
+                itemsChanged = true
+                cardsChanged = true
+                if (entry.sizeBytes == null) {
+                    missingSizeEntries[item.key] = entry
+                    missingChanged = true
+                    newMissingAdded = true
+                }
+            }
+            if (addedCards.isNotEmpty()) {
+                prevCards.addAll(hfInsertIndex, addedCards)
+                hfInsertIndex += addedCards.size
+            }
+        }
+
+        prevInputs = inputs
+        prevHfEntries = nextHf
+        if (newMissingAdded) missingVersion++
+        if (cardsChanged) publishedCards = ArrayList(prevCards)
+        if (itemsChanged) publishedItemsByKey = HashMap(itemsByKey)
+        if (missingChanged) publishedMissing = HashMap(missingSizeEntries)
+
+        return MarketplaceListSnapshot(
+            cards = publishedCards,
+            itemsByKey = publishedItemsByKey,
+            hfShownCount = hfShownCount,
+            missingSizeEntries = publishedMissing,
+            missingVersion = missingVersion,
+            built = true,
+        )
+    }
+
+    private fun rebuildAll(inputs: MarketplaceListInputs): MarketplaceListSnapshot {
+        val result = buildMarketplaceSections(
+            chatRows = inputs.chatRows,
+            slot = inputs.slot,
+            loadingIds = inputs.loadingIds,
+            query = inputs.query,
+            tokenSet = inputs.tokenSet,
+            curated = curated,
+            hfEntries = inputs.hfEntries,
+            voiceRows = inputs.voiceRows,
+            ffiCache = ffiCache,
+            totalRamBytes = totalRamBytes,
+            cachedHf = cachedHf,
+        )
+        prevInputs = inputs
+        prevHfEntries = inputs.hfEntries
+        prevCards.clear()
+        itemsByKey.clear()
+        hfIndexByKey.clear()
+        seenUrlsBeforeHf.clear()
+        seenUrlsBeforeHf.addAll(result.seenUrlsBeforeHf)
+        hfSeenUrls.clear()
+        hfSeenUrls.addAll(result.hfSeenUrls)
+        missingSizeEntries.clear()
+        hfInsertIndex = result.hfInsertIndex
+        hfShownCount = 0
+
+        for ((index, item) in result.items.withIndex()) {
+            prevCards += item.toCompactCard()
+            itemsByKey[item.key] = item
+            if (item.action is MarketplaceRowAction.Hf) {
+                hfIndexByKey[item.key] = index
+                if (item.hfSizeMissing) missingSizeEntries[item.key] = item.action.entry
+            }
+            if (item.hfId != null) hfShownCount++
+        }
+        missingVersion++
+        publishedCards = ArrayList(prevCards)
+        publishedItemsByKey = HashMap(itemsByKey)
+        publishedMissing = HashMap(missingSizeEntries)
+
+        return MarketplaceListSnapshot(
+            cards = publishedCards,
+            itemsByKey = publishedItemsByKey,
+            hfShownCount = hfShownCount,
+            missingSizeEntries = publishedMissing,
+            missingVersion = missingVersion,
+            built = true,
+        )
+    }
+}
+
+private class MarketplaceSections(
+    val items: List<MarketplaceRowItem>,
+    val seenUrlsBeforeHf: Set<String>,
+    val hfSeenUrls: Set<String>,
+    val hfInsertIndex: Int,
+)
 
 private fun progressContentDescription(percent: Int?, isDownloading: Boolean, isExtracting: Boolean): String? = when {
     isExtracting -> "Extracting"
@@ -1782,7 +2181,7 @@ private fun progressContentDescription(percent: Int?, isDownloading: Boolean, is
     else -> null
 }
 
-private fun buildMarketplaceItems(
+private fun buildMarketplaceSections(
     chatRows: List<ModelRowUi>,
     slot: SlotState,
     loadingIds: Set<String>,
@@ -1794,7 +2193,7 @@ private fun buildMarketplaceItems(
     ffiCache: MarketplaceFfiCache,
     totalRamBytes: Long,
     cachedHf: (String) -> HfCatalogEntry?,
-): List<MarketplaceRowItem> {
+): MarketplaceSections {
     val curatedByUrl = curated.associateBy { it.model.url }
     val hfByUrl = hfEntries.associateBy { it.downloadUrl }
     val hfByRepo = HashMap<String, HfCatalogEntry>(hfEntries.size)
@@ -1802,13 +2201,16 @@ private fun buildMarketplaceItems(
         hfByRepo[entry.id.lowercase(Locale.ROOT)] = entry
     }
     val seenUrls = HashSet<String>()
+    val seenUrlsBeforeHf = HashSet<String>()
+    val hfSeenUrls = HashSet<String>()
+    var hfInsertIndex = 0
 
     // A text search, sort change or author lookup shows Hugging Face results in place of curated and voice rows.
     val recommendedOnly = query.recommendedOnly
     val searching = query.text.isNotBlank() || query.sort != HfSort.Trending || !query.author.isNullOrBlank()
     val text = query.text.trim()
 
-    return buildList {
+    val items = buildList {
         // 1. Chat models the user has (built-ins + registry rows).
         val hfUrls = hfEntries.mapTo(HashSet()) { it.downloadUrl }
         for (row in chatRows) {
@@ -1948,51 +2350,16 @@ private fun buildMarketplaceItems(
             )
         }
 
+        seenUrlsBeforeHf.addAll(seenUrls)
+
         // 3. Hugging Face GGUF catalog, minus already shown.
         // Recommended filtering and file selection already ran once in HfCatalogRepository when the page arrived.
         for (entry in hfEntries) {
             if (!seenUrls.add(entry.downloadUrl)) continue
-            val sizeBytes = entry.sizeBytes
-            val tooBig = sizeBytes != null && totalRamBytes > 0L && ffiCache.likelyTooBig(
-                entryId = entry.id,
-                fileName = entry.fileName,
-                sizeBytes = sizeBytes,
-                model = entry::toLlmModel,
-            )
-            val sizeText = sizeBytes?.let(::formatModelSize)
-            val key = "hf:${entry.id}"
-            add(
-                MarketplaceRowItem(
-                    key = key,
-                    name = entry.name,
-                    source = hfSourceLine(entry.id),
-                    url = entry.downloadUrl,
-                    description = null,
-                    chips = hfChipsFor(entry),
-                    sizeText = sizeText,
-                    sizeLabel = sizeText ?: "—",
-                    tooBig = tooBig,
-                    installed = false,
-                    downloadingPercent = null,
-                    isDownloading = false,
-                    isExtracting = false,
-                    progressDescription = null,
-                    errorText = null,
-                    hfId = entry.id,
-                    hfSizeMissing = sizeBytes == null,
-                    detailTarget = DetailTarget(key = key, url = entry.downloadUrl, hfId = entry.id),
-                    contextTokens = entry.contextWindow,
-                    downloads = entry.downloads,
-                    likes = entry.likes,
-                    lastModified = entry.lastModified.takeIf { it.isNotBlank() },
-                    quantization = entry.quantization,
-                    badge = if (entry.tested) "Tested" else "Untested",
-                    gated = entry.needsSignIn,
-                    needsToken = entry.needsSignIn && !tokenSet,
-                    action = MarketplaceRowAction.Hf(entry),
-                ),
-            )
+            hfSeenUrls += entry.downloadUrl
+            add(buildHfRow(entry, tokenSet, ffiCache, totalRamBytes))
         }
+        hfInsertIndex = size
 
         // 4. Optional non-voice helper models; voice pack is managed in Voice settings.
         for (row in voiceRows) {
@@ -2032,6 +2399,13 @@ private fun buildMarketplaceItems(
             )
         }
     }
+
+    return MarketplaceSections(
+        items = items,
+        seenUrlsBeforeHf = seenUrlsBeforeHf,
+        hfSeenUrls = hfSeenUrls,
+        hfInsertIndex = hfInsertIndex,
+    )
 }
 
 private val VISION_TAGS = setOf("vlm", "vision-language", "ocr")

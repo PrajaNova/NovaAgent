@@ -167,6 +167,8 @@ class HfCatalogRepository(
     private val recommendedCache = java.util.concurrent.ConcurrentHashMap<Pair<String, String>, CachedRecommendation>()
 
     private val cacheLock = Mutex()
+    private val saveCacheLock = Any()
+    private var saveCacheJob: Job? = null
     private var started = false
     private var searchJob: Job? = null
     private var moreJob: Job? = null
@@ -233,7 +235,7 @@ class HfCatalogRepository(
             }
             if (q.isDefault) {
                 cacheTimestampMs = clock()
-                saveCache()
+                scheduleSaveCache()
             }
         }
     }
@@ -280,7 +282,7 @@ class HfCatalogRepository(
                 },
             )
         }
-        if (_state.value.query.isDefault) scope.launch { saveCache() }
+        if (_state.value.query.isDefault) scheduleSaveCache()
     }
 
     private fun applyRecommendation(entry: HfCatalogEntry): HfCatalogEntry? {
@@ -357,7 +359,7 @@ class HfCatalogRepository(
             }
             if (anyApplied) current.copy(entries = next) else current
         }
-        if (anyApplied && _state.value.query.isDefault) saveCache()
+        if (anyApplied && _state.value.query.isDefault) scheduleSaveCache()
     }
 
     /** Lazily fetches size and SHA-256 for [id]'s chosen file; returns the updated entry or null if the lookup failed. */
@@ -393,7 +395,7 @@ class HfCatalogRepository(
             current.copy(entries = next)
         }
         if (applied) remembered[id] = updated
-        if (applied && _state.value.query.isDefault) saveCache()
+        if (applied && _state.value.query.isDefault) scheduleSaveCache()
         return updated.takeIf { applied }
     }
 
@@ -406,6 +408,17 @@ class HfCatalogRepository(
         throw e
     } catch (_: Throwable) {
         null
+    }
+
+    private fun scheduleSaveCache() {
+        if (!_state.value.query.isDefault) return
+        synchronized(saveCacheLock) {
+            saveCacheJob?.cancel()
+            saveCacheJob = scope.launch(io) {
+                delay(SAVE_CACHE_DEBOUNCE_MS)
+                saveCache()
+            }
+        }
     }
 
     private suspend fun saveCache() = cacheLock.withLock {
@@ -436,6 +449,7 @@ class HfCatalogRepository(
         internal const val OFFLINE_ERROR = "Can't load the model list. Check your connection."
         private const val CACHE_TTL_MS = 24L * 60 * 60 * 1000
         private const val DEBOUNCE_MS = 400L
+        private const val SAVE_CACHE_DEBOUNCE_MS = 2_000L
         private val json = Json { ignoreUnknownKeys = true }
     }
 }

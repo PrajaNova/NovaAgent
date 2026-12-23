@@ -386,7 +386,7 @@ object AppGraph {
     val hfCatalog: HfCatalogRepository by lazy {
         HfCatalogRepository(
             // Bump the version whenever hf_catalog.rs filtering or features change, so old caches are ignored.
-            cacheFile = File(appContext.cacheDir, "hf_catalog_v8.json"),
+            cacheFile = File(appContext.cacheDir, "hf_catalog_v9.json"),
             scope = agentScope,
             token = { hfToken.blockingGet() },
             recommendedFile = { arch, params, files ->

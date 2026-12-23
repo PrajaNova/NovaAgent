@@ -219,7 +219,7 @@ static DRAFT_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(^|[-_.])(draft|dflash|dspark|eagle3?)([-_.]|$)").expect("valid draft regex")
 });
 
-pub use nova_types::quant_label;
+pub use nova_types::{effective_parameter_count, parse_name_parameter_count, quant_label};
 
 static SPLIT_SHARD_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)-\d{5}-of-\d{5}\.gguf$").expect("valid split shard regex"));
@@ -674,7 +674,8 @@ pub fn parse_catalog_json(json: &str) -> Result<Vec<HfCatalogEntry>, HfCatalogEr
         };
         let quantization = quant_label(&file_name);
         let context_window = repo.gguf.as_ref().and_then(|g| g.context_length);
-        let parameter_count = repo.gguf.as_ref().and_then(|g| g.total);
+        let reported_params = repo.gguf.as_ref().and_then(|g| g.total);
+        let parameter_count = effective_parameter_count(reported_params, &repo.id);
         let features = extract_features(
             repo.pipeline_tag.as_deref(),
             &repo.tags,
@@ -1361,13 +1362,17 @@ mod tests {
             {"id":"a/int-GGUF","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","gguf":{"architecture":"llama","total":3212749888},"siblings":[{"rfilename":"m-Q4_K_M.gguf"}]},
             {"id":"a/float-GGUF","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","gguf":{"architecture":"llama","total":2100000000.5},"siblings":[{"rfilename":"m-Q4_0.gguf"}]},
             {"id":"a/zero-GGUF","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","gguf":{"architecture":"llama","total":0},"siblings":[{"rfilename":"m-Q4_0.gguf"}]},
-            {"id":"a/none-GGUF","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","gguf":{"architecture":"llama"},"siblings":[{"rfilename":"m-Q4_0.gguf"}]}
+            {"id":"a/none-GGUF","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","gguf":{"architecture":"llama"},"siblings":[{"rfilename":"m-Q4_0.gguf"}]},
+            {"id":"AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","gguf":{"architecture":"qwen35","total":26817024},"siblings":[{"rfilename":"model-Q4_0.gguf"}]},
+            {"id":"org/Muse-Glimmer-1.5-30B-abliterated-GGUF","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","gguf":{"architecture":"muse-glimmer","total":100000000},"siblings":[{"rfilename":"model-Q4_K_M.gguf"}]}
         ]"#;
         let entries = parse_catalog_json(json).expect("parses");
         assert_eq!(entries[0].parameter_count, Some(3_212_749_888));
         assert_eq!(entries[1].parameter_count, Some(2_100_000_000));
         assert_eq!(entries[2].parameter_count, None);
         assert_eq!(entries[3].parameter_count, None);
+        assert_eq!(entries[4].parameter_count, Some(35_000_000_000));
+        assert_eq!(entries[5].parameter_count, Some(30_000_000_000));
     }
 
     #[test]
