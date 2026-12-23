@@ -402,11 +402,12 @@ fn execute_validated_call(
             && callable_only
             && !state.callable.is_empty();
         ctx.host.trace(format!(
-            "turn={} search_tools={:?} tools={} callable={}",
+            "turn={} search_tools={:?} tools={} callable={} {}",
             ctx.turn_id,
             query,
             join_tool_names(&state.offered),
-            join_tool_names(&state.callable)
+            join_tool_names(&state.callable),
+            res.why.format_trace(),
         ));
         let text = if ctx.known.front_app.is_empty() {
             res.text
@@ -649,6 +650,7 @@ fn put_recalled_first(ctx: &TurnCtx<'_>, res: &mut search_tools::SearchResult) {
             is_skill: false,
         },
     );
+    res.why.recalled = true;
 }
 
 const SUMMARIZE_WHATSAPP_SYSTEM: &str =

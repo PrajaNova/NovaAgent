@@ -150,10 +150,86 @@ pub struct SearchHit {
     pub is_skill: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchRule {
+    BestMatch,
+    NamedTool,
+    OpenApp,
+    Ranked,
+    NoMatch,
+}
+
+impl SearchRule {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::BestMatch => "best_match",
+            Self::NamedTool => "named_tool",
+            Self::OpenApp => "open_app",
+            Self::Ranked => "ranked",
+            Self::NoMatch => "no_match",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SearchWhy {
+    pub rule: SearchRule,
+    pub recalled: bool,
+    pub ranked: Vec<(String, f64)>,
+    pub ratio: Option<f64>,
+    pub named: Option<String>,
+    pub app: Option<String>,
+}
+
+impl SearchWhy {
+    fn no_match() -> Self {
+        Self {
+            rule: SearchRule::NoMatch,
+            recalled: false,
+            ranked: Vec::new(),
+            ratio: None,
+            named: None,
+            app: None,
+        }
+    }
+
+    pub fn format_trace(&self) -> String {
+        let rule = if self.recalled {
+            format!("{}+recalled", self.rule.as_str())
+        } else {
+            self.rule.as_str().to_string()
+        };
+        let ranked = self
+            .ranked
+            .iter()
+            .map(|(tool, score)| format!("{tool}:{score:.2}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let ratio = match self.ratio {
+            Some(r) if r.is_infinite() => "inf".to_string(),
+            Some(r) => format!("{r:.2}"),
+            None => "-".to_string(),
+        };
+        let mut out = format!("rule={rule} ranked={ranked} ratio={ratio}");
+        if self.rule == SearchRule::NamedTool {
+            if let Some(named) = &self.named {
+                out.push_str(&format!(" named={named}"));
+            }
+        }
+        if self.rule == SearchRule::OpenApp {
+            if let Some(app) = &self.app {
+                out.push_str(&format!(" app={app}"));
+            }
+        }
+        out
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct SearchResult {
     pub hits: Vec<SearchHit>,
     pub text: String,
+    pub why: SearchWhy,
 }
 
 const STOP_WORDS: &[&str] = &[
@@ -562,6 +638,7 @@ pub fn search(
         return SearchResult {
             hits: Vec::new(),
             text: NO_MATCH.to_string(),
+            why: SearchWhy::no_match(),
         };
     }
 
@@ -573,6 +650,17 @@ pub fn search(
     };
 
     let (ranked, named_tools) = rank_entries(&q_tokens, specs, skills, open_app_spec);
+    let ranked_tools: Vec<(String, f64)> = ranked
+        .iter()
+        .filter(|r| !r.hit.is_skill)
+        .take(4)
+        .map(|r| (r.hit.name.clone(), r.score))
+        .collect();
+    let ratio = match (ranked_tools.first(), ranked_tools.get(1)) {
+        (Some((_, top)), Some((_, second))) if *second > 0.0 => Some(top / second),
+        (Some(_), None) => Some(f64::INFINITY),
+        _ => None,
+    };
     let standalone_tool = if open_app_spec.is_none() && named_tools.len() == 1 {
         Some(named_tools[0])
     } else {
@@ -668,7 +756,26 @@ pub fn search(
             .collect::<Vec<_>>()
             .join("\n")
     };
-    SearchResult { hits, text }
+    let (rule, named, app) = if open_app_spec.is_some() {
+        (SearchRule::OpenApp, None, Some(matched_apps.join(",")))
+    } else if let Some(name) = standalone_tool {
+        (SearchRule::NamedTool, Some(name.to_string()), None)
+    } else if best_match_single {
+        (SearchRule::BestMatch, None, None)
+    } else if hits.iter().any(|h| !h.is_skill) {
+        (SearchRule::Ranked, None, None)
+    } else {
+        (SearchRule::NoMatch, None, None)
+    };
+    let why = SearchWhy {
+        rule,
+        recalled: false,
+        ranked: ranked_tools,
+        ratio,
+        named,
+        app,
+    };
+    SearchResult { hits, text, why }
 }
 
 #[cfg(test)]
@@ -1727,5 +1834,67 @@ mod tests {
                 res.text
             );
         }
+    }
+
+    #[test]
+    fn why_reports_rule_ranked_ratio_and_extras() {
+        let specs = model_specs();
+        let skills = shipped_skills();
+
+        let bright = search("screen brightness", &specs, &skills, &[]);
+        assert_eq!(bright.why.rule, SearchRule::BestMatch);
+        assert!(!bright.why.recalled);
+        assert!(bright.why.named.is_none());
+        assert!(bright.why.app.is_none());
+        assert!(bright.why.ranked.len() <= 4);
+        assert_eq!(bright.why.ranked[0].0, "phone_settings");
+        assert_eq!(bright.why.ranked[1].0, "read_screen");
+        let bright_trace = bright.why.format_trace();
+        assert!(
+            bright_trace.starts_with("rule=best_match ranked=phone_settings:"),
+            "{bright_trace}"
+        );
+        assert!(bright_trace.contains(" ratio="), "{bright_trace}");
+        assert!(!bright_trace.contains("named="), "{bright_trace}");
+        assert!(!bright_trace.contains("app="), "{bright_trace}");
+
+        let wa = search("WhatsApp send message", &specs, &skills, &[]);
+        assert_eq!(wa.why.rule, SearchRule::NamedTool);
+        assert_eq!(wa.why.named.as_deref(), Some("whatsapp"));
+        assert!(wa.why.app.is_none());
+        assert!(wa.why.ranked.len() >= 2 && wa.why.ranked.len() <= 4);
+        let wa_trace = wa.why.format_trace();
+        assert!(
+            wa_trace.starts_with("rule=named_tool ranked="),
+            "{wa_trace}"
+        );
+        assert!(wa_trace.ends_with(" named=whatsapp"), "{wa_trace}");
+
+        let reply = search("reply", &specs, &skills, &[]);
+        assert_eq!(reply.why.rule, SearchRule::Ranked);
+        assert!(reply.why.named.is_none());
+        assert!(reply.why.app.is_none());
+        let reply_trace = reply.why.format_trace();
+        assert!(
+            reply_trace.starts_with("rule=ranked ranked="),
+            "{reply_trace}"
+        );
+        assert!(reply_trace.ends_with(" ratio=1.00"), "{reply_trace}");
+
+        let none = search("zzzz", &specs, &skills, &[]);
+        assert_eq!(none.why.rule, SearchRule::NoMatch);
+        assert!(none.why.ranked.is_empty());
+        assert_eq!(none.why.ratio, None);
+        assert_eq!(none.why.format_trace(), "rule=no_match ranked= ratio=-");
+
+        let apps = vec![test_app("Calculator", false)];
+        let calc = search("calculator", &specs, &skills, &apps);
+        assert_eq!(calc.why.rule, SearchRule::OpenApp);
+        assert_eq!(calc.why.app.as_deref(), Some("Calculator"));
+        assert!(calc.why.named.is_none());
+        assert_eq!(
+            calc.why.format_trace(),
+            "rule=open_app ranked= ratio=- app=Calculator"
+        );
     }
 }

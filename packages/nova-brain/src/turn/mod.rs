@@ -6070,4 +6070,39 @@ mod tests {
             assert!(fed.starts_with(first_line), "{id}: {fed}");
         }
     }
+
+    #[test]
+    fn search_tools_trace_includes_why_after_existing_prefix() {
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc("search_tools", r#"{"query":"screen brightness"}"#)]),
+            Ok(vec!["Done.".into()]),
+        ]);
+        let host = FakeHost::new(vec![]);
+        let mut cfg = test_config();
+        cfg.specs = crate::tool_specs::model_specs();
+        cfg.skills = all_shipped_skills();
+        brain.run_turn(
+            5,
+            "make it brighter".into(),
+            vec![],
+            cfg,
+            &host,
+            &llm,
+            Arc::new(CollectListener::default()),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let traces = host.traces.lock().unwrap().clone();
+        let line = traces
+            .iter()
+            .find(|t| t.contains("search_tools="))
+            .expect("search_tools trace line");
+        let expected_prefix =
+            "turn=5 search_tools=\"screen brightness\" tools=search_tools,get_time callable=phone_settings";
+        assert!(line.starts_with(expected_prefix), "{line}");
+        assert_eq!(
+            line,
+            "turn=5 search_tools=\"screen brightness\" tools=search_tools,get_time callable=phone_settings rule=best_match ranked=phone_settings:4.29,read_screen:2.96,youtube:1.81,files:1.54 ratio=1.45"
+        );
+    }
 }
