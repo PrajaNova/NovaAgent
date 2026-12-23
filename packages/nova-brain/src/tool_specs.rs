@@ -506,16 +506,22 @@ pub fn all_specs() -> Vec<ToolSpec> {
             false,
         ),
         spec(
-            "search_youtube",
-            "Search YouTube and list the top videos as 1. title | channel. Read them to the user and ask which to play, unless they already said.",
-            vec![str_p("query", "Search query", true)],
-            false,
-            false,
-        ),
-        spec(
-            "play_youtube",
-            "Play one video by its number from the list search_youtube returned.",
-            vec![int_p("index", "Number from the search_youtube list", true)],
+            "youtube",
+            "YouTube: search videos, list the videos on screen, play one by its number (or resume), pause, or go back. Reply with the tool's text.",
+            vec![
+                enum_p(
+                    "action",
+                    "What to do",
+                    &["search", "list", "play", "pause", "back"],
+                    true,
+                ),
+                str_p("query", "Search words, for search", false),
+                int_p(
+                    "index",
+                    "Number from the list, for play. Leave empty to resume",
+                    false,
+                ),
+            ],
             false,
             false,
         ),

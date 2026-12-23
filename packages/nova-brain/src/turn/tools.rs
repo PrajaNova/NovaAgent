@@ -381,7 +381,7 @@ fn execute_validated_call(
             return None;
         }
     }
-    if matches!(call.tool.as_str(), "search_youtube" | "play_youtube") {
+    if call.tool == "youtube" {
         state.say(ctx, &r.text);
         state.final_event = Some(TurnEvent::Done);
         return None;

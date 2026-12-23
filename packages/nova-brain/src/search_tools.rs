@@ -71,8 +71,7 @@ const KEYWORDS: &[(&str, &[&str])] = &[
     ("fetch_page", &["scrape", "article", "webpage", "read"]),
     ("read_screen", &["inspect", "visible", "ui", "buttons"]),
     ("screen_confirm", &["approve", "permission", "allow", "tap"]),
-    ("search_youtube", &["video", "watch", "channel", "clip"]),
-    ("play_youtube", &["watch", "stream", "video", "start"]),
+    ("youtube", &["youtube", "video", "watch", "pause", "back"]),
     (
         "whatsapp",
         &[
