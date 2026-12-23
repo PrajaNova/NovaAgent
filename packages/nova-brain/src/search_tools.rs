@@ -27,7 +27,7 @@ const KEYWORDS: &[(&str, &[&str])] = &[
     ("open_app", &["launch", "start", "run", "switch"]),
     ("use_app", &["tap", "type", "scroll", "operate", "button"]),
     ("phone_call", &["ring", "dial", "voice", "telephone"]),
-    ("message", &["text", "sms", "dm", "reply"]),
+    ("message", &["text", "sms", "dm"]),
     ("send_email", &["mail", "compose", "inbox", "gmail"]),
     (
         "clock",
@@ -124,7 +124,7 @@ const KEYWORDS: &[(&str, &[&str])] = &[
     ),
     (
         "notifications",
-        &["alerts", "missed", "unread", "inbox", "suggest"],
+        &["alerts", "missed", "unread", "inbox", "suggest", "reply"],
     ),
     (
         "read_screen",
@@ -283,12 +283,14 @@ fn score_bm25f(entries: &[IndexedEntry], q_tokens: &[String]) -> Vec<f64> {
     if n == 0.0 {
         return Vec::new();
     }
+    let tool_n = entries.iter().filter(|e| !e.hit.is_skill).count() as f64;
     let avg_name_len = entries.iter().map(|e| e.name_toks.len()).sum::<usize>() as f64 / n;
     let avg_desc_len = entries.iter().map(|e| e.desc_toks.len()).sum::<usize>() as f64 / n;
 
     let mut scores = vec![0.0; entries.len()];
     for q in q_tokens {
         let mut n_t = 0usize;
+        let mut tool_n_t = 0usize;
         let mut tfs = Vec::with_capacity(entries.len());
         for entry in entries {
             let tf_name = if entry.name_toks.contains(q) {
@@ -299,6 +301,9 @@ fn score_bm25f(entries: &[IndexedEntry], q_tokens: &[String]) -> Vec<f64> {
             let tf_desc = entry.desc_toks.iter().filter(|t| *t == q).count() as f64;
             if tf_name > 0.0 || tf_desc > 0.0 {
                 n_t += 1;
+                if !entry.hit.is_skill {
+                    tool_n_t += 1;
+                }
             }
             let norm_name = if avg_name_len > 0.0 {
                 1.0 - BM25_B_NAME + BM25_B_NAME * entry.name_toks.len() as f64 / avg_name_len
@@ -310,15 +315,24 @@ fn score_bm25f(entries: &[IndexedEntry], q_tokens: &[String]) -> Vec<f64> {
             } else {
                 1.0
             };
-            let tf =
-                BM25_NAME_WEIGHT * tf_name / norm_name + BM25_DESC_WEIGHT * tf_desc / norm_desc;
+            // Each query token counts once per entry (the stronger field wins), so a word in
+            // both name/keywords and description does not double-count.
+            let tf = (BM25_NAME_WEIGHT * tf_name / norm_name)
+                .max(BM25_DESC_WEIGHT * tf_desc / norm_desc);
             tfs.push(tf);
         }
         if n_t == 0 {
             continue;
         }
-        let n_tf = n_t as f64;
-        let idf = (1.0 + (n - n_tf + 0.5) / (n_tf + 0.5)).ln();
+        // Compute IDF over tool entries when the token appears in any tool, so skill
+        // descriptions mentioning a tool word don't lower that tool's specificity relative to
+        // another tool (e.g. "notifications" vs "whatsapp").
+        let (df_n, df_t) = if tool_n_t > 0 {
+            (tool_n, tool_n_t as f64)
+        } else {
+            (n, n_t as f64)
+        };
+        let idf = (1.0 + (df_n - df_t + 0.5) / (df_t + 0.5)).ln();
         for (i, tf) in tfs.into_iter().enumerate() {
             if tf == 0.0 {
                 continue;
@@ -1421,6 +1435,15 @@ mod tests {
             ("flashlight on", "phone_settings"),
             ("read screen", "read_screen"),
             ("youtube video", "youtube"),
+            ("reply", "notifications"),
+            ("whatsapp notifications", "notifications"),
+            ("suggest reply", "notifications"),
+            ("unread messages", "notifications"),
+            ("reply whatsapp", "whatsapp"),
+            ("send whatsapp", "whatsapp"),
+            ("summarize chat", "whatsapp"),
+            ("text mom", "message"),
+            ("message mom", "message"),
         ];
 
         let mut passed = 0usize;

@@ -41,10 +41,10 @@ Each token in the name field is counted at most once per entry (`tf_name` is 0 o
 For each entry, per query token t:
 - `norm_name = 1 − b_name + b_name·len_name/avg_len_name` (= 1 when `b_name = 0`)
 - `norm_desc = 1 − b_desc + b_desc·len_desc/avg_len_desc`
-- `tf = 3·tf_name/norm_name + 1·tf_desc/norm_desc`
+- `tf = max(3·tf_name/norm_name, 1·tf_desc/norm_desc)` (each query token counts once per entry, taking the stronger field so a word present in both name/keywords and description is not double-counted)
 - `score = Σ IDF(t) · tf·(k1+1) / (tf + k1)`
 
-with `IDF(t) = ln(1 + (N − n_t + 0.5)/(n_t + 0.5))`, `k1 = 1.2`, `b_name = 0`, `b_desc = 0.75`, N = entries (tools except `search_tools`, plus skills), n_t = entries containing t in either field.
+with `IDF(t) = ln(1 + (df_N − df_t + 0.5)/(df_t + 0.5))`, `k1 = 1.2`, `b_name = 0`, `b_desc = 0.75`. When a token appears in at least one tool entry, `(df_N, df_t)` is counted over tool entries only (excluding skills) so skill descriptions that happen to mention a tool word (e.g. `device` and `gmail` mentioning `notifications` vs only `whatsapp` mentioning `whatsapp`) cannot lower that tool's specificity relative to another tool; skill-only tokens fall back to all entries (tools except `search_tools`, plus skills).
 Computed inside `search` from the specs and skills it is given (about 42 short entries: no cache). Score is `f64`; an entry scores only when > 0. Ties keep registry order (stable sort).
 
 ## Checks
@@ -142,5 +142,14 @@ Short keyword queries matching what the model actually sends to `search_tools` (
 | flashlight on | phone_settings |
 | read screen | read_screen |
 | youtube video | youtube |
+| reply | notifications |
+| whatsapp notifications | notifications |
+| suggest reply | notifications |
+| unread messages | notifications |
+| reply whatsapp | whatsapp |
+| send whatsapp | whatsapp |
+| summarize chat | whatsapp |
+| text mom | message |
+| message mom | message |
 
-With deduped name tokens and per-field length normalization (`b_name = 0`, `b_desc = 0.75`), `model_style_queries` scores 24/24 top-1 and `search_quality_table` stays at 53/54 top-1 (same remaining miss: "make the screen brighter" → `read_screen`).
+With deduped name tokens, per-field length normalization (`b_name = 0`, `b_desc = 0.75`), `tf = max(3·tf_name/norm_name, 1·tf_desc/norm_desc)`, tool-only IDF when a token matches any tool, and `reply` moved from `message` (send-only SMS) to `notifications` (which has a `reply` action), `model_style_queries` scores 33/33 top-1 and `search_quality_table` stays at 53/54 top-1 (same remaining miss: "make the screen brighter" → `read_screen`).
