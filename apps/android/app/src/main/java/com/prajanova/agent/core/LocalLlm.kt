@@ -91,7 +91,8 @@ data class LlmRequest(
 ) {
     companion object {
         const val DEFAULT_MAX_TOKENS = 512
-        const val DEFAULT_TEMPERATURE = 0.7
+        /** Liquid recommends 0 to 0.1 for LFM3; 0.1 gave 78/78 right first moves vs 59/78 at 0.7 (2026-12-23). */
+        const val DEFAULT_TEMPERATURE = 0.1
     }
 
     /** Half a character (text cut inside an emoji or fancy letter) makes the native engine abort the whole app. */

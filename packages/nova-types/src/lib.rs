@@ -174,7 +174,7 @@ impl Default for LlmOptions {
     fn default() -> Self {
         Self {
             context_tokens: 8_192,
-            temperature: 0.7,
+            temperature: 0.1,
             thinking_tokens: 0,
         }
     }

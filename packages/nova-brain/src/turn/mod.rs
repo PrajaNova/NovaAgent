@@ -2212,10 +2212,7 @@ mod tests {
         let sys = reqs[0].system.as_deref().unwrap_or("");
         assert!(!sys.contains("Skills:"), "{sys}");
         assert!(!sys.contains("call it right away"), "{sys}");
-        assert!(
-            sys.contains("first call search_tools with 1 to 3 keywords"),
-            "{sys}"
-        );
+        assert!(sys.contains("call search_tools first"), "{sys}");
         let est = estimated_prompt_tokens(&reqs[0]);
         println!("ESTIMATED_FIRST_ROUND_TOKENS={est}");
         assert!(est < 900, "first round prompt too large: {est} tokens");
@@ -4263,10 +4260,12 @@ mod tests {
 
         let reqs = llm.requests.lock().unwrap();
         assert_eq!(reqs.len(), 3, "refusal -> retry(search_tools) -> final");
-        assert!(
-            reqs[0].temperature > TOOL_CALL_MAX_TEMPERATURE,
+        assert_eq!(
+            reqs[0].temperature,
+            nova_types::LlmOptions::default().temperature,
             "first request should use default temperature"
         );
+        assert!(reqs[1].temperature <= TOOL_CALL_MAX_TEMPERATURE);
         assert_eq!(reqs[1].user, REFUSAL_RETRY_HINT);
         assert_eq!(reqs[1].user_tool, None);
         assert_eq!(
