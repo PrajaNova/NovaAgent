@@ -104,4 +104,4 @@ Computed inside `search` from the specs and skills it is given (about 42 short e
 | forget my address | forget |
 | run my morning routine every day | schedule_task |
 
-Baseline (old scorer): _filled in by Task 1_. New scorer: _filled in by Task 3_.
+Baseline (old scorer): 46/54 top-1. Misses: "make the screen brighter" → `read_screen` (expected `phone_settings`), "what time is it" → `maps` (expected `get_time`), "what is the date today" → `read_screen` (expected `get_time`), "what day is it" → `read_screen` (expected `get_time`), "what's on my calendar" → `notifications` (expected `calendar`), "calling dad" → none (expected `phone_call`), "how is the traffic" → `read_screen` (expected `maps`), "tap the send button" → `read_screen` (expected `use_app`). New scorer: _filled in by Task 3_.

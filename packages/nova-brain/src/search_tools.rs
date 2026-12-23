@@ -1069,4 +1069,82 @@ mod tests {
         assert!(calc.hits.is_empty());
         assert_eq!(calc.text, NO_MATCH);
     }
+
+    #[test]
+    fn search_quality_table() {
+        let specs = model_specs();
+        let skills = shipped_skills();
+        let cases = [
+            ("timer", "clock"),
+            ("set a timer for 5 minutes", "clock"),
+            ("set an alarm", "clock"),
+            ("wake me up at 7", "clock"),
+            ("remind me to call mom later", "clock"),
+            ("turn on the torch", "phone_settings"),
+            ("flashlight", "phone_settings"),
+            ("make the screen brighter", "phone_settings"),
+            ("turn the volume up", "phone_settings"),
+            ("turn off bluetooth", "phone_settings"),
+            ("how much battery is left", "phone_settings"),
+            ("what time is it", "get_time"),
+            ("what is the date today", "get_time"),
+            ("what day is it", "get_time"),
+            ("save a note", "notes"),
+            ("add milk to my shopping list", "notes"),
+            ("show my notes", "notes"),
+            ("what's on my calendar", "calendar"),
+            ("book a meeting tomorrow", "calendar"),
+            ("any appointments today", "calendar"),
+            ("call mom", "phone_call"),
+            ("dial 911", "phone_call"),
+            ("calling dad", "phone_call"),
+            ("text john", "message"),
+            ("send an sms to sara", "message"),
+            ("send a whatsapp message to mom", "whatsapp"),
+            ("summarize my whatsapp chat", "whatsapp"),
+            ("send an email to my boss", "send_email"),
+            ("compose a mail", "send_email"),
+            ("what did I miss", "notifications"),
+            ("read my unread notifications", "notifications"),
+            ("any missed alerts", "notifications"),
+            ("play some music", "media"),
+            ("pause the song", "media"),
+            ("play a youtube video", "youtube"),
+            ("watch cat videos", "youtube"),
+            ("directions to the airport", "maps"),
+            ("navigate home", "maps"),
+            ("restaurants nearby", "maps"),
+            ("how is the traffic", "maps"),
+            ("weather today", "web"),
+            ("search the web for rust", "web"),
+            ("latest news", "web"),
+            ("open this link", "open_link"),
+            ("open the browser url", "open_link"),
+            ("find my pdf", "files"),
+            ("show my downloads", "files"),
+            ("find the screenshot from yesterday", "files"),
+            ("what's on my screen", "read_screen"),
+            ("tap the send button", "use_app"),
+            ("scroll down", "use_app"),
+            ("launch the camera", "open_app"),
+            ("forget my address", "forget"),
+            ("run my morning routine every day", "schedule_task"),
+        ];
+
+        let mut passed = 0usize;
+        let mut misses = Vec::new();
+        for (query, expected) in cases {
+            let res = search(query, &specs, &skills, &[]);
+            let got = res.hits.iter().find(|h| !h.is_skill).map(|h| h.name.clone());
+            if got.as_deref() == Some(expected) {
+                passed += 1;
+            } else {
+                misses.push((query, expected, got));
+            }
+        }
+        println!("top-1: {passed}/{}", cases.len());
+        for (query, expected, got) in &misses {
+            println!("  MISS: {query:?} -> expected {expected}, got {got:?}");
+        }
+    }
 }
