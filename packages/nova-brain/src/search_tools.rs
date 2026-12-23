@@ -156,24 +156,96 @@ pub struct SearchResult {
     pub text: String,
 }
 
-fn stem(word: &str) -> &str {
-    if word.len() > 2 && word.ends_with('s') {
-        &word[..word.len() - 1]
-    } else {
-        word
+const STOP_WORDS: &[&str] = &[
+    "a", "an", "the", "to", "for", "of", "in", "on", "off", "at", "by", "my", "me", "i", "you",
+    "your", "please", "can", "could", "would", "will", "is", "are", "be", "it", "this", "that",
+    "with", "and", "or", "from", "up", "down", "about", "some", "any", "what", "how", "do", "does",
+];
+
+const NEVER_STEM: &[&str] = &["news", "bus", "this", "morning", "evening", "during"];
+
+fn collapse_double_consonant(base: &str) -> String {
+    let mut chars = base.chars();
+    if let (Some(last), Some(prev)) = (chars.next_back(), chars.next_back()) {
+        if last == prev
+            && base.chars().count() > 3
+            && last.is_ascii_alphabetic()
+            && !matches!(last, 'a' | 'e' | 'i' | 'o' | 'u' | 'l' | 's' | 'z')
+        {
+            return base[..base.len() - last.len_utf8()].to_string();
+        }
+    }
+    base.to_string()
+}
+
+fn stem(word: &str) -> String {
+    if NEVER_STEM.contains(&word) {
+        return word.to_string();
+    }
+    if let Some(base) = word.strip_suffix("ies") {
+        if base.chars().count() >= 2 {
+            return format!("{base}y");
+        }
+    } else if let Some(base) = word.strip_suffix("ing") {
+        if base.chars().count() >= 3 {
+            return collapse_double_consonant(base);
+        }
+    } else if let Some(base) = word.strip_suffix("ed") {
+        if base.chars().count() >= 3 {
+            return collapse_double_consonant(base);
+        }
+    } else if let Some(base) = word.strip_suffix("es") {
+        if base.chars().count() >= 3
+            && (base.ends_with('s')
+                || base.ends_with('x')
+                || base.ends_with('z')
+                || base.ends_with("ch")
+                || base.ends_with("sh"))
+        {
+            return base.to_string();
+        }
+    }
+    if word.ends_with('s') && !word.ends_with("ss") {
+        let base = &word[..word.len() - 1];
+        if base.chars().count() >= 3 {
+            return base.to_string();
+        }
+    }
+    word.to_string()
+}
+
+fn push_token(raw: &str, out: &mut Vec<String>) {
+    if raw.is_empty() {
+        return;
+    }
+    let lower = raw.to_lowercase();
+    if STOP_WORDS.contains(&lower.as_str()) {
+        return;
+    }
+    let stemmed = stem(&lower);
+    if !stemmed.is_empty() {
+        out.push(stemmed);
     }
 }
 
 fn tokenize(text: &str) -> Vec<String> {
     let mut out = Vec::new();
-    for part in text.split(|c: char| !c.is_alphanumeric()) {
-        if part.is_empty() {
+    for part in text.split(|c: char| !c.is_alphanumeric() && c != '-') {
+        let trimmed = part.trim_matches('-');
+        if trimmed.is_empty() {
             continue;
         }
-        let lower = part.to_lowercase();
-        let stemmed = stem(&lower).to_string();
-        if !stemmed.is_empty() {
-            out.push(stemmed);
+        if trimmed.contains('-') {
+            let subs: Vec<&str> = trimmed.split('-').filter(|s| !s.is_empty()).collect();
+            for sub in &subs {
+                push_token(sub, &mut out);
+            }
+            if subs.len() > 1 {
+                let joined = subs.concat();
+                push_token(&joined, &mut out);
+            }
+        } else {
+            push_token(trimmed, &mut out);
         }
     }
     out
@@ -254,11 +326,11 @@ const APP_STOP_WORDS: &[&str] = &[
 
 fn is_ignored_app_word(word: &str) -> bool {
     let s = stem(word);
-    if APP_STOP_WORDS.contains(&word) || APP_STOP_WORDS.contains(&s) {
+    if APP_STOP_WORDS.contains(&word) || APP_STOP_WORDS.contains(&s.as_str()) {
         return true;
     }
     KEYWORDS.iter().any(|(name, words)| {
-        tokenize(name).iter().any(|t| t == word || t == s)
+        tokenize(name).iter().any(|t| t == word || t == &s)
             || words
                 .iter()
                 .flat_map(|w| tokenize(w))
@@ -293,7 +365,7 @@ fn matching_apps(query: &str, apps: &[AppSearchItem]) -> Vec<String> {
         return Vec::new();
     }
     let q_words: Vec<&str> = q_norm.split(' ').collect();
-    let q_stems: Vec<&str> = q_words.iter().map(|w| stem(w)).collect();
+    let q_stems: Vec<String> = q_words.iter().map(|w| stem(w)).collect();
     let mut matched: Vec<String> = Vec::new();
     let mut seen: Vec<String> = Vec::new();
 
@@ -1068,6 +1140,69 @@ mod tests {
         let calc = search("calculator", &specs, &skills, &[]);
         assert!(calc.hits.is_empty());
         assert_eq!(calc.text, NO_MATCH);
+    }
+
+    #[test]
+    fn stem_rules_and_exceptions() {
+        // 1. ies -> y (never < 3 letters; short words fall through to rule 5)
+        assert_eq!(stem("batteries"), "battery");
+        assert_eq!(stem("flies"), "fly");
+        assert_eq!(stem("ties"), "tie");
+        // 2. ing -> "" (+ 6. doubled consonant, keeping l/s/z)
+        assert_eq!(stem("calling"), "call");
+        assert_eq!(stem("playing"), "play");
+        assert_eq!(stem("stopping"), "stop");
+        assert_eq!(stem("running"), "run");
+        assert_eq!(stem("scrolling"), "scroll");
+        assert_eq!(stem("bring"), "bring");
+        // 3. ed -> "" (+ 6. doubled consonant, keeping l/s/z)
+        assert_eq!(stem("reminded"), "remind");
+        assert_eq!(stem("stopped"), "stop");
+        assert_eq!(stem("missed"), "miss");
+        assert_eq!(stem("added"), "add");
+        assert_eq!(stem("used"), "used");
+        // 4. es -> "" only after s, x, z, ch, sh
+        assert_eq!(stem("boxes"), "box");
+        assert_eq!(stem("buses"), "bus");
+        assert_eq!(stem("buzzes"), "buzz");
+        assert_eq!(stem("watches"), "watch");
+        assert_eq!(stem("pushes"), "push");
+        assert_eq!(stem("notes"), "note");
+        // 5. s -> "" not after ss
+        assert_eq!(stem("timers"), "timer");
+        assert_eq!(stem("address"), "address");
+        assert_eq!(stem("sms"), "sms");
+        // Never stemmed
+        for word in ["news", "bus", "this", "morning", "evening", "during"] {
+            assert_eq!(stem(word), word, "never stem {word}");
+        }
+        // Hyphenated words indexed both split and joined
+        assert_eq!(tokenize("wi-fi"), vec!["wi", "fi", "wifi"]);
+    }
+
+    #[test]
+    fn stopwords_filtered_and_set_an_alarm_skips_open_app() {
+        for kept in ["call", "time", "back", "play", "open", "send", "set", "turn"] {
+            assert!(!STOP_WORDS.contains(&kept), "{kept} must not be a stopword");
+        }
+        let specs = model_specs();
+        let skills = shipped_skills();
+        let only_stops = search("what is the", &specs, &skills, &[]);
+        assert!(only_stops.hits.is_empty());
+        assert_eq!(only_stops.text, NO_MATCH);
+
+        let alarm = search("set an alarm", &specs, &skills, &[]);
+        let tools: Vec<&str> = alarm
+            .hits
+            .iter()
+            .filter(|h| !h.is_skill)
+            .map(|h| h.name.as_str())
+            .collect();
+        assert!(tools.contains(&"clock"), "{tools:?}");
+        assert!(
+            !tools.contains(&"open_app"),
+            "set an alarm must not return open_app: {tools:?}"
+        );
     }
 
     #[test]
