@@ -57,6 +57,7 @@ class BubbleController(
     private var pickerPromptedTurnId: Long? = null
     private var promptedConfirmKey: String? = null
     private var packNoticeSpoken = false
+    private var voiceSessionActive = false
 
     init {
         scope.launch {
@@ -160,7 +161,7 @@ class BubbleController(
         startJob = scope.launch {
             val ready = isVoicePackReady()
             if (attachedVoice !== v) return@launch
-            voiceSession.begin()
+            beginVoiceSession()
             if (!ready && !packNoticeSpoken) {
                 packNoticeSpoken = true
                 trace("tap=pack_missing_notice")
@@ -176,7 +177,7 @@ class BubbleController(
     /** Closes the bubble from the ✕ target: ends any conversation and detaches. */
     fun closeBubble() {
         attachedVoice?.endBubbleConversation()
-        voiceSession.end()
+        endVoiceSession()
         detach()
     }
 
@@ -219,8 +220,23 @@ class BubbleController(
         voicePhaseJob = null
         voiceConversationJob?.cancel()
         voiceConversationJob = null
+        endVoiceSession()
         voicePhase.value = VoicePhase.Idle
         v.detach(chat)
+    }
+
+    private fun beginVoiceSession() {
+        if (!voiceSessionActive) {
+            voiceSessionActive = true
+            voiceSession.begin()
+        }
+    }
+
+    private fun endVoiceSession() {
+        if (voiceSessionActive) {
+            voiceSessionActive = false
+            voiceSession.end()
+        }
     }
 
     private fun attachVoice(): VoiceController {
@@ -237,7 +253,7 @@ class BubbleController(
             voiceConversationJob = scope.launch {
                 var wasActive = v.bubbleConversation.value
                 v.bubbleConversation.collect { active ->
-                    if (wasActive && !active) voiceSession.end()
+                    if (wasActive && !active) endVoiceSession()
                     wasActive = active
                 }
             }

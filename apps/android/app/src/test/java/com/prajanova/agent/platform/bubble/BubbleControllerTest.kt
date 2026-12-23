@@ -965,4 +965,61 @@ class BubbleControllerTest {
         assertEquals(3, listenCalls)
         assertEquals(VoicePhase.Listening, voice.phase.value)
     }
+
+    @Test fun detachMidConversationEndsVoiceSession() = runTest(main) {
+        var begins = 0
+        var ends = 0
+        val voice = testVoice()
+        val session = object : VoiceSession {
+            override fun begin() { begins++ }
+            override fun end() { ends++ }
+        }
+        val b = BubbleController(
+            chat = vm(),
+            voiceProvider = { voice },
+            voiceSession = session,
+            scope = backgroundScope,
+            trace = {},
+        )
+        runCurrent()
+
+        b.onBubbleTap(); runCurrent()
+        assertEquals(1, begins)
+        assertEquals(0, ends)
+        assertTrue(voice.bubbleConversation.value)
+
+        b.detach(); runCurrent()
+        assertFalse(voice.bubbleConversation.value)
+        assertEquals(1, ends)
+    }
+
+    @Test fun endCalledOncePerBegin() = runTest(main) {
+        var begins = 0
+        var ends = 0
+        val voice = testVoice()
+        val session = object : VoiceSession {
+            override fun begin() { begins++ }
+            override fun end() { ends++ }
+        }
+        val b = BubbleController(
+            chat = vm(),
+            voiceProvider = { voice },
+            voiceSession = session,
+            scope = backgroundScope,
+            trace = {},
+        )
+        runCurrent()
+
+        b.onBubbleTap(); runCurrent()
+        assertEquals(1, begins)
+        assertEquals(0, ends)
+
+        advanceTimeBy(VoiceController.BUBBLE_SILENCE_TIMEOUT_MS)
+        runCurrent()
+        assertFalse(voice.bubbleConversation.value)
+        assertEquals(1, ends)
+
+        b.detach(); runCurrent()
+        assertEquals(1, ends)
+    }
 }
