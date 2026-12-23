@@ -31,7 +31,7 @@ Goal: Gemma 4 E2B operating the apps on the phone.
 | 17 | [Run records](17-run-records-and-replay-viewer.md) | small | shows why a task failed |
 | 24 | [Move memory between phones, refine it on the Mac](24-memory-transfer-and-mac-refine.md) | planned | after 07 has real memories in it |
 | 14 | [Check numbers and names](14-answer-evidence-sources.md) | small | fewer wrong answers |
-| 10 | ["What did I miss?"](10-notification-triage.md) | partly built | reading and replying work |
+| 10 | ["What did I miss?"](10-notification-triage.md) | partly built (plan 2026-12-23) | reading and replying work; next: hide OTPs and banking, grouped summary in code |
 | 12 | [Correct a running task](12-steer-a-running-task.md) | after 03 | long tasks only |
 | 26 | [Widgets made by Claude](26-widgets-made-by-claude.md) | replaced | now a separate app, not part of Draco |
 
