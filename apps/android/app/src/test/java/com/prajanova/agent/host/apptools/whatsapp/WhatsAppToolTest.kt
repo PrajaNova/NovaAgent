@@ -727,7 +727,116 @@ class WhatsAppToolTest {
             env(NoScreen, notices = notices),
             now,
         ) as Unavailable
-        assertEquals("No WhatsApp message to reply to.", step.message)
+        assertEquals(ToolTexts.WHATSAPP_WHICH_CHAT, step.message)
+    }
+
+    @Test fun replyWithContactPicksMatchingOlderNotice() = runTest {
+        var momReplied: String? = null
+        var mahendraReplied: String? = null
+        val notices = NoticeStore(enabled = { true })
+        notices.add("k1", "com.whatsapp", "WhatsApp", "Mahendra", "See you soon", 1_000L) { text ->
+            mahendraReplied = text
+            true
+        }
+        notices.add("k2", "com.whatsapp", "WhatsApp", "Mom", "Dinner?", 2_000L) { text ->
+            momReplied = text
+            true
+        }
+        val memory = WhatsAppMemory()
+        val tool = newTool(memory)
+        val step = tool.prepare(
+            ToolCall("whatsapp", mapOf("action" to "reply", "contact" to "Mahendra", "text" to "Ok")),
+            env(NoScreen, notices = notices),
+            now,
+        ) as Ready
+        assertEquals("Reply to Mahendra on WhatsApp: \"Ok\"", step.description)
+        assertEquals("Replied to Mahendra: \"Ok\".", step.run())
+        assertEquals("Ok", mahendraReplied)
+        assertEquals(null, momReplied)
+        assertEquals("Mahendra", memory.contactOrLast(clockMs))
+    }
+
+    @Test fun replyWithContactFallsBackToSendWhenNoNoticeMatches() = runTest {
+        val pkg = "com.whatsapp"
+        var momReplied: String? = null
+        val notices = NoticeStore(enabled = { true })
+        notices.add("k1", pkg, "WhatsApp", "Mom", "Call me", 2_000L) { text ->
+            momReplied = text
+            true
+        }
+        val screen = searchFlowScreen(
+            pkg = pkg,
+            results = listOf(chatRow(pkg, "Mahendra", 330)),
+            openedHeader = "Mahendra",
+            openedMessages = listOf(false to "Hey"),
+        )
+        val memory = WhatsAppMemory()
+        val tool = newTool(memory)
+        val step = tool.prepare(
+            ToolCall("whatsapp", mapOf("action" to "reply", "contact" to "Mahendra", "text" to "Ok")),
+            env(screen, notices = notices),
+            now,
+        ) as Ready
+        assertEquals("WhatsApp Mahendra: \"Ok\"", step.description)
+        assertEquals("Sent to Mahendra: \"Ok\".", step.run())
+        assertEquals(null, momReplied)
+        assertTrue(screen.tappedIds.contains("$pkg:id/send"))
+        assertEquals("Mahendra", memory.contactOrLast(clockMs))
+    }
+
+    @Test fun replyWithContactDoesNotMatchWordSubstring() = runTest {
+        val pkg = "com.whatsapp"
+        var aliceReplied: String? = null
+        val notices = NoticeStore(enabled = { true })
+        notices.add("k1", pkg, "WhatsApp", "Alice", "Hey", 2_000L) { text ->
+            aliceReplied = text
+            true
+        }
+        val screen = searchFlowScreen(pkg = pkg, results = emptyList())
+        val tool = newTool()
+        val step = tool.prepare(
+            ToolCall("whatsapp", mapOf("action" to "reply", "contact" to "Ali", "text" to "Hi")),
+            env(screen, notices = notices),
+            now,
+        ) as Ready
+        assertEquals("WhatsApp Ali: \"Hi\"", step.description)
+        assertEquals(ToolTexts.whatsappNotFound("Ali"), step.run())
+        assertEquals(null, aliceReplied)
+    }
+
+    @Test fun replyWithNoContactFallsBackToOpenChat() = runTest {
+        val pkg = "com.whatsapp"
+        val notices = NoticeStore(enabled = { true })
+        val screen = FakeWhatsAppScreen(
+            front = pkg,
+            nodes = chatScreenNodes(pkg, "Test Friend", listOf(false to "Hey"), hasSend = false),
+            onType = { line, text ->
+                if (line.node.viewId == "$pkg:id/entry") {
+                    nodes = chatScreenNodes(pkg, "Test Friend", listOf(false to "Hey"), hasSend = true, entryText = text)
+                    true
+                } else {
+                    false
+                }
+            },
+            onTap = { line ->
+                if (line.node.viewId == "$pkg:id/send") {
+                    nodes = chatScreenNodes(pkg, "Test Friend", listOf(false to "Hey", true to "On my way"), hasSend = false)
+                    true
+                } else {
+                    false
+                }
+            },
+        )
+        val memory = WhatsAppMemory()
+        val tool = newTool(memory)
+        val step = tool.prepare(
+            ToolCall("whatsapp", mapOf("action" to "reply", "text" to "On my way")),
+            env(screen, notices = notices),
+            now,
+        ) as Ready
+        assertEquals("WhatsApp Test Friend: \"On my way\"", step.description)
+        assertEquals("Sent to Test Friend: \"On my way\".", step.run())
+        assertEquals("Test Friend", memory.contactOrLast(clockMs))
     }
 
     @Test fun replyUsesNewestReplyableNotice() = runTest {

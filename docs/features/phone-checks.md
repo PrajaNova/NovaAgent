@@ -20,6 +20,13 @@ Built features that have not been checked on the phone (or the Mac) yet. Rules i
 
 ## Checked
 
+- **search_tools ranking, notifications and WhatsApp, 2026-12-23 (S22, debug build on `feat/search-bm25`, 20:13–21:07):**
+  - Torch on/off, save a note, downloads, "screen brightness" find the right tool first (`phone_settings`, not `read_screen`).
+  - "what did I miss" lists the notifications; before, the model's `who: "me"` filtered everything out.
+  - "WhatsApp send message" returns only `whatsapp`; before, the model picked `message` (SMS) 3 times out of 3.
+  - WhatsApp send, read (the other person's reply shows first), reply through the notification, and reply after the chat was read (sends in the chat) all reached the chat.
+  - Still open: the model sometimes answers without calling `search_tools` (calendar, "make it dimmer") and claims it did something; "reply to X" without "whatsapp" goes to SMS.
+
 - **Bubble conversation, 2026-12-23 (S22, debug build on `feat/hands-free-voice`, speech played from the Mac with `say`):**
   - Three re-listens in a row after spoken replies heard the next request. The re-listen uses the echo-cancelling mic, and Samsung's noise suppression gives exact zeros in a quiet room; before the fix this ended every re-listen after about 2 s.
   - 12 s of silence ends the conversation (12.08 s measured), and the mic service stops.

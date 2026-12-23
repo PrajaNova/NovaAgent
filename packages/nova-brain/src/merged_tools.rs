@@ -286,13 +286,74 @@ fn is_destructive(route: &Route) -> bool {
         .any(|(t, a)| route.tool == *t && route.action == *a)
 }
 
+/// Filler `who` values the model writes for broad `notifications` lookups (`summary`, `read`,
+/// `suggest`). Never applied to `reply`, where an unmatched person must fail.
+const NOTIF_WHO_FILLER: &[&str] = &[
+    "me",
+    "my",
+    "mine",
+    "i",
+    "you",
+    "all",
+    "everyone",
+    "anyone",
+    "everything",
+    "notification",
+    "notifications",
+    "alert",
+    "alerts",
+    "message",
+    "messages",
+    "unread",
+    "new",
+    "latest",
+    "recent",
+    "app",
+    "apps",
+    "phone",
+    "him",
+    "her",
+    "them",
+];
+
+fn alnum_words(s: &str) -> impl Iterator<Item = String> + '_ {
+    s.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+}
+
 /// Turns the shapes small models often write into the merged call they mean, before validation:
 /// `phone_settings turn_on/turn_off` with `setting` flashlight or torch is `flashlight_on/off`,
 /// a `clock timer` with a `time` duration ("90s", "1h30m"; a bare number in the unit `input`
 /// names, else minutes) gets `seconds`, and `files find/delete` takes `name` as `query`. An alias
-/// only fills a key the model left out. Calls that are not a known merged action come back
-/// unchanged.
+/// only fills a key the model left out. For `notifications` `summary`/`read`/`suggest`, drops a
+/// filler `who` or one with no word in `input`. Other calls that are not a known merged action
+/// come back unchanged.
 pub fn accept_shapes(call: &ToolCall, input: &str) -> ToolCall {
+    if call.tool == "notifications" {
+        let action = call
+            .args
+            .get("action")
+            .map(|a| a.trim().to_ascii_lowercase());
+        if matches!(action.as_deref(), Some("summary" | "read" | "suggest")) {
+            if let Some(who) = call.args.get("who") {
+                let lowered = who.trim().to_lowercase();
+                let is_filler = NOTIF_WHO_FILLER.contains(&lowered.as_str());
+                let in_input = if is_filler {
+                    false
+                } else {
+                    let input_words: Vec<String> = alnum_words(input).collect();
+                    alnum_words(who).any(|w| input_words.contains(&w))
+                };
+                if is_filler || !in_input {
+                    let mut out = call.clone();
+                    out.args.remove("who");
+                    return out;
+                }
+            }
+        }
+        return call.clone();
+    }
     let Some(route) = route_of(call) else {
         return call.clone();
     };
@@ -1066,6 +1127,54 @@ mod tests {
         ] {
             assert_eq!(accept_shapes(&c, ""), c);
         }
+    }
+
+    #[test]
+    fn notifications_who_filler_is_dropped_except_reply() {
+        // The two phone cases: dropped even when the word appears in input.
+        assert_eq!(
+            accept_shapes(
+                &call("notifications", &[("action", "summary"), ("who", "me")]),
+                "what did I miss"
+            ),
+            call("notifications", &[("action", "summary")])
+        );
+        assert_eq!(
+            accept_shapes(
+                &call(
+                    "notifications",
+                    &[("action", "summary"), ("who", "Notifications")]
+                ),
+                "read my unread notifications"
+            ),
+            call("notifications", &[("action", "summary")])
+        );
+        // Filler check applies to read and suggest too, and non-matching words are dropped.
+        assert_eq!(
+            accept_shapes(
+                &call("notifications", &[("action", "read"), ("who", "unread")]),
+                "read my unread alerts"
+            ),
+            call("notifications", &[("action", "read")])
+        );
+        assert_eq!(
+            accept_shapes(
+                &call("notifications", &[("action", "suggest"), ("who", "Alice")]),
+                "suggest a reply"
+            ),
+            call("notifications", &[("action", "suggest")])
+        );
+        // Kept when the user said it.
+        let wa = call(
+            "notifications",
+            &[("action", "summary"), ("who", "WhatsApp")],
+        );
+        assert_eq!(accept_shapes(&wa, "show my whatsapp notifications"), wa);
+        let mom = call("notifications", &[("action", "read"), ("who", "Mom")]);
+        assert_eq!(accept_shapes(&mom, "what did mom send"), mom);
+        // Reply must never drop `who`.
+        let reply = call("notifications", &[("action", "reply"), ("who", "me")]);
+        assert_eq!(accept_shapes(&reply, "what did I miss"), reply);
     }
 
     #[test]

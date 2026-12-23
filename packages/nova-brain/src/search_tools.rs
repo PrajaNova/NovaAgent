@@ -25,9 +25,9 @@ pub fn set_max_tool_hits_for_test(cap: Option<usize>) {
 
 const KEYWORDS: &[(&str, &[&str])] = &[
     ("open_app", &["launch", "start", "run", "switch"]),
-    ("use_app", &["tap", "type", "scroll", "operate"]),
+    ("use_app", &["tap", "type", "scroll", "operate", "button"]),
     ("phone_call", &["ring", "dial", "voice", "telephone"]),
-    ("message", &["text", "sms", "dm", "reply"]),
+    ("message", &["text", "sms", "dm"]),
     ("send_email", &["mail", "compose", "inbox", "gmail"]),
     (
         "clock",
@@ -124,7 +124,7 @@ const KEYWORDS: &[(&str, &[&str])] = &[
     ),
     (
         "notifications",
-        &["alerts", "missed", "unread", "inbox", "suggest"],
+        &["alerts", "missed", "unread", "inbox", "suggest", "reply"],
     ),
     (
         "read_screen",
@@ -156,32 +156,104 @@ pub struct SearchResult {
     pub text: String,
 }
 
-fn stem(word: &str) -> &str {
-    if word.len() > 2 && word.ends_with('s') {
-        &word[..word.len() - 1]
-    } else {
-        word
+const STOP_WORDS: &[&str] = &[
+    "a", "an", "the", "to", "for", "of", "in", "on", "off", "at", "by", "my", "me", "i", "you",
+    "your", "please", "can", "could", "would", "will", "is", "are", "be", "it", "this", "that",
+    "with", "and", "or", "from", "up", "down", "about", "some", "any", "what", "how", "do", "does",
+];
+
+const NEVER_STEM: &[&str] = &["news", "bus", "this", "morning", "evening", "during"];
+
+fn collapse_double_consonant(base: &str) -> String {
+    let mut chars = base.chars();
+    if let (Some(last), Some(prev)) = (chars.next_back(), chars.next_back()) {
+        if last == prev
+            && base.chars().count() > 3
+            && last.is_ascii_alphabetic()
+            && !matches!(last, 'a' | 'e' | 'i' | 'o' | 'u' | 'l' | 's' | 'z')
+        {
+            return base[..base.len() - last.len_utf8()].to_string();
+        }
+    }
+    base.to_string()
+}
+
+fn stem(word: &str) -> String {
+    if NEVER_STEM.contains(&word) {
+        return word.to_string();
+    }
+    if let Some(base) = word.strip_suffix("ies") {
+        if base.chars().count() >= 2 {
+            return format!("{base}y");
+        }
+    } else if let Some(base) = word.strip_suffix("ing") {
+        if base.chars().count() >= 3 {
+            return collapse_double_consonant(base);
+        }
+    } else if let Some(base) = word.strip_suffix("ed") {
+        if base.chars().count() >= 3 {
+            return collapse_double_consonant(base);
+        }
+    } else if let Some(base) = word.strip_suffix("es") {
+        if base.chars().count() >= 3
+            && (base.ends_with('s')
+                || base.ends_with('x')
+                || base.ends_with('z')
+                || base.ends_with("ch")
+                || base.ends_with("sh"))
+        {
+            return base.to_string();
+        }
+    }
+    if word.ends_with('s') && !word.ends_with("ss") {
+        let base = &word[..word.len() - 1];
+        if base.chars().count() >= 3 {
+            return base.to_string();
+        }
+    }
+    word.to_string()
+}
+
+fn push_token(raw: &str, out: &mut Vec<String>) {
+    if raw.is_empty() {
+        return;
+    }
+    let lower = raw.to_lowercase();
+    if STOP_WORDS.contains(&lower.as_str()) {
+        return;
+    }
+    let stemmed = stem(&lower);
+    if !stemmed.is_empty() {
+        out.push(stemmed);
     }
 }
 
 fn tokenize(text: &str) -> Vec<String> {
     let mut out = Vec::new();
-    for part in text.split(|c: char| !c.is_alphanumeric()) {
-        if part.is_empty() {
+    for part in text.split(|c: char| !c.is_alphanumeric() && c != '-') {
+        let trimmed = part.trim_matches('-');
+        if trimmed.is_empty() {
             continue;
         }
-        let lower = part.to_lowercase();
-        let stemmed = stem(&lower).to_string();
-        if !stemmed.is_empty() {
-            out.push(stemmed);
+        if trimmed.contains('-') {
+            let subs: Vec<&str> = trimmed.split('-').filter(|s| !s.is_empty()).collect();
+            for sub in &subs {
+                push_token(sub, &mut out);
+            }
+            if subs.len() > 1 {
+                let joined = subs.concat();
+                push_token(&joined, &mut out);
+            }
+        } else {
+            push_token(trimmed, &mut out);
         }
     }
     out
 }
 
-fn unique_tokens(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    for tok in tokenize(text) {
+fn dedupe(tokens: Vec<String>) -> Vec<String> {
+    let mut out = Vec::with_capacity(tokens.len());
+    for tok in tokens {
         if !out.contains(&tok) {
             out.push(tok);
         }
@@ -189,18 +261,86 @@ fn unique_tokens(text: &str) -> Vec<String> {
     out
 }
 
-fn score_entry(q_tokens: &[String], name_tokens: &[String], desc_tokens: &[String]) -> usize {
-    let mut matched = 0usize;
-    let mut name_hits = 0usize;
+fn unique_tokens(text: &str) -> Vec<String> {
+    dedupe(tokenize(text))
+}
+
+const BM25_NAME_WEIGHT: f64 = 3.0;
+const BM25_DESC_WEIGHT: f64 = 1.0;
+const BM25_K1: f64 = 1.2;
+const BM25_B_NAME: f64 = 0.0;
+const BM25_B_DESC: f64 = 0.75;
+
+struct IndexedEntry {
+    name_toks: Vec<String>,
+    desc_toks: Vec<String>,
+    skip: bool,
+    hit: SearchHit,
+}
+
+fn score_bm25f(entries: &[IndexedEntry], q_tokens: &[String]) -> Vec<f64> {
+    let n = entries.len() as f64;
+    if n == 0.0 {
+        return Vec::new();
+    }
+    let tool_n = entries.iter().filter(|e| !e.hit.is_skill).count() as f64;
+    let avg_name_len = entries.iter().map(|e| e.name_toks.len()).sum::<usize>() as f64 / n;
+    let avg_desc_len = entries.iter().map(|e| e.desc_toks.len()).sum::<usize>() as f64 / n;
+
+    let mut scores = vec![0.0; entries.len()];
     for q in q_tokens {
-        if name_tokens.iter().any(|t| t == q) {
-            matched += 1;
-            name_hits += 1;
-        } else if desc_tokens.iter().any(|t| t == q) {
-            matched += 1;
+        let mut n_t = 0usize;
+        let mut tool_n_t = 0usize;
+        let mut tfs = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let tf_name = if entry.name_toks.contains(q) {
+                1.0
+            } else {
+                0.0
+            };
+            let tf_desc = entry.desc_toks.iter().filter(|t| *t == q).count() as f64;
+            if tf_name > 0.0 || tf_desc > 0.0 {
+                n_t += 1;
+                if !entry.hit.is_skill {
+                    tool_n_t += 1;
+                }
+            }
+            let norm_name = if avg_name_len > 0.0 {
+                1.0 - BM25_B_NAME + BM25_B_NAME * entry.name_toks.len() as f64 / avg_name_len
+            } else {
+                1.0
+            };
+            let norm_desc = if avg_desc_len > 0.0 {
+                1.0 - BM25_B_DESC + BM25_B_DESC * entry.desc_toks.len() as f64 / avg_desc_len
+            } else {
+                1.0
+            };
+            // Each query token counts once per entry (the stronger field wins), so a word in
+            // both name/keywords and description does not double-count.
+            let tf = (BM25_NAME_WEIGHT * tf_name / norm_name)
+                .max(BM25_DESC_WEIGHT * tf_desc / norm_desc);
+            tfs.push(tf);
+        }
+        if n_t == 0 {
+            continue;
+        }
+        // Compute IDF over tool entries when the token appears in any tool, so skill
+        // descriptions mentioning a tool word don't lower that tool's specificity relative to
+        // another tool (e.g. "notifications" vs "whatsapp").
+        let (df_n, df_t) = if tool_n_t > 0 {
+            (tool_n, tool_n_t as f64)
+        } else {
+            (n, n_t as f64)
+        };
+        let idf = (1.0 + (df_n - df_t + 0.5) / (df_t + 0.5)).ln();
+        for (i, tf) in tfs.into_iter().enumerate() {
+            if tf == 0.0 {
+                continue;
+            }
+            scores[i] += idf * tf * (BM25_K1 + 1.0) / (tf + BM25_K1);
         }
     }
-    matched * 10 + name_hits * 2
+    scores
 }
 
 fn one_line(text: &str) -> String {
@@ -254,11 +394,11 @@ const APP_STOP_WORDS: &[&str] = &[
 
 fn is_ignored_app_word(word: &str) -> bool {
     let s = stem(word);
-    if APP_STOP_WORDS.contains(&word) || APP_STOP_WORDS.contains(&s) {
+    if APP_STOP_WORDS.contains(&word) || APP_STOP_WORDS.contains(&s.as_str()) {
         return true;
     }
     KEYWORDS.iter().any(|(name, words)| {
-        tokenize(name).iter().any(|t| t == word || t == s)
+        tokenize(name).iter().any(|t| t == word || t == &s)
             || words
                 .iter()
                 .flat_map(|w| tokenize(w))
@@ -293,7 +433,7 @@ fn matching_apps(query: &str, apps: &[AppSearchItem]) -> Vec<String> {
         return Vec::new();
     }
     let q_words: Vec<&str> = q_norm.split(' ').collect();
-    let q_stems: Vec<&str> = q_words.iter().map(|w| stem(w)).collect();
+    let q_stems: Vec<String> = q_words.iter().map(|w| stem(w)).collect();
     let mut matched: Vec<String> = Vec::new();
     let mut seen: Vec<String> = Vec::new();
 
@@ -321,6 +461,11 @@ fn matching_apps(query: &str, apps: &[AppSearchItem]) -> Vec<String> {
     matched
 }
 
+/// Everyday words that also happen to be single-token tool names.
+/// They never trigger the stand-alone rule on their own, and yield when paired
+/// with a non-generic single-token tool (e.g. "whatsapp send message" -> whatsapp).
+const GENERIC_TOOL_NAMES: &[&str] = &["message"];
+
 /// Deterministic keyword search over tool specs, skills, and installed apps (registry order breaks ties).
 pub fn search(
     query: &str,
@@ -343,56 +488,73 @@ pub fn search(
         specs.iter().find(|s| s.name == "open_app")
     };
 
-    let mut ranked: Vec<(usize, SearchHit)> = Vec::new();
+    let mut entries: Vec<IndexedEntry> = Vec::with_capacity(specs.len() + skills.len());
+    let mut named_tools: Vec<&str> = Vec::new();
 
     for spec in specs {
         if spec.name == "search_tools" {
             continue;
         }
-        if open_app_spec.is_some() && spec.name == "open_app" {
-            continue;
-        }
         let mut name_toks = tokenize(&spec.name);
+        if name_toks.len() == 1
+            && q_tokens.contains(&name_toks[0])
+            && !GENERIC_TOOL_NAMES.contains(&spec.name.as_str())
+        {
+            named_tools.push(spec.name.as_str());
+        }
         if let Some((_, words)) = KEYWORDS.iter().find(|(name, _)| *name == spec.name) {
             for word in *words {
                 name_toks.extend(tokenize(word));
             }
         }
+        let name_toks = dedupe(name_toks);
         let desc_toks = tokenize(&spec.description);
-        let score = score_entry(&q_tokens, &name_toks, &desc_toks);
-        if score > 0 {
-            ranked.push((
-                score,
-                SearchHit {
-                    name: spec.name.clone(),
-                    description: one_line(&spec.description),
-                    tools: vec![spec.name.clone()],
-                    is_skill: false,
-                },
-            ));
-        }
+        entries.push(IndexedEntry {
+            name_toks,
+            desc_toks,
+            skip: open_app_spec.is_some() && spec.name == "open_app",
+            hit: SearchHit {
+                name: spec.name.clone(),
+                description: one_line(&spec.description),
+                tools: vec![spec.name.clone()],
+                is_skill: false,
+            },
+        });
     }
 
     for skill in skills {
         let mut name_toks = tokenize(&skill.id);
         name_toks.extend(tokenize(&skill.name));
+        let name_toks = dedupe(name_toks);
         let desc_toks = tokenize(&skill.description);
-        let score = score_entry(&q_tokens, &name_toks, &desc_toks);
-        if score > 0 {
-            ranked.push((
-                score,
-                SearchHit {
-                    name: skill.id.clone(),
-                    description: one_line(&skill.description),
-                    tools: skill.tools.clone(),
-                    is_skill: true,
-                },
-            ));
-        }
+        entries.push(IndexedEntry {
+            name_toks,
+            desc_toks,
+            skip: false,
+            hit: SearchHit {
+                name: skill.id.clone(),
+                description: one_line(&skill.description),
+                tools: skill.tools.clone(),
+                is_skill: true,
+            },
+        });
     }
 
+    let scores = score_bm25f(&entries, &q_tokens);
+    let mut ranked: Vec<(f64, SearchHit)> = entries
+        .into_iter()
+        .zip(scores)
+        .filter(|(entry, score)| !entry.skip && *score > 0.0)
+        .map(|(entry, score)| (score, entry.hit))
+        .collect();
+
     // Rust's sort_by is stable, so ties keep registry order (tools first, then skills).
-    ranked.sort_by_key(|a| std::cmp::Reverse(a.0));
+    ranked.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let standalone_tool = if open_app_spec.is_none() && named_tools.len() == 1 {
+        Some(named_tools[0])
+    } else {
+        None
+    };
     let tool_cap = max_tool_hits();
     let mut tool_count = 0usize;
     let mut hits: Vec<SearchHit> = Vec::new();
@@ -410,7 +572,7 @@ pub fn search(
             break;
         }
         if !h.is_skill {
-            if tool_count >= tool_cap {
+            if standalone_tool.is_some_and(|name| h.name != name) || tool_count >= tool_cap {
                 continue;
             }
             tool_count += 1;
@@ -907,9 +1069,9 @@ mod tests {
         let specs = model_specs();
         let skills = shipped_skills();
 
-        // With a cap of 5, a broad query has more than 2 tool hits.
+        // With a cap of 5 (no skills filling MAX_HITS), a broad query has more than 2 tool hits.
         set_max_tool_hits_for_test(Some(5));
-        let uncapped = search("open", &specs, &skills, &[]);
+        let uncapped = search("open", &specs, &[], &[]);
         let uncapped_calls = uncapped
             .text
             .lines()
@@ -922,6 +1084,17 @@ mod tests {
         );
 
         set_max_tool_hits_for_test(Some(2));
+        let capped = search("open", &specs, &[], &[]);
+        let capped_calls = capped
+            .text
+            .lines()
+            .filter(|l| l.starts_with("Call "))
+            .count();
+        assert!(
+            capped_calls <= 2,
+            "query 'open' (no skills) exceeded cap of 2 Call lines ({capped_calls}):\n{}",
+            capped.text
+        );
         for q in ["flashlight", "open", "note"] {
             let res = search(q, &specs, &skills, &[]);
             let call_lines = res.text.lines().filter(|l| l.starts_with("Call ")).count();
@@ -1041,8 +1214,17 @@ mod tests {
         );
 
         let call = search("call mom", &specs, &skills, &apps);
-        assert_eq!(
+        assert_ne!(
             call.hits.first().map(|h| h.name.as_str()),
+            Some("open_app"),
+            "Call Recorder must not hijack 'call mom':\n{}",
+            call.text
+        );
+        assert_eq!(
+            call.hits
+                .iter()
+                .find(|h| !h.is_skill)
+                .map(|h| h.name.as_str()),
             Some("phone_call"),
             "Call Recorder must not hijack 'call mom':\n{}",
             call.text
@@ -1068,5 +1250,300 @@ mod tests {
         let calc = search("calculator", &specs, &skills, &[]);
         assert!(calc.hits.is_empty());
         assert_eq!(calc.text, NO_MATCH);
+    }
+
+    #[test]
+    fn stem_rules_and_exceptions() {
+        // 1. ies -> y (never < 3 letters; short words fall through to rule 5)
+        assert_eq!(stem("batteries"), "battery");
+        assert_eq!(stem("flies"), "fly");
+        assert_eq!(stem("ties"), "tie");
+        // 2. ing -> "" (+ 6. doubled consonant, keeping l/s/z)
+        assert_eq!(stem("calling"), "call");
+        assert_eq!(stem("playing"), "play");
+        assert_eq!(stem("stopping"), "stop");
+        assert_eq!(stem("running"), "run");
+        assert_eq!(stem("scrolling"), "scroll");
+        assert_eq!(stem("bring"), "bring");
+        // 3. ed -> "" (+ 6. doubled consonant, keeping l/s/z)
+        assert_eq!(stem("reminded"), "remind");
+        assert_eq!(stem("stopped"), "stop");
+        assert_eq!(stem("missed"), "miss");
+        assert_eq!(stem("added"), "add");
+        assert_eq!(stem("used"), "used");
+        // 4. es -> "" only after s, x, z, ch, sh
+        assert_eq!(stem("boxes"), "box");
+        assert_eq!(stem("buses"), "bus");
+        assert_eq!(stem("buzzes"), "buzz");
+        assert_eq!(stem("watches"), "watch");
+        assert_eq!(stem("pushes"), "push");
+        assert_eq!(stem("notes"), "note");
+        // 5. s -> "" not after ss
+        assert_eq!(stem("timers"), "timer");
+        assert_eq!(stem("address"), "address");
+        assert_eq!(stem("sms"), "sms");
+        // Never stemmed
+        for word in ["news", "bus", "this", "morning", "evening", "during"] {
+            assert_eq!(stem(word), word, "never stem {word}");
+        }
+        // Hyphenated words indexed both split and joined
+        assert_eq!(tokenize("wi-fi"), vec!["wi", "fi", "wifi"]);
+    }
+
+    #[test]
+    fn stopwords_filtered_and_set_an_alarm_skips_open_app() {
+        for kept in [
+            "call", "time", "back", "play", "open", "send", "set", "turn",
+        ] {
+            assert!(!STOP_WORDS.contains(&kept), "{kept} must not be a stopword");
+        }
+        let specs = model_specs();
+        let skills = shipped_skills();
+        let only_stops = search("what is the", &specs, &skills, &[]);
+        assert!(only_stops.hits.is_empty());
+        assert_eq!(only_stops.text, NO_MATCH);
+
+        let alarm = search("set an alarm", &specs, &skills, &[]);
+        let tools: Vec<&str> = alarm
+            .hits
+            .iter()
+            .filter(|h| !h.is_skill)
+            .map(|h| h.name.as_str())
+            .collect();
+        assert!(tools.contains(&"clock"), "{tools:?}");
+        assert!(
+            !tools.contains(&"open_app"),
+            "set an alarm must not return open_app: {tools:?}"
+        );
+    }
+
+    #[test]
+    fn search_quality_table() {
+        let specs = model_specs();
+        let skills = shipped_skills();
+        let cases = [
+            ("timer", "clock"),
+            ("set a timer for 5 minutes", "clock"),
+            ("set an alarm", "clock"),
+            ("wake me up at 7", "clock"),
+            ("remind me to call mom later", "clock"),
+            ("turn on the torch", "phone_settings"),
+            ("flashlight", "phone_settings"),
+            ("make the screen brighter", "phone_settings"),
+            ("turn the volume up", "phone_settings"),
+            ("turn off bluetooth", "phone_settings"),
+            ("how much battery is left", "phone_settings"),
+            ("what time is it", "get_time"),
+            ("what is the date today", "get_time"),
+            ("what day is it", "get_time"),
+            ("save a note", "notes"),
+            ("add milk to my shopping list", "notes"),
+            ("show my notes", "notes"),
+            ("what's on my calendar", "calendar"),
+            ("book a meeting tomorrow", "calendar"),
+            ("any appointments today", "calendar"),
+            ("call mom", "phone_call"),
+            ("dial 911", "phone_call"),
+            ("calling dad", "phone_call"),
+            ("text john", "message"),
+            ("send an sms to sara", "message"),
+            ("send a whatsapp message to mom", "whatsapp"),
+            ("summarize my whatsapp chat", "whatsapp"),
+            ("send an email to my boss", "send_email"),
+            ("compose a mail", "send_email"),
+            ("what did I miss", "notifications"),
+            ("read my unread notifications", "notifications"),
+            ("any missed alerts", "notifications"),
+            ("play some music", "media"),
+            ("pause the song", "media"),
+            ("play a youtube video", "youtube"),
+            ("watch cat videos", "youtube"),
+            ("directions to the airport", "maps"),
+            ("navigate home", "maps"),
+            ("restaurants nearby", "maps"),
+            ("how is the traffic", "maps"),
+            ("weather today", "web"),
+            ("search the web for rust", "web"),
+            ("latest news", "web"),
+            ("open this link", "open_link"),
+            ("open the browser url", "open_link"),
+            ("find my pdf", "files"),
+            ("show my downloads", "files"),
+            ("find the screenshot from yesterday", "files"),
+            ("what's on my screen", "read_screen"),
+            ("tap the send button", "use_app"),
+            ("scroll down", "use_app"),
+            ("launch the camera", "open_app"),
+            ("forget my address", "forget"),
+            ("run my morning routine every day", "schedule_task"),
+        ];
+
+        let mut passed = 0usize;
+        let mut misses = Vec::new();
+        for (query, expected) in cases {
+            let res = search(query, &specs, &skills, &[]);
+            let got = res
+                .hits
+                .iter()
+                .find(|h| !h.is_skill)
+                .map(|h| h.name.clone());
+            if got.as_deref() == Some(expected) {
+                passed += 1;
+            } else {
+                misses.push((query, expected, got));
+            }
+        }
+        let baseline_misses = [
+            "make the screen brighter",
+            "what time is it",
+            "what is the date today",
+            "what day is it",
+            "what's on my calendar",
+            "calling dad",
+            "how is the traffic",
+            "tap the send button",
+        ];
+        println!("top-1: {passed}/{}", cases.len());
+        for (query, expected, got) in &misses {
+            println!("  MISS: {query:?} -> expected {expected}, got {got:?}");
+        }
+        let regressions: Vec<_> = misses
+            .iter()
+            .filter(|(query, _, _)| !baseline_misses.contains(query))
+            .collect();
+        assert!(
+            regressions.is_empty(),
+            "queries that passed in baseline now miss: {regressions:?}"
+        );
+        assert!(
+            passed >= 53,
+            "expected top-1 >= 53/{}, got {passed}/{}",
+            cases.len(),
+            cases.len()
+        );
+    }
+
+    #[test]
+    fn model_style_queries() {
+        let specs = model_specs();
+        let skills = shipped_skills();
+        let cases = [
+            ("screen brightness", "phone_settings"),
+            ("brightness", "phone_settings"),
+            ("torch", "phone_settings"),
+            ("save note", "notes"),
+            ("downloads", "files"),
+            ("calendar", "calendar"),
+            ("calendar today", "calendar"),
+            ("volume", "phone_settings"),
+            ("screen", "read_screen"),
+            ("send message", "message"),
+            ("whatsapp message", "whatsapp"),
+            ("call", "phone_call"),
+            ("timer", "clock"),
+            ("alarm", "clock"),
+            ("weather", "web"),
+            ("note", "notes"),
+            ("open app", "open_app"),
+            ("missed notifications", "notifications"),
+            ("play music", "media"),
+            ("directions", "maps"),
+            ("brightness_up", "phone_settings"),
+            ("flashlight on", "phone_settings"),
+            ("read screen", "read_screen"),
+            ("youtube video", "youtube"),
+            ("reply", "notifications"),
+            ("whatsapp notifications", "notifications"),
+            ("suggest reply", "notifications"),
+            ("unread messages", "notifications"),
+            ("reply whatsapp", "whatsapp"),
+            ("send whatsapp", "whatsapp"),
+            ("summarize chat", "whatsapp"),
+            ("text mom", "message"),
+            ("message mom", "message"),
+        ];
+
+        let mut passed = 0usize;
+        let mut misses = Vec::new();
+        for (query, expected) in cases {
+            let res = search(query, &specs, &skills, &[]);
+            let got = res
+                .hits
+                .iter()
+                .find(|h| !h.is_skill)
+                .map(|h| h.name.clone());
+            if got.as_deref() == Some(expected) {
+                passed += 1;
+            } else {
+                misses.push((query, expected, got));
+            }
+        }
+        println!("model-style top-1: {passed}/{}", cases.len());
+        for (query, expected, got) in &misses {
+            println!("  MISS: {query:?} -> expected {expected}, got {got:?}");
+        }
+        assert!(
+            misses.is_empty(),
+            "model-style query misses ({passed}/{}): {misses:?}",
+            cases.len()
+        );
+    }
+
+    #[test]
+    fn named_single_token_tool_stands_alone() {
+        let specs = model_specs();
+        let skills = shipped_skills();
+        let tool_names = |q: &str, apps: &[AppSearchItem]| -> Vec<String> {
+            search(q, &specs, &skills, apps)
+                .hits
+                .into_iter()
+                .filter(|h| !h.is_skill)
+                .map(|h| h.name)
+                .collect()
+        };
+
+        assert_eq!(tool_names("WhatsApp send message", &[]), vec!["whatsapp"]);
+        assert_eq!(tool_names("whatsapp messages", &[]), vec!["whatsapp"]);
+        assert_eq!(tool_names("youtube video", &[]), vec!["youtube"]);
+
+        // Generic single-token tool names never trigger the stand-alone rule on their own.
+        let send_msg = tool_names("send message", &[]);
+        assert_eq!(send_msg.first().map(String::as_str), Some("message"));
+        assert!(send_msg.len() > 1, "expected normal ranking: {send_msg:?}");
+
+        // Two non-generic single-token tool names keep normal ranking.
+        let wa_notif = tool_names("whatsapp notifications", &[]);
+        assert_eq!(wa_notif, vec!["notifications", "whatsapp"]);
+
+        // No single-token tool name in query leaves ranking unchanged.
+        let play_music = tool_names("play music", &[]);
+        assert_eq!(play_music.first().map(String::as_str), Some("media"));
+
+        // Installed-app open_app rule takes priority over stand-alone filtering.
+        let apps = vec![test_app("Slack", false)];
+        let slack_cal = tool_names("slack calendar", &apps);
+        assert_eq!(slack_cal, vec!["open_app", "calendar"]);
+
+        // Skills stay in hits when a named tool stands alone.
+        let mut with_skill = skills.clone();
+        with_skill.push(Skill {
+            id: "whatsapp_guide".into(),
+            name: "WhatsApp guide".into(),
+            description: "Guide for whatsapp steps.".into(),
+            tools: vec!["whatsapp".into()],
+            body: "1. Use whatsapp.".into(),
+        });
+        let res = search("WhatsApp send message", &specs, &with_skill, &[]);
+        let tools: Vec<&str> = res
+            .hits
+            .iter()
+            .filter(|h| !h.is_skill)
+            .map(|h| h.name.as_str())
+            .collect();
+        assert_eq!(tools, vec!["whatsapp"]);
+        assert!(res
+            .hits
+            .iter()
+            .any(|h| h.is_skill && h.name == "whatsapp_guide"));
     }
 }
