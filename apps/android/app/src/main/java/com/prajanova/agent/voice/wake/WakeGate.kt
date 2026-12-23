@@ -7,9 +7,25 @@ import kotlin.math.sqrt
 /** Counters for measuring how often each stage of [WakeGate] runs. */
 data class WakeStats(
     var frames: Long = 0L,
+    var loudFrames: Long = 0L,
     var vadFrames: Long = 0L,
+    var speechFrames: Long = 0L,
+    var segments: Long = 0L,
     var kwsFrames: Long = 0L,
-)
+    var peakRms: Float = 0f,
+    var floor: Float = 0f,
+) {
+    /** Returns a copy and clears the per-window counters; [floor] stays. */
+    fun snapshotAndReset(): WakeStats = copy().also {
+        frames = 0L
+        loudFrames = 0L
+        vadFrames = 0L
+        speechFrames = 0L
+        segments = 0L
+        kwsFrames = 0L
+        peakRms = 0f
+    }
+}
 
 /**
  * Cheap wake-word cascade: RMS loudness gate against an adapting noise floor, then [VadEngine],
@@ -51,10 +67,12 @@ class WakeGate(
         pushPreRoll(frame)
 
         val level = rms(frame)
+        if (level > stats.peakRms) stats.peakRms = level
         val loud = level > maxOf(minRms, floor * 3f)
         val isSpeech = if (loud) {
+            stats.loudFrames++
             stats.vadFrames++
-            vad.accept(frame)
+            vad.accept(frame).also { if (it) stats.speechFrames++ }
         } else {
             false
         }
@@ -62,8 +80,10 @@ class WakeGate(
         if (!inSpeech) {
             if (!isSpeech) {
                 floor += floorAdapt * (level - floor)
+                stats.floor = floor
                 return false
             }
+            stats.segments++
             inSpeech = true
             hangover = 0
             val hit = if (preRollFrames > 0) {

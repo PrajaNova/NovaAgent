@@ -45,6 +45,7 @@ class WakeListener(
     private val micOwner: MicOwner = MicOwner.shared,
     private val playBeep: () -> Unit = ::playDefaultBeep,
     private val log: (String, Throwable?) -> Unit = { msg, err -> Log.w(TAG, msg, err) },
+    private val statsLog: ((WakeStats) -> Unit)? = null,
 ) {
     private class WakeHit : CancellationException("wake hit")
 
@@ -142,6 +143,7 @@ class WakeListener(
                 _state.value = WakeState.Waiting
                 startIdleTimer(timerScope)
                 var goodAudioStartMs = -1L
+                var framesSinceStats = 0
 
                 try {
                     mic.frames().collect { frame ->
@@ -154,6 +156,13 @@ class WakeListener(
                         if (gate.accept(frame)) {
                             woke = true
                             throw WakeHit()
+                        }
+                        if (statsLog != null && _state.value == WakeState.Waiting) {
+                            framesSinceStats++
+                            if (framesSinceStats >= STATS_INTERVAL_FRAMES) {
+                                framesSinceStats = 0
+                                statsLog(gate.stats.snapshotAndReset())
+                            }
                         }
                     }
                 } catch (_: WakeHit) {
@@ -220,6 +229,7 @@ class WakeListener(
         const val MAX_BACKOFF_MS = 60_000L
         const val GOOD_AUDIO_RESET_MS = 30_000L
         private const val HIT_RESUME_DELAY_MS = 500L
+        private const val STATS_INTERVAL_FRAMES = 63 // ~2 s at 32 ms per 512-sample frame
         private const val BEEP_VOLUME = 60
         private const val BEEP_DURATION_MS = 120
 

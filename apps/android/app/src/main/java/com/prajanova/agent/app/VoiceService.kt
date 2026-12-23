@@ -19,6 +19,7 @@ import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import com.prajanova.agent.BuildConfig
 import com.prajanova.agent.R
 import com.prajanova.agent.platform.accessibility.NovaAccessibilityService
 import com.prajanova.agent.voice.audio.MicCapture
@@ -31,6 +32,7 @@ import com.prajanova.agent.voice.wake.WakeGate
 import com.prajanova.agent.voice.wake.WakeListener
 import com.prajanova.agent.voice.wake.WakeState
 import java.io.File
+import java.util.Locale
 import java.util.concurrent.Executor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -183,6 +185,26 @@ class VoiceService : Service() {
             },
             idleUnload = {
                 AppGraph.voiceControllerIfCreated()?.engines?.releaseIdleSpeech()
+            },
+            statsLog = if (BuildConfig.DEBUG) {
+                { s ->
+                    Log.d(
+                        WAKE_TAG,
+                        String.format(
+                            Locale.US,
+                            "wake stats frames=%d loud=%d speech=%d segments=%d kws=%d peakRms=%.4f floor=%.4f",
+                            s.frames,
+                            s.loudFrames,
+                            s.speechFrames,
+                            s.segments,
+                            s.kwsFrames,
+                            s.peakRms,
+                            s.floor,
+                        ),
+                    )
+                }
+            } else {
+                null
             },
         )
         wakeListener = listener

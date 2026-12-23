@@ -169,4 +169,44 @@ class WakeGateTest {
         assertEquals(vadCallsBefore, gate.stats.vadFrames)
         assertEquals(0L, gate.stats.kwsFrames)
     }
+
+    @Test
+    fun statsCountAndSnapshotResetsCountersButKeepsFloor() {
+        val noise = frame(0.002f)
+        val loudNonSpeech = frame(0.05f)
+        val speech1 = frame(0.2f)
+        val speech2 = frame(0.15f)
+        val vad = FakeVadEngine { it === speech1 || it === speech2 }
+        val kws = FakeKeywordEngine()
+        val gate = WakeGate(vad, kws)
+
+        // 2 quiet frames adapt the floor upward without crossing minRms
+        assertFalse(gate.accept(noise))
+        assertFalse(gate.accept(noise))
+        // 1 loud non-speech frame hits VAD only
+        assertFalse(gate.accept(loudNonSpeech))
+        // 2 speech frames form 1 segment; pre-roll has 3 prior frames + onset = 4, plus speech2 = 5
+        assertFalse(gate.accept(speech1))
+        assertFalse(gate.accept(speech2))
+
+        val snap = gate.stats.snapshotAndReset()
+        assertEquals(5L, snap.frames)
+        assertEquals(3L, snap.loudFrames)
+        assertEquals(3L, snap.vadFrames)
+        assertEquals(2L, snap.speechFrames)
+        assertEquals(1L, snap.segments)
+        assertEquals(5L, snap.kwsFrames)
+        assertEquals(0.2f, snap.peakRms, 1e-5f)
+        assertTrue("expected non-zero noise floor", snap.floor > 0f)
+
+        // Counters and peakRms reset; floor stays
+        assertEquals(0L, gate.stats.frames)
+        assertEquals(0L, gate.stats.loudFrames)
+        assertEquals(0L, gate.stats.vadFrames)
+        assertEquals(0L, gate.stats.speechFrames)
+        assertEquals(0L, gate.stats.segments)
+        assertEquals(0L, gate.stats.kwsFrames)
+        assertEquals(0f, gate.stats.peakRms, 0f)
+        assertEquals(snap.floor, gate.stats.floor, 0f)
+    }
 }
