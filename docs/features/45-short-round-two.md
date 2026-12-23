@@ -106,3 +106,23 @@ A second, separate gap from the same phone test: "open the calculator" failed tw
 
 ## Builder notes
 
+
+### Task 4: Tool-hit cap (run by Claude, 2026-12-23; `agy` stopped on a refused command after writing the harness changes)
+
+`qwen35-2b-q40.gguf`, CPU, temp 0.7, top_k 20, top_p 0.8, seeds 1/2/3, `Shown` mode, Tasks 1–3 in place. Tool / argument, out of 36 per set (apps: 6; no-tool sets: text answers out of 12).
+
+| Set | `main` (feature 44 Task 7) | cap 5 | cap 3 | cap 2 |
+|---|---|---|---|---|
+| Tuning | 33 / 33 | 36 / 36 | 36 / 36 | 36 / 36 |
+| Held-out 1 | 32 / 32 | 36 / 36 | 36 / 36 | 36 / 36 |
+| Held-out 2 | 33 / 31 | 33 / 29 | 33 / 29 | 33 / 30 |
+| **108 total** | 98 / 96 | **105 / 101** | 105 / 101 | **105 / 102** |
+| Apps (calculator, spotify) | — | 6 / 6 | 6 / 6 | 6 / 6 |
+| No-tool 1 + 2 (text) | 12 + 10 | 12 + 9 | 12 + 9 | 12 + 9 |
+| Avg round-2 prompt tokens (108 cases) | — | 1098 | 1079 | 1050 |
+| Flashlight round-2 prompt tokens | 1404 (phone, feature 44) | 919 | 919 | 919 |
+
+- **Task 1 gives almost all of the gain:** the torch's round 2 drops from 1404 to 919 tokens, and quality goes up (98 → 105 tool), because the model no longer chooses among tools it was not looking for.
+- The one new no-tool miss is "what is 15 percent of 80": with app names in search, the model opens the calculator (3/3) instead of answering. Reasonable behaviour; noted.
+- Held-out 2 misses at every cap: `delete_note` → `list_notes` (it needs a note id first), `send_email` arguments (`to` is a guess).
+- **Decision (plan rule):** cap 2. 105/102 against cap 5's 105/101, and no-tool 21 against 21. `MAX_TOOL_HITS = 2`. `tool_hits_capped` now sets cap 5 explicitly for its "more than 2" check, and the harness's totals map got a named type for clippy.

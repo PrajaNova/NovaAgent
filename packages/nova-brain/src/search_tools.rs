@@ -3,7 +3,8 @@ use nova_types::{AppSearchItem, ParamType, Skill, ToolSpec};
 use crate::app_search;
 
 pub const MAX_HITS: usize = 5;
-pub const MAX_TOOL_HITS: usize = 5;
+/// Chosen by the round-2 harness (docs/features/45-short-round-two.md, Task 4): 2 scores the same as 5 with shorter prompts.
+pub const MAX_TOOL_HITS: usize = 2;
 pub const NO_MATCH: &str = "No tool matches. Answer without a tool.";
 
 thread_local! {
@@ -779,7 +780,8 @@ mod tests {
         let specs = all_specs();
         let skills = shipped_skills();
 
-        // Confirm default cap allows more than 2 tool hits for a broad query.
+        // With a cap of 5, a broad query has more than 2 tool hits.
+        set_max_tool_hits_for_test(Some(5));
         let uncapped = search("open", &specs, &skills, &[]);
         let uncapped_calls = uncapped
             .text
@@ -788,7 +790,7 @@ mod tests {
             .count();
         assert!(
             uncapped_calls > 2,
-            "expected > 2 Call lines by default for 'open', got:\n{}",
+            "expected > 2 Call lines at cap 5 for 'open', got:\n{}",
             uncapped.text
         );
 
