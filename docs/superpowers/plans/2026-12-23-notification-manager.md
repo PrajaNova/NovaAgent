@@ -183,3 +183,18 @@ Touches: `tool_specs.rs`, `nova-policy` TOOL_TABLE/ACTION_TOOLS (+ tests), `sear
 - Parameter description: at most ~8 words, with one example where it helps (`e.g. 07:30`).
 - Keep only rules the model needs to pick and fill the call (e.g. "Put the name the user said in contact."); move explanations to skills or code.
 - Measure: total tokens of all definitions before/after (today 4,769 with 39 tools) and the round-2 gate.
+
+**Task 7 design (controller rulings, 2026-12-23):**
+- The merge lives in the core. New module `packages/nova-brain/src/merged_tools.rs`: `pub fn to_exec(call: &ToolCall) -> ToolCall` turns a merged call into the old tool's call (old name, old args); any other call comes back unchanged. Unknown/missing action → the call unchanged (the normal unknown-tool / bad-args path handles it).
+- **The model sees only merged names** (tool list, callable_tools, search_tools results, skills, exchange log, history). **Everything that asks nova-policy or the host uses `to_exec(call)`**: `decide`/`policy_key`/`taints_turn`/ToolClass checks, `when_args` normalisation, `run_step`, confirm cards, always-allow keys. TOOL_TABLE rows are unchanged, so no rule changes and the Android/Mac hosts are untouched.
+- The old specs stay in the core for hosts (`CoreHolder.spec("set_alarm")`, Mac `MacTool`) but are never offered to the model or found by search_tools. `tool_registry` exposes the 22 model tools; the old specs move to a host-only list.
+- Arg maps (merged → old):
+  - `clock`: alarm {time,text→label} → set_alarm; timer {seconds,text→label} → set_timer; reminder {text,time→at} → remind.
+  - `calendar`: add {title,start,end,location} → add_event; read {range} → read_calendar.
+  - `notes`: save {text} → note; list → list_notes; delete {id} → delete_note.
+  - `files`: find {query,folder,kind,period,date,limit,showing} → find_files; delete {query,folder,kind,period,date} → delete_files; create {name,format→kind,content} → create_file; open {path} → open_file; read {path} → read_file.
+  - `maps`: show {destination,mode} → navigate; routes {destination,mode} → compare_routes.
+  - `web`: search {query} → web_search; read_page {url} → fetch_page.
+  - `phone_settings`: flashlight_on/flashlight_off → flashlight {state on/off}; brightness_up/brightness_down/brightness_set/volume_up/volume_down/volume_set/mute {level,stream} → display_sound {action same}; turn_on/turn_off {setting} → toggle {setting, on true/false}; open_page {page} → open_settings; info → device_info.
+- Tests: one `to_exec` test per action; a turn test that a merged call reaches `run_step` as the old call and asks/runs exactly as the old tool did (e.g. phone_settings turn_on → toggle asks; flashlight_on runs); tool_registry count 22; total definition tokens measured and written to the report.
+- Update search_tools KEYWORDS, skills (`packages/skills/*/SKILL.md` and any skill→tools lists), prompts that name old tools, round-2 fixtures expected tools/args, docs/features/tools.md.
