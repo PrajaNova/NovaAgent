@@ -66,11 +66,15 @@ class MicCapture(
     context: Context,
     private val echoCancel: Boolean = false,
     private val noiseReduction: Boolean = true,
-    private val audioInputFactory: () -> AudioInput = { createAudioRecordInput(echoCancel, noiseReduction) },
+    private val framesPerRead: Int = 1,
+    private val audioInputFactory: () -> AudioInput = {
+        createAudioRecordInput(echoCancel, noiseReduction, framesPerRead)
+    },
     private val queueCapacity: Int = DEFAULT_QUEUE_CAPACITY,
 ) : MicStream {
     init {
         require(queueCapacity > 0) { "queueCapacity must be positive" }
+        require(framesPerRead > 0) { "framesPerRead must be positive" }
     }
 
     private val appContext = context.applicationContext
@@ -137,15 +141,16 @@ class MicCapture(
         val input = openInput()
         activeAec.set(input.aecActive)
         try {
-            val pcm = ShortArray(FRAME_SAMPLES)
+            val readSamples = FRAME_SAMPLES * framesPerRead
+            val pcm = ShortArray(readSamples)
             var zeroReads = 0
             var silentFrames = 0
             while (true) {
                 currentCoroutineContext().ensureActive()
                 var filled = 0
-                while (filled < FRAME_SAMPLES) {
-                    // Blocking read returns within one frame, so cancellation is seen promptly.
-                    val readCount = input.read(pcm, filled, FRAME_SAMPLES - filled)
+                while (filled < readSamples) {
+                    // Blocking read returns within one chunk, so cancellation is seen promptly.
+                    val readCount = input.read(pcm, filled, readSamples - filled)
                     currentCoroutineContext().ensureActive()
                     if (readCount < 0) throw mapReadError(readCount)
                     if (readCount == 0) {
@@ -158,16 +163,20 @@ class MicCapture(
                 }
 
                 if (input.isSilenced) throw MicException.Silenced()
-                var allZero = true
-                val frame = FloatArray(FRAME_SAMPLES) { i ->
-                    val s = pcm[i]
-                    if (s.toInt() != 0) allZero = false
-                    s / 32768f
+                for (f in 0 until framesPerRead) {
+                    val base = f * FRAME_SAMPLES
+                    var allZero = true
+                    val frame = FloatArray(FRAME_SAMPLES) { i ->
+                        val s = pcm[base + i]
+                        if (s.toInt() != 0) allZero = false
+                        s / 32768f
+                    }
+                    if (!input.aecActive) {
+                        silentFrames = if (allZero) silentFrames + 1 else 0
+                        if (silentFrames >= SILENT_FRAME_LIMIT) throw MicException.Silenced()
+                    }
+                    offerDroppingOldest(queue, frame)
                 }
-                silentFrames = if (allZero) silentFrames + 1 else 0
-                if (silentFrames >= SILENT_FRAME_LIMIT) throw MicException.Silenced()
-
-                offerDroppingOldest(queue, frame)
             }
         } finally {
             activeAec.set(false)
@@ -316,12 +325,20 @@ class MicCapture(
         }
 
         @SuppressLint("MissingPermission")
-        private fun createAudioRecordInput(echoCancel: Boolean, noiseReduction: Boolean): AudioInput {
+        private fun createAudioRecordInput(
+            echoCancel: Boolean,
+            noiseReduction: Boolean,
+            framesPerRead: Int,
+        ): AudioInput {
             val minBuffer = AudioRecord.getMinBufferSize(SAMPLE_RATE, CHANNEL_CONFIG, AUDIO_FORMAT)
             if (minBuffer <= 0) {
                 throw mapMinBufferError(minBuffer)
             }
-            val bufferBytes = maxOf(minBuffer, FRAME_SAMPLES * Short.SIZE_BYTES * 8)
+            val bufferBytes = maxOf(
+                minBuffer,
+                FRAME_SAMPLES * Short.SIZE_BYTES * 8,
+                FRAME_SAMPLES * framesPerRead * Short.SIZE_BYTES * 2,
+            )
             val record = AudioRecord(
                 audioSourceFor(echoCancel),
                 SAMPLE_RATE,

@@ -8,6 +8,7 @@ import com.prajanova.agent.core.CoreHolder
 
 object Navigate : AgentTool {
     override val spec = CoreHolder.spec("navigate")
+    override val needsUnlocked = true
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
         val dest = call.args.getValue("destination")

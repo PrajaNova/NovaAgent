@@ -136,6 +136,7 @@ pub fn extract_tar_bz2(
     let bz = BzDecoder::new(BufReader::new(file));
     let mut tar = Archive::new(bz);
 
+    let mut matched = vec![false; keep.len()];
     let mut entry_count = 0usize;
     let mut total_extracted = 0u64;
     let mut buf = vec![0u8; BUFFER_SIZE];
@@ -155,7 +156,7 @@ pub fn extract_tar_bz2(
             )));
         }
 
-        let raw_bytes = entry.header().path_bytes();
+        let raw_bytes = entry.path_bytes();
         let raw_name = String::from_utf8_lossy(&raw_bytes).into_owned();
         if raw_name.starts_with('/') || raw_name.starts_with('\\') {
             return Err(DownloadError::Io(format!(
@@ -176,7 +177,17 @@ pub fn extract_tar_bz2(
         if !entry_type.is_file() {
             continue;
         }
-        if rel.is_empty() || !keep.iter().any(|re| re.is_match(&rel)) {
+        if rel.is_empty() {
+            continue;
+        }
+        let mut any_match = false;
+        for (i, re) in keep.iter().enumerate() {
+            if re.is_match(&rel) {
+                matched[i] = true;
+                any_match = true;
+            }
+        }
+        if !any_match {
             continue;
         }
 
@@ -213,6 +224,19 @@ pub fn extract_tar_bz2(
             }
             out.write_all(&buf[..n])?;
         }
+    }
+
+    let missing: Vec<&str> = matched
+        .iter()
+        .zip(keep_patterns)
+        .filter(|(hit, _)| !**hit)
+        .map(|(_, p)| p.as_str())
+        .collect();
+    if !missing.is_empty() {
+        return Err(DownloadError::Io(format!(
+            "Archive is missing file(s) matching: {}",
+            missing.join(", ")
+        )));
     }
 
     Ok(())
@@ -488,7 +512,7 @@ mod tests {
         fs::write(&p3, evil_sym).unwrap();
         let t3 = dir.path().join("t3");
         fs::create_dir_all(&t3).unwrap();
-        extract_tar_bz2(&p3, &t3, &keep, 1024 * 1024, &cancel).unwrap();
+        assert!(extract_tar_bz2(&p3, &t3, &keep, 1024 * 1024, &cancel).is_err());
         assert!(!has_model_files(&t3));
     }
 
@@ -638,5 +662,84 @@ mod tests {
             )
             .unwrap_err();
         assert_eq!(err, DownloadError::Cancelled);
+    }
+
+    fn build_pax_tar_bz2(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let enc = BzEncoder::new(Vec::new(), Compression::default());
+        let mut tar = Builder::new(enc);
+        for (path, data) in entries {
+            if path.len() > 100 {
+                tar.append_pax_extensions([("path", path.as_bytes())])
+                    .unwrap();
+            }
+            let mut header = Header::new_ustar();
+            header.set_entry_type(EntryType::Regular);
+            header.set_size(data.len() as u64);
+            header.set_mode(0o644);
+            let name_field = &mut header.as_old_mut().name;
+            let len = path.len().min(name_field.len());
+            name_field[..len].copy_from_slice(&path.as_bytes()[..len]);
+            header.set_cksum();
+            tar.append(&header, *data).unwrap();
+        }
+        tar.into_inner().unwrap().finish().unwrap()
+    }
+
+    #[test]
+    fn extracts_pax_long_names() {
+        let dir = TempDir::new().unwrap();
+        let long_path = "sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01/encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx";
+        let tokens_path = "sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01/tokens.txt";
+        assert!(long_path.len() > 100);
+
+        let archive = build_pax_tar_bz2(&[(long_path, b"encoder"), (tokens_path, b"tokens")]);
+        let archive_path = dir.path().join("kws.tar.bz2");
+        fs::write(&archive_path, archive).unwrap();
+        let tmp = dir.path().join("tmp");
+        fs::create_dir_all(&tmp).unwrap();
+
+        let keep = vec![
+            r"(?:^|/)encoder-epoch-12-avg-2-chunk-16-left-64\.int8\.onnx$".to_string(),
+            r"(?:^|/)tokens\.txt$".to_string(),
+        ];
+        extract_tar_bz2(
+            &archive_path,
+            &tmp,
+            &keep,
+            1024 * 1024,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(fs::read(tmp.join(long_path)).unwrap(), b"encoder");
+        assert_eq!(fs::read(tmp.join(tokens_path)).unwrap(), b"tokens");
+    }
+
+    #[test]
+    fn keep_pattern_without_match_fails() {
+        let dir = TempDir::new().unwrap();
+        let archive = build_pax_tar_bz2(&[(
+            "sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01/tokens.txt",
+            b"tokens",
+        )]);
+        let archive_path = dir.path().join("partial.tar.bz2");
+        fs::write(&archive_path, archive).unwrap();
+        let tmp = dir.path().join("tmp");
+        fs::create_dir_all(&tmp).unwrap();
+
+        let missing_pat = r"(?:^|/)encoder-epoch-12-avg-2-chunk-16-left-64\.int8\.onnx$";
+        let keep = vec![missing_pat.to_string(), r"(?:^|/)tokens\.txt$".to_string()];
+        let err = extract_tar_bz2(
+            &archive_path,
+            &tmp,
+            &keep,
+            1024 * 1024,
+            &AtomicBool::new(false),
+        )
+        .unwrap_err();
+        assert!(
+            err.message().contains(missing_pat),
+            "expected error naming missing pattern, got: {}",
+            err.message()
+        );
     }
 }

@@ -27,6 +27,7 @@ open class WhatsAppTool(
     }
 
     override val spec = CoreHolder.spec("whatsapp")
+    override val needsUnlocked = true
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
         val action = call.args["action"]?.trim()?.lowercase().orEmpty()

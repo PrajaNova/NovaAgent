@@ -11,6 +11,7 @@ import com.prajanova.agent.core.LauncherSettings
 import com.prajanova.agent.voice.asr.MoonshineStt
 import com.prajanova.agent.voice.asr.SpeechToText
 import com.prajanova.agent.voice.audio.MicCapture
+import com.prajanova.agent.voice.audio.MicOwner
 import com.prajanova.agent.voice.audio.MicStream
 import com.prajanova.agent.voice.models.VoiceModelId
 import com.prajanova.agent.voice.models.VoiceModelStore
@@ -61,11 +62,14 @@ class VoiceController internal constructor(
     private val thinkingTimeoutMs: Long = THINKING_TIMEOUT_MS,
     /** Debug builds only: voice latency lines for the [AgentEngine.TIMING_LOG_TAG] log. */
     private val timingLog: ((String) -> Unit)? = null,
+    /** Debug builds only: listen-end diagnostic lines for the NovaListen log. */
+    private val trace: ((String) -> Unit)? = null,
     /**
      * Called each time listening starts, so the owner can load the reply model while the user is still
      * talking (loading it on the first message costs several seconds). Must return quickly.
      */
     private val onListeningStarted: () -> Unit = {},
+    private val micOwner: MicOwner = MicOwner.shared,
 ) {
     constructor(
         context: Context,
@@ -92,6 +96,7 @@ class VoiceController internal constructor(
         hasMicPermission = hasMicPermission,
         requestMicPermission = requestMicPermission,
         timingLog = if (BuildConfig.DEBUG) { msg -> Log.d(AgentEngine.TIMING_LOG_TAG, msg) } else null,
+        trace = if (BuildConfig.DEBUG) { msg -> Log.d("NovaListen", msg) } else null,
         onListeningStarted = onListeningStarted,
     )
 
@@ -107,6 +112,9 @@ class VoiceController internal constructor(
 
     internal val _talkMode = MutableStateFlow(false)
     val talkMode: StateFlow<Boolean> = _talkMode.asStateFlow()
+
+    internal val _bubbleConversation = MutableStateFlow(false)
+    val bubbleConversation: StateFlow<Boolean> = _bubbleConversation.asStateFlow()
 
     internal val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
@@ -133,10 +141,10 @@ class VoiceController internal constructor(
         onTtsChanging = { if (_phase.value == VoicePhase.Speaking) speaker.stopSpeakingNow() },
     )
     internal val speaker: Speaker = Speaker(
-        this, engines, models, scope, fallback, micFactory, hasMicPermission, uptimeMs, vadDispatcher, clockMs, timingLog,
+        this, engines, models, scope, fallback, micFactory, hasMicPermission, uptimeMs, vadDispatcher, clockMs, timingLog, micOwner,
     )
     internal val listener: Listener = Listener(
-        this, engines, models, scope, fallback, micFactory, uptimeMs, vadDispatcher, clockMs, timingLog, onListeningStarted,
+        this, engines, models, scope, fallback, micFactory, uptimeMs, vadDispatcher, clockMs, timingLog, trace, onListeningStarted, micOwner,
     )
 
     val outputLevel: StateFlow<Float> = speaker.outputLevel.asStateFlow()
@@ -168,11 +176,31 @@ class VoiceController internal constructor(
         _message.value = null
     }
 
+    internal fun canRunVoice(): Boolean = inForeground || _bubbleConversation.value
+    internal fun isLooping(): Boolean = _talkMode.value || _bubbleConversation.value
+    private fun activeLoopMode(): ListenMode = if (_bubbleConversation.value) ListenMode.BUBBLE else ListenMode.TALK
+    private fun activeMode(): ListenMode = when {
+        _bubbleConversation.value -> ListenMode.BUBBLE
+        _talkMode.value -> ListenMode.TALK
+        else -> ListenMode.TAP
+    }
+    internal fun clearLoopModes() {
+        _talkMode.value = false
+        _bubbleConversation.value = false
+    }
+    internal fun clearLoopMode(mode: ListenMode?) {
+        when (mode) {
+            ListenMode.TALK -> _talkMode.value = false
+            ListenMode.BUBBLE -> _bubbleConversation.value = false
+            else -> Unit
+        }
+    }
+
     fun tapMic() {
-        if (!inForeground) return
+        if (!canRunVoice()) return
         when (_phase.value) {
             VoicePhase.Speaking -> bargeIn()
-            VoicePhase.Listening -> if (_talkMode.value) endTalkMode() else {
+            VoicePhase.Listening -> if (isLooping()) endTalkMode() else {
                 speaker.clearPendingVoiceTurn()
                 listener.stopListeningNow()
             }
@@ -180,9 +208,43 @@ class VoiceController internal constructor(
             VoicePhase.Idle,
             -> {
                 speaker.clearPendingVoiceTurn()
-                startWithPermissionCheck(if (_talkMode.value) ListenMode.TALK else ListenMode.TAP)
+                startWithPermissionCheck(activeMode())
             }
         }
+    }
+
+    /** Enters continuous bubble conversation mode (runs even while NovaAgent is in the background). */
+    fun startBubbleConversation() {
+        if (_bubbleConversation.value) {
+            if (_phase.value == VoicePhase.Speaking) bargeIn()
+            return
+        }
+        stopAll(clearPendingTurn = true, clearPendingPerm = true)
+        consecutiveEmptyTranscripts = 0
+        _bubbleConversation.value = true
+        startWithPermissionCheck(ListenMode.BUBBLE)
+    }
+
+    /** Exits bubble conversation mode and stops any active microphone capture or speech playback. */
+    fun endBubbleConversation() {
+        stopAll(clearPendingTurn = true, clearPendingPerm = true)
+    }
+
+    /** Re-opens the bubble mic when a turn settles without a spoken reply (no-op while speaking). */
+    fun onBubbleTurnSettled() {
+        if (!_bubbleConversation.value) return
+        if (_phase.value == VoicePhase.Speaking || speaker.ttsPlaying || speaker.speakJob?.isActive == true || speaker.pendingReplyJob?.isActive == true) return
+        if (_phase.value == VoicePhase.Listening && listener.activeListenMode == ListenMode.BUBBLE) return
+        speaker.clearPendingVoiceTurn()
+        thinkingTimeoutJob?.cancel()
+        thinkingTimeoutJob = null
+        listener.launchListen(ListenMode.BUBBLE, timeoutMs = BUBBLE_SILENCE_TIMEOUT_MS)
+    }
+
+    /** Opens the bubble mic when a confirm card appears mid-turn so the user can answer by voice. */
+    fun onBubbleCardShown() {
+        if (!_bubbleConversation.value || _phase.value != VoicePhase.Thinking) return
+        listener.launchListen(ListenMode.BUBBLE, timeoutMs = BUBBLE_SILENCE_TIMEOUT_MS)
     }
 
     /** Enters full-screen continuous Talk mode and starts listening immediately. */
@@ -227,8 +289,8 @@ class VoiceController internal constructor(
         speaker.stopSpeakingNow()
         speaker.clearPendingVoiceTurn()
         if (stopOnly) return
-        val mode = if (_talkMode.value) ListenMode.TALK else ListenMode.TAP
-        if (inForeground) startWithPermissionCheck(mode)
+        val mode = activeMode()
+        if (canRunVoice()) startWithPermissionCheck(mode)
     }
 
     fun onMicPermissionResult(granted: Boolean) {
@@ -237,13 +299,13 @@ class VoiceController internal constructor(
         if (!granted) {
             pendingResumeMode = null
             pendingPermGrantedAtMs = Long.MIN_VALUE
-            _talkMode.value = false
+            clearLoopModes()
             _message.value = "Microphone permission denied"
             _phase.value = VoicePhase.Idle
             return
         }
         if (mode != null) {
-            if (inForeground) {
+            if (inForeground || mode == ListenMode.BUBBLE) {
                 pendingPermGrantedAtMs = Long.MIN_VALUE
                 listener.launchListen(mode, timeoutMs = noSpeechTimeoutFor(mode))
             } else {
@@ -257,12 +319,14 @@ class VoiceController internal constructor(
 
     fun onAppBackground() {
         inForeground = false
+        if (_bubbleConversation.value) return
         val keepTalkForPerm = pendingPermMode == ListenMode.TALK || pendingResumeMode == ListenMode.TALK
         stopAll(clearPendingTurn = true, clearPendingPerm = false, clearTalkMode = !keepTalkForPerm)
     }
 
     fun onAppForeground() {
         inForeground = true
+        if (_bubbleConversation.value) return
         val mode = pendingResumeMode
         val fresh = isPendingGrantFresh()
         pendingResumeMode = null
@@ -280,8 +344,8 @@ class VoiceController internal constructor(
     }
 
     /** Reads [text] aloud in full without opening the microphone during playback; runs [onDone] when finished. */
-    fun readAloud(text: String, onDone: (() -> Unit)? = null) {
-        if (!inForeground) return
+    fun readAloud(text: String, allowBackground: Boolean = false, onDone: (() -> Unit)? = null) {
+        if (!canRunVoice() && !allowBackground) return
         val speakText = Markdown.speakable(text)
         if (speakText.isBlank()) {
             onDone?.invoke()
@@ -298,6 +362,7 @@ class VoiceController internal constructor(
             maxSeconds = Float.MAX_VALUE,
             allowBargeIn = false,
             openingOnly = false,
+            allowBackground = allowBackground,
         )
     }
 
@@ -305,6 +370,7 @@ class VoiceController internal constructor(
         ListenMode.TAP -> noSpeechTimeoutMs
         ListenMode.HOLD -> null
         ListenMode.TALK -> talkSilenceTimeoutMs
+        ListenMode.BUBBLE -> BUBBLE_SILENCE_TIMEOUT_MS
     }
 
     private fun startCollectingTurns(chatHost: VoiceChatHost) {
@@ -314,8 +380,8 @@ class VoiceController internal constructor(
                 val isTargetVoiceTurn = ev.fromVoice &&
                     speaker.pendingVoiceTurnId == ev.turnId &&
                     speaker.pendingReplyTurnId != ev.turnId &&
-                    (settings.voiceReply || _talkMode.value)
-                if (!isTargetVoiceTurn || !inForeground) return@collect
+                    (settings.voiceReply || isLooping())
+                if (!isTargetVoiceTurn || !canRunVoice()) return@collect
                 val flow = chatHost.speechFlowFor(ev.turnId) ?: return@collect
                 speaker.awaitAndSpeakReply(
                     turnId = ev.turnId,
@@ -346,10 +412,11 @@ class VoiceController internal constructor(
         thinkingTimeoutJob = scope.launch {
             delay(thinkingTimeoutMs)
             thinkingTimeoutJob = null
-            if (_phase.value == VoicePhase.Thinking && inForeground) {
-                val wasTalk = _talkMode.value
-                if (wasTalk) {
-                    listener.launchListen(ListenMode.TALK, timeoutMs = talkSilenceTimeoutMs)
+            if (_phase.value == VoicePhase.Thinking && canRunVoice()) {
+                val wasLoop = isLooping()
+                if (wasLoop) {
+                    val mode = activeLoopMode()
+                    listener.launchListen(mode, timeoutMs = noSpeechTimeoutFor(mode))
                 } else {
                     // Keep speaker.pendingVoiceTurnId (and speaker.pendingReplyJob) so a slow reply can still be spoken.
                     stopAll(clearPendingTurn = false, clearPendingPerm = false, clearTalkMode = true)
@@ -361,8 +428,9 @@ class VoiceController internal constructor(
     internal fun finishNonSpeakingTurn(isTalk: Boolean) {
         thinkingTimeoutJob?.cancel()
         thinkingTimeoutJob = null
-        if (isTalk && _talkMode.value && inForeground) {
-            listener.launchListen(ListenMode.TALK, timeoutMs = talkSilenceTimeoutMs, clearMessage = false)
+        if (isTalk && isLooping() && canRunVoice()) {
+            val mode = activeLoopMode()
+            listener.launchListen(mode, timeoutMs = noSpeechTimeoutFor(mode), clearMessage = false)
         } else {
             _phase.value = VoicePhase.Idle
         }
@@ -376,8 +444,8 @@ class VoiceController internal constructor(
         aecActive: Boolean,
         usedFallback: Boolean,
     ) {
-        if (sessionId != mySession || !inForeground) return
-        val isTalk = _talkMode.value
+        if (sessionId != mySession || !canRunVoice()) return
+        val isTalk = isLooping()
         val text = rawText.trim()
         if (text.isEmpty()) {
             _message.value = "Didn't catch that"
@@ -397,7 +465,7 @@ class VoiceController internal constructor(
         speaker.clearPendingVoiceTurn()
 
         val chatHost = host ?: run {
-            _talkMode.value = false
+            clearLoopModes()
             _phase.value = VoicePhase.Idle
             return
         }
@@ -502,8 +570,9 @@ class VoiceController internal constructor(
         }
         thinkingTimeoutJob?.cancel()
         thinkingTimeoutJob = null
-        if (!isReadingAloud && _talkMode.value && inForeground) {
-            listener.launchListen(ListenMode.TALK, timeoutMs = talkSilenceTimeoutMs)
+        if (!isReadingAloud && isLooping() && canRunVoice()) {
+            val mode = activeLoopMode()
+            listener.launchListen(mode, timeoutMs = noSpeechTimeoutFor(mode))
         } else if (!isReadingAloud && gotText && allowHandsFree && inForeground && host?.currentSettings()?.voiceHandsFree == true) {
             listener.launchListen(ListenMode.TAP, timeoutMs = handsFreeTimeoutMs)
         } else {
@@ -536,7 +605,7 @@ class VoiceController internal constructor(
         consecutiveEmptyTranscripts = 0
         thinkingTimeoutJob?.cancel()
         thinkingTimeoutJob = null
-        if (clearTalkMode) _talkMode.value = false
+        if (clearTalkMode) clearLoopModes()
         if (clearPendingTurn) speaker.clearPendingVoiceTurn()
         if (clearPendingPerm) {
             pendingPermMode = null
@@ -579,6 +648,7 @@ class VoiceController internal constructor(
         const val HANDS_FREE_TIMEOUT_MS = 6_000L
         const val NO_SPEECH_TIMEOUT_MS = 7_000L
         const val TALK_SILENCE_TIMEOUT_MS = 20_000L
+        const val BUBBLE_SILENCE_TIMEOUT_MS = 12_000L
         const val THINKING_TIMEOUT_MS = 120_000L
         const val MAX_EMPTY_TALK_TRANSCRIPTS = 3
         const val VOICE_PREVIEW_SAMPLE = "Here's how I'll sound. I'll pause between sentences, like this."

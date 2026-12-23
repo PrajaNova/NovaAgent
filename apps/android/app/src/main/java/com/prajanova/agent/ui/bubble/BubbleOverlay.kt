@@ -123,6 +123,7 @@ class BubbleOverlay(
     private var bubbleView: ComposeView? = null
 
     private var on = false
+    private var wakeShowing = false
     private var frontPkg: String? = null
     private var bubbleAdded = false
 
@@ -180,17 +181,32 @@ class BubbleOverlay(
     }
 
     override fun onHostResumed() {
+        wakeShowing = false
         frontPkg = context.packageName
         syncVisibility()
     }
 
+    @Suppress("DEPRECATION")
+    override fun showForWake() {
+        wakeShowing = true
+        bubbleParams.flags = bubbleParams.flags or WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
+        setBubbleOn(true)
+        showBubble()
+        if (bubbleAdded) {
+            bubbleView?.let { runCatching { windowManager.updateViewLayout(it, bubbleParams) } }
+        }
+    }
+
     fun hideByUser() {
+        wakeShowing = false
+        bubbleIfCreated()?.closeBubble()
         setBubbleOn(false)
         positioned = false
         syncVisibility()
     }
 
     override fun destroy() {
+        wakeShowing = false
         setBubbleOn(false)
         syncVisibility()
         scope.cancel()
@@ -203,6 +219,7 @@ class BubbleOverlay(
     }
 
     private fun shouldShow(): Boolean {
+        if (wakeShowing) return on
         val pkg = frontPkg ?: return false
         return on && pkg != context.packageName && !ScreenReader.denied(pkg)
     }
@@ -226,8 +243,11 @@ class BubbleOverlay(
         }
     }
 
+    @Suppress("DEPRECATION")
     private fun hideBubble() {
         endDrag()
+        wakeShowing = false
+        bubbleParams.flags = bubbleParams.flags and WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED.inv()
         if (bubbleAdded) {
             bubbleView?.let { runCatching { windowManager.removeViewImmediate(it) } }
             bubbleOwner.pause()

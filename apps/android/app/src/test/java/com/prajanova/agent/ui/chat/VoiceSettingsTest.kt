@@ -68,6 +68,8 @@ class VoiceSettingsTest {
         assertTrue(rows.any { it.id == VoiceModelId.VAD })
         assertTrue(rows.any { it.id == VoiceModelId.ASR_MOONSHINE_BASE_EN })
         assertTrue(rows.any { it.id == VoiceModelId.TTS_SUPERTONIC_EN })
+        val kws = rows.firstOrNull { it.id == VoiceModelId.KWS_EN }
+        assertTrue(kws != null && !kws.isDefault)
         assertTrue(rows.all { it.sizeLabel.isNotBlank() })
     }
 
@@ -119,9 +121,160 @@ class VoiceSettingsTest {
         val licenses = VoiceSettings.licenses(VoiceModels.all)
         assertTrue(licenses.any { it.name.contains("Moonshine", ignoreCase = true) && it.license == "MIT" })
         assertTrue(licenses.any { it.name.contains("Supertonic", ignoreCase = true) && it.license == "OpenRAIL-M" })
+        assertTrue(licenses.any { it.name.contains("KWS", ignoreCase = true) && it.license == "Apache-2.0" })
         assertTrue(licenses.any { it.name.contains("sherpa-onnx", ignoreCase = true) && it.license == "Apache-2.0" })
         assertFalse(licenses.any { it.name.contains("MediaPipe", ignoreCase = true) })
         assertFalse(licenses.any { it.name.contains("Piper", ignoreCase = true) })
         assertTrue(licenses.any { it.name.contains("Qwen3", ignoreCase = true) && it.license == "Apache-2.0" })
+    }
+
+    @Test
+    fun wakeDefaultsOffScreenOffOn() = runTest {
+        val repo = SettingsRepository(InMemoryPrefs())
+        val defaults = repo.settings.first()
+        assertFalse(defaults.wakeWord)
+        assertTrue(defaults.wakeScreenOff)
+    }
+
+    @Test
+    fun wakeSettingsRoundTrip() = runTest {
+        val repo = SettingsRepository(InMemoryPrefs())
+        repo.setWakeWord(true)
+        repo.setWakeScreenOff(false)
+        val updated = repo.settings.first()
+        assertTrue(updated.wakeWord)
+        assertFalse(updated.wakeScreenOff)
+
+        repo.setWakeWord(false)
+        repo.setWakeScreenOff(true)
+        val restored = repo.settings.first()
+        assertFalse(restored.wakeWord)
+        assertTrue(restored.wakeScreenOff)
+    }
+
+    @Test
+    fun wakeOnDownloadsModelThenStarts() = runTest {
+        val events = mutableListOf<String>()
+        val repo = SettingsRepository(InMemoryPrefs())
+        val controller = WakeToggleController(
+            hasMicPermission = { true },
+            requestMicPermission = { events += "askMic" },
+            hasOverlayPermission = { true },
+            requestOverlayPermission = { events += "askOverlay" },
+            isKwsReady = { false },
+            downloadKws = {
+                events += "download"
+                ModelState.Ready(File("/tmp/kws"))
+            },
+            saveWakeWord = {
+                events += "save:$it"
+                repo.setWakeWord(it)
+            },
+            startWakeService = { events += "start" },
+            stopWakeService = { events += "stop" },
+        )
+
+        assertTrue(controller.setEnabled(true))
+        assertEquals(listOf("download", "save:true", "start"), events)
+        assertTrue(repo.settings.first().wakeWord)
+    }
+
+    @Test
+    fun wakeOnWithoutPermissionStaysOff() = runTest {
+        val micEvents = mutableListOf<String>()
+        val repo = SettingsRepository(InMemoryPrefs())
+        val noMic = WakeToggleController(
+            hasMicPermission = { false },
+            requestMicPermission = { micEvents += "askMic" },
+            hasOverlayPermission = { true },
+            requestOverlayPermission = { micEvents += "askOverlay" },
+            isKwsReady = { false },
+            downloadKws = {
+                micEvents += "download"
+                ModelState.Ready(File("/tmp/kws"))
+            },
+            saveWakeWord = { repo.setWakeWord(it) },
+            startWakeService = { micEvents += "start" },
+            stopWakeService = { micEvents += "stop" },
+        )
+
+        assertFalse(noMic.setEnabled(true))
+        assertEquals(listOf("askMic"), micEvents)
+        assertFalse(repo.settings.first().wakeWord)
+
+        val overlayEvents = mutableListOf<String>()
+        val noOverlay = WakeToggleController(
+            hasMicPermission = { true },
+            requestMicPermission = { overlayEvents += "askMic" },
+            hasOverlayPermission = { false },
+            requestOverlayPermission = { overlayEvents += "askOverlay" },
+            isKwsReady = { false },
+            downloadKws = {
+                overlayEvents += "download"
+                ModelState.Ready(File("/tmp/kws"))
+            },
+            saveWakeWord = { repo.setWakeWord(it) },
+            startWakeService = { overlayEvents += "start" },
+            stopWakeService = { overlayEvents += "stop" },
+        )
+
+        assertFalse(noOverlay.setEnabled(true))
+        assertEquals(listOf("askOverlay"), overlayEvents)
+        assertFalse(repo.settings.first().wakeWord)
+    }
+
+    @Test
+    fun wakeDownloadFailureStaysOff() = runTest {
+        val events = mutableListOf<String>()
+        val repo = SettingsRepository(InMemoryPrefs())
+        val controller = WakeToggleController(
+            hasMicPermission = { true },
+            requestMicPermission = { events += "askMic" },
+            hasOverlayPermission = { true },
+            requestOverlayPermission = { events += "askOverlay" },
+            isKwsReady = { false },
+            downloadKws = {
+                events += "download"
+                ModelState.Failed("No internet connection.", retryable = true)
+            },
+            saveWakeWord = {
+                events += "save:$it"
+                repo.setWakeWord(it)
+            },
+            startWakeService = { events += "start" },
+            stopWakeService = { events += "stop" },
+        )
+
+        assertFalse(controller.setEnabled(true))
+        assertEquals(listOf("download"), events)
+        assertFalse(repo.settings.first().wakeWord)
+    }
+
+    @Test
+    fun wakeOffStopsService() = runTest {
+        val events = mutableListOf<String>()
+        val repo = SettingsRepository(InMemoryPrefs())
+        repo.setWakeWord(true)
+        val controller = WakeToggleController(
+            hasMicPermission = { true },
+            requestMicPermission = { events += "askMic" },
+            hasOverlayPermission = { true },
+            requestOverlayPermission = { events += "askOverlay" },
+            isKwsReady = { true },
+            downloadKws = {
+                events += "download"
+                ModelState.Ready(File("/tmp/kws"))
+            },
+            saveWakeWord = {
+                events += "save:$it"
+                repo.setWakeWord(it)
+            },
+            startWakeService = { events += "start" },
+            stopWakeService = { events += "stop" },
+        )
+
+        assertFalse(controller.setEnabled(false))
+        assertEquals(listOf("save:false", "stop"), events)
+        assertFalse(repo.settings.first().wakeWord)
     }
 }

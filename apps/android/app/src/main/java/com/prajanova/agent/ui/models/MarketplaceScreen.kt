@@ -81,6 +81,7 @@ import com.prajanova.agent.ui.design.NovaType
 import com.prajanova.agent.ui.settings.LlmInputField
 import com.prajanova.agent.voice.models.ModelState
 import com.prajanova.agent.voice.models.VoiceModelActions
+import com.prajanova.agent.voice.models.VoiceModelId
 import com.prajanova.agent.voice.models.VoiceModels
 import java.util.Locale
 import kotlinx.coroutines.flow.StateFlow
@@ -196,7 +197,7 @@ internal fun MarketplaceScreen(
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
 
-    val voiceCatalog = VoiceModels.all.filter { it.id !in VoiceModels.pack }
+    val voiceCatalog = VoiceModels.all.filter { it.id !in VoiceModels.pack && it.id != VoiceModelId.KWS_EN }
     val voiceStates = voiceCatalog.associate { spec ->
         val state by voiceModels.state(spec.id).collectAsState()
         spec.id to state

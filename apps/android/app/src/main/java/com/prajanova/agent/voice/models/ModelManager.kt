@@ -70,6 +70,7 @@ interface VoiceModelStore {
     fun state(id: VoiceModelId): StateFlow<ModelState>
     suspend fun ready(id: VoiceModelId): File?
     val pack: StateFlow<PackState> get() = MutableStateFlow(PackState.Missing)
+    suspend fun packState(): PackState = pack.value
 }
 
 /** Download/delete controls exposed to Settings UI. */
@@ -106,6 +107,11 @@ class ModelManager(
             ensureInitializedAsync()
             return _pack.asStateFlow()
         }
+
+    override suspend fun packState(): PackState {
+        awaitInitialized()
+        return _pack.value
+    }
 
     private val inFlight = ConcurrentHashMap<VoiceModelId, Deferred<Unit>>()
     private val locks = VoiceModelId.entries.associateWith { Mutex() }
@@ -486,7 +492,17 @@ class ModelManager(
         val marker = File(dir, VERIFIED_MARKER)
         if (!marker.isFile) return false
         val recorded = runCatching { marker.readText().trim() }.getOrNull() ?: return false
-        return recorded.equals(spec.sha256, ignoreCase = true)
+        if (!recorded.equals(spec.sha256, ignoreCase = true)) return false
+        if (spec.archive && spec.keep.isNotEmpty()) {
+            val relPaths = dir.walkTopDown()
+                .filter { it.isFile && it.name != VERIFIED_MARKER }
+                .map { it.relativeTo(dir).invariantSeparatorsPath }
+                .toList()
+            if (spec.keep.any { pattern -> relPaths.none { pattern.containsMatchIn(it) } }) {
+                return false
+            }
+        }
+        return true
     }
 
     companion object {

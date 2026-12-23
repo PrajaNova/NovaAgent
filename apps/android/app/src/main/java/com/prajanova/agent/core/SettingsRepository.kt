@@ -47,6 +47,8 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
         val voicePacing = stringPreferencesKey("voice_pacing")
         val voiceListenSensitivity = stringPreferencesKey("voice_listen_sensitivity")
         val voiceNoiseReduction = booleanPreferencesKey("voice_noise_reduction")
+        val wakeWord = booleanPreferencesKey("wake_word")
+        val wakeScreenOff = booleanPreferencesKey("wake_screen_off")
         val talkHintShown = booleanPreferencesKey("talk_hint_shown")
         val onboardingDone = booleanPreferencesKey("onboarding_done")
         // Legacy global brain keys: read only as a fallback for models with no per-model settings yet.
@@ -79,6 +81,8 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
             voicePacing = p[Keys.voicePacing] ?: "NATURAL",
             voiceListenSensitivity = p[Keys.voiceListenSensitivity] ?: "NORMAL",
             voiceNoiseReduction = p[Keys.voiceNoiseReduction] ?: true,
+            wakeWord = p[Keys.wakeWord] ?: false,
+            wakeScreenOff = p[Keys.wakeScreenOff] ?: true,
             talkHintShown = p[Keys.talkHintShown] ?: false,
             onboardingDone = p[Keys.onboardingDone] ?: false,
             hostedUrl = p[Keys.hostedUrl].orEmpty(),
@@ -118,6 +122,8 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
     suspend fun setVoicePacing(pacing: VoicePacing) { edit { it[Keys.voicePacing] = pacing.name } }
     suspend fun setVoiceListenSensitivity(s: ListenSensitivity) { edit { it[Keys.voiceListenSensitivity] = s.name } }
     suspend fun setVoiceNoiseReduction(enabled: Boolean) { edit { it[Keys.voiceNoiseReduction] = enabled } }
+    suspend fun setWakeWord(enabled: Boolean) { edit { it[Keys.wakeWord] = enabled } }
+    suspend fun setWakeScreenOff(enabled: Boolean) { edit { it[Keys.wakeScreenOff] = enabled } }
     /** Use [com.prajanova.agent.app.AppGraph.setBrainOptions]: a new context length or processor also needs a model reload. */
     suspend fun setBrainFor(id: String, o: LlmOptions) {
         requireValidModelId(id)

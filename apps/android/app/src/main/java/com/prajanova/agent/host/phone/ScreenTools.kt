@@ -10,6 +10,7 @@ internal fun needAccessibility() = PreparedStep.Unavailable(ToolTexts.NEED_ACCES
 /** Shows what is on the screen as a short numbered outline. The screen's text is untrusted. */
 object ReadScreen : AgentTool {
     override val spec = CoreHolder.spec("read_screen")
+    override val needsUnlocked = true
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
         if (!env.screen.enabled()) return needAccessibility()
@@ -29,6 +30,7 @@ object ReadScreen : AgentTool {
  */
 object UseApp : AgentTool {
     override val spec = CoreHolder.spec("use_app")
+    override val needsUnlocked = true
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
         if (!env.screen.enabled()) return needAccessibility()
@@ -45,6 +47,7 @@ object UseApp : AgentTool {
 /** The card for one risky tap during a [UseApp] task. It does nothing itself: the task taps after a yes. Never offered to the model. */
 object ScreenConfirm : AgentTool {
     override val spec = CoreHolder.spec("screen_confirm")
+    override val needsUnlocked = true
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep =
         PreparedStep.Ready(call.args.getValue("what")) { ToolTexts.APPROVED }

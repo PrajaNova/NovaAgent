@@ -14,6 +14,7 @@ fun findApp(name: String, apps: List<AppEntry>): AppEntry? =
 object OpenApp : AgentTool {
     override val spec = CoreHolder.spec("open_app")
     override val core = true
+    override val needsUnlocked = true
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
         val name = call.args.getValue("name")
