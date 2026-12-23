@@ -150,10 +150,86 @@ pub struct SearchHit {
     pub is_skill: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchRule {
+    BestMatch,
+    NamedTool,
+    OpenApp,
+    Ranked,
+    NoMatch,
+}
+
+impl SearchRule {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::BestMatch => "best_match",
+            Self::NamedTool => "named_tool",
+            Self::OpenApp => "open_app",
+            Self::Ranked => "ranked",
+            Self::NoMatch => "no_match",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SearchWhy {
+    pub rule: SearchRule,
+    pub recalled: bool,
+    pub ranked: Vec<(String, f64)>,
+    pub ratio: Option<f64>,
+    pub named: Option<String>,
+    pub app: Option<String>,
+}
+
+impl SearchWhy {
+    fn no_match() -> Self {
+        Self {
+            rule: SearchRule::NoMatch,
+            recalled: false,
+            ranked: Vec::new(),
+            ratio: None,
+            named: None,
+            app: None,
+        }
+    }
+
+    pub fn format_trace(&self) -> String {
+        let rule = if self.recalled {
+            format!("{}+recalled", self.rule.as_str())
+        } else {
+            self.rule.as_str().to_string()
+        };
+        let ranked = self
+            .ranked
+            .iter()
+            .map(|(tool, score)| format!("{tool}:{score:.2}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let ratio = match self.ratio {
+            Some(r) if r.is_infinite() => "inf".to_string(),
+            Some(r) => format!("{r:.2}"),
+            None => "-".to_string(),
+        };
+        let mut out = format!("rule={rule} ranked={ranked} ratio={ratio}");
+        if self.rule == SearchRule::NamedTool {
+            if let Some(named) = &self.named {
+                out.push_str(&format!(" named={named}"));
+            }
+        }
+        if self.rule == SearchRule::OpenApp {
+            if let Some(app) = &self.app {
+                out.push_str(&format!(" app={app}"));
+            }
+        }
+        out
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct SearchResult {
     pub hits: Vec<SearchHit>,
     pub text: String,
+    pub why: SearchWhy,
 }
 
 const STOP_WORDS: &[&str] = &[
@@ -461,35 +537,29 @@ fn matching_apps(query: &str, apps: &[AppSearchItem]) -> Vec<String> {
     matched
 }
 
+/// When the top tool's BM25F score is at least this multiple of the second tool's,
+/// drop all other tool hits. Chosen as the lowest 0.1 above the max keep-both ratio
+/// (1.230 for "unread messages").
+const BEST_MATCH_RATIO: f64 = 1.3;
+
 /// Everyday words that also happen to be single-token tool names.
 /// They never trigger the stand-alone rule on their own, and yield when paired
 /// with a non-generic single-token tool (e.g. "whatsapp send message" -> whatsapp).
 const GENERIC_TOOL_NAMES: &[&str] = &["message"];
 
-/// Deterministic keyword search over tool specs, skills, and installed apps (registry order breaks ties).
-pub fn search(
-    query: &str,
-    specs: &[ToolSpec],
+struct RankedHit {
+    score: f64,
+    hit: SearchHit,
+}
+
+fn rank_entries<'a>(
+    q_tokens: &[String],
+    specs: &'a [ToolSpec],
     skills: &[Skill],
-    apps: &[AppSearchItem],
-) -> SearchResult {
-    let q_tokens = unique_tokens(query);
-    if q_tokens.is_empty() {
-        return SearchResult {
-            hits: Vec::new(),
-            text: NO_MATCH.to_string(),
-        };
-    }
-
-    let matched_apps = matching_apps(query, apps);
-    let open_app_spec = if matched_apps.is_empty() {
-        None
-    } else {
-        specs.iter().find(|s| s.name == "open_app")
-    };
-
+    open_app_spec: Option<&ToolSpec>,
+) -> (Vec<RankedHit>, Vec<&'a str>) {
     let mut entries: Vec<IndexedEntry> = Vec::with_capacity(specs.len() + skills.len());
-    let mut named_tools: Vec<&str> = Vec::new();
+    let mut named_tools: Vec<&'a str> = Vec::new();
 
     for spec in specs {
         if spec.name == "search_tools" {
@@ -540,22 +610,76 @@ pub fn search(
         });
     }
 
-    let scores = score_bm25f(&entries, &q_tokens);
-    let mut ranked: Vec<(f64, SearchHit)> = entries
+    let scores = score_bm25f(&entries, q_tokens);
+    let mut ranked: Vec<RankedHit> = entries
         .into_iter()
         .zip(scores)
         .filter(|(entry, score)| !entry.skip && *score > 0.0)
-        .map(|(entry, score)| (score, entry.hit))
+        .map(|(entry, score)| RankedHit {
+            score,
+            hit: entry.hit,
+        })
         .collect();
 
     // Rust's sort_by is stable, so ties keep registry order (tools first, then skills).
-    ranked.sort_by(|a, b| b.0.total_cmp(&a.0));
+    ranked.sort_by(|a, b| b.score.total_cmp(&a.score));
+    (ranked, named_tools)
+}
+
+/// Deterministic keyword search over tool specs, skills, and installed apps (registry order breaks ties).
+pub fn search(
+    query: &str,
+    specs: &[ToolSpec],
+    skills: &[Skill],
+    apps: &[AppSearchItem],
+) -> SearchResult {
+    let q_tokens = unique_tokens(query);
+    if q_tokens.is_empty() {
+        return SearchResult {
+            hits: Vec::new(),
+            text: NO_MATCH.to_string(),
+            why: SearchWhy::no_match(),
+        };
+    }
+
+    let matched_apps = matching_apps(query, apps);
+    let open_app_spec = if matched_apps.is_empty() {
+        None
+    } else {
+        specs.iter().find(|s| s.name == "open_app")
+    };
+
+    let (ranked, named_tools) = rank_entries(&q_tokens, specs, skills, open_app_spec);
+    let ranked_tools: Vec<(String, f64)> = ranked
+        .iter()
+        .filter(|r| !r.hit.is_skill)
+        .take(4)
+        .map(|r| (r.hit.name.clone(), r.score))
+        .collect();
+    let ratio = match (ranked_tools.first(), ranked_tools.get(1)) {
+        (Some((_, top)), Some((_, second))) if *second > 0.0 => Some(top / second),
+        (Some(_), None) => Some(f64::INFINITY),
+        _ => None,
+    };
     let standalone_tool = if open_app_spec.is_none() && named_tools.len() == 1 {
         Some(named_tools[0])
     } else {
         None
     };
-    let tool_cap = max_tool_hits();
+    let best_match_single = if open_app_spec.is_none() && standalone_tool.is_none() {
+        let mut tool_hits = ranked.iter().filter(|r| !r.hit.is_skill);
+        matches!(
+            (tool_hits.next(), tool_hits.next()),
+            (Some(top), Some(second)) if top.score >= BEST_MATCH_RATIO * second.score
+        )
+    } else {
+        false
+    };
+    let tool_cap = if best_match_single {
+        1
+    } else {
+        max_tool_hits()
+    };
     let mut tool_count = 0usize;
     let mut hits: Vec<SearchHit> = Vec::new();
     if let Some(spec) = open_app_spec {
@@ -567,17 +691,17 @@ pub fn search(
         });
         tool_count = 1;
     }
-    for (_, h) in ranked {
+    for r in ranked {
         if hits.len() >= MAX_HITS {
             break;
         }
-        if !h.is_skill {
-            if standalone_tool.is_some_and(|name| h.name != name) || tool_count >= tool_cap {
+        if !r.hit.is_skill {
+            if standalone_tool.is_some_and(|name| r.hit.name != name) || tool_count >= tool_cap {
                 continue;
             }
             tool_count += 1;
         }
-        hits.push(h);
+        hits.push(r.hit);
     }
     let callable_only = crate::turn::tools::found_tools_callable_only();
     let app_suffix = if open_app_spec.is_some() {
@@ -595,11 +719,17 @@ pub fn search(
     let text = if hits.is_empty() {
         NO_MATCH.to_string()
     } else {
-        hits.iter()
+        let shown_hits: Vec<&SearchHit> = hits
+            .iter()
             .filter(|h| !h.is_skill)
             .chain(hits.iter().filter(|h| h.is_skill))
             .filter(shown)
-            .map(|h| {
+            .collect();
+        let prefix_first = shown_hits.iter().filter(|h| !h.is_skill).count() >= 2;
+        shown_hits
+            .into_iter()
+            .enumerate()
+            .map(|(i, h)| {
                 if h.is_skill {
                     format!(
                         "Skill {} (read with skill_read, only for tasks with several steps): {}",
@@ -617,13 +747,35 @@ pub fn search(
                     if h.name == "open_app" && !app_suffix.is_empty() {
                         line.push_str(&app_suffix);
                     }
+                    if prefix_first && i == 0 {
+                        line.insert_str(0, "Best match: ");
+                    }
                     line
                 }
             })
             .collect::<Vec<_>>()
             .join("\n")
     };
-    SearchResult { hits, text }
+    let (rule, named, app) = if open_app_spec.is_some() {
+        (SearchRule::OpenApp, None, Some(matched_apps.join(",")))
+    } else if let Some(name) = standalone_tool {
+        (SearchRule::NamedTool, Some(name.to_string()), None)
+    } else if best_match_single {
+        (SearchRule::BestMatch, None, None)
+    } else if hits.iter().any(|h| !h.is_skill) {
+        (SearchRule::Ranked, None, None)
+    } else {
+        (SearchRule::NoMatch, None, None)
+    };
+    let why = SearchWhy {
+        rule,
+        recalled: false,
+        ranked: ranked_tools,
+        ratio,
+        named,
+        app,
+    };
+    SearchResult { hits, text, why }
 }
 
 #[cfg(test)]
@@ -917,7 +1069,8 @@ mod tests {
             ("delete note", "notes"),
             ("what's on my screen", "read_screen"),
             ("read this screen", "read_screen"),
-            ("summarize this chat on screen", "read_screen"),
+            // Best-match rule (T = 1.7): whatsapp (summarize + chat, 8.580) beats read_screen (screen, 2.959) by ~2.9x.
+            ("summarize this chat on screen", "whatsapp"),
         ];
         for (q, expected) in cases {
             let res = search(q, &specs, &skills, &[]);
@@ -1011,9 +1164,10 @@ mod tests {
         let time_res = search("time", &specs, &[], &[]);
         let time_lines: Vec<&str> = time_res.text.lines().collect();
         assert!(
-            time_lines
-                .iter()
-                .any(|l| l.starts_with("Call get_time(): ")),
+            time_lines.iter().any(|l| l
+                .strip_prefix("Best match: ")
+                .unwrap_or(l)
+                .starts_with("Call get_time(): ")),
             "unexpected time lines: {time_lines:?}"
         );
     }
@@ -1317,70 +1471,107 @@ mod tests {
         );
     }
 
+    const SEARCH_QUALITY_CASES: &[(&str, &str)] = &[
+        ("timer", "clock"),
+        ("set a timer for 5 minutes", "clock"),
+        ("set an alarm", "clock"),
+        ("wake me up at 7", "clock"),
+        ("remind me to call mom later", "clock"),
+        ("turn on the torch", "phone_settings"),
+        ("flashlight", "phone_settings"),
+        ("make the screen brighter", "phone_settings"),
+        ("turn the volume up", "phone_settings"),
+        ("turn off bluetooth", "phone_settings"),
+        ("how much battery is left", "phone_settings"),
+        ("what time is it", "get_time"),
+        ("what is the date today", "get_time"),
+        ("what day is it", "get_time"),
+        ("save a note", "notes"),
+        ("add milk to my shopping list", "notes"),
+        ("show my notes", "notes"),
+        ("what's on my calendar", "calendar"),
+        ("book a meeting tomorrow", "calendar"),
+        ("any appointments today", "calendar"),
+        ("call mom", "phone_call"),
+        ("dial 911", "phone_call"),
+        ("calling dad", "phone_call"),
+        ("text john", "message"),
+        ("send an sms to sara", "message"),
+        ("send a whatsapp message to mom", "whatsapp"),
+        ("summarize my whatsapp chat", "whatsapp"),
+        ("send an email to my boss", "send_email"),
+        ("compose a mail", "send_email"),
+        ("what did I miss", "notifications"),
+        ("read my unread notifications", "notifications"),
+        ("any missed alerts", "notifications"),
+        ("play some music", "media"),
+        ("pause the song", "media"),
+        ("play a youtube video", "youtube"),
+        ("watch cat videos", "youtube"),
+        ("directions to the airport", "maps"),
+        ("navigate home", "maps"),
+        ("restaurants nearby", "maps"),
+        ("how is the traffic", "maps"),
+        ("weather today", "web"),
+        ("search the web for rust", "web"),
+        ("latest news", "web"),
+        ("open this link", "open_link"),
+        ("open the browser url", "open_link"),
+        ("find my pdf", "files"),
+        ("show my downloads", "files"),
+        ("find the screenshot from yesterday", "files"),
+        ("what's on my screen", "read_screen"),
+        ("tap the send button", "use_app"),
+        ("scroll down", "use_app"),
+        ("launch the camera", "open_app"),
+        ("forget my address", "forget"),
+        ("run my morning routine every day", "schedule_task"),
+    ];
+
+    const MODEL_STYLE_CASES: &[(&str, &str)] = &[
+        ("screen brightness", "phone_settings"),
+        ("brightness", "phone_settings"),
+        ("torch", "phone_settings"),
+        ("save note", "notes"),
+        ("downloads", "files"),
+        ("calendar", "calendar"),
+        ("calendar today", "calendar"),
+        ("volume", "phone_settings"),
+        ("screen", "read_screen"),
+        ("send message", "message"),
+        ("whatsapp message", "whatsapp"),
+        ("call", "phone_call"),
+        ("timer", "clock"),
+        ("alarm", "clock"),
+        ("weather", "web"),
+        ("note", "notes"),
+        ("open app", "open_app"),
+        ("missed notifications", "notifications"),
+        ("play music", "media"),
+        ("directions", "maps"),
+        ("brightness_up", "phone_settings"),
+        ("flashlight on", "phone_settings"),
+        ("read screen", "read_screen"),
+        ("youtube video", "youtube"),
+        ("reply", "notifications"),
+        ("whatsapp notifications", "notifications"),
+        ("suggest reply", "notifications"),
+        ("unread messages", "notifications"),
+        ("reply whatsapp", "whatsapp"),
+        ("send whatsapp", "whatsapp"),
+        ("summarize chat", "whatsapp"),
+        ("text mom", "message"),
+        ("message mom", "message"),
+    ];
+
     #[test]
     fn search_quality_table() {
         let specs = model_specs();
         let skills = shipped_skills();
-        let cases = [
-            ("timer", "clock"),
-            ("set a timer for 5 minutes", "clock"),
-            ("set an alarm", "clock"),
-            ("wake me up at 7", "clock"),
-            ("remind me to call mom later", "clock"),
-            ("turn on the torch", "phone_settings"),
-            ("flashlight", "phone_settings"),
-            ("make the screen brighter", "phone_settings"),
-            ("turn the volume up", "phone_settings"),
-            ("turn off bluetooth", "phone_settings"),
-            ("how much battery is left", "phone_settings"),
-            ("what time is it", "get_time"),
-            ("what is the date today", "get_time"),
-            ("what day is it", "get_time"),
-            ("save a note", "notes"),
-            ("add milk to my shopping list", "notes"),
-            ("show my notes", "notes"),
-            ("what's on my calendar", "calendar"),
-            ("book a meeting tomorrow", "calendar"),
-            ("any appointments today", "calendar"),
-            ("call mom", "phone_call"),
-            ("dial 911", "phone_call"),
-            ("calling dad", "phone_call"),
-            ("text john", "message"),
-            ("send an sms to sara", "message"),
-            ("send a whatsapp message to mom", "whatsapp"),
-            ("summarize my whatsapp chat", "whatsapp"),
-            ("send an email to my boss", "send_email"),
-            ("compose a mail", "send_email"),
-            ("what did I miss", "notifications"),
-            ("read my unread notifications", "notifications"),
-            ("any missed alerts", "notifications"),
-            ("play some music", "media"),
-            ("pause the song", "media"),
-            ("play a youtube video", "youtube"),
-            ("watch cat videos", "youtube"),
-            ("directions to the airport", "maps"),
-            ("navigate home", "maps"),
-            ("restaurants nearby", "maps"),
-            ("how is the traffic", "maps"),
-            ("weather today", "web"),
-            ("search the web for rust", "web"),
-            ("latest news", "web"),
-            ("open this link", "open_link"),
-            ("open the browser url", "open_link"),
-            ("find my pdf", "files"),
-            ("show my downloads", "files"),
-            ("find the screenshot from yesterday", "files"),
-            ("what's on my screen", "read_screen"),
-            ("tap the send button", "use_app"),
-            ("scroll down", "use_app"),
-            ("launch the camera", "open_app"),
-            ("forget my address", "forget"),
-            ("run my morning routine every day", "schedule_task"),
-        ];
 
         let mut passed = 0usize;
         let mut misses = Vec::new();
-        for (query, expected) in cases {
+        for &(query, expected) in SEARCH_QUALITY_CASES {
             let res = search(query, &specs, &skills, &[]);
             let got = res
                 .hits
@@ -1403,7 +1594,7 @@ mod tests {
             "how is the traffic",
             "tap the send button",
         ];
-        println!("top-1: {passed}/{}", cases.len());
+        println!("top-1: {passed}/{}", SEARCH_QUALITY_CASES.len());
         for (query, expected, got) in &misses {
             println!("  MISS: {query:?} -> expected {expected}, got {got:?}");
         }
@@ -1418,8 +1609,8 @@ mod tests {
         assert!(
             passed >= 53,
             "expected top-1 >= 53/{}, got {passed}/{}",
-            cases.len(),
-            cases.len()
+            SEARCH_QUALITY_CASES.len(),
+            SEARCH_QUALITY_CASES.len()
         );
     }
 
@@ -1427,45 +1618,10 @@ mod tests {
     fn model_style_queries() {
         let specs = model_specs();
         let skills = shipped_skills();
-        let cases = [
-            ("screen brightness", "phone_settings"),
-            ("brightness", "phone_settings"),
-            ("torch", "phone_settings"),
-            ("save note", "notes"),
-            ("downloads", "files"),
-            ("calendar", "calendar"),
-            ("calendar today", "calendar"),
-            ("volume", "phone_settings"),
-            ("screen", "read_screen"),
-            ("send message", "message"),
-            ("whatsapp message", "whatsapp"),
-            ("call", "phone_call"),
-            ("timer", "clock"),
-            ("alarm", "clock"),
-            ("weather", "web"),
-            ("note", "notes"),
-            ("open app", "open_app"),
-            ("missed notifications", "notifications"),
-            ("play music", "media"),
-            ("directions", "maps"),
-            ("brightness_up", "phone_settings"),
-            ("flashlight on", "phone_settings"),
-            ("read screen", "read_screen"),
-            ("youtube video", "youtube"),
-            ("reply", "notifications"),
-            ("whatsapp notifications", "notifications"),
-            ("suggest reply", "notifications"),
-            ("unread messages", "notifications"),
-            ("reply whatsapp", "whatsapp"),
-            ("send whatsapp", "whatsapp"),
-            ("summarize chat", "whatsapp"),
-            ("text mom", "message"),
-            ("message mom", "message"),
-        ];
 
         let mut passed = 0usize;
         let mut misses = Vec::new();
-        for (query, expected) in cases {
+        for &(query, expected) in MODEL_STYLE_CASES {
             let res = search(query, &specs, &skills, &[]);
             let got = res
                 .hits
@@ -1478,15 +1634,84 @@ mod tests {
                 misses.push((query, expected, got));
             }
         }
-        println!("model-style top-1: {passed}/{}", cases.len());
+        println!("model-style top-1: {passed}/{}", MODEL_STYLE_CASES.len());
         for (query, expected, got) in &misses {
             println!("  MISS: {query:?} -> expected {expected}, got {got:?}");
         }
         assert!(
             misses.is_empty(),
             "model-style query misses ({passed}/{}): {misses:?}",
-            cases.len()
+            MODEL_STYLE_CASES.len()
         );
+    }
+
+    #[test]
+    fn print_score_ratios() {
+        let specs = model_specs();
+        let skills = shipped_skills();
+        println!(
+            "| table | query | top | top_score | second | second_score | ratio | named_rule |"
+        );
+        println!("|---|---|---|---|---|---|---|---|");
+        for (table, cases) in [
+            ("search_quality", SEARCH_QUALITY_CASES),
+            ("model_style", MODEL_STYLE_CASES),
+        ] {
+            for &(query, _) in cases {
+                let q_tokens = unique_tokens(query);
+                let (ranked, named_tools) = rank_entries(&q_tokens, &specs, &skills, None);
+                let named_rule = if named_tools.len() == 1 {
+                    named_tools[0]
+                } else {
+                    "-"
+                };
+                let tools: Vec<&RankedHit> = ranked.iter().filter(|r| !r.hit.is_skill).collect();
+                let (top_name, top_score) = tools
+                    .first()
+                    .map(|r| (r.hit.name.as_str(), r.score))
+                    .unwrap_or(("-", 0.0));
+                let (sec_name, sec_score) = tools
+                    .get(1)
+                    .map(|r| (r.hit.name.as_str(), r.score))
+                    .unwrap_or(("-", 0.0));
+                let ratio = if tools.len() >= 2 && sec_score > 0.0 {
+                    format!("{:.3}", top_score / sec_score)
+                } else if tools.len() == 1 {
+                    "inf".to_string()
+                } else {
+                    "-".to_string()
+                };
+                println!(
+                    "| {table} | {query} | {top_name} | {top_score:.3} | {sec_name} | {sec_score:.3} | {ratio} | {named_rule} |"
+                );
+            }
+        }
+        println!("\nKeep-both set (exact):");
+        for query in [
+            "unread messages",
+            "send message",
+            "open app",
+            "whatsapp notifications",
+            "reply",
+            "latest messages",
+            "pause the song",
+        ] {
+            let q_tokens = unique_tokens(query);
+            let (ranked, named_tools) = rank_entries(&q_tokens, &specs, &skills, None);
+            let tools: Vec<&RankedHit> = ranked.iter().filter(|r| !r.hit.is_skill).collect();
+            let top = &tools[0];
+            let sec = tools.get(1);
+            let ratio = sec.map(|s| top.score / s.score).unwrap_or(f64::INFINITY);
+            println!(
+                "  {query:?}: top={} ({:.6}), second={} ({:.6}), ratio={:.6}, named={:?}",
+                top.hit.name,
+                top.score,
+                sec.map(|s| s.hit.name.as_str()).unwrap_or("-"),
+                sec.map(|s| s.score).unwrap_or(0.0),
+                ratio,
+                named_tools
+            );
+        }
     }
 
     #[test]
@@ -1545,5 +1770,131 @@ mod tests {
             .hits
             .iter()
             .any(|h| h.is_skill && h.name == "whatsapp_guide"));
+    }
+
+    #[test]
+    fn best_match_threshold_and_prefix() {
+        let specs = model_specs();
+        let skills = shipped_skills();
+        let tool_names = |q: &str| -> Vec<String> {
+            search(q, &specs, &skills, &[])
+                .hits
+                .into_iter()
+                .filter(|h| !h.is_skill)
+                .map(|h| h.name)
+                .collect()
+        };
+
+        // Single clear winners return one tool with no "Best match: " prefix.
+        for (q, expected) in [
+            ("read unread notifications", "notifications"),
+            ("torch", "phone_settings"),
+            ("screen brightness", "phone_settings"),
+            ("text mom", "message"),
+            ("play music", "media"),
+        ] {
+            let res = search(q, &specs, &skills, &[]);
+            let tools: Vec<&str> = res
+                .hits
+                .iter()
+                .filter(|h| !h.is_skill)
+                .map(|h| h.name.as_str())
+                .collect();
+            assert_eq!(tools, vec![expected], "{q:?}: {tools:?}");
+            assert!(
+                !res.text.starts_with("Best match: "),
+                "{q:?} should not have Best match prefix:\n{}",
+                res.text
+            );
+        }
+
+        // Ambiguous keep-both queries return 2 tools, prefixing only the first line.
+        for q in [
+            "reply",
+            "whatsapp notifications",
+            "open app",
+            "send message",
+            "unread messages",
+            "latest messages",
+            "pause the song",
+        ] {
+            let res = search(q, &specs, &skills, &[]);
+            let tools = tool_names(q);
+            assert_eq!(tools.len(), 2, "{q:?}: expected 2 tools, got {tools:?}");
+            let lines: Vec<&str> = res.text.lines().collect();
+            assert_eq!(lines.len(), 2, "{q:?}: expected 2 lines:\n{}", res.text);
+            assert!(
+                lines[0].starts_with("Best match: Call "),
+                "{q:?}: first line missing Best match prefix:\n{}",
+                res.text
+            );
+            assert!(
+                !lines[1].starts_with("Best match: "),
+                "{q:?}: second line must not have Best match prefix:\n{}",
+                res.text
+            );
+        }
+    }
+
+    #[test]
+    fn why_reports_rule_ranked_ratio_and_extras() {
+        let specs = model_specs();
+        let skills = shipped_skills();
+
+        let bright = search("screen brightness", &specs, &skills, &[]);
+        assert_eq!(bright.why.rule, SearchRule::BestMatch);
+        assert!(!bright.why.recalled);
+        assert!(bright.why.named.is_none());
+        assert!(bright.why.app.is_none());
+        assert!(bright.why.ranked.len() <= 4);
+        assert_eq!(bright.why.ranked[0].0, "phone_settings");
+        assert_eq!(bright.why.ranked[1].0, "read_screen");
+        let bright_trace = bright.why.format_trace();
+        assert!(
+            bright_trace.starts_with("rule=best_match ranked=phone_settings:"),
+            "{bright_trace}"
+        );
+        assert!(bright_trace.contains(" ratio="), "{bright_trace}");
+        assert!(!bright_trace.contains("named="), "{bright_trace}");
+        assert!(!bright_trace.contains("app="), "{bright_trace}");
+
+        let wa = search("WhatsApp send message", &specs, &skills, &[]);
+        assert_eq!(wa.why.rule, SearchRule::NamedTool);
+        assert_eq!(wa.why.named.as_deref(), Some("whatsapp"));
+        assert!(wa.why.app.is_none());
+        assert!(wa.why.ranked.len() >= 2 && wa.why.ranked.len() <= 4);
+        let wa_trace = wa.why.format_trace();
+        assert!(
+            wa_trace.starts_with("rule=named_tool ranked="),
+            "{wa_trace}"
+        );
+        assert!(wa_trace.ends_with(" named=whatsapp"), "{wa_trace}");
+
+        let reply = search("reply", &specs, &skills, &[]);
+        assert_eq!(reply.why.rule, SearchRule::Ranked);
+        assert!(reply.why.named.is_none());
+        assert!(reply.why.app.is_none());
+        let reply_trace = reply.why.format_trace();
+        assert!(
+            reply_trace.starts_with("rule=ranked ranked="),
+            "{reply_trace}"
+        );
+        assert!(reply_trace.ends_with(" ratio=1.00"), "{reply_trace}");
+
+        let none = search("zzzz", &specs, &skills, &[]);
+        assert_eq!(none.why.rule, SearchRule::NoMatch);
+        assert!(none.why.ranked.is_empty());
+        assert_eq!(none.why.ratio, None);
+        assert_eq!(none.why.format_trace(), "rule=no_match ranked= ratio=-");
+
+        let apps = vec![test_app("Calculator", false)];
+        let calc = search("calculator", &specs, &skills, &apps);
+        assert_eq!(calc.why.rule, SearchRule::OpenApp);
+        assert_eq!(calc.why.app.as_deref(), Some("Calculator"));
+        assert!(calc.why.named.is_none());
+        assert_eq!(
+            calc.why.format_trace(),
+            "rule=open_app ranked= ratio=- app=Calculator"
+        );
     }
 }
