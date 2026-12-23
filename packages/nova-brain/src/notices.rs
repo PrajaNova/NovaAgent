@@ -51,7 +51,11 @@ pub fn summary(items: &[NoticeItem]) -> String {
             }
         })
         .collect();
-    let mut out = format!("{} new notifications:", items.len());
+    let mut out = if items.len() == 1 {
+        "1 new notification:".to_string()
+    } else {
+        format!("{} new notifications:", items.len())
+    };
     if groups.len() > MAX_APP_LINES {
         let keep = MAX_APP_LINES - 1;
         for l in &lines[..keep] {
@@ -73,13 +77,17 @@ pub fn summary(items: &[NoticeItem]) -> String {
 /// Context for writing reply options to the chat of notification `target_id`.
 pub fn suggest_context(items: &[NoticeItem], target_id: u32) -> Option<String> {
     let target = items.iter().find(|i| i.id == target_id)?;
-    let mut texts: Vec<&str> = items
+    let chat: Vec<&NoticeItem> = items
         .iter()
         .filter(|i| i.app == target.app && i.title == target.title)
-        .take(CHAT_TEXTS)
-        .map(|i| i.text.as_str())
         .collect();
-    texts.reverse();
+    let mut picked: Vec<&NoticeItem> = chat.iter().copied().take(CHAT_TEXTS).collect();
+    if !picked.iter().any(|i| i.id == target.id) {
+        picked.truncate(CHAT_TEXTS - 1);
+        picked.push(target);
+    }
+    // items are newest first, so reversing prints oldest first
+    let texts: Vec<&str> = picked.iter().rev().map(|i| i.text.as_str()).collect();
     let mut out = format!(
         "Chat: {} ({}), reply id {}",
         target.title, target.app, target.id
@@ -144,15 +152,16 @@ mod tests {
 
     #[test]
     fn summary_caps_at_five_lines() {
-        let items: Vec<NoticeItem> = (1..=7)
+        let mut items: Vec<NoticeItem> = (1..=7)
             .map(|i| n(i, &format!("App{i}"), "t", "x", false))
             .collect();
+        items.push(n(8, "App6", "t", "x", false));
         let s = summary(&items);
         let lines: Vec<&str> = s.lines().collect();
         assert_eq!(lines.len(), 6);
-        assert_eq!(lines[0], "7 new notifications:");
+        assert_eq!(lines[0], "8 new notifications:");
         assert_eq!(lines[4], "App4 1");
-        assert_eq!(lines[5], "3 more from 3 other apps");
+        assert_eq!(lines[5], "4 more from 3 other apps");
     }
 
     #[test]
@@ -179,6 +188,26 @@ mod tests {
         assert_eq!(
             suggest_context(&items, 12).unwrap(),
             "Chat: Mom (WhatsApp), reply id 12\n- are you free?\n- call me when free\nWrite 3 short replies the user could send, numbered 1 to 3, each under 12 words. Do not send anything."
+        );
+    }
+
+    #[test]
+    fn summary_single_notification() {
+        assert_eq!(
+            summary(&[n(1, "Gmail", "x", "y", false)]),
+            "1 new notification:\nGmail 1"
+        );
+    }
+
+    #[test]
+    fn suggest_context_keeps_old_target() {
+        let items: Vec<NoticeItem> = (1..=7)
+            .map(|i| n(i, "WhatsApp", "Mom", &format!("m{i}"), true))
+            .collect();
+        let s = suggest_context(&items, 7).unwrap();
+        assert_eq!(
+            s,
+            "Chat: Mom (WhatsApp), reply id 7\n- m7\n- m4\n- m3\n- m2\n- m1\nWrite 3 short replies the user could send, numbered 1 to 3, each under 12 words. Do not send anything."
         );
     }
 
