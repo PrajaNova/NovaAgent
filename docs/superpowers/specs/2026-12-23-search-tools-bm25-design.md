@@ -1,0 +1,107 @@
+# search_tools: stopwords, BM25 and better stemming
+
+Owner decision 2026-12-23: improve the keyword search first and keep the result text as it is (format A). JSON results, usage learning and embeddings are later steps, each measured on its own.
+
+## Problem
+
+`search_tools::search` scores +10 for every query word found in a tool's name, keywords or description, +2 more for a name/keyword hit, and breaks ties by registry order.
+
+- No stopwords: "set an alarm" returns `open_app` second only because its description says "open an app".
+- Every word counts the same: `torch` (one tool) weighs as much as `reply` (several).
+- `stem` only drops a trailing `s`: "calling", "played", "reminded", "batteries" miss.
+
+## Design
+
+All in `packages/nova-brain/src/search_tools.rs`. Output text, `SearchHit`, `MAX_HITS`, `MAX_TOOL_HITS`, the app matching, the skill/tool line rules and `put_recalled_first` stay as they are. Only the ranking changes.
+
+### Stopwords
+`STOP_WORDS`, removed from the query and from the indexed text of tools and skills:
+`a an the to for of in on off at by my me i you your please can could would will is are be it this that with and or from up down about some any what how do does`.
+Never in the list: `call`, `time`, `back`, `play`, `open`, `send`, `set`, `turn`. `APP_STOP_WORDS` is separate and unchanged.
+A query left with no tokens returns `NO_MATCH`.
+
+### Stemming
+`stem` becomes a small suffix stripper, the same for query and index, never leaving fewer than 3 letters:
+1. `ies` → `y` (batteries → battery)
+2. `ing` → "" (calling → call)
+3. `ed` → "" (reminded → remind)
+4. `es` → "" only after s, x, z, ch, sh (boxes → box)
+5. `s` → "" not after `ss` (timers → timer, address stays)
+6. after 2–3, a doubled final consonant becomes one (stopped → stop, playing → play)
+
+Words never stemmed: `news`, `bus`, `this`, `morning`, `evening`, `during`. Hyphenated words are also indexed joined (`wi-fi` → `wifi` as well as `wi`, `fi`).
+
+### BM25F scoring
+Each tool and each skill is one entry with two fields:
+- **name**: tool name tokens + its `KEYWORDS` (skill: id + name), weight 3
+- **desc**: description tokens, weight 1
+
+For each entry, per query token t: `tf = 3·tf_name + 1·tf_desc`, entry length `len = 3·len_name + len_desc`.
+`score = Σ IDF(t) · tf·(k1+1) / (tf + k1·(1 − b + b·len/avg_len))`, `IDF(t) = ln(1 + (N − n_t + 0.5)/(n_t + 0.5))`, `k1 = 1.2`, `b = 0.75`, N = entries (tools except `search_tools`, plus skills), n_t = entries containing t in either field.
+Computed inside `search` from the specs and skills it is given (about 42 short entries: no cache). Score is `f64`; an entry scores only when > 0. Ties keep registry order (stable sort).
+
+## Checks
+1. `search_quality_table` test: the queries below → expected first tool hit. It prints "top-1: X/Y" and lists misses. Run it on the old scorer first and write the baseline number into this file, then on the new one. The new score must be higher and have no new miss.
+2. All existing tests in `search_tools.rs` pass. A test may change only when its expectation was the old noise (say which, and why, in the commit).
+3. `cargo fmt`, `cargo clippy --workspace -- -D warnings`, `cargo test --workspace` pass.
+4. Round-2 gate (`round2_quality.rs`) where a model file is available: no drop. Then phone: silent requests only at night.
+
+### Query table (query → first tool)
+| query | tool |
+|---|---|
+| timer | clock |
+| set a timer for 5 minutes | clock |
+| set an alarm | clock |
+| wake me up at 7 | clock |
+| remind me to call mom later | clock |
+| turn on the torch | phone_settings |
+| flashlight | phone_settings |
+| make the screen brighter | phone_settings |
+| turn the volume up | phone_settings |
+| turn off bluetooth | phone_settings |
+| how much battery is left | phone_settings |
+| what time is it | get_time |
+| what is the date today | get_time |
+| what day is it | get_time |
+| save a note | notes |
+| add milk to my shopping list | notes |
+| show my notes | notes |
+| what's on my calendar | calendar |
+| book a meeting tomorrow | calendar |
+| any appointments today | calendar |
+| call mom | phone_call |
+| dial 911 | phone_call |
+| calling dad | phone_call |
+| text john | message |
+| send an sms to sara | message |
+| send a whatsapp message to mom | whatsapp |
+| summarize my whatsapp chat | whatsapp |
+| send an email to my boss | send_email |
+| compose a mail | send_email |
+| what did I miss | notifications |
+| read my unread notifications | notifications |
+| any missed alerts | notifications |
+| play some music | media |
+| pause the song | media |
+| play a youtube video | youtube |
+| watch cat videos | youtube |
+| directions to the airport | maps |
+| navigate home | maps |
+| restaurants nearby | maps |
+| how is the traffic | maps |
+| weather today | web |
+| search the web for rust | web |
+| latest news | web |
+| open this link | open_link |
+| open the browser url | open_link |
+| find my pdf | files |
+| show my downloads | files |
+| find the screenshot from yesterday | files |
+| what's on my screen | read_screen |
+| tap the send button | use_app |
+| scroll down | use_app |
+| launch the camera | open_app |
+| forget my address | forget |
+| run my morning routine every day | schedule_task |
+
+Baseline (old scorer): _filled in by Task 1_. New scorer: _filled in by Task 3_.
