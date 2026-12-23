@@ -34,63 +34,58 @@ import com.prajanova.agent.core.ScheduledTask
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/** Runs one due [ScheduledTask] and shows the answer, or why there is none, as a notification. */
+/** Runs one fired rule ([ScheduledTask]) through [RuleRunner] and saves how it went. */
 class TaskWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         val scheduler = AppGraph.taskScheduler
         scheduler.armAll() // the next run first, so a failure below can't end the schedule
         val task = scheduler.get(inputData.getLong(KEY_ID, 0)) ?: return Result.success() // deleted meanwhile
-        val text = try {
-            withTimeoutOrNull(TIMEOUT_MS) {
-                runUnattended(
-                    AppGraph.unattendedBrain,
-                    AppGraph.toolExecutor,
-                    task.request,
-                    LocalDateTime.now(),
-                    route = { req ->
-                        CoreHolder.searchTools(
-                            req,
-                            AppGraph.toolRegistry.specs,
-                            AppGraph.skills.skills,
-                        )
-                    },
-                )
-            } ?: TOO_SLOW
+        val noticeId = inputData.getInt(KEY_NOTICE, -1).takeIf { it >= 0 }
+        val poster = AndroidRulePoster(applicationContext)
+        // One time for the run: an "ask me first" button made now goes stale once a later run is recorded.
+        val startMs = System.currentTimeMillis()
+        val runner = RuleRunner(
+            tools = AppGraph.toolExecutor,
+            notices = AppGraph.notices,
+            brain = AppGraph.unattendedBrain,
+            isLocked = { AppGraph.isKeyguardLocked(applicationContext) },
+            post = poster,
+            nowMs = { startMs },
+            agent = ::agentAnswer,
+        )
+        val result = try {
+            withTimeoutOrNull(TIMEOUT_MS) { runner.run(task, noticeId, LocalDateTime.now()) }
+                ?: RunResult.Failed("took too long").also { poster.failed(task, it.why) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w("NovaTask", "Scheduled task failed", e)
-            FAILED
+            Log.w("NovaTask", "Rule failed", e)
+            RunResult.Failed("something went wrong").also { poster.failed(task, it.why) }
         }
-        notify(task, text)
+        scheduler.recordRun(task.id, result.record, atMs = startMs)
         return Result.success()
     }
 
-    private fun notify(task: ScheduledTask, text: String) {
-        val nm = applicationContext.getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(NotificationChannel(CHANNEL_ID, "Scheduled tasks", NotificationManager.IMPORTANCE_DEFAULT))
-        val open = PendingIntent.getActivity(
-            applicationContext,
-            0,
-            Intent(applicationContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    /** Today's read-only unattended run, as the answer text (failures are texts too). */
+    private suspend fun agentAnswer(request: String): String = try {
+        runUnattended(
+            AppGraph.unattendedBrain,
+            AppGraph.toolExecutor,
+            request,
+            LocalDateTime.now(),
+            route = { req -> CoreHolder.searchTools(req, AppGraph.toolRegistry.specs, AppGraph.skills.skills) },
         )
-        nm.notify(
-            "task",
-            task.id.toInt(),
-            NotificationCompat.Builder(applicationContext, CHANNEL_ID)
-                .setSmallIcon(R.drawable.ic_notification)
-                .setContentTitle(task.request)
-                .setContentText(text)
-                .setStyle(NotificationCompat.BigTextStyle().bigText(text))
-                .setContentIntent(open)
-                .setAutoCancel(true)
-                .build(),
-        )
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.w("NovaTask", "Scheduled task failed", e)
+        FAILED
     }
 
     companion object {
         const val KEY_ID = "id"
+        /** The notification id (`NoticeStore`) of the message that fired a message rule. */
+        const val KEY_NOTICE = "notice"
         const val CHANNEL_ID = "scheduled_tasks"
         const val TOO_SLOW = "This took too long, so I stopped. Open NovaAgent and ask me again."
         const val NO_SEARCH = "The web search found nothing this time. Check the internet connection, or ask me again in NovaAgent."

@@ -328,7 +328,7 @@ object AppGraph {
     /** True when the "Hey Nova" wake-word setting is turned on. */
     fun wakeEnabled(): Boolean = latestSettings.value.wakeWord
 
-    private fun isKeyguardLocked(context: android.content.Context): Boolean =
+    fun isKeyguardLocked(context: android.content.Context): Boolean =
         context.getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked == true
 
     /** True when NovaAgent is visibly in front and the keyguard is not locked. */
