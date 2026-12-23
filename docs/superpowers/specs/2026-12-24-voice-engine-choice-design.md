@@ -28,6 +28,12 @@ The owner wants to compare, and to keep using voice with every model. A model wi
 - The engine is chosen once per listen and once per reply, from the setting and a cached "active model has its own voice" flag: no disk or DataStore read on the audio path.
 - Supertonic is warmed up only when the voice pack is the engine in use.
 
+## The model loads to match the input (owner, 2026-12-24: "native turns on the model with audio; if not, the model is text only")
+- When the voice engine is the model's own voice, the model loads with its projector (audio in, speech out, pictures).
+- When the voice engine is the voice pack, the model loads text only, without the projector (about 0.5 GB less memory, and a faster load). Its input is text only.
+- A picture on a text-only load reloads the model with its projector for that turn, and it stays loaded so until the route or model changes. This costs one reload and keeps photos working.
+- A change of route reloads the model at the next turn, never in the middle of one.
+
 ## Approaches
 1. **A router that picks per turn between two engine pairs (chosen):** small, keeps today's VoiceEngines and the turn path, and restores the old engines from git history.
 2. Two VoiceControllers, one per engine: duplicate state for the bubble and the chat, so no.

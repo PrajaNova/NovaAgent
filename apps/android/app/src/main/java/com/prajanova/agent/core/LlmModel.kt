@@ -33,11 +33,13 @@ data class LlmModel(
     val parameterCount: Long? = null,
     /** The projector that lets the model hear, see and speak; saved as `mmproj.gguf` in the model's folder. */
     val projector: ModelFile? = null,
+    /** Hears and speaks itself through its projector (LFM3-Omni); a vision-only projector doesn't. */
+    val nativeVoice: Boolean = false,
 )
 
 /** Bytes to download: the model plus its projector; null while the model's size is unknown. */
-/** LFM3 Omni hears and speaks through its projector; other models are typed chat only. */
-val LlmModel.hearsAndSpeaks: Boolean get() = projector != null
+/** The model hears and speaks itself ([LlmModel.nativeVoice]); otherwise voice uses the voice pack. */
+val LlmModel.hearsAndSpeaks: Boolean get() = nativeVoice
 
 val LlmModel.downloadBytes: Long?
     get() = sizeBytes?.let { it + (projector?.sizeBytes ?: 0L) }
@@ -67,6 +69,7 @@ object BuiltInModels {
         summary = "Listens, talks, reads pictures and calls tools, all on the phone.",
         vision = true,
         tools = true,
+        nativeVoice = true,
         projector = ModelFile(
             url = "https://huggingface.co/LiquidAI/LFM3-Omni-2B-GGUF/resolve/" +
                 "d508b88f08a5b4286f2d2805a6a8d69a0ff44c72/mmproj-LFM3-Omni-2B-Q8_0.gguf",

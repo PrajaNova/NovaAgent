@@ -19,6 +19,12 @@ data class LauncherSettings(
     val voiceHandsFree: Boolean = false,
     /** LFM3-Omni's voice: one of [VOICES]. */
     val voiceName: String = DEFAULT_VOICE,
+    /** [com.prajanova.agent.voice.VoiceEngineChoice] name: the model's own voice or the voice pack. Unknown -> AUTO. */
+    val voiceEngine: String = "AUTO",
+    /** Supertonic's voice (voice pack). */
+    val voiceSpeakerId: Int = 0,
+    /** Supertonic's speed (voice pack). */
+    val voiceSpeed: Float = 1.0f,
     /** [com.prajanova.agent.ui.settings.VoicePacing] name: silence between spoken sentences. Unknown -> NATURAL. */
     val voicePacing: String = "NATURAL",
     /** [com.prajanova.agent.ui.settings.ListenSensitivity] name: how long a pause ends the turn. Unknown -> NORMAL. */

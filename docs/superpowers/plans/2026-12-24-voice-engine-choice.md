@@ -37,6 +37,11 @@
 - Tests: `nativeRouteNeverLoadsPack`, `packRouteTranscribesWithMoonshineAndSendsNoAudio`, `switchingToNativeReleasesPack`, `packMissingSaysDownload`.
 - Commit: `Voice: voice pack engines back behind the route`.
 
+### Task 2b: Text-only load on the pack route
+- nova-brain `ModelSlot::set_media_wanted(bool)`: when false, `run_load` loads no projector; a request with images while it's false loads (or reloads) with the projector; a change applies at the next lease (no reload mid-turn). FFI + Kotlin `ModelSlot.setMediaWanted`; AppGraph sets it from the route (cached flag).
+- Tests (Rust, runtime-fake): `pack_route_loads_text_only`, `image_on_text_only_load_reloads_with_projector`, `media_wanted_change_applies_at_next_lease`.
+- Commit: `Brain: text-only load when the voice pack is the engine`.
+
 ### Task 3: UI
 - Voice settings: Voice engine (Auto / Voice pack), the pack download row and Supertonic voice/speed when the pack can be used, Omni voice when native.
 - Chat mic/chip and bubble: voice is ready when route is NATIVE, or PACK with the pack downloaded; chip text by reason.
