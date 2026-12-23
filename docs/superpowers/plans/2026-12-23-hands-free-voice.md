@@ -197,14 +197,25 @@ The phone check on 2026-12-23 showed that once NovaAgent is in the background, A
   - `VoiceModelId.KWS_EN`, which is not in `VoiceModels.pack`.
   - `class SherpaKeywordEngine(modelDir: File, keywordsFile: File, threshold: Float = 0.25f, score: Float = 1.5f) : KeywordEngine`
 
-**Model entry:**
-- `url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2"`, `archive = true`, `license = "Apache-2.0"`.
-- `keep`: the `encoder*int8.onnx`, `decoder*.onnx` and `joiner*int8.onnx` files at chunk-16 left-64 (check the names in the archive), plus `tokens.txt`.
-- `sha256`: compute it from the downloaded archive (`shasum -a 256`) and pin it. `approxBytes = 17_626_723L` (the archive size).
+**Model entry** (checked on 2026-12-23 by downloading the archive):
+- `url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2"`
+- `sha256 = "f170013b4716e41b62b9bfd809687c207cef798ef9bc6534d524e17af9b6561a"`
+- `archive = true`, `license = "Apache-2.0"`, `approxBytes = 17_626_723L`
+- `keep`, the runtime files only, about 5.2 MB on disk:
+  - `encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx`
+  - `decoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx`
+  - `joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx`
+  - `tokens.txt`
 
-**Keyword:**
-- The `keywords.txt` line is the BPE tokens for "HEY NOVA", with `:1.5 #0.25 @HEY_NOVA`.
-- Generate it once on the Mac with sherpa-onnx's `text2token` against the model's `bpe.model`, and commit only the resulting line. `bpe.model` is not shipped.
+  The fp32 `.onnx` files, `bpe.model`, `keywords*.txt`, `README.md` and `test_wavs/` are dropped.
+
+**Keyword file:** the asset `wake/keywords.txt` holds exactly this one line:
+```
+▁HE Y ▁NO V A :1.5 #0.25 @HEY_NOVA
+```
+- The model's own example spells "HEY SIRI" as `▁HE Y ▁S I RI`.
+- For "NOVA", `tokens.txt` has `▁NO`, `V` and `A`, and no `OV`, `VA` or `▁N`, so `▁NO V A` is the only spelling.
+- No tokenizer tool is needed. At runtime, copy the asset into the model dir, or to `filesDir`, and pass that path.
 
 **Engine:** one `KeywordSpotter` and one `OnlineStream`. `accept` calls `acceptWaveform` and decodes while `isReady`, returning true if `getResult().keyword` is non-empty. `reset` calls `spotter.reset(stream)`.
 
