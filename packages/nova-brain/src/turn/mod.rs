@@ -1166,7 +1166,7 @@ mod tests {
             "set an alarm",
             &[tc("search_tools", r#"{"query":"alarm"}"#)],
         );
-        let names: Vec<&str> = reqs[1].tools.iter().map(|t| t.name.as_str()).collect();
+        let names: Vec<&str> = usable(&reqs[1]);
         assert!(names.contains(&"clock"), "{names:?}");
         assert!(!names.contains(&"set_alarm"), "{names:?}");
     }
@@ -1209,7 +1209,7 @@ mod tests {
         let first_tools: Vec<&str> = reqs[0].tools.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(first_tools, vec!["search_tools", "get_time"]);
         assert!(
-            reqs[1].tools.iter().any(|t| t.name == "skill_read"),
+            usable(&reqs[1]).contains(&"skill_read"),
             "search returning a skill must offer skill_read"
         );
         assert!(
@@ -1219,11 +1219,18 @@ mod tests {
             "{}",
             reqs[1].user
         );
-        let third_tools: Vec<&str> = reqs[2].tools.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(third_tools, vec!["files", "use_app", "open_app"]);
+        assert_eq!(tool_names(&reqs[2]), vec!["search_tools", "get_time"]);
+        assert_eq!(
+            callable_names(&reqs[2]),
+            vec!["files", "use_app", "open_app"]
+        );
         let sys = reqs[2].system.as_deref().unwrap_or("");
         assert!(!sys.contains("Skills:"), "{sys}");
-        assert!(sys.contains("1. Find it."), "{sys}");
+        // The steps stay in the skill_read result, with how to call the skill's tools.
+        assert!(!sys.contains("1. Find it."), "{sys}");
+        assert_eq!(reqs[2].system, reqs[0].system);
+        assert!(reqs[2].user.contains("1. Find it."), "{}", reqs[2].user);
+        assert!(reqs[2].user.contains("Call files("), "{}", reqs[2].user);
     }
 
     #[test]
@@ -1724,7 +1731,7 @@ mod tests {
         );
 
         let reqs = llm_2.requests.lock().unwrap();
-        let offered: Vec<&str> = reqs[0].tools.iter().map(|t| t.name.as_str()).collect();
+        let offered: Vec<&str> = usable(&reqs[0]);
         assert_eq!(offered, vec!["search_tools", "get_time", "youtube"]);
         assert!(
             reqs[0]
@@ -1782,7 +1789,7 @@ mod tests {
 
         // Recall has expired; the exchange log still puts the list back and keeps youtube.
         let reqs = llm_2.requests.lock().unwrap();
-        let offered: Vec<&str> = reqs[0].tools.iter().map(|t| t.name.as_str()).collect();
+        let offered: Vec<&str> = usable(&reqs[0]);
         assert_eq!(offered, vec!["search_tools", "get_time", "youtube"]);
         let yt = reqs[0]
             .history
@@ -1942,7 +1949,7 @@ mod tests {
         assert_eq!(reqs.len(), 3);
         let first_names: Vec<&str> = reqs[0].tools.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(first_names, vec!["search_tools", "get_time"]);
-        let skill_names: Vec<&str> = reqs[2].tools.iter().map(|t| t.name.as_str()).collect();
+        let skill_names = callable_names(&reqs[2]);
         assert_eq!(skill_names.first().copied(), Some("use_app"));
     }
 
@@ -2206,7 +2213,7 @@ mod tests {
         assert!(!sys.contains("Skills:"), "{sys}");
         assert!(!sys.contains("call it right away"), "{sys}");
         assert!(
-            sys.contains("call search_tools first with 1 to 3 keywords"),
+            sys.contains("first call search_tools with 1 to 3 keywords"),
             "{sys}"
         );
         let est = estimated_prompt_tokens(&reqs[0]);
@@ -2362,13 +2369,15 @@ mod tests {
         assert_eq!(reqs.len(), 3);
         let first_tools: Vec<&str> = reqs[0].tools.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(first_tools, vec!["search_tools", "get_time"]);
-        let second_tools: Vec<&str> = reqs[1].tools.iter().map(|t| t.name.as_str()).collect();
+        let second_tools: Vec<&str> = usable(&reqs[1]);
         assert!(
             second_tools.contains(&"clock"),
             "expected clock in {second_tools:?}"
         );
         assert!(
-            reqs[1].user.contains("Call clock: Clock: alarm"),
+            reqs[1]
+                .user
+                .contains("Call clock(action: one of alarm|timer|reminder"),
             "expected search result to name Call clock: {}",
             reqs[1].user
         );
@@ -3279,7 +3288,9 @@ mod tests {
 
         super::tools::add_offered_tools(&ctx, &mut state, &["small_widget", "huge_widget"]);
         let names: Vec<&str> = state.offered.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names, vec!["search_tools", "small_widget"]);
+        assert_eq!(names, vec!["search_tools"]);
+        let callable: Vec<&str> = state.callable.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(callable, vec!["small_widget"]);
     }
 
     #[test]
@@ -3411,7 +3422,7 @@ mod tests {
         assert_eq!(h[3].role, nova_types::LlmRole::Model);
         assert_eq!(h[3].text, "Sent to MAHENDRA");
 
-        let tool_names: Vec<&str> = reqs_b[0].tools.iter().map(|t| t.name.as_str()).collect();
+        let tool_names: Vec<&str> = usable(&reqs_b[0]);
         assert_eq!(tool_names, vec!["search_tools", "get_time", "whatsapp"]);
     }
 
@@ -3442,7 +3453,7 @@ mod tests {
             Arc::new(AtomicBool::new(false)),
         );
         let reqs_b = llm_b.requests.lock().unwrap();
-        let wa_tools: Vec<&str> = reqs_b[0].tools.iter().map(|t| t.name.as_str()).collect();
+        let wa_tools: Vec<&str> = usable(&reqs_b[0]);
         assert_eq!(wa_tools, vec!["search_tools", "get_time", "whatsapp"]);
 
         // 2. Recall from `notifications` keeps the notifications tool.
@@ -3482,7 +3493,7 @@ mod tests {
             Arc::new(AtomicBool::new(false)),
         );
         let reqs_n2 = llm_n2.requests.lock().unwrap();
-        let notif_tools: Vec<&str> = reqs_n2[0].tools.iter().map(|t| t.name.as_str()).collect();
+        let notif_tools: Vec<&str> = usable(&reqs_n2[0]);
         assert_eq!(
             notif_tools,
             vec!["search_tools", "get_time", "notifications"]
@@ -3530,7 +3541,7 @@ mod tests {
             Arc::new(AtomicBool::new(false)),
         );
         let reqs = llm2.requests.lock().unwrap();
-        let tools: Vec<&str> = reqs[0].tools.iter().map(|t| t.name.as_str()).collect();
+        let tools: Vec<&str> = usable(&reqs[0]);
         assert!(tools.contains(&"notifications"), "{tools:?}");
     }
 
@@ -3692,7 +3703,7 @@ mod tests {
         // Recall has expired, but the exchange log keeps the exchange (once) and its tool.
         let reqs_b = llm_b.requests.lock().unwrap();
         assert_eq!(reqs_b[0].history.len(), 4);
-        let tool_names: Vec<&str> = reqs_b[0].tools.iter().map(|t| t.name.as_str()).collect();
+        let tool_names: Vec<&str> = usable(&reqs_b[0]);
         assert_eq!(tool_names, vec!["search_tools", "get_time", "whatsapp"]);
     }
 
@@ -3756,7 +3767,7 @@ mod tests {
             .filter_map(|t| t.tool.as_deref())
             .collect();
         assert_eq!(logged, vec!["whatsapp", "clock"]);
-        let tool_names: Vec<&str> = reqs_c[0].tools.iter().map(|t| t.name.as_str()).collect();
+        let tool_names: Vec<&str> = usable(&reqs_c[0]);
         assert_eq!(
             tool_names,
             vec!["search_tools", "get_time", "whatsapp", "clock"]
@@ -3998,7 +4009,7 @@ mod tests {
             .filter_map(|t| t.tool.as_deref())
             .collect();
         assert_eq!(logged, vec!["whatsapp"]);
-        let tool_names: Vec<&str> = reqs_b[0].tools.iter().map(|t| t.name.as_str()).collect();
+        let tool_names: Vec<&str> = usable(&reqs_b[0]);
         assert_eq!(tool_names, vec!["search_tools", "get_time", "whatsapp"]);
     }
 
@@ -4048,7 +4059,7 @@ mod tests {
             .history
             .iter()
             .any(|t| t.tool.as_deref() == Some("whatsapp")));
-        let tool_names: Vec<&str> = reqs_c[0].tools.iter().map(|t| t.name.as_str()).collect();
+        let tool_names: Vec<&str> = usable(&reqs_c[0]);
         assert_eq!(tool_names, vec!["search_tools", "get_time", "whatsapp"]);
     }
 
@@ -4636,7 +4647,7 @@ mod tests {
 
         let reqs_c = llm_c.requests.lock().unwrap();
         assert!(
-            reqs_c[0].tools.iter().any(|t| t.name == "whatsapp"),
+            usable(&reqs_c[0]).contains(&"whatsapp"),
             "expected whatsapp tool offered on turn C, got: {:?}",
             reqs_c[0]
                 .tools
@@ -5616,6 +5627,185 @@ mod tests {
                 lt(LlmRole::User, "hello", None),
                 lt(LlmRole::Model, "Hi!", None)
             ]
+        );
+    }
+
+    fn tool_names(r: &LlmRequest) -> Vec<&str> {
+        r.tools.iter().map(|t| t.name.as_str()).collect()
+    }
+
+    /// Tools the model may call: listed ones, then callable ones.
+    fn usable(r: &LlmRequest) -> Vec<&str> {
+        let mut names = tool_names(r);
+        names.extend(callable_names(r));
+        names
+    }
+
+    fn callable_names(r: &LlmRequest) -> Vec<&str> {
+        r.callable_tools.iter().map(|t| t.name.as_str()).collect()
+    }
+
+    #[test]
+    fn found_tool_is_callable_not_listed() {
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc("search_tools", r#"{"query":"timer"}"#)]),
+            Ok(vec![tc("clock", r#"{"action":"timer","seconds":"60"}"#)]),
+            Ok(vec!["Timer set for 1 minute.".into()]),
+        ]);
+        let host = FakeHost::new(vec![ToolResult {
+            text: "Timer set".into(),
+            is_error: false,
+            ..Default::default()
+        }]);
+        let mut cfg = test_config();
+        cfg.skills = vec![alarms_timers_skill()];
+        let listener = Arc::new(CollectListener::default());
+        brain.run_turn(
+            1,
+            "set a timer for 1 minute".into(),
+            vec![],
+            cfg,
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+        let reqs = llm.requests.lock().unwrap();
+        assert_eq!(reqs.len(), 3);
+        assert_eq!(tool_names(&reqs[1]), vec!["search_tools", "get_time"]);
+        assert!(
+            callable_names(&reqs[1]).contains(&"clock"),
+            "{:?}",
+            callable_names(&reqs[1])
+        );
+        assert!(reqs[1].call_only_callable);
+        assert!(reqs[1].user.contains("clock"), "{}", reqs[1].user);
+        let ran: Vec<String> = host
+            .step_calls
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(c, _)| c.tool.clone())
+            .collect();
+        assert_eq!(ran, vec!["set_timer"]);
+        assert_eq!(
+            text_of(&listener.events.lock().unwrap()),
+            "Timer set for 1 minute."
+        );
+    }
+
+    #[test]
+    fn tool_list_is_the_same_every_round_and_turn() {
+        let zebra = Skill {
+            id: "zebra_guide".into(),
+            name: "Zebra guide".into(),
+            description: "Zebra steps.".into(),
+            tools: vec!["phone_settings".into(), "clock".into()],
+            body: "1. Call phone_settings with action info.".into(),
+        };
+        let mut cfg = test_config();
+        cfg.skills = vec![alarms_timers_skill(), zebra];
+        let brain = TurnBrain::new();
+        let host = FakeHost::new(vec![
+            ToolResult {
+                text: "Timer set".into(),
+                is_error: false,
+                ..Default::default()
+            },
+            ToolResult {
+                text: "Timer set".into(),
+                is_error: false,
+                ..Default::default()
+            },
+            ToolResult {
+                text: "1. Call phone_settings with action info.".into(),
+                is_error: false,
+                ..Default::default()
+            },
+            ToolResult {
+                text: "Wi-Fi on".into(),
+                is_error: false,
+                ..Default::default()
+            },
+        ]);
+        let run = |id: i64, input: &str, history: Vec<ChatTurn>, llm: &ScriptedLlm| {
+            brain.run_turn(
+                id,
+                input.into(),
+                history,
+                cfg.clone(),
+                &host,
+                llm,
+                Arc::new(CollectListener::default()),
+                Arc::new(AtomicBool::new(false)),
+            );
+        };
+        // Turn 1: search, then the found tool.
+        let llm1 = ScriptedLlm::new(vec![
+            Ok(vec![tc("search_tools", r#"{"query":"timer"}"#)]),
+            Ok(vec![tc("clock", r#"{"action":"timer","seconds":"60"}"#)]),
+            Ok(vec!["Timer set for 1 minute.".into()]),
+        ]);
+        run(1, "set a timer for 1 minute", vec![], &llm1);
+        // Turn 2: the logged tool, called straight away.
+        let llm2 = ScriptedLlm::new(vec![
+            Ok(vec![tc("clock", r#"{"action":"timer","seconds":"120"}"#)]),
+            Ok(vec!["Timer set for 2 minutes.".into()]),
+        ]);
+        let mut h = vec![
+            chat_turn(true, "set a timer for 1 minute"),
+            chat_turn(false, "Timer set for 1 minute."),
+        ];
+        run(2, "another for 2 minutes", h.clone(), &llm2);
+        // Turn 3: a skill read, then the skill's tool.
+        let llm3 = ScriptedLlm::new(vec![
+            Ok(vec![tc("search_tools", r#"{"query":"zebra"}"#)]),
+            Ok(vec![tc("skill_read", r#"{"id":"zebra_guide"}"#)]),
+            Ok(vec![tc("phone_settings", r#"{"action":"info"}"#)]),
+            Ok(vec!["Wi-Fi is on.".into()]),
+        ]);
+        h.push(chat_turn(true, "another for 2 minutes"));
+        h.push(chat_turn(false, "Timer set for 2 minutes."));
+        run(3, "do the zebra", h, &llm3);
+
+        let ran: Vec<String> = host
+            .step_calls
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(c, _)| c.tool.clone())
+            .collect();
+        assert_eq!(
+            ran,
+            vec!["set_timer", "set_timer", "skill_read", "device_info"]
+        );
+        let reqs: Vec<LlmRequest> = [&llm1, &llm2, &llm3]
+            .iter()
+            .flat_map(|l| l.requests.lock().unwrap().clone())
+            .collect();
+        assert_eq!(reqs.len(), 9);
+        for (i, r) in reqs.iter().enumerate() {
+            assert_eq!(
+                tool_names(r),
+                vec!["search_tools", "get_time"],
+                "request {i}"
+            );
+            assert_eq!(
+                r.system, reqs[0].system,
+                "request {i}: system prompt changed"
+            );
+        }
+        // The logged tool and the skill's tools stay callable.
+        assert!(
+            callable_names(&reqs[3]).contains(&"clock"),
+            "{:?}",
+            callable_names(&reqs[3])
+        );
+        assert!(
+            callable_names(&reqs[7]).contains(&"phone_settings"),
+            "{:?}",
+            callable_names(&reqs[7])
         );
     }
 }

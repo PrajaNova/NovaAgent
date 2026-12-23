@@ -559,7 +559,7 @@ mod tests {
         assert!(
             lines
                 .iter()
-                .any(|l| l.starts_with("Call clock: Clock: alarm (time of day), timer")),
+                .any(|l| l.starts_with("Call clock(action: one of alarm|timer|reminder")),
             "{}",
             res.text
         );
@@ -890,7 +890,7 @@ mod tests {
         // Skill scores higher (matches id + name + description), tool only matches description.
         let res = search("widget guide", &specs, &skills, &[]);
         let lines: Vec<&str> = res.text.lines().collect();
-        assert_eq!(lines, vec!["Call alpha: Widget helper"]);
+        assert_eq!(lines, vec!["Call alpha(): Widget helper"]);
         let names: Vec<&str> = res.hits.iter().map(|h| h.name.as_str()).collect();
         assert_eq!(names, vec!["widget_guide", "alpha"]);
     }

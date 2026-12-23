@@ -21,7 +21,8 @@ use super::recall::{
 };
 use super::taint::{is_history_tainted, sanitize_markup};
 use super::tools::{
-    add_offered_tools, fallback_tools, handle_tool_call, join_tool_names, parse_and_trace_call,
+    add_offered_tools, fallback_tools, found_tools_callable_only, handle_tool_call,
+    join_tool_names, parse_and_trace_call,
 };
 use super::{
     found_tool_retry_hint, GenOutput, Known, TurnBrain, TurnConfig, TurnCtx, TurnState, COULDNT,
@@ -178,7 +179,13 @@ impl TurnBrain {
         }
 
         let active_skills = Vec::new();
-        let offered = fallback_tools(&now, window, &known, &config, extra);
+        // In callable modes the recalled tool is callable, not listed (see add_offered_tools).
+        let listed_extra = if found_tools_callable_only() {
+            &[][..]
+        } else {
+            extra
+        };
+        let offered = fallback_tools(&now, window, &known, &config, listed_extra);
 
         let model_id = host.model_id();
         if cancel.load(Ordering::Acquire) {
@@ -242,7 +249,7 @@ impl TurnBrain {
         if let Some(r) = kept_recall.as_ref().filter(|_| used_recall) {
             state.inserted.push(r.exchange.clone());
         }
-        let mut logged_tools: Vec<&str> = Vec::new();
+        let mut logged_tools: Vec<&str> = extra.to_vec();
         for name in start_turns.iter().filter_map(|t| t.tool.as_deref()) {
             if !matches!(name, "search_tools" | "get_time" | "skill_read")
                 && !logged_tools.contains(&name)
@@ -412,7 +419,7 @@ pub(super) fn build_request(
         ctx.now,
         &state.offered,
         &ctx.config.skills,
-        &state.active_skills,
+        super::tools::prompt_skills(&state.active_skills),
         &ctx.known.facts,
         &ctx.known.summary,
         matches!(ctx.config.source, TurnSource::Voice | TurnSource::Bubble),

@@ -33,9 +33,10 @@ pub enum FoundToolsMode {
     CallableRequired,
 }
 
-/// Active mode for found tools; Task 3 failed (shown 33/36 vs callable 0/36), Task 3b measures
-/// `CallableLazy` and `CallableRequired`.
-const FOUND_TOOLS_CALL_MODE: FoundToolsMode = FoundToolsMode::Shown;
+/// Active mode for found tools. `CallableLazy` keeps the listed tools (`search_tools`, `get_time`)
+/// and the system prompt the same on every round and turn, so the prompt only grows and its cache
+/// is reused (round-2 gate: lazy 107/108 vs shown 108/108 tool cases, plain questions 21/24 both).
+const FOUND_TOOLS_CALL_MODE: FoundToolsMode = FoundToolsMode::CallableLazy;
 
 thread_local! {
     static FOUND_TOOLS_MODE_OVERRIDE: std::cell::Cell<Option<FoundToolsMode>> =
@@ -50,6 +51,16 @@ pub(crate) fn found_tools_call_mode() -> FoundToolsMode {
 
 pub(crate) fn found_tools_callable_only() -> bool {
     found_tools_call_mode() != FoundToolsMode::Shown
+}
+
+/// Skills whose steps go into the system prompt. In callable modes the steps stay only in the
+/// `skill_read` result, so the system prompt never changes within a turn.
+pub(super) fn prompt_skills(active: &[Skill]) -> &[Skill] {
+    if found_tools_callable_only() {
+        &[]
+    } else {
+        active
+    }
 }
 
 #[doc(hidden)]
@@ -435,6 +446,7 @@ fn execute_validated_call(
         state.final_event = Some(TurnEvent::Done);
         return None;
     }
+    let mut skill_lines = String::new();
     if call.tool == "skill_read" && !r.is_error {
         let id = call.args.get("id").map(|s| s.trim()).unwrap_or("");
         if let Some(skill) = ctx.config.skills.iter().find(|s| s.id == id) {
@@ -447,6 +459,11 @@ fn execute_validated_call(
                 ctx.config,
             );
             if found_tools_callable_only() {
+                skill_lines = skill_tools
+                    .iter()
+                    .map(search_tools::format_tool_line)
+                    .collect::<Vec<_>>()
+                    .join("\n");
                 state.callable = skill_tools;
             } else {
                 state.offered = skill_tools;
@@ -488,8 +505,10 @@ fn execute_validated_call(
 
     Some(if r.is_error {
         format!("Error: {}", r.text)
-    } else {
+    } else if skill_lines.is_empty() {
         r.text
+    } else {
+        format!("{}\n{skill_lines}", r.text)
     })
 }
 
@@ -680,7 +699,7 @@ fn fits_with(
             now,
             offered,
             &config.skills,
-            active,
+            prompt_skills(active),
             &known.facts,
             &known.summary,
             matches!(config.source, TurnSource::Voice | TurnSource::Bubble),
