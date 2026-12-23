@@ -521,6 +521,8 @@ fn write_round2_fixtures() {
             ("shown-5", FoundToolsMode::Shown, Some(5)),
             ("shown-3", FoundToolsMode::Shown, Some(3)),
             ("shown-2", FoundToolsMode::Shown, Some(2)),
+            ("lazy-3", FoundToolsMode::CallableLazy, Some(3)),
+            ("required-3", FoundToolsMode::CallableRequired, Some(3)),
         ] {
             let (round1, round2) = capture(case, mode, cap);
             let path = out_dir.join(format!("{}-{label}.json", case.id));
