@@ -228,6 +228,6 @@ LFM3 callable modes: tool 69–71/108 vs 108/108 shown; ~30 of the misses are `s
 
 **Files:** `apps/android/app/src/main/java/com/prajanova/agent/core/LlmModel.kt` (built-in list and default), `apps/apple/Sources/NovaAgentMac/Models/BuiltInModels.swift`, `packages/runtime-llamacpp/src/real.rs` (CPU/GPU choice), AGENTS.md owner decision, docs.
 - Built-in `lfm3_1_7b`: `https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/resolve/cd0c74c575b5c416f3011b5b4c298077f26ca8c2/LFM3-1.7B-QAD-Q4_0.gguf`, sha256 `43a7d09a0e9cba91b63eb7052488b9564569bddfd65754d2e426465e572a7452`, size 1049615680. It becomes the default for new installs and for users still on the old default (users who picked another model keep it). Qwen3.5-2B and 4B stay built-in options.
-- On Android load LFM3 on the CPU (the S22 OpenCL path is unproven for it; Q4_0 CPU measured ~144 tok/s prefill, ~19 tok/s decode on 2026-12-23).
-- AGENTS.md: replace the "Default model" owner decision line with LFM3-1.7B Q4_0 on the CPU (2026-12-23), keeping the Qwen3.5 GPU note as history in one clause.
+- Backend: keep the app's current choice for LFM3 (it loads on the GPU today); the controller decides CPU vs GPU from the phone round-2 run and changes it in a follow-up if needed. Don't touch `real.rs` backend logic in this task.
+- AGENTS.md: replace the "Default model" owner decision line with "LFM3-1.7B QAD Q4_0 (2026-12-23)", keeping the Qwen3.5 CPU/GPU note as history in one clause; leave the backend wording as a TODO the controller fills after the phone run.
 - Tests where the default id is asserted; Android unit tests; commit `App: LFM3 1.7B is the default model`.
