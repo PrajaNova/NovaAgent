@@ -127,4 +127,28 @@ class VoiceSettingsTest {
         assertFalse(licenses.any { it.name.contains("Piper", ignoreCase = true) })
         assertTrue(licenses.any { it.name.contains("Qwen3", ignoreCase = true) && it.license == "Apache-2.0" })
     }
+
+    @Test
+    fun wakeDefaultsOffScreenOffOn() = runTest {
+        val repo = SettingsRepository(InMemoryPrefs())
+        val defaults = repo.settings.first()
+        assertFalse(defaults.wakeWord)
+        assertTrue(defaults.wakeScreenOff)
+    }
+
+    @Test
+    fun wakeSettingsRoundTrip() = runTest {
+        val repo = SettingsRepository(InMemoryPrefs())
+        repo.setWakeWord(true)
+        repo.setWakeScreenOff(false)
+        val updated = repo.settings.first()
+        assertTrue(updated.wakeWord)
+        assertFalse(updated.wakeScreenOff)
+
+        repo.setWakeWord(false)
+        repo.setWakeScreenOff(true)
+        val restored = repo.settings.first()
+        assertFalse(restored.wakeWord)
+        assertTrue(restored.wakeScreenOff)
+    }
 }

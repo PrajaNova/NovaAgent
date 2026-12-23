@@ -25,6 +25,8 @@ data class LauncherSettings(
     val voiceListenSensitivity: String = "NORMAL",
     /** Apply NoiseSuppressor + AutomaticGainControl to the mic while listening. */
     val voiceNoiseReduction: Boolean = true,
+    val wakeWord: Boolean = false,
+    val wakeScreenOff: Boolean = true,
     val talkHintShown: Boolean = false,
     val onboardingDone: Boolean = false,
     val hostedUrl: String = "",
