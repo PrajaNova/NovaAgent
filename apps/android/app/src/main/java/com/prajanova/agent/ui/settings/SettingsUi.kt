@@ -42,6 +42,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -90,10 +92,13 @@ internal fun SettingsRow(
     label: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    subtitle: String? = null,
     leadingIcon: ImageVector? = null,
     trailingIcon: ImageVector? = GlassIcons.ChevronRight,
     valueText: String? = null,
     valueColor: Color = NovaColors.onSurfaceVariant,
+    valueStyle: TextStyle = NovaType.labelLg,
+    subtitleMaxLines: Int = 1,
     destructive: Boolean = false,
     enabled: Boolean = true,
 ) {
@@ -122,11 +127,22 @@ internal fun SettingsRow(
                     modifier = Modifier.size(18.dp),
                 )
             }
-            Text(
-                text = label,
-                style = NovaType.bodyMd,
-                color = labelColor,
-            )
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = label,
+                    style = NovaType.bodyMd,
+                    color = labelColor,
+                )
+                if (subtitle != null) {
+                    Text(
+                        text = subtitle,
+                        style = NovaType.bodySm,
+                        color = NovaColors.onSurfaceVariant,
+                        maxLines = subtitleMaxLines,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         }
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -135,7 +151,7 @@ internal fun SettingsRow(
             if (valueText != null) {
                 Text(
                     text = valueText,
-                    style = NovaType.labelLg,
+                    style = valueStyle,
                     color = valueColor,
                 )
             }

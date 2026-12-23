@@ -368,3 +368,73 @@ pub struct LlmInstallRequest<'a> {
     pub part_path: &'a std::path::Path,
     pub dest_dir: &'a std::path::Path,
 }
+
+/// llama.cpp architectures (at 8fc9d4a) whose graph builds GATED_DELTA_NET.
+/// On Android (Adreno OpenCL), these models must run wholly on the CPU.
+pub const DELTA_NET_ARCHS: &[&str] = &[
+    "qwen35",
+    "qwen35moe",
+    "qwen3next",
+    "qwen4exp",
+    "clef",
+    "clover_moe",
+    "bailingmoe3",
+    "nemochonk",
+    "kimi-linear",
+    "kimi-k3",
+    "kimi-k31",
+    "raon1",
+    "glm5-next",
+    "zonos3",
+];
+
+/// True when `arch` uses GATED_DELTA_NET layers.
+pub fn uses_delta_net(arch: &str) -> bool {
+    DELTA_NET_ARCHS.contains(&arch)
+}
+
+/// Quantization label of a GGUF file name, upper-cased (`model-q4_k_m.gguf` → `Q4_K_M`).
+pub fn quant_label(file_name: &str) -> Option<String> {
+    let stem = file_name
+        .len()
+        .checked_sub(5)
+        .filter(|&i| file_name.is_char_boundary(i) && file_name[i..].eq_ignore_ascii_case(".gguf"))
+        .map(|i| &file_name[..i])?;
+    let bytes = stem.as_bytes();
+    for i in 0..bytes.len() {
+        let at_boundary = i == 0 || matches!(bytes[i - 1], b'-' | b'_' | b'.');
+        if at_boundary && is_quant_token(&stem[i..]) {
+            return Some(stem[i..].to_ascii_uppercase());
+        }
+    }
+    None
+}
+
+fn is_quant_token(s: &str) -> bool {
+    if !s.is_ascii() || s.is_empty() {
+        return false;
+    }
+    let upper = s.to_ascii_uppercase();
+    let b = upper.as_bytes();
+    if matches!(upper.as_str(), "BF16" | "F16" | "F32") {
+        return true;
+    }
+    if b.starts_with(b"IQ") && b.len() >= 5 && b[2].is_ascii_digit() && b[3] == b'_' {
+        return upper[4..]
+            .split('_')
+            .all(|part| !part.is_empty() && part.bytes().all(|c| c.is_ascii_alphanumeric()));
+    }
+    if b.starts_with(b"Q") && b.len() >= 2 && b[1].is_ascii_digit() {
+        if b.len() == 2 {
+            return true;
+        }
+        return b[2] == b'_'
+            && upper[3..].split('_').all(|part| {
+                !part.is_empty()
+                    && part.bytes().all(|c| {
+                        c.is_ascii_digit() || matches!(c, b'K' | b'M' | b'S' | b'L' | b'X' | b'P')
+                    })
+            });
+    }
+    false
+}

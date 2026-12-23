@@ -55,4 +55,13 @@ class HfCatalogTest {
         assertEquals(2_583_221_408L, model.sizeBytes)
         assertEquals(262_144, model.maxContextTokens)
     }
+
+    @Test
+    fun queryDefaultsToPlainUnfilteredSearch() {
+        val plain = HfQuery()
+        val recommended = HfQuery(maxParameters = 5_930_784_995L, recommendedOnly = true)
+        assertTrue(plain.isDefault)
+        assertFalse(recommended.isDefault)
+        assertNull(HfQuery(maxParameters = 0L).normalized().maxParameters)
+    }
 }

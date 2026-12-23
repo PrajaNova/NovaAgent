@@ -38,7 +38,9 @@ import com.prajanova.agent.ui.library.AssistantsScreen
 import com.prajanova.agent.ui.library.LibraryContent
 import com.prajanova.agent.ui.library.LibraryScreen
 import com.prajanova.agent.ui.library.NotebookScreen
+import com.prajanova.agent.ui.models.MarketplaceHomeScreen
 import com.prajanova.agent.ui.models.MarketplaceScreen
+import com.prajanova.agent.ui.models.McpServersScreen
 import com.prajanova.agent.ui.models.ModelSettingsScreen
 import com.prajanova.agent.ui.onboarding.OnboardingScreen
 import com.prajanova.agent.ui.settings.CustomiseScreen
@@ -129,10 +131,10 @@ class MainActivity : ComponentActivity() {
                 backStack = emptyList()
             }
 
-            // "Open Settings" on the download card and the agent bar chip open Marketplace.
+            // "Open Settings" on the download card and the agent bar chip open Models directly.
             LaunchedEffect(Unit) {
                 vm.openPhoneBrainSettings.collect {
-                    push(AppRoute.Marketplace)
+                    push(AppRoute.MarketplaceModels)
                 }
             }
 
@@ -186,7 +188,14 @@ class MainActivity : ComponentActivity() {
                                 store = AppGraph.hfToken,
                                 onBack = ::pop,
                             )
-                            AppRoute.Marketplace -> MarketplaceScreen(
+                            AppRoute.Marketplace -> MarketplaceHomeScreen(
+                                phoneBrain = AppGraph.phoneBrainSettings,
+                                voiceModels = AppGraph.modelManager,
+                                onOpenModels = { push(AppRoute.MarketplaceModels) },
+                                onOpenMcp = { push(AppRoute.McpServers) },
+                                onBack = ::pop,
+                            )
+                            AppRoute.MarketplaceModels -> MarketplaceScreen(
                                 hfTokenSet = AppGraph.hfToken.isSet,
                                 onOpenHfToken = { push(AppRoute.HfToken) },
                                 phoneBrain = AppGraph.phoneBrainSettings,
@@ -194,6 +203,9 @@ class MainActivity : ComponentActivity() {
                                 hfCatalog = AppGraph.hfCatalog,
                                 memoryGate = AppGraph.memoryGate,
                                 totalRamBytes = AppGraph.totalRamBytes(),
+                                onBack = ::pop,
+                            )
+                            AppRoute.McpServers -> McpServersScreen(
                                 onBack = ::pop,
                             )
                             is AppRoute.ModelSettings -> ModelSettingsScreen(
@@ -370,6 +382,8 @@ internal fun autoPromptKey(item: ThreadItem.AgentItem?): Triple<Long, String, Lo
 private sealed interface AppRoute {
     data object Settings : AppRoute
     data object Marketplace : AppRoute
+    data object MarketplaceModels : AppRoute
+    data object McpServers : AppRoute
     data object ConnectLocalLlm : AppRoute
     data object HfToken : AppRoute
     data class ModelSettings(val modelId: String) : AppRoute
@@ -391,7 +405,9 @@ private val BackStackSaver = listSaver<List<AppRoute>, String>(
         stack.map { route ->
             when (route) {
                 AppRoute.Settings -> "settings"
-                AppRoute.Marketplace -> "models"
+                AppRoute.Marketplace -> "marketplace"
+                AppRoute.MarketplaceModels -> "models"
+                AppRoute.McpServers -> "mcp_servers"
                 AppRoute.ConnectLocalLlm -> "connect_local_llm"
                 AppRoute.HfToken -> "hf_token"
                 is AppRoute.ModelSettings -> "model_settings:${route.modelId}"
@@ -413,7 +429,9 @@ private val BackStackSaver = listSaver<List<AppRoute>, String>(
         saved.mapNotNull { entry ->
             when {
                 entry == "settings" -> AppRoute.Settings
-                entry == "models" -> AppRoute.Marketplace
+                entry == "marketplace" -> AppRoute.Marketplace
+                entry == "models" -> AppRoute.MarketplaceModels
+                entry == "mcp_servers" -> AppRoute.McpServers
                 entry == "connect_local_llm" -> AppRoute.ConnectLocalLlm
                 entry == "hf_token" -> AppRoute.HfToken
                 entry.startsWith("model_settings:") -> AppRoute.ModelSettings(entry.substringAfter(':'))

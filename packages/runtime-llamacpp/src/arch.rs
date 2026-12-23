@@ -10,32 +10,12 @@ use std::fs::File;
 use std::io::{self, BufReader, Read};
 use std::path::Path;
 
-/// llama.cpp architectures (at 8fc9d4a) whose graph builds GATED_DELTA_NET.
-const DELTA_NET_ARCHS: &[&str] = &[
-    "qwen35",
-    "qwen35moe",
-    "qwen3next",
-    "qwen4exp",
-    "clef",
-    "clover_moe",
-    "bailingmoe3",
-    "nemochonk",
-    "kimi-linear",
-    "kimi-k3",
-    "kimi-k31",
-    "raon1",
-    "glm5-next",
-    "zonos3",
-];
+use nova_types::uses_delta_net;
 
 /// True when the model must not run on the GPU here.
 pub(crate) fn gpu_unsafe(path: &str) -> bool {
     cfg!(target_os = "android")
         && read_architecture(Path::new(path)).is_some_and(|a| uses_delta_net(&a))
-}
-
-pub(crate) fn uses_delta_net(arch: &str) -> bool {
-    DELTA_NET_ARCHS.contains(&arch)
 }
 
 /// `general.architecture` of a GGUF file, or `None` if the file is not GGUF or has no such key.

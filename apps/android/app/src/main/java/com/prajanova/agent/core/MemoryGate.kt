@@ -4,8 +4,11 @@ import java.io.File
 import uniffi.nova_ffi.ModelMemorySpec as FfiModelMemorySpec
 import uniffi.nova_ffi.belowMinRam as ffiBelowMinRam
 import uniffi.nova_ffi.likelyTooBig as ffiLikelyTooBig
+import uniffi.nova_ffi.maxDeltaNetParametersForRam as ffiMaxDeltaNetParametersForRam
+import uniffi.nova_ffi.maxParametersForRam as ffiMaxParametersForRam
 import uniffi.nova_ffi.memoryCheck as ffiMemoryCheck
 import uniffi.nova_ffi.memoryNeed as ffiMemoryNeed
+import uniffi.nova_ffi.recommendedFile as ffiRecommendedFile
 
 /**
  * Thin Kotlin adapter over `nova-brain::llm` memory-gate functions.
@@ -34,6 +37,29 @@ class MemoryGate(
     /** For the pre-download warning: below the model's minimum RAM, or it would take more than half the phone's RAM. */
     fun likelyTooBig(model: LlmModel, sizeBytes: Long): Boolean =
         ffiLikelyTooBig(model.toFfiSpec(), sizeBytes, totalBytes())
+
+    /** Largest parameter count a Q4-class model can have on a device with [totalRamBytes] (0 if unknown/too small). */
+    fun maxParametersForRam(totalRamBytes: Long = totalBytes()): Long =
+        ffiMaxParametersForRam(totalRamBytes)
+
+    /** Largest parameter count for a delta-net model running on the CPU on a device with [totalRamBytes]. */
+    fun maxDeltaNetParametersForRam(totalRamBytes: Long = totalBytes()): Long =
+        ffiMaxDeltaNetParametersForRam(totalRamBytes)
+
+    /** Returns the recommended GGUF file name for this phone, or null if the model is not recommended. */
+    fun recommendedFile(
+        architecture: String?,
+        parameterCount: Long?,
+        files: List<String>,
+        totalRamBytes: Long = totalBytes(),
+        deltaNetCpuOnly: Boolean = true,
+    ): String? = ffiRecommendedFile(
+        totalRamBytes = totalRamBytes,
+        deltaNetCpuOnly = deltaNetCpuOnly,
+        architecture = architecture,
+        parameterCount = parameterCount,
+        fileNames = files,
+    )
 
     /** True when [model] at [contextTokens] fits in currently available memory and meets minimum RAM. */
     fun fits(model: LlmModel, contextTokens: Int, sizeBytes: Long = model.sizeBytes ?: 0L): Boolean {

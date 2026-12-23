@@ -150,6 +150,8 @@ pub struct FfiHfCatalogEntry {
     pub id: String,
     pub name: String,
     pub sha: String,
+    pub architecture: String,
+    pub parameter_count: Option<u64>,
     pub file_name: String,
     pub download_url: String,
     pub downloads: u64,
@@ -167,6 +169,8 @@ impl From<source_hf::hf_catalog::HfCatalogEntry> for FfiHfCatalogEntry {
             id: v.id,
             name: v.name,
             sha: v.sha,
+            architecture: v.architecture,
+            parameter_count: v.parameter_count,
             file_name: v.file_name,
             download_url: v.download_url,
             downloads: v.downloads,
@@ -223,6 +227,7 @@ pub struct FfiHfSearchQuery {
     pub author: Option<String>,
     pub pipeline_tag: Option<String>,
     pub tags: Vec<String>,
+    pub max_parameters: Option<u64>,
 }
 
 impl From<FfiHfSearchQuery> for source_hf::hf_catalog::HfSearchQuery {
@@ -239,6 +244,7 @@ impl From<FfiHfSearchQuery> for source_hf::hf_catalog::HfSearchQuery {
             author: q.author,
             pipeline_tag: q.pipeline_tag,
             tags: q.tags,
+            max_parameters: q.max_parameters,
         }
     }
 }

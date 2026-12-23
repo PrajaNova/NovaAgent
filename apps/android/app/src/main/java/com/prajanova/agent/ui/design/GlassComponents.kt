@@ -274,6 +274,9 @@ object GlassIcons {
     val CheckCircle: ImageVector = strokeIcon(
         "M21,12 A9,9 0 1,1 3,12 A9,9 0 1,1 21,12 M8.5,12.5 L11,15 L15.5,9.5",
     )
+    val Error: ImageVector = strokeIcon(
+        "M21,12 A9,9 0 1,1 3,12 A9,9 0 1,1 21,12 M12,7.5 V12.5 M12,16.2 V16.4",
+    )
     val PartlyCloudyDay: ImageVector = strokeIcon(
         "M6.5,19 H17 A3,3 0 0,0 17,13 H16.5 A4.5,4.5 0 0,0 8,11.5 A4,4 0 0,0 6.5,19 Z " +
             "M13.2,8.8 A3,3 0 0,1 18.8,11.2 M16,4.5 V5.5 M20.5,6 L19.7,6.8 M21.5,10 H20.5",
