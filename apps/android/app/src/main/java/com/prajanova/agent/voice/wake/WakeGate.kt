@@ -40,6 +40,7 @@ class WakeGate(
     private val minRms: Float = 0.004f,
     private val floorAdapt: Float = 0.02f,
     private val hangoverFrames: Int = 10,
+    private val onSegment: ((FloatArray) -> Unit)? = null,
 ) : AutoCloseable {
     init {
         require(frameSamples > 0) { "frameSamples must be positive" }
@@ -52,9 +53,14 @@ class WakeGate(
 
     val stats: WakeStats = WakeStats()
 
+    var lastSegmentHit: Boolean = false
+        private set
+
     private val frameMs = frameSamples * 1000.0 / sampleRate
     private val preRollFrames = ceil(preRollMs.toDouble() / frameMs).toInt().coerceAtLeast(0)
     private val preRoll = ArrayDeque<FloatArray>()
+    private val segmentBuf: FloatArray? = if (onSegment != null) FloatArray(sampleRate * MAX_SEGMENT_SECONDS) else null
+    private var segmentSize = 0
 
     private var floor = 0f
     private var inSpeech = false
@@ -92,14 +98,14 @@ class WakeGate(
                 feedKws(frame)
             }
             if (hit) {
-                resetState()
+                resetState(hit = true)
                 return true
             }
             return false
         }
 
         if (feedKws(frame)) {
-            resetState()
+            resetState(hit = true)
             return true
         }
         if (isSpeech) {
@@ -107,7 +113,7 @@ class WakeGate(
         } else {
             hangover++
             if (hangover >= hangoverFrames) {
-                resetState()
+                resetState(hit = false)
             }
         }
         return false
@@ -115,7 +121,17 @@ class WakeGate(
 
     private fun feedKws(frame: FloatArray): Boolean {
         stats.kwsFrames++
+        recordFrame(frame)
         return kws.accept(frame)
+    }
+
+    private fun recordFrame(frame: FloatArray) {
+        val buf = segmentBuf ?: return
+        val remaining = buf.size - segmentSize
+        if (remaining <= 0) return
+        val toCopy = frame.size.coerceAtMost(remaining)
+        System.arraycopy(frame, 0, buf, segmentSize, toCopy)
+        segmentSize += toCopy
     }
 
     private fun pushPreRoll(frame: FloatArray) {
@@ -145,12 +161,17 @@ class WakeGate(
         if (first != null) throw first
     }
 
-    private fun resetState() {
+    private fun resetState(hit: Boolean = false) {
+        val segment = segmentBuf?.takeIf { segmentSize > 0 }?.let { buf ->
+            buf.copyOf(segmentSize).also { segmentSize = 0 }
+        }
+        lastSegmentHit = hit
         inSpeech = false
         hangover = 0
         preRoll.clear()
         kws.reset()
         vad.reset()
+        if (segment != null) onSegment?.invoke(segment)
     }
 
     private fun rms(samples: FloatArray): Float {
@@ -159,5 +180,9 @@ class WakeGate(
             sumSq += s * s
         }
         return sqrt(sumSq / samples.size).toFloat()
+    }
+
+    companion object {
+        private const val MAX_SEGMENT_SECONDS = 5
     }
 }

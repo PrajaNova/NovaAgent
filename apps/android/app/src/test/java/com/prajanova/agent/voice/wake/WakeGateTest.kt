@@ -1,6 +1,7 @@
 package com.prajanova.agent.voice.wake
 
 import com.prajanova.agent.voice.vad.VadEngine
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
@@ -208,5 +209,86 @@ class WakeGateTest {
         assertEquals(0L, gate.stats.kwsFrames)
         assertEquals(0f, gate.stats.peakRms, 0f)
         assertEquals(snap.floor, gate.stats.floor, 0f)
+    }
+
+    @Test
+    fun onSegmentReceivesExactKwsFramesOncePerSegment() {
+        var nextTag = 1
+        fun tagged(size: Int = 4): FloatArray {
+            val base = (nextTag++).toFloat()
+            return FloatArray(size) { i -> base + i * 0.01f }
+        }
+        fun flatten(frames: List<FloatArray>): FloatArray {
+            val out = FloatArray(frames.sumOf { it.size })
+            var pos = 0
+            for (f in frames) {
+                System.arraycopy(f, 0, out, pos, f.size)
+                pos += f.size
+            }
+            return out
+        }
+
+        val speechFrames = HashSet<FloatArray>()
+        var hitOn: FloatArray? = null
+        val emitted = mutableListOf<Pair<FloatArray, Boolean>>()
+        val vad = FakeVadEngine { it in speechFrames }
+        val kws = FakeKeywordEngine { _, samples -> samples === hitOn }
+        lateinit var gate: WakeGate
+        gate = WakeGate(
+            vad = vad,
+            kws = kws,
+            frameSamples = 4,
+            preRollMs = 300,
+            sampleRate = 1_000,
+            minRms = 0.01f,
+            floorAdapt = 0f,
+            hangoverFrames = 2,
+            onSegment = { emitted += it to gate.lastSegmentHit },
+        )
+
+        // Segment 1: ends by hangover (pre-roll included).
+        val pre1 = tagged()
+        val pre2 = tagged()
+        val s1a = tagged().also { speechFrames += it }
+        val s1b = tagged().also { speechFrames += it }
+        val h1 = FloatArray(4)
+        val h2 = FloatArray(4)
+        assertFalse(gate.accept(pre1))
+        assertFalse(gate.accept(pre2))
+        assertFalse(gate.accept(s1a))
+        assertFalse(gate.accept(s1b))
+        assertTrue(emitted.isEmpty())
+        assertFalse(gate.accept(h1))
+        assertTrue(emitted.isEmpty())
+        assertFalse(gate.accept(h2))
+        assertEquals(1, emitted.size)
+        assertArrayEquals(flatten(kws.seen), emitted[0].first, 0f)
+        assertFalse(emitted[0].second)
+        kws.seen.clear()
+
+        // Segment 2: ends by hit.
+        val pre3 = tagged()
+        val s2a = tagged().also { speechFrames += it }
+        val s2b = tagged().also { speechFrames += it; hitOn = it }
+        assertFalse(gate.accept(pre3))
+        assertFalse(gate.accept(s2a))
+        assertTrue(gate.accept(s2b))
+        assertEquals(2, emitted.size)
+        assertArrayEquals(flatten(kws.seen), emitted[1].first, 0f)
+        assertTrue(emitted[1].second)
+        kws.seen.clear()
+        hitOn = null
+
+        // Segment 3: ends by explicit reset; repeated reset emits nothing.
+        val pre4 = tagged()
+        val s3a = tagged().also { speechFrames += it }
+        assertFalse(gate.accept(pre4))
+        assertFalse(gate.accept(s3a))
+        assertEquals(2, emitted.size)
+        gate.reset()
+        gate.reset()
+        assertEquals(3, emitted.size)
+        assertArrayEquals(flatten(kws.seen), emitted[2].first, 0f)
+        assertFalse(emitted[2].second)
     }
 }

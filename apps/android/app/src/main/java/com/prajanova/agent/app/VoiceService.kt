@@ -32,8 +32,11 @@ import com.prajanova.agent.voice.wake.WakeGate
 import com.prajanova.agent.voice.wake.WakeListener
 import com.prajanova.agent.voice.wake.WakeState
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.Locale
 import java.util.concurrent.Executor
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -173,10 +176,16 @@ class VoiceService : Service() {
             },
             gateFactory = {
                 val keywordsFile = ensureKeywordsFile(appContext)
+                var gateRef: WakeGate? = null
                 WakeGate(
                     vad = SileroVad(vadDir),
                     kws = SherpaKeywordEngine(kwsDir, keywordsFile),
-                )
+                    onSegment = if (BuildConfig.DEBUG) {
+                        { samples -> dumpWakeSegment(appContext, samples, gateRef?.lastSegmentHit == true) }
+                    } else {
+                        null
+                    },
+                ).also { gateRef = it }
             },
             pauseSignals = buildPauseSignals(appContext),
             onWake = {
@@ -371,10 +380,60 @@ class VoiceService : Service() {
         private const val ACTION_STOP_LABEL = "Stop"
         private const val ACTION_TURN_OFF_LABEL = "Turn off"
         private const val WAKE_FRAMES_PER_READ = 8
+        private const val WAKE_SAMPLE_RATE = 16_000
+        private const val WAKE_DUMP_DIR = "wake_dump"
+        private const val WAKE_DUMP_MAX_FILES = 10
         private const val KEYWORDS_ASSET = "wake/keywords.txt"
         private const val KEYWORDS_FILE = "voice/kws_keywords.txt"
         const val ACTION_STOP = "com.prajanova.agent.voice.STOP"
         const val ACTION_TURN_OFF = "com.prajanova.agent.voice.TURN_OFF"
+
+        private val wakeDumpSeq = AtomicInteger(0)
+        private val wakeDumpDispatcher = Dispatchers.IO.limitedParallelism(1)
+
+        private fun dumpWakeSegment(context: Context, samples: FloatArray, hit: Boolean) {
+            val n = wakeDumpSeq.incrementAndGet()
+            val ms = samples.size * 1000L / WAKE_SAMPLE_RATE
+            val cacheDir = context.cacheDir
+            AppGraph.bgScope.launch(wakeDumpDispatcher) {
+                runCatching {
+                    val dir = File(cacheDir, WAKE_DUMP_DIR)
+                    dir.mkdirs()
+                    File(dir, "seg_$n.wav").writeBytes(encodeWavPcm16(samples, WAKE_SAMPLE_RATE))
+                    val files = dir.listFiles { f -> f.isFile && f.name.startsWith("seg_") && f.name.endsWith(".wav") }
+                        ?.sortedBy { it.name.removePrefix("seg_").removeSuffix(".wav").toIntOrNull() ?: Int.MAX_VALUE }
+                        .orEmpty()
+                    if (files.size > WAKE_DUMP_MAX_FILES) {
+                        files.take(files.size - WAKE_DUMP_MAX_FILES).forEach { it.delete() }
+                    }
+                    Log.d(WAKE_TAG, "wake segment n=$n ms=$ms hit=$hit")
+                }.onFailure { err ->
+                    Log.w(WAKE_TAG, "wake segment dump failed n=$n", err)
+                }
+            }
+        }
+
+        private fun encodeWavPcm16(samples: FloatArray, sampleRate: Int): ByteArray {
+            val dataBytes = samples.size * 2
+            val buf = ByteBuffer.allocate(44 + dataBytes).order(ByteOrder.LITTLE_ENDIAN)
+            buf.put('R'.code.toByte()).put('I'.code.toByte()).put('F'.code.toByte()).put('F'.code.toByte())
+            buf.putInt(36 + dataBytes)
+            buf.put('W'.code.toByte()).put('A'.code.toByte()).put('V'.code.toByte()).put('E'.code.toByte())
+            buf.put('f'.code.toByte()).put('m'.code.toByte()).put('t'.code.toByte()).put(' '.code.toByte())
+            buf.putInt(16)
+            buf.putShort(1)
+            buf.putShort(1)
+            buf.putInt(sampleRate)
+            buf.putInt(sampleRate * 2)
+            buf.putShort(2)
+            buf.putShort(16)
+            buf.put('d'.code.toByte()).put('a'.code.toByte()).put('t'.code.toByte()).put('a'.code.toByte())
+            buf.putInt(dataBytes)
+            for (s in samples) {
+                buf.putShort((s.coerceIn(-1f, 1f) * Short.MAX_VALUE).toInt().toShort())
+            }
+            return buf.array()
+        }
 
         internal fun ensureKeywordsFile(context: Context): File {
             val dest = File(context.filesDir, KEYWORDS_FILE)
