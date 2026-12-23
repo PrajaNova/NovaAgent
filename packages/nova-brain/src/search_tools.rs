@@ -461,6 +461,11 @@ fn matching_apps(query: &str, apps: &[AppSearchItem]) -> Vec<String> {
     matched
 }
 
+/// When the top tool's BM25F score is at least this multiple of the second tool's,
+/// drop all other tool hits. Chosen as the lowest 0.1 above the max keep-both ratio
+/// (1.635 for "make the screen brighter" and "play music").
+const BEST_MATCH_RATIO: f64 = 1.7;
+
 /// Everyday words that also happen to be single-token tool names.
 /// They never trigger the stand-alone rule on their own, and yield when paired
 /// with a non-generic single-token tool (e.g. "whatsapp send message" -> whatsapp).
@@ -573,7 +578,20 @@ pub fn search(
     } else {
         None
     };
-    let tool_cap = max_tool_hits();
+    let best_match_single = if open_app_spec.is_none() && standalone_tool.is_none() {
+        let mut tool_hits = ranked.iter().filter(|r| !r.hit.is_skill);
+        matches!(
+            (tool_hits.next(), tool_hits.next()),
+            (Some(top), Some(second)) if top.score >= BEST_MATCH_RATIO * second.score
+        )
+    } else {
+        false
+    };
+    let tool_cap = if best_match_single {
+        1
+    } else {
+        max_tool_hits()
+    };
     let mut tool_count = 0usize;
     let mut hits: Vec<SearchHit> = Vec::new();
     if let Some(spec) = open_app_spec {
@@ -613,11 +631,17 @@ pub fn search(
     let text = if hits.is_empty() {
         NO_MATCH.to_string()
     } else {
-        hits.iter()
+        let shown_hits: Vec<&SearchHit> = hits
+            .iter()
             .filter(|h| !h.is_skill)
             .chain(hits.iter().filter(|h| h.is_skill))
             .filter(shown)
-            .map(|h| {
+            .collect();
+        let prefix_first = shown_hits.iter().filter(|h| !h.is_skill).count() >= 2;
+        shown_hits
+            .into_iter()
+            .enumerate()
+            .map(|(i, h)| {
                 if h.is_skill {
                     format!(
                         "Skill {} (read with skill_read, only for tasks with several steps): {}",
@@ -634,6 +658,9 @@ pub fn search(
                     };
                     if h.name == "open_app" && !app_suffix.is_empty() {
                         line.push_str(&app_suffix);
+                    }
+                    if prefix_first && i == 0 {
+                        line.insert_str(0, "Best match: ");
                     }
                     line
                 }
@@ -935,7 +962,8 @@ mod tests {
             ("delete note", "notes"),
             ("what's on my screen", "read_screen"),
             ("read this screen", "read_screen"),
-            ("summarize this chat on screen", "read_screen"),
+            // Best-match rule (T = 1.7): whatsapp (summarize + chat, 8.580) beats read_screen (screen, 2.959) by ~2.9x.
+            ("summarize this chat on screen", "whatsapp"),
         ];
         for (q, expected) in cases {
             let res = search(q, &specs, &skills, &[]);
@@ -1029,9 +1057,10 @@ mod tests {
         let time_res = search("time", &specs, &[], &[]);
         let time_lines: Vec<&str> = time_res.text.lines().collect();
         assert!(
-            time_lines
-                .iter()
-                .any(|l| l.starts_with("Call get_time(): ")),
+            time_lines.iter().any(|l| l
+                .strip_prefix("Best match: ")
+                .unwrap_or(l)
+                .starts_with("Call get_time(): ")),
             "unexpected time lines: {time_lines:?}"
         );
     }
@@ -1513,7 +1542,9 @@ mod tests {
     fn print_score_ratios() {
         let specs = model_specs();
         let skills = shipped_skills();
-        println!("| table | query | top | top_score | second | second_score | ratio | named_rule |");
+        println!(
+            "| table | query | top | top_score | second | second_score | ratio | named_rule |"
+        );
         println!("|---|---|---|---|---|---|---|---|");
         for (table, cases) in [
             ("search_quality", SEARCH_QUALITY_CASES),
@@ -1547,6 +1578,34 @@ mod tests {
                     "| {table} | {query} | {top_name} | {top_score:.3} | {sec_name} | {sec_score:.3} | {ratio} | {named_rule} |"
                 );
             }
+        }
+        println!("\nKeep-both set (exact):");
+        for query in [
+            "make the screen brighter",
+            "send message",
+            "play music",
+            "whatsapp notifications",
+            "reply",
+            "open app",
+            "latest messages",
+            "unread messages",
+            "text mom",
+        ] {
+            let q_tokens = unique_tokens(query);
+            let (ranked, named_tools) = rank_entries(&q_tokens, &specs, &skills, None);
+            let tools: Vec<&RankedHit> = ranked.iter().filter(|r| !r.hit.is_skill).collect();
+            let top = &tools[0];
+            let sec = tools.get(1);
+            let ratio = sec.map(|s| top.score / s.score).unwrap_or(f64::INFINITY);
+            println!(
+                "  {query:?}: top={} ({:.6}), second={} ({:.6}), ratio={:.6}, named={:?}",
+                top.hit.name,
+                top.score,
+                sec.map(|s| s.hit.name.as_str()).unwrap_or("-"),
+                sec.map(|s| s.score).unwrap_or(0.0),
+                ratio,
+                named_tools
+            );
         }
     }
 
@@ -1606,5 +1665,68 @@ mod tests {
             .hits
             .iter()
             .any(|h| h.is_skill && h.name == "whatsapp_guide"));
+    }
+
+    #[test]
+    fn best_match_threshold_and_prefix() {
+        let specs = model_specs();
+        let skills = shipped_skills();
+        let tool_names = |q: &str| -> Vec<String> {
+            search(q, &specs, &skills, &[])
+                .hits
+                .into_iter()
+                .filter(|h| !h.is_skill)
+                .map(|h| h.name)
+                .collect()
+        };
+
+        // Single clear winners return one tool with no "Best match: " prefix.
+        for (q, expected) in [
+            ("read unread notifications", "notifications"),
+            ("torch", "phone_settings"),
+        ] {
+            let res = search(q, &specs, &skills, &[]);
+            let tools: Vec<&str> = res
+                .hits
+                .iter()
+                .filter(|h| !h.is_skill)
+                .map(|h| h.name.as_str())
+                .collect();
+            assert_eq!(tools, vec![expected], "{q:?}: {tools:?}");
+            assert!(
+                !res.text.starts_with("Best match: "),
+                "{q:?} should not have Best match prefix:\n{}",
+                res.text
+            );
+        }
+
+        // Known miss and ambiguous keep-both queries return 2 tools, prefixing only the first line.
+        for q in [
+            "make the screen brighter",
+            "send message",
+            "play music",
+            "whatsapp notifications",
+            "reply",
+            "open app",
+            "latest messages",
+            "unread messages",
+            "text mom",
+        ] {
+            let res = search(q, &specs, &skills, &[]);
+            let tools = tool_names(q);
+            assert_eq!(tools.len(), 2, "{q:?}: expected 2 tools, got {tools:?}");
+            let lines: Vec<&str> = res.text.lines().collect();
+            assert_eq!(lines.len(), 2, "{q:?}: expected 2 lines:\n{}", res.text);
+            assert!(
+                lines[0].starts_with("Best match: Call "),
+                "{q:?}: first line missing Best match prefix:\n{}",
+                res.text
+            );
+            assert!(
+                !lines[1].starts_with("Best match: "),
+                "{q:?}: second line must not have Best match prefix:\n{}",
+                res.text
+            );
+        }
     }
 }

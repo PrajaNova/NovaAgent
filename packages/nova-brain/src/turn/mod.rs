@@ -2967,6 +2967,7 @@ mod tests {
             let mut shown_tools = std::collections::HashSet::new();
             let mut has_skill = false;
             for line in result_text.lines() {
+                let line = line.strip_prefix("Best match: ").unwrap_or(line);
                 if let Some(rest) = line.strip_prefix("Call ") {
                     let name = rest.split(['(', ':']).next().unwrap_or("");
                     if !name.is_empty() {
@@ -3058,6 +3059,7 @@ mod tests {
                 let mut has_skill = false;
                 let mut has_tool = false;
                 for line in reqs[1].user.lines() {
+                    let line = line.strip_prefix("Best match: ").unwrap_or(line);
                     if let Some(rest) = line.strip_prefix("Call ") {
                         let name = rest.split(['(', ':']).next().unwrap_or("");
                         if name == "skill_read" {

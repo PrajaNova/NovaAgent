@@ -257,3 +257,30 @@ Raw BM25F top-2 tool hits and `top_score / second_score` ratio (before the named
 | model_style | summarize chat | whatsapp | 8.580 | - | 0.000 | inf | - |
 | model_style | text mom | message | 2.564 | read_screen | 1.801 | 1.423 | - |
 | model_style | message mom | message | 3.487 | whatsapp | 3.487 | 1.000 | - |
+
+### Threshold and coverage
+
+Rule in `search_tools::search`: when the `open_app` installed-app rule and the single named-tool rule do not apply, if `top_score >= T * second_score` (over the top two non-skill tool hits), drop all other tool hits and return only the top tool. Skill hits, the `open_app` installed-app rule, the named-tool rule and `put_recalled_first` are unchanged. When 2 or more tool lines are shown, prefix only the first line with `"Best match: "`.
+
+Keep-both set (exact BM25F ratios):
+
+| query | top | top_score | second | second_score | ratio | named_rule |
+|---|---|---|---|---|---|---|
+| make the screen brighter | read_screen | 2.958578 | youtube | 1.809110 | 1.635378 | - |
+| play music | media | 4.290046 | youtube | 2.623275 | 1.635378 | - |
+| text mom | message | 2.563655 | read_screen | 1.801160 | 1.423336 | - |
+| unread messages | notifications | 4.290046 | message | 3.487320 | 1.230184 | - |
+| send message | message | 5.382596 | whatsapp | 4.690833 | 1.147471 | - |
+| open app | open_app | 5.127310 | open_link | 4.621969 | 1.109335 | - |
+| whatsapp notifications | notifications | 4.290046 | whatsapp | 4.290046 | 1.000000 | notifications, whatsapp |
+| reply | notifications | 3.487320 | whatsapp | 3.487320 | 1.000000 | - |
+| latest messages | message | 3.487320 | whatsapp | 3.487320 | 1.000000 | - |
+
+Chosen threshold: **`T = 1.7`** (`BEST_MATCH_RATIO`), the lowest 1-decimal-place value strictly above the largest keep-both ratio (`1.635378`, tied between `"make the screen brighter"` and `"play music"`).
+
+Coverage on the remaining queries at `T = 1.7` (excluding the 9 keep-both queries):
+- `search_quality` (53 non-keep-both queries): **43/53 (81.1%)** return a single tool overall (`inf`, `named_rule`, or ratio ≥ 1.7). Among the 19 queries with 2+ raw tool hits not handled by `named_rule`, **9/19 (47.4%)** become single-tool.
+- `model_style` (26 non-keep-both queries): **23/26 (88.5%)** return a single tool overall. Among the 5 queries with 2+ raw tool hits not handled by `named_rule`, **2/5 (40.0%)** become single-tool.
+- Combined unique queries (78 non-keep-both queries, deduplicating `"timer"`): **65/78 (83.3%)** return a single tool overall (66/79 = 83.5% across all 87 rows). Among the 24 queries with 2+ raw tool hits not handled by `named_rule`, **11/24 (45.8%)** become single-tool — **fewer than half** of those contested queries, because `"make the screen brighter"` and `"play music"` sit at `1.635` and force `T = 1.7`.
+
+Side note from existing tests: `"summarize this chat on screen"` (in `typical_queries_find_merged_tools`, not in the two tables above) scores `whatsapp` 8.580 (`summarize` + `chat`) vs `read_screen` 2.959 (`screen`), ratio `2.90 >= 1.7`, so it now returns only `whatsapp` instead of `[whatsapp, read_screen]`.
