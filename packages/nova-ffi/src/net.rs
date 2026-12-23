@@ -157,6 +157,8 @@ pub struct FfiHfCatalogEntry {
     pub last_modified: String,
     pub tags: Vec<String>,
     pub features: FfiHfModelFeatures,
+    pub tested: bool,
+    pub files: Vec<String>,
 }
 
 impl From<source_hf::hf_catalog::HfCatalogEntry> for FfiHfCatalogEntry {
@@ -172,8 +174,77 @@ impl From<source_hf::hf_catalog::HfCatalogEntry> for FfiHfCatalogEntry {
             last_modified: v.last_modified,
             tags: v.tags,
             features: v.features.into(),
+            tested: v.tested,
+            files: v.files,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiHfSort {
+    Trending,
+    Downloads,
+    Likes,
+    Updated,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiHfTask {
+    Any,
+    TextGeneration,
+    ImageTextToText,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiHfParamRange {
+    Any,
+    Under1B,
+    B1To3,
+    B3To7,
+    Over7B,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiHfSearchQuery {
+    pub text: String,
+    pub sort: FfiHfSort,
+    pub author: Option<String>,
+    pub task: FfiHfTask,
+    pub params: FfiHfParamRange,
+}
+
+impl From<FfiHfSearchQuery> for source_hf::hf_catalog::HfSearchQuery {
+    fn from(q: FfiHfSearchQuery) -> Self {
+        use source_hf::hf_catalog::{HfParamRange, HfSort, HfTask};
+        Self {
+            text: q.text,
+            sort: match q.sort {
+                FfiHfSort::Trending => HfSort::Trending,
+                FfiHfSort::Downloads => HfSort::Downloads,
+                FfiHfSort::Likes => HfSort::Likes,
+                FfiHfSort::Updated => HfSort::Updated,
+            },
+            author: q.author,
+            task: match q.task {
+                FfiHfTask::Any => HfTask::Any,
+                FfiHfTask::TextGeneration => HfTask::TextGeneration,
+                FfiHfTask::ImageTextToText => HfTask::ImageTextToText,
+            },
+            params: match q.params {
+                FfiHfParamRange::Any => HfParamRange::Any,
+                FfiHfParamRange::Under1B => HfParamRange::Under1B,
+                FfiHfParamRange::B1To3 => HfParamRange::B1To3,
+                FfiHfParamRange::B3To7 => HfParamRange::B3To7,
+                FfiHfParamRange::Over7B => HfParamRange::Over7B,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiHfSearchPage {
+    pub entries: Vec<FfiHfCatalogEntry>,
+    pub next_cursor: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -256,14 +327,39 @@ impl NetClient {
             .map_err(Into::into)
     }
 
+    /// One page of a Hugging Face model search; `cursor` is the previous page's `next_cursor`.
+    pub fn hf_search(
+        &self,
+        query: FfiHfSearchQuery,
+        cursor: Option<String>,
+        hf_token: Option<String>,
+    ) -> Result<FfiHfSearchPage, FfiCatalogError> {
+        let page = self
+            .hf_catalog
+            .search(&query.into(), cursor.as_deref(), hf_token.as_deref())?;
+        Ok(FfiHfSearchPage {
+            entries: page.entries.into_iter().map(Into::into).collect(),
+            next_cursor: page.next_cursor,
+        })
+    }
+
+    pub fn hf_download_url(&self, repo_id: String, sha: String, file_name: String) -> String {
+        source_hf::hf_catalog::download_url(&repo_id, &sha, &file_name)
+    }
+
+    pub fn hf_quant_label(&self, file_name: String) -> Option<String> {
+        source_hf::hf_catalog::quant_label(&file_name)
+    }
+
     pub fn fetch_hf_file_info(
         &self,
         repo_id: String,
         sha: String,
         file_name: String,
+        hf_token: Option<String>,
     ) -> Result<FfiHfFileInfo, FfiCatalogError> {
         self.hf_catalog
-            .fetch_file_info(&repo_id, &sha, &file_name)
+            .fetch_file_info(&repo_id, &sha, &file_name, hf_token.as_deref())
             .map(Into::into)
             .map_err(Into::into)
     }
