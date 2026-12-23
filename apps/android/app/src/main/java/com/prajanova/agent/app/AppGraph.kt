@@ -283,6 +283,10 @@ object AppGraph {
     private var voiceControllerFactory: Lazy<VoiceController>? = null
     private var voiceBubbleConvJob: Job? = null
 
+    /** The active model has its own voice; read on every listen, so it is cached instead of re-read from disk. */
+    @Volatile private var activeNativeVoice = true
+    private var activeNativeVoiceJob: Job? = null
+
     /** Created on first use so voice runtime loads lazily on first mic tap. */
     val voiceController: VoiceController
         get() = voiceControllerFactory!!.value
@@ -597,6 +601,10 @@ object AppGraph {
         }
         modelRegistry = ModelRegistry(app.phoneBrainModelsDataStore, secretStore)
         modelRegistry.isInstalled = { id -> llmModels.readyFile(id) != null }
+        activeNativeVoiceJob?.cancel()
+        activeNativeVoiceJob = scope.launch {
+            modelRegistry.active.collect { activeNativeVoice = it.nativeVoice }
+        }
         llmModelsFactory = lazy {
             LlmModels(
                 File(app.filesDir, "voice"),
@@ -611,7 +619,10 @@ object AppGraph {
         synchronized(slotLock) { bubbleConvOn = false }
         voiceControllerFactory?.takeIf { it.isInitialized() }?.value?.shutdown()
         voiceControllerFactory = lazy {
-            VoiceController(app, modelManager, scope, slot = modelSlot, onListeningStarted = ::warmPhoneBrain).also { vc ->
+            VoiceController(
+                app, modelManager, scope, slot = modelSlot, onListeningStarted = ::warmPhoneBrain,
+                nativeVoice = { activeNativeVoice },
+            ).also { vc ->
                 voiceBubbleConvJob?.cancel()
                 voiceBubbleConvJob = scope.launch {
                     vc.bubbleConversation.collect(::onBubbleConversationChanged)

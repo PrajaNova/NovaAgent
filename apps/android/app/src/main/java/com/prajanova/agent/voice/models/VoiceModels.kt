@@ -4,6 +4,8 @@ package com.prajanova.agent.voice.models
 /** Identifiers for the on-device voice models managed by [ModelManager]. */
 enum class VoiceModelId {
     VAD,
+    ASR_MOONSHINE_BASE_EN,
+    TTS_SUPERTONIC_EN,
     KWS_EN,
 }
 
@@ -28,10 +30,13 @@ data class VoiceModelSpec(
 /** Pinned catalog: voice models from k2-fsa/sherpa-onnx releases and Hugging Face (SHA-256 verified after download). */
 object VoiceModels {
     /**
-     * NovaAgent's voice pack: Silero VAD, which finds where speech starts and ends. LFM3-Omni does the
-     * listening and speaking itself (2026-12-24).
+     * Needed by every voice engine: Silero VAD, which finds where speech starts and ends. A model with its
+     * own voice (LFM3-Omni) listens and speaks itself.
      */
     val pack: Set<VoiceModelId> = setOf(VoiceModelId.VAD)
+
+    /** The voice pack engine, for models without their own voice or when chosen: Moonshine listens, Supertonic speaks. */
+    val speechPack: Set<VoiceModelId> = setOf(VoiceModelId.ASR_MOONSHINE_BASE_EN, VoiceModelId.TTS_SUPERTONIC_EN)
 
     val defaults: Set<VoiceModelId> = pack
 
@@ -40,8 +45,6 @@ object VoiceModels {
         "asr_whisper_base",
         "asr_whisper_small",
         "tts_pocket_en",
-        "asr_moonshine_base_en",
-        "tts_supertonic_en",
     )
 
     val all: List<VoiceModelSpec> = listOf(
@@ -53,6 +56,33 @@ object VoiceModels {
             keep = listOf(Regex("""silero_vad\.int8\.onnx$""")),
             approxBytes = 212_860L,
             license = "MIT",
+        ),
+        VoiceModelSpec(
+            id = VoiceModelId.ASR_MOONSHINE_BASE_EN,
+            url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-moonshine-base-en-quantized-2026-02-27.tar.bz2",
+            sha256 = "43232c1d13013d37317163baec3135bd771a186a4356f28c889bab453bb0e891",
+            archive = true,
+            keep = listOf(
+                Regex("""(?:^|/)encoder_model\.ort$"""),
+                Regex("""(?:^|/)decoder_model_merged\.ort$"""),
+                Regex("""(?:^|/)tokens\.txt$"""),
+            ),
+            approxBytes = 111_266_225L,
+            license = "MIT",
+        ),
+        VoiceModelSpec(
+            id = VoiceModelId.TTS_SUPERTONIC_EN,
+            url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/sherpa-onnx-supertonic-3-tts-int8-2026-05-11.tar.bz2",
+            sha256 = "82fa96f91c4ef8abaae3a14a3f4153facf88bed821d1f7331cec2700f432c427",
+            archive = true,
+            keep = listOf(
+                Regex("""(?:^|/)(?:duration_predictor|text_encoder|vector_estimator|vocoder)\.int8\.onnx$"""),
+                Regex("""(?:^|/)tts\.json$"""),
+                Regex("""(?:^|/)unicode_indexer\.bin$"""),
+                Regex("""(?:^|/)voice\.bin$"""),
+            ),
+            approxBytes = 128_774_318L,
+            license = "OpenRAIL-M",
         ),
         VoiceModelSpec(
             id = VoiceModelId.KWS_EN,

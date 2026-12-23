@@ -185,7 +185,11 @@ internal class Speaker(
 
                 val settings = c.host?.currentSettings() ?: LauncherSettings()
 
-                val speechPlayer = engines.ensurePlayer(VoicePacing.fromName(settings.voicePacing).gapMs)
+                val speechPlayer = engines.ensurePlayer(
+                    c.currentRoute(),
+                    c.packVoice(),
+                    VoicePacing.fromName(settings.voicePacing).gapMs,
+                ) ?: throw IllegalStateException(VOICE_PACK_MISSING)
                 levelWatcherJob = launch {
                     speechPlayer.level.collect { outputLevel.value = it }
                 }

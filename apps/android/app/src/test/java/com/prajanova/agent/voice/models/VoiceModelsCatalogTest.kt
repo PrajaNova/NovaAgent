@@ -13,15 +13,14 @@ class VoiceModelsCatalogTest {
     }
 
     @Test
-    fun voicePackIsVadOnlyAndOldVoiceFoldersAreLegacy() {
+    fun basePackIsVadOnlyAndSpeechPackIsMoonshineAndSupertonic() {
         val expected = setOf(VoiceModelId.VAD)
         assertEquals(expected, VoiceModels.pack)
         assertEquals(expected, VoiceModels.defaults)
-        assertTrue(
-            VoiceModels.legacyDirs.containsAll(
-                setOf("asr_whisper_base", "asr_whisper_small", "tts_pocket_en", "asr_moonshine_base_en", "tts_supertonic_en"),
-            ),
-        )
+        assertEquals(setOf(VoiceModelId.ASR_MOONSHINE_BASE_EN, VoiceModelId.TTS_SUPERTONIC_EN), VoiceModels.speechPack)
+        assertTrue(VoiceModels.legacyDirs.containsAll(setOf("asr_whisper_base", "asr_whisper_small", "tts_pocket_en")))
+        // The speech pack's folders are live again: startup must not delete them.
+        assertFalse(VoiceModels.legacyDirs.any { it == "asr_moonshine_base_en" || it == "tts_supertonic_en" })
     }
 
     @Test

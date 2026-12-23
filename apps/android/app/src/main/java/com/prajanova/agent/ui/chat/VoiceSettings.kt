@@ -50,6 +50,8 @@ object VoiceSettings {
     ): List<VoiceModelRow> = catalog.map { spec ->
         val (title, subtitle) = when (spec.id) {
             VoiceModelId.VAD -> "Voice activity detection" to "Silero VAD · Default"
+            VoiceModelId.ASR_MOONSHINE_BASE_EN -> "Speech recognition" to "Moonshine base · Voice pack"
+            VoiceModelId.TTS_SUPERTONIC_EN -> "English voice" to "Supertonic 3 · Voice pack"
             VoiceModelId.KWS_EN -> "Wake word" to "Hey Nova · Optional"
         }
         VoiceModelRow(
@@ -102,6 +104,8 @@ object VoiceSettings {
         for (spec in catalog) {
             val (name, detail) = when (spec.id) {
                 VoiceModelId.VAD -> "Silero VAD" to "Voice activity detection model"
+                VoiceModelId.ASR_MOONSHINE_BASE_EN -> "Moonshine (base, en)" to "English speech recognition"
+                VoiceModelId.TTS_SUPERTONIC_EN -> "Supertonic 3" to "English text-to-speech model"
                 VoiceModelId.KWS_EN -> "sherpa-onnx KWS Zipformer (GigaSpeech)" to "Hey Nova wake-word spotting model"
             }
             add(VoiceLicenseItem(name, spec.license, detail))

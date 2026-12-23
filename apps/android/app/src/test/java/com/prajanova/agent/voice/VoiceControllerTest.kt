@@ -230,6 +230,9 @@ class VoiceControllerTest {
         hasPerm: () -> Boolean = { true },
         onRequestPerm: () -> Unit = {},
         uptimeMs: () -> Long = { testScheduler.currentTime },
+        packSttFactory: (File) -> SpeechToText = { error("pack STT must not load") },
+        packTtsFactory: (File, PackVoice) -> TtsEngine = { _, _ -> error("pack TTS must not load") },
+        nativeVoice: () -> Boolean = { true },
     ): VoiceController = VoiceController(
         models = models,
         scope = backgroundScope,
@@ -237,6 +240,9 @@ class VoiceControllerTest {
         vadFactory = { FakeVad() },
         sttFactory = sttFactory,
         ttsFactory = ttsFactory,
+        packSttFactory = packSttFactory,
+        packTtsFactory = packTtsFactory,
+        nativeVoice = nativeVoice,
         audioSinkFactory = { sink },
         micFactory = { _, _ -> mic },
         hasMicPermission = hasPerm,
@@ -1604,6 +1610,111 @@ class VoiceControllerTest {
         val wav = host.submittedAudio.single()!!
         assertEquals(listOf(wav), slot.transcribed)
         assertTrue(File(wav).isFile)
+    }
+
+    private fun packModels(): FakeModelStore = FakeModelStore(
+        mapOf(
+            VoiceModelId.VAD to ModelState.Ready(File(tempDir, "vad").apply { mkdirs() }),
+            VoiceModelId.ASR_MOONSHINE_BASE_EN to ModelState.Ready(File(tempDir, "asr").apply { mkdirs() }),
+            VoiceModelId.TTS_SUPERTONIC_EN to ModelState.Ready(File(tempDir, "tts").apply { mkdirs() }),
+        ),
+    )
+
+    private class CountingStt(private val text: String) : SpeechToText, AutoCloseable {
+        @Volatile var calls = 0
+        @Volatile var closed = false
+        override suspend fun transcribe(audio: FloatArray, sampleRate: Int): Transcript {
+            calls++
+            return Transcript(text, "en")
+        }
+        override fun close() { closed = true }
+    }
+
+    @Test
+    fun nativeRouteNeverLoadsPack() = runTest(dispatcher) {
+        val host = FakeChatHost()
+        val mic = FakeMic()
+        val tts = FakeTtsEngine()
+        // The default pack factories throw: loading either fails the test.
+        val vc = controller(models = packModels(), host = host, mic = mic, tts = tts, nativeVoice = { true })
+
+        val ch = mic.queueChannel()
+        vc.tapMic(); runCurrent()
+        mic.emitSpeechAndSilence(ch); runCurrent()
+        host.sendReply(1L, "Hi there."); runCurrent()
+
+        assertEquals(listOf("hello"), host.submitted)
+        assertEquals(listOf("Hi there."), tts.spoken.toList())
+        vc.shutdown()
+    }
+
+    @Test
+    fun packRouteTranscribesWithMoonshineAndSendsNoAudio() = runTest(dispatcher) {
+        val host = FakeChatHost()
+        val mic = FakeMic()
+        val moonshine = CountingStt("what is the time")
+        val supertonic = FakeTtsEngine()
+        val vc = controller(
+            models = packModels(), host = host, mic = mic,
+            sttFactory = { error("native STT must not load on the pack route") },
+            ttsFactory = { _ -> error("native TTS must not load on the pack route") },
+            packSttFactory = { moonshine },
+            packTtsFactory = { _, _ -> supertonic },
+            nativeVoice = { false },
+        )
+
+        val ch = mic.queueChannel()
+        vc.tapMic(); runCurrent()
+        mic.emitSpeechAndSilence(ch); runCurrent()
+        host.sendReply(1L, "It is noon."); runCurrent()
+
+        assertEquals(listOf("what is the time"), host.submitted)
+        assertEquals(listOf<String?>(null), host.submittedAudio)
+        assertTrue(moonshine.calls >= 1)
+        assertEquals(listOf("It is noon."), supertonic.spoken.toList())
+        vc.shutdown()
+    }
+
+    @Test
+    fun switchingToNativeReleasesPack() = runTest(dispatcher) {
+        val host = FakeChatHost()
+        val mic = FakeMic()
+        val moonshine = CountingStt("hi")
+        var native = false
+        val vc = controller(
+            models = packModels(), host = host, mic = mic,
+            packSttFactory = { moonshine },
+            packTtsFactory = { _, _ -> FakeTtsEngine() },
+            nativeVoice = { native },
+        )
+
+        val ch1 = mic.queueChannel()
+        vc.tapMic(); runCurrent()
+        mic.emitSpeechAndSilence(ch1); runCurrent()
+        host.sendReply(1L, "Hello."); runCurrent()
+        assertTrue(!moonshine.closed)
+
+        native = true
+        val ch2 = mic.queueChannel()
+        vc.tapMic(); runCurrent()
+        mic.emitSpeechAndSilence(ch2); runCurrent()
+
+        assertTrue("Moonshine is released once the route goes native", moonshine.closed)
+        assertEquals(listOf("hi", "hello"), host.submitted)
+        vc.shutdown()
+    }
+
+    @Test
+    fun packMissingSaysDownload() = runTest(dispatcher) {
+        val host = FakeChatHost()
+        val mic = FakeMic()
+        val vc = controller(host = host, mic = mic, nativeVoice = { false })
+
+        vc.tapMic(); runCurrent()
+
+        assertEquals(VoicePhase.Idle, vc.phase.value)
+        assertEquals(VOICE_PACK_MISSING, vc.message.value)
+        assertTrue(host.submitted.isEmpty())
     }
 
     @Test

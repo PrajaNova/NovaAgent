@@ -9,6 +9,7 @@ import com.prajanova.agent.BuildConfig
 import com.prajanova.agent.core.AgentEngine
 import com.prajanova.agent.core.LauncherSettings
 import com.prajanova.agent.voice.asr.OmniStt
+import com.prajanova.agent.voice.asr.MoonshineStt
 import com.prajanova.agent.voice.asr.SpeechToText
 import com.prajanova.agent.voice.audio.MicCapture
 import com.prajanova.agent.voice.audio.MicOwner
@@ -18,6 +19,7 @@ import com.prajanova.agent.voice.models.VoiceModelStore
 import com.prajanova.agent.voice.tts.AudioSink
 import com.prajanova.agent.voice.tts.AudioTrackSink
 import com.prajanova.agent.voice.tts.OmniTts
+import com.prajanova.agent.voice.tts.SupertonicTts
 import com.prajanova.agent.voice.tts.TtsEngine
 import com.prajanova.agent.voice.vad.SileroVad
 import com.prajanova.agent.voice.vad.VadEngine
@@ -44,9 +46,16 @@ class VoiceController internal constructor(
     private val scope: CoroutineScope,
     initialHost: VoiceChatHost? = null,
     private val vadFactory: (File) -> VadEngine,
+    /** The phone brain's own listening ([VoiceRoute.NATIVE]). */
     private val sttFactory: () -> SpeechToText,
-    /** Builds the voice; its argument gives the voice name (`female` or `male`) to speak each sentence in. */
+    /** The phone brain's own voice; its argument gives the voice name (`female` or `male`) to speak in. */
     private val ttsFactory: (voice: () -> String) -> TtsEngine,
+    /** The voice pack's listening (Moonshine) from its folder ([VoiceRoute.PACK]). */
+    private val packSttFactory: (File) -> SpeechToText = { MoonshineStt(it) },
+    /** The voice pack's voice (Supertonic) from its folder. */
+    private val packTtsFactory: (File, PackVoice) -> TtsEngine = { dir, v -> SupertonicTts(dir, v.speakerId, v.speed) },
+    /** The active model hears and speaks itself; read once per listen and reply, so it must be cheap. */
+    private val nativeVoice: () -> Boolean = { true },
     private val audioSinkFactory: () -> AudioSink,
     private val micFactory: (echoCancel: Boolean, noiseReduction: Boolean) -> MicStream,
     private val hasMicPermission: () -> Boolean,
@@ -83,6 +92,7 @@ class VoiceController internal constructor(
         },
         requestMicPermission: () -> Unit = {},
         onListeningStarted: () -> Unit = {},
+        nativeVoice: () -> Boolean = { true },
     ) : this(
         models = models,
         scope = scope,
@@ -90,6 +100,7 @@ class VoiceController internal constructor(
         vadFactory = { dir -> SileroVad(dir) },
         sttFactory = { OmniStt(slot, File(context.applicationContext.cacheDir, "voice")) },
         ttsFactory = { voice -> OmniTts(slot, voice) },
+        nativeVoice = nativeVoice,
         audioSinkFactory = { AudioTrackSink(context.applicationContext) },
         micFactory = { echoCancel, noiseReduction ->
             MicCapture(context.applicationContext, echoCancel = echoCancel, noiseReduction = noiseReduction)
@@ -136,11 +147,23 @@ class VoiceController internal constructor(
     private var readAloudOnDone: (() -> Unit)? = null
 
     /** Set while Settings auditions a voice, since no chat host is attached then. */
-    @Volatile private var previewVoiceName: String? = null
+    @Volatile private var previewSettings: LauncherSettings? = null
+
+    private fun voiceSettings(): LauncherSettings? = previewSettings ?: host?.currentSettings()
+
+    /** Which engine hears and speaks now: the setting and the active model, read once per listen or reply. */
+    internal fun currentRoute(): VoiceRoute =
+        voiceRoute(VoiceEngineChoice.fromName(voiceSettings()?.voiceEngine), nativeVoice())
+
+    internal fun packVoice(): PackVoice {
+        val s = voiceSettings() ?: LauncherSettings()
+        return PackVoice(s.voiceSpeakerId, s.voiceSpeed)
+    }
 
     internal val engines: VoiceEngines = VoiceEngines(
         models, scope, vadFactory, sttFactory,
-        { ttsFactory { previewVoiceName ?: host?.currentSettings()?.voiceName ?: LauncherSettings.DEFAULT_VOICE } },
+        { ttsFactory { voiceSettings()?.voiceName ?: LauncherSettings.DEFAULT_VOICE } },
+        packSttFactory, packTtsFactory,
         audioSinkFactory, synthDispatcher, audioDispatcher, vadDispatcher,
     )
     internal val speaker: Speaker = Speaker(
@@ -588,13 +611,17 @@ class VoiceController internal constructor(
      * Shows [VOICE_NEEDS_OMNI] when the phone brain can't speak.
      */
     suspend fun previewVoice(settings: LauncherSettings) {
-        val speechPlayer = engines.ensurePlayer(VoicePacing.fromName(settings.voicePacing).gapMs)
-        previewVoiceName = settings.voiceName
+        previewSettings = settings
         try {
+            val speechPlayer = engines.ensurePlayer(currentRoute(), packVoice(), VoicePacing.fromName(settings.voicePacing).gapMs)
+            if (speechPlayer == null) {
+                _message.value = VOICE_PACK_MISSING
+                return
+            }
             val result = speechPlayer.speakStreaming(flowOf(VOICE_PREVIEW_SAMPLE), maxSentences = 4, maxSeconds = 12f)
             result.error?.let { _message.value = it.message }
         } finally {
-            previewVoiceName = null
+            previewSettings = null
         }
     }
 

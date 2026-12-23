@@ -90,7 +90,12 @@ internal class Listener(
                     voiceUnavailable(mySession, VOICE_PACK_MISSING)
                     return@launch
                 }
-                val currentStt = engines.ensureStt()
+                val route = c.currentRoute()
+                engines.prewarmSpeech(route, c.packVoice())
+                val currentStt = engines.ensureStt(route) ?: run {
+                    voiceUnavailable(mySession, VOICE_PACK_MISSING)
+                    return@launch
+                }
                 val vad = try {
                     engines.ensureVad(vadDir)
                 } catch (e: CancellationException) {
@@ -136,7 +141,7 @@ internal class Listener(
         val captureSettings = c.host?.currentSettings() ?: LauncherSettings()
         val endSilenceMs = ListenSensitivity.fromName(captureSettings.voiceListenSensitivity).endSilenceMs
         // One pass of the model when speech ends: a partial pass would hold the model the turn needs next.
-        val transcriber = LiveTranscriber(currentStt, scope, clockMs = clockMs, partials = false)
+        val transcriber = LiveTranscriber(currentStt, scope, clockMs = clockMs, partials = currentStt !is OmniStt)
         val captureStartMs = clockMs()
         var mic: MicStream? = null
         var speechStarted = false
