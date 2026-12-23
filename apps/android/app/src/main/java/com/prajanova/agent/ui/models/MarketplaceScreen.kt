@@ -1301,7 +1301,7 @@ private fun buildMarketplaceItems(
     val hfByUrl = hfEntries.associateBy { it.downloadUrl }
     val seenUrls = HashSet<String>()
 
-    // A search shows Hugging Face results; the user's own models stay only when their name matches the text.
+    // A search (text, sort or filters) shows Hugging Face results in place of the curated and voice rows.
     val searching = !query.isDefault
     val text = query.text.trim()
 
@@ -1309,10 +1309,9 @@ private fun buildMarketplaceItems(
         // 1. Chat models the user has (built-ins + registry rows).
         val hfUrls = hfEntries.mapTo(HashSet()) { it.downloadUrl }
         for (row in chatRows) {
-            // While searching, an own model shows when it matches the text or is one of the results.
-            if (searching && row.model.url !in hfUrls &&
-                (text.isEmpty() || !row.model.name.contains(text, ignoreCase = true))
-            ) {
+            // Own models (with their Load button) always show, except when typed text matches neither their name nor
+            // a result. Sort and Hugging Face filters can't be checked against a model on the phone, so they never hide it.
+            if (text.isNotEmpty() && row.model.url !in hfUrls && !row.model.name.contains(text, ignoreCase = true)) {
                 continue
             }
             seenUrls += row.model.url
