@@ -304,6 +304,9 @@ class ModelSlot(
     /** Keeps the model loaded while the floating voice bubble is on (feature 42, faster turns). */
     fun setBubbleOn(on: Boolean) = rustSlot.setBubbleOn(on)
 
+    /** `false` when the voice pack is the voice engine: text turns load the model text-only; a photo still loads the projector. */
+    fun setMediaWanted(wanted: Boolean) = rustSlot.setMediaWanted(wanted)
+
     private suspend fun <T> runWorker(name: String, block: () -> T): T {
         val sync = RustSync()
         val done = CompletableDeferred<T>()

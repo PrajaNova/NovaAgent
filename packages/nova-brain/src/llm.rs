@@ -340,6 +340,12 @@ struct SlotInner {
     loaded_file: Option<String>,
     /// The loaded model has a projector (images, audio, speech).
     loaded_vision: bool,
+    /// Load the projector even for text turns (the model is the voice engine). Off: text-only load.
+    media_wanted: bool,
+    /// What the current (or last) load asked for: with the projector or text-only.
+    load_media: bool,
+    /// `media_wanted` changed since the load; applied at the next lease with no generation running.
+    media_change_pending: bool,
     first_reply_pending: bool,
     state: SlotState,
 }
@@ -385,6 +391,9 @@ impl ModelSlot {
                 load_opts: load_options(&LlmOptions::default()),
                 loaded_file: None,
                 loaded_vision: false,
+                media_wanted: true,
+                load_media: true,
+                media_change_pending: false,
                 first_reply_pending: false,
                 state: SlotState::Unloaded,
             }),
@@ -395,6 +404,17 @@ impl ModelSlot {
     pub fn set_load_options(&self, opts: LoadOptions) {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner.load_opts = opts;
+    }
+
+    /// Whether text turns load the projector too. `false` (the voice pack is the voice engine) loads the
+    /// model text-only to save memory; a turn with an image or audio still loads the projector. A change
+    /// applies at the next lease, never mid-turn.
+    pub fn set_media_wanted(&self, wanted: bool) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if inner.media_wanted != wanted {
+            inner.media_wanted = wanted;
+            inner.media_change_pending = true;
+        }
     }
 
     pub fn info(&self) -> Option<RuntimeInfo> {
@@ -479,7 +499,7 @@ impl ModelSlot {
     }
 
     pub fn warm_up(&self) -> Result<(), LlmError> {
-        self.lease(None, None)?;
+        self.lease(None, None, false)?;
         self.release();
         Ok(())
     }
@@ -535,7 +555,8 @@ impl ModelSlot {
                     return Err(cancelled_error());
                 }
             }
-            self.lease(Some(gen_id), cancel.as_deref())?;
+            let needs_media = !req.images.is_empty() || !req.audio.is_empty();
+            self.lease(Some(gen_id), cancel.as_deref(), needs_media)?;
 
             let emitted = Arc::new(AtomicBool::new(false));
             let tracking_sink = Arc::new(TrackingSink {
@@ -627,7 +648,7 @@ impl ModelSlot {
 
     /// Speaks `text` in `voice` ("female" or "male") with the loaded model's projector.
     pub fn speak(&self, text: &str, voice: &str) -> Result<Speech, LlmError> {
-        self.lease(None, None)?;
+        self.lease(None, None, true)?;
         let res = self.runtime.speak(text, voice);
         self.release();
         res
@@ -780,10 +801,25 @@ impl ModelSlot {
         inner.generations.get(&gen_id).and_then(|g| g.evicted)
     }
 
-    fn lease(&self, gen_id: Option<u64>, cancel: Option<&AtomicBool>) -> Result<(), LlmError> {
+    fn lease(
+        &self,
+        gen_id: Option<u64>,
+        cancel: Option<&AtomicBool>,
+        needs_media: bool,
+    ) -> Result<(), LlmError> {
         loop {
             let step = {
                 let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                // A media request on a text-only load waits for running generations, then reloads.
+                while needs_media
+                    && !inner.load_media
+                    && inner.active > 0
+                    && inner.transition.is_none()
+                    && inner.evicting == 0
+                    && self.runtime.is_loaded()
+                {
+                    inner = self.cv.wait(inner).unwrap_or_else(|e| e.into_inner());
+                }
                 if let Some(id) = gen_id {
                     if let Some(reason) = inner.generations.get(&id).and_then(|g| g.evicted) {
                         return Err(evicted_error(reason));
@@ -801,9 +837,15 @@ impl ModelSlot {
                     return Err(evicted_error(EvictReason::Switch));
                 }
                 inner.timer_token = inner.timer_token.wrapping_add(1);
+                let want_media = inner.media_wanted || needs_media;
+                let media_mismatch =
+                    inner.load_media != want_media && (needs_media || inner.media_change_pending);
                 if let Some(t) = inner.transition.clone() {
                     LeaseStep::WaitTransition(t)
-                } else if self.runtime.is_loaded() && inner.reload_requested && inner.active == 0 {
+                } else if self.runtime.is_loaded()
+                    && (inner.reload_requested || media_mismatch)
+                    && inner.active == 0
+                {
                     inner.reload_requested = false;
                     let t = Transition::new();
                     inner.transition = Some(Arc::clone(&t));
@@ -813,6 +855,8 @@ impl ModelSlot {
                     LeaseStep::Acquired
                 } else {
                     inner.reload_requested = false;
+                    inner.load_media = want_media;
+                    inner.media_change_pending = false;
                     let t = Transition::new();
                     inner.transition = Some(Arc::clone(&t));
                     LeaseStep::RunLoad(t)
@@ -876,16 +920,18 @@ impl ModelSlot {
 
     fn run_load(&self, t: &Transition) -> Result<(), LlmError> {
         self.set_state(SlotState::Loading);
-        let opts = self
-            .inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .load_opts
-            .clone();
+        let (opts, with_media) = {
+            let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            (inner.load_opts.clone(), inner.load_media)
+        };
         let res = (|| -> Result<(), LlmError> {
             let file = self.host.model_file()?.ok_or(LlmError::NotDownloaded)?;
             let mut opts = opts;
-            opts.projector = projector_for(&file);
+            opts.projector = if with_media {
+                projector_for(&file)
+            } else {
+                None
+            };
             let vision = opts.projector.is_some();
             self.host.gate(file.clone(), vision)?;
             self.runtime.load(&file, opts)?;
@@ -1869,6 +1915,79 @@ mod tests {
             c,
             FakeCall::Speak { text, voice } if text == "Done." && voice == "male"
         )));
+    }
+
+    fn loads(runtime: &FakeRuntime) -> Vec<Option<String>> {
+        runtime
+            .calls()
+            .into_iter()
+            .filter_map(|c| match c {
+                FakeCall::Load { opts, .. } => Some(opts.projector),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn pack_route_loads_text_only() {
+        let (_dir, file) = model_dir(true);
+        let runtime = Arc::new(FakeRuntime::new());
+        runtime.push_reply("hi");
+        let slot = slot_with(&runtime, &file);
+        slot.set_media_wanted(false);
+        slot.generate(req(vec![]), Arc::new(CollectSink::default()), None)
+            .unwrap();
+        assert_eq!(loads(&runtime), vec![None]);
+        assert!(!slot.has_media());
+    }
+
+    #[test]
+    fn image_on_text_only_load_reloads_with_projector() {
+        let (_dir, file) = model_dir(true);
+        let runtime = Arc::new(FakeRuntime::new());
+        runtime.push_reply("hi");
+        runtime.push_reply("a cat");
+        runtime.push_reply("ok");
+        let slot = slot_with(&runtime, &file);
+        slot.set_media_wanted(false);
+        slot.generate(req(vec![]), Arc::new(CollectSink::default()), None)
+            .unwrap();
+        slot.generate(req(vec!["/a.jpg"]), Arc::new(CollectSink::default()), None)
+            .unwrap();
+        assert!(slot.has_media());
+        // A later text turn keeps the projector: no reload per turn.
+        slot.generate(req(vec![]), Arc::new(CollectSink::default()), None)
+            .unwrap();
+        let l = loads(&runtime);
+        assert_eq!(l.len(), 2);
+        assert_eq!(l[0], None);
+        assert!(l[1].as_deref().is_some_and(|p| p.ends_with("mmproj.gguf")));
+    }
+
+    #[test]
+    fn media_wanted_change_applies_at_next_lease() {
+        let (_dir, file) = model_dir(true);
+        let runtime = Arc::new(FakeRuntime::new());
+        runtime.push_reply("one");
+        runtime.push_reply("two");
+        runtime.push_reply("three");
+        let slot = slot_with(&runtime, &file);
+        slot.generate(req(vec![]), Arc::new(CollectSink::default()), None)
+            .unwrap();
+        assert!(slot.has_media());
+        slot.set_media_wanted(false);
+        assert_eq!(loads(&runtime).len(), 1, "no reload until the next lease");
+        slot.generate(req(vec![]), Arc::new(CollectSink::default()), None)
+            .unwrap();
+        assert!(!slot.has_media());
+        // Setting the same value again reloads nothing.
+        slot.set_media_wanted(false);
+        slot.generate(req(vec![]), Arc::new(CollectSink::default()), None)
+            .unwrap();
+        let l = loads(&runtime);
+        assert_eq!(l.len(), 2);
+        assert!(l[0].is_some());
+        assert_eq!(l[1], None);
     }
 
     #[test]

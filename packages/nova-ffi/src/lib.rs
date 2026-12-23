@@ -1363,6 +1363,11 @@ impl ModelSlot {
         self.inner.set_bubble_on(on);
     }
 
+    /// `false`: text turns load the model text-only (the voice pack is the voice engine).
+    pub fn set_media_wanted(&self, wanted: bool) {
+        self.inner.set_media_wanted(wanted);
+    }
+
     pub fn available(&self) -> bool {
         self.inner.available()
     }

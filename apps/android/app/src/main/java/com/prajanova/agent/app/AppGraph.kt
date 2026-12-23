@@ -42,6 +42,9 @@ import com.prajanova.agent.platform.schedule.ReminderScheduler
 import com.prajanova.agent.platform.schedule.TaskScheduler
 import com.prajanova.agent.core.SettingsRepository
 import com.prajanova.agent.voice.VoiceController
+import com.prajanova.agent.voice.VoiceEngineChoice
+import com.prajanova.agent.voice.VoiceRoute
+import com.prajanova.agent.voice.voiceRoute
 import com.prajanova.agent.voice.models.ModelManager
 import com.prajanova.agent.voice.models.ModelState
 import com.prajanova.agent.voice.models.PackState
@@ -52,6 +55,7 @@ import com.prajanova.agent.core.PhoneBrainSettings
 import android.net.ConnectivityManager
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.filterNotNull
@@ -285,6 +289,9 @@ object AppGraph {
 
     /** The active model has its own voice; read on every listen, so it is cached instead of re-read from disk. */
     @Volatile private var activeNativeVoice = true
+
+    /** The voice route is the model's own voice, so the model loads with its projector even for text turns. */
+    @Volatile private var mediaWanted = true
     private var activeNativeVoiceJob: Job? = null
 
     /** Created on first use so voice runtime loads lazily on first mic tap. */
@@ -603,7 +610,13 @@ object AppGraph {
         modelRegistry.isInstalled = { id -> llmModels.readyFile(id) != null }
         activeNativeVoiceJob?.cancel()
         activeNativeVoiceJob = scope.launch {
-            modelRegistry.active.collect { activeNativeVoice = it.nativeVoice }
+            combine(modelRegistry.active, settingsRepository.settings) { model, settings ->
+                model.nativeVoice to settings.voiceEngine
+            }.distinctUntilChanged().collect { (native, engine) ->
+                activeNativeVoice = native
+                mediaWanted = voiceRoute(VoiceEngineChoice.fromName(engine), native) == VoiceRoute.NATIVE
+                synchronized(slotLock) { slot?.setMediaWanted(mediaWanted) }
+            }
         }
         llmModelsFactory = lazy {
             LlmModels(
@@ -680,7 +693,10 @@ object AppGraph {
                         logLoadMemory(model.id, false, brainOptions().contextTokens)
                     },
                     afterFirstReply = { file, _ -> recordPssPeak(file, false) },
-                ).also { if (effectiveBubbleOnLocked()) it.setBubbleOn(true) }
+                ).also {
+                    if (effectiveBubbleOnLocked()) it.setBubbleOn(true)
+                    it.setMediaWanted(mediaWanted)
+                }
             }
         }
         toolExecutor = ToolExecutor(
