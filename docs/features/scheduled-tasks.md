@@ -5,6 +5,14 @@
 - One exact alarm per task starts an expedited WorkManager job (`TaskWorker`); `TaskAlarmReceiver` re-arms after a reboot or a clock change.
 - A run is read-only: the model gets no tools. `search_tools` picks what to read, code reads it (skipping anything `nova-policy` says must ask), the model writes the answer, and it arrives as a notification. Failures (no model, over 150 s) are notifications too.
 
+## Built: rules (owner design 2026-12-23, `docs/superpowers/specs/2026-12-23-scheduled-rules-design.md`)
+- A rule is a trigger (a time, or a WhatsApp message from a contact, optionally only inside a time window), an action (`agent`: today's read-only brief; `send_text`: the same words; `write_reply`: the model writes a reply from the message and the user's note) and a mode (`auto` sends by itself; `ask_me` posts a notification with one Send button, stale after 12 hours or the rule's next run).
+- Created by talking: the `schedule` skill and the flat `schedule_task` arguments, checked and described in `nova-brain::rules`; one tap-only card shows the whole rule.
+- Code does every send; the model only writes words; recipient and app come from the saved rule. Message rules reply through the notification's own Reply action, so they work locked; a timed WhatsApp send with the phone locked is skipped and reported as failed.
+- `RuleMatcher` (fed by `NovaNotificationListener`) fires a message rule at most once per chat per 15 minutes, never for group chats, and never on the re-post after our own reply.
+- Every send posts a quiet "Sent to …" notification; Settings > Scheduled shows each rule's last run.
+- Still to do: the Stitch Schedule section (rules show in Settings > Scheduled until then); trying the full agent tool loop for `agent` rules on the phone.
+
 ## To build
 
 ### 1. Named routines
@@ -14,10 +22,7 @@
 - Every step goes through `nova-policy` as usual. Direct tools only: screen taps are never saved.
 - Build it only if the same set of actions is really repeated. Anything that changes each time stays a skill.
 
-### 2. Prepare and ask
-A scheduled run that finds something needing a reply attaches a staged action (tool, arguments, one-line summary) to its notification. Tapping it opens the chat on a normal tap-only card, checked again by `nova-policy` at tap time. Nothing is ever sent unattended.
-
-### 3. Battery and charging triggers
+### 2. Battery and charging triggers
 "Tell me when the battery drops below 15%", "when I plug in, give me tomorrow's calendar". Android broadcasts, never polling; a trigger fires a task or a routine with the same unattended rule. No location, so no "when I get home".
 
 ## Not doing
