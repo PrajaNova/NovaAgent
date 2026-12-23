@@ -37,6 +37,7 @@ import uniffi.nova_ffi.ChatsStore
 import uniffi.nova_ffi.MemoryStore
 import uniffi.nova_ffi.NotesStore
 import uniffi.nova_ffi.TasksStore
+import uniffi.nova_ffi.WidgetsStore
 import uniffi.nova_ffi.TracesStore
 import com.prajanova.agent.platform.schedule.ReminderScheduler
 import com.prajanova.agent.platform.schedule.TaskScheduler
@@ -247,6 +248,10 @@ object AppGraph {
         private set
 
     lateinit var taskScheduler: TaskScheduler
+        private set
+
+    /** Home screen widgets: templates, saved reminders and ticks. */
+    lateinit var widgets: WidgetsStore
         private set
 
     /** Sets every scheduled task's alarm again; at app start, after a reboot and when the clock changes. */
@@ -579,12 +584,13 @@ object AppGraph {
             if (BuildConfig.DEBUG) 16_000u else 300u,
             if (BuildConfig.DEBUG) 8765u else null,
         )
+        widgets = WidgetsStore.open(app.getDatabasePath("widgets.db").absolutePath)
         taskScheduler = TaskScheduler(
             app,
             TasksStore.open(app.getDatabasePath("tasks.db").absolutePath),
             clock = { LocalDateTime.now() },
         )
-        schedulerFactory = lazy { ReminderScheduler(app, WorkManager.getInstance(app)) }
+        schedulerFactory = lazy { ReminderScheduler(app, WorkManager.getInstance(app), widgets) }
         modelManagerFactory = lazy { ModelManager(app, Dispatchers.IO, requireHttps = true) }
         scope.launch(Dispatchers.IO) {
             ModelManager.deleteLegacy(app.filesDir)

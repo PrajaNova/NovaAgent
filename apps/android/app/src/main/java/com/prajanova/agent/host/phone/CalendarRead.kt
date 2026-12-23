@@ -19,6 +19,8 @@ data class CalEvent(
     val end: Long,
     val allDay: Boolean,
     val location: String?,
+    /** The calendar event's id (Instances.EVENT_ID); 0 when unknown. */
+    val id: Long = 0,
 )
 
 enum class CalRange { TODAY, TOMORROW, WEEK }
@@ -96,6 +98,7 @@ private class AndroidCalendarReader(private val ctx: Context) : CalendarReader {
             CalendarContract.Instances.END,
             CalendarContract.Instances.ALL_DAY,
             CalendarContract.Instances.EVENT_LOCATION,
+            CalendarContract.Instances.EVENT_ID,
         )
         return try {
             ctx.contentResolver.query(uri, cols, null, null, "${CalendarContract.Instances.BEGIN} ASC")?.use { c ->
@@ -108,6 +111,7 @@ private class AndroidCalendarReader(private val ctx: Context) : CalendarReader {
                                 end = c.getLong(2),
                                 allDay = c.getInt(3) != 0,
                                 location = c.getString(4),
+                                id = c.getLong(5),
                             ),
                         )
                     }

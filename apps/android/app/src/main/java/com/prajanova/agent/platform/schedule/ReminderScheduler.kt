@@ -1,5 +1,6 @@
 package com.prajanova.agent.platform.schedule
 
+import uniffi.nova_ffi.WidgetsStore
 import android.app.AlarmManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
@@ -18,6 +19,8 @@ import java.util.concurrent.TimeUnit
 class ReminderScheduler(
     private val context: Context,
     private val workManager: WorkManager,
+    /** Saves each reminder for the Today widget; null in tests. */
+    private val widgets: WidgetsStore? = null,
 ) {
     private val alarms = context.getSystemService(AlarmManager::class.java)
 
@@ -49,6 +52,7 @@ class ReminderScheduler(
             .addTag(TAG)
             .build()
         workManager.enqueueUniqueWork(key, ExistingWorkPolicy.REPLACE, request)
+        runCatching { widgets?.addReminder(key, text, triggerAt) }
         return true
     }
 
