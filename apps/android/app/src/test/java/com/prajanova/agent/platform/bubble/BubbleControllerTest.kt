@@ -39,6 +39,7 @@ import java.time.LocalDateTime
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
@@ -767,5 +768,137 @@ class BubbleControllerTest {
         b.closeBubble(); runCurrent()
         assertFalse(voice.bubbleConversation.value)
         assertEquals(1, ends)
+    }
+
+    @Test fun firstTapWaitsForPackCheck() = runTest(main) {
+        val spoken = ArrayList<String>()
+        var listenCalls = 0
+        var begins = 0
+        val store = object : VoiceModelStore {
+            private val m = VoiceModelId.entries.associateWith { MutableStateFlow<ModelState>(ModelState.Missing) }
+            override fun state(id: VoiceModelId): StateFlow<ModelState> = m.getValue(id)
+            override suspend fun ready(id: VoiceModelId): File? = null
+        }
+        val fallback = object : VoiceFallback {
+            override val state = MutableStateFlow(VoiceUiState())
+            override fun startListening(onPartial: (String) -> Unit, onResult: (String) -> Unit, onError: (String) -> Unit) {
+                listenCalls++
+            }
+            override fun stopListening() {}
+            override fun speak(text: String, onDone: (String?) -> Unit) {
+                spoken += text
+                onDone(null)
+            }
+            override fun stopSpeaking() {}
+            override fun shutdown() {}
+        }
+        val voice = VoiceController(
+            models = store,
+            scope = backgroundScope,
+            initialHost = null,
+            vadFactory = { object : VadEngine { override fun accept(samples: FloatArray) = false; override fun reset() {} } },
+            sttFactory = { _ -> object : SpeechToText { override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript("", "en") } },
+            ttsFactory = { _, _, _ -> error("tts not used") },
+            audioSinkFactory = { error("sink not used") },
+            micFactory = { _, _ -> object : MicStream { override val aecActive = false; override fun frames() = MutableStateFlow(FloatArray(0)) } },
+            fallback = fallback,
+            hasMicPermission = { true },
+            requestMicPermission = {},
+            uptimeMs = { now },
+            synthDispatcher = main,
+            audioDispatcher = main,
+            vadDispatcher = main,
+            clockMs = { now },
+        )
+        val session = object : VoiceSession {
+            override fun begin() { begins++ }
+            override fun end() {}
+        }
+        val b = BubbleController(
+            chat = vm(),
+            voiceProvider = { voice },
+            isVoicePackReady = {
+                delay(200)
+                true
+            },
+            voiceSession = session,
+            scope = backgroundScope,
+            trace = {},
+        )
+        runCurrent()
+
+        b.onBubbleTap()
+        runCurrent()
+        assertEquals(0, begins)
+        assertFalse(voice.bubbleConversation.value)
+        assertTrue(spoken.isEmpty())
+
+        advanceTimeBy(200)
+        runCurrent()
+        assertEquals(1, begins)
+        assertTrue(voice.bubbleConversation.value)
+        assertEquals(1, listenCalls)
+        assertFalse(BubbleController.PACK_MISSING_SPEECH in spoken)
+    }
+
+    @Test fun missingPackStillSpeaksNotice() = runTest(main) {
+        val spoken = ArrayList<String>()
+        var listenCalls = 0
+        var begins = 0
+        val store = object : VoiceModelStore {
+            private val m = VoiceModelId.entries.associateWith { MutableStateFlow<ModelState>(ModelState.Missing) }
+            override fun state(id: VoiceModelId): StateFlow<ModelState> = m.getValue(id)
+            override suspend fun ready(id: VoiceModelId): File? = null
+        }
+        val fallback = object : VoiceFallback {
+            override val state = MutableStateFlow(VoiceUiState())
+            override fun startListening(onPartial: (String) -> Unit, onResult: (String) -> Unit, onError: (String) -> Unit) {
+                listenCalls++
+            }
+            override fun stopListening() {}
+            override fun speak(text: String, onDone: (String?) -> Unit) {
+                spoken += text
+                onDone(null)
+            }
+            override fun stopSpeaking() {}
+            override fun shutdown() {}
+        }
+        val voice = VoiceController(
+            models = store,
+            scope = backgroundScope,
+            initialHost = null,
+            vadFactory = { object : VadEngine { override fun accept(samples: FloatArray) = false; override fun reset() {} } },
+            sttFactory = { _ -> object : SpeechToText { override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript("", "en") } },
+            ttsFactory = { _, _, _ -> error("tts not used") },
+            audioSinkFactory = { error("sink not used") },
+            micFactory = { _, _ -> object : MicStream { override val aecActive = false; override fun frames() = MutableStateFlow(FloatArray(0)) } },
+            fallback = fallback,
+            hasMicPermission = { true },
+            requestMicPermission = {},
+            uptimeMs = { now },
+            synthDispatcher = main,
+            audioDispatcher = main,
+            vadDispatcher = main,
+            clockMs = { now },
+        )
+        val session = object : VoiceSession {
+            override fun begin() { begins++ }
+            override fun end() {}
+        }
+        val b = BubbleController(
+            chat = vm(),
+            voiceProvider = { voice },
+            isVoicePackReady = { false },
+            voiceSession = session,
+            scope = backgroundScope,
+            trace = {},
+        )
+        runCurrent()
+
+        b.onBubbleTap()
+        runCurrent()
+        assertEquals(1, begins)
+        assertEquals(listOf(BubbleController.PACK_MISSING_SPEECH), spoken)
+        assertEquals(1, listenCalls)
     }
 }

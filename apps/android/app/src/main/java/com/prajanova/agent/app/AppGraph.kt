@@ -540,6 +540,8 @@ object AppGraph {
         modelManagerFactory = lazy { ModelManager(app, Dispatchers.IO, requireHttps = true) }
         scope.launch(Dispatchers.IO) {
             ModelManager.deleteLegacy(app.filesDir)
+            // Start voice pack initialization early so the state is ready before the first bubble tap.
+            modelManager.pack
             if (LlmModels.deleteLegacyLitertlm(app.filesDir)) {
                 migrationNotice.value = LlmModels.LLAMACPP_MIGRATION_NOTICE
             }
@@ -577,7 +579,7 @@ object AppGraph {
                     ContextCompat.checkSelfPermission(appContext, Manifest.permission.RECORD_AUDIO) ==
                         PackageManager.PERMISSION_GRANTED
                 },
-                isVoicePackReady = { modelManager.pack.value is PackState.Ready },
+                isVoicePackReady = { modelManager.packState() is PackState.Ready },
                 scope = scope,
                 voiceSession = object : com.prajanova.agent.platform.bubble.VoiceSession {
                     override fun begin() = VoiceService.start(appContext)

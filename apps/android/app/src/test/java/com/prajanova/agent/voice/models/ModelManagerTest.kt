@@ -748,6 +748,19 @@ class ModelManagerTest {
     }
 
     @Test
+    fun packStateAwaitsInitialization() = runBlocking {
+        for (id in VoiceModels.pack) {
+            val spec = VoiceModels[id]
+            val dir = File(context.filesDir, "voice/${id.name.lowercase()}").apply { mkdirs() }
+            File(dir, "model.bin").writeText("data")
+            File(dir, ".verified").writeText(spec.sha256)
+        }
+
+        val mgr = ModelManager(context, Dispatchers.IO)
+        assertEquals(PackState.Ready, mgr.packState())
+    }
+
+    @Test
     fun tarEntryCountBombFailsInstall() = runBlocking {
         val baos = ByteArrayOutputStream()
         BZip2CompressorOutputStream(baos).use { bzOut ->

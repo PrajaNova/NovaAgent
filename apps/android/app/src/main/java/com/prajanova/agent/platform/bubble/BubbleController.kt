@@ -41,7 +41,7 @@ class BubbleController(
     private val chat: ChatViewModel,
     private val voiceProvider: () -> VoiceController,
     private val hasMicPermission: () -> Boolean = { true },
-    private val isVoicePackReady: () -> Boolean = { true },
+    private val isVoicePackReady: suspend () -> Boolean = { true },
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
     private val trace: (String) -> Unit = { if (BuildConfig.DEBUG) Log.d("NovaBubble", it) },
     private val voiceSession: VoiceSession = NoVoiceSession,
@@ -51,6 +51,7 @@ class BubbleController(
     private var attachedVoice: VoiceController? = null
     private var voicePhaseJob: Job? = null
     private var voiceConversationJob: Job? = null
+    private var startJob: Job? = null
     private var outcomeJob: Job? = null
     private var activeTurnId: Long? = null
     private var pickerPromptedTurnId: Long? = null
@@ -142,16 +143,21 @@ class BubbleController(
             v.readAloud(MIC_PERMISSION_SPEECH, allowBackground = true)
             return
         }
-        voiceSession.begin()
-        if (!isVoicePackReady() && !packNoticeSpoken) {
-            packNoticeSpoken = true
-            trace("tap=pack_missing_notice")
-            v.readAloud(PACK_MISSING_SPEECH, allowBackground = true) {
-                if (attachedVoice === v) v.startBubbleConversation()
+        startJob?.cancel()
+        startJob = scope.launch {
+            val ready = isVoicePackReady()
+            if (attachedVoice !== v) return@launch
+            voiceSession.begin()
+            if (!ready && !packNoticeSpoken) {
+                packNoticeSpoken = true
+                trace("tap=pack_missing_notice")
+                v.readAloud(PACK_MISSING_SPEECH, allowBackground = true) {
+                    if (attachedVoice === v) v.startBubbleConversation()
+                }
+                return@launch
             }
-            return
+            v.startBubbleConversation()
         }
-        v.startBubbleConversation()
     }
 
     /** Closes the bubble from the ✕ target: ends any conversation and detaches. */
@@ -174,6 +180,8 @@ class BubbleController(
     }
 
     fun stop() {
+        startJob?.cancel()
+        startJob = null
         val item = chat.state.value.thread.lastOrNull() as? ThreadItem.AgentItem
         if (item != null && isCardActive(item.card)) {
             chat.onCancelCard(item.turnId)
@@ -186,6 +194,8 @@ class BubbleController(
     }
 
     fun detach() {
+        startJob?.cancel()
+        startJob = null
         chat.setBubbleActive(false)
         pickerPromptedTurnId = null
         packNoticeSpoken = false
