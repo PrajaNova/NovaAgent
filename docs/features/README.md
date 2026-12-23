@@ -41,7 +41,7 @@ Goal: Gemma 4 E2B operating the apps on the phone.
 |---|---|---|
 | 01 | [LiteRT-LM native tool calling](01-litertlm-native-tool-calling.md) | |
 | 02 | [Model memory requirements](02-model-memory-requirements.md) | |
-| 07 | [Memory](07-memory-from-user-words.md) | long everyday use |
+| 07 | Memory: facts from the user's own words (`fact_finder.rs`, `nova-store` memory, `ChatMemory.kt`, Settings > Memory); doc removed 2026-12-23, in git history | long everyday use; prompt reuse once facts pass 1,500 characters |
 | 09 | [Scheduled tasks](09-scheduled-and-triggered-tasks.md) (times only) | an overnight run, a reboot |
 | 22 | [Create files](22-create-files.md) | `create_file` |
 | 23 | [Tool review vs AnythingLLM Mobile](23-tool-review-vs-anythingllm-mobile.md) | `fetch_page` |
