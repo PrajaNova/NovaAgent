@@ -160,4 +160,43 @@ class ScheduledTaskTest {
         assertEquals(null, w("make it 8 instead"))
         assertEquals(null, w("every day at 7"))
     }
+    @Test fun messageRuleIsNotArmed() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val store = TasksStore.openInMemory()
+        val alarms = shadowOf(app.getSystemService(AlarmManager::class.java))
+        alarms.scheduledAlarms.clear()
+        val s = TaskScheduler(app, store) { wed }
+        s.add(ScheduledTask(request = "", time = "", days = "", trigger = "message", contact = "Mom", app = "whatsapp", action = "send_text", text = "hi"))
+        assertEquals(0, alarms.scheduledAlarms.size)
+        assertEquals(listOf("Mom"), s.messageRules.map { it.contact })
+        s.add(ScheduledTask(request = "briefing", time = "07:00", days = "daily"))
+        assertEquals(1, alarms.scheduledAlarms.size)
+        assertEquals(1, s.messageRules.size)
+        val id = s.tasks.first().first { it.trigger == "time" }.id
+        s.recordRun(id, "sent")
+        assertEquals("sent", s.get(id)!!.lastResult)
+        store.close()
+    }
+
+    @Test fun scheduleToolMissingTextAsksWhatToSend() {
+        val step = ScheduleTask.check(mapOf("time" to "22:00", "contact" to "Mom"))
+        assertEquals(ScheduleTask.Ask("What should I send?"), step)
+        val ok = ScheduleTask.check(mapOf("time" to "22:00", "contact" to "Mom", "text" to "Goodnight"))
+        assertEquals("send_text", (ok as ScheduleTask.Checked).task.action)
+    }
+
+    @Test fun scheduleToolMessageNeedsNotificationAccess() {
+        val rule = ScheduledTask(request = "", time = "", days = "", trigger = "message", contact = "Mom", app = "whatsapp", action = "write_reply", note = "x")
+        assertEquals(com.prajanova.agent.host.phone.ToolTexts.NEED_NOTIFICATION_ACCESS, ScheduleTask.missingAccess(rule, notices = false, screen = true)?.message)
+        assertEquals(null, ScheduleTask.missingAccess(rule, notices = true, screen = false))
+        val send = ScheduledTask(request = "", time = "22:00", days = "daily", contact = "Mom", app = "whatsapp", action = "send_text", text = "hi")
+        assertTrue(ScheduleTask.missingAccess(send, notices = true, screen = false) != null)
+    }
+
+    @Test fun oldTaskStillDescribedAsBefore() {
+        val t = ScheduledTask(request = "briefing", time = "07:00", days = "daily")
+        assertEquals("Every day at 07:00 · Agent: briefing → notification", t.describe)
+        assertEquals("Every day at 07:00", t.whenText)
+    }
+
 }

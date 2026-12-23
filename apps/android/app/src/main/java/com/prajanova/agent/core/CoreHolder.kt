@@ -7,6 +7,8 @@ import uniffi.nova_ffi.AppSearchItem
 import uniffi.nova_ffi.Core
 import uniffi.nova_ffi.Decision
 import uniffi.nova_ffi.NoticeItem
+import uniffi.nova_ffi.RuleCheck
+import uniffi.nova_ffi.TaskRecord
 import uniffi.nova_ffi.TapRisk
 import uniffi.nova_ffi.TurnContext
 import uniffi.nova_ffi.TurnSource
@@ -50,6 +52,19 @@ object CoreHolder {
     ): Boolean = decide(tool, tainted, holdsAttachment, source, frontApp, targetApp) != Decision.RUN
 
     fun taintsTurn(tool: String): Boolean = core.taintsTurn(tool)
+
+    /** A fired rule's tool call: its own saved action and reads run, everything else is refused (`nova-policy`). */
+    fun decideRuleStep(toolKey: String, savedActionKey: String?): Decision = core.decideRuleStep(toolKey, savedActionKey)
+
+    fun decideAskMeTap(toolKey: String, savedActionKey: String): Decision = core.decideAskMeTap(toolKey, savedActionKey)
+
+    fun ruleFromArgs(args: Map<String, String>): RuleCheck = core.ruleFromArgs(args)
+
+    fun describeRule(record: TaskRecord): String = core.describeRule(record)
+
+    fun ruleInWindow(from: String, to: String, hhmm: String): Boolean = core.ruleInWindow(from, to, hhmm)
+
+    fun ruleActionKey(record: TaskRecord): String? = core.ruleActionKey(record)
 
     fun tapRisk(label: String): TapRisk = core.tapRisk(label)
 

@@ -233,8 +233,8 @@ object ToolTexts {
     fun remindDesc(text: String, at: LocalDateTime) = "Remind me: $text, ${WHEN.format(at)}"
     fun remindDone(at: LocalDateTime) = "Reminder set for ${WHEN.format(at)}"
 
-    fun scheduleDesc(t: ScheduledTask) = "${t.whenText}: ${t.request}"
-    fun scheduled(t: ScheduledTask) = "Scheduled. ${t.whenText} I'll send the answer as a notification. To stop it: Settings, Scheduled tasks"
+    fun scheduleDesc(t: ScheduledTask) = t.describe
+    fun scheduled(t: ScheduledTask) = "Saved: ${t.describe}. To change or stop it: Settings, Scheduled tasks"
 
     fun media(action: String) = when (action) {
         "play" -> "Playing"

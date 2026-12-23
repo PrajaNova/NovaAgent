@@ -23,7 +23,6 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import uniffi.nova_ffi.TaskRecord
 import uniffi.nova_ffi.TasksStore
 import com.prajanova.agent.core.ScheduledTask
 
@@ -35,19 +34,28 @@ class TaskScheduler(private val context: Context, private val store: TasksStore,
     private val alarms = context.getSystemService(AlarmManager::class.java)
     private val changes = MutableStateFlow(0L)
 
+    /** Enabled rules started by a message, for the notification listener; refreshed after every change. */
+    @Volatile var messageRules: List<ScheduledTask> = emptyList()
+        private set
+
+    private suspend fun refreshMessageRules() {
+        messageRules = withContext(Dispatchers.IO) { store.all().map(ScheduledTask::from).filter { it.enabled && !it.isTimed } }
+    }
+
     val tasks: Flow<List<ScheduledTask>> = changes.map {
-        withContext(Dispatchers.IO) { store.all().map { it.toScheduledTask() } }
+        withContext(Dispatchers.IO) { store.all().map(ScheduledTask::from) }
     }
 
     suspend fun get(id: Long): ScheduledTask? = withContext(Dispatchers.IO) {
-        store.get(id)?.toScheduledTask()
+        store.get(id)?.let(ScheduledTask::from)
     }
 
     suspend fun add(task: ScheduledTask): Long = withContext(NonCancellable) {
         val id = withContext(Dispatchers.IO) {
-            store.insert(task.request, task.time, task.days, task.enabled)
+            store.insert(task.toRecord())
         }
         changes.update { it + 1 }
+        refreshMessageRules()
         arm(task.copy(id = id))
         id
     }
@@ -55,22 +63,31 @@ class TaskScheduler(private val context: Context, private val store: TasksStore,
     // Closing the caller's screen after the DB write must not cancel updating or cancelling the alarm.
     suspend fun update(task: ScheduledTask) = withContext(NonCancellable) {
         withContext(Dispatchers.IO) {
-            store.update(task.id, task.request, task.time, task.days, task.enabled)
+            store.update(task.toRecord())
         }
         changes.update { it + 1 }
+        refreshMessageRules()
         arm(task)
     }
 
     suspend fun setEnabled(id: Long, enabled: Boolean) = withContext(NonCancellable) {
         withContext(Dispatchers.IO) { store.setEnabled(id, enabled) }
         changes.update { it + 1 }
+        refreshMessageRules()
         get(id)?.let(::arm)
     }
 
     suspend fun delete(id: Long) = withContext(NonCancellable) {
         withContext(Dispatchers.IO) { store.delete(id) }
         changes.update { it + 1 }
+        refreshMessageRules()
         alarms.cancel(alarmIntent(id))
+    }
+
+    /** Saves when [id] last ran and how it went ("sent", "failed: phone was locked"). */
+    suspend fun recordRun(id: Long, result: String, atMs: Long = System.currentTimeMillis()) = withContext(NonCancellable) {
+        withContext(Dispatchers.IO) { store.recordRun(id, atMs, result) }
+        changes.update { it + 1 }
     }
 
     /** Runs the task once, now; its schedule stays. A run already going on isn't started twice. */
@@ -87,10 +104,13 @@ class TaskScheduler(private val context: Context, private val store: TasksStore,
     }
 
     /** Alarms are lost on reboot and force-stop, and a new time zone moves them; safe to call at any time. */
-    suspend fun armAll() = tasks.first().forEach(::arm)
+    suspend fun armAll() {
+        tasks.first().forEach(::arm)
+        refreshMessageRules()
+    }
 
     private fun arm(task: ScheduledTask) {
-        if (!task.enabled) {
+        if (!task.enabled || !task.isTimed) {
             alarms.cancel(alarmIntent(task.id))
             return
         }
@@ -131,6 +151,3 @@ class TaskAlarmReceiver : BroadcastReceiver() {
         }
     }
 }
-
-private fun TaskRecord.toScheduledTask(): ScheduledTask =
-    ScheduledTask(id = id, request = request, time = time, days = days, enabled = enabled)
