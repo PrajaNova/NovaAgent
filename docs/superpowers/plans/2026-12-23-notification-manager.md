@@ -177,3 +177,9 @@ Behaviour:
 Kept as is: open_app, use_app, phone_call, message, send_email, media, forget, schedule_task, notifications, whatsapp, youtube, open_link, search_tools, get_time, skill_read.
 
 Touches: `tool_specs.rs`, `nova-policy` TOOL_TABLE/ACTION_TOOLS (+ tests), `search_tools.rs` KEYWORDS, `packages/skills/*/SKILL.md`, round-2 fixtures, Android tool classes/registry/TaskWorker/tests, docs/features. Done after Task 6 so its effect is measured on its own (round-2 gate + phone).
+
+**Short descriptions (owner, 2026-12-23):** while merging, rewrite every tool and parameter description sent to the model:
+- Tool description: one plain sentence, at most ~15 words; for action tools, the actions as a short list, e.g. `Clock: alarm (time of day), timer (countdown), reminder (date and time).`
+- Parameter description: at most ~8 words, with one example where it helps (`e.g. 07:30`).
+- Keep only rules the model needs to pick and fill the call (e.g. "Put the name the user said in contact."); move explanations to skills or code.
+- Measure: total tokens of all definitions before/after (today 4,769 with 39 tools) and the round-2 gate.
