@@ -496,6 +496,14 @@ impl Core {
         nova_policy::decide(&tool, ctx.into()).into()
     }
 
+    pub fn decide_rule_step(&self, tool_key: String, saved_action_key: Option<String>) -> Decision {
+        nova_policy::decide_rule_step(&tool_key, saved_action_key.as_deref()).into()
+    }
+
+    pub fn decide_ask_me_tap(&self, tool_key: String, saved_action_key: String) -> Decision {
+        nova_policy::decide_ask_me_tap(&tool_key, &saved_action_key).into()
+    }
+
     pub fn taints_turn(&self, tool: String) -> bool {
         nova_policy::taints_turn(&tool)
     }

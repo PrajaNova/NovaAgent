@@ -100,7 +100,7 @@ pub const TOOL_TABLE: &[(&str, ToolClass)] = &[
     ("delete_note", ToolClass::Outward),
     ("delete_files", ToolClass::Outward),
     ("forget", ToolClass::Outward),
-    ("schedule_task", ToolClass::Outward),
+    ("schedule", ToolClass::Outward),
     ("screen_confirm", ToolClass::Outward),
     ("whatsapp", ToolClass::Outward),
     ("whatsapp.send", ToolClass::Outward),
@@ -191,6 +191,32 @@ pub fn decide(tool: &str, ctx: TurnContext) -> Decision {
                 Decision::AskFirst
             }
         }
+    }
+}
+
+/// Decides a tool call inside a fired rule (`TurnSource::Task`, nobody watching).
+///
+/// Owner decision 2026-12-23 (`docs/superpowers/specs/2026-12-23-scheduled-rules-design.md`): rules send by
+/// themselves, and the card that created the rule is the permission. So the rule's own saved action
+/// (`saved_action_key`, e.g. `whatsapp.send` or `notifications.reply`) runs; read-only, user-data and web reads
+/// run; everything else is refused. Nothing ever asks, as nobody is there to answer.
+pub fn decide_rule_step(tool_key: &str, saved_action_key: Option<&str>) -> Decision {
+    if saved_action_key == Some(tool_key) {
+        return Decision::Run;
+    }
+    match classify_tool(tool_key) {
+        Some(ToolClass::ReadOnly | ToolClass::ReadsUserData | ToolClass::Web) => Decision::Run,
+        _ => Decision::Refuse,
+    }
+}
+
+/// Decides the tap on an "ask me first" rule notification's button (owner decision 2026-12-24): the tap
+/// allows exactly the action the rule saved, once; anything else is refused.
+pub fn decide_ask_me_tap(tool_key: &str, saved_action_key: &str) -> Decision {
+    if tool_key == saved_action_key && classify_tool(tool_key).is_some() {
+        Decision::Run
+    } else {
+        Decision::Refuse
     }
 }
 
@@ -377,7 +403,7 @@ mod tests {
             "delete_note",
             "delete_files",
             "forget",
-            "schedule_task",
+            "schedule",
             "screen_confirm",
             "whatsapp",
             "youtube",
@@ -729,6 +755,77 @@ mod tests {
         assert_eq!(
             decide("youtube.dislike", ctx(false, false, TurnSource::Brain)),
             Decision::AskFirst
+        );
+    }
+    #[test]
+    fn rule_saved_action_runs() {
+        assert_eq!(
+            decide_rule_step("whatsapp.send", Some("whatsapp.send")),
+            Decision::Run
+        );
+        assert_eq!(
+            decide_rule_step("notifications.reply", Some("notifications.reply")),
+            Decision::Run
+        );
+    }
+
+    #[test]
+    fn rule_other_outward_refused() {
+        assert_eq!(
+            decide_rule_step("whatsapp.send", Some("notifications.reply")),
+            Decision::Refuse
+        );
+        for tool in [
+            "message",
+            "delete_note",
+            "phone_call",
+            "whatsapp.send",
+            "schedule",
+        ] {
+            assert_eq!(decide_rule_step(tool, None), Decision::Refuse, "{tool}");
+        }
+        assert_eq!(decide_rule_step("set_alarm", None), Decision::Refuse);
+        assert_eq!(decide_rule_step("no_such_tool", None), Decision::Refuse);
+    }
+
+    #[test]
+    fn rule_reads_run() {
+        for tool in [
+            "read_calendar",
+            "list_notes",
+            "notifications.summary",
+            "notifications.read",
+            "device_info",
+            "get_time",
+            "web_search",
+            "fetch_page",
+        ] {
+            assert_eq!(decide_rule_step(tool, None), Decision::Run, "{tool}");
+        }
+    }
+
+    #[test]
+    fn rule_never_asks() {
+        for (tool, _) in TOOL_TABLE {
+            for saved in [None, Some("whatsapp.send"), Some("notifications.reply")] {
+                assert_ne!(decide_rule_step(tool, saved), Decision::AskFirst, "{tool}");
+            }
+        }
+    }
+
+    #[test]
+    fn ask_me_tap_only_saved_action() {
+        assert_eq!(
+            decide_ask_me_tap("whatsapp.send", "whatsapp.send"),
+            Decision::Run
+        );
+        assert_eq!(
+            decide_ask_me_tap("message", "whatsapp.send"),
+            Decision::Refuse
+        );
+        assert_eq!(
+            decide_ask_me_tap("read_calendar", "whatsapp.send"),
+            Decision::Refuse
         );
     }
 }
