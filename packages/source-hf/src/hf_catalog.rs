@@ -213,9 +213,15 @@ const DRAFT_PREFIXES: &[&str] = &["dflash-", "dspark-", "mtp-", "eagle-", "eagle
 static LORA_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[-_.]lora([-_.]|$)").expect("valid lora regex"));
 
+/// Draft models for speculative decoding, named anywhere in the file (on lowercase names). `mtp` stays a prefix
+/// only ([`DRAFT_PREFIXES`]): `…-MTP-Q4_K_M.gguf` is a full model that carries its MTP heads.
+static DRAFT_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(^|[-_.])(draft|dflash|dspark|eagle3?)([-_.]|$)").expect("valid draft regex")
+});
+
 static QUANT_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)(?:^|[-_.])(IQ\d_[A-Z0-9]+(?:_[A-Z0-9]+)*|Q\d(?:_[0-9KMSLX]+)*|BF16|F16|F32)\.gguf$",
+        r"(?i)(?:^|[-_.])(IQ\d_[A-Z0-9]+(?:_[A-Z0-9]+)*|Q\d(?:_[0-9KMSLXP]+)*|BF16|F16|F32)\.gguf$",
     )
     .expect("valid quant regex")
 });
@@ -701,6 +707,7 @@ fn gguf_files(siblings: &[RawSibling]) -> Vec<String> {
                 && !lower.contains("mmproj")
                 && !DRAFT_PREFIXES.iter().any(|p| lower.starts_with(p))
                 && !LORA_RE.is_match(&lower)
+                && !DRAFT_RE.is_match(&lower)
                 && !lower.contains("imatrix")
                 && !SPLIT_SHARD_RE.is_match(&lower)
         })
@@ -708,11 +715,35 @@ fn gguf_files(siblings: &[RawSibling]) -> Vec<String> {
         .collect()
 }
 
-/// Q4_0 (fastest on the phone CPU), then Q4_K_M, then Q4_K_S, else the first file.
+/// Q4_0 (fastest on the phone CPU), then Q4_K_M, then Q4_K_S. Else the named quant nearest 4 bits (4, 5, 3, 6, 2,
+/// 8 bits, then 16/32-bit), first in the repo's order. A file with no quant in its name only when there is nothing
+/// else: such files are often add-ons (MTP heads, drafts) that would pass as the model.
 fn default_file(files: &[String]) -> Option<&String> {
+    const BITS_ORDER: [char; 6] = ['4', '5', '3', '6', '2', '8'];
+    let rank = |f: &String| -> Option<usize> {
+        let label = quant_label(f)?;
+        let bits = label
+            .trim_start_matches("IQ")
+            .trim_start_matches('Q')
+            .chars()
+            .next()?;
+        Some(
+            BITS_ORDER
+                .iter()
+                .position(|b| *b == bits)
+                .unwrap_or(BITS_ORDER.len()),
+        )
+    };
     ["Q4_0", "Q4_K_M", "Q4_K_S"]
         .iter()
         .find_map(|q| files.iter().find(|f| quant_label(f).as_deref() == Some(*q)))
+        .or_else(|| {
+            files
+                .iter()
+                .filter_map(|f| rank(f).map(|r| (r, f)))
+                .min_by_key(|(r, _)| *r)
+                .map(|(_, f)| f)
+        })
         .or_else(|| files.first())
 }
 
@@ -935,6 +966,57 @@ mod tests {
         let entries = parse_catalog_json(json).expect("parses");
         assert_eq!(entries[0].files, vec!["m-Q4_K_M.gguf"]);
         assert_eq!(entries[0].file_name, "m-Q4_K_M.gguf");
+    }
+
+    #[test]
+    fn default_prefers_a_named_quant_near_4_bit_over_an_unnamed_file() {
+        // Seen live: HauhauCS/Qwen3.8-27B-…-MTP-GGUF lists its 903 MB "FastMTP" add-on first and has no Q4_0/Q4_K_M/Q4_K_S.
+        let files: Vec<String> = [
+            "Qwen3.8-27B-Aggressive-FastMTP-32K.gguf",
+            "Qwen3.8-27B-Aggressive-IQ2_M.gguf",
+            "Qwen3.8-27B-Aggressive-Q3_K_P.gguf",
+            "Qwen3.8-27B-Aggressive-Q4_K_P.gguf",
+            "Qwen3.8-27B-Aggressive-Q8_K_P.gguf",
+        ]
+        .map(String::from)
+        .to_vec();
+        assert_eq!(
+            default_file(&files).map(String::as_str),
+            Some("Qwen3.8-27B-Aggressive-Q4_K_P.gguf")
+        );
+        assert_eq!(quant_label("m-Q4_K_P.gguf").as_deref(), Some("Q4_K_P"));
+        let only_unnamed = vec!["gemma-4-26B_q4_0-it.gguf".to_string()];
+        assert_eq!(
+            default_file(&only_unnamed).map(String::as_str),
+            Some("gemma-4-26B_q4_0-it.gguf")
+        );
+        let iq4 = ["m-IQ2_M.gguf", "m-Q5_K_M.gguf", "m-IQ4_XS.gguf"]
+            .map(String::from)
+            .to_vec();
+        assert_eq!(
+            default_file(&iq4).map(String::as_str),
+            Some("m-IQ4_XS.gguf")
+        );
+    }
+
+    #[test]
+    fn skips_draft_models_named_anywhere_but_keeps_full_mtp_models() {
+        // Seen live: JonathanColetti/Qwen3.8-27B-Uncensored-GGUF offered its 1.7 GB draft as the Q4_0 27B model.
+        let json = r#"[{"id":"j/Qwen3.8-27B-GGUF","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","gguf":{"architecture":"qwen35"},
+            "siblings":[{"rfilename":"Qwen3.8-27B-draft-Q4_0.gguf"},{"rfilename":"m_DRAFT_Q8_0.gguf"},
+            {"rfilename":"m-dflash-Q4_0.gguf"},{"rfilename":"m-eagle3-Q4_0.gguf"},{"rfilename":"mtp-m.gguf"},
+            {"rfilename":"Qwen3.8-27B-Q4_K_M.gguf"},{"rfilename":"m-MTP-Q4_K_S.gguf"},{"rfilename":"m-noMTP-Q4_K_M.gguf"},
+            {"rfilename":"m-drafty-Q4_0.gguf"}]}]"#;
+        let entries = parse_catalog_json(json).expect("parses");
+        assert_eq!(
+            entries[0].files,
+            vec![
+                "Qwen3.8-27B-Q4_K_M.gguf",
+                "m-MTP-Q4_K_S.gguf",
+                "m-noMTP-Q4_K_M.gguf",
+                "m-drafty-Q4_0.gguf"
+            ]
+        );
     }
 
     #[test]
