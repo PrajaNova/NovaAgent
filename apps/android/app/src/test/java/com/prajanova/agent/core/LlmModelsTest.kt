@@ -75,6 +75,47 @@ class LlmModelsTest {
         assertEquals(ModelState.Ready(addedDir), models.state(added.id).value)
     }
 
+    private fun installOmniModelOnly(): File {
+        val omni = BuiltInModels.LFM3_OMNI_2B
+        val dir = File(rootDir, omni.folder).apply { mkdirs() }
+        java.io.RandomAccessFile(File(dir, "LFM3-Omni-2B-Q4_0.gguf"), "rw").use { it.setLength(omni.sizeBytes!!) }
+        File(dir, ".verified").writeText(omni.sha256!!)
+        return dir
+    }
+
+    @Test fun model_without_projector_file_is_not_ready() = runTest {
+        val omni = BuiltInModels.LFM3_OMNI_2B
+        val dir = installOmniModelOnly()
+        assertNull(models.readyFile(omni.id))
+
+        // The projector in place with its marker: ready.
+        val proj = omni.projector!!
+        java.io.RandomAccessFile(File(dir, "mmproj.gguf"), "rw").use { it.setLength(proj.sizeBytes) }
+        File(dir, "mmproj.verified").writeText(proj.sha256)
+        assertNotNull(models.readyFile(omni.id))
+
+        // A truncated projector: not ready.
+        java.io.RandomAccessFile(File(dir, "mmproj.gguf"), "rw").use { it.setLength(10) }
+        assertNull(models.readyFile(omni.id))
+    }
+
+    @Test fun resume_fetches_only_projector() = runTest {
+        val omni = BuiltInModels.LFM3_OMNI_2B
+        installOmniModelOnly()
+        assertEquals(listOf(omni.projector!!.url), models.missingFiles(omni.id).map { it.url })
+        File(rootDir, omni.folder).deleteRecursively()
+        assertEquals(listOf(omni.url, omni.projector!!.url), models.missingFiles(omni.id).map { it.url })
+    }
+
+    @Test fun free_space_counts_the_projector() = runTest {
+        val omni = BuiltInModels.LFM3_OMNI_2B
+        val both = omni.sizeBytes!! + omni.projector!!.sizeBytes
+        val tight = LlmModels(rootDir, registry, Dispatchers.IO, availableBytes = { (both * 1.1).toLong() - 1 })
+        assertFalse(tight.freeSpaceOk(omni.id))
+        val roomy = LlmModels(rootDir, registry, Dispatchers.IO, availableBytes = { (both * 1.1).toLong() + 1 })
+        assertTrue(roomy.freeSpaceOk(omni.id))
+    }
+
     @Test fun deleteLegacyLitertlmRemovesOnlyLitertlmFolders() {
         val legacyDir = File(rootDir, "llm_qwen3_1_7b").apply { mkdirs() }
         File(legacyDir, "Qwen3-1.7B.litertlm").writeBytes(ByteArray(8))

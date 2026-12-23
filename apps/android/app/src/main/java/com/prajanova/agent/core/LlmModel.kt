@@ -2,6 +2,10 @@ package com.prajanova.agent.core
 
 import kotlinx.serialization.Serializable
 
+/** An extra file a model needs next to it, pinned by SHA-256 (the vision/audio projector). */
+@Serializable
+data class ModelFile(val url: String, val sha256: String, val sizeBytes: Long)
+
 /**
  * A `.gguf` phone-brain model. [sha256] is set only for built-ins; [sizeBytes] once the server reports it.
  * Memory need (see `MemoryGate`): [measuredPeakBytes] (app PSS after a first reply on this phone), else the
@@ -27,7 +31,13 @@ data class LlmModel(
     val tools: Boolean = false,
     val architecture: String? = null,
     val parameterCount: Long? = null,
+    /** The projector that lets the model hear, see and speak; saved as `mmproj.gguf` in the model's folder. */
+    val projector: ModelFile? = null,
 )
+
+/** Bytes to download: the model plus its projector; null while the model's size is unknown. */
+val LlmModel.downloadBytes: Long?
+    get() = sizeBytes?.let { it + (projector?.sizeBytes ?: 0L) }
 
 /** Folder under `files/voice/`. */
 val LlmModel.folder: String
@@ -36,7 +46,33 @@ val LlmModel.folder: String
 internal fun llmFolder(id: String): String = "llm_$id"
 
 object BuiltInModels {
-    /** The default (owner, 2026-12-23). Not a delta-net model, so the backend rule in `runtime-llamacpp` leaves it on the GPU. */
+    /**
+     * The default (owner, 2026-12-24): one model hears, thinks, sees and speaks through its projector.
+     * Runs on the CPU on the S22 (2.9 GB peak with the projector, measured with llama.cpp tools).
+     */
+    val LFM3_OMNI_2B = LlmModel(
+        id = "lfm3_omni_2b",
+        name = "LFM3 Omni 2B",
+        url = "https://huggingface.co/LiquidAI/LFM3-Omni-2B-GGUF/resolve/" +
+            "d508b88f08a5b4286f2d2805a6a8d69a0ff44c72/LFM3-Omni-2B-Q4_0.gguf",
+        sha256 = "6d2273a383b92dd7c5db0eb4c8dfeae13e805b485a6621c4b391ae179c2b5f28",
+        sizeBytes = 1_049_617_920L,
+        builtIn = true,
+        minTotalRamGb = 6,
+        maxContextTokens = 4_096,
+        memoryBytes = 3_200_000_000L, // ~2.92 GB peak measured on the S22 Ultra (model + projector), plus margin
+        summary = "Listens, talks, reads pictures and calls tools, all on the phone.",
+        vision = true,
+        tools = true,
+        projector = ModelFile(
+            url = "https://huggingface.co/LiquidAI/LFM3-Omni-2B-GGUF/resolve/" +
+                "d508b88f08a5b4286f2d2805a6a8d69a0ff44c72/mmproj-LFM3-Omni-2B-Q8_0.gguf",
+            sha256 = "8a25f9d1931244429de404fccacfb7fb933970a36aa5688d2f5069f29c6b27b1",
+            sizeBytes = 506_842_528L,
+        ),
+    )
+
+    /** The 2026-12-23 default, now a text-only option. Not a delta-net model, so the backend rule in `runtime-llamacpp` leaves it on the GPU. */
     val LFM3_1_7B = LlmModel(
         id = "lfm3_1_7b",
         name = "LFM3 1.7B",
@@ -90,8 +126,8 @@ object BuiltInModels {
         parameterCount = 4_590_000_000L,
     )
 
-    val all: List<LlmModel> = listOf(LFM3_1_7B, QWEN35_2B, QWEN35_4B)
-    val DEFAULT = LFM3_1_7B
+    val all: List<LlmModel> = listOf(LFM3_OMNI_2B, LFM3_1_7B, QWEN35_2B, QWEN35_4B)
+    val DEFAULT = LFM3_OMNI_2B
 }
 
 /** A curated `.gguf` entry shown in the Models → Marketplace tab. */

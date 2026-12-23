@@ -44,9 +44,9 @@ class ModelRegistryTest {
     private suspend fun addGemma(token: String? = null): LlmModel =
         (registry.add(gemmaUrl, null, token) as AddResult.Added).model
 
-    @Test fun lfm3IsDefaultActiveAndQwen4bKeepsItsFolder() = runTest {
+    @Test fun omniIsDefaultActiveAndQwen4bKeepsItsFolder() = runTest {
         assertEquals(BuiltInModels.all, registry.models.first())
-        assertEquals("lfm3_1_7b", registry.active.first().id)
+        assertEquals("lfm3_omni_2b", registry.active.first().id)
         assertEquals("llm_qwen3_5_4b", BuiltInModels.QWEN35_4B.folder)
         assertTrue(BuiltInModels.QWEN35_4B.builtIn)
         assertEquals(2_583_221_408L, BuiltInModels.QWEN35_4B.sizeBytes)
@@ -145,13 +145,13 @@ class ModelRegistryTest {
         val unreadable = """{"id":"x1","name":"Old"}"""
         val readable = """{"id":"x2","name":"Ok","url":"https://h/ok.gguf"}"""
         store.edit { it[MODELS] = "[$unreadable,$readable]" }
-        assertEquals(listOf("lfm3_1_7b", "qwen3_5_2b", "qwen3_5_4b", "x2"), registry.models.first().map { it.id })
+        assertEquals(listOf("lfm3_omni_2b", "lfm3_1_7b", "qwen3_5_2b", "qwen3_5_4b", "x2"), registry.models.first().map { it.id })
 
         val model = addGemma()
         val raw = store.data.first()[MODELS]!!
         assertTrue(raw, raw.contains("\"Old\"") && raw.contains("\"x1\""))
         assertTrue(raw, raw.contains("\"x2\"") && raw.contains(model.id))
-        assertEquals(listOf("lfm3_1_7b", "qwen3_5_2b", "qwen3_5_4b", "x2", model.id), registry.models.first().map { it.id })
+        assertEquals(listOf("lfm3_omni_2b", "lfm3_1_7b", "qwen3_5_2b", "qwen3_5_4b", "x2", model.id), registry.models.first().map { it.id })
     }
 
     @Test fun corruptJsonRefusesWrites() = runTest {
@@ -257,6 +257,46 @@ class ModelRegistryTest {
         assertEquals("qwen3_5_2b", registry.active.first().id)
         registry.isInstalled = { it == "lfm3_1_7b" }
         assertEquals("lfm3_1_7b", registry.active.first().id)
+        registry.isInstalled = { true }
+        assertEquals("lfm3_omni_2b", registry.active.first().id)
+    }
+
+    @Test fun old_default_moves_to_omni() = runTest {
+        // Nothing stored: the user was on LFM3 by default. It stays until Omni is installed.
+        registry.isInstalled = { it == "lfm3_1_7b" }
+        assertEquals("lfm3_1_7b", registry.active.first().id)
+        registry.isInstalled = { it == "lfm3_1_7b" || it == "lfm3_omni_2b" }
+        assertEquals("lfm3_omni_2b", registry.active.first().id)
+        // A fresh install with nothing downloaded is offered Omni.
+        registry.isInstalled = { false }
+        assertEquals("lfm3_omni_2b", registry.active.first().id)
+    }
+
+    @Test fun picked_lfm3_is_kept_after_omni() = runTest {
+        store.edit {
+            it[stringPreferencesKey("active_id")] = "lfm3_1_7b"
+            it[stringPreferencesKey("default_rev")] = "lfm3"
+        }
+        registry.isInstalled = { true }
+        assertEquals("lfm3_1_7b", registry.active.first().id)
+        registry.setActive("lfm3_1_7b")
+        assertEquals("lfm3_1_7b", registry.active.first().id)
+    }
+
+    @Test fun omni_pins_projector() = runTest {
+        val omni = BuiltInModels.LFM3_OMNI_2B
+        assertEquals("LFM3 Omni 2B", omni.name)
+        assertTrue(omni.url.endsWith("/LFM3-Omni-2B-Q4_0.gguf"))
+        assertEquals(1_049_617_920L, omni.sizeBytes)
+        val proj = omni.projector!!
+        assertTrue(proj.url.endsWith("/mmproj-LFM3-Omni-2B-Q8_0.gguf"))
+        assertEquals(506_842_528L, proj.sizeBytes)
+        assertEquals(64, proj.sha256.length)
+        assertTrue(omni.vision)
+        assertTrue(omni.tools)
+        assertEquals(6, omni.minTotalRamGb)
+        assertNull(BuiltInModels.LFM3_1_7B.projector)
+        assertFalse(BuiltInModels.LFM3_1_7B.vision)
     }
 
     @Test fun explicitPickAfterTheFlagIsKept() = runTest {
@@ -273,10 +313,13 @@ class ModelRegistryTest {
         assertEquals("qwen3_5_4b", registry.active.first().id)
     }
 
-    @Test fun default_is_lfm3_qad_q4_0() = runTest {
-        assertEquals(listOf(BuiltInModels.LFM3_1_7B, BuiltInModels.QWEN35_2B, BuiltInModels.QWEN35_4B), BuiltInModels.all)
-        assertEquals(BuiltInModels.LFM3_1_7B, BuiltInModels.DEFAULT)
-        assertEquals("lfm3_1_7b", registry.active.first().id)
+    @Test fun default_is_omni_and_lfm3_stays_built_in() = runTest {
+        assertEquals(
+            listOf(BuiltInModels.LFM3_OMNI_2B, BuiltInModels.LFM3_1_7B, BuiltInModels.QWEN35_2B, BuiltInModels.QWEN35_4B),
+            BuiltInModels.all,
+        )
+        assertEquals(BuiltInModels.LFM3_OMNI_2B, BuiltInModels.DEFAULT)
+        assertEquals("lfm3_omni_2b", registry.active.first().id)
         assertEquals(
             "https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/resolve/cd0c74c575b5c416f3011b5b4c298077f26ca8c2/LFM3-1.7B-QAD-Q4_0.gguf",
             BuiltInModels.LFM3_1_7B.url,

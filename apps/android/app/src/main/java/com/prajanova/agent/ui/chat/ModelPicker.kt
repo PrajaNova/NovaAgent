@@ -28,6 +28,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import com.prajanova.agent.core.ChatStore
+import com.prajanova.agent.core.downloadBytes
 import com.prajanova.agent.core.LauncherSettings
 import com.prajanova.agent.core.ModelRow
 import com.prajanova.agent.core.ModelRowUi
@@ -71,7 +72,7 @@ internal fun ModelPickerMenu(
         for (row in readyModels) {
             ModelOptionRow(
                 name = row.model.name,
-                subtitle = row.model.sizeBytes?.let(::formatModelSize),
+                subtitle = row.model.downloadBytes?.let(::formatModelSize),
                 active = row.active && !hostedActive,
                 enabled = !replyRunning,
                 onClick = {
