@@ -54,7 +54,7 @@ const FOLDERS: &[&str] = &[
 ];
 const KINDS: &[&str] = &["pdf", "image", "screenshot", "video", "audio", "doc"];
 const PERIODS: &[&str] = &["today", "yesterday", "last_7_days", "last_30_days"];
-const SCHEDULE_DAYS: &[&str] = &[
+pub(crate) const SCHEDULE_DAYS: &[&str] = &[
     "daily",
     "weekdays",
     "weekends",

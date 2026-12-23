@@ -504,6 +504,32 @@ impl Core {
         nova_policy::decide_ask_me_tap(&tool_key, &saved_action_key).into()
     }
 
+    /// Checks the `schedule` tool's arguments; `error` is one short question for the user.
+    pub fn rule_from_args(&self, args: HashMap<String, String>) -> RuleCheck {
+        match nova_brain::rules::rule_from_args(&args.into_iter().collect()) {
+            Ok(d) => RuleCheck {
+                record: Some(draft_to_record(d)),
+                error: None,
+            },
+            Err(e) => RuleCheck {
+                record: None,
+                error: Some(e),
+            },
+        }
+    }
+
+    pub fn describe_rule(&self, record: TaskRecord) -> String {
+        nova_brain::rules::describe_rule(&record_to_draft(&record))
+    }
+
+    pub fn rule_in_window(&self, from: String, to: String, hhmm: String) -> bool {
+        nova_brain::rules::in_window(&from, &to, &hhmm)
+    }
+
+    pub fn rule_action_key(&self, record: TaskRecord) -> Option<String> {
+        nova_brain::rules::saved_action_key(&record_to_draft(&record))
+    }
+
     pub fn taints_turn(&self, tool: String) -> bool {
         nova_policy::taints_turn(&tool)
     }
@@ -1830,6 +1856,52 @@ macro_rules! task_record_conv {
 }
 task_record_conv!(nova_store::TaskRecord => TaskRecord);
 task_record_conv!(TaskRecord => nova_store::TaskRecord);
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct RuleCheck {
+    pub record: Option<TaskRecord>,
+    pub error: Option<String>,
+}
+
+fn draft_to_record(d: nova_brain::rules::RuleDraft) -> TaskRecord {
+    TaskRecord {
+        id: 0,
+        enabled: true,
+        request: d.request,
+        time: d.time,
+        days: d.days,
+        trigger: d.trigger,
+        contact: d.contact,
+        app: d.app,
+        window_from: d.window_from,
+        window_to: d.window_to,
+        action: d.action,
+        text: d.text,
+        note: d.note,
+        deliver: d.deliver,
+        mode: d.mode,
+        last_run_ms: 0,
+        last_result: String::new(),
+    }
+}
+
+fn record_to_draft(r: &TaskRecord) -> nova_brain::rules::RuleDraft {
+    nova_brain::rules::RuleDraft {
+        request: r.request.clone(),
+        time: r.time.clone(),
+        days: r.days.clone(),
+        trigger: r.trigger.clone(),
+        contact: r.contact.clone(),
+        app: r.app.clone(),
+        window_from: r.window_from.clone(),
+        window_to: r.window_to.clone(),
+        action: r.action.clone(),
+        text: r.text.clone(),
+        note: r.note.clone(),
+        deliver: r.deliver.clone(),
+        mode: r.mode.clone(),
+    }
+}
 
 #[derive(uniffi::Object)]
 pub struct TasksStore {
