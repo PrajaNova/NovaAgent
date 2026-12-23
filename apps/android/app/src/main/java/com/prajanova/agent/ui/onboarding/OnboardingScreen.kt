@@ -422,7 +422,7 @@ private fun StarterModelCard(
 
 private fun starterDescription(model: LlmModel): String {
     val lead = when (model.id) {
-        BuiltInModels.QWEN35_2B.id -> "Fast replies for everyday chats and phone actions."
+        BuiltInModels.LFM3_1_7B.id, BuiltInModels.QWEN35_2B.id -> "Fast replies for everyday chats and phone actions."
         BuiltInModels.QWEN35_4B.id -> "Balanced speed and quality for everyday chats."
         else -> null
     }

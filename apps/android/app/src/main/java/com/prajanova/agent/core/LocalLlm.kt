@@ -66,7 +66,7 @@ data class LlmTurn(val role: LlmRole, val text: String, val tool: String? = null
 
 /**
  * One generation request: callers pass structured turns, and the Rust chat format renders the
- * model's chat template (Qwen ChatML).
+ * model's own chat template (from its GGUF).
  * - [system] → system prompt (with the tool schema when tools are offered).
  * - [history] → prior user/model turns, oldest first.
  * - [user] → the message sent; the reply streams back.

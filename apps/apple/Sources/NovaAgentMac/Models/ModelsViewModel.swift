@@ -6,6 +6,8 @@ import Observation
 @Observable
 final class ModelsViewModel {
     private static let activeModelKey = "active_model_id"
+    private static let defaultRevKey = "default_rev"
+    private static let defaultRevNow = "lfm3"
     private static let contextTokensPrefix = "context_tokens_"
     nonisolated private static let verifiedMarker = ".verified"
     private static let spaceMultiplier = 1.1
@@ -36,7 +38,9 @@ final class ModelsViewModel {
         self.slotHost = slotHost
         self.defaults = defaults
         let stored = defaults.string(forKey: Self.activeModelKey)
-        if let stored, BuiltInModels.model(id: stored) != nil {
+        // A stored Qwen3.5 2B was the old default saved like a choice: it reads as the default (LFM3) until the user picks again.
+        let oldDefault = stored == "qwen3_5_2b" && defaults.string(forKey: Self.defaultRevKey) != Self.defaultRevNow
+        if let stored, !oldDefault, BuiltInModels.model(id: stored) != nil {
             self.activeModelId = stored
         } else {
             self.activeModelId = BuiltInModels.default.id
@@ -230,6 +234,7 @@ final class ModelsViewModel {
                 guard let self else { return }
                 self.activeModelId = model.id
                 self.defaults.set(model.id, forKey: Self.activeModelKey)
+                self.defaults.set(Self.defaultRevNow, forKey: Self.defaultRevKey)
             }
             slotRef.evictEnd(reason: .switch)
         }

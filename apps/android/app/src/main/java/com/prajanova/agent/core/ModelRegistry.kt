@@ -44,9 +44,13 @@ class ModelRegistry(
 ) {
     val models: Flow<List<LlmModel>> = store.data.map { builtIns(it) + added(it) }
 
-    /** A missing or unknown stored id reads as [BuiltInModels.DEFAULT]. */
+    /**
+     * A missing or unknown stored id reads as [BuiltInModels.DEFAULT]. A stored [OLD_DEFAULT_ID] reads as the
+     * default too until the user picks a model again ([setActive] writes [DEFAULT_REV]): the old default
+     * was stored like a choice, so users still on it move to LFM3 (2026-12-23).
+     */
     val active: Flow<LlmModel> = store.data.map { prefs ->
-        val id = prefs[ACTIVE]
+        val id = prefs[ACTIVE]?.takeUnless { it == OLD_DEFAULT_ID && prefs[DEFAULT_REV] != DEFAULT_REV_NOW }
         val all = builtIns(prefs) + added(prefs)
         all.firstOrNull { it.id == id } ?: all.first { it.id == BuiltInModels.DEFAULT.id }
     }
@@ -132,7 +136,10 @@ class ModelRegistry(
     /** Ignored for unknown ids. */
     suspend fun setActive(id: String) {
         store.edit { prefs ->
-            if ((BuiltInModels.all + added(prefs)).any { it.id == id }) prefs[ACTIVE] = id
+            if ((BuiltInModels.all + added(prefs)).any { it.id == id }) {
+                prefs[ACTIVE] = id
+                prefs[DEFAULT_REV] = DEFAULT_REV_NOW
+            }
         }
     }
 
@@ -259,6 +266,9 @@ class ModelRegistry(
     companion object {
         private val MODELS = stringPreferencesKey("models")
         private val ACTIVE = stringPreferencesKey("active_id")
+        private val DEFAULT_REV = stringPreferencesKey("default_rev")
+        private const val DEFAULT_REV_NOW = "lfm3"
+        private const val OLD_DEFAULT_ID = "qwen3_5_2b"
         // Peaks measured under LiteRT-LM (key "peaks") are wrong for llama.cpp, which uses far less memory,
         // and one of them could flag the built-in model as too big. A new key makes the old values ignored.
         private val PEAKS = stringPreferencesKey("peaks_llamacpp")

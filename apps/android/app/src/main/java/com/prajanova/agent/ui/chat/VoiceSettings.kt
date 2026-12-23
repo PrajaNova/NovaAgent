@@ -110,6 +110,7 @@ object VoiceSettings {
             }
             add(VoiceLicenseItem(name, spec.license, detail))
         }
+        add(VoiceLicenseItem("LFM3 1.7B (llama.cpp)", "Liquid AI license (see model card)", "On-device phone brain language model"))
         add(VoiceLicenseItem("Qwen3.5 4B (llama.cpp)", "Apache-2.0", "On-device phone brain language model"))
         add(VoiceLicenseItem("Apache Commons Compress", "Apache-2.0", "Model archive extraction"))
     }

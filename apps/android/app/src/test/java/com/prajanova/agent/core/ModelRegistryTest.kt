@@ -44,9 +44,9 @@ class ModelRegistryTest {
     private suspend fun addGemma(token: String? = null): LlmModel =
         (registry.add(gemmaUrl, null, token) as AddResult.Added).model
 
-    @Test fun qwen2bIsDefaultActiveAndQwen4bKeepsItsFolder() = runTest {
+    @Test fun lfm3IsDefaultActiveAndQwen4bKeepsItsFolder() = runTest {
         assertEquals(BuiltInModels.all, registry.models.first())
-        assertEquals("qwen3_5_2b", registry.active.first().id)
+        assertEquals("lfm3_1_7b", registry.active.first().id)
         assertEquals("llm_qwen3_5_4b", BuiltInModels.QWEN35_4B.folder)
         assertTrue(BuiltInModels.QWEN35_4B.builtIn)
         assertEquals(2_583_221_408L, BuiltInModels.QWEN35_4B.sizeBytes)
@@ -145,13 +145,13 @@ class ModelRegistryTest {
         val unreadable = """{"id":"x1","name":"Old"}"""
         val readable = """{"id":"x2","name":"Ok","url":"https://h/ok.gguf"}"""
         store.edit { it[MODELS] = "[$unreadable,$readable]" }
-        assertEquals(listOf("qwen3_5_2b", "qwen3_5_4b", "x2"), registry.models.first().map { it.id })
+        assertEquals(listOf("lfm3_1_7b", "qwen3_5_2b", "qwen3_5_4b", "x2"), registry.models.first().map { it.id })
 
         val model = addGemma()
         val raw = store.data.first()[MODELS]!!
         assertTrue(raw, raw.contains("\"Old\"") && raw.contains("\"x1\""))
         assertTrue(raw, raw.contains("\"x2\"") && raw.contains(model.id))
-        assertEquals(listOf("qwen3_5_2b", "qwen3_5_4b", "x2", model.id), registry.models.first().map { it.id })
+        assertEquals(listOf("lfm3_1_7b", "qwen3_5_2b", "qwen3_5_4b", "x2", model.id), registry.models.first().map { it.id })
     }
 
     @Test fun corruptJsonRefusesWrites() = runTest {
@@ -251,10 +251,32 @@ class ModelRegistryTest {
         assertEquals("model", (ok as AddResult.Added).model.name)
     }
 
-    @Test fun default_is_qwen35_2b_q4_0() = runTest {
-        assertEquals(listOf(BuiltInModels.QWEN35_2B, BuiltInModels.QWEN35_4B), BuiltInModels.all)
-        assertEquals(BuiltInModels.QWEN35_2B, BuiltInModels.DEFAULT)
+    @Test fun storedOldDefaultMovesToLfm3UntilTheUserPicksAgain() = runTest {
+        store.edit { it[stringPreferencesKey("active_id")] = "qwen3_5_2b" }
+        assertEquals("lfm3_1_7b", registry.active.first().id)
+        registry.setActive("qwen3_5_2b")
         assertEquals("qwen3_5_2b", registry.active.first().id)
+        registry.setActive("qwen3_5_4b")
+        assertEquals("qwen3_5_4b", registry.active.first().id)
+    }
+
+    @Test fun storedQwen4bAndAddedModelsKeepTheirChoice() = runTest {
+        store.edit { it[stringPreferencesKey("active_id")] = "qwen3_5_4b" }
+        assertEquals("qwen3_5_4b", registry.active.first().id)
+    }
+
+    @Test fun default_is_lfm3_qad_q4_0() = runTest {
+        assertEquals(listOf(BuiltInModels.LFM3_1_7B, BuiltInModels.QWEN35_2B, BuiltInModels.QWEN35_4B), BuiltInModels.all)
+        assertEquals(BuiltInModels.LFM3_1_7B, BuiltInModels.DEFAULT)
+        assertEquals("lfm3_1_7b", registry.active.first().id)
+        assertEquals(
+            "https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/resolve/cd0c74c575b5c416f3011b5b4c298077f26ca8c2/LFM3-1.7B-QAD-Q4_0.gguf",
+            BuiltInModels.LFM3_1_7B.url,
+        )
+        assertEquals("43a7d09a0e9cba91b63eb7052488b9564569bddfd65754d2e426465e572a7452", BuiltInModels.LFM3_1_7B.sha256)
+        assertEquals(1_049_615_680L, BuiltInModels.LFM3_1_7B.sizeBytes)
+        assertTrue(BuiltInModels.LFM3_1_7B.tools)
+        assertEquals("llm_lfm3_1_7b", BuiltInModels.LFM3_1_7B.folder)
         assertEquals(
             "https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/f6d5376be1edb4d416d56da11e5397a961aca8ae/Qwen3.5-2B-Q4_0.gguf",
             BuiltInModels.QWEN35_2B.url,
