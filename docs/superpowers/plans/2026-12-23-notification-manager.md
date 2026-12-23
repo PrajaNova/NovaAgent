@@ -198,3 +198,14 @@ Touches: `tool_specs.rs`, `nova-policy` TOOL_TABLE/ACTION_TOOLS (+ tests), `sear
   - `phone_settings`: flashlight_on/flashlight_off → flashlight {state on/off}; brightness_up/brightness_down/brightness_set/volume_up/volume_down/volume_set/mute {level,stream} → display_sound {action same}; turn_on/turn_off {setting} → toggle {setting, on true/false}; open_page {page} → open_settings; info → device_info.
 - Tests: one `to_exec` test per action; a turn test that a merged call reaches `run_step` as the old call and asks/runs exactly as the old tool did (e.g. phone_settings turn_on → toggle asks; flashlight_on runs); tool_registry count 22; total definition tokens measured and written to the report.
 - Update search_tools KEYWORDS, skills (`packages/skills/*/SKILL.md` and any skill→tools lists), prompts that name old tools, round-2 fixtures expected tools/args, docs/features/tools.md.
+
+### Task 8: Calls the grammar can't get wrong (owner, 2026-12-23, after the LFM3 round-2 gate)
+
+LFM3 callable modes: tool 69–71/108 vs 108/108 shown; ~30 of the misses are `skill_read` with invented ids instead of the found tool; the rest are invented `action` values ("battery", "bluetooth", "wifi"; Qwen: flashlight "one").
+
+**Files:** `packages/nova-brain/src/turn/tools.rs` (what is callable after a search), `packages/runtime-llamacpp/shim/nova_chat.cpp` and/or `packages/runtime-llamacpp/src/chat.rs` (grammar from tool schemas), tests in `turn/mod.rs`, `runtime-llamacpp` tests.
+
+1. **Enums are enforced by the grammar.** Every `enum` in a tool's JSON schema (above all `action`) constrains the generated value, for every model template llama.cpp's chat code supports (Qwen3.5 XML, LFM3 XML, Gemma). Find why llama.cpp's tool-call grammar lets free strings through (e.g. XML formats emitting `string` params without the schema's enum) and fix it in our wrapper (`nova_chat`), not in vendored llama.cpp unless unavoidable. Test: a native test (`#[cfg(feature = "native")]`, `NOVA_TEST_GGUF`, ignored like round2_quality) that forces a call to a tool with an enum and checks the value is in the enum over 5 seeds; plus a unit test of any schema/grammar transform without a model.
+2. **After a search that found a tool, `skill_read` is not callable in the next round.** It stays callable only when the search found skills and no tool. When it is callable, its `id` is an enum of the skill ids that search returned (in the spec sent with that round), so the grammar refuses invented ids. Applies in every FoundToolsMode. Tests: `search_with_tool_hit_drops_skill_read`, `search_with_only_skill_hit_offers_skill_read_with_found_ids`.
+3. fmt/clippy/test; Android unit tests once; commit `Core: grammar keeps actions and skill ids to the listed ones`.
+4. Then (controller): regenerate fixtures and run the round-2 gate in shown-3, lazy-3, required-3 for LFM3-1.7B-QAD-Q4_0, Qwen3.5-2B Q4_0 and gemma-4-E2B-it-qat-UD-Q4_K_XL; one table to the owner.
