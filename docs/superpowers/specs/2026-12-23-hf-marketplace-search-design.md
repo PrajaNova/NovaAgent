@@ -1,6 +1,6 @@
 # Hugging Face model marketplace: search and filters
 
-Date: 2026-12-23. Status: approved by the owner in chat ("any model llama.cpp can run can be downloaded; apply that in the backend as a fixed list").
+Date: 2026-12-23. Status: approved by the owner in chat: any model llama.cpp can run can be downloaded (fixed list in the backend), the user decides which to use, a Load button, and Claude builds it (not agy).
 
 ## Why
 Today the Models tab only shows a handful of models: the app fetches the top 100 GGUF repos once (`CATALOG_URL` in `packages/source-hf/src/hf_catalog.rs`) and keeps only Qwen3/Qwen3.5 (`SUPPORTED_ARCHITECTURES`) with a Q4 file. The owner wants to browse all of Hugging Face from the phone, the way huggingface.co does (search bar, filters, sort), and download any GGUF model that our llama.cpp can run, without someone adding each model by hand.
@@ -78,6 +78,7 @@ Sort: Trending ▾
 - Paging: when the last row comes into view and there's a `next_cursor`, load the next page.
 - Badges: "tested" for Qwen3/Qwen3.5, "untested" for everything else. Both download.
 - Tapping a card's quant chip opens a small list of its GGUF files; picking one sets the file, and size/SHA load for it.
+- **Load button** (owner, 2026-12-23): every downloaded chat model card on the Models tab (built-in, curated or from HF) has a Load button. Tap → unload the model that's loaded now, make this one active, and load it at once: `AppGraph.useModel(id)` (evicts with `EvictReason.SWITCH`, then `setActive`), then `ModelSlot.warmUp()`. The button reads "Load" when the model isn't the active loaded one, "Loading…" (disabled) while the slot is `Loading` for it, and "Loaded" (disabled) when it's active and `Ready`. Models that aren't downloaded show Download instead, never Load. A refused or failed load (memory gate, bad file) shows the error on the card and leaves the model active but unloaded, as a failed load does today.
 - Offline or HF error: show the cached first page (today's cache) and a one-line error with Retry.
 
 ## Risks
