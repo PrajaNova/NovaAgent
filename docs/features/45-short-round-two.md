@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-Status: **planned** (2026-12-23). Branch: `short-round2` (from `main` at `d32a066`), worktree `../NovaAgent-short-round2`. Builder: `agy`. Claude reviews, builds and tests on the phone (AGENTS.md).
+Status: **built, phone-tested** (2026-12-23), cap 2. Branch: `short-round2` (from `main` at `d32a066`), worktree `../NovaAgent-short-round2`. Builder: `agy`. Claude reviews, builds and tests on the phone (AGENTS.md).
 
 **Goal:** Round 2 after `search_tools` re-reads the whole prompt, because the found tools are added to `<tools>` at the top. Feature 44 showed that the 2B needs the full tool definitions there, so instead of hiding tools, add **fewer** of them. On the S22 (~69 tok/s prefill), every 100 tokens cut from round 2 saves about 1.5 s.
 
@@ -126,3 +126,16 @@ A second, separate gap from the same phone test: "open the calculator" failed tw
 - The one new no-tool miss is "what is 15 percent of 80": with app names in search, the model opens the calculator (3/3) instead of answering. Reasonable behaviour; noted.
 - Held-out 2 misses at every cap: `delete_note` → `list_notes` (it needs a note id first), `send_email` arguments (`to` is a guess).
 - **Decision (plan rule):** cap 2. 105/102 against cap 5's 105/101, and no-tool 21 against 21. `MAX_TOOL_HITS = 2`. `tool_hits_capped` now sets cap 5 explicitly for its "more than 2" check, and the harness's totals map got a named type for clippy.
+
+### Phone test (Claude, S22, 2026-12-23 08:09–08:11, cap 2)
+
+Silent requests, each in a new chat. Prefill ran at ~50 tok/s again this morning, so compare with feature 44's test from the same morning (07:31), not with last night.
+
+| Request | Round-2 prompt | Total | Feature 44 (07:31) | Result |
+|---|---|---|---|---|
+| turn on the torch | **983** tokens, 19.9 s | **43.3 s** | 1404 tokens, 28.3 s; 51.8 s | ✓ on; search added only `flashlight, skill_read` |
+| turn off the torch | 983 (876 reused) | **6.1 s** | 17.1 s | ✓ off (camera log 08:09:25) |
+| open the calculator | 965 tokens | 26.8 s | 3.0 s, no call | ½: search found `open_app` ("Installed app matching your search: Calculator"), and the Calculator opened, but the model called `open_app` three times after "Opening Calculator" and ended with "That needs more steps than I can take" |
+| what is the capital of France | — | 0.8 s | 0.8 s | ✓ |
+
+- **The repeated `open_app`** is a separate issue: the result "Opening Calculator" doesn't tell the model it's done. Not fixed here.

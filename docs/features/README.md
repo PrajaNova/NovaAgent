@@ -60,3 +60,4 @@ Numbers are not reused; the old docs are in git history.
 - 20 Model browser and fit badge: the plan is E2B, and adding by link works.
 
 Rules for every feature: tools stay one file each (`agent/tools/`), outward actions keep their confirm card, text from outside the phone is untrusted, and each change is built test-first and checked on the phone with real, variable requests (not fixed prompts).
+| 45 | [A shorter round after `search_tools`](45-short-round-two.md) | **built, phone-tested** | skill tools wait for `skill_read`, 2 tool hits, app names find `open_app`; torch round 2 1404 → 983 tokens |
