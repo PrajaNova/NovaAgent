@@ -36,6 +36,8 @@ fun envValue(key: String): String {
 android {
     namespace = "com.prajanova.agent"
     compileSdk = 36
+    // Same NDK as scripts/build-core-android.sh, so the packager can strip libnova_ffi.so.
+    ndkVersion = "27.1.12297006"
 
     defaultConfig {
         applicationId = "com.prajanova.agent"
@@ -78,6 +80,8 @@ android {
         jniLibs {
             // llama.cpp dlopens libadreno-opencl-kernels.so by name from nativeLibraryDir.
             useLegacyPackaging = true
+            // JNA ships copies for ABIs the NDK has no strip tool for; the APK is arm64-only anyway.
+            excludes += setOf("lib/armeabi/**", "lib/mips/**", "lib/mips64/**")
         }
     }
 
@@ -133,7 +137,7 @@ val buildRustCoreHost = tasks.register<Exec>("buildRustCoreHost") {
         "-c",
         """
         cargo build -p nova-ffi &&
-        cargo run -p nova-ffi --features bindgen-cli --bin uniffi-bindgen -- generate --library "${hostLib.absolutePath}" --language kotlin --out-dir "${outDir.absolutePath}"
+        cargo run -p nova-ffi --features bindgen-cli --bin uniffi-bindgen -- generate --library "${hostLib.absolutePath}" --language kotlin --no-format --out-dir "${outDir.absolutePath}"
         """.trimIndent(),
     )
 }
