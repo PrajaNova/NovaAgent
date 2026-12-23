@@ -228,7 +228,7 @@ class VoiceController internal constructor(
     /** Re-opens the bubble mic when a turn settles without a spoken reply (no-op while speaking). */
     fun onBubbleTurnSettled() {
         if (!_bubbleConversation.value) return
-        if (_phase.value == VoicePhase.Speaking || speaker.ttsPlaying || speaker.speakJob?.isActive == true) return
+        if (_phase.value == VoicePhase.Speaking || speaker.ttsPlaying || speaker.speakJob?.isActive == true || speaker.pendingReplyJob?.isActive == true) return
         if (_phase.value == VoicePhase.Listening && listener.activeListenMode == ListenMode.BUBBLE) return
         speaker.clearPendingVoiceTurn()
         thinkingTimeoutJob?.cancel()
