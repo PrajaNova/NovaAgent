@@ -2,6 +2,7 @@ pub mod app_search;
 pub mod fact_finder;
 pub mod llm;
 pub mod native_tools;
+pub mod notices;
 pub mod prompts;
 pub mod reply_stats;
 pub mod search_tools;

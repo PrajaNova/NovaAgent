@@ -353,6 +353,29 @@ pub struct AppSearchItem {
     pub is_work: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct NoticeItem {
+    pub id: u32,
+    pub app: String,
+    pub title: String,
+    pub text: String,
+    pub posted_ms: i64,
+    pub can_reply: bool,
+}
+
+impl From<NoticeItem> for nova_types::NoticeItem {
+    fn from(v: NoticeItem) -> Self {
+        Self {
+            id: v.id,
+            app: v.app,
+            title: v.title,
+            text: v.text,
+            posted_ms: v.posted_ms,
+            can_reply: v.can_reply,
+        }
+    }
+}
+
 impl From<AppSearchItem> for nova_types::AppSearchItem {
     fn from(v: AppSearchItem) -> Self {
         Self {
@@ -503,6 +526,20 @@ impl Core {
 
     pub fn app_search_normalize(&self, s: String) -> String {
         nova_brain::app_search::normalize(&s)
+    }
+
+    pub fn notices_summary(&self, items: Vec<NoticeItem>) -> String {
+        let items: Vec<nova_types::NoticeItem> = items.into_iter().map(Into::into).collect();
+        nova_brain::notices::summary(&items)
+    }
+
+    pub fn notices_suggest_context(
+        &self,
+        items: Vec<NoticeItem>,
+        target_id: u32,
+    ) -> Option<String> {
+        let items: Vec<nova_types::NoticeItem> = items.into_iter().map(Into::into).collect();
+        nova_brain::notices::suggest_context(&items, target_id)
     }
 
     pub fn app_search_filter(&self, query: String, apps: Vec<AppSearchItem>) -> Vec<AppSearchHit> {
