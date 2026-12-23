@@ -23,7 +23,7 @@ import com.prajanova.agent.host.phone.ToolTexts
 import com.prajanova.agent.host.phone.DeviceInfoTool
 import com.prajanova.agent.host.phone.ListNotes
 import com.prajanova.agent.host.phone.ReadCalendar
-import com.prajanova.agent.host.phone.ReadNotifications
+import com.prajanova.agent.host.apptools.notifications.NotificationsTool
 import com.prajanova.agent.host.phone.WebSearch
 import com.prajanova.agent.core.sanitizeMarkup
 import java.time.LocalDateTime
@@ -157,8 +157,8 @@ internal fun readsFor(request: String, routes: List<String> = emptyList()): List
     return buildList {
         if (briefing || "calendar" in ids || "read_calendar" in ids) add(ToolCall(ReadCalendar.spec.name, mapOf("range" to range)))
         if (briefing || "notes" in ids || "list_notes" in ids) add(ToolCall(ListNotes.spec.name, emptyMap()))
-        if (briefing || "gmail" in ids || "messaging" in ids || "whatsapp" in ids || "read_notifications" in ids || MAIL.containsMatchIn(request)) {
-            add(ToolCall(ReadNotifications.spec.name, emptyMap()))
+        if (briefing || "gmail" in ids || "messaging" in ids || "whatsapp" in ids || "notifications" in ids || MAIL.containsMatchIn(request)) {
+            add(ToolCall(NotificationsTool.spec.name, mapOf("action" to "read")))
         }
         if (briefing || "device" in ids || "device_info" in ids) add(ToolCall(DeviceInfoTool.spec.name, emptyMap()))
         if ("web" in ids || "research" in ids || "web_search" in ids) add(ToolCall(WebSearch.spec.name, mapOf("query" to request)))

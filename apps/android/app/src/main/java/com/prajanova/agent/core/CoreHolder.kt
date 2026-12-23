@@ -1,10 +1,12 @@
 package com.prajanova.agent.core
 
+import com.prajanova.agent.host.apptools.notifications.NoticeView
 import com.prajanova.agent.platform.apps.AppEntry
 import com.prajanova.agent.platform.apps.AppMatch
 import uniffi.nova_ffi.AppSearchItem
 import uniffi.nova_ffi.Core
 import uniffi.nova_ffi.Decision
+import uniffi.nova_ffi.NoticeItem
 import uniffi.nova_ffi.TapRisk
 import uniffi.nova_ffi.TurnContext
 import uniffi.nova_ffi.TurnSource
@@ -70,6 +72,13 @@ object CoreHolder {
             byId[hit.id]?.let { AppMatch(it, hit.tier) }
         }
     }
+
+    fun noticesSummary(items: List<NoticeView>): String = core.noticesSummary(items.map { it.toFfi() })
+
+    fun noticesSuggestContext(items: List<NoticeView>, targetId: Int): String? =
+        core.noticesSuggestContext(items.map { it.toFfi() }, targetId.toUInt())
+
+    private fun NoticeView.toFfi() = NoticeItem(id.toUInt(), app, title, text, postedMs, canReply)
 
     fun factWorthAsking(message: String): Boolean = core.factWorthAsking(message)
 

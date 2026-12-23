@@ -19,7 +19,7 @@ import com.prajanova.agent.host.phone.ContactResolver
 import com.prajanova.agent.host.phone.DeviceSnapshot
 import com.prajanova.agent.host.phone.FileCreator
 import com.prajanova.agent.host.phone.FindFiles
-import com.prajanova.agent.host.phone.NoNotices
+import com.prajanova.agent.host.apptools.notifications.NoNotices
 import com.prajanova.agent.host.phone.NoScreen
 import com.prajanova.agent.host.phone.OutlineLine
 import com.prajanova.agent.host.phone.PageFetcher

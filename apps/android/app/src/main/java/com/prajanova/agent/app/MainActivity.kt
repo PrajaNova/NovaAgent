@@ -24,7 +24,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.lifecycleScope
 import com.prajanova.agent.host.phone.ACCESSIBILITY_PERMISSION
-import com.prajanova.agent.host.phone.NOTIFICATION_ACCESS_PERMISSION
+import com.prajanova.agent.host.apptools.notifications.NOTIFICATION_ACCESS_PERMISSION
 import com.prajanova.agent.host.phone.DND_ACCESS_GRANT
 import com.prajanova.agent.host.phone.SHIZUKU_PERMISSION
 import com.prajanova.agent.host.phone.WRITE_SETTINGS_GRANT

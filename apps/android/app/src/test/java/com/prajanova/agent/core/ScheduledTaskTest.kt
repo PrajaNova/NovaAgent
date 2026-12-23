@@ -108,11 +108,11 @@ class ScheduledTaskTest {
 
     @Test fun theModelGetsWhatTheRequestIsAboutAlreadyRead() {
         val p = prompt("give me my morning briefing")
-        for (t in listOf("read_calendar", "list_notes", "read_notifications", "device_info")) assertTrue(p, "result of $t" in p)
+        for (t in listOf("read_calendar", "list_notes", "notifications", "device_info")) assertTrue(p, "result of $t" in p)
         assertEquals("only the wrapper's own end tag", 1, Regex("</untrusted>").findAll(p).count())
         assertEquals(listOf(ToolCall("read_calendar", mapOf("range" to "tomorrow"))), readsFor("tell me my meetings tomorrow", listOf("calendar")))
         assertEquals(listOf(ToolCall("web_search", mapOf("query" to "AI news"))), readsFor("AI news", listOf("web")))
-        assertEquals(listOf("read_notifications"), readsFor("check my gmail", listOf("gmail")).map { it.tool })
+        assertEquals(listOf("notifications"), readsFor("check my gmail", listOf("gmail")).map { it.tool })
         assertEquals(emptyList<ToolCall>(), readsFor("remind me to take my pills"))
     }
 
@@ -136,7 +136,7 @@ class ScheduledTaskTest {
         runUnattended({ _, _, _ -> flow { emit(TurnEvent.Done) } }, tools, "give me my morning briefing", wed, requiresConfirm = { true })
         assertEquals(emptyList<ToolCall>(), tools.ran)
         for (c in readsFor("give me my morning briefing")) {
-            assertFalse(CoreHolder.requiresConfirm(c.tool, source = uniffi.nova_ffi.TurnSource.TASK))
+            assertFalse(CoreHolder.requiresConfirm(CoreHolder.policyKey(c.tool, c.args["action"]), source = uniffi.nova_ffi.TurnSource.TASK))
         }
         assertTrue(CoreHolder.requiresConfirm("message", source = uniffi.nova_ffi.TurnSource.TASK))
     }

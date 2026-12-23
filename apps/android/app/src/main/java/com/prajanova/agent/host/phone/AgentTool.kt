@@ -2,6 +2,8 @@ package com.prajanova.agent.host.phone
 
 import android.Manifest
 import android.content.ActivityNotFoundException
+import com.prajanova.agent.host.apptools.notifications.NoNotices
+import com.prajanova.agent.host.apptools.notifications.NoticeBoard
 import android.content.Context
 import android.content.Intent
 import com.prajanova.agent.core.ParamSpec

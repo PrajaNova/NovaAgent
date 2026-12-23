@@ -1,4 +1,4 @@
-package com.prajanova.agent.host.phone
+package com.prajanova.agent.host.apptools.notifications
 
 import com.prajanova.agent.platform.notifications.NovaNotificationListener
 
