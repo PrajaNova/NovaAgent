@@ -52,6 +52,7 @@ object VoiceSettings {
             VoiceModelId.VAD -> "Voice activity detection" to "Silero VAD · Default"
             VoiceModelId.ASR_MOONSHINE_BASE_EN -> "Speech recognition" to "Moonshine base · Default"
             VoiceModelId.TTS_SUPERTONIC_EN -> "English voice" to "Supertonic 3 · Default"
+            VoiceModelId.KWS_EN -> "Wake word" to "Hey Nova · Optional"
         }
         VoiceModelRow(
             id = spec.id,
@@ -105,6 +106,7 @@ object VoiceSettings {
                 VoiceModelId.VAD -> "Silero VAD" to "Voice activity detection model"
                 VoiceModelId.ASR_MOONSHINE_BASE_EN -> "Moonshine (base, en)" to "English speech recognition"
                 VoiceModelId.TTS_SUPERTONIC_EN -> "Supertonic 3" to "English text-to-speech model"
+                VoiceModelId.KWS_EN -> "sherpa-onnx KWS Zipformer (GigaSpeech)" to "Hey Nova wake-word spotting model"
             }
             add(VoiceLicenseItem(name, spec.license, detail))
         }

@@ -68,6 +68,8 @@ class VoiceSettingsTest {
         assertTrue(rows.any { it.id == VoiceModelId.VAD })
         assertTrue(rows.any { it.id == VoiceModelId.ASR_MOONSHINE_BASE_EN })
         assertTrue(rows.any { it.id == VoiceModelId.TTS_SUPERTONIC_EN })
+        val kws = rows.firstOrNull { it.id == VoiceModelId.KWS_EN }
+        assertTrue(kws != null && !kws.isDefault)
         assertTrue(rows.all { it.sizeLabel.isNotBlank() })
     }
 
@@ -119,6 +121,7 @@ class VoiceSettingsTest {
         val licenses = VoiceSettings.licenses(VoiceModels.all)
         assertTrue(licenses.any { it.name.contains("Moonshine", ignoreCase = true) && it.license == "MIT" })
         assertTrue(licenses.any { it.name.contains("Supertonic", ignoreCase = true) && it.license == "OpenRAIL-M" })
+        assertTrue(licenses.any { it.name.contains("KWS", ignoreCase = true) && it.license == "Apache-2.0" })
         assertTrue(licenses.any { it.name.contains("sherpa-onnx", ignoreCase = true) && it.license == "Apache-2.0" })
         assertFalse(licenses.any { it.name.contains("MediaPipe", ignoreCase = true) })
         assertFalse(licenses.any { it.name.contains("Piper", ignoreCase = true) })
