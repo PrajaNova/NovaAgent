@@ -250,7 +250,7 @@ impl ModelSlot {
         self.apply_unload_schedule(sched);
     }
 
-    /// Keeps the model loaded while the floating voice bubble is on (docs/features/42-faster-turns.md).
+    /// Keeps the model loaded while the floating voice bubble is on (feature 42, faster turns).
     pub fn set_bubble_on(&self, on: bool) {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner.bubble_on = on;

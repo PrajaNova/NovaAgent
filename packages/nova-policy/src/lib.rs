@@ -22,7 +22,7 @@ pub enum ToolClass {
 pub const ACTION_TOOLS: &[&str] = &["whatsapp"];
 
 /// Outward policy keys that run without a confirm card for now, even in a tainted turn
-/// (owner decision 2026-12-22; safety returns in `docs/features/40-send-safety.md`).
+/// (owner decision 2026-12-22; safety returns in `docs/features/safety.md`).
 pub const RUN_WITHOUT_ASKING_FOR_NOW: &[&str] = &["whatsapp.send", "whatsapp.reply"];
 
 /// Returns `"<tool>.<action>"` for tools in `ACTION_TOOLS` with a non-empty action,
@@ -128,7 +128,7 @@ pub fn may_use_hosted(source: TurnSource) -> bool {
 /// - `play_youtube` always runs, even in a tainted turn (owner decision, 2026-12-21): it can
 ///   only play an item from the list `search_youtube` returned.
 /// - Keys in `RUN_WITHOUT_ASKING_FOR_NOW` (`whatsapp.send`, `whatsapp.reply`) always run for now,
-///   even in a tainted turn (owner decision, 2026-12-22; `docs/features/40-send-safety.md`).
+///   even in a tainted turn (owner decision, 2026-12-22; `docs/features/safety.md`).
 /// - `use_app` in an untainted `Bubble` turn: the spoken bubble command is permission for
 ///   ordinary taps, typing, and scrolling in the app in front (risky taps still ask via
 ///   `screen_confirm`).
