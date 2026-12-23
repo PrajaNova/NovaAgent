@@ -1,0 +1,755 @@
+//! The model sees 22 tools. Seven of them take an `action` and stand for older tools
+//! (`clock` alarm is `set_alarm`, and so on). Hosts and `nova-policy` only know the older tools,
+//! so every call is turned back with [`to_exec`] before policy, time parsing or the host see it.
+
+use std::collections::HashMap;
+
+use nova_types::{ToolCall, ToolSpec};
+
+use crate::{tool_specs, when_args};
+
+/// Merged tool names the model sees.
+pub const MERGED_TOOLS: &[&str] = &[
+    "clock",
+    "calendar",
+    "notes",
+    "files",
+    "maps",
+    "web",
+    "phone_settings",
+];
+
+/// Host tools the model is never offered (`read_screen` and `screen_confirm` run inside `use_app`).
+pub const HOST_ONLY: &[&str] = &["read_screen", "screen_confirm"];
+
+/// One merged `tool` + `action` and the older tool it runs as.
+pub(crate) struct Route {
+    pub(crate) tool: &'static str,
+    pub(crate) action: &'static str,
+    pub(crate) exec: &'static str,
+    /// `(merged param, old param)`; merged params not listed here are dropped.
+    pub(crate) args: &'static [(&'static str, &'static str)],
+    /// `(old param, value)` added to the old call.
+    pub(crate) fixed: &'static [(&'static str, &'static str)],
+}
+
+const fn r(
+    tool: &'static str,
+    action: &'static str,
+    exec: &'static str,
+    args: &'static [(&'static str, &'static str)],
+    fixed: &'static [(&'static str, &'static str)],
+) -> Route {
+    Route {
+        tool,
+        action,
+        exec,
+        args,
+        fixed,
+    }
+}
+
+const FIND_ARGS: &[(&str, &str)] = &[
+    ("query", "query"),
+    ("folder", "folder"),
+    ("kind", "kind"),
+    ("period", "period"),
+    ("date", "date"),
+    ("limit", "limit"),
+    ("showing", "showing"),
+];
+const DELETE_FILES_ARGS: &[(&str, &str)] = &[
+    ("query", "query"),
+    ("folder", "folder"),
+    ("kind", "kind"),
+    ("period", "period"),
+    ("date", "date"),
+];
+const ROUTE_ARGS: &[(&str, &str)] = &[("destination", "destination"), ("mode", "mode")];
+const LEVEL_ARGS: &[(&str, &str)] = &[("level", "level"), ("stream", "stream")];
+
+/// Every merged action, in the order of each tool's `action` enum.
+pub(crate) const ROUTES: &[Route] = &[
+    r(
+        "clock",
+        "alarm",
+        "set_alarm",
+        &[("time", "time"), ("text", "label")],
+        &[],
+    ),
+    r(
+        "clock",
+        "timer",
+        "set_timer",
+        &[("seconds", "seconds"), ("text", "label")],
+        &[],
+    ),
+    r(
+        "clock",
+        "reminder",
+        "remind",
+        &[("text", "text"), ("time", "at")],
+        &[],
+    ),
+    r(
+        "calendar",
+        "add",
+        "add_event",
+        &[
+            ("title", "title"),
+            ("start", "start"),
+            ("end", "end"),
+            ("location", "location"),
+        ],
+        &[],
+    ),
+    r(
+        "calendar",
+        "read",
+        "read_calendar",
+        &[("range", "range")],
+        &[],
+    ),
+    r("notes", "save", "note", &[("text", "text")], &[]),
+    r("notes", "list", "list_notes", &[], &[]),
+    r("notes", "delete", "delete_note", &[("id", "id")], &[]),
+    r("files", "find", "find_files", FIND_ARGS, &[]),
+    r("files", "read", "read_file", &[("path", "path")], &[]),
+    r("files", "open", "open_file", &[("path", "path")], &[]),
+    r(
+        "files",
+        "create",
+        "create_file",
+        &[("name", "name"), ("format", "kind"), ("content", "content")],
+        &[],
+    ),
+    r("files", "delete", "delete_files", DELETE_FILES_ARGS, &[]),
+    r("maps", "show", "navigate", ROUTE_ARGS, &[]),
+    r("maps", "routes", "compare_routes", ROUTE_ARGS, &[]),
+    r("web", "search", "web_search", &[("query", "query")], &[]),
+    r("web", "read_page", "fetch_page", &[("url", "url")], &[]),
+    r(
+        "phone_settings",
+        "flashlight_on",
+        "flashlight",
+        &[],
+        &[("state", "on")],
+    ),
+    r(
+        "phone_settings",
+        "flashlight_off",
+        "flashlight",
+        &[],
+        &[("state", "off")],
+    ),
+    r(
+        "phone_settings",
+        "brightness_up",
+        "display_sound",
+        LEVEL_ARGS,
+        &[("action", "brightness_up")],
+    ),
+    r(
+        "phone_settings",
+        "brightness_down",
+        "display_sound",
+        LEVEL_ARGS,
+        &[("action", "brightness_down")],
+    ),
+    r(
+        "phone_settings",
+        "brightness_set",
+        "display_sound",
+        LEVEL_ARGS,
+        &[("action", "brightness_set")],
+    ),
+    r(
+        "phone_settings",
+        "volume_up",
+        "display_sound",
+        LEVEL_ARGS,
+        &[("action", "volume_up")],
+    ),
+    r(
+        "phone_settings",
+        "volume_down",
+        "display_sound",
+        LEVEL_ARGS,
+        &[("action", "volume_down")],
+    ),
+    r(
+        "phone_settings",
+        "volume_set",
+        "display_sound",
+        LEVEL_ARGS,
+        &[("action", "volume_set")],
+    ),
+    r(
+        "phone_settings",
+        "mute",
+        "display_sound",
+        LEVEL_ARGS,
+        &[("action", "mute")],
+    ),
+    r(
+        "phone_settings",
+        "turn_on",
+        "toggle",
+        &[("setting", "setting")],
+        &[("on", "true")],
+    ),
+    r(
+        "phone_settings",
+        "turn_off",
+        "toggle",
+        &[("setting", "setting")],
+        &[("on", "false")],
+    ),
+    r(
+        "phone_settings",
+        "open_page",
+        "open_settings",
+        &[("page", "page")],
+        &[],
+    ),
+    r("phone_settings", "info", "device_info", &[], &[]),
+];
+
+fn route_of(call: &ToolCall) -> Option<&'static Route> {
+    if !MERGED_TOOLS.contains(&call.tool.as_str()) {
+        return None;
+    }
+    let action = call.args.get("action")?.trim().to_ascii_lowercase();
+    ROUTES
+        .iter()
+        .find(|r| r.tool == call.tool && r.action == action)
+}
+
+/// True for an old tool that stands behind a merged tool (`set_alarm`, `toggle`, ...).
+pub fn is_exec_tool(name: &str) -> bool {
+    ROUTES.iter().any(|r| r.exec == name)
+}
+
+/// The merged tool an older tool belongs to, e.g. `clock` for `set_alarm`.
+pub fn merged_name_of(exec: &str) -> Option<&'static str> {
+    ROUTES.iter().find(|r| r.exec == exec).map(|r| r.tool)
+}
+
+/// Returns the older tool's call for a merged call; any other call comes back unchanged
+/// (also a merged call with a missing or unknown action, which validation then rejects).
+pub fn to_exec(call: &ToolCall) -> ToolCall {
+    let Some(route) = route_of(call) else {
+        return call.clone();
+    };
+    let mut args: HashMap<String, String> = route
+        .args
+        .iter()
+        .filter_map(|(m, o)| call.args.get(*m).map(|v| ((*o).to_string(), v.clone())))
+        .collect();
+    for (o, v) in route.fixed {
+        args.insert((*o).to_string(), (*v).to_string());
+    }
+    ToolCall {
+        tool: route.exec.to_string(),
+        args,
+    }
+}
+
+/// Parses time words (`7am`, `tomorrow 9am`, `5 minutes`) the way the older tool's spec wants
+/// them and writes the result back into the merged call. Other calls use `model_specs`.
+pub fn normalize_when(
+    call: &ToolCall,
+    host_specs: &[ToolSpec],
+    model_specs: &[ToolSpec],
+    now_iso: &str,
+) -> ToolCall {
+    let Some(route) = route_of(call) else {
+        return when_args::normalize_when(call, model_specs, now_iso);
+    };
+    let exec = when_args::normalize_when(&to_exec(call), host_specs, now_iso);
+    let mut out = call.clone();
+    for (m, o) in route.args {
+        if let (Some(slot), Some(v)) = (out.args.get_mut(*m), exec.args.get(*o)) {
+            slot.clone_from(v);
+        }
+    }
+    out
+}
+
+/// Rewrites a validation error about the older call (`Missing required parameter 'at' for
+/// remind`) in the merged call's words (`... 'time' for clock reminder`).
+pub fn explain_error(call: &ToolCall, err: &str) -> String {
+    let Some(route) = route_of(call) else {
+        return err.to_string();
+    };
+    let mut out = err.replace(
+        &format!("for {}", route.exec),
+        &format!("for {} {}", route.tool, route.action),
+    );
+    for (m, o) in route.args {
+        out = out.replace(&format!("'{o}'"), &format!("'{m}'"));
+    }
+    out
+}
+
+/// The tools offered to the model, built from the host's tool list in its order: each group of
+/// older tools becomes its merged tool (with only the actions the host has), host-only tools are
+/// left out, and every other host tool is kept as it is.
+pub fn model_specs(host_specs: &[ToolSpec]) -> Vec<ToolSpec> {
+    let merged = tool_specs::merged_specs();
+    let mut out: Vec<ToolSpec> = Vec::new();
+    for spec in host_specs {
+        if HOST_ONLY.contains(&spec.name.as_str()) {
+            continue;
+        }
+        let Some(name) = merged_name_of(&spec.name) else {
+            if !out.iter().any(|s| s.name == spec.name) {
+                out.push(spec.clone());
+            }
+            continue;
+        };
+        if out.iter().any(|s| s.name == name) {
+            continue;
+        }
+        let Some(mut m) = merged.iter().find(|s| s.name == name).cloned() else {
+            continue;
+        };
+        if let Some(action) = m.params.iter_mut().find(|p| p.name == "action") {
+            action.enum_values.retain(|a| {
+                ROUTES.iter().any(|r| {
+                    r.tool == name && r.action == a && host_specs.iter().any(|h| h.name == r.exec)
+                })
+            });
+        }
+        out.push(m);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::*;
+
+    fn call(tool: &str, pairs: &[(&str, &str)]) -> ToolCall {
+        ToolCall {
+            tool: tool.to_string(),
+            args: pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+                .collect::<HashMap<_, _>>(),
+        }
+    }
+
+    fn exec(tool: &str, action: &str, pairs: &[(&str, &str)]) -> ToolCall {
+        let mut args = vec![("action", action)];
+        args.extend_from_slice(pairs);
+        to_exec(&call(tool, &args))
+    }
+
+    #[test]
+    fn clock_alarm() {
+        assert_eq!(
+            exec("clock", "alarm", &[("time", "07:30"), ("text", "gym")]),
+            call("set_alarm", &[("time", "07:30"), ("label", "gym")])
+        );
+    }
+
+    #[test]
+    fn clock_timer() {
+        assert_eq!(
+            exec("clock", "timer", &[("seconds", "120"), ("text", "tea")]),
+            call("set_timer", &[("seconds", "120"), ("label", "tea")])
+        );
+    }
+
+    #[test]
+    fn clock_reminder() {
+        assert_eq!(
+            exec(
+                "clock",
+                "reminder",
+                &[("text", "call mom"), ("time", "2026-12-24T18:00")]
+            ),
+            call(
+                "remind",
+                &[("text", "call mom"), ("at", "2026-12-24T18:00")]
+            )
+        );
+    }
+
+    #[test]
+    fn calendar_add() {
+        let args = [
+            ("title", "Lunch"),
+            ("start", "2026-12-25T13:00"),
+            ("end", "2026-12-25T14:00"),
+            ("location", "Cafe"),
+        ];
+        assert_eq!(exec("calendar", "add", &args), call("add_event", &args));
+    }
+
+    #[test]
+    fn calendar_read() {
+        assert_eq!(
+            exec("calendar", "read", &[("range", "week")]),
+            call("read_calendar", &[("range", "week")])
+        );
+    }
+
+    #[test]
+    fn notes_save() {
+        assert_eq!(
+            exec("notes", "save", &[("text", "buy milk")]),
+            call("note", &[("text", "buy milk")])
+        );
+    }
+
+    #[test]
+    fn notes_list() {
+        assert_eq!(exec("notes", "list", &[]), call("list_notes", &[]));
+    }
+
+    #[test]
+    fn notes_delete() {
+        assert_eq!(
+            exec("notes", "delete", &[("id", "3")]),
+            call("delete_note", &[("id", "3")])
+        );
+    }
+
+    #[test]
+    fn files_find() {
+        let args = [
+            ("query", "resume"),
+            ("folder", "Download"),
+            ("kind", "pdf"),
+            ("period", "today"),
+            ("date", "2026-12-23"),
+            ("limit", "1"),
+            ("showing", "a TV guide"),
+        ];
+        assert_eq!(exec("files", "find", &args), call("find_files", &args));
+    }
+
+    #[test]
+    fn files_delete() {
+        let args = [
+            ("query", "old"),
+            ("folder", "DCIM"),
+            ("kind", "screenshot"),
+            ("period", "yesterday"),
+            ("date", "2026-12-22"),
+        ];
+        assert_eq!(exec("files", "delete", &args), call("delete_files", &args));
+    }
+
+    #[test]
+    fn files_create() {
+        assert_eq!(
+            exec(
+                "files",
+                "create",
+                &[
+                    ("name", "packing list"),
+                    ("format", "md"),
+                    ("content", "socks")
+                ]
+            ),
+            call(
+                "create_file",
+                &[
+                    ("name", "packing list"),
+                    ("kind", "md"),
+                    ("content", "socks")
+                ]
+            )
+        );
+    }
+
+    #[test]
+    fn files_open() {
+        assert_eq!(
+            exec("files", "open", &[("path", "/sdcard/DCIM/a.jpg")]),
+            call("open_file", &[("path", "/sdcard/DCIM/a.jpg")])
+        );
+    }
+
+    #[test]
+    fn files_read() {
+        assert_eq!(
+            exec("files", "read", &[("path", "/sdcard/Download/a.txt")]),
+            call("read_file", &[("path", "/sdcard/Download/a.txt")])
+        );
+    }
+
+    #[test]
+    fn maps_show() {
+        assert_eq!(
+            exec(
+                "maps",
+                "show",
+                &[("destination", "airport"), ("mode", "driving")]
+            ),
+            call(
+                "navigate",
+                &[("destination", "airport"), ("mode", "driving")]
+            )
+        );
+    }
+
+    #[test]
+    fn maps_routes() {
+        assert_eq!(
+            exec(
+                "maps",
+                "routes",
+                &[("destination", "office"), ("mode", "transit")]
+            ),
+            call(
+                "compare_routes",
+                &[("destination", "office"), ("mode", "transit")]
+            )
+        );
+    }
+
+    #[test]
+    fn web_search() {
+        assert_eq!(
+            exec("web", "search", &[("query", "weather Pune")]),
+            call("web_search", &[("query", "weather Pune")])
+        );
+    }
+
+    #[test]
+    fn web_read_page() {
+        assert_eq!(
+            exec("web", "read_page", &[("url", "https://example.com")]),
+            call("fetch_page", &[("url", "https://example.com")])
+        );
+    }
+
+    #[test]
+    fn phone_settings_flashlight() {
+        assert_eq!(
+            exec("phone_settings", "flashlight_on", &[]),
+            call("flashlight", &[("state", "on")])
+        );
+        assert_eq!(
+            exec("phone_settings", "flashlight_off", &[]),
+            call("flashlight", &[("state", "off")])
+        );
+    }
+
+    #[test]
+    fn phone_settings_display_sound() {
+        for action in [
+            "brightness_up",
+            "brightness_down",
+            "volume_up",
+            "volume_down",
+            "mute",
+        ] {
+            assert_eq!(
+                exec("phone_settings", action, &[]),
+                call("display_sound", &[("action", action)]),
+                "{action}"
+            );
+        }
+        assert_eq!(
+            exec("phone_settings", "brightness_set", &[("level", "40")]),
+            call(
+                "display_sound",
+                &[("action", "brightness_set"), ("level", "40")]
+            )
+        );
+        assert_eq!(
+            exec(
+                "phone_settings",
+                "volume_set",
+                &[("level", "20"), ("stream", "alarm")]
+            ),
+            call(
+                "display_sound",
+                &[
+                    ("action", "volume_set"),
+                    ("level", "20"),
+                    ("stream", "alarm")
+                ]
+            )
+        );
+    }
+
+    #[test]
+    fn phone_settings_toggle() {
+        assert_eq!(
+            exec("phone_settings", "turn_on", &[("setting", "wifi")]),
+            call("toggle", &[("setting", "wifi"), ("on", "true")])
+        );
+        assert_eq!(
+            exec("phone_settings", "turn_off", &[("setting", "bluetooth")]),
+            call("toggle", &[("setting", "bluetooth"), ("on", "false")])
+        );
+    }
+
+    #[test]
+    fn phone_settings_open_page() {
+        assert_eq!(
+            exec("phone_settings", "open_page", &[("page", "battery")]),
+            call("open_settings", &[("page", "battery")])
+        );
+    }
+
+    #[test]
+    fn phone_settings_info() {
+        assert_eq!(
+            exec("phone_settings", "info", &[]),
+            call("device_info", &[])
+        );
+    }
+
+    #[test]
+    fn action_is_trimmed_and_case_insensitive() {
+        assert_eq!(
+            exec("clock", " Timer ", &[("seconds", "60")]),
+            call("set_timer", &[("seconds", "60")])
+        );
+    }
+
+    #[test]
+    fn args_of_other_actions_are_dropped() {
+        assert_eq!(
+            exec(
+                "clock",
+                "alarm",
+                &[("time", "07:00"), ("seconds", "60"), ("evil", "x")]
+            ),
+            call("set_alarm", &[("time", "07:00")])
+        );
+    }
+
+    #[test]
+    fn unknown_or_missing_action_and_other_tools_are_unchanged() {
+        for c in [
+            call("clock", &[("action", "snooze"), ("time", "07:00")]),
+            call("clock", &[("time", "07:00")]),
+            call("whatsapp", &[("action", "send"), ("text", "hi")]),
+            call("set_timer", &[("seconds", "60")]),
+            call("nope", &[]),
+        ] {
+            assert_eq!(to_exec(&c), c);
+        }
+    }
+
+    #[test]
+    fn every_route_points_at_a_policy_tool_and_known_params() {
+        let host = crate::tool_specs::all_specs();
+        let model = crate::tool_specs::model_specs();
+        for r in ROUTES {
+            assert!(MERGED_TOOLS.contains(&r.tool), "{}", r.tool);
+            assert!(
+                nova_policy::classify_tool(r.exec).is_some(),
+                "{} not in TOOL_TABLE",
+                r.exec
+            );
+            let old = host
+                .iter()
+                .find(|s| s.name == r.exec)
+                .unwrap_or_else(|| panic!("no host spec {}", r.exec));
+            let merged = model.iter().find(|s| s.name == r.tool).unwrap();
+            let action = merged.params.iter().find(|p| p.name == "action").unwrap();
+            assert!(action.required, "{}: action must be required", r.tool);
+            assert!(
+                action.enum_values.iter().any(|a| a == r.action),
+                "{}.{} missing from the action enum",
+                r.tool,
+                r.action
+            );
+            for (m, o) in r.args {
+                assert!(
+                    merged.params.iter().any(|p| p.name == *m),
+                    "{}.{}: no merged param {m}",
+                    r.tool,
+                    r.action
+                );
+                assert!(
+                    old.params.iter().any(|p| p.name == *o),
+                    "{}: no old param {o}",
+                    r.exec
+                );
+            }
+            for (o, _) in r.fixed {
+                assert!(
+                    old.params.iter().any(|p| p.name == *o),
+                    "{}: no old param {o}",
+                    r.exec
+                );
+            }
+            for p in old.params.iter().filter(|p| p.required) {
+                assert!(
+                    r.args.iter().any(|(_, o)| *o == p.name)
+                        || r.fixed.iter().any(|(o, _)| *o == p.name),
+                    "{}.{}: required {} of {} is not mapped",
+                    r.tool,
+                    r.action,
+                    p.name,
+                    r.exec
+                );
+            }
+        }
+        for m in MERGED_TOOLS {
+            let merged = model.iter().find(|s| s.name == *m).unwrap();
+            let action = merged.params.iter().find(|p| p.name == "action").unwrap();
+            for a in &action.enum_values {
+                assert!(
+                    ROUTES.iter().any(|r| r.tool == *m && r.action == a),
+                    "{m}.{a} has no route"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn model_specs_hide_old_and_host_only_tools() {
+        let model = model_specs(&crate::tool_specs::all_specs());
+        let names: Vec<&str> = model.iter().map(|s| s.name.as_str()).collect();
+        for r in ROUTES {
+            assert!(!names.contains(&r.exec), "{} offered", r.exec);
+        }
+        for h in HOST_ONLY {
+            assert!(!names.contains(h), "{h} offered");
+        }
+        for m in MERGED_TOOLS {
+            assert!(names.contains(m), "{m} missing");
+        }
+    }
+
+    #[test]
+    fn model_specs_keep_only_actions_the_host_has() {
+        let host: Vec<ToolSpec> = crate::tool_specs::all_specs()
+            .into_iter()
+            .filter(|s| matches!(s.name.as_str(), "set_timer" | "remind" | "get_time"))
+            .collect();
+        let model = model_specs(&host);
+        let names: Vec<&str> = model.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, vec!["clock", "get_time"]);
+        let action = model[0].params.iter().find(|p| p.name == "action").unwrap();
+        assert_eq!(action.enum_values, vec!["timer", "reminder"]);
+    }
+
+    #[test]
+    fn model_specs_keep_unknown_host_tools() {
+        let mut host = crate::tool_specs::all_specs();
+        host.push(ToolSpec {
+            name: "mcp_weather".into(),
+            description: "x".into(),
+            params: vec![],
+            direct_reply: false,
+            direct_text: false,
+        });
+        let model = model_specs(&host);
+        assert!(model.iter().any(|s| s.name == "mcp_weather"));
+        assert_eq!(model.len(), 23);
+    }
+}

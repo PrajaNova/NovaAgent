@@ -2,8 +2,23 @@
 
 ## Built
 - One turn loop (`TurnEngine`) for chat, bubble and Mac, with llama.cpp's native tool calling, on the phone model or the hosted model.
-- A turn starts with 6 core tools (`search_tools`, `get_time`, `skill_read`, `open_app`, `set_alarm`, `set_timer`); `search_tools` adds at most 2 more.
-- Tool rounds are capped (`MAX_TOOL_ROUNDS`, more once a skill is active); results are cut to 600 characters per 2,048 tokens of window (`read_file`, `read_screen`, `fetch_page` get 2,000).
+- A turn starts with `search_tools` and `get_time` (plus the tools of earlier turns still in the history); `search_tools` adds at most 2 more.
+- The model sees 22 tools with short descriptions (2026-12-23, owner: "keep as small a list as possible"). Seven of them take a required `action` and stand for older tools (`merged_tools.rs`):
+
+  | Tool | action → older tool |
+  |---|---|
+  | `clock` | alarm → `set_alarm`, timer → `set_timer`, reminder → `remind` |
+  | `calendar` | add → `add_event`, read → `read_calendar` |
+  | `notes` | save → `note`, list → `list_notes`, delete → `delete_note` |
+  | `files` | find → `find_files`, read → `read_file`, open → `open_file`, create → `create_file`, delete → `delete_files` |
+  | `maps` | show → `navigate`, routes → `compare_routes` |
+  | `web` | search → `web_search`, read_page → `fetch_page` |
+  | `phone_settings` | flashlight_on/off → `flashlight`, brightness_*/volume_*/mute → `display_sound`, turn_on/off → `toggle`, open_page → `open_settings`, info → `device_info` |
+
+  The other 15: `open_app`, `use_app`, `phone_call`, `message`, `send_email`, `media`, `forget`, `schedule_task`, `notifications`, `whatsapp`, `youtube`, `open_link`, `search_tools`, `get_time`, `skill_read`.
+- The merge lives in the core. Hosts keep their older tools (`CoreHolder.spec("set_alarm")`, `MacTool`) and `nova-policy` keeps its rows: the turn builds the model's list from the host's (`merged_tools::model_specs`, only the actions the host has) and turns every call back with `to_exec` before policy, time parsing, confirm cards and `run_step`. The model only ever sees merged names, also in the history and in skills. `read_screen` and `screen_confirm` are host-only (used inside `use_app`).
+- Definitions: 22 tools are 2,856 tokens (`json.dumps` per tool, Qwen3.5 tokenizer), down from 4,182 for the 39 before; `cargo test -p nova-brain write_model_tool_specs -- --ignored` writes them to `target/tool-specs.json`.
+- Tool rounds are capped (`MAX_TOOL_ROUNDS`, more once a skill is active); results are cut to 600 characters per 2,048 tokens of window (`files` read, `web` read_page get 2,000).
 
 ## To build
 

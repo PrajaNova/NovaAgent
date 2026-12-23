@@ -670,7 +670,8 @@ impl Core {
         specs: Vec<ToolSpec>,
         skills: Vec<Skill>,
     ) -> Vec<String> {
-        let sp: Vec<nova_types::ToolSpec> = specs.into_iter().map(Into::into).collect();
+        let host: Vec<nova_types::ToolSpec> = specs.into_iter().map(Into::into).collect();
+        let sp = nova_brain::merged_tools::model_specs(&host);
         let sk: Vec<nova_types::Skill> = skills.into_iter().map(Into::into).collect();
         nova_brain::search_tools::search(&query, &sp, &sk, &[])
             .hits

@@ -4,8 +4,8 @@ use std::sync::{Arc, Mutex};
 use nova_policy::{classify_tool, policy_key, taints_turn, ToolClass};
 use nova_ports::{LlmEngine, PhoneHost, TokenSink, TurnListener};
 use nova_types::{
-    ChatTurn, GenStats, LlmError, LlmRequest, LlmRole, LlmTurn, ReplyStats, TurnAction, TurnEvent,
-    TurnSource,
+    ChatTurn, GenStats, LlmError, LlmRequest, LlmRole, LlmTurn, ReplyStats, ToolCall, TurnAction,
+    TurnEvent, TurnSource,
 };
 
 use crate::prompts;
@@ -56,6 +56,10 @@ impl TurnBrain {
         cancel: Arc<AtomicBool>,
     ) {
         let now = host.now_local();
+        // The model sees merged tools; calls go back to the host's own tools via `to_exec`.
+        let mut config = config;
+        let host_specs = std::mem::take(&mut config.specs);
+        config.specs = crate::merged_tools::model_specs(&host_specs);
 
         llm.await_switch();
         if cancel.load(Ordering::Acquire) {
@@ -221,6 +225,7 @@ impl TurnBrain {
             window,
             known: &known,
             config: &config,
+            host_specs: &host_specs,
             holds_attachment,
             recall_used: used_recall,
             recall_whatsapp,
@@ -382,14 +387,19 @@ fn is_exchange_tainted(exchange: &[LlmTurn]) -> bool {
         let Some(tool) = t.tool.as_deref() else {
             return false;
         };
-        let action = if i > 0 {
-            crate::tool_wire::parse_call_turn(&exchange[i - 1].text)
-                .filter(|c| c.tool == tool)
-                .and_then(|c| c.args.get("action").cloned())
-        } else {
-            None
-        };
-        taints_turn(&policy_key(tool, action.as_deref()))
+        let call = (i > 0)
+            .then(|| crate::tool_wire::parse_call_turn(&exchange[i - 1].text))
+            .flatten()
+            .filter(|c| c.tool == tool)
+            .unwrap_or_else(|| ToolCall {
+                tool: tool.to_string(),
+                args: Default::default(),
+            });
+        let exec = crate::merged_tools::to_exec(&call);
+        taints_turn(&policy_key(
+            &exec.tool,
+            exec.args.get("action").map(String::as_str),
+        ))
     })
 }
 

@@ -224,6 +224,8 @@ pub(super) struct TurnCtx<'a> {
     pub(super) window: i32,
     pub(super) known: &'a Known,
     pub(super) config: &'a TurnConfig,
+    /// The host's tools (`config.specs` holds the model's view, see `merged_tools`).
+    pub(super) host_specs: &'a [ToolSpec],
     pub(super) holds_attachment: bool,
     pub(super) recall_used: bool,
     pub(super) recall_whatsapp: bool,
@@ -481,7 +483,7 @@ mod tests {
         let brain = TurnBrain::new();
         let llm = ScriptedLlm::new(vec![
             Ok(vec![
-                "<tool_call>\n{\"name\":\"device_info\",\"arguments\":{}}\n</tool_call>".into(),
+                "<tool_call>\n{\"name\":\"phone_settings\",\"arguments\":{\"action\":\"info\"}}\n</tool_call>".into(),
             ]),
             Ok(vec!["Battery is 80%.".into()]),
         ]);
@@ -514,7 +516,7 @@ mod tests {
         let reqs = llm.requests.lock().unwrap();
         assert_eq!(reqs.len(), 2);
         assert_eq!(reqs[1].user, "Battery 80%");
-        assert_eq!(reqs[1].user_tool.as_deref(), Some("device_info"));
+        assert_eq!(reqs[1].user_tool.as_deref(), Some("phone_settings"));
     }
 
     #[test]
@@ -579,10 +581,10 @@ mod tests {
         let brain = TurnBrain::new();
         let llm = ScriptedLlm::new(vec![
             Ok(vec![
-                "<tool_call>\n{\"name\":\"read_file\",\"arguments\":{\"path\":\"a.txt\"}}\n</tool_call>".into(),
+                "<tool_call>\n{\"name\":\"files\",\"arguments\":{\"action\":\"read\",\"path\":\"a.txt\"}}\n</tool_call>".into(),
             ]),
             Ok(vec![
-                "<tool_call>\n{\"name\":\"set_alarm\",\"arguments\":{\"time\":\"07:00\"}}\n</tool_call>".into(),
+                "<tool_call>\n{\"name\":\"clock\",\"arguments\":{\"action\":\"alarm\",\"time\":\"07:00\"}}\n</tool_call>".into(),
             ]),
             Ok(vec!["Alarm set.".into()]),
         ]);
@@ -752,7 +754,7 @@ mod tests {
     #[test]
     fn round_limit_stops_at_max_tool_rounds() {
         let brain = TurnBrain::new();
-        let call = "<tool_call>\n{\"name\":\"device_info\",\"arguments\":{}}\n</tool_call>";
+        let call = "<tool_call>\n{\"name\":\"phone_settings\",\"arguments\":{\"action\":\"info\"}}\n</tool_call>";
         let llm = ScriptedLlm::new(vec![
             Ok(vec![call.into()]),
             Ok(vec![call.into()]),
@@ -799,7 +801,7 @@ mod tests {
         ]);
         let llm = ScriptedLlm::new(vec![
             Ok(vec![tc("search_tools", r#"{"query":"whatsapp"}"#)]),
-            Ok(vec![tc("device_info", r#"{}"#)]),
+            Ok(vec![tc("phone_settings", r#"{"action":"info"}"#)]),
             Ok(vec![tc("whatsapp", r#"{"action":"summarize"}"#)]),
             Ok(vec!["Test Friend replied okay.".into()]),
         ]);
@@ -828,13 +830,267 @@ mod tests {
     fn tc(tool: &str, args_json: &str) -> String {
         format!("<tool_call>\n{{\"name\":\"{tool}\",\"arguments\":{args_json}}}\n</tool_call>")
     }
+
+    fn call_of(tool: &str, pairs: &[(&str, &str)]) -> ToolCall {
+        ToolCall {
+            tool: tool.to_string(),
+            args: pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+                .collect(),
+        }
+    }
+
+    /// Runs one turn where the model makes `calls` in order, then replies "Done.".
+    fn run_merged(
+        input: &str,
+        calls: &[String],
+    ) -> (Vec<(ToolCall, bool)>, Vec<LlmRequest>, Vec<TurnEvent>) {
+        let brain = TurnBrain::new();
+        let mut script: Vec<Result<Vec<String>, LlmError>> =
+            calls.iter().map(|c| Ok(vec![c.clone()])).collect();
+        script.push(Ok(vec!["Done.".into()]));
+        let llm = ScriptedLlm::new(script);
+        let host = FakeHost::new(vec![]);
+        let listener = Arc::new(CollectListener::default());
+        brain.run_turn(
+            1,
+            input.into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+        let steps = host.step_calls.lock().unwrap().clone();
+        let reqs = llm.requests.lock().unwrap().clone();
+        let events = listener.events.lock().unwrap().clone();
+        (steps, reqs, events)
+    }
+
+    #[test]
+    fn merged_calls_reach_the_host_as_old_calls_with_old_decisions() {
+        let cases: Vec<(&str, String, ToolCall, bool)> = vec![
+            (
+                "turn on wifi",
+                tc("phone_settings", r#"{"action":"turn_on","setting":"wifi"}"#),
+                call_of("toggle", &[("setting", "wifi"), ("on", "true")]),
+                true,
+            ),
+            (
+                "turn on the torch",
+                tc("phone_settings", r#"{"action":"flashlight_on"}"#),
+                call_of("flashlight", &[("state", "on")]),
+                false,
+            ),
+            (
+                "set brightness to 40",
+                tc(
+                    "phone_settings",
+                    r#"{"action":"brightness_set","level":40}"#,
+                ),
+                call_of(
+                    "display_sound",
+                    &[("action", "brightness_set"), ("level", "40")],
+                ),
+                false,
+            ),
+            (
+                "set a timer for 5 minutes",
+                tc("clock", r#"{"action":"timer","seconds":300}"#),
+                call_of("set_timer", &[("seconds", "300")]),
+                false,
+            ),
+            (
+                "wake me at 7am",
+                tc("clock", r#"{"action":"alarm","time":"7am","text":"gym"}"#),
+                call_of("set_alarm", &[("time", "07:00"), ("label", "gym")]),
+                false,
+            ),
+            (
+                "remind me tomorrow 9am to pay rent",
+                tc(
+                    "clock",
+                    r#"{"action":"reminder","text":"pay rent","time":"tomorrow 9am"}"#,
+                ),
+                call_of(
+                    "remind",
+                    &[("text", "pay rent"), ("at", "2026-12-16T09:00")],
+                ),
+                false,
+            ),
+            (
+                "delete note 3",
+                tc("notes", r#"{"action":"delete","id":3}"#),
+                call_of("delete_note", &[("id", "3")]),
+                true,
+            ),
+            (
+                "find my resume pdf",
+                tc(
+                    "files",
+                    r#"{"action":"find","query":"resume","kind":"pdf"}"#,
+                ),
+                call_of("find_files", &[("query", "resume"), ("kind", "pdf")]),
+                false,
+            ),
+            (
+                "navigate to the airport",
+                tc("maps", r#"{"action":"show","destination":"airport"}"#),
+                call_of("navigate", &[("destination", "airport")]),
+                true,
+            ),
+            (
+                "weather in Pune",
+                tc("web", r#"{"action":"search","query":"weather Pune"}"#),
+                call_of("web_search", &[("query", "weather Pune")]),
+                false,
+            ),
+        ];
+        for (input, merged, old, asks) in cases {
+            let (steps, reqs, _) = run_merged(input, std::slice::from_ref(&merged));
+            assert_eq!(steps, vec![(old.clone(), asks)], "{input}");
+            let old_key = nova_policy::policy_key(&old.tool, None);
+            assert_eq!(
+                nova_policy::decide(
+                    &old_key,
+                    nova_types::TurnContext {
+                        tainted: false,
+                        holds_attachment: false,
+                        source: TurnSource::Brain,
+                        front_app: None,
+                        target_app: None,
+                    },
+                ) != nova_types::Decision::Run,
+                asks,
+                "{input}: decision differs from the old tool's"
+            );
+            let merged_name = merged.split('"').nth(3).unwrap().to_string();
+            assert_eq!(
+                reqs[1].user_tool.as_deref(),
+                Some(merged_name.as_str()),
+                "{input}: the model must see the merged name"
+            );
+            assert!(
+                reqs[1]
+                    .history
+                    .iter()
+                    .all(|t| !t.text.contains(&format!("\"{}\"", old.tool))),
+                "{input}: old name leaked into history"
+            );
+        }
+    }
+
+    #[test]
+    fn merged_read_taints_turn_so_later_harmless_action_asks() {
+        let (steps, _, events) = run_merged(
+            "find my resume and turn on the torch",
+            &[
+                tc("files", r#"{"action":"find","query":"resume"}"#),
+                tc("phone_settings", r#"{"action":"flashlight_on"}"#),
+            ],
+        );
+        assert_eq!(
+            steps,
+            vec![
+                (call_of("find_files", &[("query", "resume")]), false),
+                (call_of("flashlight", &[("state", "on")]), true),
+            ]
+        );
+        assert!(events.contains(&TurnEvent::ReplyTainted));
+    }
+
+    #[test]
+    fn merged_call_missing_a_required_arg_names_merged_params() {
+        let (steps, reqs, _) = run_merged(
+            "remind me",
+            &[tc("clock", r#"{"action":"reminder","text":"x"}"#)],
+        );
+        assert!(steps.is_empty());
+        assert_eq!(
+            reqs[1].user,
+            "Error: Missing required parameter 'time' for clock reminder"
+        );
+    }
+
+    #[test]
+    fn merged_call_without_action_is_rejected() {
+        let (steps, reqs, _) = run_merged("set a timer", &[tc("clock", r#"{"seconds":60}"#)]);
+        assert!(steps.is_empty());
+        assert!(
+            reqs[1]
+                .user
+                .contains("Missing required parameter 'action' for clock"),
+            "{}",
+            reqs[1].user
+        );
+    }
+
+    #[test]
+    fn bare_merged_call_with_a_skill_id_reads_the_skill() {
+        let skill = Skill {
+            id: "calendar".into(),
+            name: "Calendar".into(),
+            description: "Read or add events.".into(),
+            tools: vec!["calendar".into()],
+            body: "1. Call calendar with action read.".into(),
+        };
+        let mut config = test_config();
+        config.skills = vec![skill];
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc("calendar", "{}")]),
+            Ok(vec!["Done.".into()]),
+        ]);
+        let host = FakeHost::new(vec![]);
+        brain.run_turn(
+            1,
+            "my calendar".into(),
+            vec![],
+            config,
+            &host,
+            &llm,
+            Arc::new(CollectListener::default()),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let steps = host.step_calls.lock().unwrap();
+        assert_eq!(steps.len(), 1);
+        assert_eq!(steps[0].0, call_of("skill_read", &[("id", "calendar")]));
+    }
+
+    #[test]
+    fn old_tool_names_are_not_callable_by_the_model() {
+        let old = format!(
+            "<tool_call>\n{{\"name\":\"set_timer\",\"arguments\":{}}}\n</tool_call>",
+            r#"{"seconds":60}"#
+        );
+        let (steps, reqs, _) = run_merged("set a timer", &[old]);
+        assert!(steps.is_empty());
+        assert!(
+            reqs[1].user.contains("Unknown tool: set_timer"),
+            "{}",
+            reqs[1].user
+        );
+    }
+
+    #[test]
+    fn offered_tools_are_merged_names_only() {
+        let (_, reqs, _) = run_merged(
+            "set an alarm",
+            &[tc("search_tools", r#"{"query":"alarm"}"#)],
+        );
+        let names: Vec<&str> = reqs[1].tools.iter().map(|t| t.name.as_str()).collect();
+        assert!(names.contains(&"clock"), "{names:?}");
+        assert!(!names.contains(&"set_alarm"), "{names:?}");
+    }
     #[test]
     fn skill_read_scopes_tools_and_omits_skills_index() {
         let s1 = Skill {
             id: "find_my_file".into(),
             name: "Find my file".into(),
             description: "Find a file.".into(),
-            tools: vec!["find_files".into(), "open_file".into()],
+            tools: vec!["files".into()],
             body: "1. Find it.".into(),
         };
         let mut config = test_config();
@@ -878,10 +1134,7 @@ mod tests {
             reqs[1].user
         );
         let third_tools: Vec<&str> = reqs[2].tools.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(
-            third_tools,
-            vec!["find_files", "open_file", "use_app", "open_app"]
-        );
+        assert_eq!(third_tools, vec!["files", "use_app", "open_app"]);
         let sys = reqs[2].system.as_deref().unwrap_or("");
         assert!(!sys.contains("Skills:"), "{sys}");
         assert!(sys.contains("1. Find it."), "{sys}");
@@ -918,7 +1171,7 @@ mod tests {
     fn tainted_history_taints_turn_and_emits_reply_tainted_before_done() {
         let brain = TurnBrain::new();
         let llm = ScriptedLlm::new(vec![
-            Ok(vec![tc("flashlight", r#"{"state":"on"}"#)]),
+            Ok(vec![tc("phone_settings", r#"{"action":"flashlight_on"}"#)]),
             Ok(vec!["Flashlight on.".into()]),
         ]);
         let host = FakeHost::new(vec![ToolResult {
@@ -986,7 +1239,7 @@ mod tests {
     fn untainted_reopened_history_runs_flashlight_without_asking() {
         let brain = TurnBrain::new();
         let llm = ScriptedLlm::new(vec![
-            Ok(vec![tc("flashlight", r#"{"state":"on"}"#)]),
+            Ok(vec![tc("phone_settings", r#"{"action":"flashlight_on"}"#)]),
             Ok(vec!["Flashlight on.".into()]),
         ]);
         let host = FakeHost::new(vec![ToolResult {
@@ -1035,7 +1288,10 @@ mod tests {
     fn from_file_history_sets_holds_attachment_and_taints_turn() {
         let brain = TurnBrain::new();
         let llm = ScriptedLlm::new(vec![
-            Ok(vec![tc("web_search", r#"{"query":"acme invoice"}"#)]),
+            Ok(vec![tc(
+                "web",
+                r#"{"action":"search","query":"acme invoice"}"#,
+            )]),
             Ok(vec!["Searched.".into()]),
         ]);
         let host = FakeHost::new(vec![ToolResult {
@@ -1125,7 +1381,7 @@ mod tests {
             fn generate(&self, _req: LlmRequest, sink: Arc<dyn TokenSink>) -> Result<(), LlmError> {
                 let n = self.step.fetch_add(1, Ordering::AcqRel);
                 if n == 0 {
-                    sink.on_chunk(tc("read_file", r#"{"path":"a.txt"}"#));
+                    sink.on_chunk(tc("files", r#"{"action":"read","path":"a.txt"}"#));
                 } else {
                     sink.on_chunk("Your file says ".into());
                     self.cancel.store(true, Ordering::Release);
@@ -1185,7 +1441,10 @@ mod tests {
     fn timed_out_tool_ends_turn_with_code_reply_and_blocks_model_reply() {
         let brain = TurnBrain::new();
         let llm = ScriptedLlm::new(vec![
-            Ok(vec![tc("toggle", r#"{"setting":"wifi","on":"false"}"#)]),
+            Ok(vec![tc(
+                "phone_settings",
+                r#"{"action":"turn_off","setting":"wifi"}"#,
+            )]),
             Ok(vec!["I have turned off Wi-Fi.".into()]),
         ]);
         let host = FakeHost::new(vec![ToolResult {
@@ -1521,7 +1780,10 @@ mod tests {
     fn refused_tool_ends_turn_with_code_reply_and_blocks_model_reply() {
         let brain = TurnBrain::new();
         let llm = ScriptedLlm::new(vec![
-            Ok(vec![tc("toggle", r#"{"setting":"wifi","on":"false"}"#)]),
+            Ok(vec![tc(
+                "phone_settings",
+                r#"{"action":"turn_off","setting":"wifi"}"#,
+            )]),
             Ok(vec!["I have turned off Wi-Fi.".into()]),
         ]);
         let host = FakeHost::new(vec![ToolResult {
@@ -1802,8 +2064,8 @@ mod tests {
             id: "alarms_timers".into(),
             name: "Alarms and timers".into(),
             description: "Set an alarm, start a countdown timer, or set a reminder.".into(),
-            tools: vec!["set_alarm".into(), "set_timer".into(), "remind".into()],
-            body: "Call set_timer for a countdown.".into(),
+            tools: vec!["clock".into()],
+            body: "Call clock with action timer for a countdown.".into(),
         }
     }
 
@@ -1987,7 +2249,7 @@ mod tests {
         let brain = TurnBrain::new();
         let llm = ScriptedLlm::new(vec![
             Ok(vec![tc("search_tools", r#"{"query":"timer"}"#)]),
-            Ok(vec![tc("set_timer", r#"{"seconds":"60"}"#)]),
+            Ok(vec![tc("clock", r#"{"action":"timer","seconds":"60"}"#)]),
             Ok(vec!["Timer set for 1 minute.".into()]),
         ]);
         let host = FakeHost::new(vec![ToolResult {
@@ -2016,14 +2278,12 @@ mod tests {
         assert_eq!(first_tools, vec!["search_tools", "get_time"]);
         let second_tools: Vec<&str> = reqs[1].tools.iter().map(|t| t.name.as_str()).collect();
         assert!(
-            second_tools.contains(&"set_timer"),
-            "expected set_timer in {second_tools:?}"
+            second_tools.contains(&"clock"),
+            "expected clock in {second_tools:?}"
         );
         assert!(
-            reqs[1]
-                .user
-                .contains("Call set_timer: Start a countdown timer."),
-            "expected search result to name Call set_timer: {}",
+            reqs[1].user.contains("Call clock: Clock: alarm"),
+            "expected search result to name Call clock: {}",
             reqs[1].user
         );
         let calls = host.step_calls.lock().unwrap();
@@ -2058,7 +2318,7 @@ mod tests {
         let brain = TurnBrain::new();
         let llm = ScriptedLlm::new(vec![
             Ok(vec![tc("search_tools", r#"{"query":"timer"}"#)]),
-            Ok(vec![tc("set_timer", r#"{"seconds":"60"}"#)]),
+            Ok(vec![tc("clock", r#"{"action":"timer","seconds":"60"}"#)]),
             Ok(vec!["Timer set for 1 minute.".into()]),
         ]);
         let host = FakeHost::new(vec![ToolResult {
@@ -2091,8 +2351,8 @@ mod tests {
         assert_eq!(reqs[0].system, reqs[1].system);
         assert_eq!(reqs[0].system, reqs[2].system);
         assert!(
-            reqs[1].callable_tools.iter().any(|t| t.name == "set_timer"),
-            "expected set_timer in callable_tools: {:?}",
+            reqs[1].callable_tools.iter().any(|t| t.name == "clock"),
+            "expected clock in callable_tools: {:?}",
             reqs[1].callable_tools
         );
         assert!(reqs[1].call_only_callable);
@@ -2105,7 +2365,7 @@ mod tests {
         let brain = TurnBrain::new();
         let llm = ScriptedLlm::new(vec![
             Ok(vec![tc("search_tools", r#"{"query":"timer"}"#)]),
-            Ok(vec![tc("set_timer", r#"{"seconds":"60"}"#)]),
+            Ok(vec![tc("clock", r#"{"action":"timer","seconds":"60"}"#)]),
             Ok(vec!["Done.".into()]),
         ]);
         let host = FakeHost::new(vec![ToolResult {
@@ -2149,14 +2409,14 @@ mod tests {
             id: "alpha_guide".into(),
             name: "Alpha guide".into(),
             description: "Handle timer tasks.".into(),
-            tools: vec!["set_timer".into()],
+            tools: vec!["clock".into()],
             body: "1. Do alpha.".into(),
         };
         let s2 = Skill {
             id: "beta_guide".into(),
             name: "Beta guide".into(),
             description: "Handle timer labels.".into(),
-            tools: vec!["set_timer".into()],
+            tools: vec!["clock".into()],
             body: "1. Do beta.".into(),
         };
         let mut cfg = test_config();
@@ -2164,7 +2424,7 @@ mod tests {
         let brain = TurnBrain::new();
         let llm = ScriptedLlm::new(vec![
             Ok(vec![tc("search_tools", r#"{"query":"timer"}"#)]),
-            Ok(vec![tc("set_timer", r#"{"seconds":"60"}"#)]),
+            Ok(vec![tc("clock", r#"{"action":"timer","seconds":"60"}"#)]),
             Ok(vec!["Done.".into()]),
         ]);
         let host = FakeHost::new(vec![ToolResult {
@@ -2316,13 +2576,8 @@ mod tests {
             description:
                 "Flashlight, brightness, volume, and settings toggles on or off, or open a settings page."
                     .into(),
-            tools: vec![
-                "toggle".into(),
-                "display_sound".into(),
-                "flashlight".into(),
-                "open_settings".into(),
-            ],
-            body: "1. Call flashlight.".into(),
+            tools: vec!["phone_settings".into(), "clock".into(), "notes".into()],
+            body: "1. Call phone_settings.".into(),
         };
         let mut cfg = test_config();
         cfg.skills = vec![phone_settings];
@@ -2349,14 +2604,14 @@ mod tests {
         assert_eq!(reqs.len(), 2);
         let tool_names: Vec<&str> = reqs[1].tools.iter().map(|t| t.name.as_str()).collect();
         assert!(
-            tool_names.contains(&"flashlight"),
-            "tool hit flashlight must be offered: {tool_names:?}"
+            tool_names.contains(&"phone_settings"),
+            "tool hit phone_settings must be offered: {tool_names:?}"
         );
         assert!(
             tool_names.contains(&"skill_read"),
             "skill hit must offer skill_read: {tool_names:?}"
         );
-        for leaked in ["toggle", "display_sound", "open_settings"] {
+        for leaked in ["clock", "notes"] {
             assert!(
                 !tool_names.contains(&leaked),
                 "skill tool {leaked} must not be offered before skill_read: {tool_names:?}"
@@ -2380,13 +2635,8 @@ mod tests {
             description:
                 "Flashlight, brightness, volume, and settings toggles on or off, or open a settings page."
                     .into(),
-            tools: vec![
-                "toggle".into(),
-                "display_sound".into(),
-                "flashlight".into(),
-                "open_settings".into(),
-            ],
-            body: "1. Call toggle or display_sound.".into(),
+            tools: vec!["phone_settings".into(), "clock".into(), "notes".into()],
+            body: "1. Call phone_settings or clock.".into(),
         };
         let mut cfg = test_config();
         cfg.skills = vec![phone_settings];
@@ -2397,7 +2647,7 @@ mod tests {
             Ok(vec!["Done.".into()]),
         ]);
         let host = FakeHost::new(vec![ToolResult {
-            text: "1. Call toggle or display_sound.".into(),
+            text: "1. Call phone_settings or clock.".into(),
             is_error: false,
             ..Default::default()
         }]);
@@ -2417,10 +2667,10 @@ mod tests {
         let reqs = llm.requests.lock().unwrap();
         assert_eq!(reqs.len(), 3);
         let r2_tools: Vec<&str> = reqs[1].tools.iter().map(|t| t.name.as_str()).collect();
-        assert!(!r2_tools.contains(&"toggle"), "r2={r2_tools:?}");
+        assert!(!r2_tools.contains(&"clock"), "r2={r2_tools:?}");
         assert!(r2_tools.contains(&"skill_read"), "r2={r2_tools:?}");
         let r3_tools: Vec<&str> = reqs[2].tools.iter().map(|t| t.name.as_str()).collect();
-        for expected in ["toggle", "display_sound", "flashlight", "open_settings"] {
+        for expected in ["phone_settings", "clock", "notes"] {
             assert!(
                 r3_tools.contains(&expected),
                 "skill tool {expected} must be offered after skill_read: {r3_tools:?}"
@@ -2444,8 +2694,8 @@ mod tests {
             id: "sound_guide".into(),
             name: "Volume guide".into(),
             description: "Handle volume steps.".into(),
-            tools: vec!["toggle".into(), "display_sound".into()],
-            body: "1. Use toggle or display_sound.".into(),
+            tools: vec!["clock".into(), "phone_settings".into()],
+            body: "1. Use clock or phone_settings.".into(),
         };
         let mut cfg = test_config();
         cfg.skills = vec![skill];
@@ -2476,21 +2726,21 @@ mod tests {
             .map(|t| t.name.as_str())
             .collect();
         assert!(
-            !callable_names.contains(&"toggle"),
-            "skill tool toggle must not leak into callable_tools: {callable_names:?}"
+            !callable_names.contains(&"clock"),
+            "skill tool clock must not leak into callable_tools: {callable_names:?}"
         );
         assert!(
             callable_names.contains(&"skill_read"),
             "skill hit must make skill_read callable: {callable_names:?}"
         );
         assert!(
-            callable_names.contains(&"display_sound"),
-            "tool hit display_sound must remain callable: {callable_names:?}"
+            callable_names.contains(&"phone_settings"),
+            "tool hit phone_settings must remain callable: {callable_names:?}"
         );
         assert_eq!(
             callable_names.len(),
             2,
-            "expected only display_sound and skill_read: {callable_names:?}"
+            "expected only phone_settings and skill_read: {callable_names:?}"
         );
     }
 
@@ -2667,7 +2917,7 @@ mod tests {
         let brain = TurnBrain::new();
         let llm = ScriptedLlm::new(vec![
             Ok(vec![tc("search_tools", r#"{"query":"timer"}"#)]),
-            Ok(vec![tc("set_timer", r#"{"seconds":"60"}"#)]),
+            Ok(vec![tc("clock", r#"{"action":"timer","seconds":"60"}"#)]),
             Ok(vec!["Timer set for 1 minute.".into()]),
         ]);
         let host = FakeHost::new(vec![ToolResult {
@@ -2727,7 +2977,7 @@ mod tests {
         let brain = TurnBrain::new();
         let llm = ScriptedLlm::new(vec![
             Ok(vec![tc("search_tools", r#"{"query":"timer"}"#)]),
-            Ok(vec![tc("set_timer", r#"{"seconds":"30"}"#)]),
+            Ok(vec![tc("clock", r#"{"action":"timer","seconds":"30"}"#)]),
             Ok(vec!["Done.".into()]),
         ]);
         let host = FakeHost::new(vec![ToolResult {
@@ -2830,6 +3080,7 @@ mod tests {
             window: tight_window,
             known: &known,
             config: &cfg,
+            host_specs: &cfg.specs,
             holds_attachment: false,
             recall_used: false,
             recall_whatsapp: false,
@@ -3304,7 +3555,7 @@ mod tests {
         run_send_whatsapp_turn(&brain, &host);
 
         let llm_b = ScriptedLlm::new(vec![
-            Ok(vec![tc("set_timer", r#"{"seconds":"60"}"#)]),
+            Ok(vec![tc("clock", r#"{"action":"timer","seconds":"60"}"#)]),
             Ok(vec!["Timer set.".into()]),
         ]);
         let history_b = vec![
@@ -3345,11 +3596,11 @@ mod tests {
             .iter()
             .filter_map(|t| t.tool.as_deref())
             .collect();
-        assert_eq!(logged, vec!["whatsapp", "set_timer"]);
+        assert_eq!(logged, vec!["whatsapp", "clock"]);
         let tool_names: Vec<&str> = reqs_c[0].tools.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(
             tool_names,
-            vec!["search_tools", "get_time", "whatsapp", "set_timer"]
+            vec!["search_tools", "get_time", "whatsapp", "clock"]
         );
     }
 
@@ -4712,7 +4963,7 @@ mod tests {
         let brain = TurnBrain::new();
         let llm = ScriptedLlm::new(vec![
             Ok(vec![tc("search_tools", r#"{"query":"timer"}"#)]),
-            Ok(vec![tc("set_timer", r#"{"seconds":60}"#)]),
+            Ok(vec![tc("clock", r#"{"action":"timer","seconds":60}"#)]),
             Ok(vec!["Timer set for 1 minute.".into()]),
         ])
         .with_stats(vec![
@@ -4808,7 +5059,7 @@ mod tests {
         use nova_types::GenStats;
         let brain = TurnBrain::new();
         let llm = ScriptedLlm::new(vec![
-            Ok(vec![tc("device_info", r#"{}"#)]),
+            Ok(vec![tc("phone_settings", r#"{"action":"info"}"#)]),
             Err(LlmError::OutOfMemory),
         ])
         .with_stats(vec![
@@ -5045,7 +5296,7 @@ mod tests {
         run(1, "what did I miss", vec![], &llm1);
         let llm2 = ScriptedLlm::new(vec![
             Ok(vec![tc("search_tools", r#"{"query":"timer"}"#)]),
-            Ok(vec![tc("set_timer", r#"{"seconds":"300"}"#)]),
+            Ok(vec![tc("clock", r#"{"action":"timer","seconds":"300"}"#)]),
             Ok(vec!["Timer set for 5 minutes.".into()]),
         ]);
         let h2 = vec![chat_turn(true, "what did I miss"), chat_turn(false, MISSED)];
@@ -5076,7 +5327,7 @@ mod tests {
                 (LlmRole::Model, None),
                 (LlmRole::User, Some("search_tools")),
                 (LlmRole::Model, None),
-                (LlmRole::User, Some("set_timer")),
+                (LlmRole::User, Some("clock")),
                 (LlmRole::Model, None),
             ],
             "{h:#?}"
@@ -5087,7 +5338,8 @@ mod tests {
         assert_eq!(h[3].text, MISSED);
         assert_eq!(h[4].text, "set a timer for 5 minutes");
         assert!(h[5].text.contains("search_tools"), "{}", h[5].text);
-        assert!(h[7].text.contains("set_timer"), "{}", h[7].text);
+        assert!(h[7].text.contains("\"clock\""), "{}", h[7].text);
+        assert!(!h[7].text.contains("set_timer"), "{}", h[7].text);
         assert_eq!(h[8].text, "Timer set");
         assert_eq!(h[9].text, "Timer set for 5 minutes.");
     }

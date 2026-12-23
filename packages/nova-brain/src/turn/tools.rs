@@ -8,11 +8,11 @@ use nova_types::{
 };
 use regex::Regex;
 
+use crate::merged_tools;
 use crate::prompts;
 use crate::search_tools;
 use crate::skills;
 use crate::tool_registry;
-use crate::when_args;
 
 use super::confirm::{cancelled_tool_reply, check_permission};
 use super::history::{cap, cap_lines, estimated_prompt_tokens, refit_turns, replay_call};
@@ -76,7 +76,7 @@ pub(super) fn parse_and_trace_call(
             }
             normalized
         })
-        .map(|c| when_args::normalize_when(&c, &ctx.config.specs, ctx.now));
+        .map(|c| merged_tools::normalize_when(&c, ctx.host_specs, &ctx.config.specs, ctx.now));
 
     if let Some(body) = call_body {
         let preview: String = body.chars().take(200).collect();
@@ -133,8 +133,18 @@ pub(super) fn handle_tool_call(
     }
 
     let call = tool_registry::normalize(&ctx.config.specs, &call);
+    // What policy and the host see: the older tool behind a merged call.
+    let exec = tool_registry::normalize(ctx.host_specs, &merged_tools::to_exec(&call));
     let rejection = if let Some(inv) = tool_registry::validate(&ctx.config.specs, &call) {
         Some(format!("Error: {inv}"))
+    } else if let Some(inv) = (exec.tool != call.tool)
+        .then(|| tool_registry::validate(ctx.host_specs, &exec))
+        .flatten()
+    {
+        Some(format!(
+            "Error: {}",
+            merged_tools::explain_error(&call, &inv)
+        ))
     } else if !state.active_skills.is_empty()
         && call.tool != "skill_read"
         && call.tool != "use_app"
@@ -176,7 +186,7 @@ pub(super) fn handle_tool_call(
         state.fallback_text = Some(COULDNT.to_string());
         err_msg
     } else {
-        let Some(out) = execute_validated_call(ctx, state, &call) else {
+        let Some(out) = execute_validated_call(ctx, state, &call, &exec) else {
             return false;
         };
         out
@@ -192,7 +202,7 @@ pub(super) fn handle_tool_call(
         ctx.turn_id,
         preview.replace('\n', "\\n")
     ));
-    if call.tool == "read_screen" {
+    if exec.tool == "read_screen" {
         for item in &mut state.exchange {
             if item.tool.as_deref() == Some("read_screen") {
                 item.text = OLD_SCREEN.to_string();
@@ -204,11 +214,11 @@ pub(super) fn handle_tool_call(
         text: replay_call(&call),
         tool: None,
     });
-    let mut limit = result_limit(&call.tool, ctx.opts.context_tokens);
+    let mut limit = result_limit(&exec.tool, ctx.opts.context_tokens);
     let sanitized_tool = sanitize_markup(&call.tool);
     let fed = |lim: usize| LlmTurn {
         role: LlmRole::User,
-        text: if call.tool == "read_screen" {
+        text: if exec.tool == "read_screen" {
             cap_lines(&result, lim)
         } else {
             cap(&result, lim)
@@ -231,10 +241,13 @@ pub(super) fn handle_tool_call(
     true
 }
 
+/// Runs a validated call. `call` is what the model wrote (its words go back into the exchange);
+/// `exec` is the older tool behind it, which policy, the host and the turn's records see.
 fn execute_validated_call(
     ctx: &TurnCtx<'_>,
     state: &mut TurnState,
     call: &ToolCall,
+    exec: &ToolCall,
 ) -> Option<String> {
     if ctx.cancel.load(Ordering::Acquire) {
         return None;
@@ -317,19 +330,19 @@ fn execute_validated_call(
         return Some(text);
     }
 
-    let confirm = check_permission(ctx, state, call)?;
-    let r = ctx.host.run_step(ctx.turn_id, call.clone(), confirm);
+    let confirm = check_permission(ctx, state, exec)?;
+    let r = ctx.host.run_step(ctx.turn_id, exec.clone(), confirm);
     if ctx.cancel.load(Ordering::Acquire) {
         return None;
     }
     state.ran_tool = true;
     if r.outcome != ToolOutcome::Completed {
-        let reply = cancelled_tool_reply(r.outcome, r.description.as_deref(), Some(&call.tool));
+        let reply = cancelled_tool_reply(r.outcome, r.description.as_deref(), Some(&exec.tool));
         state.say(ctx, &reply);
         state.final_event = Some(TurnEvent::Done);
         return None;
     }
-    state.completed.push((call.clone(), r.text.clone()));
+    state.completed.push((exec.clone(), r.text.clone()));
 
     if call.tool == "use_app" && !r.is_error {
         if let (Some(app), Some(goal)) = (call.args.get("app"), call.args.get("task")) {
@@ -348,7 +361,7 @@ fn execute_validated_call(
         }
     }
 
-    let key = policy_key(&call.tool, call.args.get("action").map(String::as_str));
+    let key = policy_key(&exec.tool, exec.args.get("action").map(String::as_str));
     if taints_turn(&key) {
         state.mark_tainted(ctx);
     }
@@ -447,7 +460,7 @@ fn execute_validated_call(
         cap(&r.text, MAX_RESULT_CHARS)
     });
 
-    let spec = ctx.config.specs.iter().find(|s| s.name == call.tool);
+    let spec = ctx.host_specs.iter().find(|s| s.name == exec.tool);
     let direct = if !r.is_error && spec.is_some_and(|s| s.direct_text) {
         let t = r.text.trim();
         if t.is_empty() {
@@ -520,7 +533,11 @@ fn summarize_whatsapp(ctx: &TurnCtx<'_>, state: &TurnState, messages: &str) -> O
 
 fn normalize_model_call(mut call: ToolCall, input: &str, config: &TurnConfig) -> ToolCall {
     let known_tool = config.specs.iter().any(|s| s.name == call.tool);
-    if !known_tool && config.skills.iter().any(|s| s.id == call.tool) {
+    // Some merged tools share a skill's id (`calendar`, `files`): a bare call with no
+    // arguments still means the skill, as it did before the merge.
+    let bare_merged =
+        merged_tools::MERGED_TOOLS.contains(&call.tool.as_str()) && call.args.is_empty();
+    if (!known_tool || bare_merged) && config.skills.iter().any(|s| s.id == call.tool) {
         let mut args = HashMap::new();
         args.insert("id".to_string(), call.tool);
         return ToolCall {

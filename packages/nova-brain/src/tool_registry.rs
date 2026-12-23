@@ -233,6 +233,22 @@ mod tests {
     }
 
     #[test]
+    fn model_sees_22_unique_tools() {
+        let specs = crate::tool_specs::model_specs();
+        let names: std::collections::HashSet<&str> =
+            specs.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(specs.len(), 22, "{names:?}");
+        assert_eq!(names.len(), 22);
+        for merged in crate::merged_tools::MERGED_TOOLS {
+            let spec = specs.iter().find(|s| s.name == *merged).unwrap();
+            let action = &spec.params[0];
+            assert_eq!(action.name, "action", "{merged}");
+            assert!(action.required, "{merged}");
+            assert_eq!(action.param_type, ParamType::Enum, "{merged}");
+        }
+    }
+
+    #[test]
     fn find_files_needs_no_query_and_knows_screenshots() {
         let specs = all_specs();
         assert_eq!(

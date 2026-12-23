@@ -11,7 +11,7 @@ const WITH_TOOLS: &str =
     "When a tool below can do what the user asks, call it right away. Don't ask what they mean, don't \
 describe what you would do, and never say \"let me\" without calling the tool. If no tool fits, \
 just answer. Answer facts you know and do arithmetic yourself, with no tool. For places or directions use \
-navigate, not web_search. One tool at a time. If the user asks for several things, do them one at a time, \
+maps, not web. One tool at a time. If the user asks for several things, do them one at a time, \
 then say in one line what you did. Never say an action is done until its tool result says so.";
 
 const UNTRUSTED_HINT: &str =
@@ -200,7 +200,7 @@ If you weren't told something about the user or their phone, say you don't know 
 
     if tools
         .iter()
-        .any(|t| t.name == "web_search" || t.name == "fetch_page")
+        .any(|t| matches!(t.name.as_str(), "web" | "calendar"))
     {
         chat.push('\n');
         chat.push_str(UNTRUSTED_HINT);
@@ -233,7 +233,7 @@ mod tests {
             id: "find_my_file".to_string(),
             name: "Find my file".to_string(),
             description: "Find a file.".to_string(),
-            tools: vec!["find_files".to_string()],
+            tools: vec!["files".to_string()],
             body: "1. Go.".to_string(),
         }]
     }
@@ -242,7 +242,7 @@ mod tests {
 
     #[test]
     fn tool_rules_tell_the_model_to_act_not_ask() {
-        let offered = vec![spec("set_alarm")];
+        let offered = vec![spec("clock")];
         let p = system(NOW, &offered, &[], &[], "", "", false);
         assert!(p.contains("call it right away"), "{p}");
         assert!(p.contains("Don't ask"), "{p}");
@@ -250,20 +250,17 @@ mod tests {
     }
 
     #[test]
-    fn untrusted_hint_only_when_web_tools_are_offered() {
-        let with_search = system(NOW, &[spec("web_search")], &[], &[], "", "", false);
+    fn untrusted_hint_only_when_web_or_calendar_is_offered() {
+        let with_web = system(NOW, &[spec("web")], &[], &[], "", "", false);
+        assert!(with_web.contains("<untrusted source=...>"), "{with_web}");
+
+        let with_calendar = system(NOW, &[spec("calendar")], &[], &[], "", "", false);
         assert!(
-            with_search.contains("<untrusted source=...>"),
-            "{with_search}"
+            with_calendar.contains("<untrusted source=...>"),
+            "{with_calendar}"
         );
 
-        let with_fetch = system(NOW, &[spec("fetch_page")], &[], &[], "", "", false);
-        assert!(
-            with_fetch.contains("<untrusted source=...>"),
-            "{with_fetch}"
-        );
-
-        let without_web = system(NOW, &[spec("set_alarm")], &[], &[], "", "", false);
+        let without_web = system(NOW, &[spec("clock")], &[], &[], "", "", false);
         assert!(
             !without_web.contains("<untrusted source=...>"),
             "{without_web}"
@@ -284,13 +281,13 @@ mod tests {
             "{p}"
         );
         assert!(!p.contains("call it right away"), "{p}");
-        assert!(!p.contains("navigate, not web_search"), "{p}");
+        assert!(!p.contains("maps, not web"), "{p}");
     }
 
     #[test]
     fn index_never_appears_in_system_prompt() {
         let catalog = sample_catalog();
-        let tools = vec![spec("open_app"), spec("web_search"), spec("skill_read")];
+        let tools = vec![spec("open_app"), spec("web"), spec("skill_read")];
         let p = system(NOW, &tools, &catalog, &[], "", "", false);
         assert!(!p.contains("Skills:"), "{p}");
     }
@@ -298,7 +295,7 @@ mod tests {
     #[test]
     fn no_index_when_no_skills() {
         let catalog = sample_catalog();
-        let tools = vec![spec("open_app"), spec("web_search")];
+        let tools = vec![spec("open_app"), spec("web")];
         assert!(!system(NOW, &tools, &[], &[], "", "", false).contains("Skills:"));
         assert!(!system(NOW, &tools, &catalog, &[], "", "", false).contains("Skills:"));
     }
@@ -315,7 +312,7 @@ mod tests {
     #[test]
     fn active_skill_suppresses_skills_index() {
         let catalog = sample_catalog();
-        let tools = vec![spec("find_files"), spec("use_app")];
+        let tools = vec![spec("files"), spec("use_app")];
         let p = system(NOW, &tools, &catalog, &catalog, "", "", false);
         assert!(!p.contains("Skills:"), "{p}");
         assert!(
@@ -334,15 +331,7 @@ mod tests {
 
     #[test]
     fn system_has_facts_but_no_time() {
-        let p = system(
-            NOW,
-            &[spec("set_alarm")],
-            &[],
-            &[],
-            "- likes tea",
-            "",
-            false,
-        );
+        let p = system(NOW, &[spec("clock")], &[], &[], "- likes tea", "", false);
         assert!(p.contains("likes tea"), "{p}");
         assert!(!p.contains("Now:"), "{p}");
         assert!(!p.contains("10:00"), "{p}");

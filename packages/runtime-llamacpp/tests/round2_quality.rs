@@ -49,76 +49,95 @@ fn arg_as_i64(args: &Value, key: &str) -> Option<i64> {
 }
 
 fn check_arg(case_id: &str, tool_name: &str, args: &Value) -> bool {
+    // Merged tools (clock, phone_settings, notes, ...) also need the right action.
+    let action = arg_as_lower(args, "action");
+    let is = |a: &str| action.as_deref() == Some(a);
     match case_id {
-        "timer" => arg_as_i64(args, "seconds") == Some(120),
-        "alarm" => arg_as_lower(args, "time").is_some_and(|t| t.contains('7')),
-        "flashlight" => arg_as_lower(args, "state").is_some_and(|s| s == "on"),
-        "remind" => arg_as_lower(args, "text").is_some_and(|t| t.contains("mom")),
-        "volume" => match arg_as_lower(args, "action").as_deref() {
+        "timer" => is("timer") && arg_as_i64(args, "seconds") == Some(120),
+        "alarm" => is("alarm") && arg_as_lower(args, "time").is_some_and(|t| t.contains('7')),
+        "flashlight" => is("flashlight_on"),
+        "remind" => is("reminder") && arg_as_lower(args, "text").is_some_and(|t| t.contains("mom")),
+        "volume" => match action.as_deref() {
             Some("volume_down") => true,
             Some("volume_set") => arg_as_i64(args, "level").is_some_and(|l| l < 50),
             _ => false,
         },
-        "brightness" => match arg_as_lower(args, "action").as_deref() {
+        "brightness" => match action.as_deref() {
             Some("brightness_up") => true,
             Some("brightness_set") => arg_as_i64(args, "level").is_some_and(|l| l > 50),
             _ => false,
         },
-        "note" => arg_as_lower(args, "text").is_some_and(|t| t.contains("buy milk")),
+        "note" => is("save") && arg_as_lower(args, "text").is_some_and(|t| t.contains("buy milk")),
         "open_app" => arg_as_lower(args, "name").is_some_and(|n| n.contains("spotify")),
-        "calendar" => matches!(
-            arg_as_lower(args, "range").as_deref(),
-            None | Some("") | Some("today")
-        ),
+        "calendar" => {
+            is("read")
+                && matches!(
+                    arg_as_lower(args, "range").as_deref(),
+                    None | Some("") | Some("today")
+                )
+        }
         "message" => arg_as_lower(args, "who").is_some_and(|w| w.contains("mom")),
         "phone_call" => arg_as_lower(args, "who").is_some_and(|w| w.contains("dad")),
-        "weather" => arg_as_lower(args, "query").is_some_and(|q| q.contains("pune")),
+        "weather" => {
+            is("search") && arg_as_lower(args, "query").is_some_and(|q| q.contains("pune"))
+        }
         // Task 4 held-out cases.
-        "h_brightness" => match arg_as_lower(args, "action").as_deref() {
+        "h_brightness" => match action.as_deref() {
             Some("brightness_down") => true,
             Some("brightness_set") => arg_as_i64(args, "level").is_some_and(|l| l < 50),
             _ => false,
         },
-        "h_volume" => arg_as_lower(args, "action").as_deref() == Some("mute"),
-        "h_flashlight" => arg_as_lower(args, "state").as_deref() == Some("off"),
+        "h_volume" => is("mute"),
+        "h_flashlight" => is("flashlight_off"),
         "h_open_app" => arg_as_lower(args, "name").is_some_and(|n| n.contains("youtube")),
         "h_phone_call" => arg_as_lower(args, "who").is_some_and(|w| w.contains("mom")),
         "h_message" => arg_as_lower(args, "text").is_some_and(|t| t.contains("hi")),
-        "h_remind" => arg_as_lower(args, "text").is_some_and(|t| t.contains("rent")),
-        "h_alarm" => arg_as_lower(args, "time").is_some_and(|t| t.contains("6:30")),
-        "h_timer" => arg_as_i64(args, "seconds") == Some(600),
-        "h_note" => arg_as_lower(args, "text").is_some_and(|t| t.contains("fridge")),
-        "h_calendar" => true,
-        "h_web_search" => arg_as_lower(args, "query").is_some_and(|q| q.contains("pizza")),
+        "h_remind" => {
+            is("reminder") && arg_as_lower(args, "text").is_some_and(|t| t.contains("rent"))
+        }
+        "h_alarm" => is("alarm") && arg_as_lower(args, "time").is_some_and(|t| t.contains("6:30")),
+        "h_timer" => is("timer") && arg_as_i64(args, "seconds") == Some(600),
+        "h_note" => is("save") && arg_as_lower(args, "text").is_some_and(|t| t.contains("fridge")),
+        "h_calendar" => is("read"),
+        "h_web_search" => {
+            is("search") && arg_as_lower(args, "query").is_some_and(|q| q.contains("pizza"))
+        }
         // Task 7 held-out set 2 cases.
         "h2_bluetooth" => {
-            arg_as_lower(args, "setting").is_some_and(|s| s.contains("bluetooth"))
-                && arg_as_lower(args, "on").as_deref() == Some("false")
+            is("turn_off") && arg_as_lower(args, "setting").is_some_and(|s| s.contains("bluetooth"))
         }
-        "h2_music" => arg_as_lower(args, "action").as_deref() == Some("play"),
-        "h2_navigate" => arg_as_lower(args, "destination").is_some_and(|d| d.contains("airport")),
+        "h2_music" => is("play"),
+        "h2_navigate" => {
+            is("show") && arg_as_lower(args, "destination").is_some_and(|d| d.contains("airport"))
+        }
         "h2_notifications" => true,
-        "h2_battery" => true,
-        // Real spec for delete_note only has `id: integer` (no text/query param).
-        "h2_delete_note" => arg_as_i64(args, "id").is_some(),
-        "h2_add_event" => arg_as_lower(args, "title").is_some_and(|t| t.contains("sam")),
-        "h2_list_notes" => true,
-        // Real spec for open_settings names the param `page`.
-        "h2_settings" => arg_as_lower(args, "page").is_some_and(|p| p.contains("wifi")),
+        "h2_battery" => is("info"),
+        // `notes` delete only takes `id: integer` (no text/query param).
+        "h2_delete_note" => is("delete") && arg_as_i64(args, "id").is_some(),
+        "h2_add_event" => {
+            is("add") && arg_as_lower(args, "title").is_some_and(|t| t.contains("sam"))
+        }
+        "h2_list_notes" => is("list"),
+        // `phone_settings` open_page names the param `page`.
+        "h2_settings" => {
+            is("open_page") && arg_as_lower(args, "page").is_some_and(|p| p.contains("wifi"))
+        }
         // Real spec for youtube takes `action: search` with `query`, or `action: play` with `index: integer`.
         "h2_youtube" => {
             if tool_name != "youtube" {
                 return false;
             }
-            match arg_as_lower(args, "action").as_deref() {
+            match action.as_deref() {
                 Some("search") => arg_as_lower(args, "query").is_some_and(|q| q.contains("lofi")),
                 Some("play") => arg_as_i64(args, "index").is_some(),
                 _ => false,
             }
         }
         "h2_email" => arg_as_lower(args, "body").is_some_and(|b| b.contains("sick")),
-        // Real spec for find_files names the param `query`.
-        "h2_files" => arg_as_lower(args, "query").is_some_and(|q| q.contains("resume")),
+        // `files` find names the param `query`.
+        "h2_files" => {
+            is("find") && arg_as_lower(args, "query").is_some_and(|q| q.contains("resume"))
+        }
         // Feature 45 Task 4 apps set.
         "a_calculator" => arg_as_lower(args, "name").is_some_and(|n| n.contains("calculator")),
         "a_spotify" => arg_as_lower(args, "name").is_some_and(|n| n.contains("spotify")),
