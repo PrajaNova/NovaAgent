@@ -449,7 +449,16 @@ object AppGraph {
 
     /** Switches the active phone-brain model, unloading any currently loaded or generating model first. */
     suspend fun useModel(id: String) {
+        // Set how the next load treats the projector before the switch, so a Load right after it
+        // doesn't load the wrong way and then reload once the active-model collector catches up.
+        modelRegistry.models.first().firstOrNull { it.id == id }?.let { applyVoiceRoute(it.nativeVoice, latestSettings.value.voiceEngine) }
         modelSlot.evict(ModelSlot.EvictReason.SWITCH) { modelRegistry.setActive(id) }
+    }
+
+    private fun applyVoiceRoute(native: Boolean, engine: String) {
+        activeNativeVoice = native
+        mediaWanted = voiceRoute(VoiceEngineChoice.fromName(engine), native) == VoiceRoute.NATIVE
+        synchronized(slotLock) { slot?.setMediaWanted(mediaWanted) }
     }
 
     suspend fun removeHostedConnection() {
@@ -612,11 +621,7 @@ object AppGraph {
         activeNativeVoiceJob = scope.launch {
             combine(modelRegistry.active, settingsRepository.settings) { model, settings ->
                 model.nativeVoice to settings.voiceEngine
-            }.distinctUntilChanged().collect { (native, engine) ->
-                activeNativeVoice = native
-                mediaWanted = voiceRoute(VoiceEngineChoice.fromName(engine), native) == VoiceRoute.NATIVE
-                synchronized(slotLock) { slot?.setMediaWanted(mediaWanted) }
-            }
+            }.distinctUntilChanged().collect { (native, engine) -> applyVoiceRoute(native, engine) }
         }
         llmModelsFactory = lazy {
             LlmModels(
@@ -722,7 +727,9 @@ object AppGraph {
             notes = notesRepository,
             reminders = { reminderScheduler },
             isLocked = { isKeyguardLocked(appContext) },
-            lookAtImage = { path, question ->
+            lookAtImage = lookAtImage@{ path, question ->
+                // A text-only load (voice pack engine) would reload mid-turn to look: skip instead.
+                if (!mediaWanted) return@lookAtImage null
                 try {
                     modelSlot.generate(LlmRequest(user = question, images = listOf(path), maxTokens = 16, temperature = 0.0))
                         .toList().joinToString("")
