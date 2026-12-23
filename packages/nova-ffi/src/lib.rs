@@ -853,6 +853,43 @@ pub fn likely_too_big(model: ModelMemorySpec, size_bytes: i64, total_bytes: i64)
     nova_brain::llm::likely_too_big(&model.into(), size_bytes, total_bytes)
 }
 
+#[uniffi::export]
+pub fn max_parameters_for_ram(total_ram_bytes: i64) -> i64 {
+    nova_brain::llm::max_parameters_for_ram(total_ram_bytes)
+}
+
+#[uniffi::export]
+pub fn recommended_memory_budget(total_ram_bytes: i64) -> i64 {
+    nova_brain::llm::recommended_memory_budget(total_ram_bytes)
+}
+
+#[uniffi::export]
+pub fn max_recommended_parameters_for_ram(total_ram_bytes: i64) -> i64 {
+    nova_brain::llm::max_recommended_parameters_for_ram(total_ram_bytes)
+}
+
+#[uniffi::export]
+pub fn max_delta_net_parameters_for_ram(total_ram_bytes: i64) -> i64 {
+    nova_brain::llm::max_delta_net_parameters_for_ram(total_ram_bytes)
+}
+
+#[uniffi::export]
+pub fn recommended_file(
+    total_ram_bytes: i64,
+    delta_net_cpu_only: bool,
+    architecture: Option<String>,
+    parameter_count: Option<i64>,
+    file_names: Vec<String>,
+) -> Option<String> {
+    nova_brain::llm::recommend_model(
+        total_ram_bytes,
+        delta_net_cpu_only,
+        architecture.as_deref(),
+        parameter_count,
+        &file_names,
+    )
+}
+
 impl std::fmt::Display for FfiLlmError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{self:?}")

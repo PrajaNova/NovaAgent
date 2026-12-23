@@ -16,6 +16,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import kotlinx.serialization.json.Json
 import uniffi.nova_ffi.FfiHfCatalogEntry
 import uniffi.nova_ffi.FfiHfSearchQuery
@@ -49,6 +50,17 @@ data class HfCatalogEntry(
     val tested: Boolean = false,
     /** Every GGUF file of the repo; [fileName] is one of them. */
     val files: List<String> = emptyList(),
+    /** The file the catalog picked by default (for the "Recommended" badge). */
+    val defaultFileName: String? = null,
+    /** Sizes discovered so far for individual files in [files]. */
+    val fileSizes: Map<String, Long> = emptyMap(),
+    /** GGUF architecture reported by Hugging Face (e.g. `qwen35`, `llama`). */
+    val architecture: String = "",
+    /** Parameter count from `gguf.total` when reported by Hugging Face. */
+    val parameterCount: Long? = null,
+    /** Recommended GGUF file picked when a `recommendedOnly` page arrived (not persisted). */
+    @Transient
+    val recommendedFileName: String? = null,
 ) {
     fun toLlmModel(): LlmModel = LlmModel(
         id = id,
@@ -84,38 +96,35 @@ enum class HfSort(val label: String) {
     Updated("Recently updated"),
 }
 
-/** One tag of the Hub's own filter list. */
-@Serializable
-data class HfTag(val id: String, val label: String)
-
-/** One group of the Hub's filter list: `pipeline_tag` (tasks), `library`, `license`, `language`, … */
-@Serializable
-data class HfTagGroup(val kind: String, val tags: List<HfTag>)
-
 /** A Hugging Face search, sent to the Rust `source-hf` search. */
 @Serializable
 data class HfQuery(
     val text: String = "",
     val sort: HfSort = HfSort.Trending,
     val author: String? = null,
-    /** A `pipeline_tag` id from the Hub's filter list. */
-    val pipelineTag: String? = null,
-    /** Tag ids from the Hub's filter list; a model must have all of them. */
-    val tags: List<String> = emptyList(),
+    /** Optional upper bound on GGUF parameter count sent to Hugging Face as `num_parameters`. */
+    val maxParameters: Long? = null,
+    /** When true, keeps only entries recommended by the Rust rule and selects the recommended file. */
+    val recommendedOnly: Boolean = false,
 ) {
+    /** True when this is the plain, unfiltered default search. */
     val isDefault: Boolean get() = normalized() == HfQuery()
 
-    /** Trimmed text and author and no repeated tags, so "qwen " and "qwen" are one search. */
+    /** Trimmed text and author, so "qwen " and "qwen" are one search. */
     fun normalized(): HfQuery = copy(
         text = text.trim(),
         author = author?.trim()?.takeIf { it.isNotEmpty() },
-        pipelineTag = pipelineTag?.takeIf { it.isNotBlank() },
-        tags = tags.filter { it.isNotBlank() }.distinct(),
+        maxParameters = maxParameters?.takeIf { it > 0L },
     )
 }
 
-@Serializable
-private data class HfTagsCache(val fetchedAtMs: Long, val groups: List<HfTagGroup>)
+/** Result of a single background file-info lookup, applied in a batch by [HfCatalogRepository.applyFileInfos]. */
+data class HfFileInfoUpdate(
+    val id: String,
+    val fileName: String,
+    val sizeBytes: Long?,
+    val sha256: String?,
+)
 
 @Serializable
 private data class HfCatalogCache(
@@ -145,63 +154,34 @@ class HfCatalogRepository(
     private val clock: () -> Long = System::currentTimeMillis,
     /** The owner's Hugging Face token, if any. Blocking. */
     private val token: () -> String? = { null },
+    /** Returns the recommended GGUF file for this phone, or null if the model is not recommended. */
+    private val recommendedFile: (architecture: String?, parameterCount: Long?, files: List<String>) -> String? = { _, _, _ -> null },
 ) {
     private val _state = MutableStateFlow(HfCatalogState())
     val state: StateFlow<HfCatalogState> = _state.asStateFlow()
 
-    private val _tagGroups = MutableStateFlow<List<HfTagGroup>>(emptyList())
-
-    /** The Hub's filter list for the filter drawer; empty until [ensureTags] has loaded it. */
-    val tagGroups: StateFlow<List<HfTagGroup>> = _tagGroups.asStateFlow()
-    private var tagsJob: Job? = null
-    private val tagsFile = File(cacheFile.parentFile, "${cacheFile.nameWithoutExtension}_tags.json")
-
     /** File choices and looked-up sizes by repo, kept across searches. */
     private val remembered = java.util.concurrent.ConcurrentHashMap<String, HfCatalogEntry>()
 
+    /** Memoized `recommendedFile` result keyed by (repo id, commit sha). */
+    private val recommendedCache = java.util.concurrent.ConcurrentHashMap<Pair<String, String>, CachedRecommendation>()
+
     private val cacheLock = Mutex()
+    private val saveCacheLock = Any()
+    private var saveCacheJob: Job? = null
     private var started = false
     private var searchJob: Job? = null
     private var moreJob: Job? = null
     @Volatile
     private var cacheTimestampMs: Long = 0L
 
-    /** Loads the Hub's filter list (cached 24 h); a failed load is tried again on the next call. */
-    fun ensureTags() {
-        if (_tagGroups.value.isNotEmpty() || tagsJob?.isActive == true) return
-        tagsJob = scope.launch {
-            val cached = withContext(io) {
-                runCatching { json.decodeFromString<HfTagsCache>(tagsFile.readText()) }.getOrNull()
-            }
-            if (cached != null) _tagGroups.value = cached.groups
-            if (cached != null && clock() - cached.fetchedAtMs < CACHE_TTL_MS) return@launch
-            val fetched = try {
-                withContext(io) {
-                    net.hfTagGroups(token()).map { g -> HfTagGroup(g.kind, g.tags.map { HfTag(it.id, it.label) }) }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Throwable) {
-                null
-            }
-            if (!fetched.isNullOrEmpty()) {
-                _tagGroups.value = fetched
-                withContext(io) {
-                    runCatching {
-                        tagsFile.parentFile?.mkdirs()
-                        tagsFile.writeText(json.encodeToString(HfTagsCache(clock(), fetched)))
-                    }
-                }
-            }
-        }
-    }
-
     fun ensureLoaded() {
         if (started) return
         started = true
         scope.launch {
+            val q = _state.value.query
             val cached = withContext(io) { readCache() }
-            if (cached != null && _state.value.query.isDefault) {
+            if (cached != null && q.isDefault) {
                 cacheTimestampMs = cached.fetchedAtMs
                 _state.update { it.copy(entries = cached.entries, nextCursor = cached.nextCursor, error = null) }
                 if (clock() - cached.fetchedAtMs < CACHE_TTL_MS) return@launch
@@ -216,14 +196,14 @@ class HfCatalogRepository(
         startSearch(_state.value.query, debounce = false)
     }
 
-    /** Searches for [query] 400 ms after the last call; the list empties at once, so no old card is tapped. */
-    fun search(query: HfQuery) {
+    /** Searches for [query] (debounced for typing); the list empties at once, so no old card is tapped or dropped while loading. */
+    fun search(query: HfQuery, debounce: Boolean = true) {
         val q = query.normalized()
         if (q == _state.value.query) return
         _state.update {
             it.copy(query = q, entries = emptyList(), nextCursor = null, loading = true, loadingMore = false, error = null)
         }
-        startSearch(q, debounce = true)
+        startSearch(q, debounce = debounce)
     }
 
     private fun startSearch(q: HfQuery, debounce: Boolean) {
@@ -244,7 +224,10 @@ class HfCatalogRepository(
             }
             val (fetched, cursor) = page
             val previous = _state.value.entries.associateBy { it.id }
-            val merged = fetched.map { item -> keepChoice(previous[item.id] ?: remembered[item.id], item) }
+            val filtered = if (q.recommendedOnly) fetched.mapNotNull(::applyRecommendation) else fetched
+            val merged = filtered.map { item ->
+                keepChoice(previous[item.id] ?: remembered[item.id], item, preferItemFile = q.recommendedOnly)
+            }
             merged.forEach { remembered[it.id] = it }
             _state.update {
                 if (it.query != q) return@update it
@@ -252,7 +235,7 @@ class HfCatalogRepository(
             }
             if (q.isDefault) {
                 cacheTimestampMs = clock()
-                saveCache()
+                scheduleSaveCache()
             }
         }
     }
@@ -269,7 +252,9 @@ class HfCatalogRepository(
                 if (cur.query != s.query || cur.nextCursor != cursor) return@update cur.copy(loadingMore = false)
                 if (page == null) return@update cur.copy(loadingMore = false, error = OFFLINE_ERROR)
                 val ids = cur.entries.mapTo(HashSet()) { it.id }
-                val added = page.first.filter { it.id !in ids }.map { keepChoice(remembered[it.id], it) }
+                val rawAdded = page.first.filter { it.id !in ids }
+                val filtered = if (s.query.recommendedOnly) rawAdded.mapNotNull(::applyRecommendation) else rawAdded
+                val added = filtered.map { keepChoice(remembered[it.id], it, preferItemFile = s.query.recommendedOnly) }
                 added.forEach { remembered[it.id] = it }
                 cur.copy(
                     entries = cur.entries + added,
@@ -281,6 +266,9 @@ class HfCatalogRepository(
         }
     }
 
+    /** Quant label parsed from a GGUF file name via Rust `source-hf`. */
+    fun quantLabel(fileName: String): String? = net.hfQuantLabel(fileName)
+
     /** Picks [fileName] (one of the entry's [HfCatalogEntry.files]) as the file to download for [id]. */
     fun chooseFile(id: String, fileName: String) {
         _state.update { cur ->
@@ -289,18 +277,89 @@ class HfCatalogRepository(
                     if (e.id != id || fileName !in e.files || e.fileName == fileName) {
                         e
                     } else {
-                        e.copy(
-                            fileName = fileName,
-                            downloadUrl = net.hfDownloadUrl(e.id, e.sha, fileName),
-                            quantization = net.hfQuantLabel(fileName),
-                            sizeBytes = null,
-                            sha256 = null,
-                        ).also { remembered[it.id] = it }
+                        selectFile(e, fileName).also { remembered[it.id] = it }
                     }
                 },
             )
         }
-        if (_state.value.query.isDefault) scope.launch { saveCache() }
+        if (_state.value.query.isDefault) scheduleSaveCache()
+    }
+
+    private fun applyRecommendation(entry: HfCatalogEntry): HfCatalogEntry? {
+        val picked = cachedRecommendedFile(entry) ?: return null
+        val withRec = if (entry.recommendedFileName == picked) entry else entry.copy(recommendedFileName = picked)
+        return if (withRec.fileName == picked) withRec else selectFile(withRec, picked)
+    }
+
+    private fun cachedRecommendedFile(entry: HfCatalogEntry): String? {
+        val key = entry.id to entry.sha
+        recommendedCache[key]?.let { return it.fileName }
+        val picked = recommendedFile(entry.architecture, entry.parameterCount, entry.files)
+        recommendedCache[key] = CachedRecommendation(picked)
+        return picked
+    }
+
+    private fun selectFile(e: HfCatalogEntry, fileName: String): HfCatalogEntry {
+        val knownSizes = if (e.sizeBytes != null) e.fileSizes + (e.fileName to e.sizeBytes) else e.fileSizes
+        return e.copy(
+            fileName = fileName,
+            downloadUrl = net.hfDownloadUrl(e.id, e.sha, fileName),
+            quantization = net.hfQuantLabel(fileName),
+            sizeBytes = knownSizes[fileName],
+            sha256 = null,
+            defaultFileName = e.defaultFileName ?: e.fileName,
+            fileSizes = knownSizes,
+        )
+    }
+
+    /** Returns a previously seen entry for [id] from the in-memory cache, if any. */
+    fun cachedEntry(id: String): HfCatalogEntry? =
+        remembered[id] ?: remembered.entries.firstOrNull { it.key.equals(id, ignoreCase = true) }?.value
+
+    /** Fetches a single repo's Hub metadata into the in-memory cache without changing [state]. */
+    suspend fun lookupRepo(repoId: String): HfCatalogEntry? {
+        cachedEntry(repoId)?.let { return it }
+        val author = repoId.substringBefore('/', missingDelimiterValue = "").trim()
+        val repoName = repoId.substringAfter('/', missingDelimiterValue = "").trim()
+        if (author.isEmpty() || repoName.isEmpty()) return null
+        val page = fetchPage(HfQuery(text = repoName, author = author), cursor = null) ?: return null
+        val entry = page.first.firstOrNull { it.id.equals(repoId, ignoreCase = true) } ?: return null
+        remembered[entry.id] = entry
+        return entry
+    }
+
+    /** Fetches file size & SHA-256 without mutating [state], so callers can batch updates with [applyFileInfos]. */
+    suspend fun loadFileInfo(id: String, sha: String, fileName: String): HfFileInfoUpdate? {
+        val info = try {
+            withContext(io) { net.fetchHfFileInfo(id, sha, fileName, token()) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            return null
+        }
+        return HfFileInfoUpdate(id, fileName, info.sizeBytes?.toLong(), info.sha256)
+    }
+
+    /** Applies a batch of [HfFileInfoUpdate]s in a single state update and at most one cache write. */
+    suspend fun applyFileInfos(updates: List<HfFileInfoUpdate>) {
+        if (updates.isEmpty()) return
+        val byId = updates.associateBy { it.id }
+        var anyApplied = false
+        _state.update { current ->
+            val next = current.entries.map { entry ->
+                val u = byId[entry.id] ?: return@map entry
+                if (u.fileName != entry.fileName) return@map entry
+                val fetchedSize = u.sizeBytes ?: entry.sizeBytes
+                val fetchedSha = u.sha256 ?: entry.sha256
+                if (fetchedSize == entry.sizeBytes && fetchedSha == entry.sha256) return@map entry
+                anyApplied = true
+                val updatedSizes = if (fetchedSize != null) entry.fileSizes + (entry.fileName to fetchedSize) else entry.fileSizes
+                entry.copy(sizeBytes = fetchedSize, sha256 = fetchedSha, fileSizes = updatedSizes)
+                    .also { remembered[it.id] = it }
+            }
+            if (anyApplied) current.copy(entries = next) else current
+        }
+        if (anyApplied && _state.value.query.isDefault) scheduleSaveCache()
     }
 
     /** Lazily fetches size and SHA-256 for [id]'s chosen file; returns the updated entry or null if the lookup failed. */
@@ -316,9 +375,12 @@ class HfCatalogRepository(
             return null
         }
 
+        val fetchedSize = info.sizeBytes?.toLong() ?: entry.sizeBytes
+        val updatedSizes = if (fetchedSize != null) entry.fileSizes + (entry.fileName to fetchedSize) else entry.fileSizes
         val updated = entry.copy(
-            sizeBytes = info.sizeBytes?.toLong() ?: entry.sizeBytes,
+            sizeBytes = fetchedSize,
             sha256 = info.sha256 ?: entry.sha256,
+            fileSizes = updatedSizes,
         )
         var applied = false
         _state.update { current ->
@@ -333,7 +395,7 @@ class HfCatalogRepository(
             current.copy(entries = next)
         }
         if (applied) remembered[id] = updated
-        if (applied && _state.value.query.isDefault) saveCache()
+        if (applied && _state.value.query.isDefault) scheduleSaveCache()
         return updated.takeIf { applied }
     }
 
@@ -346,6 +408,17 @@ class HfCatalogRepository(
         throw e
     } catch (_: Throwable) {
         null
+    }
+
+    private fun scheduleSaveCache() {
+        if (!_state.value.query.isDefault) return
+        synchronized(saveCacheLock) {
+            saveCacheJob?.cancel()
+            saveCacheJob = scope.launch(io) {
+                delay(SAVE_CACHE_DEBOUNCE_MS)
+                saveCache()
+            }
+        }
     }
 
     private suspend fun saveCache() = cacheLock.withLock {
@@ -376,23 +449,49 @@ class HfCatalogRepository(
         internal const val OFFLINE_ERROR = "Can't load the model list. Check your connection."
         private const val CACHE_TTL_MS = 24L * 60 * 60 * 1000
         private const val DEBOUNCE_MS = 400L
+        private const val SAVE_CACHE_DEBOUNCE_MS = 2_000L
         private val json = Json { ignoreUnknownKeys = true }
     }
 }
 
+private class CachedRecommendation(val fileName: String?)
+
 /** Keeps the user's file choice and its looked-up size when the same commit comes back. */
-private fun keepChoice(prev: HfCatalogEntry?, item: HfCatalogEntry): HfCatalogEntry {
+private fun keepChoice(prev: HfCatalogEntry?, item: HfCatalogEntry, preferItemFile: Boolean): HfCatalogEntry {
     if (prev == null || prev.sha != item.sha) return item
-    if (prev.fileName != item.fileName && prev.fileName in item.files) {
-        return item.copy(
-            fileName = prev.fileName,
-            downloadUrl = prev.downloadUrl,
-            quantization = prev.quantization,
-            sizeBytes = prev.sizeBytes,
-            sha256 = prev.sha256,
-        )
+    val mergedSizes = item.fileSizes + prev.fileSizes
+    val defaultFile = prev.defaultFileName ?: item.defaultFileName ?: item.fileName
+    val recommended = item.recommendedFileName ?: prev.recommendedFileName
+    if (prev.fileName != item.fileName) {
+        if (preferItemFile) {
+            return item.copy(
+                sizeBytes = mergedSizes[item.fileName] ?: item.sizeBytes,
+                sha256 = item.sha256,
+                defaultFileName = defaultFile,
+                fileSizes = mergedSizes,
+                recommendedFileName = recommended,
+            )
+        }
+        if (prev.fileName in item.files) {
+            return item.copy(
+                fileName = prev.fileName,
+                downloadUrl = prev.downloadUrl,
+                quantization = prev.quantization,
+                sizeBytes = prev.sizeBytes,
+                sha256 = prev.sha256,
+                defaultFileName = defaultFile,
+                fileSizes = mergedSizes,
+                recommendedFileName = recommended,
+            )
+        }
     }
-    return item.copy(sizeBytes = prev.sizeBytes ?: item.sizeBytes, sha256 = prev.sha256 ?: item.sha256)
+    return item.copy(
+        sizeBytes = prev.sizeBytes ?: item.sizeBytes,
+        sha256 = prev.sha256 ?: item.sha256,
+        defaultFileName = defaultFile,
+        fileSizes = mergedSizes,
+        recommendedFileName = recommended,
+    )
 }
 
 private fun HfQuery.toFfi(): FfiHfSearchQuery = FfiHfSearchQuery(
@@ -404,8 +503,9 @@ private fun HfQuery.toFfi(): FfiHfSearchQuery = FfiHfSearchQuery(
         HfSort.Updated -> FfiHfSort.UPDATED
     },
     author = author,
-    pipelineTag = pipelineTag,
-    tags = tags,
+    pipelineTag = null,
+    tags = emptyList(),
+    maxParameters = maxParameters?.takeIf { it > 0L }?.toULong(),
 )
 
 private fun FfiHfCatalogEntry.toEntry(): HfCatalogEntry = HfCatalogEntry(
@@ -430,4 +530,7 @@ private fun FfiHfCatalogEntry.toEntry(): HfCatalogEntry = HfCatalogEntry(
     needsSignIn = features.needsSignIn,
     tested = tested,
     files = files,
+    defaultFileName = fileName,
+    architecture = architecture,
+    parameterCount = parameterCount?.toLong(),
 )

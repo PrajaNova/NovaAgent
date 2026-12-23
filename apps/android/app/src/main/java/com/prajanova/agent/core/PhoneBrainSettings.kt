@@ -49,6 +49,8 @@ data class ModelRowUi(
     val maybeTooBig: Boolean,
     val hasToken: Boolean = false,
     val memoryNeedBytes: Long? = null,
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long = 0L,
 )
 
 /** An in-app confirmation or warning dialog for a phone-brain model action. */
@@ -121,7 +123,9 @@ class PhoneBrainSettings(
     ) { models, active, states, errors, hasTokens ->
         models.map { model ->
             val err = errors[model.id]
-            val row = if (err != null) ModelRow.Error(err) else (states[model.id] ?: ModelState.Missing).toModelRow()
+            val modelState = states[model.id] ?: ModelState.Missing
+            val row = if (err != null) ModelRow.Error(err) else modelState.toModelRow()
+            val dl = modelState as? ModelState.Downloading
             val knownSize = model.sizeBytes
             val known = model.measuredPeakBytes != null || model.memoryBytes != null || knownSize != null
             val need = if (known) memoryNeed(model, knownSize ?: 0L) + reserveBytes else null
@@ -132,6 +136,8 @@ class PhoneBrainSettings(
                 maybeTooBig = (knownSize != null || model.minTotalRamGb != null) && likelyTooBig(model, knownSize ?: 0L),
                 hasToken = hasTokens[model.id] == true,
                 memoryNeedBytes = need,
+                downloadedBytes = dl?.bytes ?: 0L,
+                totalBytes = dl?.total ?: knownSize ?: 0L,
             )
         }
     }.stateIn(scope, SharingStarted.Eagerly, emptyList())

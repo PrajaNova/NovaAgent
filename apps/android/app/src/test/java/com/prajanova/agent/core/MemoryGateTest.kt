@@ -81,4 +81,56 @@ class MemoryGateTest {
         assertTrue(MemoryGate(availBytes = { 0 }, totalBytes = { 5_400_000_000L }).belowMinRam(qwen))
         assertFalse(MemoryGate(availBytes = { 0 }, totalBytes = { 7_400_000_000L }).belowMinRam(qwen))
     }
+
+    @Test
+    fun maxParametersForRamMatchesDeviceSize() {
+        val gate12 = MemoryGate(availBytes = { 0 }, totalBytes = { 11_473_784L * 1024L })
+        val gate8 = MemoryGate(availBytes = { 0 }, totalBytes = { 7_400_000_000L })
+        val p12 = gate12.maxParametersForRam()
+        val p8 = gate8.maxParametersForRam()
+        assertTrue("expected 4B..6B for 12 GB, got $p12", p12 in 4_000_000_000L..6_000_000_000L)
+        assertTrue("expected 8 GB < 12 GB, got $p8 vs $p12", p8 in 1L until p12)
+        assertEquals(0L, gate12.maxParametersForRam(0L))
+    }
+
+    @Test
+    fun maxRecommendedParametersForRamUsesQuarterRamBudget() {
+        val gate12 = MemoryGate(availBytes = { 0 }, totalBytes = { 11_473_784L * 1024L })
+        val gate8 = MemoryGate(availBytes = { 0 }, totalBytes = { 8_000_000_000L })
+        val gate16 = MemoryGate(availBytes = { 0 }, totalBytes = { 16_000_000_000L })
+        val r12 = gate12.maxRecommendedParametersForRam()
+        val r8 = gate8.maxRecommendedParametersForRam()
+        val r16 = gate16.maxRecommendedParametersForRam()
+        assertTrue("expected ~3.48B for S22 Ultra, got $r12", r12 in 3_400_000_000L..3_500_000_000L)
+        assertTrue("expected 8 GB < 12 GB < 16 GB, got $r8 / $r12 / $r16", r8 in 1L until r12 && r12 < r16)
+        assertEquals(0L, gate12.maxRecommendedParametersForRam(0L))
+    }
+
+    @Test
+    fun recommendedFileDelegatesToRustRule() {
+        val gate12 = MemoryGate(availBytes = { 0 }, totalBytes = { 11_473_784L * 1024L })
+        assertEquals(
+            "Qwen3.5-2B-Q4_0.gguf",
+            gate12.recommendedFile(
+                architecture = "qwen35",
+                parameterCount = 2_200_000_000L,
+                files = listOf("Qwen3.5-2B-Q4_K_M.gguf", "Qwen3.5-2B-Q4_0.gguf"),
+            ),
+        )
+        assertNull(
+            gate12.recommendedFile(
+                architecture = "qwen35",
+                parameterCount = 4_200_000_000L,
+                files = listOf("Qwen3.5-4B-Q4_K_M.gguf"),
+            ),
+        )
+        assertEquals(
+            "Llama-3.2-3B-Q4_K_M.gguf",
+            gate12.recommendedFile(
+                architecture = "llama",
+                parameterCount = 3_200_000_000L,
+                files = listOf("Llama-3.2-3B-Q4_K_M.gguf"),
+            ),
+        )
+    }
 }

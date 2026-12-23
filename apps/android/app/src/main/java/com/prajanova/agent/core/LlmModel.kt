@@ -25,6 +25,8 @@ data class LlmModel(
     val summary: String? = null,
     val vision: Boolean = false,
     val tools: Boolean = false,
+    val architecture: String? = null,
+    val parameterCount: Long? = null,
 )
 
 /** Folder under `files/voice/`. */
@@ -49,6 +51,8 @@ object BuiltInModels {
         summary = "Fast everyday chat and local tool calling.",
         vision = false,
         tools = true,
+        architecture = "qwen35",
+        parameterCount = 2_160_000_000L,
     )
 
     val QWEN35_4B = LlmModel(
@@ -65,6 +69,8 @@ object BuiltInModels {
         summary = "Balanced everyday chat and local tool calling.",
         vision = false,
         tools = true,
+        architecture = "qwen35",
+        parameterCount = 4_590_000_000L,
     )
 
     val all: List<LlmModel> = listOf(QWEN35_2B, QWEN35_4B)

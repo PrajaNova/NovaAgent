@@ -21,7 +21,7 @@ const TAG_GROUP_ORDER: &[&str] = &[
     "deploy",
     "dataset",
 ];
-const PAGE_SIZE: &str = "50";
+const PAGE_SIZE: &str = "10";
 const EXPAND: &[&str] = &[
     "gguf",
     "downloads",
@@ -219,12 +219,7 @@ static DRAFT_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(^|[-_.])(draft|dflash|dspark|eagle3?)([-_.]|$)").expect("valid draft regex")
 });
 
-static QUANT_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"(?i)(?:^|[-_.])(IQ\d_[A-Z0-9]+(?:_[A-Z0-9]+)*|Q\d(?:_[0-9KMSLXP]+)*|BF16|F16|F32)\.gguf$",
-    )
-    .expect("valid quant regex")
-});
+pub use nova_types::{effective_parameter_count, parse_name_parameter_count, quant_label};
 
 static SPLIT_SHARD_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)-\d{5}-of-\d{5}\.gguf$").expect("valid split shard regex"));
@@ -268,6 +263,8 @@ pub struct HfCatalogEntry {
     pub name: String,
     pub sha: String,
     pub architecture: String,
+    /// Parameter count from `gguf.total` when reported by the Hub (may be absent or imprecise).
+    pub parameter_count: Option<u64>,
     pub file_name: String,
     pub download_url: String,
     pub downloads: u64,
@@ -293,6 +290,8 @@ struct RawGguf {
     architecture: Option<String>,
     #[serde(default)]
     context_length: Option<u32>,
+    #[serde(default, deserialize_with = "deserialize_opt_u64")]
+    total: Option<u64>,
 }
 
 /// Sort order of a Hugging Face search, newest/biggest first.
@@ -339,6 +338,8 @@ pub struct HfSearchQuery {
     pub pipeline_tag: Option<String>,
     /// Tag ids from the Hub's filter list (license, library, language, …); a model must have all of them.
     pub tags: Vec<String>,
+    /// Optional upper bound on GGUF parameter count, sent as `num_parameters=min:0,max:<N>`.
+    pub max_parameters: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -407,6 +408,22 @@ where
     })
 }
 
+fn deserialize_opt_u64<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let val = serde_json::Value::deserialize(deserializer)?;
+    Ok(match val {
+        serde_json::Value::Number(n) => n.as_u64().or_else(|| {
+            n.as_f64()
+                .filter(|f| f.is_finite() && *f >= 0.0)
+                .map(|f| f.floor() as u64)
+        }),
+        _ => None,
+    }
+    .filter(|&n| n > 0))
+}
+
 pub struct HfCatalogClient {
     client: Client,
 }
@@ -443,7 +460,7 @@ impl HfCatalogClient {
         token: Option<&str>,
     ) -> Result<HfSearchPage, HfCatalogError> {
         let url = match cursor {
-            Some(c) if is_hf_models_api(c) => c.to_string(),
+            Some(c) if is_hf_models_api(c) => with_max_parameters(c, q.max_parameters),
             Some(_) => return Err(HfCatalogError::Http("Invalid page link".into())),
             None => search_url(q),
         };
@@ -543,6 +560,12 @@ pub fn search_url(q: &HfSearchQuery) -> String {
         {
             pairs.append_pair("pipeline_tag", task);
         }
+        if let Some(max) = q.max_parameters.filter(|&n| n > 0) {
+            pairs.append_pair(
+                "num_parameters",
+                &format!("min:0,max:{}", format_num_parameters(max)),
+            );
+        }
         pairs.append_pair("sort", q.sort.api_value());
         pairs.append_pair("direction", "-1");
         pairs.append_pair("limit", PAGE_SIZE);
@@ -551,6 +574,35 @@ pub fn search_url(q: &HfSearchQuery) -> String {
         }
     }
     url.into()
+}
+
+/// Billions with one decimal, rounded down (`3.4B`, `6B`, at least `0.1B`). The Hub misreads `M`
+/// values (`max:3480M` returned unrelated repos), while decimal `B` values filter correctly.
+fn format_num_parameters(max: u64) -> String {
+    let tenths = (max / 100_000_000).max(1);
+    if tenths.is_multiple_of(10) {
+        format!("{}B", tenths / 10)
+    } else {
+        format!("{}.{}B", tenths / 10, tenths % 10)
+    }
+}
+
+/// Ensures a cursor URL carries `num_parameters` when `max_parameters` is set and the Hub link lacks it.
+fn with_max_parameters(url: &str, max_parameters: Option<u64>) -> String {
+    let Some(max) = max_parameters.filter(|&n| n > 0) else {
+        return url.to_string();
+    };
+    let Ok(mut parsed) = url::Url::parse(url) else {
+        return url.to_string();
+    };
+    if parsed.query_pairs().any(|(k, _)| k == "num_parameters") {
+        return url.to_string();
+    }
+    parsed.query_pairs_mut().append_pair(
+        "num_parameters",
+        &format!("min:0,max:{}", format_num_parameters(max)),
+    );
+    parsed.into()
 }
 
 /// The `rel="next"` URL of a `Link` header, if it points at huggingface.co's models API over https.
@@ -622,6 +674,8 @@ pub fn parse_catalog_json(json: &str) -> Result<Vec<HfCatalogEntry>, HfCatalogEr
         };
         let quantization = quant_label(&file_name);
         let context_window = repo.gguf.as_ref().and_then(|g| g.context_length);
+        let reported_params = repo.gguf.as_ref().and_then(|g| g.total);
+        let parameter_count = effective_parameter_count(reported_params, &repo.id);
         let features = extract_features(
             repo.pipeline_tag.as_deref(),
             &repo.tags,
@@ -636,6 +690,7 @@ pub fn parse_catalog_json(json: &str) -> Result<Vec<HfCatalogEntry>, HfCatalogEr
             name,
             sha: repo.sha,
             architecture: arch.to_string(),
+            parameter_count,
             file_name,
             download_url,
             downloads: repo.downloads,
@@ -745,13 +800,6 @@ fn default_file(files: &[String]) -> Option<&String> {
                 .map(|(_, f)| f)
         })
         .or_else(|| files.first())
-}
-
-/// Quantization label of a GGUF file name, upper-cased (`model-q4_k_m.gguf` → `Q4_K_M`).
-pub fn quant_label(file_name: &str) -> Option<String> {
-    QUANT_RE
-        .captures(file_name)
-        .map(|c| c[1].to_ascii_uppercase())
 }
 
 /// Download link for `file_name` at the pinned commit `sha`, each path part URL-encoded.
@@ -1107,7 +1155,7 @@ mod tests {
         for part in [
             "sort=trendingScore",
             "direction=-1",
-            "limit=50",
+            "limit=10",
             "expand%5B%5D=gguf",
             "expand%5B%5D=downloads",
             "expand%5B%5D=likes",
@@ -1123,6 +1171,58 @@ mod tests {
         assert!(!url.contains("search="));
         assert!(!url.contains("author="));
         assert!(!url.contains("pipeline_tag="));
+        assert!(!url.contains("num_parameters="));
+    }
+
+    #[test]
+    fn query_url_and_cursor_include_max_parameters() {
+        let q = HfSearchQuery {
+            max_parameters: Some(6_070_143_431),
+            ..Default::default()
+        };
+        let url = url::Url::parse(&search_url(&q)).expect("valid url");
+        let params: Vec<String> = url
+            .query_pairs()
+            .filter(|(k, _)| k == "num_parameters")
+            .map(|(_, v)| v.into_owned())
+            .collect();
+        assert_eq!(params, vec!["min:0,max:6B"]);
+
+        let q_small = HfSearchQuery {
+            max_parameters: Some(403_476_764),
+            ..Default::default()
+        };
+        let small_url = url::Url::parse(&search_url(&q_small)).expect("valid url");
+        let small_params: Vec<String> = small_url
+            .query_pairs()
+            .filter(|(k, _)| k == "num_parameters")
+            .map(|(_, v)| v.into_owned())
+            .collect();
+        assert_eq!(small_params, vec!["min:0,max:0.4B"]);
+
+        let q_zero = HfSearchQuery {
+            max_parameters: Some(0),
+            ..Default::default()
+        };
+        assert!(!search_url(&q_zero).contains("num_parameters="));
+
+        let with_param =
+            "https://huggingface.co/api/models?cursor=abc&num_parameters=min%3A0%2Cmax%3A6B";
+        assert_eq!(
+            with_max_parameters(with_param, Some(5_000_000_000)),
+            with_param
+        );
+
+        let without_param = "https://huggingface.co/api/models?cursor=abc&limit=50";
+        let updated =
+            url::Url::parse(&with_max_parameters(without_param, Some(5_930_784_995))).expect("url");
+        let cursor_params: Vec<String> = updated
+            .query_pairs()
+            .filter(|(k, _)| k == "num_parameters")
+            .map(|(_, v)| v.into_owned())
+            .collect();
+        assert_eq!(cursor_params, vec!["min:0,max:5.9B"]);
+        assert_eq!(with_max_parameters(without_param, None), without_param);
     }
 
     #[test]
@@ -1254,6 +1354,25 @@ mod tests {
         );
         assert!(auth_headers("https://evil.example/api", Some("tok")).is_empty());
         assert!(auth_headers("https://huggingface.co/api", None).is_empty());
+    }
+
+    #[test]
+    fn parses_gguf_total_parameter_count() {
+        let json = r#"[
+            {"id":"a/int-GGUF","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","gguf":{"architecture":"llama","total":3212749888},"siblings":[{"rfilename":"m-Q4_K_M.gguf"}]},
+            {"id":"a/float-GGUF","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","gguf":{"architecture":"llama","total":2100000000.5},"siblings":[{"rfilename":"m-Q4_0.gguf"}]},
+            {"id":"a/zero-GGUF","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","gguf":{"architecture":"llama","total":0},"siblings":[{"rfilename":"m-Q4_0.gguf"}]},
+            {"id":"a/none-GGUF","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","gguf":{"architecture":"llama"},"siblings":[{"rfilename":"m-Q4_0.gguf"}]},
+            {"id":"AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","gguf":{"architecture":"qwen35","total":26817024},"siblings":[{"rfilename":"model-Q4_0.gguf"}]},
+            {"id":"org/Muse-Glimmer-1.5-30B-abliterated-GGUF","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","gguf":{"architecture":"muse-glimmer","total":100000000},"siblings":[{"rfilename":"model-Q4_K_M.gguf"}]}
+        ]"#;
+        let entries = parse_catalog_json(json).expect("parses");
+        assert_eq!(entries[0].parameter_count, Some(3_212_749_888));
+        assert_eq!(entries[1].parameter_count, Some(2_100_000_000));
+        assert_eq!(entries[2].parameter_count, None);
+        assert_eq!(entries[3].parameter_count, None);
+        assert_eq!(entries[4].parameter_count, Some(35_000_000_000));
+        assert_eq!(entries[5].parameter_count, Some(30_000_000_000));
     }
 
     #[test]

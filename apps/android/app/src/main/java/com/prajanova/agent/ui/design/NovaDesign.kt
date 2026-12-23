@@ -27,6 +27,7 @@ object NovaColors {
     val surfaceContainerHigh = Color(0xFF2A2A2A)
     val outline = Color(0xFF6E6E6E)
     val destructive = Color(0xFFFF8A80)
+    val warning = Color(0xFFF5B041)
     val endCall = Color(0xFFC5362F)
     val widgetSand = Color(0xFF2B251D)
 }
