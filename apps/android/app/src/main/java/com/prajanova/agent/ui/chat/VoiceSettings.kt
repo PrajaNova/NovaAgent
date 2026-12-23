@@ -50,8 +50,6 @@ object VoiceSettings {
     ): List<VoiceModelRow> = catalog.map { spec ->
         val (title, subtitle) = when (spec.id) {
             VoiceModelId.VAD -> "Voice activity detection" to "Silero VAD · Default"
-            VoiceModelId.ASR_MOONSHINE_BASE_EN -> "Speech recognition" to "Moonshine base · Default"
-            VoiceModelId.TTS_SUPERTONIC_EN -> "English voice" to "Supertonic 3 · Default"
             VoiceModelId.KWS_EN -> "Wake word" to "Hey Nova · Optional"
         }
         VoiceModelRow(
@@ -104,12 +102,11 @@ object VoiceSettings {
         for (spec in catalog) {
             val (name, detail) = when (spec.id) {
                 VoiceModelId.VAD -> "Silero VAD" to "Voice activity detection model"
-                VoiceModelId.ASR_MOONSHINE_BASE_EN -> "Moonshine (base, en)" to "English speech recognition"
-                VoiceModelId.TTS_SUPERTONIC_EN -> "Supertonic 3" to "English text-to-speech model"
                 VoiceModelId.KWS_EN -> "sherpa-onnx KWS Zipformer (GigaSpeech)" to "Hey Nova wake-word spotting model"
             }
             add(VoiceLicenseItem(name, spec.license, detail))
         }
+        add(VoiceLicenseItem("LFM3 Omni 2B (llama.cpp)", "Liquid AI LFM licence — see huggingface.co/LiquidAI/LFM3-Omni-2B-GGUF", "On-device phone brain: listens, speaks and reads pictures"))
         add(VoiceLicenseItem("LFM3 1.7B (llama.cpp)", "Liquid AI LFM licence — see huggingface.co/LiquidAI/LFM3-1.7B", "On-device phone brain language model"))
         add(VoiceLicenseItem("Qwen3.5 4B (llama.cpp)", "Apache-2.0", "On-device phone brain language model"))
         add(VoiceLicenseItem("Apache Commons Compress", "Apache-2.0", "Model archive extraction"))

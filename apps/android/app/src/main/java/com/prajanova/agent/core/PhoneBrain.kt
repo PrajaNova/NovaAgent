@@ -75,6 +75,7 @@ class PhoneBrain(
         history: List<ChatTurn>,
         hosted: Boolean,
         source: FfiTurnSource?,
+        audioPath: String?,
     ): Flow<TurnEvent> = channelFlow {
 
         val events = Channel<TurnEvent>(Channel.UNLIMITED)
@@ -175,6 +176,8 @@ class PhoneBrain(
             skills = skills.skills.map { it.toFfi() },
             learns = learns,
             frontApp = frontLabel,
+            // A hosted model can't hear: it gets the transcript only.
+            audioPath = audioPath.takeIf { activeHosted == null },
         )
         val ffiHistory = history.map { it.toFfi() }
 

@@ -16,7 +16,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -32,8 +31,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import com.prajanova.agent.core.LauncherSettings
-import com.prajanova.agent.core.MAX_VOICE_SPEED
-import com.prajanova.agent.core.MIN_VOICE_SPEED
 import com.prajanova.agent.core.SettingsRepository
 import com.prajanova.agent.ui.chat.WakeToggleController
 import com.prajanova.agent.ui.design.GlassIcons
@@ -51,8 +48,6 @@ import com.prajanova.agent.voice.ListenSensitivity
 import com.prajanova.agent.voice.VoicePacing
 import com.prajanova.agent.voice.models.ModelState
 import com.prajanova.agent.voice.models.PackState
-import com.prajanova.agent.voice.tts.SupertonicVoices
-import java.util.Locale
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -77,7 +72,6 @@ internal fun VoiceSettingsScreen(
     val scope = rememberCoroutineScope()
     var voiceMenuOpen by remember { mutableStateOf(false) }
     var confirmRemovePack by remember { mutableStateOf(false) }
-    val selectedVoiceIndex = SupertonicVoices.clamp(settings.voiceSpeakerId)
 
     lateinit var wakeToggle: WakeToggleController
     val micPermLauncher = rememberLauncherForActivityResult(
@@ -169,7 +163,7 @@ internal fun VoiceSettingsScreen(
                                 color = NovaColors.onSurface,
                             )
                             Text(
-                                text = SupertonicVoices.label(selectedVoiceIndex),
+                                text = voiceLabel(settings.voiceName),
                                 style = NovaType.labelSm,
                                 color = NovaColors.onSurfaceVariant,
                             )
@@ -184,21 +178,15 @@ internal fun VoiceSettingsScreen(
                     SettingsRadioMenu(
                         expanded = voiceMenuOpen,
                         onDismiss = { voiceMenuOpen = false },
-                        options = SupertonicVoices.indices,
-                        selected = selectedVoiceIndex,
-                        label = { SupertonicVoices.label(it) },
-                        onSelect = { index -> scope.launch { repo.setVoiceSpeakerId(index) } },
+                        options = LauncherSettings.VOICES,
+                        selected = settings.voiceName,
+                        label = ::voiceLabel,
+                        onSelect = { name -> scope.launch { repo.setVoiceName(name) } },
                     )
                 }
             }
 
             SettingsCard {
-                SpeedSliderRow(
-                    speed = settings.voiceSpeed,
-                    onSave = { value -> scope.launch { repo.setVoiceSpeed(value) } },
-                )
-                NovaDivider()
-
                 val savedPacing = remember(settings.voicePacing) { VoicePacing.fromName(settings.voicePacing) }
                 StopSliderRow(
                     label = "Pause between sentences",
@@ -333,27 +321,8 @@ private fun VoicePackRow(
     }
 }
 
-@Composable
-private fun SpeedSliderRow(
-    speed: Float,
-    onSave: (Float) -> Unit,
-) {
-    var draft by remember(speed) { mutableFloatStateOf(speed) }
-    val valueText = formatSpeed(draft)
-
-    VoiceSliderRow(
-        label = "Speed",
-        valueText = valueText,
-        valueColor = NovaColors.onSurface,
-        value = draft,
-        onValueChange = { raw ->
-            draft = ((raw * 20f).roundToInt() / 20f).coerceIn(MIN_VOICE_SPEED, MAX_VOICE_SPEED)
-        },
-        onValueChangeFinished = { onSave(draft) },
-        valueRange = MIN_VOICE_SPEED..MAX_VOICE_SPEED,
-        steps = 9,
-    )
-}
+/** How a voice name shows in Settings. */
+internal fun voiceLabel(name: String): String = name.replaceFirstChar { it.uppercase() }
 
 @Composable
 private fun StopSliderRow(
@@ -440,9 +409,6 @@ private fun wakeSubtitle(state: ModelState): Pair<String, Color> = when (state) 
     is ModelState.Failed -> state.reason.ifBlank { "Download failed. Try again." } to NovaColors.destructive
     ModelState.Missing, is ModelState.Ready -> "Say Hey Nova to start talking" to NovaColors.onSurfaceVariant
 }
-
-private fun formatSpeed(speed: Float): String =
-    String.format(Locale.US, "%.2f×", speed).replace("0×", "×")
 
 private fun VoicePacing.label(): String = when (this) {
     VoicePacing.TIGHT -> "Short"

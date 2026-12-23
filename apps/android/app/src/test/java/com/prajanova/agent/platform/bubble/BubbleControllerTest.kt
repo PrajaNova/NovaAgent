@@ -22,9 +22,7 @@ import com.prajanova.agent.core.LlmOptions
 import com.prajanova.agent.ui.chat.AgentCard
 import com.prajanova.agent.ui.chat.ChatViewModel
 import com.prajanova.agent.voice.VoiceController
-import com.prajanova.agent.voice.VoiceFallback
 import com.prajanova.agent.voice.VoicePhase
-import com.prajanova.agent.voice.VoiceUiState
 import com.prajanova.agent.voice.asr.SpeechToText
 import com.prajanova.agent.voice.asr.Transcript
 import com.prajanova.agent.voice.audio.MicStream
@@ -42,6 +40,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flow
@@ -95,6 +94,7 @@ class BubbleControllerTest {
             history: List<ChatTurn>,
             hosted: Boolean,
             source: TurnSource?,
+            audioPath: String?,
         ): Flow<TurnEvent> {
             sources += source
             return engineFlow(turnId, input)
@@ -168,7 +168,7 @@ class BubbleControllerTest {
 
         chat.setBubbleActive(true)
         assertTrue(chat.currentSettings().voiceReply)
-        chat.submitFromVoice("like this video")
+        chat.submitFromVoice("like this video", null)
         runCurrent()
         assertEquals(listOf<TurnSource?>(TurnSource.BUBBLE), sources)
         assertEquals(BubbleLook.Approval, b.look.value)
@@ -213,7 +213,7 @@ class BubbleControllerTest {
         }
 
         chat.setBubbleActive(true)
-        chat.submitFromVoice("turn off wifi")
+        chat.submitFromVoice("turn off wifi", null)
         runCurrent()
         assertEquals(BubbleLook.Approval, b.look.value)
 
@@ -236,7 +236,7 @@ class BubbleControllerTest {
                 emit(TurnEvent.Done)
             }
         }
-        chat.submitFromVoice("scroll down")
+        chat.submitFromVoice("scroll down", null)
         runCurrent()
         assertEquals(BubbleLook.Working, b.look.value)
         b.onBubbleTap()
@@ -261,7 +261,7 @@ class BubbleControllerTest {
         engineFlow = { _, _ -> flow { emit(TurnEvent.Done) } }
         chat.setBubbleActive(false)
         assertFalse(chat.currentSettings().voiceReply)
-        chat.submitFromVoice("hello")
+        chat.submitFromVoice("hello", null)
         runCurrent()
         assertEquals(listOf<TurnSource?>(TurnSource.VOICE), sources)
         chat.setBubbleActive(true)
@@ -294,7 +294,7 @@ class BubbleControllerTest {
         }
 
         chat.setBubbleActive(true)
-        chat.submitFromVoice("scroll down")
+        chat.submitFromVoice("scroll down", null)
         runCurrent()
         assertEquals(BubbleLook.Working, b.look.value)
 
@@ -338,17 +338,6 @@ class BubbleControllerTest {
             override val aecActive = false
             override fun frames() = MutableStateFlow(FloatArray(0))
         }
-        val fallback = object : VoiceFallback {
-            override val state = MutableStateFlow(VoiceUiState())
-            override fun startListening(onPartial: (String) -> Unit, onResult: (String) -> Unit, onError: (String) -> Unit) {}
-            override fun stopListening() {}
-            override fun speak(text: String, onDone: (String?) -> Unit) {
-                spoken += text
-                onDone(null)
-            }
-            override fun stopSpeaking() {}
-            override fun shutdown() {}
-        }
         val voice = VoiceController(
             models = store,
             scope = backgroundScope,
@@ -359,15 +348,14 @@ class BubbleControllerTest {
                     override fun reset() {}
                 }
             },
-            sttFactory = { _ ->
+            sttFactory = {
                 object : SpeechToText {
                     override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript("", "en")
                 }
             },
-            ttsFactory = { _, _, _ -> tts },
+            ttsFactory = { _ -> tts },
             audioSinkFactory = { sink },
             micFactory = { _, _ -> mic },
-            fallback = fallback,
             hasMicPermission = { true },
             requestMicPermission = {},
             uptimeMs = { now },
@@ -400,7 +388,7 @@ class BubbleControllerTest {
                 emit(TurnEvent.Done)
             }
         }
-        chat.submitFromVoice("text mom")
+        chat.submitFromVoice("text mom", null)
         runCurrent()
         assertEquals(listOf(BubbleController.PICK_IN_APP_SPEECH), spoken)
         val chooseCard = (chat.state.value.card as AgentCard.Stream).toolCard
@@ -424,7 +412,7 @@ class BubbleControllerTest {
                 emit(TurnEvent.Done)
             }
         }
-        chat.submitFromVoice("text mom again")
+        chat.submitFromVoice("text mom again", null)
         runCurrent()
         assertEquals(listOf(BubbleController.PICK_IN_APP_SPEECH, BubbleController.PICK_IN_APP_SPEECH), spoken)
         val permCard = (chat.state.value.card as AgentCard.Stream).toolCard
@@ -476,9 +464,12 @@ class BubbleControllerTest {
         val spoken = ArrayList<String>()
         var listenCalls = 0
         val store = object : VoiceModelStore {
-            private val m = VoiceModelId.entries.associateWith { MutableStateFlow<ModelState>(ModelState.Missing) }
+            // The bubble checks the pack through isVoicePackReady; the store only lets listening start.
+            private val m = VoiceModelId.entries.associateWith { id ->
+                MutableStateFlow<ModelState>(if (id == VoiceModelId.VAD) ModelState.Ready(File("vad")) else ModelState.Missing)
+            }
             override fun state(id: VoiceModelId): StateFlow<ModelState> = m.getValue(id)
-            override suspend fun ready(id: VoiceModelId): File? = null
+            override suspend fun ready(id: VoiceModelId): File? = (m.getValue(id).value as? ModelState.Ready)?.dir
         }
         val tts = object : TtsEngine {
             override val sampleRate = 24000
@@ -499,29 +490,15 @@ class BubbleControllerTest {
             override val aecActive = false
             override fun frames() = MutableStateFlow(FloatArray(0))
         }
-        val fallback = object : VoiceFallback {
-            override val state = MutableStateFlow(VoiceUiState())
-            override fun startListening(onPartial: (String) -> Unit, onResult: (String) -> Unit, onError: (String) -> Unit) {
-                listenCalls++
-            }
-            override fun stopListening() {}
-            override fun speak(text: String, onDone: (String?) -> Unit) {
-                spoken += text
-                onDone(null)
-            }
-            override fun stopSpeaking() {}
-            override fun shutdown() {}
-        }
         val voice = VoiceController(
             models = store,
             scope = backgroundScope,
             initialHost = null,
             vadFactory = { object : VadEngine { override fun accept(samples: FloatArray) = false; override fun reset() {} } },
-            sttFactory = { _ -> object : SpeechToText { override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript("", "en") } },
-            ttsFactory = { _, _, _ -> tts },
+            sttFactory = { object : SpeechToText { override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript("", "en") } },
+            ttsFactory = { _ -> tts },
             audioSinkFactory = { sink },
-            micFactory = { _, _ -> mic },
-            fallback = fallback,
+            micFactory = { _, _ -> listenCalls++; mic },
             hasMicPermission = { true },
             requestMicPermission = {},
             uptimeMs = { now },
@@ -542,7 +519,7 @@ class BubbleControllerTest {
 
         b.onBubbleTap()
         runCurrent()
-        assertEquals(listOf(BubbleController.PACK_MISSING_SPEECH), spoken)
+        assertEquals(PACK_NOTICE_SENTENCES, spoken)
         assertEquals(1, listenCalls)
 
         // Stop listening so the next tap starts a fresh turn without repeating the notice.
@@ -550,7 +527,7 @@ class BubbleControllerTest {
         runCurrent()
         b.onBubbleTap()
         runCurrent()
-        assertEquals(listOf(BubbleController.PACK_MISSING_SPEECH), spoken)
+        assertEquals(PACK_NOTICE_SENTENCES, spoken)
         assertEquals(2, listenCalls)
 
         // After detach, a new session speaks the notice once again and carries on listening.
@@ -558,41 +535,51 @@ class BubbleControllerTest {
         runCurrent()
         b.onBubbleTap()
         runCurrent()
-        assertEquals(listOf(BubbleController.PACK_MISSING_SPEECH, BubbleController.PACK_MISSING_SPEECH), spoken)
+        assertEquals(PACK_NOTICE_SENTENCES + PACK_NOTICE_SENTENCES, spoken)
         assertEquals(3, listenCalls)
     }
 
+    /**
+     * A voice whose mic plays one utterance each time [onStartListen]'s callback is called with its text: the
+     * VAD hears speech then silence, and the transcript is that text.
+     */
     private fun TestScope.testVoice(
         onStartListen: ((onResult: (String) -> Unit) -> Unit)? = null,
     ): VoiceController {
         val store = object : VoiceModelStore {
-            private val m = VoiceModelId.entries.associateWith { MutableStateFlow<ModelState>(ModelState.Missing) }
+            private val m = VoiceModelId.entries.associateWith { id ->
+                MutableStateFlow<ModelState>(if (id == VoiceModelId.VAD) ModelState.Ready(File("vad")) else ModelState.Missing)
+            }
             override fun state(id: VoiceModelId): StateFlow<ModelState> = m.getValue(id)
-            override suspend fun ready(id: VoiceModelId): File? = null
+            override suspend fun ready(id: VoiceModelId): File? = (m.getValue(id).value as? ModelState.Ready)?.dir
         }
-        val fallback = object : VoiceFallback {
-            override val state = MutableStateFlow(VoiceUiState())
-            override fun startListening(onPartial: (String) -> Unit, onResult: (String) -> Unit, onError: (String) -> Unit) {
-                state.value = state.value.copy(listening = true)
-                onStartListen?.invoke(onResult)
+        var heard = ""
+        val mic = object : MicStream {
+            override val aecActive = false
+            override fun frames(): Flow<FloatArray> = flow {
+                val ch = Channel<FloatArray>(Channel.UNLIMITED)
+                onStartListen?.invoke { text ->
+                    heard = text
+                    repeat(4) { ch.trySend(FloatArray(512) { 0.5f }) }
+                    repeat(50) { ch.trySend(FloatArray(512)) }
+                }
+                for (frame in ch) emit(frame)
             }
-            override fun stopListening() {
-                state.value = state.value.copy(listening = false)
-            }
-            override fun speak(text: String, onDone: (String?) -> Unit) { onDone(null) }
-            override fun stopSpeaking() {}
-            override fun shutdown() {}
         }
         return VoiceController(
             models = store,
             scope = backgroundScope,
             initialHost = null,
-            vadFactory = { object : VadEngine { override fun accept(samples: FloatArray) = false; override fun reset() {} } },
-            sttFactory = { _ -> object : SpeechToText { override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript("", "en") } },
-            ttsFactory = { _, _, _ -> error("tts not used") },
+            vadFactory = {
+                object : VadEngine {
+                    override fun accept(samples: FloatArray) = samples.isNotEmpty() && samples[0] > 0.1f
+                    override fun reset() {}
+                }
+            },
+            sttFactory = { object : SpeechToText { override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript(heard, "en") } },
+            ttsFactory = { _ -> error("tts not used") },
             audioSinkFactory = { error("sink not used") },
-            micFactory = { _, _ -> object : MicStream { override val aecActive = false; override fun frames() = MutableStateFlow(FloatArray(0)) } },
-            fallback = fallback,
+            micFactory = { _, _ -> mic },
             hasMicPermission = { true },
             requestMicPermission = {},
             uptimeMs = { now },
@@ -805,33 +792,22 @@ class BubbleControllerTest {
         var listenCalls = 0
         var begins = 0
         val store = object : VoiceModelStore {
-            private val m = VoiceModelId.entries.associateWith { MutableStateFlow<ModelState>(ModelState.Missing) }
+            // The bubble checks the pack through isVoicePackReady; the store only lets listening start.
+            private val m = VoiceModelId.entries.associateWith { id ->
+                MutableStateFlow<ModelState>(if (id == VoiceModelId.VAD) ModelState.Ready(File("vad")) else ModelState.Missing)
+            }
             override fun state(id: VoiceModelId): StateFlow<ModelState> = m.getValue(id)
-            override suspend fun ready(id: VoiceModelId): File? = null
-        }
-        val fallback = object : VoiceFallback {
-            override val state = MutableStateFlow(VoiceUiState())
-            override fun startListening(onPartial: (String) -> Unit, onResult: (String) -> Unit, onError: (String) -> Unit) {
-                listenCalls++
-            }
-            override fun stopListening() {}
-            override fun speak(text: String, onDone: (String?) -> Unit) {
-                spoken += text
-                onDone(null)
-            }
-            override fun stopSpeaking() {}
-            override fun shutdown() {}
+            override suspend fun ready(id: VoiceModelId): File? = (m.getValue(id).value as? ModelState.Ready)?.dir
         }
         val voice = VoiceController(
             models = store,
             scope = backgroundScope,
             initialHost = null,
             vadFactory = { object : VadEngine { override fun accept(samples: FloatArray) = false; override fun reset() {} } },
-            sttFactory = { _ -> object : SpeechToText { override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript("", "en") } },
-            ttsFactory = { _, _, _ -> error("tts not used") },
-            audioSinkFactory = { error("sink not used") },
-            micFactory = { _, _ -> object : MicStream { override val aecActive = false; override fun frames() = MutableStateFlow(FloatArray(0)) } },
-            fallback = fallback,
+            sttFactory = { object : SpeechToText { override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript("", "en") } },
+            ttsFactory = { _ -> RecordingTts(spoken) },
+            audioSinkFactory = { SilentSink() },
+            micFactory = { _, _ -> listenCalls++; object : MicStream { override val aecActive = false; override fun frames() = MutableStateFlow(FloatArray(0)) } },
             hasMicPermission = { true },
             requestMicPermission = {},
             uptimeMs = { now },
@@ -876,33 +852,22 @@ class BubbleControllerTest {
         var listenCalls = 0
         var begins = 0
         val store = object : VoiceModelStore {
-            private val m = VoiceModelId.entries.associateWith { MutableStateFlow<ModelState>(ModelState.Missing) }
+            // The bubble checks the pack through isVoicePackReady; the store only lets listening start.
+            private val m = VoiceModelId.entries.associateWith { id ->
+                MutableStateFlow<ModelState>(if (id == VoiceModelId.VAD) ModelState.Ready(File("vad")) else ModelState.Missing)
+            }
             override fun state(id: VoiceModelId): StateFlow<ModelState> = m.getValue(id)
-            override suspend fun ready(id: VoiceModelId): File? = null
-        }
-        val fallback = object : VoiceFallback {
-            override val state = MutableStateFlow(VoiceUiState())
-            override fun startListening(onPartial: (String) -> Unit, onResult: (String) -> Unit, onError: (String) -> Unit) {
-                listenCalls++
-            }
-            override fun stopListening() {}
-            override fun speak(text: String, onDone: (String?) -> Unit) {
-                spoken += text
-                onDone(null)
-            }
-            override fun stopSpeaking() {}
-            override fun shutdown() {}
+            override suspend fun ready(id: VoiceModelId): File? = (m.getValue(id).value as? ModelState.Ready)?.dir
         }
         val voice = VoiceController(
             models = store,
             scope = backgroundScope,
             initialHost = null,
             vadFactory = { object : VadEngine { override fun accept(samples: FloatArray) = false; override fun reset() {} } },
-            sttFactory = { _ -> object : SpeechToText { override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript("", "en") } },
-            ttsFactory = { _, _, _ -> error("tts not used") },
-            audioSinkFactory = { error("sink not used") },
-            micFactory = { _, _ -> object : MicStream { override val aecActive = false; override fun frames() = MutableStateFlow(FloatArray(0)) } },
-            fallback = fallback,
+            sttFactory = { object : SpeechToText { override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript("", "en") } },
+            ttsFactory = { _ -> RecordingTts(spoken) },
+            audioSinkFactory = { SilentSink() },
+            micFactory = { _, _ -> listenCalls++; object : MicStream { override val aecActive = false; override fun frames() = MutableStateFlow(FloatArray(0)) } },
             hasMicPermission = { true },
             requestMicPermission = {},
             uptimeMs = { now },
@@ -928,7 +893,7 @@ class BubbleControllerTest {
         b.onBubbleTap()
         runCurrent()
         assertEquals(1, begins)
-        assertEquals(listOf(BubbleController.PACK_MISSING_SPEECH), spoken)
+        assertEquals(PACK_NOTICE_SENTENCES, spoken)
         assertEquals(1, listenCalls)
     }
 
@@ -1051,4 +1016,26 @@ class BubbleControllerTest {
         b.detach(); runCurrent()
         assertEquals(1, ends)
     }
+}
+
+/** [BubbleController.PACK_MISSING_SPEECH] as the voice speaks it, one sentence at a time. */
+private val PACK_NOTICE_SENTENCES = listOf("Voice needs a download.", "Open NovaAgent to set it up.")
+
+/** A voice that records each sentence it is asked to speak. */
+private class RecordingTts(private val spoken: MutableList<String>) : TtsEngine {
+    override val sampleRate = 24000
+    override suspend fun synth(text: String, onChunk: (FloatArray) -> Boolean) {
+        spoken += text
+        onChunk(FloatArray(240) { 0.1f })
+    }
+}
+
+/** An audio sink that plays nothing. */
+private class SilentSink : AudioSink {
+    override fun begin() = 1
+    override fun write(epoch: Int, samples: FloatArray, sampleRate: Int) {}
+    override fun drain(epoch: Int) {}
+    override fun stop() {}
+    override fun stop(epoch: Int) {}
+    override fun release() {}
 }

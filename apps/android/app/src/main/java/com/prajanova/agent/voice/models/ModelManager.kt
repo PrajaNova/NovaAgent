@@ -121,8 +121,7 @@ class ModelManager(
     private val initDone = CompletableDeferred<Unit>()
 
     private val packIds: List<VoiceModelId> =
-        listOf(VoiceModelId.VAD, VoiceModelId.ASR_MOONSHINE_BASE_EN, VoiceModelId.TTS_SUPERTONIC_EN)
-            .filter { it in catalog }
+        VoiceModels.pack.filter { it in catalog }
 
     init {
         if (requireHttps) {

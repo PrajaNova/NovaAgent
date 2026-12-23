@@ -610,7 +610,7 @@ object AppGraph {
         synchronized(slotLock) { bubbleConvOn = false }
         voiceControllerFactory?.takeIf { it.isInitialized() }?.value?.shutdown()
         voiceControllerFactory = lazy {
-            VoiceController(app, modelManager, scope, onListeningStarted = ::warmPhoneBrain).also { vc ->
+            VoiceController(app, modelManager, scope, slot = modelSlot, onListeningStarted = ::warmPhoneBrain).also { vc ->
                 voiceBubbleConvJob?.cancel()
                 voiceBubbleConvJob = scope.launch {
                     vc.bubbleConversation.collect(::onBubbleConversationChanged)

@@ -15,8 +15,6 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
-const val MIN_VOICE_SPEED = 0.8f
-const val MAX_VOICE_SPEED = 1.3f
 
 /**
  * Keys of removed settings (agy brain, cloud agent, its allow-list, cloud provider and its on/off):
@@ -41,9 +39,7 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
         val backgroundUri = stringPreferencesKey("background_uri")
         val voiceReply = booleanPreferencesKey("voice_reply")
         val voiceHandsFree = booleanPreferencesKey("voice_hands_free")
-        // Not "voice_speaker_id": that held Kokoro speaker numbers, which mean nothing for Pocket.
-        val voiceSpeakerId = intPreferencesKey("voice_pocket_speaker_id")
-        val voiceSpeed = floatPreferencesKey("voice_speed")
+        val voiceName = stringPreferencesKey("voice_name")
         val voicePacing = stringPreferencesKey("voice_pacing")
         val voiceListenSensitivity = stringPreferencesKey("voice_listen_sensitivity")
         val voiceNoiseReduction = booleanPreferencesKey("voice_noise_reduction")
@@ -76,8 +72,7 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
             backgroundUri = p[Keys.backgroundUri],
             voiceReply = p[Keys.voiceReply] ?: true,
             voiceHandsFree = p[Keys.voiceHandsFree] ?: false,
-            voiceSpeakerId = (p[Keys.voiceSpeakerId] ?: 0).coerceAtLeast(0),
-            voiceSpeed = (p[Keys.voiceSpeed] ?: 1.0f).coerceIn(MIN_VOICE_SPEED, MAX_VOICE_SPEED),
+            voiceName = p[Keys.voiceName]?.takeIf { it in LauncherSettings.VOICES } ?: LauncherSettings.DEFAULT_VOICE,
             voicePacing = p[Keys.voicePacing] ?: "NATURAL",
             voiceListenSensitivity = p[Keys.voiceListenSensitivity] ?: "NORMAL",
             voiceNoiseReduction = p[Keys.voiceNoiseReduction] ?: true,
@@ -115,9 +110,9 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
     suspend fun setFontScale(scale: FontScale) { edit { it[Keys.fontScale] = scale.name } }
     suspend fun setVoiceReply(enabled: Boolean) { edit { it[Keys.voiceReply] = enabled } }
     suspend fun setVoiceHandsFree(enabled: Boolean) { edit { it[Keys.voiceHandsFree] = enabled } }
-    suspend fun setVoiceSpeakerId(id: Int) { edit { it[Keys.voiceSpeakerId] = id.coerceAtLeast(0) } }
-    suspend fun setVoiceSpeed(speed: Float) {
-        edit { it[Keys.voiceSpeed] = speed.coerceIn(MIN_VOICE_SPEED, MAX_VOICE_SPEED) }
+    /** Ignored unless [name] is one of [LauncherSettings.VOICES]. */
+    suspend fun setVoiceName(name: String) {
+        if (name in LauncherSettings.VOICES) edit { it[Keys.voiceName] = name }
     }
     suspend fun setVoicePacing(pacing: VoicePacing) { edit { it[Keys.voicePacing] = pacing.name } }
     suspend fun setVoiceListenSensitivity(s: ListenSensitivity) { edit { it[Keys.voiceListenSensitivity] = s.name } }

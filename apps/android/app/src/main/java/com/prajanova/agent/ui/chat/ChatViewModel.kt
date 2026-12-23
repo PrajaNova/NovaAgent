@@ -25,6 +25,7 @@ import com.prajanova.agent.voice.VoiceChatHost
 import com.prajanova.agent.voice.permissionClockMs
 import java.time.LocalDateTime
 import java.util.UUID
+import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -45,6 +46,7 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import com.prajanova.agent.core.ChatEntity
 import uniffi.nova_ffi.ReplyStats
@@ -199,12 +201,13 @@ class ChatViewModel(
     }
 
     /** Submits a transcribed voice prompt directly on home and returns its turn ID (or null if blank). */
-    override fun submitFromVoice(text: String): Long? = submitHome(text, fromVoice = true)
+    override fun submitFromVoice(text: String, audioPath: String?): Long? =
+        submitHome(text, fromVoice = true, audioPath = audioPath)
 
     /** Submits a transcribed voice prompt directly on home and returns its turn ID (or null if blank). */
-    fun submitVoice(text: String): Long? = submitFromVoice(text)
+    fun submitVoice(text: String): Long? = submitFromVoice(text, null)
 
-    private fun submitHome(raw: String, fromVoice: Boolean): Long? {
+    private fun submitHome(raw: String, fromVoice: Boolean, audioPath: String? = null): Long? {
         val attachment = local.value.attachment
         val isNew = attachment != null && local.value.attachmentIsNew
         val text = raw.trim().ifEmpty { if (isNew) CoreHolder.promptsAttachmentDefaultAsk() else return null }
@@ -241,6 +244,7 @@ class ChatViewModel(
                 fromVoice -> TurnSource.VOICE
                 else -> TurnSource.BRAIN
             },
+            audioPath = audioPath,
         )
         return turnId
     }
@@ -382,6 +386,8 @@ class ChatViewModel(
         input: String,
         history: List<ChatTurn>,
         source: TurnSource? = null,
+        /** The voice recording [input] was transcribed from; deleted when the turn ends. */
+        audioPath: String? = null,
     ) {
         markdown.clearMarkdownState(turnId)
         engineTurns += turnId
@@ -390,12 +396,16 @@ class ChatViewModel(
             try {
                 switchJob?.join()
                 val from = attachmentTurns[turnId]
-                val events = if (from == null) engine.run(turnId, input, history, hosted = hosted, source = source)
-                else engine.runAttachment(turnId, input, historyAbout(from.attachment, turnId), from.attachment, from.isNew)
+                val events = if (from == null) {
+                    engine.run(turnId, input, history, hosted = hosted, source = source, audioPath = audioPath)
+                } else {
+                    engine.runAttachment(turnId, input, historyAbout(from.attachment, turnId), from.attachment, from.isNew)
+                }
                 events.collect { ev ->
                     onTurnEvent(turnId, input, ev)
                 }
             } finally {
+                audioPath?.let { path -> withContext(NonCancellable + io) { File(path).delete() } }
                 // Not if a retry already replaced this turn's job.
                 val current = turnJobs[turnId]
                 if (current == null || current === coroutineContext[Job]) {

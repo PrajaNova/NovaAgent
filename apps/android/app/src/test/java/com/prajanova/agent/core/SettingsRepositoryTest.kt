@@ -148,8 +148,7 @@ class SettingsRepositoryTest {
         repo.setFontScale(FontScale.LARGE)
         repo.setVoiceReply(false)
         repo.setVoiceHandsFree(true)
-        repo.setVoiceSpeakerId(3)
-        repo.setVoiceSpeed(1.2f)
+        repo.setVoiceName("male")
         repo.setTalkHintShown(true)
         assertEquals(
             LauncherSettings(
@@ -157,8 +156,7 @@ class SettingsRepositoryTest {
                 fontScale = FontScale.LARGE,
                 voiceReply = false,
                 voiceHandsFree = true,
-                voiceSpeakerId = 3,
-                voiceSpeed = 1.2f,
+                voiceName = "male",
                 talkHintShown = true,
             ),
             repo.settings.first(),
@@ -182,13 +180,14 @@ class SettingsRepositoryTest {
         assertEquals(VoicePacing.NATURAL, VoicePacing.fromName("gone"))
     }
 
-    @Test fun voiceSpeedClampsToAllowedRangeAndSpeakerNonNegative() = runTest {
-        repo.setVoiceSpeed(0.5f)
-        assertEquals(0.8f, repo.settings.first().voiceSpeed, 0.001f)
-        repo.setVoiceSpeed(2.0f)
-        assertEquals(1.3f, repo.settings.first().voiceSpeed, 0.001f)
-        repo.setVoiceSpeakerId(-5)
-        assertEquals(0, repo.settings.first().voiceSpeakerId)
+    @Test fun voiceIsFemaleByDefaultAndOnlyKnownVoicesAreSaved() = runTest {
+        assertEquals("female", repo.settings.first().voiceName)
+        repo.setVoiceName("male")
+        assertEquals("male", repo.settings.first().voiceName)
+        repo.setVoiceName("robot")
+        assertEquals("male", repo.settings.first().voiceName)
+        store.edit { it[stringPreferencesKey("voice_name")] = "gone" }
+        assertEquals("female", repo.settings.first().voiceName)
     }
 
     @Test fun oldAgyAndCloudValuesAreIgnored() = runTest {

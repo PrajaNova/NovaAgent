@@ -66,8 +66,6 @@ class VoiceSettingsTest {
 
         assertFalse(rows.any { it.title.contains("Light English", ignoreCase = true) })
         assertTrue(rows.any { it.id == VoiceModelId.VAD })
-        assertTrue(rows.any { it.id == VoiceModelId.ASR_MOONSHINE_BASE_EN })
-        assertTrue(rows.any { it.id == VoiceModelId.TTS_SUPERTONIC_EN })
         val kws = rows.firstOrNull { it.id == VoiceModelId.KWS_EN }
         assertTrue(kws != null && !kws.isDefault)
         assertTrue(rows.all { it.sizeLabel.isNotBlank() })
@@ -76,7 +74,7 @@ class VoiceSettingsTest {
     @Test
     fun rowActionTriggersDownloadDeleteAndDefaults() = runTest {
         val actions = FakeModelActions()
-        val id = VoiceModelId.ASR_MOONSHINE_BASE_EN
+        val id = VoiceModelId.VAD
 
         assertEquals(ModelAction.DOWNLOAD, VoiceSettings.actionFor(ModelState.Missing))
         assertEquals(ModelAction.CANCEL, VoiceSettings.actionFor(ModelState.Downloading(50, 100)))
@@ -101,26 +99,24 @@ class VoiceSettingsTest {
         val defaults = repo.settings.first()
         assertTrue(defaults.voiceReply)
         assertFalse(defaults.voiceHandsFree)
-        assertEquals(0, defaults.voiceSpeakerId)
-        assertEquals(1.0f, defaults.voiceSpeed, 0.001f)
+        assertEquals("female", defaults.voiceName)
 
         repo.setVoiceReply(false)
         repo.setVoiceHandsFree(true)
-        repo.setVoiceSpeakerId(3)
-        repo.setVoiceSpeed(1.15f)
+        repo.setVoiceName("male")
 
         val updated = repo.settings.first()
         assertFalse(updated.voiceReply)
         assertTrue(updated.voiceHandsFree)
-        assertEquals(3, updated.voiceSpeakerId)
-        assertEquals(1.15f, updated.voiceSpeed, 0.001f)
+        assertEquals("male", updated.voiceName)
     }
 
     @Test
     fun licensesAreValid() {
         val licenses = VoiceSettings.licenses(VoiceModels.all)
-        assertTrue(licenses.any { it.name.contains("Moonshine", ignoreCase = true) && it.license == "MIT" })
-        assertTrue(licenses.any { it.name.contains("Supertonic", ignoreCase = true) && it.license == "OpenRAIL-M" })
+        assertTrue(licenses.any { it.name.contains("Silero", ignoreCase = true) && it.license == "MIT" })
+        assertTrue(licenses.any { it.name.contains("LFM3 Omni", ignoreCase = true) })
+        assertFalse(licenses.any { it.name.contains("Moonshine", ignoreCase = true) || it.name.contains("Supertonic", ignoreCase = true) })
         assertTrue(licenses.any { it.name.contains("KWS", ignoreCase = true) && it.license == "Apache-2.0" })
         assertTrue(licenses.any { it.name.contains("sherpa-onnx", ignoreCase = true) && it.license == "Apache-2.0" })
         assertFalse(licenses.any { it.name.contains("MediaPipe", ignoreCase = true) })

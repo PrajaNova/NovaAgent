@@ -17,10 +17,8 @@ import com.prajanova.agent.core.SettingsRepository
 import com.prajanova.agent.voice.VisibleVoiceCard
 import com.prajanova.agent.voice.VoiceChatHost
 import com.prajanova.agent.voice.VoiceController
-import com.prajanova.agent.voice.VoiceFallback
 import com.prajanova.agent.voice.models.VoiceModelStore
 import com.prajanova.agent.voice.VoicePhase
-import com.prajanova.agent.voice.VoiceUiState
 import com.prajanova.agent.voice.asr.SpeechToText
 import com.prajanova.agent.voice.asr.Transcript
 import com.prajanova.agent.voice.audio.MicStream
@@ -88,6 +86,18 @@ class ChatViewModelVoiceTest {
     private class FakeEngine(private val router: FakeRouter) : TurnEngine {
         val scripts = mutableMapOf<String, Channel<TurnEvent>>()
         fun script(input: String) = Channel<TurnEvent>(Channel.UNLIMITED).also { scripts[input] = it }
+        val audioPaths = mutableListOf<String?>()
+        override fun run(
+            turnId: Long,
+            input: String,
+            history: List<ChatTurn>,
+            hosted: Boolean,
+            source: uniffi.nova_ffi.TurnSource?,
+            audioPath: String?,
+        ): Flow<TurnEvent> {
+            audioPaths += audioPath
+            return run(turnId, input, history)
+        }
         override fun run(turnId: Long, input: String, history: List<ChatTurn>): Flow<TurnEvent> = channelFlow {
             val s = scripts[input]
             if (s != null) {
@@ -195,14 +205,6 @@ class ChatViewModelVoiceTest {
             override fun stop(epoch: Int) {}
             override fun release() {}
         }
-        val fallback = object : VoiceFallback {
-            override val state = MutableStateFlow(VoiceUiState())
-            override fun startListening(onPartial: (String) -> Unit, onResult: (String) -> Unit, onError: (String) -> Unit) {}
-            override fun stopListening() {}
-            override fun speak(text: String, onDone: (String?) -> Unit) { onDone(null) }
-            override fun stopSpeaking() {}
-            override fun shutdown() {}
-        }
         return VoiceController(
             models = store,
             scope = backgroundScope,
@@ -213,15 +215,14 @@ class ChatViewModelVoiceTest {
                     override fun reset() {}
                 }
             },
-            sttFactory = { _ ->
+            sttFactory = {
                 object : SpeechToText {
                     override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript(transcript(), "en")
                 }
             },
-            ttsFactory = { _, _, _ -> tts },
+            ttsFactory = { _ -> tts },
             audioSinkFactory = { sink },
             micFactory = { _, _ -> mic },
-            fallback = fallback,
             hasMicPermission = { true },
             requestMicPermission = {},
             uptimeMs = { testScheduler.currentTime },
@@ -230,6 +231,26 @@ class ChatViewModelVoiceTest {
             vadDispatcher = dispatcher,
             clockMs = { testScheduler.currentTime },
         )
+    }
+
+    @Test
+    fun voiceTurnPassesAudioPath() = runTest(dispatcher) {
+        val vm = vm()
+        val wav = File(tempDir, "voice-1.wav").apply { writeBytes(ByteArray(44)) }
+        val turn = engine.script("set a timer")
+
+        vm.submitFromVoice("set a timer", wav.path); runCurrent()
+        assertEquals(listOf<String?>(wav.path), engine.audioPaths)
+        assertTrue("the recording is kept while the turn runs", wav.exists())
+
+        turn.send(TurnEvent.TextDelta("Timer set."))
+        turn.send(TurnEvent.Done)
+        runCurrent()
+        assertFalse("the recording is deleted when the turn ends", wav.exists())
+
+        vm.onQueryChange("hi")
+        vm.onSubmit(); runCurrent()
+        assertEquals(listOf<String?>(wav.path, null), engine.audioPaths)
     }
 
     @Test
@@ -284,7 +305,7 @@ class ChatViewModelVoiceTest {
         val spoken = mutableListOf<String>()
         val vc = wireVoice(vm, { "yes" }, spoken, mic)
 
-        vm.submitFromVoice("mid change"); runCurrent()
+        vm.submitFromVoice("mid change", null); runCurrent()
         executor.nextPrepare = { calls ->
             val desc = if (calls.single().args["id"] == "1") "Delete note #1" else "Delete note #2"
             listOf(PreparedStep.Ready(desc) { "Deleted $desc" })
@@ -448,7 +469,7 @@ class ChatViewModelVoiceTest {
         val spoken = mutableListOf<String>()
         val vc = wireVoice(vm, { "yes" }, spoken, mic)
 
-        vm.submitFromVoice("agent tools"); runCurrent()
+        vm.submitFromVoice("agent tools", null); runCurrent()
 
         for (tool in listOf("phone_call", "message", "delete_note")) {
             executor.nextPrepare = {
