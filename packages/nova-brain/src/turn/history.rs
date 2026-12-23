@@ -15,9 +15,13 @@ use super::{
 
 pub(super) fn refit_turns(ctx: &TurnCtx<'_>, state: &mut TurnState) {
     let prev_turns = std::mem::take(&mut state.turns);
-    state.turns = fit(prev_turns, ctx.window, ctx.config.max_tokens, |h| {
-        build_request(ctx, state, h)
-    })
+    state.turns = fit(
+        prev_turns,
+        ctx.window,
+        ctx.config.max_tokens,
+        &state.inserted,
+        |h| build_request(ctx, state, h),
+    )
     .unwrap_or_default();
 }
 
@@ -79,6 +83,7 @@ pub(super) fn fit<F>(
     turns: Vec<LlmTurn>,
     window: i32,
     max_tokens: i32,
+    inserted: &[Vec<LlmTurn>],
     make_request: F,
 ) -> Option<Vec<LlmTurn>>
 where
@@ -87,13 +92,32 @@ where
     let fits = |h: &[LlmTurn]| estimated_prompt_tokens(&make_request(h)) + max_tokens <= window;
     let mut h = turns;
     while !h.is_empty() && !fits(&h) {
-        h = clean(h.into_iter().skip(1).collect());
+        h = drop_oldest(h, inserted);
     }
     if fits(&h) {
         Some(h)
     } else {
         None
     }
+}
+
+/// Drops the oldest turn whole: its user message, the earlier exchange put back after it
+/// (`inserted`, which may hold user-role retry hints) and its reply.
+pub(super) fn drop_oldest(turns: Vec<LlmTurn>, inserted: &[Vec<LlmTurn>]) -> Vec<LlmTurn> {
+    let Some(first) = turns.first() else {
+        return turns;
+    };
+    let mut skip = 1;
+    if first.role == LlmRole::User && first.tool.is_none() {
+        let rest = &turns[1..];
+        skip += inserted
+            .iter()
+            .filter(|e| !e.is_empty() && rest.starts_with(e))
+            .map(Vec::len)
+            .max()
+            .unwrap_or(0);
+    }
+    clean(turns.into_iter().skip(skip).collect())
 }
 
 pub fn estimated_prompt_tokens(req: &LlmRequest) -> i32 {
@@ -281,7 +305,7 @@ mod tests {
         // Window fits [U(tool), M, U, M] so without dropping leading tool results, fit() would stop at turns[2].
         let with_orphan = req_with(&turns[2..]);
         let window = estimated_prompt_tokens(&with_orphan) + 10;
-        let fitted = fit(turns, window, 10, req_with).expect("fits");
+        let fitted = fit(turns, window, 10, &[], req_with).expect("fits");
         let first = fitted.first().expect("non-empty fitted history");
         assert_eq!(first.role, LlmRole::User);
         assert_eq!(first.tool, None);

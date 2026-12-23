@@ -13,14 +13,16 @@ use crate::think_filter::ThinkFilter;
 use crate::tool_call_parser::ToolCallFilter;
 
 use super::claims::{asks_for_action, asks_to_send, claims_sent, is_refusal, NOT_SENT};
-use super::history::{clean, estimated_prompt_tokens, fit, recent, refit_turns};
+use super::history::{drop_oldest, estimated_prompt_tokens, fit, recent, refit_turns};
 use super::recall::{
-    asks_to_summarize, insert_into, is_fresh, is_notifications_call, is_recall_follow_up,
-    is_whatsapp_call, is_youtube_call, recall_tools, trim_whatsapp_results, whatsapp_retry_hint,
-    Remembered,
+    asks_to_summarize, has_pair, insert_all, insert_into, is_fresh, is_notifications_call,
+    is_recall_follow_up, is_whatsapp_call, is_youtube_call, recall_tools, trim_whatsapp_results,
+    whatsapp_retry_hint, Remembered, MAX_LOGGED_EXCHANGES,
 };
 use super::taint::{is_history_tainted, sanitize_markup};
-use super::tools::{fallback_tools, handle_tool_call, join_tool_names, parse_and_trace_call};
+use super::tools::{
+    add_offered_tools, fallback_tools, handle_tool_call, join_tool_names, parse_and_trace_call,
+};
 use super::{
     found_tool_retry_hint, GenOutput, Known, TurnBrain, TurnConfig, TurnCtx, TurnState, COULDNT,
     CUT_SHORT, DOWNLOAD_MESSAGE, GENERATION_FAILED, HISTORY_TURNS, LOADING, LOAD_FAILED,
@@ -33,6 +35,7 @@ impl TurnBrain {
     pub fn new() -> Self {
         Self {
             recall: Mutex::new(None),
+            exchanges: Mutex::new(Vec::new()),
         }
     }
 
@@ -96,17 +99,32 @@ impl TurnBrain {
             front_app: sanitize_markup(&raw_known.front_app),
         };
         let unsummarised = raw_known.unsummarised;
-        let base_turns = recent(&unsummarised, max_turns);
+        let plain_turns = recent(&unsummarised, max_turns);
+        let logged = {
+            let all_turns = recent(&unsummarised, unsummarised.len());
+            let mut log = self.exchanges.lock().unwrap_or_else(|e| e.into_inner());
+            log.retain(|r| has_pair(&all_turns, r));
+            log.clone()
+        };
+        let base_turns = insert_all(&plain_turns, &logged);
         let stored_recall = self.recall.lock().unwrap_or_else(|e| e.into_inner()).take();
         let (kept_recall, used_recall, start_turns) = match stored_recall {
             Some(r) if !history.is_empty() && is_fresh(&r, &now) => {
-                match insert_into(&base_turns, &r) {
-                    Some(with_exchange)
+                match insert_into(&plain_turns, &r) {
+                    Some(_)
                         if is_recall_follow_up(
                             recall_tools(&r.exchange) == ["youtube"],
                             &input,
                         ) =>
                     {
+                        let mut entries = logged.clone();
+                        if !entries
+                            .iter()
+                            .any(|e| e.user_text == r.user_text && e.reply_text == r.reply_text)
+                        {
+                            entries.push(r.clone());
+                        }
+                        let with_exchange = insert_all(&plain_turns, &entries);
                         (Some(r), true, with_exchange)
                     }
                     Some(_) => (Some(r), false, base_turns),
@@ -189,6 +207,7 @@ impl TurnBrain {
             call_only_callable: false,
             exchange: Vec::new(),
             turns: Vec::new(),
+            inserted: Vec::new(),
             reply: String::new(),
             completed: Vec::new(),
             stats: Arc::new(Mutex::new(ReplyStats::default())),
@@ -214,10 +233,27 @@ impl TurnBrain {
         if state.tainted {
             state.mark_tainted(&ctx);
         }
+        state.inserted = logged.iter().map(|r| r.exchange.clone()).collect();
+        if let Some(r) = kept_recall.as_ref().filter(|_| used_recall) {
+            state.inserted.push(r.exchange.clone());
+        }
+        let mut logged_tools: Vec<&str> = Vec::new();
+        for name in start_turns.iter().filter_map(|t| t.tool.as_deref()) {
+            if !matches!(name, "search_tools" | "get_time" | "skill_read")
+                && !logged_tools.contains(&name)
+            {
+                logged_tools.push(name);
+            }
+        }
+        add_offered_tools(&ctx, &mut state, &logged_tools);
 
-        let Some(turns) = fit(start_turns, window, config.max_tokens, |h| {
-            build_request(&ctx, &state, h)
-        }) else {
+        let Some(turns) = fit(
+            start_turns,
+            window,
+            config.max_tokens,
+            &state.inserted,
+            |h| build_request(&ctx, &state, h),
+        ) else {
             if cancel.load(Ordering::Acquire) {
                 return;
             }
@@ -313,6 +349,17 @@ impl TurnBrain {
                     kept_recall
                 };
                 *self.recall.lock().unwrap_or_else(|e| e.into_inner()) = next_recall;
+                if !fake_claim && !state.completed.is_empty() && !state.exchange.is_empty() {
+                    let mut log = self.exchanges.lock().unwrap_or_else(|e| e.into_inner());
+                    log.push(Remembered {
+                        user_text: input.clone(),
+                        reply_text: state.reply.clone(),
+                        exchange: trim_whatsapp_results(state.exchange.clone()),
+                        at: now.clone(),
+                    });
+                    let over = log.len().saturating_sub(MAX_LOGGED_EXCHANGES);
+                    log.drain(..over);
+                }
             }
             if let Some(ev) = state.final_event {
                 if matches!(ev, TurnEvent::Done) {
@@ -738,10 +785,12 @@ fn handle_generation_error(ctx: &TurnCtx<'_>, state: &mut TurnState, err: LlmErr
                 return false;
             }
             state.trimmed = true;
-            let prev = std::mem::take(&mut state.turns);
-            let keep = prev.len() / 2;
-            let drop_count = prev.len() - keep;
-            state.turns = clean(prev.into_iter().skip(drop_count).collect());
+            let mut turns = std::mem::take(&mut state.turns);
+            let keep = turns.len() / 2;
+            while turns.len() > keep {
+                turns = drop_oldest(turns, &state.inserted);
+            }
+            state.turns = turns;
             true
         }
         LlmError::ToolCallParse { .. } | LlmError::NoVision => {

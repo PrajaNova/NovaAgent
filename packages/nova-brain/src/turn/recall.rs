@@ -9,6 +9,8 @@ use super::taint::sanitize_markup;
 use super::WHATSAPP_FOLLOW_UP_RETRY_HINT;
 
 pub(super) const RECALL_MINUTES: i64 = 10;
+/// Most tool turns the exchange log keeps (newest win).
+pub(super) const MAX_LOGGED_EXCHANGES: usize = 12;
 pub(super) const RECALL_SCAN_TURNS: usize = 6;
 pub(crate) const RECALL_TOOLS: [&str; 3] = ["whatsapp", "youtube", "notifications"];
 
@@ -163,6 +165,49 @@ pub(super) fn insert_into(history: &[LlmTurn], r: &Remembered) -> Option<Vec<Llm
     out.extend_from_slice(&r.exchange);
     out.extend_from_slice(&history[idx + 1..]);
     Some(out)
+}
+
+fn is_pair_at(history: &[LlmTurn], i: usize, user: &str, reply: &str) -> bool {
+    i + 1 < history.len()
+        && history[i].role == LlmRole::User
+        && history[i].tool.is_none()
+        && history[i].text == user
+        && history[i + 1].role == LlmRole::Model
+        && history[i + 1].tool.is_none()
+        && history[i + 1].text == reply
+}
+
+/// Whether `r`'s user message is immediately followed by its reply anywhere in `history`.
+pub(super) fn has_pair(history: &[LlmTurn], r: &Remembered) -> bool {
+    let user = sanitize_markup(&r.user_text);
+    let reply = sanitize_markup(&r.reply_text);
+    (0..history.len()).any(|i| is_pair_at(history, i, &user, &reply))
+}
+
+/// Puts each logged exchange right after its user message, searching the whole `history`.
+/// Newer entries claim later matching pairs first, so a repeated request maps to the same
+/// place every turn; entries whose pair is missing are skipped.
+pub(super) fn insert_all(history: &[LlmTurn], log: &[Remembered]) -> Vec<LlmTurn> {
+    let mut at: Vec<Option<&Remembered>> = vec![None; history.len()];
+    for r in log.iter().rev() {
+        let user = sanitize_markup(&r.user_text);
+        let reply = sanitize_markup(&r.reply_text);
+        if let Some(i) = (0..history.len())
+            .rev()
+            .find(|&i| at[i].is_none() && is_pair_at(history, i, &user, &reply))
+        {
+            at[i] = Some(r);
+        }
+    }
+    let extra: usize = at.iter().flatten().map(|r| r.exchange.len()).sum();
+    let mut out = Vec::with_capacity(history.len() + extra);
+    for (t, r) in history.iter().zip(&at) {
+        out.push(t.clone());
+        if let Some(r) = r {
+            out.extend_from_slice(&r.exchange);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -406,5 +451,70 @@ mod tests {
         ]);
         assert_eq!(out[0].text, "Sent.");
         assert_eq!(out[1].text, list);
+    }
+
+    fn entry(user: &str, reply: &str, exchange: Vec<LlmTurn>) -> Remembered {
+        Remembered {
+            user_text: user.into(),
+            reply_text: reply.into(),
+            exchange,
+            at: "2026-12-22T16:17".into(),
+        }
+    }
+
+    #[test]
+    fn insert_all_puts_every_exchange_after_its_user_message() {
+        let mut history = vec![
+            turn(LlmRole::User, "send test 1", None),
+            turn(LlmRole::Model, "Sent.", None),
+        ];
+        for i in 0..5 {
+            history.push(turn(LlmRole::User, &format!("u{i}"), None));
+            history.push(turn(LlmRole::Model, &format!("m{i}"), None));
+        }
+        let ex1 = vec![
+            turn(LlmRole::Model, "call1", None),
+            turn(LlmRole::User, "r1", Some("whatsapp")),
+        ];
+        let ex2 = vec![
+            turn(LlmRole::Model, "call2", None),
+            turn(LlmRole::User, "r2", Some("set_timer")),
+        ];
+        let log = vec![
+            entry("send test 1", "Sent.", ex1.clone()),
+            entry("u4", "m4", ex2.clone()),
+            entry("gone", "Sent.", vec![turn(LlmRole::Model, "x", None)]),
+        ];
+        let got = insert_all(&history, &log);
+        assert_eq!(got.len(), history.len() + 4);
+        assert_eq!(&got[1..3], &ex1[..]);
+        assert_eq!(got[3], history[1]);
+        let n = got.len();
+        assert_eq!(&got[n - 3..n - 1], &ex2[..]);
+        assert_eq!(got[n - 1], history[history.len() - 1]);
+        assert_eq!(insert_all(&history, &log), got);
+    }
+
+    #[test]
+    fn insert_all_repeated_request_maps_newest_to_latest() {
+        let history = vec![
+            turn(LlmRole::User, "timer", None),
+            turn(LlmRole::Model, "Set.", None),
+            turn(LlmRole::User, "timer", None),
+            turn(LlmRole::Model, "Set.", None),
+        ];
+        let old = vec![turn(LlmRole::User, "old", Some("set_timer"))];
+        let new = vec![turn(LlmRole::User, "new", Some("set_timer"))];
+        let got = insert_all(
+            &history,
+            &[
+                entry("timer", "Set.", old.clone()),
+                entry("timer", "Set.", new.clone()),
+            ],
+        );
+        assert_eq!(got[1], old[0]);
+        assert_eq!(got[4], new[0]);
+        assert!(has_pair(&history, &entry("timer", "Set.", vec![])));
+        assert!(!has_pair(&history, &entry("timer", "Nope.", vec![])));
     }
 }
