@@ -14,6 +14,7 @@ pub const RESERVE_BYTES: i64 = 512 * 1024 * 1024;
 pub const BYTES_PER_CONTEXT_TOKEN: i64 = 132_000;
 pub const Q4_BYTES_PER_PARAM: f64 = 0.6;
 pub const MAX_TOTAL_RAM_FRACTION: f64 = 0.5;
+pub const RECOMMENDED_RAM_FRACTION: f64 = 0.25;
 pub const BACKGROUND_UNLOAD_MS: u64 = 2 * 60 * 1_000;
 
 /// Builds runtime [`LoadOptions`] from user-facing [`LlmOptions`].
@@ -144,17 +145,61 @@ fn recommended_quant_bits(quant: &str) -> Option<f64> {
     }
 }
 
+/// Memory budget for Marketplace recommendations: one quarter of total device RAM.
+pub fn recommended_memory_budget(total_ram_bytes: i64) -> i64 {
+    if total_ram_bytes <= 0 {
+        return 0;
+    }
+    (total_ram_bytes as f64 * RECOMMENDED_RAM_FRACTION).floor() as i64
+}
+
+fn fits_recommended_budget(params: i64, bits: f64, budget: i64) -> bool {
+    if params <= 0 || budget <= 0 {
+        return false;
+    }
+    let estimated_file_bytes = (params as f64 * (bits / 8.0)).ceil() as i64;
+    let spec = ModelMemorySpec {
+        name: String::new(),
+        memory_bytes: None,
+        measured_peak_bytes: None,
+        measured_vision_peak_bytes: None,
+        min_total_ram_gb: None,
+    };
+    memory_need(&spec, estimated_file_bytes, ESTIMATE_CONTEXT, false) <= budget
+}
+
+/// Largest parameter count whose Q4_0 file (4.5 bits/weight) fits [`recommended_memory_budget`]
+/// through [`memory_need`] at [`ESTIMATE_CONTEXT`].
+pub fn max_recommended_parameters_for_ram(total_ram_bytes: i64) -> i64 {
+    let budget = recommended_memory_budget(total_ram_bytes);
+    if budget <= 0 {
+        return 0;
+    }
+    let Some(bits) = recommended_quant_bits("Q4_0") else {
+        return 0;
+    };
+    let bytes_per_param = (bits / 8.0) * DEFAULT_LOAD_FACTOR;
+    let mut p = (budget as f64 / bytes_per_param).floor() as i64;
+    while p > 0 && !fits_recommended_budget(p, bits, budget) {
+        p -= 1;
+    }
+    while p < i64::MAX && fits_recommended_budget(p + 1, bits, budget) {
+        p += 1;
+    }
+    p
+}
+
 /// Picks the recommended GGUF file for a device, or `None` if the model is not recommended.
 ///
 /// Rules:
-/// - `total_ram_bytes > 0`, `parameter_count` known (`> 0`) and `<= max_parameters_for_ram(total_ram_bytes)`.
+/// - `total_ram_bytes > 0`, `parameter_count` known (`> 0`) and `<= max_recommended_parameters_for_ram(total_ram_bytes)`.
 /// - `architecture` known and non-empty.
 /// - Delta-net architectures when `delta_net_cpu_only` is true (Android CPU path):
-///   `parameter_count <= max_delta_net_parameters_for_ram(total_ram_bytes)` and a `Q4_0` file must exist.
+///   `parameter_count <= max_recommended_parameters_for_ram(total_ram_bytes).min(DELTA_NET_CPU_MAX_PARAMS)` and a `Q4_0` file must exist.
 /// - Other architectures (or delta-net off CPU): pick `Q4_0`, else `Q4_K_M`, else `IQ4_NL`,
 ///   else `IQ4_XS`, else `Q5_K_M`.
 /// - Estimated file size (`parameter_count * bits / 8`) through [`memory_need`] at [`ESTIMATE_CONTEXT`]
-///   must pass the same budget as [`likely_too_big`].
+///   must be `<= recommended_memory_budget(total_ram_bytes)`.
 pub fn recommend_model(
     total_ram_bytes: i64,
     delta_net_cpu_only: bool,
@@ -162,18 +207,20 @@ pub fn recommend_model(
     parameter_count: Option<i64>,
     file_names: &[String],
 ) -> Option<String> {
-    if total_ram_bytes <= 0 {
+    let budget = recommended_memory_budget(total_ram_bytes);
+    if budget <= 0 {
         return None;
     }
     let arch = architecture.map(str::trim).filter(|a| !a.is_empty())?;
     let params = parameter_count.filter(|&n| n > 0)?;
-    if params > max_parameters_for_ram(total_ram_bytes) {
+    let max_params = max_recommended_parameters_for_ram(total_ram_bytes);
+    if params > max_params {
         return None;
     }
 
     let arch_lower = arch.to_ascii_lowercase();
     let is_delta_net_cpu = delta_net_cpu_only && nova_types::uses_delta_net(&arch_lower);
-    if is_delta_net_cpu && params > max_delta_net_parameters_for_ram(total_ram_bytes) {
+    if is_delta_net_cpu && params > max_params.min(DELTA_NET_CPU_MAX_PARAMS) {
         return None;
     }
 
@@ -191,15 +238,7 @@ pub fn recommend_model(
     })?;
 
     let bits = recommended_quant_bits(quant)?;
-    let estimated_file_bytes = (params as f64 * (bits / 8.0)).ceil() as i64;
-    let spec = ModelMemorySpec {
-        name: String::new(),
-        memory_bytes: None,
-        measured_peak_bytes: None,
-        measured_vision_peak_bytes: None,
-        min_total_ram_gb: None,
-    };
-    if likely_too_big(&spec, estimated_file_bytes, total_ram_bytes) {
+    if !fits_recommended_budget(params, bits, budget) {
         return None;
     }
 
@@ -972,11 +1011,46 @@ mod tests {
     }
 
     #[test]
+    fn recommended_budget_and_max_params_scale_with_ram() {
+        let s22_ram = 11_473_784 * 1024;
+        let s22_budget = recommended_memory_budget(s22_ram);
+        assert_eq!(s22_budget, 2_937_288_704); // ~2.94 GB (1/4 of 11.75 GB)
+
+        let s22_max = max_recommended_parameters_for_ram(s22_ram);
+        assert!(
+            (3_400_000_000..=3_500_000_000).contains(&s22_max),
+            "S22 max recommended params got {s22_max}"
+        );
+        // Boundary consistency: a Q4_0 pick at s22_max passes, s22_max + 1 fails.
+        let q4_0 = vec!["m-Q4_0.gguf".to_string()];
+        assert!(recommend_model(s22_ram, true, Some("llama"), Some(s22_max), &q4_0).is_some());
+        assert!(recommend_model(s22_ram, true, Some("llama"), Some(s22_max + 1), &q4_0).is_none());
+
+        let gb8_ram = 8_000_000_000;
+        let gb16_ram = 16_000_000_000;
+        assert_eq!(recommended_memory_budget(gb8_ram), 2_000_000_000);
+        assert_eq!(recommended_memory_budget(gb16_ram), 4_000_000_000);
+        let gb8_max = max_recommended_parameters_for_ram(gb8_ram);
+        let gb16_max = max_recommended_parameters_for_ram(gb16_ram);
+        assert!(gb8_max > 0 && gb8_max < s22_max, "8 GB got {gb8_max}");
+        assert!(gb16_max > s22_max, "16 GB got {gb16_max}");
+        assert!(gb16_max > 4_200_000_000, "16 GB got {gb16_max}");
+
+        assert_eq!(recommended_memory_budget(0), 0);
+        assert_eq!(recommended_memory_budget(-1), 0);
+        assert_eq!(max_recommended_parameters_for_ram(0), 0);
+        assert_eq!(max_recommended_parameters_for_ram(-1), 0);
+    }
+
+    #[test]
     fn recommend_model_enforces_arch_quant_cpu_cap_and_memory() {
         let s22_ram = 11_473_784 * 1024;
+        let gb8_ram = 8_000_000_000;
+        let gb16_ram = 16_000_000_000;
+        let gb24_ram = 24_000_000_000;
         let files = |names: &[&str]| names.iter().map(|s| s.to_string()).collect::<Vec<_>>();
 
-        // Qwen3.5-2B with Q4_0 -> Q4_0 pick.
+        // Qwen3.5-2B (~1.9B-2.3B) with Q4_0 -> Q4_0 pick on S22 Ultra.
         assert_eq!(
             recommend_model(
                 s22_ram,
@@ -989,35 +1063,58 @@ mod tests {
             Some("Qwen3.5-2B-Q4_0.gguf")
         );
 
-        // Qwen3.5-4B with Q4_0 stays in on a 12 GB phone (CPU cap 4.8B).
-        assert_eq!(
-            recommend_model(
-                s22_ram,
-                true,
-                Some("qwen35"),
-                Some(4_600_000_000),
-                &files(&["Qwen3.5-4B-Q4_0.gguf", "Qwen3.5-4B-Q4_K_M.gguf"]),
-            )
-            .as_deref(),
-            Some("Qwen3.5-4B-Q4_0.gguf")
-        );
-
-        // Qwen3.5-4B-based with only Q4_K_M -> not recommended on Android (CPU path).
+        // Qwen3.5-4B (~4.2B) with Q4_0 -> NOT recommended on S22 Ultra (exceeds RAM/4 = 2.94 GB).
         assert_eq!(
             recommend_model(
                 s22_ram,
                 true,
                 Some("qwen35"),
                 Some(4_200_000_000),
-                &files(&["DeepSeek-V4-Pro-Qwen3.5-4B-Q4_K_M.gguf"]),
+                &files(&["Qwen3.5-4B-Q4_0.gguf", "Qwen3.5-4B-Q4_K_M.gguf"]),
             ),
             None
         );
 
-        // Off Android (delta_net_cpu_only = false), Qwen3.5-4B Q4_K_M is eligible.
+        // Qwen3.5-4B Q4_0 IS recommended on a 16 GB phone (budget 4 GB).
+        assert_eq!(
+            recommend_model(
+                gb16_ram,
+                true,
+                Some("qwen35"),
+                Some(4_200_000_000),
+                &files(&["Qwen3.5-4B-Q4_0.gguf", "Qwen3.5-4B-Q4_K_M.gguf"]),
+            )
+            .as_deref(),
+            Some("Qwen3.5-4B-Q4_0.gguf")
+        );
+
+        // Qwen3.5-2B with only Q4_K_M -> not recommended on Android (CPU path).
         assert_eq!(
             recommend_model(
                 s22_ram,
+                true,
+                Some("qwen35"),
+                Some(2_200_000_000),
+                &files(&["Qwen3.5-2B-Q4_K_M.gguf"]),
+            ),
+            None
+        );
+
+        // Off Android (delta_net_cpu_only = false), Qwen3.5 Q4_K_M is eligible if it fits RAM/4.
+        assert_eq!(
+            recommend_model(
+                s22_ram,
+                false,
+                Some("qwen35"),
+                Some(2_200_000_000),
+                &files(&["Qwen3.5-2B-Q4_K_M.gguf"]),
+            )
+            .as_deref(),
+            Some("Qwen3.5-2B-Q4_K_M.gguf")
+        );
+        assert_eq!(
+            recommend_model(
+                gb16_ram,
                 false,
                 Some("qwen35"),
                 Some(4_200_000_000),
@@ -1027,10 +1124,10 @@ mod tests {
             Some("DeepSeek-V4-Pro-Qwen3.5-4B-Q4_K_M.gguf")
         );
 
-        // Qwen3.5 5B with Q4_0 exceeds the CPU cap on Android even if RAM allows 5.9B.
+        // Qwen3.5 5B with Q4_0 exceeds DELTA_NET_CPU_MAX_PARAMS (4.8B) on Android even on 24 GB RAM.
         assert_eq!(
             recommend_model(
-                s22_ram,
+                gb24_ram,
                 true,
                 Some("qwen35"),
                 Some(5_000_000_000),
@@ -1038,8 +1135,19 @@ mod tests {
             ),
             None
         );
+        assert_eq!(
+            recommend_model(
+                gb24_ram,
+                false,
+                Some("qwen35"),
+                Some(5_000_000_000),
+                &files(&["Qwen3.5-5B-Q4_0.gguf"]),
+            )
+            .as_deref(),
+            Some("Qwen3.5-5B-Q4_0.gguf")
+        );
 
-        // Llama 3B with Q4_K_M only -> Q4_K_M.
+        // Llama 3B (3.2B) Q4_K_M: 3.2e9 * (4.85/8) * 1.5 = 2.91 GB <= 2.94 GB S22 budget.
         assert_eq!(
             recommend_model(
                 s22_ram,
@@ -1051,6 +1159,40 @@ mod tests {
             .as_deref(),
             Some("Llama-3.2-3B-Q4_K_M.gguf")
         );
+        // Same Llama 3B Q4_K_M exceeds 8 GB budget (2.0 GB).
+        assert_eq!(
+            recommend_model(
+                gb8_ram,
+                true,
+                Some("llama"),
+                Some(3_200_000_000),
+                &files(&["Llama-3.2-3B-Q4_K_M.gguf"]),
+            ),
+            None
+        );
+        // Smaller models on S22 Ultra.
+        assert_eq!(
+            recommend_model(
+                s22_ram,
+                true,
+                Some("qwen2"),
+                Some(1_500_000_000),
+                &files(&["Qwen2.5-1.5B-Q4_K_M.gguf"]),
+            )
+            .as_deref(),
+            Some("Qwen2.5-1.5B-Q4_K_M.gguf")
+        );
+        assert_eq!(
+            recommend_model(
+                s22_ram,
+                true,
+                Some("llama"),
+                Some(135_000_000),
+                &files(&["SmolLM2-135M-Q4_0.gguf"]),
+            )
+            .as_deref(),
+            Some("SmolLM2-135M-Q4_0.gguf")
+        );
 
         // Non-delta-net preference order: Q4_0 > Q4_K_M > IQ4_NL > IQ4_XS > Q5_K_M.
         assert_eq!(
@@ -1058,7 +1200,7 @@ mod tests {
                 s22_ram,
                 true,
                 Some("llama"),
-                Some(3_000_000_000),
+                Some(2_000_000_000),
                 &files(&["m-Q5_K_M.gguf", "m-IQ4_XS.gguf", "m-IQ4_NL.gguf"]),
             )
             .as_deref(),
@@ -1069,7 +1211,7 @@ mod tests {
                 s22_ram,
                 true,
                 Some("llama"),
-                Some(3_000_000_000),
+                Some(2_000_000_000),
                 &files(&["m-Q5_K_M.gguf", "m-IQ4_XS.gguf"]),
             )
             .as_deref(),
@@ -1080,7 +1222,7 @@ mod tests {
                 s22_ram,
                 true,
                 Some("llama"),
-                Some(3_000_000_000),
+                Some(2_000_000_000),
                 &files(&["m-Q5_K_M.gguf", "m-Q8_0.gguf"]),
             )
             .as_deref(),
@@ -1091,8 +1233,30 @@ mod tests {
                 s22_ram,
                 true,
                 Some("llama"),
-                Some(3_000_000_000),
+                Some(2_000_000_000),
                 &files(&["m-Q8_0.gguf", "m-F16.gguf"]),
+            ),
+            None
+        );
+
+        // 0 or negative RAM -> none.
+        assert_eq!(
+            recommend_model(
+                0,
+                true,
+                Some("llama"),
+                Some(135_000_000),
+                &files(&["m-Q4_0.gguf"]),
+            ),
+            None
+        );
+        assert_eq!(
+            recommend_model(
+                -1,
+                true,
+                Some("llama"),
+                Some(135_000_000),
+                &files(&["m-Q4_0.gguf"]),
             ),
             None
         );
@@ -1135,13 +1299,13 @@ mod tests {
             None
         );
 
-        // 5.9B Q5_K_M fits max_parameters_for_ram (5.93B) but fails the quant-specific memory budget.
+        // 3.48B Q5_K_M fits max_recommended_parameters_for_ram (3.481B) but fails the quant-specific memory budget.
         assert_eq!(
             recommend_model(
                 s22_ram,
                 true,
                 Some("llama"),
-                Some(5_900_000_000),
+                Some(3_480_000_000),
                 &files(&["m-Q5_K_M.gguf"]),
             ),
             None

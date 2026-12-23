@@ -6,6 +6,7 @@ import uniffi.nova_ffi.belowMinRam as ffiBelowMinRam
 import uniffi.nova_ffi.likelyTooBig as ffiLikelyTooBig
 import uniffi.nova_ffi.maxDeltaNetParametersForRam as ffiMaxDeltaNetParametersForRam
 import uniffi.nova_ffi.maxParametersForRam as ffiMaxParametersForRam
+import uniffi.nova_ffi.maxRecommendedParametersForRam as ffiMaxRecommendedParametersForRam
 import uniffi.nova_ffi.memoryCheck as ffiMemoryCheck
 import uniffi.nova_ffi.memoryNeed as ffiMemoryNeed
 import uniffi.nova_ffi.recommendedFile as ffiRecommendedFile
@@ -41,6 +42,10 @@ class MemoryGate(
     /** Largest parameter count a Q4-class model can have on a device with [totalRamBytes] (0 if unknown/too small). */
     fun maxParametersForRam(totalRamBytes: Long = totalBytes()): Long =
         ffiMaxParametersForRam(totalRamBytes)
+
+    /** Largest parameter count whose Q4_0 estimate fits the recommendation budget (total RAM / 4). */
+    fun maxRecommendedParametersForRam(totalRamBytes: Long = totalBytes()): Long =
+        ffiMaxRecommendedParametersForRam(totalRamBytes)
 
     /** Largest parameter count for a delta-net model running on the CPU on a device with [totalRamBytes]. */
     fun maxDeltaNetParametersForRam(totalRamBytes: Long = totalBytes()): Long =

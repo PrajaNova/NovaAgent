@@ -576,12 +576,14 @@ pub fn search_url(q: &HfSearchQuery) -> String {
     url.into()
 }
 
-/// Formats a parameter count using the Hub's `num_parameters` suffix syntax (rounded down).
+/// Billions with one decimal, rounded down (`3.4B`, `6B`, at least `0.1B`). The Hub misreads `M`
+/// values (`max:3480M` returned unrelated repos), while decimal `B` values filter correctly.
 fn format_num_parameters(max: u64) -> String {
-    if max >= 1_000_000_000 {
-        format!("{}B", max / 1_000_000_000)
+    let tenths = (max / 100_000_000).max(1);
+    if tenths.is_multiple_of(10) {
+        format!("{}B", tenths / 10)
     } else {
-        format!("{}M", (max / 1_000_000).max(1))
+        format!("{}.{}B", tenths / 10, tenths % 10)
     }
 }
 
@@ -1195,7 +1197,7 @@ mod tests {
             .filter(|(k, _)| k == "num_parameters")
             .map(|(_, v)| v.into_owned())
             .collect();
-        assert_eq!(small_params, vec!["min:0,max:403M"]);
+        assert_eq!(small_params, vec!["min:0,max:0.4B"]);
 
         let q_zero = HfSearchQuery {
             max_parameters: Some(0),
@@ -1218,7 +1220,7 @@ mod tests {
             .filter(|(k, _)| k == "num_parameters")
             .map(|(_, v)| v.into_owned())
             .collect();
-        assert_eq!(cursor_params, vec!["min:0,max:5B"]);
+        assert_eq!(cursor_params, vec!["min:0,max:5.9B"]);
         assert_eq!(with_max_parameters(without_param, None), without_param);
     }
 

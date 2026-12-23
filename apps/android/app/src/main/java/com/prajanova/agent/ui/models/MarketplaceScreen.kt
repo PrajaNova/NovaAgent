@@ -708,7 +708,7 @@ internal fun MarketplaceScreen(
                         selected = catalogState.query.recommendedOnly,
                         onToggle = {
                             val next = !catalogState.query.recommendedOnly
-                            val maxParams = memoryGate.maxParametersForRam(totalRamBytes).takeIf { it > 0L }
+                            val maxParams = memoryGate.maxRecommendedParametersForRam(totalRamBytes).takeIf { it > 0L }
                             hfCatalog.search(
                                 hfCatalog.state.value.query.copy(
                                     recommendedOnly = next,

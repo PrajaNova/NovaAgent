@@ -859,6 +859,16 @@ pub fn max_parameters_for_ram(total_ram_bytes: i64) -> i64 {
 }
 
 #[uniffi::export]
+pub fn recommended_memory_budget(total_ram_bytes: i64) -> i64 {
+    nova_brain::llm::recommended_memory_budget(total_ram_bytes)
+}
+
+#[uniffi::export]
+pub fn max_recommended_parameters_for_ram(total_ram_bytes: i64) -> i64 {
+    nova_brain::llm::max_recommended_parameters_for_ram(total_ram_bytes)
+}
+
+#[uniffi::export]
 pub fn max_delta_net_parameters_for_ram(total_ram_bytes: i64) -> i64 {
     nova_brain::llm::max_delta_net_parameters_for_ram(total_ram_bytes)
 }
