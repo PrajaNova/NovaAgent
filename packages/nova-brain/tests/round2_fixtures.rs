@@ -80,8 +80,9 @@ impl PhoneHost for StubHost {
     fn options(&self) -> LlmOptions {
         LlmOptions {
             context_tokens: 4096,
-            temperature: 0.7,
+            temperature: 0.1,
             thinking_tokens: 0,
+            cpu_only: true,
         }
     }
 

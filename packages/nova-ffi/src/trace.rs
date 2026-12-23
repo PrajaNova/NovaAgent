@@ -626,6 +626,7 @@ mod tests {
                 context_tokens: 4096,
                 temperature: 0.2,
                 thinking_tokens: 0,
+                cpu_only: false,
             }
         }
         fn model_id(&self) -> String {

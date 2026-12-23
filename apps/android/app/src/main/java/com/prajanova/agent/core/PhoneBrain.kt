@@ -293,7 +293,7 @@ class PhoneBrain(
 
 internal fun toFfiOptions(o: LlmOptions, maxContextTokens: Int?): FfiLlmOptions {
     val fitted = o.fitting(maxContextTokens)
-    return FfiLlmOptions(fitted.contextTokens, fitted.temperature, fitted.thinkingTokens)
+    return FfiLlmOptions(fitted.contextTokens, fitted.temperature, fitted.thinkingTokens, fitted.cpu)
 }
 
 private fun ChatTurn.toFfi(): FfiChatTurn = FfiChatTurn(fromUser, text, tainted, fromFile)

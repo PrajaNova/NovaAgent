@@ -716,6 +716,9 @@ pub struct LlmOptions {
     pub context_tokens: i32,
     pub temperature: f64,
     pub thinking_tokens: i32,
+    /// The app's "Run on GPU or CPU" setting; it was dropped here before 2026-12-23.
+    #[uniffi(default = false)]
+    pub cpu_only: bool,
 }
 
 impl From<LlmOptions> for nova_types::LlmOptions {
@@ -724,6 +727,7 @@ impl From<LlmOptions> for nova_types::LlmOptions {
             context_tokens: v.context_tokens,
             temperature: v.temperature,
             thinking_tokens: v.thinking_tokens,
+            cpu_only: v.cpu_only,
         }
     }
 }
