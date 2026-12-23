@@ -1857,6 +1857,101 @@ impl TasksStore {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ReminderRecord {
+    pub key: String,
+    pub text: String,
+    pub at_millis: i64,
+}
+
+impl From<nova_store::ReminderRecord> for ReminderRecord {
+    fn from(v: nova_store::ReminderRecord) -> Self {
+        Self {
+            key: v.key,
+            text: v.text,
+            at_millis: v.at_millis,
+        }
+    }
+}
+
+#[derive(uniffi::Object)]
+pub struct WidgetsStore {
+    inner: nova_store::WidgetsStore,
+}
+
+#[uniffi::export]
+impl WidgetsStore {
+    #[uniffi::constructor]
+    pub fn open(path: String) -> Result<Arc<Self>, FfiStoreError> {
+        Ok(Arc::new(Self {
+            inner: nova_store::WidgetsStore::open(path)?,
+        }))
+    }
+
+    #[uniffi::constructor]
+    pub fn open_in_memory() -> Result<Arc<Self>, FfiStoreError> {
+        Ok(Arc::new(Self {
+            inner: nova_store::WidgetsStore::open_in_memory()?,
+        }))
+    }
+
+    pub fn set_template(&self, app_widget_id: i64, template: String) -> Result<(), FfiStoreError> {
+        self.inner
+            .set_template(app_widget_id, &template)
+            .map_err(Into::into)
+    }
+
+    pub fn template(&self, app_widget_id: i64) -> Result<Option<String>, FfiStoreError> {
+        self.inner.template(app_widget_id).map_err(Into::into)
+    }
+
+    pub fn remove_widget(&self, app_widget_id: i64) -> Result<(), FfiStoreError> {
+        self.inner.remove_widget(app_widget_id).map_err(Into::into)
+    }
+
+    pub fn add_reminder(
+        &self,
+        key: String,
+        text: String,
+        at_millis: i64,
+    ) -> Result<(), FfiStoreError> {
+        self.inner
+            .add_reminder(&key, &text, at_millis)
+            .map_err(Into::into)
+    }
+
+    pub fn reminders_between(
+        &self,
+        from_millis: i64,
+        to_millis: i64,
+    ) -> Result<Vec<ReminderRecord>, FfiStoreError> {
+        Ok(self
+            .inner
+            .reminders_between(from_millis, to_millis)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    pub fn prune_reminders(&self, before_millis: i64) -> Result<(), FfiStoreError> {
+        self.inner
+            .prune_reminders(before_millis)
+            .map_err(Into::into)
+    }
+
+    pub fn toggle_tick(&self, key: String) -> Result<bool, FfiStoreError> {
+        self.inner.toggle_tick(&key).map_err(Into::into)
+    }
+
+    pub fn ticks(&self) -> Result<Vec<String>, FfiStoreError> {
+        self.inner.ticks().map_err(Into::into)
+    }
+
+    pub fn prune_ticks(&self, keep_suffix: String) -> Result<(), FfiStoreError> {
+        self.inner.prune_ticks(&keep_suffix).map_err(Into::into)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ChatRecord {
     pub id: String,
     pub title: String,
