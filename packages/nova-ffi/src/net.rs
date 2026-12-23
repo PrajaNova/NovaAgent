@@ -188,20 +188,32 @@ pub enum FfiHfSort {
     Updated,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
-pub enum FfiHfTask {
-    Any,
-    TextGeneration,
-    ImageTextToText,
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiHfTag {
+    pub id: String,
+    pub label: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
-pub enum FfiHfParamRange {
-    Any,
-    Under1B,
-    B1To3,
-    B3To7,
-    Over7B,
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiHfTagGroup {
+    pub kind: String,
+    pub tags: Vec<FfiHfTag>,
+}
+
+impl From<source_hf::hf_catalog::HfTagGroup> for FfiHfTagGroup {
+    fn from(g: source_hf::hf_catalog::HfTagGroup) -> Self {
+        Self {
+            kind: g.kind,
+            tags: g
+                .tags
+                .into_iter()
+                .map(|t| FfiHfTag {
+                    id: t.id,
+                    label: t.label,
+                })
+                .collect(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -209,13 +221,13 @@ pub struct FfiHfSearchQuery {
     pub text: String,
     pub sort: FfiHfSort,
     pub author: Option<String>,
-    pub task: FfiHfTask,
-    pub params: FfiHfParamRange,
+    pub pipeline_tag: Option<String>,
+    pub tags: Vec<String>,
 }
 
 impl From<FfiHfSearchQuery> for source_hf::hf_catalog::HfSearchQuery {
     fn from(q: FfiHfSearchQuery) -> Self {
-        use source_hf::hf_catalog::{HfParamRange, HfSort, HfTask};
+        use source_hf::hf_catalog::HfSort;
         Self {
             text: q.text,
             sort: match q.sort {
@@ -225,18 +237,8 @@ impl From<FfiHfSearchQuery> for source_hf::hf_catalog::HfSearchQuery {
                 FfiHfSort::Updated => HfSort::Updated,
             },
             author: q.author,
-            task: match q.task {
-                FfiHfTask::Any => HfTask::Any,
-                FfiHfTask::TextGeneration => HfTask::TextGeneration,
-                FfiHfTask::ImageTextToText => HfTask::ImageTextToText,
-            },
-            params: match q.params {
-                FfiHfParamRange::Any => HfParamRange::Any,
-                FfiHfParamRange::Under1B => HfParamRange::Under1B,
-                FfiHfParamRange::B1To3 => HfParamRange::B1To3,
-                FfiHfParamRange::B3To7 => HfParamRange::B3To7,
-                FfiHfParamRange::Over7B => HfParamRange::Over7B,
-            },
+            pipeline_tag: q.pipeline_tag,
+            tags: q.tags,
         }
     }
 }
@@ -341,6 +343,19 @@ impl NetClient {
             entries: page.entries.into_iter().map(Into::into).collect(),
             next_cursor: page.next_cursor,
         })
+    }
+
+    /// The Hub's own filter list, grouped (tasks, libraries, licenses, languages, …).
+    pub fn hf_tag_groups(
+        &self,
+        hf_token: Option<String>,
+    ) -> Result<Vec<FfiHfTagGroup>, FfiCatalogError> {
+        Ok(self
+            .hf_catalog
+            .fetch_tag_groups(hf_token.as_deref())?
+            .into_iter()
+            .map(Into::into)
+            .collect())
     }
 
     pub fn hf_download_url(&self, repo_id: String, sha: String, file_name: String) -> String {

@@ -7,6 +7,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         text: std::env::args().nth(1).unwrap_or_default(),
         ..Default::default()
     };
+    for g in client.fetch_tag_groups(None)? {
+        println!("tags {}: {}", g.kind, g.tags.len());
+    }
     let mut cursor = None;
     for page_no in 1..=2 {
         let page = client.search(&query, cursor.as_deref(), None)?;

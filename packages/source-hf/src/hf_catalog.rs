@@ -9,6 +9,18 @@ use serde::{Deserialize, Deserializer};
 
 const HF_BASE_URL: &str = "https://huggingface.co";
 const HF_MODELS_API: &str = "https://huggingface.co/api/models";
+const HF_TAGS_API: &str = "https://huggingface.co/api/models-tags-by-type";
+/// Display order of the Hub's filter groups; groups the Hub adds later follow, by name.
+const TAG_GROUP_ORDER: &[&str] = &[
+    "pipeline_tag",
+    "library",
+    "other",
+    "license",
+    "language",
+    "region",
+    "deploy",
+    "dataset",
+];
 const PAGE_SIZE: &str = "50";
 const EXPAND: &[&str] = &[
     "gguf",
@@ -275,9 +287,6 @@ struct RawGguf {
     architecture: Option<String>,
     #[serde(default)]
     context_length: Option<u32>,
-    /// Parameter count.
-    #[serde(default)]
-    total: Option<u64>,
 }
 
 /// Sort order of a Hugging Face search, newest/biggest first.
@@ -301,42 +310,18 @@ impl HfSort {
     }
 }
 
-/// Hugging Face `pipeline_tag`. `Any` keeps the `is_chat_pipeline` check, because multimodal Qwen3.5 GGUFs are
-/// tagged image-text-to-text and several Qwen3 GGUFs have no tag at all.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum HfTask {
-    #[default]
-    Any,
-    TextGeneration,
-    ImageTextToText,
+/// One Hugging Face filter tag, as the Hub's own filter list gives it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HfTag {
+    pub id: String,
+    pub label: String,
 }
 
-/// Parameter-count bucket, filtered on the GGUF's own parameter count.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum HfParamRange {
-    #[default]
-    Any,
-    Under1B,
-    B1To3,
-    B3To7,
-    Over7B,
-}
-
-impl HfParamRange {
-    /// `None` (unknown count) only matches `Any`.
-    fn contains(self, total: Option<u64>) -> bool {
-        const B: u64 = 1_000_000_000;
-        let Some(n) = total else {
-            return self == Self::Any;
-        };
-        match self {
-            Self::Any => true,
-            Self::Under1B => n < B,
-            Self::B1To3 => (B..3 * B).contains(&n),
-            Self::B3To7 => (3 * B..7 * B).contains(&n),
-            Self::Over7B => n >= 7 * B,
-        }
-    }
+/// One group of the Hub's filter list (`pipeline_tag`, `library`, `license`, `language`, …).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HfTagGroup {
+    pub kind: String,
+    pub tags: Vec<HfTag>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -344,8 +329,10 @@ pub struct HfSearchQuery {
     pub text: String,
     pub sort: HfSort,
     pub author: Option<String>,
-    pub task: HfTask,
-    pub params: HfParamRange,
+    /// A `pipeline_tag` id from the Hub's filter list.
+    pub pipeline_tag: Option<String>,
+    /// Tag ids from the Hub's filter list (license, library, language, …); a model must have all of them.
+    pub tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -455,7 +442,13 @@ impl HfCatalogClient {
             None => search_url(q),
         };
         let (body, link) = self.get_https(&url, token)?;
-        page_from(&body, link.as_deref(), q.params)
+        page_from(&body, link.as_deref())
+    }
+
+    /// The Hub's own filter list (`/api/models-tags-by-type`).
+    pub fn fetch_tag_groups(&self, token: Option<&str>) -> Result<Vec<HfTagGroup>, HfCatalogError> {
+        let (body, _) = self.get_https(HF_TAGS_API, token)?;
+        parse_tag_groups(&body)
     }
 
     /// Lazily fetches size and LFS SHA-256 for a single file at the pinned commit `sha`.
@@ -522,6 +515,13 @@ pub fn search_url(q: &HfSearchQuery) -> String {
     {
         let mut pairs = url.query_pairs_mut();
         pairs.append_pair("filter", "gguf");
+        let mut sent = vec!["gguf"];
+        for tag in q.tags.iter().map(|t| t.trim()) {
+            if !tag.is_empty() && !sent.contains(&tag) {
+                pairs.append_pair("filter", tag);
+                sent.push(tag);
+            }
+        }
         let text = q.text.trim();
         if !text.is_empty() {
             pairs.append_pair("search", text);
@@ -529,14 +529,13 @@ pub fn search_url(q: &HfSearchQuery) -> String {
         if let Some(author) = q.author.as_deref().map(str::trim).filter(|a| !a.is_empty()) {
             pairs.append_pair("author", author);
         }
-        match q.task {
-            HfTask::Any => {}
-            HfTask::TextGeneration => {
-                pairs.append_pair("pipeline_tag", "text-generation");
-            }
-            HfTask::ImageTextToText => {
-                pairs.append_pair("pipeline_tag", "image-text-to-text");
-            }
+        if let Some(task) = q
+            .pipeline_tag
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+        {
+            pairs.append_pair("pipeline_tag", task);
         }
         pairs.append_pair("sort", q.sort.api_value());
         pairs.append_pair("direction", "-1");
@@ -563,17 +562,9 @@ pub fn parse_next_link(link_header: Option<&str>) -> Option<String> {
     })
 }
 
-/// Parses one search page and keeps the models in `params`.
-pub fn page_from(
-    body: &str,
-    link_header: Option<&str>,
-    params: HfParamRange,
-) -> Result<HfSearchPage, HfCatalogError> {
-    let entries = parse_repos(body)?
-        .into_iter()
-        .filter(|(_, total)| params.contains(*total))
-        .map(|(e, _)| e)
-        .collect();
+/// Parses one search page.
+pub fn page_from(body: &str, link_header: Option<&str>) -> Result<HfSearchPage, HfCatalogError> {
+    let entries = parse_catalog_json(body)?;
     Ok(HfSearchPage {
         entries,
         next_cursor: parse_next_link(link_header),
@@ -597,11 +588,6 @@ fn is_safe_path_part(s: &str) -> bool {
 }
 
 pub fn parse_catalog_json(json: &str) -> Result<Vec<HfCatalogEntry>, HfCatalogError> {
-    Ok(parse_repos(json)?.into_iter().map(|(e, _)| e).collect())
-}
-
-/// Entries with their GGUF parameter count.
-fn parse_repos(json: &str) -> Result<Vec<(HfCatalogEntry, Option<u64>)>, HfCatalogError> {
     let raw: Vec<RawRepo> =
         serde_json::from_str(json).map_err(|e| HfCatalogError::Parse(e.to_string()))?;
     let mut entries = Vec::with_capacity(raw.len());
@@ -630,7 +616,6 @@ fn parse_repos(json: &str) -> Result<Vec<(HfCatalogEntry, Option<u64>)>, HfCatal
         };
         let quantization = quant_label(&file_name);
         let context_window = repo.gguf.as_ref().and_then(|g| g.context_length);
-        let total = repo.gguf.as_ref().and_then(|g| g.total);
         let features = extract_features(
             repo.pipeline_tag.as_deref(),
             &repo.tags,
@@ -640,24 +625,21 @@ fn parse_repos(json: &str) -> Result<Vec<(HfCatalogEntry, Option<u64>)>, HfCatal
         );
         let download_url = download_url(&repo.id, &repo.sha, &file_name);
         let name = display_name(&repo.id);
-        entries.push((
-            HfCatalogEntry {
-                id: repo.id,
-                name,
-                sha: repo.sha,
-                architecture: arch.to_string(),
-                file_name,
-                download_url,
-                downloads: repo.downloads,
-                likes: repo.likes,
-                last_modified: repo.last_modified,
-                tags: repo.tags,
-                features,
-                tested: TESTED_ARCHITECTURES.contains(&arch),
-                files,
-            },
-            total,
-        ));
+        entries.push(HfCatalogEntry {
+            id: repo.id,
+            name,
+            sha: repo.sha,
+            architecture: arch.to_string(),
+            file_name,
+            download_url,
+            downloads: repo.downloads,
+            likes: repo.likes,
+            last_modified: repo.last_modified,
+            tags: repo.tags,
+            features,
+            tested: TESTED_ARCHITECTURES.contains(&arch),
+            files,
+        });
     }
 
     Ok(entries)
@@ -741,9 +723,57 @@ pub fn quant_label(file_name: &str) -> Option<String> {
         .map(|c| c[1].to_ascii_uppercase())
 }
 
-/// Download link for `file_name` at the pinned commit `sha`.
+/// Download link for `file_name` at the pinned commit `sha`, each path part URL-encoded.
 pub fn download_url(repo_id: &str, sha: &str, file_name: &str) -> String {
-    format!("{HF_BASE_URL}/{repo_id}/resolve/{sha}/{file_name}")
+    let mut url = url::Url::parse(HF_BASE_URL).expect("valid base url");
+    url.path_segments_mut()
+        .expect("https base")
+        .extend(repo_id.split('/'))
+        .push("resolve")
+        .push(sha)
+        .push(file_name);
+    url.into()
+}
+
+#[derive(Debug, Deserialize)]
+struct RawTag {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    label: String,
+}
+
+/// Parses `/api/models-tags-by-type` into groups in [`TAG_GROUP_ORDER`], then any other group by name.
+pub fn parse_tag_groups(json: &str) -> Result<Vec<HfTagGroup>, HfCatalogError> {
+    let raw: HashMap<String, Vec<RawTag>> =
+        serde_json::from_str(json).map_err(|e| HfCatalogError::Parse(e.to_string()))?;
+    let mut groups: Vec<HfTagGroup> = raw
+        .into_iter()
+        .map(|(kind, tags)| HfTagGroup {
+            kind,
+            tags: tags
+                .into_iter()
+                .filter(|t| !t.id.is_empty())
+                .map(|t| {
+                    let label = if t.label.trim().is_empty() {
+                        t.id.clone()
+                    } else {
+                        t.label
+                    };
+                    HfTag { id: t.id, label }
+                })
+                .collect(),
+        })
+        .filter(|g| !g.tags.is_empty())
+        .collect();
+    groups.sort_by_key(|g| {
+        let rank = TAG_GROUP_ORDER
+            .iter()
+            .position(|k| *k == g.kind)
+            .unwrap_or(TAG_GROUP_ORDER.len());
+        (rank, g.kind.clone())
+    });
+    Ok(groups)
 }
 
 pub fn extract_features(
@@ -1022,7 +1052,7 @@ mod tests {
     fn query_url_author_task_and_sort() {
         let q = HfSearchQuery {
             author: Some("unsloth".into()),
-            task: HfTask::TextGeneration,
+            pipeline_tag: Some("text-generation".into()),
             sort: HfSort::Likes,
             ..Default::default()
         };
@@ -1030,6 +1060,59 @@ mod tests {
         assert!(url.contains("author=unsloth"));
         assert!(url.contains("pipeline_tag=text-generation"));
         assert!(url.contains("sort=likes"));
+    }
+
+    #[test]
+    fn query_url_sends_each_tag_as_filter() {
+        let q = HfSearchQuery {
+            tags: vec![
+                "license:apache-2.0".into(),
+                "moe".into(),
+                "gguf".into(),
+                "moe".into(),
+            ],
+            ..Default::default()
+        };
+        let url = url::Url::parse(&search_url(&q)).expect("valid url");
+        let filters: Vec<String> = url
+            .query_pairs()
+            .filter(|(k, _)| k == "filter")
+            .map(|(_, v)| v.into_owned())
+            .collect();
+        assert_eq!(filters, vec!["gguf", "license:apache-2.0", "moe"]);
+    }
+
+    #[test]
+    fn parses_tag_groups_in_hub_order() {
+        let json = r#"{
+            "region": [{"id":"region:us","label":"Region: US"}],
+            "library": [{"id":"pytorch","label":"PyTorch"}],
+            "pipeline_tag": [{"id":"text-generation","label":"Text Generation","subType":"nlp"}],
+            "license": [{"id":"license:mit","label":"mit"}],
+            "newkind": [{"id":"x","label":""}]
+        }"#;
+        let groups = parse_tag_groups(json).expect("parses");
+        let kinds: Vec<&str> = groups.iter().map(|g| g.kind.as_str()).collect();
+        assert_eq!(
+            kinds,
+            vec!["pipeline_tag", "library", "license", "region", "newkind"]
+        );
+        assert_eq!(groups[0].tags[0].id, "text-generation");
+        assert_eq!(groups[0].tags[0].label, "Text Generation");
+        // An empty label falls back to the id.
+        assert_eq!(groups[4].tags[0].label, "x");
+    }
+
+    #[test]
+    fn download_url_encodes_file_name() {
+        assert_eq!(
+            download_url("a/b", "abc", "my model #1.gguf"),
+            "https://huggingface.co/a/b/resolve/abc/my%20model%20%231.gguf"
+        );
+        assert_eq!(
+            download_url("a/b", "abc", "m-Q4_0.gguf"),
+            "https://huggingface.co/a/b/resolve/abc/m-Q4_0.gguf"
+        );
     }
 
     #[test]
@@ -1064,28 +1147,9 @@ mod tests {
     fn empty_filtered_page_keeps_cursor() {
         let body = r#"[{"id":"x/bert-GGUF","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","gguf":{"architecture":"bert"},"siblings":[{"rfilename":"b-Q4_0.gguf"}]}]"#;
         let link = r#"<https://huggingface.co/api/models?cursor=n>; rel="next""#;
-        let page = page_from(body, Some(link), HfParamRange::Any).expect("parses");
+        let page = page_from(body, Some(link)).expect("parses");
         assert!(page.entries.is_empty());
         assert!(page.next_cursor.is_some());
-    }
-
-    #[test]
-    fn param_range_filters_by_gguf_total() {
-        let repo = |id: &str, total: u64| {
-            format!(
-                r#"{{"id":"{id}","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","gguf":{{"architecture":"llama","total":{total}}},"siblings":[{{"rfilename":"m-Q4_0.gguf"}}]}}"#
-            )
-        };
-        let body = format!(
-            "[{},{}]",
-            repo("a/small", 500_000_000),
-            repo("a/mid", 2_000_000_000)
-        );
-        let page = page_from(&body, None, HfParamRange::B1To3).expect("parses");
-        let ids: Vec<&str> = page.entries.iter().map(|e| e.id.as_str()).collect();
-        assert_eq!(ids, vec!["a/mid"]);
-        let all = page_from(&body, None, HfParamRange::Any).expect("parses");
-        assert_eq!(all.entries.len(), 2);
     }
 
     #[test]
