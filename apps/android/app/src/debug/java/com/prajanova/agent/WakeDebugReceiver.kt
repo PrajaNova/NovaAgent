@@ -12,14 +12,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 /**
- * Debug only: turns "Hey Nova" wake mode on or off for phone checks until the Settings UI lands.
+ * Debug only: turns "Hey Nova" wake mode on or off, or dumps raw wake mic audio.
  * `adb shell am broadcast -n com.prajanova.agent/.WakeDebugReceiver --es wake on`
  * `adb shell am broadcast -n com.prajanova.agent/.WakeDebugReceiver --es wake off`
+ * `adb shell am broadcast -n com.prajanova.agent/.WakeDebugReceiver --es wake dump`
  */
 class WakeDebugReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val mode = intent.getStringExtra("wake") ?: run {
-            Log.w(TAG, "debug switch missing --es wake on|off")
+            Log.w(TAG, "debug switch missing --es wake on|off|dump")
             return
         }
         val appContext = context.applicationContext
@@ -47,6 +48,9 @@ class WakeDebugReceiver : BroadcastReceiver() {
                         AppGraph.settingsRepository.setWakeWord(false)
                         Log.i(TAG, "debug wake=off: stopping VoiceService")
                         VoiceService.stop(appContext)
+                    }
+                    "dump" -> {
+                        VoiceService.dumpRawWake(appContext)
                     }
                     else -> Log.w(TAG, "debug switch ignored unknown wake=$mode")
                 }

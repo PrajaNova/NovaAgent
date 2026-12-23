@@ -31,10 +31,13 @@ import com.prajanova.agent.voice.wake.PauseReason
 import com.prajanova.agent.voice.wake.SherpaKeywordEngine
 import com.prajanova.agent.voice.wake.WakeGate
 import com.prajanova.agent.voice.wake.WakeListener
+import com.prajanova.agent.voice.wake.WakeRawRing
 import com.prajanova.agent.voice.wake.WakeState
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicInteger
@@ -165,6 +168,7 @@ class VoiceService : Service() {
         }
         stopWakeMode()
         val appContext = applicationContext
+        val rawRing = if (BuildConfig.DEBUG) WakeRawRing(WAKE_SAMPLE_RATE * WAKE_RAW_SECONDS) else null
         val listener = WakeListener(
             scope = wakeScope,
             micFactory = {
@@ -221,7 +225,9 @@ class VoiceService : Service() {
             } else {
                 null
             },
+            rawTap = rawRing?.let { ring -> { frame -> ring.append(frame) } },
         )
+        wakeRawRing = rawRing
         wakeListener = listener
         wakeModelDirs = dirs
         wakeMode = true
@@ -242,6 +248,7 @@ class VoiceService : Service() {
         wakeStateJob = null
         wakeListener?.stop()
         wakeListener = null
+        wakeRawRing = null
         wakeModelDirs = null
         wakeMode = false
         wakeState = WakeState.Off
@@ -387,6 +394,7 @@ class VoiceService : Service() {
         private const val ACTION_TURN_OFF_LABEL = "Turn off"
         private const val WAKE_FRAMES_PER_READ = 8
         private const val WAKE_SAMPLE_RATE = 16_000
+        private const val WAKE_RAW_SECONDS = 60
         private const val WAKE_DUMP_DIR = "wake_dump"
         private const val WAKE_DUMP_MAX_FILES = 10
         private const val KEYWORDS_ASSET = "wake/keywords.txt"
@@ -394,8 +402,26 @@ class VoiceService : Service() {
         const val ACTION_STOP = "com.prajanova.agent.voice.STOP"
         const val ACTION_TURN_OFF = "com.prajanova.agent.voice.TURN_OFF"
 
+        @Volatile
+        private var wakeRawRing: WakeRawRing? = null
         private val wakeDumpSeq = AtomicInteger(0)
         private val wakeDumpDispatcher = Dispatchers.IO.limitedParallelism(1)
+
+        internal fun dumpRawWake(context: Context): File? {
+            if (!BuildConfig.DEBUG) return null
+            val samples = wakeRawRing?.snapshot()
+            if (samples == null || samples.isEmpty()) {
+                Log.i(WAKE_TAG, "wake raw dump path=none seconds=0.00")
+                return null
+            }
+            val dir = File(context.cacheDir, WAKE_DUMP_DIR).apply { mkdirs() }
+            val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+            val file = File(dir, "raw_$stamp.wav")
+            file.writeBytes(encodeWavPcm16(samples, WAKE_SAMPLE_RATE))
+            val seconds = samples.size.toDouble() / WAKE_SAMPLE_RATE
+            Log.i(WAKE_TAG, String.format(Locale.US, "wake raw dump path=%s seconds=%.2f", file.absolutePath, seconds))
+            return file
+        }
 
         private fun dumpWakeSegment(context: Context, samples: FloatArray, hit: Boolean) {
             val n = wakeDumpSeq.incrementAndGet()

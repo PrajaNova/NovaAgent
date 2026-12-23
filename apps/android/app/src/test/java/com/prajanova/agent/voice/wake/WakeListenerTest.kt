@@ -657,4 +657,47 @@ class WakeListenerTest {
         listener.stop()
         runCurrent()
     }
+
+    @Test
+    fun rawTapReceivesFramesBeforeGateWhileWaiting() = runTest {
+        val owner = MicOwner()
+        val events = mutableListOf<String>()
+        val f1 = FloatArray(512) { 0.001f }
+        val f2 = FloatArray(512) { 0.002f }
+        val vad = object : VadEngine {
+            override fun accept(samples: FloatArray): Boolean {
+                events += "vad:${samples[0]}"
+                return false
+            }
+            override fun reset() {}
+        }
+        val listener = WakeListener(
+            scope = backgroundScope,
+            micFactory = {
+                ControlledMic(
+                    body = {
+                        emit(f1)
+                        emit(f2)
+                        awaitCancellation()
+                    },
+                )
+            },
+            gateFactory = { WakeGate(vad = vad, kws = FakeKws(), minRms = 0f, floorAdapt = 0f) },
+            pauseSignals = emptyFlow(),
+            onWake = {},
+            idleUnload = {},
+            clockMs = { testScheduler.currentTime },
+            micOwner = owner,
+            playBeep = {},
+            rawTap = { frame -> events += "tap:${frame[0]}" },
+        )
+
+        listener.start()
+        runCurrent()
+
+        assertEquals(listOf("tap:0.001", "vad:0.001", "tap:0.002", "vad:0.002"), events)
+
+        listener.stop()
+        runCurrent()
+    }
 }

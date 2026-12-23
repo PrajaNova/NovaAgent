@@ -49,6 +49,7 @@ class WakeListener(
     private val statsLog: ((WakeStats) -> Unit)? = null,
     private val cpuMs: () -> Long = Process::getElapsedCpuTime,
     private val timingLog: ((String) -> Unit)? = null,
+    private val rawTap: ((FloatArray) -> Unit)? = null,
 ) {
     private class WakeHit : CancellationException("wake hit")
 
@@ -170,6 +171,9 @@ class WakeListener(
                             goodAudioStartMs = now
                         } else if (backoffMs > 0L && now - goodAudioStartMs >= GOOD_AUDIO_RESET_MS) {
                             backoffMs = 0L
+                        }
+                        if (_state.value == WakeState.Waiting) {
+                            rawTap?.invoke(frame)
                         }
                         val isHit = gate.accept(frame)
                         if (_state.value == WakeState.Waiting && (statsLog != null || timingLog != null)) {
