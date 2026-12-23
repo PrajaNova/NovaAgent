@@ -248,6 +248,7 @@ mod tests {
             keep_prompt: false,
             user_tool: None,
             images: vec![],
+            audio: Vec::new(),
             thinking_tokens: 0,
         }
     }

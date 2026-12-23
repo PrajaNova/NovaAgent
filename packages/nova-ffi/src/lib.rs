@@ -267,6 +267,7 @@ pub struct LlmRequest {
     pub keep_prompt: bool,
     pub user_tool: Option<String>,
     pub images: Vec<String>,
+    pub audio: Vec<String>,
     pub thinking_tokens: i32,
 }
 
@@ -286,6 +287,7 @@ impl From<nova_types::LlmRequest> for LlmRequest {
             keep_prompt: v.keep_prompt,
             user_tool: v.user_tool,
             images: v.images,
+            audio: v.audio,
             thinking_tokens: v.thinking_tokens,
         }
     }
@@ -307,6 +309,7 @@ impl From<LlmRequest> for nova_types::LlmRequest {
             keep_prompt: v.keep_prompt,
             user_tool: v.user_tool,
             images: v.images,
+            audio: v.audio,
             thinking_tokens: v.thinking_tokens,
         }
     }

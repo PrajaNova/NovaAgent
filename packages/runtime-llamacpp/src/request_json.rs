@@ -5,6 +5,9 @@ const CALL_OPEN: &str = "<tool_call>";
 const CALL_CLOSE: &str = "</tool_call>";
 
 /// Converts an [`LlmRequest`] into the OpenAI-compatible JSON payload expected by `nova_turn_begin`.
+/// Stands for one image or audio clip in a prompt (llama.cpp's `mtmd_default_marker()`).
+pub(crate) const MEDIA_MARKER: &str = "<__media__>";
+
 pub(crate) fn to_chat_json(req: &LlmRequest) -> Value {
     let mut messages = Vec::new();
     if let Some(sys) = req.system.as_deref() {
@@ -52,8 +55,14 @@ pub(crate) fn to_chat_json(req: &LlmRequest) -> Value {
 
     if let Some(name) = req.user_tool.as_deref() {
         messages.push(tool_message(last_call_id.as_deref(), name, &req.user));
-    } else if !req.user.is_empty() {
-        messages.push(json!({"role": "user", "content": req.user}));
+    } else if !req.user.is_empty() || !req.images.is_empty() || !req.audio.is_empty() {
+        let mut content = String::new();
+        for _ in req.images.iter().chain(req.audio.iter()) {
+            content.push_str(MEDIA_MARKER);
+            content.push('\n');
+        }
+        content.push_str(&req.user);
+        messages.push(json!({"role": "user", "content": content}));
     }
 
     let tools: Vec<Value> = req.tools.iter().map(tool_to_json).collect();
@@ -144,6 +153,17 @@ pub(crate) mod tests {
     use nova_types::{LlmRequest, LlmRole, LlmTurn, ParamSpec, ParamType, ToolSpec};
     use serde_json::json;
 
+    #[test]
+    fn media_markers_go_before_user_text() {
+        let mut req = base_req();
+        req.user = "hi".into();
+        req.images = vec!["p.png".into()];
+        req.audio = vec!["a.wav".into()];
+        let out = to_chat_json(&req);
+        let last = out["messages"].as_array().unwrap().last().unwrap().clone();
+        assert_eq!(last["content"], "<__media__>\n<__media__>\nhi");
+    }
+
     fn base_req() -> LlmRequest {
         LlmRequest {
             system: None,
@@ -159,6 +179,7 @@ pub(crate) mod tests {
             keep_prompt: false,
             user_tool: None,
             images: vec![],
+            audio: Vec::new(),
             thinking_tokens: 0,
         }
     }

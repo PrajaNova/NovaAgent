@@ -2151,6 +2151,7 @@ mod tests {
             keep_prompt: false,
             user_tool: None,
             images: Vec::new(),
+            audio: Vec::new(),
             thinking_tokens: 0,
         });
         let tight_window = small_only_tokens + cfg.max_tokens + cfg.min_free_tokens + 10;
@@ -3234,6 +3235,7 @@ mod tests {
             keep_prompt: false,
             user_tool: None,
             images: Vec::new(),
+            audio: Vec::new(),
             thinking_tokens: 0,
         });
         let tight_window = base_tokens + cfg.max_tokens + cfg.min_free_tokens + 40;
@@ -5814,6 +5816,7 @@ mod tests {
             keep_prompt: false,
             user_tool: None,
             images: Vec::new(),
+            audio: Vec::new(),
             thinking_tokens: 0,
         };
         // Fits everything after the first user message: its reply must not lead the history.

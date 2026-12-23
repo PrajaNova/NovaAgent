@@ -16,7 +16,7 @@ fn take_c_string(ptr: *mut c_char) -> Option<String> {
     }
 }
 
-fn take_err(err: *mut c_char, fallback: &str) -> String {
+pub(crate) fn take_err(err: *mut c_char, fallback: &str) -> String {
     take_c_string(err).unwrap_or_else(|| fallback.to_string())
 }
 
@@ -269,6 +269,7 @@ mod tests {
             keep_prompt: false,
             user_tool: None,
             images: vec![],
+            audio: Vec::new(),
             thinking_tokens: 0,
         }
     }
@@ -401,6 +402,7 @@ mod tests {
             keep_prompt: false,
             user_tool: None,
             images: vec![],
+            audio: Vec::new(),
             thinking_tokens: 0,
         };
         let chat = NativeChat::new(model.0).expect("init chat");

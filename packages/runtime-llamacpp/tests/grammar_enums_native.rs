@@ -81,6 +81,7 @@ fn forced_request(user: &str, callable: ToolSpec) -> LlmRequest {
         keep_prompt: false,
         user_tool: None,
         images: vec![],
+        audio: Vec::new(),
         thinking_tokens: 0,
     }
 }
@@ -106,6 +107,7 @@ fn forced_calls_keep_enum_values_to_the_list() {
             context_tokens: 2048,
             cpu_only: true,
             threads: 4,
+            projector: None,
         },
     )
     .expect("load model");

@@ -154,6 +154,7 @@ impl TurnBrain {
             keep_prompt: false,
             user_tool: None,
             images: Vec::new(),
+            audio: Vec::new(),
             thinking_tokens: 0,
         });
         if input_only_tokens + config.max_tokens > window {
@@ -440,6 +441,7 @@ pub(super) fn build_request(
             keep_prompt: true,
             user_tool: None,
             images: Vec::new(),
+            audio: Vec::new(),
             thinking_tokens: ctx.opts.thinking_tokens,
         }
     } else {
@@ -466,6 +468,7 @@ pub(super) fn build_request(
             keep_prompt: false,
             user_tool: last.tool.clone(),
             images: Vec::new(),
+            audio: Vec::new(),
             thinking_tokens: ctx.opts.thinking_tokens,
         }
     }

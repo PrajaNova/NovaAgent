@@ -1095,6 +1095,7 @@ mod tests {
             keep_prompt: false,
             user_tool: None,
             images: vec![img_path.to_string()],
+            audio: Vec::new(),
             thinking_tokens: 0,
         }
     }
@@ -1294,6 +1295,7 @@ data: {\"type\":\"message_stop\"}\n";
             keep_prompt: false,
             user_tool: Some("set_timer".to_string()),
             images: vec![],
+            audio: Vec::new(),
             thinking_tokens: 1000,
         };
         let mut state = HostedTurnState {
@@ -1442,6 +1444,7 @@ data: [DONE]\n";
             keep_prompt: false,
             user_tool: Some("set_timer".to_string()),
             images: vec![],
+            audio: Vec::new(),
             thinking_tokens: 0,
         };
 
@@ -1549,6 +1552,7 @@ data: [DONE]\n";
             keep_prompt: false,
             user_tool: None,
             images: vec![img.to_string_lossy().to_string()],
+            audio: Vec::new(),
             thinking_tokens: 0,
         };
 
@@ -1602,6 +1606,7 @@ data: [DONE]\n";
             keep_prompt: false,
             user_tool: None,
             images: vec![],
+            audio: Vec::new(),
             thinking_tokens: 0,
         };
 

@@ -23,6 +23,7 @@ pub fn load_options(opts: &LlmOptions) -> LoadOptions {
         context_tokens: opts.context_tokens.max(1) as u32,
         cpu_only: opts.cpu_only,
         threads: 0,
+        projector: None,
     }
 }
 
@@ -1427,6 +1428,7 @@ mod tests {
             keep_prompt: false,
             user_tool: None,
             images: images.into_iter().map(str::to_string).collect(),
+            audio: Vec::new(),
             thinking_tokens: 0,
         }
     }

@@ -676,6 +676,7 @@ fn summarize_whatsapp(ctx: &TurnCtx<'_>, state: &TurnState, messages: &str) -> O
         keep_prompt: false,
         user_tool: None,
         images: Vec::new(),
+        audio: Vec::new(),
         thinking_tokens: 0,
     };
     let res = ctx.llm.generate(req, sink.clone());
@@ -855,6 +856,7 @@ fn fits_with(
         keep_prompt: false,
         user_tool: None,
         images: Vec::new(),
+        audio: Vec::new(),
         thinking_tokens: 0,
     };
     estimated_prompt_tokens(&req) + config.max_tokens + config.min_free_tokens <= window

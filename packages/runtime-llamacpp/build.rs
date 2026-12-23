@@ -145,6 +145,8 @@ fn main() {
     let mut static_libs = vec![
         "nova_chat",
         "mtmd",
+        "vendor-wuffs",
+        "vendor-hash",
         "llama-common",
         "llama-common-base",
         "cpp-httplib",

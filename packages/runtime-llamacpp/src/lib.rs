@@ -25,6 +25,8 @@ mod disk_cache;
 #[cfg_attr(not(feature = "native"), allow(dead_code))]
 mod grammar_enums;
 mod log;
+#[cfg(feature = "native")]
+mod media;
 mod prompt_cache;
 #[cfg(feature = "native")]
 mod real;
@@ -366,6 +368,9 @@ impl ModelRuntime for LlamaRuntime {
             log::info(&format_gen_line(GenStats::default(), "error"));
             return Err(LlmError::NotDownloaded);
         }
+        if (!req.images.is_empty() || !req.audio.is_empty()) && !backend.has_media() {
+            return Err(LlmError::NoVision);
+        }
 
         let verbose = log::verbose();
         let mut raw_output = verbose.then(String::new);
@@ -421,7 +426,12 @@ impl ModelRuntime for LlamaRuntime {
             }
 
             let ctx_size = backend.context_size() as usize;
-            let prompt_tokens = backend.tokenize(&start.prompt)?;
+            let media: Vec<String> = req.images.iter().chain(req.audio.iter()).cloned().collect();
+            let (text_part, media_tail) = match start.prompt.find(request_json::MEDIA_MARKER) {
+                Some(at) if !media.is_empty() => (&start.prompt[..at], Some(&start.prompt[at..])),
+                _ => (start.prompt.as_str(), None),
+            };
+            let prompt_tokens = backend.tokenize(text_part)?;
             prompt_len = prompt_tokens.len();
             if prompt_tokens.is_empty() {
                 return Err(gen_err("prompt tokenized to 0 tokens"));
@@ -439,14 +449,25 @@ impl ModelRuntime for LlamaRuntime {
                 return Ok(());
             }
 
-            reused = backend.prefill(&prompt_tokens, req.keep_prompt)?;
+            let mut pos = prompt_tokens.len();
+            if let Some(tail) = media_tail {
+                let (r, end) =
+                    backend.prefill_media(&prompt_tokens, tail, &media, req.keep_prompt)?;
+                reused = r;
+                pos = end;
+                prompt_len = end;
+                if pos >= ctx_size {
+                    return Err(LlmError::ContextOverflow);
+                }
+            } else {
+                reused = backend.prefill(&prompt_tokens, req.keep_prompt)?;
+            }
             prefill_ms = gen_start.elapsed().as_millis();
             decode_start = Some(Instant::now());
 
             let mut utf8 = Utf8Decoder::default();
             let mut stop_filter = StopFilter::new(stops);
             let mut reply_stream = ReplyStream::default();
-            let mut pos = prompt_tokens.len();
             let mut hit_stop = false;
             let mut cancelled = false;
             let mut hit_eos = false;
@@ -599,6 +620,30 @@ impl ModelRuntime for LlamaRuntime {
         let mut backend = self.backend.lock().unwrap_or_else(|e| e.into_inner());
         backend.free();
         *self.cached_info.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    fn has_media(&self) -> bool {
+        self.backend
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .has_media()
+    }
+
+    fn speak(&self, text: &str, voice: &str) -> Result<nova_types::Speech, LlmError> {
+        let mut backend = self.backend.lock().unwrap_or_else(|e| e.into_inner());
+        if !backend.is_loaded() {
+            return Err(LlmError::NotDownloaded);
+        }
+        let start = Instant::now();
+        let speech = backend.speak(text, voice)?;
+        let secs = speech.samples.len() as f64 / speech.sample_rate.max(1) as f64;
+        log::info(&format!(
+            "speak chars={} audio_ms={} ms={}",
+            text.chars().count(),
+            (secs * 1000.0) as u64,
+            start.elapsed().as_millis()
+        ));
+        Ok(speech)
     }
 }
 
@@ -844,6 +889,7 @@ mod tests {
             context_tokens: ctx,
             cpu_only,
             threads: 0,
+            projector: None,
         }
     }
 
@@ -872,8 +918,90 @@ mod tests {
             keep_prompt: false,
             user_tool: None,
             images: vec![],
+            audio: Vec::new(),
             thinking_tokens: 0,
         }
+    }
+
+    #[test]
+    fn media_request_without_projector_is_no_vision() {
+        let backend = FakeBackend {
+            loaded: true,
+            ..Default::default()
+        };
+        let rt = LlamaRuntime::with_backend(Box::new(backend));
+        let mut req = text_req("hi");
+        req.audio = vec!["a.wav".into()];
+        let sink = Arc::new(CollectSink::new());
+        let err = rt.generate(1, &req, gen_opts(8, vec![]), sink).unwrap_err();
+        assert_eq!(err, LlmError::NoVision);
+    }
+
+    fn omni_rt() -> LlamaRuntime {
+        let model = std::env::var("NOVA_TEST_OMNI_GGUF").expect("set NOVA_TEST_OMNI_GGUF");
+        let mmproj = std::env::var("NOVA_TEST_OMNI_MMPROJ").expect("set NOVA_TEST_OMNI_MMPROJ");
+        let rt = LlamaRuntime::new();
+        let mut opts = load_opts(4096, true);
+        opts.projector = Some(mmproj);
+        rt.load(&model, opts).expect("load Omni with projector");
+        assert!(rt.has_media());
+        rt
+    }
+
+    fn test_data(name: &str) -> String {
+        format!("{}/tests/data/{name}", env!("CARGO_MANIFEST_DIR"))
+    }
+
+    #[test]
+    #[ignore = "requires NOVA_TEST_OMNI_GGUF and NOVA_TEST_OMNI_MMPROJ"]
+    fn omni_transcribes_wav() {
+        let rt = omni_rt();
+        let mut req = text_req("");
+        req.system = Some("Perform ASR in English.".into());
+        req.audio = vec![test_data("set_timer_10.wav")];
+        let sink = Arc::new(CollectSink::new());
+        rt.generate(1, &req, gen_opts(128, vec![]), sink.clone())
+            .expect("transcribe");
+        let text = sink.joined().to_lowercase();
+        assert!(
+            text.contains("timer") && text.contains("10"),
+            "transcript: {text}"
+        );
+    }
+
+    #[test]
+    #[ignore = "requires NOVA_TEST_OMNI_GGUF and NOVA_TEST_OMNI_MMPROJ"]
+    fn omni_reads_image() {
+        let rt = omni_rt();
+        let mut req = text_req("What is the total on this receipt?");
+        req.images = vec![test_data("receipt.png")];
+        let sink = Arc::new(CollectSink::new());
+        rt.generate(1, &req, gen_opts(64, vec![]), sink.clone())
+            .expect("read image");
+        assert!(sink.joined().contains("20.70"), "reply: {}", sink.joined());
+    }
+
+    #[test]
+    #[ignore = "requires NOVA_TEST_OMNI_GGUF and NOVA_TEST_OMNI_MMPROJ"]
+    fn omni_speaks() {
+        let rt = omni_rt();
+        let speech = rt.speak("Your timer is set.", "female").expect("speak");
+        assert_eq!(speech.sample_rate, 24000);
+        let secs = speech.samples.len() as f64 / speech.sample_rate as f64;
+        assert!((1.0..4.0).contains(&secs), "seconds: {secs}");
+    }
+
+    #[test]
+    #[ignore = "requires NOVA_TEST_OMNI_GGUF and NOVA_TEST_OMNI_MMPROJ"]
+    fn speech_keeps_prompt_cache() {
+        let rt = omni_rt();
+        let req = text_req("Say hello.");
+        rt.generate(1, &req, gen_opts(8, vec![]), Arc::new(CollectSink::new()))
+            .expect("first");
+        rt.speak("Hello.", "female").expect("speak");
+        rt.generate(2, &req, gen_opts(8, vec![]), Arc::new(CollectSink::new()))
+            .expect("second");
+        assert!(rt.last_reused() > 0, "reused {}", rt.last_reused());
     }
 
     #[test]
@@ -1562,6 +1690,7 @@ mod tests {
             keep_prompt: false,
             user_tool: Some("search_tools".into()),
             images: vec![],
+            audio: Vec::new(),
             thinking_tokens: 0,
         };
 
@@ -1961,6 +2090,7 @@ mod tests {
             keep_prompt: false,
             user_tool: Some("search_tools".into()),
             images: vec![],
+            audio: Vec::new(),
             thinking_tokens: 0,
         };
 

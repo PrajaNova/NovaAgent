@@ -112,7 +112,17 @@ pub struct LlmRequest {
     pub keep_prompt: bool,
     pub user_tool: Option<String>,
     pub images: Vec<String>,
+    /// Audio clips (WAV paths) heard with the user message; needs a model with a projector.
+    #[serde(default)]
+    pub audio: Vec<String>,
     pub thinking_tokens: i32,
+}
+
+/// Speech made by the model: mono samples at `sample_rate`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Speech {
+    pub sample_rate: u32,
+    pub samples: Vec<f32>,
 }
 
 /// A short Markdown skill plan read on demand.
