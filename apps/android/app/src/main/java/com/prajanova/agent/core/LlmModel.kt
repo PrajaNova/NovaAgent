@@ -130,6 +130,9 @@ object BuiltInModels {
     )
 
     val all: List<LlmModel> = listOf(LFM3_OMNI_2B, LFM3_1_7B, QWEN35_2B, QWEN35_4B)
+
+    /** Needs the least memory: a memory refusal on any other model offers it (`TurnAction.USE_DEFAULT_MODEL`). */
+    val LIGHTEST: LlmModel = LFM3_1_7B
     val DEFAULT = LFM3_OMNI_2B
 }
 

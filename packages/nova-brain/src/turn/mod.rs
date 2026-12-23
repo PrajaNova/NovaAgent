@@ -57,7 +57,11 @@ pub(super) fn found_tool_retry_hint(tool: &str) -> String {
     format!("Use your tools. Call {tool} now with the user's request.")
 }
 pub(super) const SCREEN_CUT: &str = "(more items not shown)";
+#[cfg(test)]
 pub(super) const QWEN_MODEL_ID: &str = "qwen3_1_7b";
+/// The built-in model that needs the least memory: a memory refusal on any other model offers it
+/// ([TurnAction::UseDefaultModel], kept by name across the FFI).
+pub(super) const LIGHTEST_MODEL_ID: &str = "lfm3_1_7b";
 pub(super) const LATIN_MAX_CODE_POINT: u32 = 0x024F;
 pub(super) const TEMPLATE_TOKENS_PER_MESSAGE: i32 = 4;
 pub(super) const TOKENS_PER_IMAGE: i32 = 280;
@@ -1333,6 +1337,29 @@ mod tests {
             &[unavailable(LlmError::NotDownloaded, QWEN_MODEL_ID)]
         );
         assert!(host.step_calls.lock().unwrap().is_empty());
+    }
+
+    fn memory_action(model_id: &str) -> Option<nova_types::TurnAction> {
+        match unavailable(LlmError::NotEnoughMemory { message: None }, model_id) {
+            TurnEvent::Failed { action, .. } => action,
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn memory_refusal_offers_the_lightest_model() {
+        // Omni (3.2 GB) and Qwen 2B need more than LFM3 1.7B (2.0 GB): offer the switch.
+        use nova_types::TurnAction;
+        assert_eq!(
+            memory_action("lfm3_omni_2b"),
+            Some(TurnAction::UseDefaultModel)
+        );
+        assert_eq!(
+            memory_action("qwen3_5_2b"),
+            Some(TurnAction::UseDefaultModel)
+        );
+        // Already on the lightest model: nothing lighter to offer.
+        assert_eq!(memory_action("lfm3_1_7b"), None);
     }
 
     #[test]

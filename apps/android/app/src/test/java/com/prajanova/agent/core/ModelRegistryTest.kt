@@ -11,6 +11,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -270,6 +274,21 @@ class ModelRegistryTest {
         // A fresh install with nothing downloaded is offered Omni.
         registry.isInstalled = { false }
         assertEquals("lfm3_omni_2b", registry.active.first().id)
+    }
+
+    @Test fun a_live_collector_moves_to_omni_when_it_is_installed() = runTest {
+        // The chat and Model settings hold one collector for the app's life: an install must re-emit.
+        registry.isInstalled = { it == "lfm3_1_7b" }
+        val seen = MutableStateFlow<String?>(null)
+        val job = CoroutineScope(Dispatchers.Default).launch { registry.active.collect { seen.value = it.id } }
+        try {
+            withContext(Dispatchers.Default) { withTimeout(5_000) { seen.first { it == "lfm3_1_7b" } } }
+            registry.isInstalled = { it == "lfm3_1_7b" || it == "lfm3_omni_2b" }
+            registry.installsChanged()
+            withContext(Dispatchers.Default) { withTimeout(5_000) { seen.first { it == "lfm3_omni_2b" } } }
+        } finally {
+            job.cancel()
+        }
     }
 
     @Test fun picked_lfm3_is_kept_after_omni() = runTest {

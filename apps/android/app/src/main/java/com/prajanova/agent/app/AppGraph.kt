@@ -625,7 +625,7 @@ object AppGraph {
                 engine = turnEngine,
                 phoneBrainMissing = phoneBrainMissing,
                 activeModel = modelRegistry.active,
-                useDefaultModel = { useModel(BuiltInModels.DEFAULT.id) },
+                useDefaultModel = { useModel(BuiltInModels.LIGHTEST.id) },
                 attachments = attachments,
                 chatStore = chats,
             )

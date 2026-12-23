@@ -627,6 +627,21 @@ impl Backend for RealBackend {
         self.cache.corrupt_all();
     }
 
+    #[cfg(test)]
+    fn seq_pos_max(&self, seq: i32) -> i32 {
+        if self.ctx.is_null() {
+            return -1;
+        }
+        unsafe {
+            let mem = ffi::llama_get_memory(self.ctx);
+            if mem.is_null() {
+                -1
+            } else {
+                ffi::llama_memory_seq_pos_max(mem, seq)
+            }
+        }
+    }
+
     fn begin_turn(
         &mut self,
         request_json: &str,

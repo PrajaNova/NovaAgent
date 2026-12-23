@@ -10,6 +10,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -125,9 +130,19 @@ class LlmModelsTest {
                 size.toULong()
             },
         )
-        downloads.download(omni.id)
-        assertEquals(listOf("LFM3-Omni-2B-Q4_0.gguf", "mmproj.gguf"), installed)
-        assertNotNull(downloads.readyFile(omni.id))
+        // A user on LFM3 with nothing stored: a live collector of the active model moves to Omni once it's in.
+        registry.isInstalled = { it == "lfm3_1_7b" || downloads.readyFile(it) != null }
+        val seen = MutableStateFlow<String?>(null)
+        val job = CoroutineScope(Dispatchers.Default).launch { registry.active.collect { seen.value = it.id } }
+        try {
+            withContext(Dispatchers.Default) { withTimeout(5_000) { seen.first { it == "lfm3_1_7b" } } }
+            downloads.download(omni.id)
+            assertEquals(listOf("LFM3-Omni-2B-Q4_0.gguf", "mmproj.gguf"), installed)
+            assertNotNull(downloads.readyFile(omni.id))
+            withContext(Dispatchers.Default) { withTimeout(5_000) { seen.first { it == "lfm3_omni_2b" } } }
+        } finally {
+            job.cancel()
+        }
     }
 
     @Test fun resume_fetches_only_projector() = runTest {

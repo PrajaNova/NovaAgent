@@ -108,6 +108,11 @@ pub(crate) trait Backend: Send {
     fn save_disk_cache(&mut self) {}
     #[cfg(test)]
     fn corrupt_prompt_cache(&mut self) {}
+    /// The last position held in sequence `seq` of the model's memory, or -1 when it is empty.
+    #[cfg(test)]
+    fn seq_pos_max(&self, _seq: i32) -> i32 {
+        -1
+    }
     fn begin_turn(
         &mut self,
         request_json: &str,

@@ -25,6 +25,7 @@ class OmniTtsTest {
         assertEquals(4_800, chunks[0].size)
         assertEquals(24_000, tts.sampleRate)
         assertEquals(listOf("Timer set." to "female", "Done." to "male"), slot.spoken)
+        assertEquals(true, tts.wholeReply)
     }
 
     @Test fun modelWithoutProjectorIsAModelError() = runTest {

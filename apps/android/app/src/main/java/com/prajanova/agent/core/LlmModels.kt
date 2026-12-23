@@ -168,6 +168,7 @@ class LlmModels internal constructor(
                 netDeletePart(File(rootDir, "$folder$PROJECTOR_STAGING.part").path)
             }
             flow(id).value = ModelState.Missing
+            registry.installsChanged()
             notifier.onCancel(id)
         }
     }
@@ -264,6 +265,7 @@ class LlmModels internal constructor(
                 }
             }
             state.value = ModelState.Ready(dest)
+            registry.installsChanged()
             notifier.onReady(model.id, model.name)
         } catch (e: CancellationException) {
             if (state.value !is ModelState.Ready) state.value = ModelState.Missing

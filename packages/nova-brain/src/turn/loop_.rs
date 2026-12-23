@@ -23,8 +23,8 @@ use super::taint::{is_history_tainted, sanitize_markup};
 use super::tools::{fallback_tools, handle_tool_call, join_tool_names, parse_and_trace_call};
 use super::{
     found_tool_retry_hint, GenOutput, Known, TurnBrain, TurnConfig, TurnCtx, TurnState, COULDNT,
-    CUT_SHORT, DOWNLOAD_MESSAGE, GENERATION_FAILED, HISTORY_TURNS, LOADING, LOAD_FAILED,
-    MAX_FACTS_CHARS, NOT_MODEL_OUTPUT, NO_ANSWER, OUT_OF_MEMORY, QWEN_MODEL_ID, REFUSAL_RETRY_HINT,
+    CUT_SHORT, DOWNLOAD_MESSAGE, GENERATION_FAILED, HISTORY_TURNS, LIGHTEST_MODEL_ID, LOADING,
+    LOAD_FAILED, MAX_FACTS_CHARS, NOT_MODEL_OUTPUT, NO_ANSWER, OUT_OF_MEMORY, REFUSAL_RETRY_HINT,
     SMALL_CONTEXT, TOOL_CALL_MAX_TEMPERATURE, TOOL_PARSE_REPAIR_HINT, TOO_LONG, TOO_LONG_CHAT,
 };
 
@@ -906,7 +906,7 @@ pub(super) fn unavailable(error: LlmError, model_id: &str) -> TurnEvent {
         LlmError::NotEnoughMemory { message } => TurnEvent::Failed {
             message: message.unwrap_or_else(|| OUT_OF_MEMORY.to_string()),
             retryable: true,
-            action: if model_id != QWEN_MODEL_ID {
+            action: if model_id != LIGHTEST_MODEL_ID {
                 Some(TurnAction::UseDefaultModel)
             } else {
                 None

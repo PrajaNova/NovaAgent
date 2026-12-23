@@ -244,6 +244,12 @@ impl LlamaRuntime {
     }
 
     #[cfg(test)]
+    fn seq_pos_max(&self, seq: i32) -> i32 {
+        let backend = self.backend.lock().unwrap_or_else(|e| e.into_inner());
+        backend.seq_pos_max(seq)
+    }
+
+    #[cfg(test)]
     fn last_reused(&self) -> usize {
         self.last_stats
             .lock()
@@ -996,12 +1002,39 @@ mod tests {
     fn speech_keeps_prompt_cache() {
         let rt = omni_rt();
         let req = text_req("Say hello.");
-        rt.generate(1, &req, gen_opts(8, vec![]), Arc::new(CollectSink::new()))
+        let first = Arc::new(CollectSink::new());
+        rt.generate(1, &req, gen_opts(8, vec![]), first.clone())
             .expect("first");
+        let first_prompt = rt.last_prompt_tokens();
+        let seq0 = rt.seq_pos_max(0);
+        assert!(seq0 > 0, "sequence 0 holds the turn");
+
         rt.speak("Hello.", "female").expect("speak");
-        rt.generate(2, &req, gen_opts(8, vec![]), Arc::new(CollectSink::new()))
+        // Speech ran in sequence 1 and was removed; the turn's sequence 0 is untouched.
+        assert_eq!(rt.seq_pos_max(0), seq0);
+        assert_eq!(rt.seq_pos_max(1), -1);
+
+        // The next turn extends the last one, so it reuses the live cache past the whole first prompt.
+        let mut next = text_req("Say bye.");
+        next.history = vec![
+            nova_types::LlmTurn {
+                role: nova_types::LlmRole::User,
+                text: "Say hello.".into(),
+                tool: None,
+            },
+            nova_types::LlmTurn {
+                role: nova_types::LlmRole::Model,
+                text: first.joined(),
+                tool: None,
+            },
+        ];
+        rt.generate(2, &next, gen_opts(8, vec![]), Arc::new(CollectSink::new()))
             .expect("second");
-        assert!(rt.last_reused() > 0, "reused {}", rt.last_reused());
+        assert!(
+            rt.last_reused() >= first_prompt,
+            "reused {} of first prompt {first_prompt}",
+            rt.last_reused()
+        );
     }
 
     #[test]

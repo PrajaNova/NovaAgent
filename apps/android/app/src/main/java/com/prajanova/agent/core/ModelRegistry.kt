@@ -11,6 +11,9 @@ import java.util.UUID
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -45,6 +48,13 @@ class ModelRegistry(
     /** Whether a model is downloaded and verified; set by the app (LlmModels needs this registry). Default: yes. */
     @Volatile var isInstalled: suspend (String) -> Boolean = { true }
 
+    private val installs = MutableStateFlow(0)
+
+    /** A model finished installing or was deleted: [active] reads [isInstalled] again. */
+    fun installsChanged() {
+        installs.update { it + 1 }
+    }
+
     val models: Flow<List<LlmModel>> = store.data.map { builtIns(it) + added(it) }
 
     /**
@@ -55,7 +65,7 @@ class ModelRegistry(
      *   default was stored like a choice): Omni once installed, else LFM3 once installed, else Qwen 2B.
      * A model the user picked is kept.
      */
-    val active: Flow<LlmModel> = store.data.map { prefs ->
+    val active: Flow<LlmModel> = combine(store.data, installs) { prefs, _ ->
         val stored = prefs[ACTIVE]
         val rev = prefs[DEFAULT_REV]
         val id = when {

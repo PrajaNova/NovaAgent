@@ -154,55 +154,73 @@ class SpeechPlayer(
             var seconds = 0.0
             var spokeAny = false
             var isFirst = true
-            try {
-                for (sentence in sentences) {
-                    if (stopped) break
-                    if (timeCapped.get()) {
-                        more.set(true)
-                        break
+            // An engine that speaks a reply best whole (Omni) gets the capped reply in one call, once it is complete.
+            val whole = try {
+                engine().wholeReply
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
+
+            /** Speaks one sentence (or the whole reply); false stops speaking. */
+            suspend fun speakOne(sentence: String): Boolean {
+                if (stopped) return false
+                if (timeCapped.get()) {
+                    more.set(true)
+                    return false
+                }
+                val parts = if (isFirst && !whole) SpeechText.splitFirst(sentence) else listOf(sentence)
+                isFirst = false
+                try {
+                    val engine = engine()
+                    // Let the reply breathe: a silent gap between sentences. It is not counted toward the
+                    // time cap and (being marked silent) does not register as spoken audio or move the meter.
+                    if (spokeAny && gapMs > 0 && !stopped) {
+                        val gapSamples = (gapMs.toLong() * engine.sampleRate / 1000L).toInt()
+                        if (gapSamples > 0) audio.trySend(Chunk(FloatArray(gapSamples), engine.sampleRate, silent = true))
                     }
-                    val parts = if (isFirst) SpeechText.splitFirst(sentence) else listOf(sentence)
-                    isFirst = false
-                    try {
-                        val engine = engine()
-                        // Let the reply breathe: a silent gap between sentences. It is not counted toward the
-                        // time cap and (being marked silent) does not register as spoken audio or move the meter.
-                        if (spokeAny && gapMs > 0 && !stopped) {
-                            val gapSamples = (gapMs.toLong() * engine.sampleRate / 1000L).toInt()
-                            if (gapSamples > 0) audio.trySend(Chunk(FloatArray(gapSamples), engine.sampleRate, silent = true))
-                        }
-                        spokeAny = true
-                        for (part in parts) {
-                            if (stopped || timeCapped.get()) break
-                            engine.synth(part) { chunk ->
-                                if (stopped) return@synth false
-                                val rate = engine.sampleRate
-                                val room = ((maxSeconds - seconds) * rate).toLong()
-                                if (room <= 0) {
-                                    timeCapped.set(true)
-                                    more.set(true)
-                                    return@synth false
-                                }
-                                val out = if (chunk.size > room) chunk.copyOf(room.toInt()) else chunk
-                                seconds += out.size.toDouble() / rate
-                                audio.trySend(Chunk(out, rate))
-                                if (out.size < chunk.size) {
-                                    timeCapped.set(true)
-                                    more.set(true)
-                                    false
-                                } else {
-                                    true
-                                }
+                    spokeAny = true
+                    for (part in parts) {
+                        if (stopped || timeCapped.get()) break
+                        engine.synth(part) { chunk ->
+                            if (stopped) return@synth false
+                            val rate = engine.sampleRate
+                            val room = ((maxSeconds - seconds) * rate).toLong()
+                            if (room <= 0) {
+                                timeCapped.set(true)
+                                more.set(true)
+                                return@synth false
+                            }
+                            val out = if (chunk.size > room) chunk.copyOf(room.toInt()) else chunk
+                            seconds += out.size.toDouble() / rate
+                            audio.trySend(Chunk(out, rate))
+                            if (out.size < chunk.size) {
+                                timeCapped.set(true)
+                                more.set(true)
+                                false
+                            } else {
+                                true
                             }
                         }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        error = e
-                        more.set(true)
-                        break
                     }
-                    if (seconds >= maxSeconds - 1e-9) timeCapped.set(true)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    error = e
+                    more.set(true)
+                    return false
+                }
+                if (seconds >= maxSeconds - 1e-9) timeCapped.set(true)
+                return true
+            }
+
+            try {
+                if (whole) {
+                    val all = buildList { for (sentence in sentences) add(sentence) }
+                    if (all.isNotEmpty() && !stopped) speakOne(all.joinToString(" "))
+                } else {
+                    for (sentence in sentences) if (!speakOne(sentence)) break
                 }
             } finally {
                 audio.close()
