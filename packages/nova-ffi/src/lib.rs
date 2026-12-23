@@ -1779,19 +1779,49 @@ pub struct TaskRecord {
     pub time: String,
     pub days: String,
     pub enabled: bool,
+    pub trigger: String,
+    pub contact: String,
+    pub app: String,
+    pub window_from: String,
+    pub window_to: String,
+    pub action: String,
+    pub text: String,
+    pub note: String,
+    pub deliver: String,
+    pub mode: String,
+    pub last_run_ms: i64,
+    pub last_result: String,
 }
 
-impl From<nova_store::TaskRecord> for TaskRecord {
-    fn from(v: nova_store::TaskRecord) -> Self {
-        Self {
-            id: v.id,
-            request: v.request,
-            time: v.time,
-            days: v.days,
-            enabled: v.enabled,
+macro_rules! task_record_conv {
+    ($from:ty => $to:ty) => {
+        impl From<$from> for $to {
+            fn from(v: $from) -> Self {
+                Self {
+                    id: v.id,
+                    request: v.request,
+                    time: v.time,
+                    days: v.days,
+                    enabled: v.enabled,
+                    trigger: v.trigger,
+                    contact: v.contact,
+                    app: v.app,
+                    window_from: v.window_from,
+                    window_to: v.window_to,
+                    action: v.action,
+                    text: v.text,
+                    note: v.note,
+                    deliver: v.deliver,
+                    mode: v.mode,
+                    last_run_ms: v.last_run_ms,
+                    last_result: v.last_result,
+                }
+            }
         }
-    }
+    };
 }
+task_record_conv!(nova_store::TaskRecord => TaskRecord);
+task_record_conv!(TaskRecord => nova_store::TaskRecord);
 
 #[derive(uniffi::Object)]
 pub struct TasksStore {
@@ -1814,28 +1844,17 @@ impl TasksStore {
         }))
     }
 
-    pub fn insert(
-        &self,
-        request: String,
-        time: String,
-        days: String,
-        enabled: bool,
-    ) -> Result<i64, FfiStoreError> {
-        self.inner
-            .insert(&request, &time, &days, enabled)
-            .map_err(Into::into)
+    pub fn insert(&self, record: TaskRecord) -> Result<i64, FfiStoreError> {
+        self.inner.insert(&record.into()).map_err(Into::into)
     }
 
-    pub fn update(
-        &self,
-        id: i64,
-        request: String,
-        time: String,
-        days: String,
-        enabled: bool,
-    ) -> Result<(), FfiStoreError> {
+    pub fn update(&self, record: TaskRecord) -> Result<(), FfiStoreError> {
+        self.inner.update(&record.into()).map_err(Into::into)
+    }
+
+    pub fn record_run(&self, id: i64, at_ms: i64, result: String) -> Result<(), FfiStoreError> {
         self.inner
-            .update(id, &request, &time, &days, enabled)
+            .record_run(id, at_ms, &result)
             .map_err(Into::into)
     }
 

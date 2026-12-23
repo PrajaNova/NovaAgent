@@ -7,6 +7,8 @@ use crate::sqlite::{
     open_and_init, open_in_memory_and_init, verify_columns, SchemaSpec, StoreError, TableSpec,
 };
 
+/// One rule (owner design 2026-12-23, `docs/superpowers/specs/2026-12-23-scheduled-rules-design.md`).
+/// An empty string means "not set". Rows from schema v2 read as timed `agent` rules delivered as a notification.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskRecord {
     pub id: i64,
@@ -14,6 +16,46 @@ pub struct TaskRecord {
     pub time: String,
     pub days: String,
     pub enabled: bool,
+    /// "time" or "message".
+    pub trigger: String,
+    pub contact: String,
+    pub app: String,
+    pub window_from: String,
+    pub window_to: String,
+    /// "agent", "send_text" or "write_reply".
+    pub action: String,
+    pub text: String,
+    pub note: String,
+    /// "notify" or a contact name.
+    pub deliver: String,
+    /// "auto" or "ask_me".
+    pub mode: String,
+    pub last_run_ms: i64,
+    pub last_result: String,
+}
+
+impl Default for TaskRecord {
+    fn default() -> Self {
+        Self {
+            id: 0,
+            request: String::new(),
+            time: String::new(),
+            days: String::new(),
+            enabled: true,
+            trigger: "time".into(),
+            contact: String::new(),
+            app: String::new(),
+            window_from: String::new(),
+            window_to: String::new(),
+            action: "agent".into(),
+            text: String::new(),
+            note: String::new(),
+            deliver: "notify".into(),
+            mode: "auto".into(),
+            last_run_ms: 0,
+            last_result: String::new(),
+        }
+    }
 }
 
 const TASKS_V1_TABLE: TableSpec = TableSpec {
@@ -27,34 +69,82 @@ const TASKS_V1_TABLE: TableSpec = TableSpec {
     ],
 };
 
+const TASKS_V2_TABLE: TableSpec = TableSpec {
+    name: "tasks",
+    create_sql: "",
+    expected_columns: &[
+        ("id", "INTEGER", 1, 1),
+        ("request", "TEXT", 1, 0),
+        ("time", "TEXT", 1, 0),
+        ("days", "TEXT", 1, 0),
+        ("enabled", "INTEGER", 1, 0),
+    ],
+};
+
+/// Columns added in v3, as `ALTER TABLE ADD COLUMN` writes them, so a fresh table and a migrated one read the same.
+const V3_COLUMNS: &[&str] = &[
+    "`trigger` TEXT NOT NULL DEFAULT 'time'",
+    "`contact` TEXT NOT NULL DEFAULT ''",
+    "`app` TEXT NOT NULL DEFAULT ''",
+    "`window_from` TEXT NOT NULL DEFAULT ''",
+    "`window_to` TEXT NOT NULL DEFAULT ''",
+    "`action` TEXT NOT NULL DEFAULT 'agent'",
+    "`text` TEXT NOT NULL DEFAULT ''",
+    "`note` TEXT NOT NULL DEFAULT ''",
+    "`deliver` TEXT NOT NULL DEFAULT 'notify'",
+    "`mode` TEXT NOT NULL DEFAULT 'auto'",
+    "`last_run_ms` INTEGER NOT NULL DEFAULT 0",
+    "`last_result` TEXT NOT NULL DEFAULT ''",
+];
+
 const TASKS_SCHEMA: SchemaSpec = SchemaSpec {
-    version: 2,
-    identity_hash: "5204d4ced84f643136acb58c41d986b2",
+    version: 3,
+    identity_hash: "b1c4e9a07d3f4e2a9c6b5d8e1f203a47",
     tables: &[TableSpec {
         name: "tasks",
-        create_sql: "CREATE TABLE IF NOT EXISTS `tasks` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `request` TEXT NOT NULL, `time` TEXT NOT NULL, `days` TEXT NOT NULL, `enabled` INTEGER NOT NULL DEFAULT 1)",
+        create_sql: "CREATE TABLE IF NOT EXISTS `tasks` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `request` TEXT NOT NULL, `time` TEXT NOT NULL, `days` TEXT NOT NULL, `enabled` INTEGER NOT NULL DEFAULT 1, `trigger` TEXT NOT NULL DEFAULT 'time', `contact` TEXT NOT NULL DEFAULT '', `app` TEXT NOT NULL DEFAULT '', `window_from` TEXT NOT NULL DEFAULT '', `window_to` TEXT NOT NULL DEFAULT '', `action` TEXT NOT NULL DEFAULT 'agent', `text` TEXT NOT NULL DEFAULT '', `note` TEXT NOT NULL DEFAULT '', `deliver` TEXT NOT NULL DEFAULT 'notify', `mode` TEXT NOT NULL DEFAULT 'auto', `last_run_ms` INTEGER NOT NULL DEFAULT 0, `last_result` TEXT NOT NULL DEFAULT '')",
         expected_columns: &[
             ("id", "INTEGER", 1, 1),
             ("request", "TEXT", 1, 0),
             ("time", "TEXT", 1, 0),
             ("days", "TEXT", 1, 0),
             ("enabled", "INTEGER", 1, 0),
+            ("trigger", "TEXT", 1, 0),
+            ("contact", "TEXT", 1, 0),
+            ("app", "TEXT", 1, 0),
+            ("window_from", "TEXT", 1, 0),
+            ("window_to", "TEXT", 1, 0),
+            ("action", "TEXT", 1, 0),
+            ("text", "TEXT", 1, 0),
+            ("note", "TEXT", 1, 0),
+            ("deliver", "TEXT", 1, 0),
+            ("mode", "TEXT", 1, 0),
+            ("last_run_ms", "INTEGER", 1, 0),
+            ("last_result", "TEXT", 1, 0),
         ],
     }],
     migrate: Some(migrate_tasks),
 };
 
 fn migrate_tasks(conn: &Connection, from_version: i32) -> Result<bool, StoreError> {
-    if from_version != 1 {
-        return Ok(false);
+    match from_version {
+        1 => verify_columns(conn, &TASKS_V1_TABLE)?,
+        2 => verify_columns(conn, &TASKS_V2_TABLE)?,
+        _ => return Ok(false),
     }
-    verify_columns(conn, &TASKS_V1_TABLE)?;
     let tx = conn.unchecked_transaction()?;
-    tx.execute_batch("ALTER TABLE tasks ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1")?;
-    tx.pragma_update(None, "user_version", 2)?;
+    if from_version == 1 {
+        tx.execute_batch("ALTER TABLE tasks ADD COLUMN `enabled` INTEGER NOT NULL DEFAULT 1")?;
+    }
+    for col in V3_COLUMNS {
+        tx.execute_batch(&format!("ALTER TABLE tasks ADD COLUMN {col}"))?;
+    }
+    tx.pragma_update(None, "user_version", 3)?;
     tx.commit()?;
     Ok(true)
 }
+
+const COLUMNS: &str = "id, request, time, days, enabled, `trigger`, contact, app, window_from, window_to, action, text, note, deliver, mode, last_run_ms, last_result";
 
 pub struct TasksStore {
     conn: Mutex<Connection>,
@@ -73,62 +163,61 @@ impl TasksStore {
         })
     }
 
-    pub fn insert(
-        &self,
-        request: &str,
-        time: &str,
-        days: &str,
-        enabled: bool,
-    ) -> Result<i64, StoreError> {
-        let conn = self
-            .conn
+    fn lock(&self) -> Result<std::sync::MutexGuard<'_, Connection>, StoreError> {
+        self.conn
             .lock()
-            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+            .map_err(|e| StoreError::Sqlite(e.to_string()))
+    }
+
+    /// Saves [r] as a new rule; its `id`, `last_run_ms` and `last_result` are ignored.
+    pub fn insert(&self, r: &TaskRecord) -> Result<i64, StoreError> {
+        let conn = self.lock()?;
         conn.execute(
-            "INSERT INTO tasks (request, time, days, enabled) VALUES (?1, ?2, ?3, ?4)",
-            params![request, time, days, i32::from(enabled)],
+            "INSERT INTO tasks (request, time, days, enabled, `trigger`, contact, app, window_from, window_to, action, text, note, deliver, mode) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            params![
+                r.request, r.time, r.days, i32::from(r.enabled), r.trigger, r.contact, r.app,
+                r.window_from, r.window_to, r.action, r.text, r.note, r.deliver, r.mode
+            ],
         )?;
         Ok(conn.last_insert_rowid())
     }
 
-    pub fn update(
-        &self,
-        id: i64,
-        request: &str,
-        time: &str,
-        days: &str,
-        enabled: bool,
-    ) -> Result<(), StoreError> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    /// Replaces the rule with [r]'s id; `last_run_ms` and `last_result` are kept.
+    pub fn update(&self, r: &TaskRecord) -> Result<(), StoreError> {
+        let conn = self.lock()?;
         conn.execute(
-            "UPDATE tasks SET request = ?1, time = ?2, days = ?3, enabled = ?4 WHERE id = ?5",
-            params![request, time, days, i32::from(enabled), id],
+            "UPDATE tasks SET request = ?1, time = ?2, days = ?3, enabled = ?4, `trigger` = ?5, contact = ?6, app = ?7, \
+             window_from = ?8, window_to = ?9, action = ?10, text = ?11, note = ?12, deliver = ?13, mode = ?14 WHERE id = ?15",
+            params![
+                r.request, r.time, r.days, i32::from(r.enabled), r.trigger, r.contact, r.app,
+                r.window_from, r.window_to, r.action, r.text, r.note, r.deliver, r.mode, r.id
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn record_run(&self, id: i64, at_ms: i64, result: &str) -> Result<(), StoreError> {
+        let conn = self.lock()?;
+        conn.execute(
+            "UPDATE tasks SET last_run_ms = ?1, last_result = ?2 WHERE id = ?3",
+            params![at_ms, result, id],
         )?;
         Ok(())
     }
 
     pub fn all(&self) -> Result<Vec<TaskRecord>, StoreError> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
-        let mut stmt =
-            conn.prepare("SELECT id, request, time, days, enabled FROM tasks ORDER BY time, id")?;
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(&format!("SELECT {COLUMNS} FROM tasks ORDER BY time, id"))?;
         let rows = stmt.query_map([], row_to_task)?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(StoreError::from)
     }
 
     pub fn get(&self, id: i64) -> Result<Option<TaskRecord>, StoreError> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let conn = self.lock()?;
         conn.query_row(
-            "SELECT id, request, time, days, enabled FROM tasks WHERE id = ?1",
+            &format!("SELECT {COLUMNS} FROM tasks WHERE id = ?1"),
             params![id],
             row_to_task,
         )
@@ -137,19 +226,13 @@ impl TasksStore {
     }
 
     pub fn delete(&self, id: i64) -> Result<u64, StoreError> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let conn = self.lock()?;
         let changed = conn.execute("DELETE FROM tasks WHERE id = ?1", params![id])?;
         Ok(changed as u64)
     }
 
     pub fn set_enabled(&self, id: i64, enabled: bool) -> Result<(), StoreError> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let conn = self.lock()?;
         conn.execute(
             "UPDATE tasks SET enabled = ?1 WHERE id = ?2",
             params![i32::from(enabled), id],
@@ -165,5 +248,17 @@ fn row_to_task(row: &rusqlite::Row<'_>) -> rusqlite::Result<TaskRecord> {
         time: row.get(2)?,
         days: row.get(3)?,
         enabled: row.get::<_, i32>(4)? != 0,
+        trigger: row.get(5)?,
+        contact: row.get(6)?,
+        app: row.get(7)?,
+        window_from: row.get(8)?,
+        window_to: row.get(9)?,
+        action: row.get(10)?,
+        text: row.get(11)?,
+        note: row.get(12)?,
+        deliver: row.get(13)?,
+        mode: row.get(14)?,
+        last_run_ms: row.get(15)?,
+        last_result: row.get(16)?,
     })
 }
