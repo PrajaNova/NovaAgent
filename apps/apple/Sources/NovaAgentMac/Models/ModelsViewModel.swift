@@ -39,7 +39,10 @@ final class ModelsViewModel {
         self.defaults = defaults
         let stored = defaults.string(forKey: Self.activeModelKey)
         // A stored Qwen3.5 2B was the old default saved like a choice: it reads as the default (LFM3) until the user picks again.
-        let oldDefault = stored == "qwen3_5_2b" && defaults.string(forKey: Self.defaultRevKey) != Self.defaultRevNow
+        // It moves only once LFM3 is downloaded and verified, so a working user is never left without a model.
+        let oldDefault = stored == "qwen3_5_2b"
+            && defaults.string(forKey: Self.defaultRevKey) != Self.defaultRevNow
+            && Self.verifiedModelPath(for: BuiltInModels.default, in: self.modelsDirectory) != nil
         if let stored, !oldDefault, BuiltInModels.model(id: stored) != nil {
             self.activeModelId = stored
         } else {

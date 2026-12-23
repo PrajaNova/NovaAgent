@@ -42,15 +42,22 @@ class ModelRegistry(
     private val secrets: SecretStore,
     private val newId: () -> String = { UUID.randomUUID().toString().replace("-", "").take(8) },
 ) {
+    /** Whether a model is downloaded and verified; set by the app (LlmModels needs this registry). Default: yes. */
+    @Volatile var isInstalled: suspend (String) -> Boolean = { true }
+
     val models: Flow<List<LlmModel>> = store.data.map { builtIns(it) + added(it) }
 
     /**
      * A missing or unknown stored id reads as [BuiltInModels.DEFAULT]. A stored [OLD_DEFAULT_ID] reads as the
      * default too until the user picks a model again ([setActive] writes [DEFAULT_REV]): the old default
-     * was stored like a choice, so users still on it move to LFM3 (2026-12-23).
+     * was stored like a choice, so users still on it move to LFM3 (2026-12-23), but only once LFM3 is
+     * installed ([isInstalled]); until then they keep Qwen 2B.
      */
     val active: Flow<LlmModel> = store.data.map { prefs ->
-        val id = prefs[ACTIVE]?.takeUnless { it == OLD_DEFAULT_ID && prefs[DEFAULT_REV] != DEFAULT_REV_NOW }
+        val stored = prefs[ACTIVE]
+        val id = stored?.takeUnless {
+            it == OLD_DEFAULT_ID && prefs[DEFAULT_REV] != DEFAULT_REV_NOW && isInstalled(BuiltInModels.DEFAULT.id)
+        }
         val all = builtIns(prefs) + added(prefs)
         all.firstOrNull { it.id == id } ?: all.first { it.id == BuiltInModels.DEFAULT.id }
     }

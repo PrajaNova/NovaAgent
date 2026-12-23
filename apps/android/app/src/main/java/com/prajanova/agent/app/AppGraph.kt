@@ -592,6 +592,7 @@ object AppGraph {
             }
         }
         modelRegistry = ModelRegistry(app.phoneBrainModelsDataStore, secretStore)
+        modelRegistry.isInstalled = { id -> llmModels.readyFile(id) != null }
         llmModelsFactory = lazy {
             LlmModels(
                 File(app.filesDir, "voice"),

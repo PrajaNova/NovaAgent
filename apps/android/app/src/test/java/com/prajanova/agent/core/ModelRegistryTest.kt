@@ -251,9 +251,17 @@ class ModelRegistryTest {
         assertEquals("model", (ok as AddResult.Added).model.name)
     }
 
-    @Test fun storedOldDefaultMovesToLfm3UntilTheUserPicksAgain() = runTest {
+    @Test fun storedOldDefaultMovesToLfm3OnlyOnceItIsInstalled() = runTest {
         store.edit { it[stringPreferencesKey("active_id")] = "qwen3_5_2b" }
+        registry.isInstalled = { false }
+        assertEquals("qwen3_5_2b", registry.active.first().id)
+        registry.isInstalled = { it == "lfm3_1_7b" }
         assertEquals("lfm3_1_7b", registry.active.first().id)
+    }
+
+    @Test fun explicitPickAfterTheFlagIsKept() = runTest {
+        store.edit { it[stringPreferencesKey("active_id")] = "qwen3_5_2b" }
+        registry.isInstalled = { true }
         registry.setActive("qwen3_5_2b")
         assertEquals("qwen3_5_2b", registry.active.first().id)
         registry.setActive("qwen3_5_4b")
