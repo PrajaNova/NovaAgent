@@ -58,6 +58,7 @@ import com.prajanova.agent.core.ModelMarketplace
 import com.prajanova.agent.core.ModelRow
 import com.prajanova.agent.core.ModelRowUi
 import com.prajanova.agent.core.PhoneBrainSettings
+import com.prajanova.agent.core.SlotState
 import com.prajanova.agent.core.formatGb
 import com.prajanova.agent.core.formatModelSize
 import com.prajanova.agent.core.minTotalRamGbForSize
@@ -115,6 +116,9 @@ private sealed interface MarketplaceRowAction {
     data class Voice(val row: VoiceModelRow) : MarketplaceRowAction
 }
 
+/** Load button of a downloaded chat model. */
+private enum class LoadState { Load, Loading, Loaded }
+
 private data class MarketplaceRowItem(
     val key: String,
     val name: String,
@@ -130,6 +134,7 @@ private data class MarketplaceRowItem(
     val errorText: String?,
     val hfId: String? = null,
     val hfSizeMissing: Boolean = false,
+    val loadState: LoadState? = null,
     val action: MarketplaceRowAction,
 )
 
@@ -143,6 +148,7 @@ internal fun MarketplaceScreen(
     onBack: () -> Unit,
 ) {
     val rows by phoneBrain.rows.collectAsState()
+    val slot by phoneBrain.slot.collectAsState()
     val notice by phoneBrain.notice.collectAsState()
     val catalogState by hfCatalog.state.collectAsState()
     val scope = rememberCoroutineScope()
@@ -172,6 +178,7 @@ internal fun MarketplaceScreen(
 
     val allItems = remember(
         rows,
+        slot,
         catalogState.entries,
         voiceRows,
         loadingInfoIds,
@@ -179,6 +186,7 @@ internal fun MarketplaceScreen(
     ) {
         buildMarketplaceItems(
             chatRows = rows,
+            slot = slot,
             curated = ModelMarketplace.all,
             hfEntries = catalogState.entries,
             voiceRows = voiceRows,
@@ -293,6 +301,9 @@ internal fun MarketplaceScreen(
                                 MarketplaceItemCard(
                                     item = item,
                                     busy = item.hfId in addingIds || item.key in addingIds,
+                                    onLoad = (item.action as? MarketplaceRowAction.Chat)?.let { chat ->
+                                        { phoneBrain.onLoad(chat.row.model.id) }
+                                    },
                                     onAction = {
                                         when (val action = item.action) {
                                             is MarketplaceRowAction.Chat -> {
@@ -523,6 +534,7 @@ private fun MarketplaceItemCard(
     item: MarketplaceRowItem,
     busy: Boolean,
     onAction: () -> Unit,
+    onLoad: (() -> Unit)? = null,
 ) {
     val cardBg = if (item.tooBig && !item.installed && !item.isDownloading) {
         NovaColors.surfaceContainerLow
@@ -675,12 +687,29 @@ private fun MarketplaceItemCard(
             Spacer(Modifier.width(12.dp))
 
             when {
-                item.installed -> NovaPillButton(
-                    text = "Delete",
-                    onClick = onAction,
-                    style = NovaButtonStyle.DestructiveInCard,
-                    leadingIcon = GlassIcons.Delete,
-                )
+                item.installed -> Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (item.loadState != null && onLoad != null) {
+                        NovaPillButton(
+                            text = when (item.loadState) {
+                                LoadState.Load -> "Load"
+                                LoadState.Loading -> "Loading…"
+                                LoadState.Loaded -> "Loaded"
+                            },
+                            onClick = onLoad,
+                            enabled = item.loadState == LoadState.Load,
+                            style = NovaButtonStyle.Primary,
+                        )
+                    }
+                    NovaPillButton(
+                        text = "Delete",
+                        onClick = onAction,
+                        style = NovaButtonStyle.DestructiveInCard,
+                        leadingIcon = GlassIcons.Delete,
+                    )
+                }
                 item.isExtracting -> Text(
                     text = "Extracting…",
                     style = NovaType.labelLg,
@@ -922,6 +951,7 @@ private fun <T> FilterGroup(
 
 private fun buildMarketplaceItems(
     chatRows: List<ModelRowUi>,
+    slot: SlotState,
     curated: List<MarketplaceEntry>,
     hfEntries: List<HfCatalogEntry>,
     voiceRows: List<VoiceModelRow>,
@@ -976,6 +1006,15 @@ private fun buildMarketplaceItems(
                     isDownloading = row.row is ModelRow.Downloading,
                     isExtracting = false,
                     errorText = (row.row as? ModelRow.Error)?.message,
+                    loadState = if (row.row != ModelRow.Ready) {
+                        null
+                    } else {
+                        when {
+                            row.active && slot is SlotState.Ready -> LoadState.Loaded
+                            row.active && slot is SlotState.Loading -> LoadState.Loading
+                            else -> LoadState.Load
+                        }
+                    },
                     action = MarketplaceRowAction.Chat(row),
                 ),
             )

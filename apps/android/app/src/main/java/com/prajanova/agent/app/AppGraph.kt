@@ -361,6 +361,7 @@ object AppGraph {
             clearBrain = settingsRepository::clearBrainFor,
             evict = { block -> modelSlot.evict(ModelSlot.EvictReason.DELETE) { block() } },
             useModel = ::useModel,
+            warmUp = { modelSlot.warmUp() },
             probeSize = llmModels::probeSize,
             memoryNeed = memoryGate::need,
             likelyTooBig = memoryGate::likelyTooBig,

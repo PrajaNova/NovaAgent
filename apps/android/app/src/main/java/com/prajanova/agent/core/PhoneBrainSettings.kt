@@ -75,6 +75,8 @@ class PhoneBrainSettings(
     private val clearBrain: suspend (String) -> Unit = {},
     private val evict: suspend (suspend () -> Unit) -> Unit,
     private val useModel: suspend (String) -> Unit,
+    /** Loads the active model now. Throws [LlmError]. */
+    private val warmUp: suspend () -> Unit = {},
     /** Known size, or asked of the server and recorded; null when unknown. */
     private val probeSize: suspend (String) -> Long?,
     private val memoryNeed: (LlmModel, Long) -> Long,
@@ -133,6 +135,9 @@ class PhoneBrainSettings(
             )
         }
     }.stateIn(scope, SharingStarted.Eagerly, emptyList())
+
+    /** The phone brain's slot: which state the active model is in (for the Load button). */
+    val slot: StateFlow<SlotState> = slotState.stateIn(scope, SharingStarted.Eagerly, SlotState.Unloaded)
 
     val status: StateFlow<String> = slotState.map { s ->
         when (s) {
@@ -200,6 +205,12 @@ class PhoneBrainSettings(
 
     fun onUse(id: String) = launchAction(id, asRowError = false) {
         if (registry.active.first().id != id) useModel(id)
+    }
+
+    /** Load button: unloads the current model, makes [id] active and loads it now. A failure shows in [notice]. */
+    fun onLoad(id: String) = launchAction(id, asRowError = false) {
+        if (registry.active.first().id != id) useModel(id)
+        warmUp()
     }
 
     /** Never throws (a failed save comes back as [AddResult.Invalid]); cancellation still propagates. */
