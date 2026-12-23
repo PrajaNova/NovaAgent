@@ -995,6 +995,15 @@ mod tests {
                 false,
             ),
             (
+                "turn off the flashlight",
+                tc(
+                    "phone_settings",
+                    r#"{"action":"turn_off","setting":"flashlight"}"#,
+                ),
+                call_of("flashlight", &[("state", "off")]),
+                false,
+            ),
+            (
                 "turn off the torch",
                 tc(
                     "phone_settings",

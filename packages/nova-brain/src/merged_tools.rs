@@ -728,6 +728,35 @@ mod tests {
     }
 
     #[test]
+    fn flashlight_is_a_merged_setting_but_never_a_host_toggle() {
+        let enum_of = |specs: &[ToolSpec], tool: &str| {
+            specs
+                .iter()
+                .find(|s| s.name == tool)
+                .and_then(|s| s.params.iter().find(|p| p.name == "setting"))
+                .unwrap()
+                .enum_values
+                .clone()
+        };
+        let merged = enum_of(&crate::tool_specs::model_specs(), "phone_settings");
+        assert!(merged.iter().any(|v| v == "flashlight"), "{merged:?}");
+        assert!(!merged.iter().any(|v| v == "torch"), "{merged:?}");
+        let host = crate::tool_specs::all_specs();
+        assert!(!enum_of(&host, "toggle").iter().any(|v| v == "flashlight"));
+        let specs = crate::tool_specs::model_specs();
+        for action in ["turn_on", "turn_off"] {
+            let c = accept_shapes(&call(
+                "phone_settings",
+                &[("action", action), ("setting", "flashlight")],
+            ));
+            assert_eq!(crate::tool_registry::validate(&specs, &c), None);
+            let exec = to_exec(&c);
+            assert_eq!(exec.tool, "flashlight", "{action}");
+            assert_eq!(crate::tool_registry::validate(&host, &exec), None);
+        }
+    }
+
+    #[test]
     fn turn_off_torch_setting_is_flashlight_off() {
         for setting in ["torch", "flashlight"] {
             assert_eq!(

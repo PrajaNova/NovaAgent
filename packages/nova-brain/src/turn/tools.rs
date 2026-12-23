@@ -86,7 +86,7 @@ pub(super) fn parse_and_trace_call(
             None => ("null", "null".to_string()),
         };
         ctx.host.trace(format!(
-            "turn={} call={tool_name} args={args_dbg} body={preview}",
+            "turn={} call={tool_name} args={args_dbg} model_wrote={preview}",
             ctx.turn_id
         ));
     }

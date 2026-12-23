@@ -568,6 +568,10 @@ pub fn merged_specs() -> Vec<ToolSpec> {
     let mut phone_actions = vec!["flashlight_on", "flashlight_off"];
     phone_actions.extend_from_slice(DISPLAY_SOUND_ACTIONS);
     phone_actions.extend_from_slice(&["turn_on", "turn_off", "open_page", "info"]);
+    // `flashlight` is not a host toggle: `merged_tools::accept_shapes` turns it into
+    // `flashlight_on/off` before the call is checked against the host's `toggle`.
+    let mut merged_settings = TOGGLE_SETTINGS.to_vec();
+    merged_settings.push("flashlight");
     vec![
         spec(
             "clock",
@@ -667,7 +671,7 @@ pub fn merged_specs() -> Vec<ToolSpec> {
                 action(&phone_actions),
                 int_p("level", "0-100, for brightness_set or volume_set", false),
                 enum_p("stream", "Volume stream, default media", &["media", "alarm"], false),
-                enum_p("setting", "For turn_on and turn_off", TOGGLE_SETTINGS, false),
+                enum_p("setting", "For turn_on and turn_off", &merged_settings, false),
                 enum_p("page", "For open_page", SETTINGS_PAGES, false),
             ],
             false,
