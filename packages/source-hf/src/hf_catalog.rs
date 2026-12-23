@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fmt;
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -7,10 +8,19 @@ use reqwest::blocking::Client;
 use serde::{Deserialize, Deserializer};
 
 const HF_BASE_URL: &str = "https://huggingface.co";
-// Intentionally omits pipeline_tag=text-generation because multimodal Qwen3.5 GGUFs
-// (such as unsloth/Qwen3.5-4B-GGUF) are tagged image-text-to-text, and several Qwen3
-// GGUFs omit pipeline_tag; is_chat_pipeline filters the response instead.
-const CATALOG_URL: &str = "https://huggingface.co/api/models?filter=gguf&sort=downloads&direction=-1&limit=100&expand[]=gguf&expand[]=downloads&expand[]=likes&expand[]=tags&expand[]=lastModified&expand[]=siblings&expand[]=gated&expand[]=pipeline_tag&expand[]=sha";
+const HF_MODELS_API: &str = "https://huggingface.co/api/models";
+const PAGE_SIZE: &str = "50";
+const EXPAND: &[&str] = &[
+    "gguf",
+    "downloads",
+    "likes",
+    "tags",
+    "lastModified",
+    "siblings",
+    "gated",
+    "pipeline_tag",
+    "sha",
+];
 const TIMEOUT_SECS: u64 = 20;
 const MAX_LANGUAGES: usize = 6;
 
@@ -184,6 +194,13 @@ pub const LLAMACPP_CHAT_ARCHITECTURES: &[&str] = &[
 /// Architectures checked on the phone with native tool calling.
 pub const TESTED_ARCHITECTURES: &[&str] = &["qwen3", "qwen35"];
 
+/// Speculative-decoding draft heads that some repos keep next to the model.
+const DRAFT_PREFIXES: &[&str] = &["dflash-", "dspark-", "mtp-", "eagle-", "eagle3-", "draft-"];
+
+/// LoRA adapter files (`-LoRA.gguf`, `-lora-r2-F16.gguf`): they need a base model.
+static LORA_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[-_.]lora([-_.]|$)").expect("valid lora regex"));
+
 static QUANT_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?i)(?:^|[-_.])(IQ\d_[A-Z0-9]+(?:_[A-Z0-9]+)*|Q\d(?:_[0-9KMSLX]+)*|BF16|F16|F32)\.gguf$",
@@ -258,6 +275,84 @@ struct RawGguf {
     architecture: Option<String>,
     #[serde(default)]
     context_length: Option<u32>,
+    /// Parameter count.
+    #[serde(default)]
+    total: Option<u64>,
+}
+
+/// Sort order of a Hugging Face search, newest/biggest first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HfSort {
+    #[default]
+    Trending,
+    Downloads,
+    Likes,
+    Updated,
+}
+
+impl HfSort {
+    fn api_value(self) -> &'static str {
+        match self {
+            Self::Trending => "trendingScore",
+            Self::Downloads => "downloads",
+            Self::Likes => "likes",
+            Self::Updated => "lastModified",
+        }
+    }
+}
+
+/// Hugging Face `pipeline_tag`. `Any` keeps the `is_chat_pipeline` check, because multimodal Qwen3.5 GGUFs are
+/// tagged image-text-to-text and several Qwen3 GGUFs have no tag at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HfTask {
+    #[default]
+    Any,
+    TextGeneration,
+    ImageTextToText,
+}
+
+/// Parameter-count bucket, filtered on the GGUF's own parameter count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HfParamRange {
+    #[default]
+    Any,
+    Under1B,
+    B1To3,
+    B3To7,
+    Over7B,
+}
+
+impl HfParamRange {
+    /// `None` (unknown count) only matches `Any`.
+    fn contains(self, total: Option<u64>) -> bool {
+        const B: u64 = 1_000_000_000;
+        let Some(n) = total else {
+            return self == Self::Any;
+        };
+        match self {
+            Self::Any => true,
+            Self::Under1B => n < B,
+            Self::B1To3 => (B..3 * B).contains(&n),
+            Self::B3To7 => (3 * B..7 * B).contains(&n),
+            Self::Over7B => n >= 7 * B,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct HfSearchQuery {
+    pub text: String,
+    pub sort: HfSort,
+    pub author: Option<String>,
+    pub task: HfTask,
+    pub params: HfParamRange,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HfSearchPage {
+    pub entries: Vec<HfCatalogEntry>,
+    /// Next page's URL; present even when this page's entries were all filtered out.
+    pub next_cursor: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -340,10 +435,27 @@ impl HfCatalogClient {
         Self { client }
     }
 
-    /// Fetches and filters the public Hugging Face GGUF model catalog (unauthenticated).
+    /// First page of the default search (trending GGUF models).
     pub fn fetch_catalog(&self) -> Result<Vec<HfCatalogEntry>, HfCatalogError> {
-        let body = self.get_https_text(CATALOG_URL)?;
-        parse_catalog_json(&body)
+        self.search(&HfSearchQuery::default(), None, None)
+            .map(|p| p.entries)
+    }
+
+    /// One page of GGUF models matching `q`, filtered to [`LLAMACPP_CHAT_ARCHITECTURES`]. `cursor` is a
+    /// previous page's `next_cursor`. `token` is sent only to huggingface.co.
+    pub fn search(
+        &self,
+        q: &HfSearchQuery,
+        cursor: Option<&str>,
+        token: Option<&str>,
+    ) -> Result<HfSearchPage, HfCatalogError> {
+        let url = match cursor {
+            Some(c) if is_hf_models_api(c) => c.to_string(),
+            Some(_) => return Err(HfCatalogError::Http("Invalid page link".into())),
+            None => search_url(q),
+        };
+        let (body, link) = self.get_https(&url, token)?;
+        page_from(&body, link.as_deref(), q.params)
     }
 
     /// Lazily fetches size and LFS SHA-256 for a single file at the pinned commit `sha`.
@@ -352,29 +464,120 @@ impl HfCatalogClient {
         repo_id: &str,
         sha: &str,
         file_name: &str,
+        token: Option<&str>,
     ) -> Result<HfFileInfo, HfCatalogError> {
         if !is_safe_path_part(repo_id) || !is_safe_segment(sha) {
             return Err(HfCatalogError::Http("Invalid repo id or commit sha".into()));
         }
         let url = format!("{HF_BASE_URL}/api/models/{repo_id}/tree/{sha}");
-        let body = self.get_https_text(&url)?;
+        let (body, _) = self.get_https(&url, token)?;
         parse_tree_file_info(&body, file_name)
     }
 
-    fn get_https_text(&self, url: &str) -> Result<String, HfCatalogError> {
+    /// Body and `Link` header.
+    fn get_https(
+        &self,
+        url: &str,
+        token: Option<&str>,
+    ) -> Result<(String, Option<String>), HfCatalogError> {
         if !url.starts_with("https://") {
             return Err(HfCatalogError::Http("Only https URLs are allowed".into()));
         }
-        let resp = self
-            .client
-            .get(url)
+        let mut req = self.client.get(url);
+        for (k, v) in auth_headers(url, token) {
+            req = req.header(k, v);
+        }
+        let resp = req
             .send()
             .map_err(|e| HfCatalogError::Http(e.to_string()))?;
         if !resp.status().is_success() {
             return Err(HfCatalogError::Http(format!("HTTP {}", resp.status())));
         }
-        resp.text().map_err(|e| HfCatalogError::Http(e.to_string()))
+        let link = resp
+            .headers()
+            .get(reqwest::header::LINK)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        let body = resp
+            .text()
+            .map_err(|e| HfCatalogError::Http(e.to_string()))?;
+        Ok((body, link))
     }
+}
+
+/// `Authorization` for huggingface.co only.
+fn auth_headers(url: &str, token: Option<&str>) -> HashMap<String, String> {
+    crate::models::hf_auth_headers(url, token.filter(|t| !t.is_empty()))
+}
+
+fn is_hf_models_api(url: &str) -> bool {
+    url::Url::parse(url).is_ok_and(|u| {
+        u.scheme() == "https" && u.host_str() == Some("huggingface.co") && u.path() == "/api/models"
+    })
+}
+
+/// The `/api/models` URL for `q` (first page).
+pub fn search_url(q: &HfSearchQuery) -> String {
+    let mut url = url::Url::parse(HF_MODELS_API).expect("valid base url");
+    {
+        let mut pairs = url.query_pairs_mut();
+        pairs.append_pair("filter", "gguf");
+        let text = q.text.trim();
+        if !text.is_empty() {
+            pairs.append_pair("search", text);
+        }
+        if let Some(author) = q.author.as_deref().map(str::trim).filter(|a| !a.is_empty()) {
+            pairs.append_pair("author", author);
+        }
+        match q.task {
+            HfTask::Any => {}
+            HfTask::TextGeneration => {
+                pairs.append_pair("pipeline_tag", "text-generation");
+            }
+            HfTask::ImageTextToText => {
+                pairs.append_pair("pipeline_tag", "image-text-to-text");
+            }
+        }
+        pairs.append_pair("sort", q.sort.api_value());
+        pairs.append_pair("direction", "-1");
+        pairs.append_pair("limit", PAGE_SIZE);
+        for field in EXPAND {
+            pairs.append_pair("expand[]", field);
+        }
+    }
+    url.into()
+}
+
+/// The `rel="next"` URL of a `Link` header, if it points at huggingface.co's models API over https.
+pub fn parse_next_link(link_header: Option<&str>) -> Option<String> {
+    link_header?.split(',').find_map(|part| {
+        let (target, params) = part.split_once(';')?;
+        if !params.split(';').any(|p| {
+            let p = p.trim();
+            p == "rel=\"next\"" || p == "rel=next"
+        }) {
+            return None;
+        }
+        let url = target.trim().strip_prefix('<')?.strip_suffix('>')?;
+        is_hf_models_api(url).then(|| url.to_string())
+    })
+}
+
+/// Parses one search page and keeps the models in `params`.
+pub fn page_from(
+    body: &str,
+    link_header: Option<&str>,
+    params: HfParamRange,
+) -> Result<HfSearchPage, HfCatalogError> {
+    let entries = parse_repos(body)?
+        .into_iter()
+        .filter(|(_, total)| params.contains(*total))
+        .map(|(e, _)| e)
+        .collect();
+    Ok(HfSearchPage {
+        entries,
+        next_cursor: parse_next_link(link_header),
+    })
 }
 
 fn is_safe_segment(s: &str) -> bool {
@@ -394,6 +597,11 @@ fn is_safe_path_part(s: &str) -> bool {
 }
 
 pub fn parse_catalog_json(json: &str) -> Result<Vec<HfCatalogEntry>, HfCatalogError> {
+    Ok(parse_repos(json)?.into_iter().map(|(e, _)| e).collect())
+}
+
+/// Entries with their GGUF parameter count.
+fn parse_repos(json: &str) -> Result<Vec<(HfCatalogEntry, Option<u64>)>, HfCatalogError> {
     let raw: Vec<RawRepo> =
         serde_json::from_str(json).map_err(|e| HfCatalogError::Parse(e.to_string()))?;
     let mut entries = Vec::with_capacity(raw.len());
@@ -413,7 +621,7 @@ pub fn parse_catalog_json(json: &str) -> Result<Vec<HfCatalogEntry>, HfCatalogEr
         if !is_chat_pipeline(repo.pipeline_tag.as_deref()) {
             continue;
         }
-        if is_embedding_repo(&repo.id, &repo.tags) {
+        if is_embedding_repo(&repo.id, &repo.tags) || is_lora_repo(&repo.id, &repo.tags) {
             continue;
         }
         let files = gguf_files(&repo.siblings);
@@ -422,6 +630,7 @@ pub fn parse_catalog_json(json: &str) -> Result<Vec<HfCatalogEntry>, HfCatalogEr
         };
         let quantization = quant_label(&file_name);
         let context_window = repo.gguf.as_ref().and_then(|g| g.context_length);
+        let total = repo.gguf.as_ref().and_then(|g| g.total);
         let features = extract_features(
             repo.pipeline_tag.as_deref(),
             &repo.tags,
@@ -431,21 +640,24 @@ pub fn parse_catalog_json(json: &str) -> Result<Vec<HfCatalogEntry>, HfCatalogEr
         );
         let download_url = download_url(&repo.id, &repo.sha, &file_name);
         let name = display_name(&repo.id);
-        entries.push(HfCatalogEntry {
-            id: repo.id,
-            name,
-            sha: repo.sha,
-            architecture: arch.to_string(),
-            file_name,
-            download_url,
-            downloads: repo.downloads,
-            likes: repo.likes,
-            last_modified: repo.last_modified,
-            tags: repo.tags,
-            features,
-            tested: TESTED_ARCHITECTURES.contains(&arch),
-            files,
-        });
+        entries.push((
+            HfCatalogEntry {
+                id: repo.id,
+                name,
+                sha: repo.sha,
+                architecture: arch.to_string(),
+                file_name,
+                download_url,
+                downloads: repo.downloads,
+                likes: repo.likes,
+                last_modified: repo.last_modified,
+                tags: repo.tags,
+                features,
+                tested: TESTED_ARCHITECTURES.contains(&arch),
+                files,
+            },
+            total,
+        ));
     }
 
     Ok(entries)
@@ -477,6 +689,11 @@ pub fn is_chat_pipeline(pipeline_tag: Option<&str>) -> bool {
     }
 }
 
+fn is_lora_repo(id: &str, tags: &[String]) -> bool {
+    LORA_RE.is_match(&id.to_ascii_lowercase())
+        || tags.iter().any(|t| t.eq_ignore_ascii_case("lora"))
+}
+
 fn is_embedding_repo(id: &str, tags: &[String]) -> bool {
     if id.to_ascii_lowercase().contains("embedding") {
         return true;
@@ -500,6 +717,8 @@ fn gguf_files(siblings: &[RawSibling]) -> Vec<String> {
             !name.contains('/')
                 && lower.ends_with(".gguf")
                 && !lower.starts_with("mmproj-")
+                && !DRAFT_PREFIXES.iter().any(|p| lower.starts_with(p))
+                && !LORA_RE.is_match(&lower)
                 && !lower.contains("imatrix")
                 && !SPLIT_SHARD_RE.is_match(&lower)
         })
@@ -678,6 +897,38 @@ mod tests {
     }
 
     #[test]
+    fn skips_draft_and_lora_files() {
+        let json = r#"[{"id":"a/m-GGUF","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","gguf":{"architecture":"llama"},
+            "siblings":[{"rfilename":"dflash-m-Q4_0.gguf"},{"rfilename":"dspark-m-Q8_0.gguf"},
+            {"rfilename":"mtp-m-Q4_0.gguf"},{"rfilename":"m-LoRA.gguf"},{"rfilename":"m-lora-r2-F16.gguf"},
+            {"rfilename":"m-Q4_K_M.gguf"}]}]"#;
+        let entries = parse_catalog_json(json).expect("parses");
+        assert_eq!(entries[0].files, vec!["m-Q4_K_M.gguf"]);
+        assert_eq!(entries[0].file_name, "m-Q4_K_M.gguf");
+    }
+
+    #[test]
+    fn skips_lora_repos() {
+        let repo = |id: &str, tags: &str| {
+            format!(
+                r#"{{"id":"{id}","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","gguf":{{"architecture":"llama"}},"tags":[{tags}],"siblings":[{{"rfilename":"m.gguf"}}]}}"#
+            )
+        };
+        let body = format!(
+            "[{},{},{}]",
+            repo("a/Fix-LoRA", ""),
+            repo("a/adapter", r#""lora""#),
+            repo("a/Explorer-GGUF", "")
+        );
+        let ids: Vec<String> = parse_catalog_json(&body)
+            .expect("parses")
+            .into_iter()
+            .map(|e| e.id)
+            .collect();
+        assert_eq!(ids, vec!["a/Explorer-GGUF"]);
+    }
+
+    #[test]
     fn quant_label_cases() {
         assert_eq!(quant_label("a-IQ4_XS.gguf").as_deref(), Some("IQ4_XS"));
         assert_eq!(quant_label("a.Q5_K_M.gguf").as_deref(), Some("Q5_K_M"));
@@ -724,6 +975,128 @@ mod tests {
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].file_name, "Q4KS-Q4_K_S.gguf");
         assert_eq!(entries[0].features.quantization.as_deref(), Some("Q4_K_S"));
+    }
+
+    #[test]
+    fn default_query_url() {
+        let url = search_url(&HfSearchQuery::default());
+        assert!(url.starts_with("https://huggingface.co/api/models?filter=gguf"));
+        for part in [
+            "sort=trendingScore",
+            "direction=-1",
+            "limit=50",
+            "expand%5B%5D=gguf",
+            "expand%5B%5D=downloads",
+            "expand%5B%5D=likes",
+            "expand%5B%5D=tags",
+            "expand%5B%5D=lastModified",
+            "expand%5B%5D=siblings",
+            "expand%5B%5D=gated",
+            "expand%5B%5D=pipeline_tag",
+            "expand%5B%5D=sha",
+        ] {
+            assert!(url.contains(part), "{url} lacks {part}");
+        }
+        assert!(!url.contains("search="));
+        assert!(!url.contains("author="));
+        assert!(!url.contains("pipeline_tag="));
+    }
+
+    #[test]
+    fn query_url_encodes_search_text() {
+        let q = HfSearchQuery {
+            text: "qwen 3 & co#".into(),
+            ..Default::default()
+        };
+        let url = url::Url::parse(&search_url(&q)).expect("valid url");
+        let search: Vec<String> = url
+            .query_pairs()
+            .filter(|(k, _)| k == "search")
+            .map(|(_, v)| v.into_owned())
+            .collect();
+        assert_eq!(search, vec!["qwen 3 & co#"]);
+        assert_eq!(url.fragment(), None);
+    }
+
+    #[test]
+    fn query_url_author_task_and_sort() {
+        let q = HfSearchQuery {
+            author: Some("unsloth".into()),
+            task: HfTask::TextGeneration,
+            sort: HfSort::Likes,
+            ..Default::default()
+        };
+        let url = search_url(&q);
+        assert!(url.contains("author=unsloth"));
+        assert!(url.contains("pipeline_tag=text-generation"));
+        assert!(url.contains("sort=likes"));
+    }
+
+    #[test]
+    fn parses_next_link() {
+        let link = r#"<https://huggingface.co/api/models?cursor=abc&limit=50>; rel="next""#;
+        assert_eq!(
+            parse_next_link(Some(link)).as_deref(),
+            Some("https://huggingface.co/api/models?cursor=abc&limit=50")
+        );
+        assert_eq!(parse_next_link(None), None);
+    }
+
+    #[test]
+    fn rejects_foreign_next_link() {
+        assert_eq!(
+            parse_next_link(Some(r#"<https://evil.example/api/models?x>; rel="next""#)),
+            None
+        );
+        assert_eq!(
+            parse_next_link(Some(r#"<http://huggingface.co/api/models?x>; rel="next""#)),
+            None
+        );
+        assert_eq!(
+            parse_next_link(Some(
+                r#"<https://huggingface.co.evil.example/api/models?x>; rel="next""#
+            )),
+            None
+        );
+    }
+
+    #[test]
+    fn empty_filtered_page_keeps_cursor() {
+        let body = r#"[{"id":"x/bert-GGUF","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","gguf":{"architecture":"bert"},"siblings":[{"rfilename":"b-Q4_0.gguf"}]}]"#;
+        let link = r#"<https://huggingface.co/api/models?cursor=n>; rel="next""#;
+        let page = page_from(body, Some(link), HfParamRange::Any).expect("parses");
+        assert!(page.entries.is_empty());
+        assert!(page.next_cursor.is_some());
+    }
+
+    #[test]
+    fn param_range_filters_by_gguf_total() {
+        let repo = |id: &str, total: u64| {
+            format!(
+                r#"{{"id":"{id}","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","gguf":{{"architecture":"llama","total":{total}}},"siblings":[{{"rfilename":"m-Q4_0.gguf"}}]}}"#
+            )
+        };
+        let body = format!(
+            "[{},{}]",
+            repo("a/small", 500_000_000),
+            repo("a/mid", 2_000_000_000)
+        );
+        let page = page_from(&body, None, HfParamRange::B1To3).expect("parses");
+        let ids: Vec<&str> = page.entries.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, vec!["a/mid"]);
+        let all = page_from(&body, None, HfParamRange::Any).expect("parses");
+        assert_eq!(all.entries.len(), 2);
+    }
+
+    #[test]
+    fn search_sends_token_only_to_hf() {
+        let h = auth_headers("https://huggingface.co/api/models?x", Some("tok"));
+        assert_eq!(
+            h.get("Authorization").map(String::as_str),
+            Some("Bearer tok")
+        );
+        assert!(auth_headers("https://evil.example/api", Some("tok")).is_empty());
+        assert!(auth_headers("https://huggingface.co/api", None).is_empty());
     }
 
     #[test]
