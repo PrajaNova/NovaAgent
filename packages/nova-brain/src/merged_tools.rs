@@ -3,10 +3,18 @@
 //! so every call is turned back with [`to_exec`] before policy, time parsing or the host see it.
 
 use std::collections::HashMap;
+use std::sync::LazyLock;
 
 use nova_types::{ToolCall, ToolSpec};
 
+use regex::Regex;
+
 use crate::{tool_specs, when_args};
+
+static SECONDS_WORD: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\b(secs?|seconds?)\b").expect("valid SECONDS_WORD"));
+static HOURS_WORD: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\b(hrs?|hours?)\b").expect("valid HOURS_WORD"));
 
 /// Merged tool names the model sees.
 pub const MERGED_TOOLS: &[&str] = &[
@@ -256,13 +264,24 @@ pub fn to_exec(call: &ToolCall) -> ToolCall {
     }
 }
 
+/// Merged actions that delete: they keep every key the model wrote, so a filter they don't use
+/// is refused (by validation or [`unused_key_error`]) instead of being dropped, which would
+/// delete a wider set.
+const DESTRUCTIVE: &[(&str, &str)] = &[("files", "delete"), ("notes", "delete")];
+
+fn is_destructive(route: &Route) -> bool {
+    DESTRUCTIVE
+        .iter()
+        .any(|(t, a)| route.tool == *t && route.action == *a)
+}
+
 /// Turns the shapes small models often write into the merged call they mean, before validation:
 /// `phone_settings turn_on/turn_off` with `setting` flashlight or torch is `flashlight_on/off`,
-/// a `clock timer` with a `time` duration ("10" is minutes, "90s", "1h30m") gets `seconds`, and
-/// `files find/delete` takes `name` as `query`. An alias only fills a key the model left out.
-/// Keys the action does not use are dropped, so they can't fail validation. Calls that are not a
-/// known merged action come back unchanged.
-pub fn accept_shapes(call: &ToolCall) -> ToolCall {
+/// a `clock timer` with a `time` duration ("90s", "1h30m"; a bare number in the unit `input`
+/// names, else minutes) gets `seconds`, and `files find/delete` takes `name` as `query`. An alias
+/// only fills a key the model left out. Calls that are not a known merged action come back
+/// unchanged.
+pub fn accept_shapes(call: &ToolCall, input: &str) -> ToolCall {
     let Some(route) = route_of(call) else {
         return call.clone();
     };
@@ -293,31 +312,63 @@ pub fn accept_shapes(call: &ToolCall) -> ToolCall {
             }
         }
         ("clock", "timer") if missing(&args, "seconds") => {
-            if let Some(secs) = args.get("time").and_then(|t| timer_secs(t)) {
+            if let Some(secs) = args.get("time").and_then(|t| timer_secs(t, input)) {
                 args.insert("seconds".to_string(), secs.to_string());
             }
         }
         ("files", "find" | "delete") if missing(&args, "query") => {
-            if let Some(name) = args.get("name").filter(|v| !v.trim().is_empty()) {
-                args.insert("query".to_string(), name.clone());
+            // Moved, not copied: a delete refuses a `name` it does not use.
+            if let Some(name) = args.remove("name").filter(|v| !v.trim().is_empty()) {
+                args.insert("query".to_string(), name);
             }
         }
         _ => {}
     }
-    args.retain(|k, _| k == "action" || route.args.iter().any(|(m, _)| m == k));
+    // Only so the merged call passes validation against the model's spec: the host's args are
+    // already cut to the route's keys by `to_exec`. Deletes keep them (see `DESTRUCTIVE`).
+    if !is_destructive(route) {
+        args.retain(|k, _| k == "action" || route.args.iter().any(|(m, _)| m == k));
+    }
     ToolCall {
         tool: call.tool.clone(),
         args,
     }
 }
 
-/// A timer length from a `time` the model wrote: a bare number is minutes, else a duration
-/// ("10 minutes", "90s", "1h30m"). A time of day gives `None`.
-fn timer_secs(time: &str) -> Option<i64> {
+/// For a deleting merged action: an error naming a key of the merged tool that this action does
+/// not use (`files delete` with `name` next to `query`), in the merged call's words. Keys outside
+/// the merged tool are already refused by validation.
+pub fn unused_key_error(call: &ToolCall) -> Option<String> {
+    let route = route_of(call).filter(|r| is_destructive(r))?;
+    let mut keys: Vec<&String> = call
+        .args
+        .keys()
+        .filter(|k| *k != "action" && !route.args.iter().any(|(m, _)| m == k))
+        .collect();
+    keys.sort();
+    keys.first().map(|k| {
+        format!(
+            "Unknown parameter '{k}' for {} {}",
+            route.tool, route.action
+        )
+    })
+}
+
+/// A timer length from a `time` the model wrote: a bare number is in the unit the user's
+/// `input` names (seconds, hours, else minutes), anything else a duration ("10 minutes",
+/// "90s", "1h30m"). A time of day gives `None`.
+fn timer_secs(time: &str, input: &str) -> Option<i64> {
     let t = time.trim();
     if !t.is_empty() && t.chars().all(|c| c.is_ascii_digit()) {
-        let mins: i64 = t.parse().ok()?;
-        return (mins > 0).then_some(mins).and_then(|m| m.checked_mul(60));
+        let n: i64 = t.parse().ok()?;
+        let unit = if SECONDS_WORD.is_match(input) {
+            1
+        } else if HOURS_WORD.is_match(input) {
+            3600
+        } else {
+            60
+        };
+        return (n > 0).then_some(n).and_then(|n| n.checked_mul(unit));
     }
     when_args::duration_secs(t)
 }
@@ -710,7 +761,7 @@ mod tests {
     }
 
     fn shaped(tool: &str, pairs: &[(&str, &str)]) -> ToolCall {
-        to_exec(&accept_shapes(&call(tool, pairs)))
+        to_exec(&accept_shapes(&call(tool, pairs), ""))
     }
 
     #[test]
@@ -745,10 +796,13 @@ mod tests {
         assert!(!enum_of(&host, "toggle").iter().any(|v| v == "flashlight"));
         let specs = crate::tool_specs::model_specs();
         for action in ["turn_on", "turn_off"] {
-            let c = accept_shapes(&call(
-                "phone_settings",
-                &[("action", action), ("setting", "flashlight")],
-            ));
+            let c = accept_shapes(
+                &call(
+                    "phone_settings",
+                    &[("action", action), ("setting", "flashlight")],
+                ),
+                "",
+            );
             assert_eq!(crate::tool_registry::validate(&specs, &c), None);
             let exec = to_exec(&c);
             assert_eq!(exec.tool, "flashlight", "{action}");
@@ -843,6 +897,94 @@ mod tests {
         );
     }
 
+    /// What the turn loop refuses for a shaped merged call: model-spec validation, then
+    /// [`unused_key_error`].
+    fn refusal(c: &ToolCall) -> Option<String> {
+        let shaped = accept_shapes(c, "");
+        crate::tool_registry::validate(&crate::tool_specs::model_specs(), &shaped)
+            .or_else(|| unused_key_error(&shaped))
+    }
+
+    #[test]
+    fn deletes_still_refuse_keys_they_do_not_use() {
+        for c in [
+            call(
+                "files",
+                &[
+                    ("action", "delete"),
+                    ("query", "report"),
+                    ("extension", "pdf"),
+                ],
+            ),
+            call(
+                "files",
+                &[("action", "delete"), ("query", "report"), ("name", "q3")],
+            ),
+            call(
+                "files",
+                &[("action", "delete"), ("query", "report"), ("format", "pdf")],
+            ),
+            call("notes", &[("action", "delete"), ("id", "3"), ("text", "x")]),
+            call("notes", &[("action", "delete"), ("id", "3"), ("evil", "x")]),
+        ] {
+            assert!(refusal(&c).is_some(), "{c:?}");
+        }
+    }
+
+    #[test]
+    fn delete_name_alone_is_query_and_passes() {
+        let c = call("files", &[("action", "delete"), ("name", "report")]);
+        assert_eq!(refusal(&c), None);
+        assert_eq!(
+            to_exec(&accept_shapes(&c, "")),
+            call("delete_files", &[("query", "report")])
+        );
+    }
+
+    #[test]
+    fn find_with_extra_keys_still_passes() {
+        for c in [
+            call(
+                "files",
+                &[
+                    ("action", "find"),
+                    ("query", "report"),
+                    ("extension", "pdf"),
+                ],
+            ),
+            call(
+                "files",
+                &[("action", "find"), ("query", "report"), ("name", "q3")],
+            ),
+        ] {
+            assert_eq!(refusal(&c), None, "{c:?}");
+        }
+    }
+
+    #[test]
+    fn timer_bare_number_takes_the_unit_the_user_said() {
+        for (input, secs) in [
+            ("set a timer for 30 seconds", "30"),
+            ("timer 30 sec", "30"),
+            ("set a timer for 2 hours", "7200"),
+            ("timer for 2 hrs", "7200"),
+            ("set a timer for 30", "1800"),
+            ("set a timer for 30 minutes", "1800"),
+            ("set a timer for thirty minutes, three times", "1800"),
+            ("timer 30, I'm in a hurry", "1800"),
+        ] {
+            let time = if secs == "7200" { "2" } else { "30" };
+            assert_eq!(
+                to_exec(&accept_shapes(
+                    &call("clock", &[("action", "timer"), ("time", time)]),
+                    input
+                )),
+                call("set_timer", &[("seconds", secs)]),
+                "{input}"
+            );
+        }
+    }
+
     #[test]
     fn extra_keys_do_not_fail_validation_of_a_complete_merged_call() {
         let specs = crate::tool_specs::model_specs();
@@ -860,7 +1002,7 @@ mod tests {
                 &[("action", "alarm"), ("time", "07:00"), ("evil", "x")],
             ),
         ] {
-            let shaped = accept_shapes(&c);
+            let shaped = accept_shapes(&c, "");
             assert_eq!(
                 crate::tool_registry::validate(&specs, &shaped),
                 None,
@@ -877,7 +1019,7 @@ mod tests {
             call("whatsapp", &[("action", "send"), ("name", "x")]),
             call("set_timer", &[("time", "10")]),
         ] {
-            assert_eq!(accept_shapes(&c), c);
+            assert_eq!(accept_shapes(&c, ""), c);
         }
     }
 

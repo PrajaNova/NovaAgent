@@ -76,7 +76,7 @@ pub(super) fn parse_and_trace_call(
             }
             normalized
         })
-        .map(|c| merged_tools::accept_shapes(&c))
+        .map(|c| merged_tools::accept_shapes(&c, ctx.input))
         .map(|c| merged_tools::normalize_when(&c, ctx.host_specs, &ctx.config.specs, ctx.now));
 
     if let Some(body) = call_body {
@@ -137,6 +137,8 @@ pub(super) fn handle_tool_call(
     // What policy and the host see: the older tool behind a merged call.
     let exec = tool_registry::normalize(ctx.host_specs, &merged_tools::to_exec(&call));
     let rejection = if let Some(inv) = tool_registry::validate(&ctx.config.specs, &call) {
+        Some(format!("Error: {inv}"))
+    } else if let Some(inv) = merged_tools::unused_key_error(&call) {
         Some(format!("Error: {inv}"))
     } else if let Some(inv) = (exec.tool != call.tool)
         .then(|| tool_registry::validate(ctx.host_specs, &exec))

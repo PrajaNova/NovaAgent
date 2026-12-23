@@ -1025,6 +1025,12 @@ mod tests {
                 false,
             ),
             (
+                "set a timer for 30 seconds",
+                tc("clock", r#"{"action":"timer","time":"30"}"#),
+                call_of("set_timer", &[("seconds", "30")]),
+                false,
+            ),
+            (
                 "find my resume",
                 tc("files", r#"{"action":"find","name":"resume"}"#),
                 call_of("find_files", &[("query", "resume")]),
@@ -1034,6 +1040,23 @@ mod tests {
         for (input, merged, old, asks) in cases {
             let (steps, _, _) = run_merged(input, std::slice::from_ref(&merged));
             assert_eq!(steps, vec![(old.clone(), asks)], "{input}");
+        }
+    }
+
+    #[test]
+    fn files_delete_with_a_key_it_does_not_use_never_reaches_the_host() {
+        for merged in [
+            tc(
+                "files",
+                r#"{"action":"delete","query":"report","extension":"pdf"}"#,
+            ),
+            tc(
+                "files",
+                r#"{"action":"delete","query":"report","name":"q3"}"#,
+            ),
+        ] {
+            let (steps, _, _) = run_merged("delete the report", std::slice::from_ref(&merged));
+            assert!(steps.is_empty(), "{merged}: {steps:?}");
         }
     }
 
