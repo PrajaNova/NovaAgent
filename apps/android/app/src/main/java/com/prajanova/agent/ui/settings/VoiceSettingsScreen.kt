@@ -172,7 +172,7 @@ internal fun VoiceSettingsScreen(
                         packState = speechPackState,
                         onDownload = onDownloadSpeechPack,
                         onRequestRemove = { confirmRemoveSpeechPack = true },
-                        subtitle = "Moonshine listens, Supertonic speaks",
+                        subtitle = "Moonshine + Supertonic",
                     )
                 }
             }
@@ -360,7 +360,7 @@ private fun VoicePackRow(
                 )
                 when (packState) {
                     PackState.Missing, PackState.UpdateAvailable -> Text(
-                        text = "$subtitle ($sizeText)",
+                        text = subtitle,
                         style = NovaType.labelSm,
                         color = NovaColors.onSurfaceVariant,
                     )
