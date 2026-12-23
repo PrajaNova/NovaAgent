@@ -152,9 +152,11 @@ fn forced_calls_keep_enum_values_to_the_list() {
     // every call it does write must use a listed value.
     let mut failures = Vec::new();
     let mut calls = 0usize;
+    let mut no_call_cases = Vec::new();
     let mut gen_id = 1u64;
     for (user, spec, param, allowed) in &cases {
         let mut seen = Vec::new();
+        let mut case_calls = 0usize;
         for seed in 1u32..=5 {
             rt.set_seed_for_test(Some(seed));
             let sink = Arc::new(CollectSink::default());
@@ -189,7 +191,7 @@ fn forced_calls_keep_enum_values_to_the_list() {
                 }
             };
             if !value.starts_with("text(") {
-                calls += 1;
+                case_calls += 1;
             }
             if !value.starts_with("text(") && !allowed.contains(&value.as_str()) {
                 failures.push(format!("{user:?} seed {seed}: {value}"));
@@ -197,6 +199,10 @@ fn forced_calls_keep_enum_values_to_the_list() {
             seen.push(value.chars().take(60).collect::<String>());
         }
         println!("{user:?} -> {}.{param}: {seen:?}", spec.name);
+        calls += case_calls;
+        if case_calls == 0 {
+            no_call_cases.push(*user);
+        }
     }
     rt.set_seed_for_test(None);
     println!("calls: {calls}/{}", cases.len() * 5);
@@ -204,5 +210,8 @@ fn forced_calls_keep_enum_values_to_the_list() {
         failures.is_empty(),
         "values outside the enum: {failures:#?}"
     );
-    assert!(calls >= 5, "too few calls ({calls}) to check the grammar");
+    assert!(
+        no_call_cases.is_empty(),
+        "no call in 5 seeds, so the grammar was not checked for: {no_call_cases:?}"
+    );
 }

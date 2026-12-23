@@ -89,7 +89,7 @@ impl NativeTurn {
         let mut turn = Self { ptr };
         if let Err(e) = turn.enforce_enums(model, request_json) {
             // The turn keeps llama.cpp's own grammar: values are then not limited to the enum.
-            crate::log::info(&format!("enum grammar not applied: {e}"));
+            crate::log::warn(&format!("enum grammar not applied: {e}"));
         }
         let raw_prompt = take_c_string(unsafe { ffi::nova_turn_prompt(turn.ptr) })
             .ok_or_else(|| "nova_turn_prompt returned null".to_string())?;
@@ -130,7 +130,16 @@ impl NativeTurn {
         if enums.is_empty() {
             return Ok(());
         }
-        let Some(grammar) = grammar_enums::enforce_enums(&self.grammar(), &enums) else {
+        let rewrite = grammar_enums::enforce_enums(&self.grammar(), &enums);
+        if !rewrite.missed.is_empty() {
+            crate::log::warn(&format!(
+                "enum grammar not applied: {} of {} enum params ({})",
+                rewrite.missed.len(),
+                enums.len(),
+                rewrite.missed.join(", ")
+            ));
+        }
+        let Some(grammar) = rewrite.grammar else {
             return Ok(());
         };
         let c_grammar = CString::new(grammar).map_err(|_| "grammar contains NUL byte")?;

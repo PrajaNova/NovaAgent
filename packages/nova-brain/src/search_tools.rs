@@ -426,12 +426,17 @@ pub fn search(
     } else {
         String::new()
     };
+    // After a tool hit skill_read is not offered next round (turn/tools.rs), so the text does
+    // not point at skills or skill_read then; the hits stay for callers that list them.
+    let tool_hit = hits.iter().any(|h| !h.is_skill && h.name != "skill_read");
+    let shown = |h: &&SearchHit| !tool_hit || (!h.is_skill && h.name != "skill_read");
     let text = if hits.is_empty() {
         NO_MATCH.to_string()
     } else {
         hits.iter()
             .filter(|h| !h.is_skill)
             .chain(hits.iter().filter(|h| h.is_skill))
+            .filter(shown)
             .map(|h| {
                 if h.is_skill {
                     format!(
@@ -551,7 +556,6 @@ mod tests {
         let res = search("timer", &specs, &skills, &[]);
         assert!(res.hits.len() <= MAX_HITS);
         let lines: Vec<&str> = res.text.lines().collect();
-        assert_eq!(lines.len(), res.hits.len());
         assert!(
             lines
                 .iter()
@@ -560,12 +564,67 @@ mod tests {
             res.text
         );
         assert!(
-            lines.iter().any(|l| l.starts_with(
-                "Skill alarms_timers (read with skill_read, only for tasks with several steps): "
-            )),
-            "{}",
-            res.text
+            res.hits
+                .iter()
+                .any(|h| h.is_skill && h.name == "alarms_timers"),
+            "the skill is still a hit: {:?}",
+            res.hits
         );
+    }
+
+    #[test]
+    fn skill_lines_only_without_tool_hit() {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                crate::turn::tools::set_found_tools_call_mode_for_test(None);
+            }
+        }
+        let _reset = Reset;
+        let specs = model_specs();
+        let mut skills = shipped_skills();
+        skills.push(Skill {
+            id: "zebra_guide".into(),
+            name: "Zebra guide".into(),
+            description: "Zebra steps.".into(),
+            tools: vec!["clock".into()],
+            body: "1. Do zebra.".into(),
+        });
+        for mode in [
+            crate::turn::tools::FoundToolsMode::Shown,
+            crate::turn::tools::FoundToolsMode::CallableLazy,
+            crate::turn::tools::FoundToolsMode::CallableRequired,
+        ] {
+            crate::turn::tools::set_found_tools_call_mode_for_test(Some(mode));
+            // A tool hit: nothing points at skills or skill_read.
+            let res = search("timer", &specs, &skills, &[]);
+            assert!(
+                res.hits.iter().any(|h| h.is_skill),
+                "{mode:?}: {:?}",
+                res.hits
+            );
+            assert!(
+                !res.text.contains("Skill ") && !res.text.contains("skill_read"),
+                "{mode:?}: stale skill hint after a tool hit:\n{}",
+                res.text
+            );
+            assert_eq!(
+                res.text.lines().count(),
+                res.hits.iter().filter(|h| !h.is_skill).count()
+            );
+            // Only skills: the skill line keeps its skill_read hint.
+            let only = search("zebra", &specs, &skills, &[]);
+            assert!(
+                only.hits.iter().all(|h| h.is_skill),
+                "{mode:?}: {:?}",
+                only.hits
+            );
+            assert_eq!(
+                only.text,
+                "Skill zebra_guide (read with skill_read, only for tasks with several steps): Zebra steps.",
+                "{mode:?}"
+            );
+        }
     }
 
     #[test]
@@ -813,7 +872,7 @@ mod tests {
     }
 
     #[test]
-    fn tools_listed_before_skills() {
+    fn tool_hit_hides_skill_lines_but_keeps_hits() {
         let specs = vec![ToolSpec {
             name: "alpha".into(),
             description: "Widget helper".into(),
@@ -831,17 +890,9 @@ mod tests {
         // Skill scores higher (matches id + name + description), tool only matches description.
         let res = search("widget guide", &specs, &skills, &[]);
         let lines: Vec<&str> = res.text.lines().collect();
-        assert_eq!(lines.len(), 2, "{lines:?}");
-        assert!(
-            lines[0].starts_with("Call alpha:"),
-            "tool must come before skill: {lines:?}"
-        );
-        assert!(
-            lines[1].starts_with(
-                "Skill widget_guide (read with skill_read, only for tasks with several steps): "
-            ),
-            "unexpected skill line: {lines:?}"
-        );
+        assert_eq!(lines, vec!["Call alpha: Widget helper"]);
+        let names: Vec<&str> = res.hits.iter().map(|h| h.name.as_str()).collect();
+        assert_eq!(names, vec!["widget_guide", "alpha"]);
     }
 
     #[test]

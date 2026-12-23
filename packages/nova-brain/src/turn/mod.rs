@@ -2542,8 +2542,8 @@ mod tests {
         for mode in ALL_FOUND_TOOLS_MODES {
             let req = round_two_after_search(mode, vec![alarms_timers_skill()], "timer");
             assert!(
-                req.user.contains("Skill alarms_timers"),
-                "mode={mode:?}: the search must find the skill too:\n{}",
+                !req.user.contains("skill_read") && !req.user.contains("Skill "),
+                "mode={mode:?}: no skill hint after a tool hit:\n{}",
                 req.user
             );
             let names: Vec<String> = grammar_tools(&req).into_iter().map(|t| t.name).collect();
