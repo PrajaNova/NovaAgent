@@ -206,6 +206,10 @@ class ModelRegistry(
     /** Blocking (Keystore): call off the main thread. */
     fun token(id: String): String? = secrets.get(tokenName(id))
 
+    /** This model's own token, else the owner's global one. Blocking (Keystore): call off the main thread. */
+    fun downloadToken(id: String): String? =
+        token(id)?.takeIf { it.isNotBlank() } ?: secrets.get(HfTokenStore.SECRET)?.trim()?.takeIf { it.isNotEmpty() }
+
     private suspend fun setToken(id: String, value: String?) =
         withContext(Dispatchers.IO) { secrets.set(tokenName(id), value) }
 

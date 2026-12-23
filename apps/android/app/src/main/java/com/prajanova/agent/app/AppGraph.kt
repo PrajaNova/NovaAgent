@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
 import com.prajanova.agent.platform.bubble.BubbleController
+import com.prajanova.agent.core.HfTokenStore
 import com.prajanova.agent.core.LauncherSettings
 import com.prajanova.agent.core.SkillCatalog
 import com.prajanova.agent.core.fromAssets
@@ -360,6 +361,7 @@ object AppGraph {
             clearBrain = settingsRepository::clearBrainFor,
             evict = { block -> modelSlot.evict(ModelSlot.EvictReason.DELETE) { block() } },
             useModel = ::useModel,
+            warmUp = { modelSlot.warmUp() },
             probeSize = llmModels::probeSize,
             memoryNeed = memoryGate::need,
             likelyTooBig = memoryGate::likelyTooBig,
@@ -384,9 +386,15 @@ object AppGraph {
     val hfCatalog: HfCatalogRepository by lazy {
         HfCatalogRepository(
             // Bump the version whenever hf_catalog.rs filtering or features change, so old caches are ignored.
-            cacheFile = File(appContext.cacheDir, "hf_catalog_v3.json"),
+            cacheFile = File(appContext.cacheDir, "hf_catalog_v7.json"),
             scope = agentScope,
+            token = { hfToken.blockingGet() },
         )
+    }
+
+    /** Settings → Hugging Face token. */
+    val hfToken: HfTokenStore by lazy {
+        HfTokenStore(secretStore).also { store -> agentScope.launch { store.load() } }
     }
 
     fun totalRamBytes(): Long = memoryInfo().totalMem

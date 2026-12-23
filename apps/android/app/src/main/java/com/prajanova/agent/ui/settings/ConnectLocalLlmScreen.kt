@@ -280,7 +280,7 @@ internal fun ConnectLocalLlmScreen(
 }
 
 @Composable
-private fun LlmInputField(
+internal fun LlmInputField(
     label: String,
     helper: String,
     value: String,
