@@ -1,0 +1,119 @@
+# Notification Manager Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking. In this repo `agy` writes the code from a brief; Claude reviews, builds and tests on the phone (AGENTS.md).
+
+**Goal:** One `notifications` tool (`summary`, `read`, `suggest`, `reply`) whose code does the grouping so the small model only reads out or writes a few lines.
+
+**Architecture:** Grouping and the suggest context are pure Rust in `nova-brain/src/notices.rs`, exposed through `nova-ffi` like `app_search_filter`. The Android tool in `host/apptools/notifications/` reads the in-memory `NoticeStore`, calls the core, and returns text. The turn loop says `summary`/`read`/`reply` results straight to the user (like `youtube`); `suggest` goes back to the model to write 2–3 options.
+
+**Tech Stack:** Rust (nova-brain, nova-types, nova-ffi, nova-policy), UniFFI, Kotlin/Android.
+
+**Spec:** `docs/superpowers/specs/2026-12-23-notification-manager-design.md`
+
+## Global Constraints
+- No new dependencies.
+- No `nova-policy` rule changes; only table entries for the new keys with the classes of the tools they replace.
+- `cargo fmt`, `cargo clippy -D warnings`, `cargo test` pass from the repo root before review.
+- Replies in English. App is "NovaAgent" in any user text.
+- `NovaNotificationListener` stays at `platform/notifications/` (moving the class changes its component name and the user would lose notification access).
+- Phone: deny every reply card; silent requests only 22:00–08:00.
+
+## Review Focus
+- Same name in two apps (Mom on WhatsApp and Mom on Messages): summary counts them under each app, `suggest`/`reply` by person pick the newest repliable one. Test in Task 1 (`summary_same_person_two_apps`) and Task 3 (`reply_by_person_picks_newest_repliable`).
+- More than 5 apps: summary folds the rest into one line, never more than 5 lines plus the header. Task 1 `summary_caps_at_five_lines`.
+- `reply` with no text must never show a card or send. Task 3 `reply_without_text_asks_and_does_not_send`.
+- `reply` to a notification that can't be replied to (e.g. Gmail): clear text, no card. Task 3 `reply_cannot_reply`.
+- "send 2" in the next turn: recall must keep `notifications` available after a `suggest`. Task 2 `recall_keeps_notifications_after_suggest`.
+
+---
+
+### Task 1: Grouping and suggest context in Rust
+
+**Files:**
+- Modify: `packages/nova-types/src/lib.rs` (add `NoticeItem`)
+- Create: `packages/nova-brain/src/notices.rs` (+ `pub mod notices;` in `lib.rs`)
+- Modify: `packages/nova-ffi/src/lib.rs` (record + two `Core` methods)
+
+**Interfaces:**
+- Produces: `nova_types::NoticeItem { id: u32, app: String, title: String, text: String, posted_ms: i64, can_reply: bool }`
+- Produces: `nova_brain::notices::summary(items: &[NoticeItem]) -> String` (items newest first)
+- Produces: `nova_brain::notices::suggest_context(items: &[NoticeItem], target_id: u32) -> Option<String>` (None if id absent)
+- Produces FFI: `Core.notices_summary(items: Vec<NoticeItem>) -> String`, `Core.notices_suggest_context(items: Vec<NoticeItem>, target_id: u32) -> Option<String>`; Kotlin names `noticesSummary`, `noticesSuggestContext`.
+
+Summary format (exact):
+- Empty: `No new notifications.`
+- Header `N new notifications:` then one line per app, ordered by its newest notification.
+- App with any repliable notification: `WhatsApp 3: Mom 2, Ravi 1` (people by newest first). Otherwise `Gmail 3`.
+- At most 5 app lines; if more, the 5th line is `M more from K other apps`.
+
+Suggest context (exact shape): the target's app and title, then up to the last 5 texts from the same app+title, oldest first, then the instruction:
+```
+Chat: Mom (WhatsApp), reply id 12
+- are you free?
+- call me when free
+Write 3 short replies the user could send, numbered 1 to 3, each under 12 words. Do not send anything.
+```
+
+- [ ] **Step 1: Write failing tests in `notices.rs`:** `summary_empty` (== `"No new notifications."`), `summary_groups_people_first` (3 WhatsApp from Mom×2/Ravi×1 + 3 Gmail → `"6 new notifications:\nWhatsApp 3: Mom 2, Ravi 1\nGmail 3"`), `summary_same_person_two_apps` (Mom on WhatsApp and Messages → both lines show `Mom 1`), `summary_caps_at_five_lines` (7 apps → 6 lines total, last `"... more from 3 other apps"`), `suggest_context_last_five_oldest_first` (7 Mom texts → only the 5 newest, oldest first, ends with the instruction), `suggest_context_unknown_id_is_none`.
+- [ ] **Step 2:** `cargo test -p nova-brain notices` → FAIL (not defined).
+- [ ] **Step 3:** Implement the two functions and the FFI record/methods (`From<NoticeItem>` like `AppSearchItem`).
+- [ ] **Step 4:** `cargo test -p nova-brain notices` → PASS; `cargo build -p nova-ffi` ok.
+- [ ] **Step 5:** Commit `Core: notification summary and suggest context`.
+
+### Task 2: Tool spec, policy keys, search and turn loop
+
+**Files:**
+- Modify: `packages/nova-brain/src/tool_specs.rs`, `packages/nova-policy/src/lib.rs`, `packages/nova-brain/src/search_tools.rs`, `packages/nova-brain/src/turn/recall.rs`, `packages/nova-brain/src/turn/tools.rs`, `packages/nova-brain/src/turn/mod.rs` (tests), `packages/nova-brain/tests/round2_fixtures.rs`
+
+**Interfaces:**
+- Produces spec `notifications`: description `"Notifications from all apps: summary for what's new or missed, read the full text, suggest replies for a chat, or reply. Put the person or app the user said in who."`; params `action` enum `["summary","read","suggest","reply"]` (required), `who` str ("Person or app the user said, e.g. Mom or WhatsApp", optional), `id` int ("Notification id from read or suggest", optional), `text` str ("The exact reply words. Leave empty if the user has not said them", optional), `limit` int ("How many, 1-10", optional).
+- Removes specs `read_notifications`, `reply_notification`; `whatsapp` action enum loses `unread` (description loses "or list unread chats (new messages)").
+
+- [ ] **Step 1: Failing tests:**
+  - nova-policy: `notifications_actions_classes`: `classify_tool(policy_key("notifications", Some(a)))` is `ReadsUserData` for summary/read/suggest, `Outward` for reply; `policy_key("notifications", None)` asks. Remove asserts on the old names; `whatsapp.unread` gone.
+  - search_tools: `"missed"`, `"notifications"`, `"suggest a reply"`, `"inbox"` return `notifications`; remove the `hide_notifications` rule and its tests (no longer two notification tools to hide).
+  - recall: `recall_keeps_notifications_after_suggest`: an exchange with tool `notifications` → `recall_tools` returns `&["notifications"]`; `is_whatsapp_call` true for `notifications` with `who` containing whatsapp or result mentioning WhatsApp.
+  - turn/mod.rs: `notifications_summary_is_said_directly` (ScriptedLlm calls `notifications {"action":"summary"}`; the turn's final text equals the tool result; no second model call), same for `read` and `reply` (also when the result is an error); `notifications_suggest_goes_back_to_model` (second scripted model output becomes the reply).
+- [ ] **Step 2:** `cargo test` → those FAIL.
+- [ ] **Step 3:** Implement: spec; `ACTION_TOOLS` adds `"notifications"`; TOOL_TABLE `notifications` Outward, `.summary/.read/.suggest` ReadsUserData, `.reply` Outward, old rows removed; KEYWORDS `("notifications", &["alerts","missed","unread","inbox","suggest"])`; `RECALL_TOOLS`/`recall_tools` use `"notifications"`; in `tools.rs` next to the `youtube` branch, for `notifications` with action summary/read/reply push the replay pair and `state.say(r.text)` + Done; suggest falls through. Update round2 fixture `expected_tool` to `notifications`. Drop `"unread"` from the whatsapp replay list.
+- [ ] **Step 4:** `cargo fmt && cargo clippy --all-targets -- -D warnings && cargo test` → all PASS.
+- [ ] **Step 5:** Commit `Core: one notifications tool`.
+
+### Task 3: Android `notifications` tool in one folder
+
+**Files:**
+- Move: `host/phone/Notices.kt` → `host/apptools/notifications/Notices.kt` (package `...host.apptools.notifications`; fix imports in `AppGraph.kt`, `SettingsUi.kt`, `NovaNotificationListener.kt`, `ToolExecutor.kt`, tests)
+- Create: `host/apptools/notifications/NotificationsTool.kt`
+- Delete: `host/phone/NoticeTools.kt` (keep `describeNotices`, moved into the new file)
+- Modify: `host/phone/AllTools.kt` (replace `ReadNotifications, ReplyNotification` with `NotificationsTool`), `host/apptools/whatsapp/WhatsAppTool.kt` (drop `unread`), `host/phone/ToolExecutor.kt` `ToolTexts` (drop `WHATSAPP_UNREAD*`, `whatsappUnread`; add texts below), `core/CoreHolder.kt` (`noticesSummary(List<NoticeView>)`, `noticesSuggestContext(List<NoticeView>, Int)`), `docs/features/notifications.md` (Built section)
+- Test: `app/src/test/.../host/apptools/notifications/NotificationsToolTest.kt`; remove unread cases from `WhatsAppToolTest.kt` and notice cases from `PhoneToolsExecutorTest.kt` that moved.
+
+**Interfaces:**
+- Consumes: Task 1 FFI methods; Task 2 spec name `notifications` and args `action, who, id, text, limit`.
+- Produces: `object NotificationsTool : AgentTool` with `spec = CoreHolder.spec("notifications")`.
+
+Behaviour:
+- Any action without notification access → `Unavailable(NEED_NOTIFICATION_ACCESS, NOTIFICATION_ACCESS_PERMISSION)`.
+- `summary`: `who` filters by app; items = `notices.recent(who, 50)` → `CoreHolder.noticesSummary`.
+- `read`: `who` matches app or title (contains, ignore case); limit default 5, max 10; `describeNotices` format unchanged; none → `noNotices(who)`.
+- Target for `suggest`/`reply`: `id` if given, else newest `canReply` notice whose app or title contains `who`, else newest `canReply`. None → `ToolTexts.NO_REPLYABLE = "I don't see a message I can reply to."`; found but `!canReply` → existing `cantReply(app)`.
+- `suggest`: `Ready` returning `noticesSuggestContext(recent(null, 50), target.id)`.
+- `reply` with blank `text` → `Unavailable(ToolTexts.askReplyText(title) = "What should I say to $title?")` (no card, nothing sent). With text → `Ready(replyDesc(n, text))` running `notices.reply` → `replied(n)` / `replyFailed(app)` (existing texts).
+
+- [ ] **Step 1: Failing tests** with a fake `NoticeBoard`: `summary_calls_core_with_recent`, `read_filters_by_person`, `reply_without_text_asks_and_does_not_send` (Unavailable with "What should I say to Mom?", fake `reply` never called), `reply_by_person_picks_newest_repliable`, `reply_cannot_reply` (id of a non-repliable Gmail notice → cantReply), `suggest_unknown_person_says_no_replyable`, `no_access_asks_for_permission`. (Core calls behind an injectable function, as `WhatsAppTool` injects its helpers.)
+- [ ] **Step 2:** `./gradlew :app:testDebugUnitTest --tests '*NotificationsToolTest*'` → FAIL. (If `cargo: command not found` exit 127, put `~/.cargo/bin` on PATH first.)
+- [ ] **Step 3:** Implement as above.
+- [ ] **Step 4:** `./gradlew :app:testDebugUnitTest` → PASS; `./gradlew :app:assembleDebug` ok.
+- [ ] **Step 5:** Commit `Android: notifications tool replaces read/reply_notification and whatsapp unread`.
+
+### Task 4: Mac test loop and phone check
+
+**Files:**
+- Create: `scripts/mac-llama-server.sh` (builds `llama-server` from `~/bench-llamacpp/llama.cpp` with Metal into `~/bench-llamacpp/build-mac` if missing, then runs `llama-server -m ~/bench-llamacpp/models/qwen35-2b-q40.gguf --jinja --host 127.0.0.1 --port 8080 -c 8192`, and runs `adb reverse tcp:8080 tcp:8080`). No model or binary committed.
+
+- [ ] **Step 1:** Run the script; `curl -s 127.0.0.1:8080/v1/models` lists the model.
+- [ ] **Step 2:** Tell the owner before using the phone. Install debug build; set hosted model OpenAI-compatible `http://127.0.0.1:8080/v1`.
+- [ ] **Step 3:** Typed chat, NovaAgent on screen before each tap: "what did I miss" (names/counts right, ≤5 app lines), "what did Mom say", "suggest something" (2–3 numbered options), "send 2" (card shows option 2's words → **Deny**), "reply for me" (asks "What should I say to …?").
+- [ ] **Step 4:** Fix tool texts/spec wording from what failed; repeat Step 3.
+- [ ] **Step 5:** Switch hosted model off, repeat Step 3 on the on-device model by voice (silent requests only at night). Tell the owner when done.
+- [ ] **Step 6:** Commit `Scripts: Mac llama-server for fast tool tests`.
