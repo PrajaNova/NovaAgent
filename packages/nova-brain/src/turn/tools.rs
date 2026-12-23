@@ -264,39 +264,42 @@ fn execute_validated_call(
         for h in &res.hits {
             if h.is_skill {
                 found_skill_ids.push(h.name.as_str());
-                if !callable_only {
-                    found_names.push("skill_read");
-                }
             } else {
-                for tool in &h.tools {
-                    if !callable_only || tool != "skill_read" {
-                        found_names.push(tool.as_str());
-                    }
-                }
+                found_names.extend(
+                    h.tools
+                        .iter()
+                        .map(String::as_str)
+                        .filter(|t| *t != "skill_read"),
+                );
             }
         }
         add_offered_tools(ctx, state, &found_names);
         state.searched_tools = found_names.iter().map(|s| (*s).to_string()).collect();
-        if callable_only {
-            state.callable.retain(|s| s.name != "skill_read");
-            if !found_skill_ids.is_empty() {
-                if let Some(base) = ctx.config.specs.iter().find(|s| s.name == "skill_read") {
-                    let mut candidate = state.callable.clone();
-                    candidate.push(crate::tool_specs::skill_read_for_ids(
-                        base,
-                        &found_skill_ids,
-                    ));
-                    if fits_with(
-                        ctx.now,
-                        &state.offered,
-                        &candidate,
-                        &state.active_skills,
-                        ctx.window,
-                        ctx.known,
-                        ctx.config,
-                    ) {
-                        state.callable = candidate;
-                    }
+        // skill_read is callable next round only when the search found skills and no tool,
+        // and then only for the skills it found (the grammar refuses other ids).
+        state.offered.retain(|s| s.name != "skill_read");
+        state.callable.retain(|s| s.name != "skill_read");
+        if found_names.is_empty() && !found_skill_ids.is_empty() {
+            if let Some(base) = ctx.config.specs.iter().find(|s| s.name == "skill_read") {
+                let limited = crate::tool_specs::skill_read_for_ids(base, &found_skill_ids);
+                let (mut offered, mut callable) = (state.offered.clone(), state.callable.clone());
+                if callable_only {
+                    callable.push(limited);
+                } else {
+                    offered.push(limited);
+                }
+                if fits_with(
+                    ctx.now,
+                    &offered,
+                    &callable,
+                    &state.active_skills,
+                    ctx.window,
+                    ctx.known,
+                    ctx.config,
+                ) {
+                    state.offered = offered;
+                    state.callable = callable;
+                    state.searched_tools.push("skill_read".to_string());
                 }
             }
         }
