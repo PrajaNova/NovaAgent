@@ -492,7 +492,17 @@ class ModelManager(
         val marker = File(dir, VERIFIED_MARKER)
         if (!marker.isFile) return false
         val recorded = runCatching { marker.readText().trim() }.getOrNull() ?: return false
-        return recorded.equals(spec.sha256, ignoreCase = true)
+        if (!recorded.equals(spec.sha256, ignoreCase = true)) return false
+        if (spec.archive && spec.keep.isNotEmpty()) {
+            val relPaths = dir.walkTopDown()
+                .filter { it.isFile && it.name != VERIFIED_MARKER }
+                .map { it.relativeTo(dir).invariantSeparatorsPath }
+                .toList()
+            if (spec.keep.any { pattern -> relPaths.none { pattern.containsMatchIn(it) } }) {
+                return false
+            }
+        }
+        return true
     }
 
     companion object {

@@ -279,11 +279,24 @@ class ModelManagerTest {
         val files = mapOf(
             VoiceModelId.VAD to Pair("vad".toByteArray(), false),
             VoiceModelId.ASR_MOONSHINE_BASE_EN to Pair(
-                buildTarBz2(mapOf("base/encoder_model.ort" to "e".toByteArray())),
+                buildTarBz2(
+                    mapOf(
+                        "base/encoder_model.ort" to "e".toByteArray(),
+                        "base/decoder_model_merged.ort" to "d".toByteArray(),
+                        "base/tokens.txt" to "t".toByteArray(),
+                    ),
+                ),
                 true,
             ),
             VoiceModelId.TTS_SUPERTONIC_EN to Pair(
-                buildTarBz2(mapOf("sup/vocoder.int8.onnx" to "v".toByteArray())),
+                buildTarBz2(
+                    mapOf(
+                        "sup/vocoder.int8.onnx" to "v".toByteArray(),
+                        "sup/tts.json" to "{}".toByteArray(),
+                        "sup/unicode_indexer.bin" to "u".toByteArray(),
+                        "sup/voice.bin" to "vb".toByteArray(),
+                    ),
+                ),
                 true,
             ),
         )
@@ -317,8 +330,21 @@ class ModelManagerTest {
     fun downloadPackInterruptedIsNeverReadyAndResumesOnNextCall() = runBlocking {
         val files = mapOf(
             VoiceModelId.VAD to "vad".toByteArray(),
-            VoiceModelId.ASR_MOONSHINE_BASE_EN to buildTarBz2(mapOf("base/encoder_model.ort" to "e".toByteArray())),
-            VoiceModelId.TTS_SUPERTONIC_EN to buildTarBz2(mapOf("sup/vocoder.int8.onnx" to "v".toByteArray())),
+            VoiceModelId.ASR_MOONSHINE_BASE_EN to buildTarBz2(
+                mapOf(
+                    "base/encoder_model.ort" to "e".toByteArray(),
+                    "base/decoder_model_merged.ort" to "d".toByteArray(),
+                    "base/tokens.txt" to "t".toByteArray(),
+                ),
+            ),
+            VoiceModelId.TTS_SUPERTONIC_EN to buildTarBz2(
+                mapOf(
+                    "sup/vocoder.int8.onnx" to "v".toByteArray(),
+                    "sup/tts.json" to "{}".toByteArray(),
+                    "sup/unicode_indexer.bin" to "u".toByteArray(),
+                    "sup/voice.bin" to "vb".toByteArray(),
+                ),
+            ),
         )
         val catalog = VoiceModels.byId.mapValues { (id, spec) ->
             val payload = files[id] ?: ByteArray(0)
@@ -575,6 +601,13 @@ class ModelManagerTest {
                 tar.write(data)
                 tar.closeArchiveEntry()
 
+                val tokens = TarArchiveEntry("base/tokens.txt")
+                val tokensData = "tokens".toByteArray()
+                tokens.size = tokensData.size.toLong()
+                tar.putArchiveEntry(tokens)
+                tar.write(tokensData)
+                tar.closeArchiveEntry()
+
                 val symlink = TarArchiveEntry("base/decoder_model_merged.ort", TarConstants.LF_SYMLINK)
                 symlink.linkName = "/etc/passwd"
                 tar.putArchiveEntry(symlink)
@@ -593,10 +626,9 @@ class ModelManagerTest {
         val mgr = ModelManager(context, Dispatchers.IO, catalog = mapOf(VoiceModelId.ASR_MOONSHINE_BASE_EN to spec))
         mgr.download(VoiceModelId.ASR_MOONSHINE_BASE_EN)
 
-        val dir = mgr.ready(VoiceModelId.ASR_MOONSHINE_BASE_EN)
-        assertNotNull(dir)
-        assertTrue(File(dir!!, "encoder_model.ort").exists())
-        assertFalse(File(dir, "decoder_model_merged.ort").exists())
+        assertTrue(mgr.state(VoiceModelId.ASR_MOONSHINE_BASE_EN).value is ModelState.Failed)
+        assertNull(mgr.ready(VoiceModelId.ASR_MOONSHINE_BASE_EN))
+        assertFalse(File(context.filesDir, "voice/asr_moonshine_base_en/decoder_model_merged.ort").exists())
     }
 
     @Test
@@ -749,10 +781,17 @@ class ModelManagerTest {
 
     @Test
     fun packStateAwaitsInitialization() = runBlocking {
+        val packFiles = mapOf(
+            VoiceModelId.VAD to listOf("silero_vad.int8.onnx"),
+            VoiceModelId.ASR_MOONSHINE_BASE_EN to listOf("encoder_model.ort", "decoder_model_merged.ort", "tokens.txt"),
+            VoiceModelId.TTS_SUPERTONIC_EN to listOf("vocoder.int8.onnx", "tts.json", "unicode_indexer.bin", "voice.bin"),
+        )
         for (id in VoiceModels.pack) {
             val spec = VoiceModels[id]
             val dir = File(context.filesDir, "voice/${id.name.lowercase()}").apply { mkdirs() }
-            File(dir, "model.bin").writeText("data")
+            for (name in packFiles.getValue(id)) {
+                File(dir, name).writeText("data")
+            }
             File(dir, ".verified").writeText(spec.sha256)
         }
 
@@ -795,6 +834,33 @@ class ModelManagerTest {
         assertTrue(roomy.freeSpaceOk(VoiceModelId.VAD))
         val tight = ModelManager(context, Dispatchers.IO, availableBytes = { size })
         assertFalse(tight.freeSpaceOk(VoiceModelId.VAD))
+    }
+
+    @Test
+    fun archiveDirMissingKeptFileIsNotReady() = runBlocking {
+        val spec = VoiceModels[VoiceModelId.KWS_EN]
+        val dest = File(context.filesDir, "voice/kws_en").apply { mkdirs() }
+        File(dest, "tokens.txt").writeText("tokens")
+        File(dest, ".verified").writeText(spec.sha256)
+
+        val mgr = ModelManager(context, Dispatchers.IO, catalog = mapOf(VoiceModelId.KWS_EN to spec))
+        assertNull(mgr.ready(VoiceModelId.KWS_EN))
+        assertEquals(ModelState.Missing, mgr.state(VoiceModelId.KWS_EN).value)
+    }
+
+    @Test
+    fun archiveDirWithAllKeptFilesIsReady() = runBlocking {
+        val spec = VoiceModels[VoiceModelId.KWS_EN]
+        val dest = File(context.filesDir, "voice/kws_en").apply { mkdirs() }
+        File(dest, "encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx").writeText("enc")
+        File(dest, "decoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx").writeText("dec")
+        File(dest, "joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx").writeText("join")
+        File(dest, "tokens.txt").writeText("tokens")
+        File(dest, ".verified").writeText(spec.sha256)
+
+        val mgr = ModelManager(context, Dispatchers.IO, catalog = mapOf(VoiceModelId.KWS_EN to spec))
+        assertEquals(dest, mgr.ready(VoiceModelId.KWS_EN))
+        assertEquals(ModelState.Ready(dest), mgr.state(VoiceModelId.KWS_EN).value)
     }
 
     private fun buildTarBz2(entries: Map<String, ByteArray>): ByteArray {
