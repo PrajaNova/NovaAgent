@@ -41,6 +41,7 @@ class WakeListenerTest {
         var resets = 0
         var closes = 0
         override fun accept(samples: FloatArray): Boolean = calls++ == hitOnCall
+        override fun finish(): Boolean = false
         override fun reset() { resets++ }
         override fun close() { closes++ }
     }

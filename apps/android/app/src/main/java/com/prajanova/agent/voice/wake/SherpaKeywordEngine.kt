@@ -11,8 +11,8 @@ import java.io.File
 /**
  * [KeywordEngine] backed by sherpa-onnx's streaming zipformer [KeywordSpotter].
  *
- * Not thread-safe: [accept], [reset] and [close] must be called from one thread, and never after
- * [close]. Construction loads the native sherpa-onnx library.
+ * Not thread-safe: [accept], [finish], [reset] and [close] must be called from one thread, and
+ * never after [close]. Construction loads the native sherpa-onnx library.
  */
 class SherpaKeywordEngine(
     modelDir: File,
@@ -41,6 +41,8 @@ class SherpaKeywordEngine(
         return false
     }
 
+    override fun finish(): Boolean = accept(FloatArray(TAIL_PADDING_SAMPLES))
+
     override fun reset() {
         spotter.reset(stream)
     }
@@ -52,6 +54,7 @@ class SherpaKeywordEngine(
 
     companion object {
         const val SAMPLE_RATE = 16_000
+        const val TAIL_PADDING_SAMPLES = 8_000
         const val FEATURE_DIM = 80
         const val ENCODER_FILE = "encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx"
         const val DECODER_FILE = "decoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx"

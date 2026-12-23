@@ -29,9 +29,12 @@ class WakeGateTest {
     }
 
     private class FakeKeywordEngine(
+        private val finishHit: () -> Boolean = { false },
         private val hit: (callIndex: Int, samples: FloatArray) -> Boolean = { _, _ -> false },
     ) : KeywordEngine {
         val seen = mutableListOf<FloatArray>()
+        var finishes = 0
+            private set
         var resets = 0
             private set
 
@@ -39,6 +42,11 @@ class WakeGateTest {
             val index = seen.size
             seen += samples
             return hit(index, samples)
+        }
+
+        override fun finish(): Boolean {
+            finishes++
+            return finishHit()
         }
 
         override fun reset() {
@@ -290,5 +298,52 @@ class WakeGateTest {
         assertEquals(3, emitted.size)
         assertArrayEquals(flatten(kws.seen), emitted[2].first, 0f)
         assertFalse(emitted[2].second)
+    }
+
+    @Test
+    fun hitOnlyOnFinishIsReported() {
+        val speechFrame = frame(0.2f)
+        val quietFrame = frame(0f)
+        val emitted = mutableListOf<Boolean>()
+        val vad = FakeVadEngine { it === speechFrame }
+        val kws = FakeKeywordEngine(finishHit = { true })
+        lateinit var gate: WakeGate
+        gate = WakeGate(
+            vad = vad,
+            kws = kws,
+            hangoverFrames = 3,
+            onSegment = { emitted += gate.lastSegmentHit },
+        )
+
+        val results = mutableListOf<Boolean>()
+        results += gate.accept(speechFrame)
+        results += gate.accept(quietFrame)
+        results += gate.accept(quietFrame)
+        assertEquals(0, kws.finishes)
+        results += gate.accept(quietFrame)
+
+        assertEquals(listOf(false, false, false, true), results)
+        assertEquals(1, kws.finishes)
+        assertEquals(1, kws.resets)
+        assertEquals(listOf(true), emitted)
+        assertTrue(gate.lastSegmentHit)
+    }
+
+    @Test
+    fun finishNotCalledAfterHit() {
+        val vad = FakeVadEngine { true }
+        val kws = FakeKeywordEngine { index, _ -> index == 1 }
+        val gate = WakeGate(vad, kws, hangoverFrames = 3)
+
+        assertFalse(gate.accept(frame(0.2f)))
+        assertTrue(gate.accept(frame(0.2f)))
+        assertEquals(0, kws.finishes)
+        assertEquals(1, kws.resets)
+
+        // Trailing silence after hit and explicit reset/close must not call finish()
+        repeat(5) { assertFalse(gate.accept(frame(0f))) }
+        gate.reset()
+        gate.close()
+        assertEquals(0, kws.finishes)
     }
 }

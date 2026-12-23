@@ -113,7 +113,9 @@ class WakeGate(
         } else {
             hangover++
             if (hangover >= hangoverFrames) {
-                resetState(hit = false)
+                val hit = kws.finish()
+                resetState(hit = hit)
+                return hit
             }
         }
         return false
