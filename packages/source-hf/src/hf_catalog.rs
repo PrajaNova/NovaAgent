@@ -698,7 +698,7 @@ fn gguf_files(siblings: &[RawSibling]) -> Vec<String> {
             let lower = name.to_ascii_lowercase();
             !name.contains('/')
                 && lower.ends_with(".gguf")
-                && !lower.starts_with("mmproj-")
+                && !lower.contains("mmproj")
                 && !DRAFT_PREFIXES.iter().any(|p| lower.starts_with(p))
                 && !LORA_RE.is_match(&lower)
                 && !lower.contains("imatrix")
@@ -935,6 +935,17 @@ mod tests {
         let entries = parse_catalog_json(json).expect("parses");
         assert_eq!(entries[0].files, vec!["m-Q4_K_M.gguf"]);
         assert_eq!(entries[0].file_name, "m-Q4_K_M.gguf");
+    }
+
+    #[test]
+    fn skips_vision_adapters_named_anywhere() {
+        // Seen live: google/gemma-4-26B-A4B-it-qat-q4_0-gguf lists its 1.2 GB adapter first, so it became "the model".
+        let json = r#"[{"id":"g/gemma-4-26B-gguf","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","gguf":{"architecture":"gemma4"},
+            "siblings":[{"rfilename":"gemma-4-26B-it-mmproj.gguf"},{"rfilename":"m-mmproj-BF16.gguf"},
+            {"rfilename":"m.mmproj-Q8_0.gguf"},{"rfilename":"MMPROJ-F16.gguf"},{"rfilename":"gemma-4-26B_q4_0-it.gguf"}]}]"#;
+        let entries = parse_catalog_json(json).expect("parses");
+        assert_eq!(entries[0].files, vec!["gemma-4-26B_q4_0-it.gguf"]);
+        assert_eq!(entries[0].file_name, "gemma-4-26B_q4_0-it.gguf");
     }
 
     #[test]
