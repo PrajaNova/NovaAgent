@@ -267,7 +267,11 @@ fn round2_quality_gate() {
                 &round2,
                 GenOptions {
                     max_tokens: 256,
-                    temperature: 0.7,
+                    // NOVA_ROUND2_TEMP (default 0.7, as before) to match the app's temperature.
+                    temperature: std::env::var("NOVA_ROUND2_TEMP")
+                        .ok()
+                        .and_then(|v| v.parse().ok())
+                        .unwrap_or(0.7),
                     top_k: 20,
                     top_p: 0.8,
                     stop: Vec::new(),
