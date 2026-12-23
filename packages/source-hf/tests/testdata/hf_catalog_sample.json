@@ -19,12 +19,24 @@
     "gated": false,
     "lastModified": "2026-12-01T10:00:00.000Z",
     "siblings": [
-      { "rfilename": "README.md" },
-      { "rfilename": "Qwen3.5-4B-Q4_0.gguf" },
-      { "rfilename": "Qwen3.5-4B-Q4_K_M.gguf" },
-      { "rfilename": "Qwen3.5-4B-Q4_K_S.gguf" },
-      { "rfilename": "imatrix_unsloth.gguf_file" },
-      { "rfilename": "mmproj-F16.gguf" }
+      {
+        "rfilename": "README.md"
+      },
+      {
+        "rfilename": "Qwen3.5-4B-Q4_0.gguf"
+      },
+      {
+        "rfilename": "Qwen3.5-4B-Q4_K_M.gguf"
+      },
+      {
+        "rfilename": "Qwen3.5-4B-Q4_K_S.gguf"
+      },
+      {
+        "rfilename": "imatrix_unsloth.gguf_file"
+      },
+      {
+        "rfilename": "mmproj-F16.gguf"
+      }
     ]
   },
   {
@@ -49,11 +61,21 @@
     "gated": "auto",
     "lastModified": "2026-12-05T10:00:00.000Z",
     "siblings": [
-      { "rfilename": "Qwen3.8-27B-Uncensored-F16-00001-of-00002.gguf" },
-      { "rfilename": "Qwen3.8-27B-Uncensored-F16-00002-of-00002.gguf" },
-      { "rfilename": "Qwen3.8-27B-Uncensored-Q4_K_M.gguf" },
-      { "rfilename": "Qwen3.8-27B-Uncensored-Q4_K_S.gguf" },
-      { "rfilename": "mmproj-Qwen3.8-27B-Uncensored-f16.gguf" }
+      {
+        "rfilename": "Qwen3.8-27B-Uncensored-F16-00001-of-00002.gguf"
+      },
+      {
+        "rfilename": "Qwen3.8-27B-Uncensored-F16-00002-of-00002.gguf"
+      },
+      {
+        "rfilename": "Qwen3.8-27B-Uncensored-Q4_K_M.gguf"
+      },
+      {
+        "rfilename": "Qwen3.8-27B-Uncensored-Q4_K_S.gguf"
+      },
+      {
+        "rfilename": "mmproj-Qwen3.8-27B-Uncensored-f16.gguf"
+      }
     ]
   },
   {
@@ -74,9 +96,15 @@
     "gated": false,
     "lastModified": "2026-11-20T08:00:00.000Z",
     "siblings": [
-      { "rfilename": "README.md" },
-      { "rfilename": "Qwen3-4B-Q4_K_M.gguf" },
-      { "rfilename": "Qwen3-4B-Q8_0.gguf" }
+      {
+        "rfilename": "README.md"
+      },
+      {
+        "rfilename": "Qwen3-4B-Q4_K_M.gguf"
+      },
+      {
+        "rfilename": "Qwen3-4B-Q8_0.gguf"
+      }
     ]
   },
   {
@@ -96,10 +124,18 @@
     "gated": false,
     "lastModified": "2026-12-16T12:00:00.000Z",
     "siblings": [
-      { "rfilename": "SplitOnly-Qwen3-Q4_K_M-00001-of-00002.gguf" },
-      { "rfilename": "SplitOnly-Qwen3-Q4_K_M-00002-of-00002.gguf" },
-      { "rfilename": "imatrix-Q4_0.gguf" },
-      { "rfilename": "mmproj-Q4_0.gguf" }
+      {
+        "rfilename": "SplitOnly-Qwen3-Q4_K_M-00001-of-00002.gguf"
+      },
+      {
+        "rfilename": "SplitOnly-Qwen3-Q4_K_M-00002-of-00002.gguf"
+      },
+      {
+        "rfilename": "imatrix-Q4_0.gguf"
+      },
+      {
+        "rfilename": "mmproj-Q4_0.gguf"
+      }
     ]
   },
   {
@@ -119,7 +155,9 @@
     "gated": false,
     "lastModified": "2026-12-17T12:00:00.000Z",
     "siblings": [
-      { "rfilename": "Qwen4-35B-A3B-Q4_0.gguf" }
+      {
+        "rfilename": "Qwen4-35B-A3B-Q4_0.gguf"
+      }
     ]
   },
   {
@@ -139,7 +177,54 @@
     "gated": false,
     "lastModified": "2026-12-18T12:00:00.000Z",
     "siblings": [
-      { "rfilename": "Qwen3-OnlyQ8-Q8_0.gguf" }
+      {
+        "rfilename": "Qwen3-OnlyQ8-Q8_0.gguf"
+      }
+    ]
+  },
+  {
+    "id": "ggml-org/gemma-3-1b-it-GGUF",
+    "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "gguf": {
+      "architecture": "gemma3",
+      "context_length": 32768
+    },
+    "tags": [
+      "gguf"
+    ],
+    "pipeline_tag": "text-generation",
+    "downloads": 1372426,
+    "likes": 249,
+    "gated": false,
+    "lastModified": "2026-11-20T08:00:00.000Z",
+    "siblings": [
+      {
+        "rfilename": "gemma-3-1b-it-Q8_0.gguf"
+      },
+      {
+        "rfilename": "gemma-3-1b-it-Q4_K_M.gguf"
+      }
+    ]
+  },
+  {
+    "id": "example/bert-base-GGUF",
+    "sha": "cccccccccccccccccccccccccccccccccccccccc",
+    "gguf": {
+      "architecture": "bert",
+      "context_length": 512
+    },
+    "tags": [
+      "gguf"
+    ],
+    "pipeline_tag": "text-generation",
+    "downloads": 1372426,
+    "likes": 249,
+    "gated": false,
+    "lastModified": "2026-11-20T08:00:00.000Z",
+    "siblings": [
+      {
+        "rfilename": "bert-Q4_0.gguf"
+      }
     ]
   }
 ]

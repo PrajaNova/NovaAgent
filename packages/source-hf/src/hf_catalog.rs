@@ -14,8 +14,182 @@ const CATALOG_URL: &str = "https://huggingface.co/api/models?filter=gguf&sort=do
 const TIMEOUT_SECS: u64 = 20;
 const MAX_LANGUAGES: usize = 6;
 
-/// Architectures whose GGUF chat template llama.cpp's `common` chat code supports and that were checked on the phone.
-pub const SUPPORTED_ARCHITECTURES: &[&str] = &["qwen35", "qwen3"];
+/// Every `LLM_ARCH_NAMES` entry of llama.cpp's `src/llama-arch.cpp` at commit `8fc9d4a` that runs as a chat
+/// text model. Left out: speech/audio and vision encoders, embedding and encoder-only models (bert family,
+/// `*-embedding`, `llama-embed`, `t5`, `t5encoder`), draft/assistant heads (`eagle3`, `dflash`,
+/// `gemma4-assistant`), diffusion models (`dream`, `llada`, `llada-moe`, `rnd1`), image-input-only models
+/// (`deepseek2-ocr`, `paddleocr`, `cogvlm`) and placeholders. Regenerate when llama.cpp is bumped.
+pub const LLAMACPP_CHAT_ARCHITECTURES: &[&str] = &[
+    "llama",
+    "llama4",
+    "deci",
+    "falcon",
+    "grok",
+    "gpt2",
+    "gptj",
+    "gptneox",
+    "mpt",
+    "baichuan",
+    "starcoder",
+    "refact",
+    "bloom",
+    "stablelm",
+    "qwen",
+    "qwen2",
+    "qwen2moe",
+    "qwen2vl",
+    "sensenova_u1",
+    "qwen3",
+    "aion",
+    "flint",
+    "qwen3moe",
+    "clover_moe",
+    "qwen3next",
+    "qwen3vl",
+    "qwen3vlmoe",
+    "qwen35",
+    "qwen35moe",
+    "clef",
+    "clef-omni",
+    "clef2",
+    "vllm-decision2",
+    "qwen4exp",
+    "phi2",
+    "phi3",
+    "phimoe",
+    "plamo",
+    "plamo2",
+    "plamo3",
+    "codeshell",
+    "orion",
+    "internlm2",
+    "minicpm",
+    "minicpm3",
+    "gemma",
+    "gemma2",
+    "gemma3",
+    "gemma3n",
+    "gemma4",
+    "starcoder2",
+    "mamba",
+    "mamba2",
+    "maple",
+    "jamba",
+    "falcon-h1",
+    "xverse",
+    "command-r",
+    "cohere2",
+    "cohere2moe",
+    "dbrx",
+    "olmo",
+    "olmo2",
+    "olmoe",
+    "muse-glimmer",
+    "muse-spark",
+    "openelm",
+    "arctic",
+    "deepseek",
+    "deepseek2",
+    "deepseek32",
+    "deepseek4",
+    "deepseek41",
+    "xing4_0",
+    "chatglm",
+    "glm4",
+    "glm4moe",
+    "glm-dsa",
+    "bitnet",
+    "jais",
+    "jais2",
+    "nemotron",
+    "nemotron_h",
+    "nemotron_h_moe",
+    "metis16",
+    "exaone",
+    "exaone4",
+    "exaone-moe",
+    "rwkv6",
+    "rwkv6qwen2",
+    "rwkv7",
+    "arwkv7",
+    "granite",
+    "granitemoe",
+    "granitehybrid",
+    "graniteswitch",
+    "granite_swa",
+    "chameleon",
+    "plm",
+    "bailingmoe",
+    "bailingmoe2",
+    "bailingmoe3",
+    "dots1",
+    "dots3note",
+    "arcee",
+    "afmoe",
+    "minicpm5_moe",
+    "laguna",
+    "ernie4_5",
+    "ernie4_5-moe",
+    "hunyuan-moe",
+    "hunyuan-dense",
+    "hunyuan_vl",
+    "hy_v3",
+    "hy_v4",
+    "hy_v4_flash",
+    "smollm3",
+    "gpt-oss",
+    "lfm2",
+    "lfm2moe",
+    "lfm3",
+    "quark",
+    "zaya1",
+    "smallthinker",
+    "seed_oss",
+    "grovemoe",
+    "apertus",
+    "minimax-01",
+    "hrm_text",
+    "limite",
+    "minimax-m2",
+    "minimax-m3",
+    "pangu-embedded",
+    "mistral3",
+    "mistral4",
+    "mistral-large4",
+    "nemochonk",
+    "mimo2",
+    "step35",
+    "spark2_5",
+    "maincoder",
+    "maion-coder",
+    "kimi-linear",
+    "kimi-k3",
+    "kimi-k31",
+    "raon1",
+    "glm5-next",
+    "talkie",
+    "mellum",
+    "nanbeige",
+    "k2-horizon",
+    "beam",
+    "ergo",
+    "bienenelfe1",
+    "kolibri1",
+    "ricursive",
+    "inkling2",
+    "inkling2_loop",
+    "domynedge",
+];
+
+/// Architectures checked on the phone with native tool calling.
+pub const TESTED_ARCHITECTURES: &[&str] = &["qwen3", "qwen35"];
+
+static QUANT_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)(?:^|[-_.])(IQ\d_[A-Z0-9]+(?:_[A-Z0-9]+)*|Q\d(?:_[0-9KMSLX]+)*|BF16|F16|F32)\.gguf$",
+    )
+    .expect("valid quant regex")
+});
 
 static SPLIT_SHARD_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)-\d{5}-of-\d{5}\.gguf$").expect("valid split shard regex"));
@@ -66,6 +240,10 @@ pub struct HfCatalogEntry {
     pub last_modified: String,
     pub tags: Vec<String>,
     pub features: HfModelFeatures,
+    /// The architecture was checked on the phone ([`TESTED_ARCHITECTURES`]).
+    pub tested: bool,
+    /// Every single-file GGUF in the repo root (no mmproj, imatrix or split shards); `file_name` is one of them.
+    pub files: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -228,7 +406,7 @@ pub fn parse_catalog_json(json: &str) -> Result<Vec<HfCatalogEntry>, HfCatalogEr
             .gguf
             .as_ref()
             .and_then(|g| g.architecture.as_deref())
-            .filter(|a| SUPPORTED_ARCHITECTURES.contains(a))
+            .filter(|a| LLAMACPP_CHAT_ARCHITECTURES.contains(a))
         else {
             continue;
         };
@@ -238,21 +416,20 @@ pub fn parse_catalog_json(json: &str) -> Result<Vec<HfCatalogEntry>, HfCatalogEr
         if is_embedding_repo(&repo.id, &repo.tags) {
             continue;
         }
-        let Some((file_name, quantization)) = choose_gguf_file(&repo.siblings) else {
+        let files = gguf_files(&repo.siblings);
+        let Some(file_name) = default_file(&files).cloned() else {
             continue;
         };
+        let quantization = quant_label(&file_name);
         let context_window = repo.gguf.as_ref().and_then(|g| g.context_length);
         let features = extract_features(
             repo.pipeline_tag.as_deref(),
             &repo.tags,
             repo.gated,
-            Some(quantization.to_string()),
+            quantization,
             context_window,
         );
-        let download_url = format!(
-            "{HF_BASE_URL}/{}/resolve/{}/{}",
-            repo.id, repo.sha, file_name
-        );
+        let download_url = download_url(&repo.id, &repo.sha, &file_name);
         let name = display_name(&repo.id);
         entries.push(HfCatalogEntry {
             id: repo.id,
@@ -266,6 +443,8 @@ pub fn parse_catalog_json(json: &str) -> Result<Vec<HfCatalogEntry>, HfCatalogEr
             last_modified: repo.last_modified,
             tags: repo.tags,
             features,
+            tested: TESTED_ARCHITECTURES.contains(&arch),
+            files,
         });
     }
 
@@ -310,45 +489,42 @@ fn is_embedding_repo(id: &str, tags: &[String]) -> bool {
     })
 }
 
-fn choose_gguf_file(siblings: &[RawSibling]) -> Option<(String, &'static str)> {
-    let mut best: Option<(u8, String, &'static str)> = None;
+/// Root-level single-file GGUFs, in repo order. Sub-folder files (e.g. MTP draft sidecars) are skipped since
+/// `tree/{sha}` lists root entries only.
+fn gguf_files(siblings: &[RawSibling]) -> Vec<String> {
+    siblings
+        .iter()
+        .map(|s| &s.rfilename)
+        .filter(|name| {
+            let lower = name.to_ascii_lowercase();
+            !name.contains('/')
+                && lower.ends_with(".gguf")
+                && !lower.starts_with("mmproj-")
+                && !lower.contains("imatrix")
+                && !SPLIT_SHARD_RE.is_match(&lower)
+        })
+        .cloned()
+        .collect()
+}
 
-    for sibling in siblings {
-        let name = &sibling.rfilename;
-        // Skip subdirectory files (e.g. MTP draft sidecars) since tree/{sha} lists root entries only.
-        if name.contains('/') {
-            continue;
-        }
-        let lower = name.to_ascii_lowercase();
-        if !lower.ends_with(".gguf") {
-            continue;
-        }
-        if lower.starts_with("mmproj-")
-            || lower.contains("imatrix")
-            || SPLIT_SHARD_RE.is_match(&lower)
-        {
-            continue;
-        }
+/// Q4_0 (fastest on the phone CPU), then Q4_K_M, then Q4_K_S, else the first file.
+fn default_file(files: &[String]) -> Option<&String> {
+    ["Q4_0", "Q4_K_M", "Q4_K_S"]
+        .iter()
+        .find_map(|q| files.iter().find(|f| quant_label(f).as_deref() == Some(*q)))
+        .or_else(|| files.first())
+}
 
-        let (rank, quant) = if lower.contains("q4_0") {
-            (0, "Q4_0")
-        } else if lower.contains("q4_k_m") {
-            (1, "Q4_K_M")
-        } else if lower.contains("q4_k_s") {
-            (2, "Q4_K_S")
-        } else {
-            continue;
-        };
+/// Quantization label of a GGUF file name, upper-cased (`model-q4_k_m.gguf` → `Q4_K_M`).
+pub fn quant_label(file_name: &str) -> Option<String> {
+    QUANT_RE
+        .captures(file_name)
+        .map(|c| c[1].to_ascii_uppercase())
+}
 
-        if best
-            .as_ref()
-            .is_none_or(|(best_rank, ..)| rank < *best_rank)
-        {
-            best = Some((rank, name.clone(), quant));
-        }
-    }
-
-    best.map(|(_, name, quant)| (name, quant))
+/// Download link for `file_name` at the pinned commit `sha`.
+pub fn download_url(repo_id: &str, sha: &str, file_name: &str) -> String {
+    format!("{HF_BASE_URL}/{repo_id}/resolve/{sha}/{file_name}")
 }
 
 pub fn extract_features(
@@ -413,6 +589,9 @@ mod tests {
                 "unsloth/Qwen3.5-4B-GGUF",
                 "orcarouter/Qwen3.8-27B-Uncensored-GGUF",
                 "Qwen/Qwen3-4B-GGUF",
+                "unsloth/Qwen4-35B-A3B-GGUF",
+                "example/Qwen3-OnlyQ8-GGUF",
+                "ggml-org/gemma-3-1b-it-GGUF",
             ]
         );
 
@@ -437,12 +616,75 @@ mod tests {
     }
 
     #[test]
-    fn skips_split_only_unsupported_arch_and_missing_q4_quants() {
+    fn skips_split_only_and_unsupported_arch() {
         let entries = parse_catalog_json(SAMPLE_JSON).expect("sample parses");
         let ids: Vec<&str> = entries.iter().map(|e| e.id.as_str()).collect();
         assert!(!ids.contains(&"example/SplitOnly-Qwen3-GGUF"));
-        assert!(!ids.contains(&"unsloth/Qwen4-35B-A3B-GGUF"));
-        assert!(!ids.contains(&"example/Qwen3-OnlyQ8-GGUF"));
+        assert!(!ids.contains(&"example/bert-base-GGUF"));
+    }
+
+    #[test]
+    fn keeps_llamacpp_arch_without_q4_0() {
+        let entries = parse_catalog_json(SAMPLE_JSON).expect("sample parses");
+        let gemma = entries
+            .iter()
+            .find(|e| e.id == "ggml-org/gemma-3-1b-it-GGUF")
+            .expect("gemma listed");
+        assert!(!gemma.tested);
+        assert_eq!(gemma.file_name, "gemma-3-1b-it-Q4_K_M.gguf");
+        assert_eq!(gemma.files.len(), 2);
+        assert_eq!(gemma.features.quantization.as_deref(), Some("Q4_K_M"));
+    }
+
+    #[test]
+    fn drops_non_chat_arch() {
+        let entries = parse_catalog_json(SAMPLE_JSON).expect("sample parses");
+        assert!(entries.iter().all(|e| e.architecture != "bert"));
+    }
+
+    #[test]
+    fn qwen_is_tested() {
+        let entries = parse_catalog_json(SAMPLE_JSON).expect("sample parses");
+        for e in entries
+            .iter()
+            .filter(|e| e.architecture == "qwen3" || e.architecture == "qwen35")
+        {
+            assert!(e.tested, "{} should be tested", e.id);
+        }
+    }
+
+    #[test]
+    fn falls_back_to_first_file_without_q4() {
+        let entries = parse_catalog_json(SAMPLE_JSON).expect("sample parses");
+        let q8 = entries
+            .iter()
+            .find(|e| e.id == "example/Qwen3-OnlyQ8-GGUF")
+            .expect("q8 listed");
+        assert_eq!(q8.file_name, "Qwen3-OnlyQ8-Q8_0.gguf");
+        assert_eq!(q8.features.quantization.as_deref(), Some("Q8_0"));
+    }
+
+    #[test]
+    fn lists_all_root_gguf_files() {
+        let entries = parse_catalog_json(SAMPLE_JSON).expect("sample parses");
+        assert_eq!(
+            entries[0].files,
+            vec![
+                "Qwen3.5-4B-Q4_0.gguf",
+                "Qwen3.5-4B-Q4_K_M.gguf",
+                "Qwen3.5-4B-Q4_K_S.gguf"
+            ]
+        );
+    }
+
+    #[test]
+    fn quant_label_cases() {
+        assert_eq!(quant_label("a-IQ4_XS.gguf").as_deref(), Some("IQ4_XS"));
+        assert_eq!(quant_label("a.Q5_K_M.gguf").as_deref(), Some("Q5_K_M"));
+        assert_eq!(quant_label("a-bf16.gguf").as_deref(), Some("BF16"));
+        assert_eq!(quant_label("a-Q4_0.gguf").as_deref(), Some("Q4_0"));
+        assert_eq!(quant_label("a-UD-Q4_K_XL.gguf").as_deref(), Some("Q4_K_XL"));
+        assert_eq!(quant_label("readme.gguf"), None);
     }
 
     #[test]
