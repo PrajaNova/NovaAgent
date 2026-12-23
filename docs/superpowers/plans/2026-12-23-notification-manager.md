@@ -117,3 +117,45 @@ Behaviour:
 - [ ] **Step 4:** Fix tool texts/spec wording from what failed; repeat Step 3.
 - [ ] **Step 5:** Switch hosted model off, repeat Step 3 on the on-device model by voice (silent requests only at night). Tell the owner when done.
 - [ ] **Step 6:** Commit `Scripts: Mac llama-server for fast tool tests`.
+
+---
+
+## Part 2: a prompt that only grows
+
+**Spec:** `docs/superpowers/specs/2026-12-23-stable-prompt-full-history-design.md`
+
+### Task 5: Exchange log — every past turn's tool exchange stays in the history
+
+**Files:**
+- Modify: `packages/nova-brain/src/turn/mod.rs` (engine field + tests), `packages/nova-brain/src/turn/loop_.rs` (insert on build, log on turn end), `packages/nova-brain/src/turn/recall.rs` (helpers)
+
+**Interfaces:**
+- Produces: engine field `exchanges: Mutex<Vec<recall::Remembered>>` (oldest first, at most `MAX_LOGGED_EXCHANGES = 12`).
+- Produces: `recall::insert_all(history: &[LlmTurn], log: &[Remembered]) -> Vec<LlmTurn>` — for each entry whose `(user_text, reply_text)` pair is in `history` (searched over the whole history, not only the last `RECALL_SCAN_TURNS`), its `exchange` goes right after that user message. Entries not found are skipped. Deterministic: same history + log → same output.
+
+Behaviour:
+- At the end of every turn that completed at least one tool call (and was not a `fake_claim`), push `Remembered { user_text, reply_text, exchange: trim_whatsapp_results(state.exchange), at }`. Then drop entries whose pair is no longer in the unsummarised history, and keep the newest 12.
+- When building a turn: `base_turns = insert_all(recent(unsummarised, max_turns), log)`. The existing recall path keeps its flags (`used_recall`, `recall_whatsapp`, `recall_youtube`, hints), but must not insert the same exchange twice (if the recall entry is already in the log, use `base_turns` as is).
+- Tools that appear in the inserted exchanges' calls (other than `search_tools`, `get_time`) are made callable for the turn: added to `state.callable` when `found_tools_callable_only()`, else to `state.offered` (today's behaviour for recall `extra`).
+- `history.fit` still trims to the window; trimming drops whole turns from the oldest end (exchange together with its user/reply), never a part of an exchange.
+
+- [ ] **Step 1: Failing tests (turn/mod.rs, ScriptedLlm):**
+  - `exchange_log_keeps_every_tool_turn`: turn 1 "what did I miss" → `notifications summary`; turn 2 "set a timer for 5 minutes" → `search_tools` + `set_timer`; turn 3 "hi". Turn 3's request history contains turn 1's call and result and turn 2's calls and results, each right after its user message.
+  - `prompt_only_grows`: turn 3's history starts with exactly turn 2's request history followed by turn 2's user message, exchange and reply.
+  - `logged_tools_stay_callable`: after turn 1 used `notifications`, turn 2's request has `notifications` in `callable_tools` (callable mode forced via `set_found_tools_call_mode_for_test(Some(CallableLazy))`) and `tools` is exactly `["search_tools","get_time"]`.
+  - `exchange_log_drops_summarised_turns`: an entry whose user/reply pair is no longer in `unsummarised` is not inserted and is removed.
+  - Existing recall tests keep passing (no double insertion).
+- [ ] **Step 2:** `cargo test -p nova-brain` → new tests FAIL.
+- [ ] **Step 3:** Implement as above.
+- [ ] **Step 4:** `cargo fmt && cargo clippy --all-targets -- -D warnings && cargo test` → PASS.
+- [ ] **Step 5:** Commit `Core: every tool turn stays in the history`.
+
+### Task 6: Callable mode on, one search rule in the system prompt (after the round-2 gate)
+
+**Files:** `packages/nova-brain/src/turn/tools.rs` (`FOUND_TOOLS_CALL_MODE`), `packages/nova-brain/src/prompts.rs` (rule line), tests that assume `Shown`.
+
+- [ ] Re-run the round-2 gate on current code (`cargo test -q -p nova-brain --test round2_fixtures -- --ignored`, then `NOVA_TEST_GGUF=… cargo test --release -p runtime-llamacpp --features native --test round2_quality -- --ignored --nocapture`); show the owner the totals and failing cases before switching.
+- [ ] `FOUND_TOOLS_CALL_MODE = CallableLazy`; system prompt's first sentence: "To use any phone feature, first call search_tools with 1 to 3 keywords: it finds the tool or skill and shows how to call it." (rest unchanged).
+- [ ] Update tests that assert found tools land in `tools`; add `found_tool_is_callable_not_listed`.
+- [ ] fmt/clippy/test; commit `Core: found tools are callable, the tool list never changes`.
+- [ ] Phone: same 4 requests; record `reused`, `prompt_tokens`, `prefill_ms` per round and total time, against the 34 s baseline.
