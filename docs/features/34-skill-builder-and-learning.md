@@ -8,7 +8,7 @@ Let the user create and refine their own `SKILL.md` playbooks inside NovaAgent�
 
 ## Why for NovaAgent
 
-- **Built-in skills are static today.** Feature 04 (`04-skills-as-text-files.md`) defines `files/skills/` for user skills, but there is no in-app way for NovaAgent to draft, validate, or update a user skill.
+- **Built-in skills are static today.** Only the shipped skills exist (see "Built-in skills today" below); nothing loads `files/skills/` yet, and there is no in-app way for NovaAgent to draft, validate, or update a user skill.
 - **Permission memory is not behavior memory.** `✓✓ always allow` in `nova-policy` remembers *tool + target*, not *how the user wants a situation handled* (e.g. "when a message mentions a delivery OTP or bank alert, ignore it; when my manager messages on WhatsApp, draft a short reply").
 - **Flat keyword triggers do not scale.** Trigger words already collide between skills (e.g. `play` between Media and YouTube in Feature 33) and will crowd Gemma 4 E2B's 2,048-token window once users add their own skills.
 - **Scheduled tasks stop at plain text.** Feature 09 runs read-only briefings with no way to stage a follow-up action card when something needs a reply.
@@ -41,9 +41,37 @@ The key pattern is **"Hosted builds the playbook; Local runs it every day"** (ma
    - A scheduled triage skill (e.g. every 3 hours: *"check what I missed"*) runs read-only, buckets notifications into **Urgent / Needs Reply / FYI / Noise** using the user's rules, and posts a notification.
    - If a reply is needed, tapping the notification opens NovaAgent directly on a **confirm card** for `reply_notification` or `send_whatsapp`—nothing is ever sent automatically.
 
+## Built-in skills today (was feature 04)
+
+Feature 04 (skills as text files, 2026-12-16) is folded into this feature; its doc was removed on 2026-12-23 and is in git history.
+
+Built and unit-tested:
+- A skill is `packages/skills/<id>/SKILL.md` (20 today): front matter `name`, `description` (one line), `tools`, then a body of at most 1,200 characters. Gradle copies the folder into the APK's `assets/skills`; the Mac app reads the same files.
+- Parsing and the one-line index are in `packages/nova-brain/src/skills.rs`; unknown tool names in `tools:` are dropped.
+- `skill_read(id)` returns the body (`SkillRead.kt`, `SkillReadTool.swift`). The model finds skills through `search_tools`; after a search, `skill_read` can only name a skill it found, and a skill's tools are offered only after it is read (features 44 and 45).
+- A read skill may only use the tools it declares: any other call gets "Error: X is not part of skill Y" (`packages/nova-brain/src/turn/tools.rs`). Confirm cards and the taint rule still apply to every call.
+
+Still open from feature 04:
+- **User skills**: load `files/skills/<id>/SKILL.md`, add them from Settings or a share target, show each once for approval. This is section 1 below.
+- **Phone check of the first skills** (morning briefing, bedtime, where is my file), run start to finish on the S22. Bedtime only by day (it may set an alarm).
+- Do `search_tools` hits stay accurate with 30+ skills? Should a skill be able to pin a model?
+
+## App skills today (was feature 05)
+
+Feature 05 (app knowledge files, 2026-12-16) is folded into this feature; its doc was removed on 2026-12-23 and is in git history. It was built as one skill per app instead of separate `knowledge/apps/<app>/APP.md` files.
+
+Built:
+- App skills `youtube`, `maps`, `gmail`, `whatsapp` in `packages/skills/`. The model finds them with `search_tools` like any skill; the old `apps:` key that started a skill by itself is gone (owner decision: no router).
+- `open_link` opens https links only on allowed hosts (YouTube, wa.me, Google Maps): `OpenLink.kt`, `OpenLinkTest.kt`; harmless in `nova-policy`.
+- Phone-tested 2026-12-16: YouTube search opens in the app, Gmail reads new-mail notifications, Maps calls `navigate` (confirm card not approved). WhatsApp now goes through the `whatsapp` tool (features 38 and 39, phone-tested).
+
+Still open from feature 05:
+- **App knowledge for screen control**: per-app `flows` (search, compose, play), `screens` (what to look for) and `avoid` (never tap) for the screen agent, at most 1-2 apps and ~400 tokens per turn. User-written app skills (section 1) are the likely home.
+- Deep links that change between app versions: a self-check per app.
+
 ## Design
 
-### 1. User skill format (extends Feature 04)
+### 1. User skill format
 
 User skills live in app storage (`files/skills/<id>/SKILL.md`) using the exact same frontmatter as shipped skills, plus two optional fields:
 
@@ -78,11 +106,9 @@ model: phone
 - `append_skill_rule(id, rule)` — appends one concise rule line (≤ 140 chars) under `## Learned rules` of an existing user skill.
 - `list_user_skills()` — read-only list of user-created skills (names, domains, enabled state) so the user can review, edit, or delete them.
 
-### 3. Two-tier Hero routing (connects Feature 04 + Feature 06)
+### 3. Two-tier Hero routing: replaced by `search_tools`
 
-- Keep fast keyword trigger matching as the first pass so obvious requests stay single-round.
-- When > 5 skills match or zero triggers match on an open-ended request, present the compact 6-line **domain index** (`communication`, `media`, `files_notes`, `device`, `research`, `custom`) instead of dumping all 25+ skills.
-- Once a domain is chosen (or matched), offer only the skills in that domain and their declared tools.
+Replaced (2026-12-23). The owner decided on no router and no keyword triggers (2026-12-22): the model finds tools and skills with `search_tools`, which returns at most 2 tools plus matching skills, and a skill's tools arrive only after `skill_read` (features 44 and 45). Feature 06 (capability groups) was dropped for the same reason. The mentions of triggers, domains and hero routing elsewhere in this doc are from the 2026-12-21 draft; rewrite them when this feature is planned.
 
 ### 4. "Prepare & Ask" scheduled triage (extends Feature 09 + Feature 10)
 

@@ -44,7 +44,7 @@ Some other actions can also ask first, for example after the assistant has read 
 
 ### Skills
 
-[Skills](docs/features/04-skills-as-text-files.md) are text files that teach the assistant a routine: Bedtime, Documents, Find my file, Gmail, Maps, Messaging, Morning briefing, Research, Summarize content, WhatsApp and YouTube.
+[Skills](docs/features/34-skill-builder-and-learning.md) are text files that teach the assistant a routine: Bedtime, Documents, Find my file, Gmail, Maps, Messaging, Morning briefing, Research, Summarize content, WhatsApp and YouTube.
 
 ## Screen only, not working yet
 
@@ -59,7 +59,6 @@ These screens exist so the design can be checked. They don't do their job yet.
 
 1. Finish [screen control](docs/features/03-accessibility-screen-control.md), with the [action gate](docs/features/11-risk-gate-and-untrusted-tags.md), [handing back to you](docs/features/18-hand-back-to-user.md) for logins and payments, and [tool-loop limits](docs/features/21-tool-loop-limits.md)
 2. [Run records](docs/features/17-run-records-and-replay-viewer.md) that show why a task failed
-3. [Capability groups](docs/features/06-capability-groups.md)
-4. [Moving memory between phones](docs/features/24-memory-transfer-and-mac-refine.md)
-5. [Checking numbers and names](docs/features/14-answer-evidence-sources.md) in answers
-6. ["What did I miss?"](docs/features/10-notification-triage.md), [correcting a running task](docs/features/12-steer-a-running-task.md) and [named routines](docs/features/08-route-replay-macros.md)
+3. [Moving memory between phones](docs/features/24-memory-transfer-and-mac-refine.md)
+4. [Checking numbers and names](docs/features/14-answer-evidence-sources.md) in answers
+5. ["What did I miss?"](docs/features/10-notification-triage.md), [correcting a running task](docs/features/12-steer-a-running-task.md) and [named routines](docs/features/08-route-replay-macros.md)

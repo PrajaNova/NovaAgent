@@ -15,7 +15,7 @@ Screen tapping (feature 03) is slow and unreliable on small models: Gemma 4 E2B 
 - No new UI screens. Permission grants open Android's own pages.
 - No root. Shizuku stays optional, as in `toggle`.
 - No location permission, no Wi-Fi name (owner rules).
-- No learning actions from the web: web text is untrusted and must never become an Android command. Multi-step know-how goes in skills (feature 04), which still act only through kit actions.
+- No learning actions from the web: web text is untrusted and must never become an Android command. Multi-step know-how goes in skills (feature 34), which still act only through kit actions.
 
 ## Anti-goals (a failure even if it works)
 - A kit action that bypasses `nova-policy` or the confirm card.
