@@ -74,14 +74,20 @@ open class NotificationsTool(
         class Fail(val message: String) : Target
     }
 
-    /** `id` if given; else the newest repliable notice matching [who] (app or title); else the newest repliable one. */
+    /** `id` if given; else the newest repliable notice matching [who] (exact title, then title contains, then app contains); else the newest repliable one. */
     private fun target(call: ToolCall, env: ToolEnv, who: String?): Target {
         val id = call.args["id"]?.trim()?.toIntOrNull()
         val n = if (id != null) {
             env.notices.find(id) ?: return Target.Fail(ToolTexts.noNotice(id))
         } else {
             val repliable = env.notices.recent(null, WINDOW).filter { it.canReply }
-            val match = if (who == null) null else repliable.firstOrNull { it.app.contains(who, true) || it.title.contains(who, true) }
+            val match = if (who == null) {
+                null
+            } else {
+                repliable.firstOrNull { it.title.trim().equals(who, true) }
+                    ?: repliable.firstOrNull { it.title.contains(who, true) }
+                    ?: repliable.firstOrNull { it.app.contains(who, true) }
+            }
             // A named person or app that isn't there must not fall back to someone else.
             (if (who == null) repliable.firstOrNull() else match) ?: return Target.Fail(ToolTexts.NO_REPLYABLE)
         }

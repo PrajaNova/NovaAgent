@@ -28,6 +28,7 @@ import java.io.File
 import java.time.LocalDateTime
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -202,5 +203,39 @@ class NotificationsToolTest {
             assertEquals(NOTIFICATION_ACCESS_PERMISSION, s.permission)
             assertEquals(ToolTexts.NEED_NOTIFICATION_ACCESS, s.message)
         }
+    }
+
+    @Test fun reply_prefers_exact_title_over_contains() = runTest {
+        val list = listOf(
+            notice(2, "WhatsApp", "Mommy", "newer", 2_000L),
+            notice(1, "WhatsApp", "Mom", "older", 1_000L),
+        )
+        val s = prepare(FakeBoard(list, sent = sent), "action" to "reply", "who" to "mom", "text" to "hi") as Ready
+        assertEquals("Reply to Mom on WhatsApp: hi", s.description)
+        s.run()
+        assertEquals(listOf(1 to "hi"), sent)
+    }
+
+    @Test fun summary_who_filters_by_app() = runTest {
+        val board = FakeBoard(items, sent = sent)
+        val s = prepare(board, "action" to "summary", "who" to "whatsapp") as Ready
+        assertEquals("SUMMARY of 3", s.run())
+        assertEquals("whatsapp" to 50, board.lastRecent)
+        assertTrue(summarized.single().all { it.app == "WhatsApp" })
+    }
+
+    @Test fun read_limit_defaults_to_5_and_caps_at_10() = runTest {
+        val many = (1..15).map { notice(it, "WhatsApp", "P$it", "t", it * 1_000L) }.reversed()
+        fun lines(vararg a: Pair<String, String>): Int = runBlocking {
+            (prepare(FakeBoard(many, sent = sent), "action" to "read", *a) as Ready).run().lines().size
+        }
+        assertEquals(5, lines())
+        assertEquals(10, lines("limit" to "50"))
+        assertEquals(3, lines("limit" to "3"))
+    }
+
+    @Test fun unknown_action_is_invalid() = runTest {
+        val s = prepare(FakeBoard(items, sent = sent), "action" to "dance") as Unavailable
+        assertEquals(ToolTexts.invalid("unknown action"), s.message)
     }
 }
