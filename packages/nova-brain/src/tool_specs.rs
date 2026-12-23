@@ -518,7 +518,7 @@ pub fn all_specs() -> Vec<ToolSpec> {
         ),
         spec(
             "whatsapp",
-            "WhatsApp: send, read, summarize (a chat), reply (to the newest). Put the name the user said in contact.",
+            "WhatsApp: send, read, summarize (a chat), reply (newest from contact, or newest if no contact). Put the name the user said in contact.",
             vec![
                 enum_p(
                     "action",
