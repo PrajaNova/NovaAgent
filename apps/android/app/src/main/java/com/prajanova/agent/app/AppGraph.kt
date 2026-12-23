@@ -84,6 +84,7 @@ import kotlinx.coroutines.launch
 import com.prajanova.agent.BuildConfig
 import com.prajanova.agent.DebugAgent
 import com.prajanova.agent.core.BuiltInModels
+import com.prajanova.agent.core.hearsAndSpeaks
 import com.prajanova.agent.ui.chat.ChatViewModel
 
 private val Application.settingsDataStore by preferencesDataStore(name = "launcher_settings")
@@ -623,6 +624,7 @@ object AppGraph {
                 toolExecutor = toolExecutor,
                 engine = turnEngine,
                 phoneBrainMissing = phoneBrainMissing,
+                activeModel = modelRegistry.active,
                 useDefaultModel = { useModel(BuiltInModels.DEFAULT.id) },
                 attachments = attachments,
                 chatStore = chats,
@@ -638,6 +640,7 @@ object AppGraph {
                         PackageManager.PERMISSION_GRANTED
                 },
                 isVoicePackReady = { modelManager.packState() is PackState.Ready },
+                hearsAndSpeaks = { modelRegistry.active.first().hearsAndSpeaks },
                 scope = scope,
                 voiceSession = object : com.prajanova.agent.platform.bubble.VoiceSession {
                     override fun begin() = VoiceService.start(appContext)

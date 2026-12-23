@@ -42,6 +42,8 @@ class BubbleController(
     private val voiceProvider: () -> VoiceController,
     private val hasMicPermission: () -> Boolean = { true },
     private val isVoicePackReady: suspend () -> Boolean = { true },
+    /** The main model hears and speaks (LFM3 Omni); without it the bubble can't listen. */
+    private val hearsAndSpeaks: suspend () -> Boolean = { true },
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
     private val trace: (String) -> Unit = { if (BuildConfig.DEBUG) Log.d("NovaBubble", it) },
     private val voiceSession: VoiceSession = NoVoiceSession,
@@ -159,6 +161,12 @@ class BubbleController(
         }
         startJob?.cancel()
         startJob = scope.launch {
+            if (!hearsAndSpeaks()) {
+                // No voice to say why: the bubble shows it failed, and the chat's note says what to do.
+                trace("tap=needs_omni")
+                showOutcome(BubbleLook.Failed)
+                return@launch
+            }
             val ready = isVoicePackReady()
             if (attachedVoice !== v) return@launch
             beginVoiceSession()

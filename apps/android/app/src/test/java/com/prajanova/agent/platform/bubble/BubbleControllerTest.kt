@@ -460,6 +460,70 @@ class BubbleControllerTest {
         assertEquals(listOf("home"), pressed)
     }
 
+    @Test fun modelWithoutOmniDoesNotListen() = runTest(main) {
+        val spoken = ArrayList<String>()
+        var listenCalls = 0
+        val store = object : VoiceModelStore {
+            // The bubble checks the pack through isVoicePackReady; the store only lets listening start.
+            private val m = VoiceModelId.entries.associateWith { id ->
+                MutableStateFlow<ModelState>(if (id == VoiceModelId.VAD) ModelState.Ready(File("vad")) else ModelState.Missing)
+            }
+            override fun state(id: VoiceModelId): StateFlow<ModelState> = m.getValue(id)
+            override suspend fun ready(id: VoiceModelId): File? = (m.getValue(id).value as? ModelState.Ready)?.dir
+        }
+        val tts = object : TtsEngine {
+            override val sampleRate = 24000
+            override suspend fun synth(text: String, onChunk: (FloatArray) -> Boolean) {
+                spoken += text
+                onChunk(FloatArray(240) { 0.1f })
+            }
+        }
+        val sink = object : AudioSink {
+            override fun begin() = 1
+            override fun write(epoch: Int, samples: FloatArray, sampleRate: Int) {}
+            override fun drain(epoch: Int) {}
+            override fun stop() {}
+            override fun stop(epoch: Int) {}
+            override fun release() {}
+        }
+        val mic = object : MicStream {
+            override val aecActive = false
+            override fun frames() = MutableStateFlow(FloatArray(0))
+        }
+        val voice = VoiceController(
+            models = store,
+            scope = backgroundScope,
+            initialHost = null,
+            vadFactory = { object : VadEngine { override fun accept(samples: FloatArray) = false; override fun reset() {} } },
+            sttFactory = { object : SpeechToText { override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript("", "en") } },
+            ttsFactory = { _ -> tts },
+            audioSinkFactory = { sink },
+            micFactory = { _, _ -> listenCalls++; mic },
+            hasMicPermission = { true },
+            requestMicPermission = {},
+            uptimeMs = { now },
+            synthDispatcher = main,
+            audioDispatcher = main,
+            vadDispatcher = main,
+            clockMs = { now },
+        )
+        val chat = vm()
+        val b = BubbleController(
+            chat = chat,
+            voiceProvider = { voice },
+            hearsAndSpeaks = { false },
+            scope = backgroundScope,
+            trace = {},
+        )
+        runCurrent()
+
+        b.onBubbleTap()
+        runCurrent()
+        assertEquals(0, listenCalls)
+        assertEquals(emptyList<String>(), spoken)
+        assertEquals(BubbleLook.Failed, b.look.value)
+    }
+
     @Test fun packMissingSpeaksNoticeOncePerSession() = runTest(main) {
         val spoken = ArrayList<String>()
         var listenCalls = 0

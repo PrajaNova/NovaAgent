@@ -203,8 +203,7 @@ class AttachmentTurn(
         private const val PART_TOKENS = 256
         private const val PAGE_TOKENS = 1_024
 
-        const val NO_VISION = "To look at pictures and scans I need a model that can see, such as Gemma 4 E2B, running on the GPU. " +
-            "Choose one in Settings → Phone brain."
+        const val NO_VISION = "To look at pictures and scans I need LFM3 Omni. You can switch in Model settings."
         const val NEEDS_SEARCH = "This file is too long to read in one go. To answer questions about it, download " +
             "\"Search in long files\" (157 MB, once) in Settings → Phone brain. I can summarise it without that."
         const val CANT_READ = "I can't read that file any more. Attach it again."

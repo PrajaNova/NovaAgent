@@ -110,6 +110,8 @@ fun AgentBar(
     attachmentIsNew: Boolean = false,
     attaching: Boolean = false,
     onRemoveAttachment: () -> Unit = {},
+    /** False when the main model can't hear: the mic is hidden. */
+    micAvailable: Boolean = true,
 ) {
     val textStyle = NovaType.bodyLg.copy(color = NovaColors.onSurface)
     val isListening = voicePhase == VoicePhase.Listening
@@ -139,7 +141,7 @@ fun AgentBar(
     val hasText = input.text.isNotBlank()
     val showAttachments = attaching || (attachment != null && attachmentIsNew)
     val expanded = hasText || showAttachments
-    val showMic = !replyRunning || isListening || isSpeaking
+    val showMic = micAvailable && (!replyRunning || isListening || isSpeaking)
     val shape = if (expanded) RoundedCornerShape(28.dp) else CircleShape
 
     Box(

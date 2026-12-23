@@ -2,36 +2,41 @@ package com.prajanova.agent.ui.chat
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.prajanova.agent.core.ChatEntity
+import com.prajanova.agent.core.ChatStore
 import com.prajanova.agent.core.ChatTurn
 import com.prajanova.agent.core.CoreHolder
+import com.prajanova.agent.core.LauncherSettings
+import com.prajanova.agent.core.LlmModel
+import com.prajanova.agent.core.SettingsRepository
 import com.prajanova.agent.core.TurnAction
 import com.prajanova.agent.core.TurnEngine
 import com.prajanova.agent.core.TurnEvent
+import com.prajanova.agent.core.hearsAndSpeaks
 import com.prajanova.agent.host.phone.ContactOption
 import com.prajanova.agent.host.phone.StepExecutor
 import com.prajanova.agent.platform.attach.AttachResult
 import com.prajanova.agent.platform.attach.Attachment
 import com.prajanova.agent.platform.attach.AttachmentTurn
 import com.prajanova.agent.platform.attach.Attachments
-import com.prajanova.agent.core.ChatStore
-import com.prajanova.agent.core.LauncherSettings
-import com.prajanova.agent.core.SettingsRepository
 import com.prajanova.agent.voice.Markdown
 import com.prajanova.agent.voice.MdBlock
 import com.prajanova.agent.voice.MdBlockList
 import com.prajanova.agent.voice.SpeechTurnEvent
+import com.prajanova.agent.voice.VOICE_NEEDS_OMNI
 import com.prajanova.agent.voice.VisibleVoiceCard
 import com.prajanova.agent.voice.VoiceChatHost
 import com.prajanova.agent.voice.permissionClockMs
+import java.io.File
 import java.time.LocalDateTime
 import java.util.UUID
-import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -46,9 +51,7 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
-import com.prajanova.agent.core.ChatEntity
 import uniffi.nova_ffi.ReplyStats
 import uniffi.nova_ffi.TurnSource
 
@@ -65,6 +68,8 @@ class ChatViewModel(
     private val parseMarkdown: (String) -> List<MdBlock> = Markdown::parse,
     /** True while the phone brain's model is neither downloaded nor downloading. */
     phoneBrainMissing: Flow<Boolean> = flowOf(false),
+    /** The active local model; the mic shows only when it hears and speaks. Null: not known yet. */
+    activeModel: Flow<LlmModel?> = flowOf(null),
     /** Switches to the smallest built-in model from a memory-refusal failure card. */
     private val useDefaultModel: suspend () -> Unit = {},
     private val attachments: Attachments? = null,
@@ -117,8 +122,14 @@ class ChatViewModel(
             settingsRepository.settings,
             local,
             phoneBrainMissing.onStart { emit(false) },
-        ) { settings, l, missing ->
-            derive(settings, l).copy(phoneBrainNudge = missing)
+            activeModel.onStart { emit(null) },
+        ) { settings, l, missing, model ->
+            val mic = model?.hearsAndSpeaks ?: true
+            derive(settings, l).copy(
+                phoneBrainNudge = missing,
+                micVisible = mic,
+                voiceNote = if (mic) null else VOICE_NEEDS_OMNI,
+            )
         }.flowOn(compute).stateIn(viewModelScope, SharingStarted.Eagerly, HomeUiState())
 
     private val persistence = ChatPersistence(chatStore, chat, viewModelScope, compute, parseMarkdown) {

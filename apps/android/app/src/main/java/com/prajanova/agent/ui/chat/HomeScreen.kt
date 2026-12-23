@@ -714,6 +714,13 @@ private fun HomeContent(
                 onClick = onOpenPhoneBrainSettings,
                 modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 8.dp),
             )
+        } else if (state.voiceNote != null) {
+            GlassChip(
+                text = "${state.voiceNote} Model settings",
+                selected = false,
+                onClick = onOpenPhoneBrainSettings,
+                modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 8.dp),
+            )
         }
         fun startPrompt(icon: ImageVector) {
             if (input.text.isBlank()) input.setTextAndPlaceCursorAtEnd(PROMPT_SUGGESTIONS.first { it.icon == icon }.prompt)
@@ -778,6 +785,7 @@ private fun HomeContent(
             attachmentIsNew = state.attachmentIsNew,
             attaching = state.attaching,
             onRemoveAttachment = composerAttach.remove,
+            micAvailable = state.micVisible,
             modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 16.dp),
         )
     }

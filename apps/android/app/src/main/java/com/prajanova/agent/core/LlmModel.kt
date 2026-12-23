@@ -36,6 +36,9 @@ data class LlmModel(
 )
 
 /** Bytes to download: the model plus its projector; null while the model's size is unknown. */
+/** LFM3 Omni hears and speaks through its projector; other models are typed chat only. */
+val LlmModel.hearsAndSpeaks: Boolean get() = projector != null
+
 val LlmModel.downloadBytes: Long?
     get() = sizeBytes?.let { it + (projector?.sizeBytes ?: 0L) }
 
