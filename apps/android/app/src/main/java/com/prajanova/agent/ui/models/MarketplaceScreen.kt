@@ -93,6 +93,7 @@ import com.prajanova.agent.ui.settings.SettingsCard
 import com.prajanova.agent.ui.settings.SettingsRow
 import com.prajanova.agent.voice.models.ModelState
 import com.prajanova.agent.voice.models.VoiceModelActions
+import com.prajanova.agent.voice.models.VoiceModelId
 import com.prajanova.agent.voice.models.VoiceModels
 import java.net.URI
 import java.time.Duration
@@ -332,6 +333,9 @@ private data class MarketplaceRowItem(
     val action: MarketplaceRowAction,
 )
 
+/** Voice models the Marketplace lists (not the built-in voice pack or the Hey Nova keyword model). */
+private val marketplaceVoiceCatalog = VoiceModels.all.filter { it.id !in VoiceModels.pack && it.id != VoiceModelId.KWS_EN }
+
 /** Screen 80: Marketplace home linking to Models and MCP servers. */
 @Composable
 internal fun MarketplaceHomeScreen(
@@ -343,10 +347,10 @@ internal fun MarketplaceHomeScreen(
 ) {
     val rows by phoneBrain.rows.collectAsState()
     val voiceInstalled by remember(voiceModels) {
-        if (VoiceModels.all.isEmpty()) {
+        if (marketplaceVoiceCatalog.isEmpty()) {
             flowOf(0)
         } else {
-            combine(VoiceModels.all.map { spec -> voiceModels.state(spec.id) }) { states ->
+            combine(marketplaceVoiceCatalog.map { spec -> voiceModels.state(spec.id) }) { states ->
                 states.count { it is ModelState.Ready }
             }
         }
@@ -455,7 +459,7 @@ internal fun MarketplaceScreen(
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
 
-    val voiceCatalog = remember { VoiceModels.all.filter { it.id !in VoiceModels.pack } }
+    val voiceCatalog = marketplaceVoiceCatalog
     val voiceRowsFlow = remember(voiceModels, voiceCatalog) {
         if (voiceCatalog.isEmpty()) {
             flowOf(emptyList())

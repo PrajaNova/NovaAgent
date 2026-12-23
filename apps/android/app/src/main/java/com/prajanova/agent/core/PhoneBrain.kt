@@ -29,6 +29,7 @@ import uniffi.nova_ffi.TurnEvent as FfiTurnEvent
 import uniffi.nova_ffi.TurnHandle as RustTurnHandle
 import uniffi.nova_ffi.TurnListener as FfiTurnListener
 import uniffi.nova_ffi.TurnSource as FfiTurnSource
+import com.prajanova.agent.host.phone.ToolTexts
 import com.prajanova.agent.platform.accessibility.ScreenTask
 import com.prajanova.agent.platform.apps.AppEntry
 
@@ -61,6 +62,7 @@ class PhoneBrain(
     private val hostedConfig: suspend () -> FfiHostedConfig? = { null },
     private val frontPackage: () -> String? = { null },
     private val traces: TracesStore? = null,
+    private val isLocked: () -> Boolean = { false },
 ) : PhoneTurns {
     private val rustBrain = RustTurnBrain()
 
@@ -139,6 +141,9 @@ class PhoneBrain(
             }
             override fun runScreenTask(turnId: Long, app: String, goal: String): FfiToolResult? {
                 val task = screenTask ?: return null
+                if (this@PhoneBrain.isLocked()) {
+                    return FfiToolResult(ToolTexts.UNLOCK_FIRST, true, FfiToolOutcome.COMPLETED, null)
+                }
                 return runOnCaller({ null }) {
                     val text = task.run(
                         app = app,

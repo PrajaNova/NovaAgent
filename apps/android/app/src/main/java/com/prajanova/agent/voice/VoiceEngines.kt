@@ -210,6 +210,18 @@ internal class VoiceEngines(
         if (old is SupertonicTts) scope.launch { old.release() }
     }
 
+    /** Releases STT and TTS (plus the speech player) while keeping the cached VAD. */
+    fun releaseIdleSpeech() {
+        val oldStt = stt
+        stt = null
+        sttDir = null
+        player?.release()
+        player = null
+        sink = null
+        releaseTts()
+        if (oldStt is MoonshineStt) scope.launch { oldStt.release() }
+    }
+
     fun shutdown() {
         modelObserverJob?.cancel()
         modelObserverJob = null

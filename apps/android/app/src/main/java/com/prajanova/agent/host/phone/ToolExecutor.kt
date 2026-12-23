@@ -45,6 +45,7 @@ sealed interface PreparedStep {
 /** Every user-facing string the executor produces. */
 object ToolTexts {
     const val NO_APP_FOR_INTENT = "No app can do that"
+    const val UNLOCK_FIRST = "Unlock your phone first."
     const val TIME_PASSED = "That time has passed"
     const val NEED_CONTACTS = "Allow contacts access to find people"
     const val NEED_NOTIFICATIONS = "Allow notifications so reminders can show"
@@ -301,11 +302,12 @@ class ToolExecutor(
         val intent = openFileIntent(context.applicationContext, file.path, mime)
         intent != null && runCatching { context.applicationContext.startActivity(intent) }.isSuccess
     },
+    private val isLocked: () -> Boolean = { false },
 ) : StepExecutor {
     private val tools: Map<String, AgentTool> = allTools.associateBy { it.spec.name }
     private val env = ToolEnv(
         context.applicationContext, io, apps, appActions, contacts, system, notes, reminders,
-        findFiles, readFile, device, shizuku, search, calendar, fileCreator, pageFetcher, sharedRoot, openFile, lookAtImage, trash, notices, screen, skills, memory, tasks,
+        findFiles, readFile, device, shizuku, search, calendar, fileCreator, pageFetcher, sharedRoot, openFile, lookAtImage, trash, notices, screen, skills, memory, tasks, isLocked,
     )
 
     override suspend fun prepare(calls: List<ToolCall>, now: LocalDateTime): List<PreparedStep> =
@@ -329,6 +331,7 @@ class ToolExecutor(
         val call = registry.normalize(raw)
         registry.validate(call)?.let { return PreparedStep.Unavailable(ToolTexts.invalid(it)) }
         val tool = tools[call.tool] ?: return PreparedStep.Unavailable(ToolTexts.invalid("unknown tool ${call.tool}"))
+        if (tool.needsUnlocked && env.isLocked()) return PreparedStep.Unavailable(ToolTexts.UNLOCK_FIRST)
         return tool.prepare(call, env, now)
     }
 

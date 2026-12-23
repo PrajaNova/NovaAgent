@@ -171,6 +171,7 @@ object AppGraph {
             hostedConfig = ::hostedConfig,
             frontPackage = { com.prajanova.agent.platform.accessibility.NovaAccessibilityService.Bridge.frontPackage() },
             traces = traces,
+            isLocked = { isKeyguardLocked(appContext) },
         )
     }
 
@@ -279,10 +280,15 @@ object AppGraph {
     private var settingsJob: Job? = null
 
     private var voiceControllerFactory: Lazy<VoiceController>? = null
+    private var voiceBubbleConvJob: Job? = null
 
     /** Created on first use so voice runtime loads lazily on first mic tap. */
     val voiceController: VoiceController
         get() = voiceControllerFactory!!.value
+
+    private val _bubbleConversationActive = MutableStateFlow(false)
+    /** Mirrors [VoiceController.bubbleConversation] without eagerly initializing voice. */
+    val bubbleConversationActive: kotlinx.coroutines.flow.StateFlow<Boolean> = _bubbleConversationActive
 
     private var bubbleControllerFactory: Lazy<BubbleController>? = null
 
@@ -315,8 +321,31 @@ object AppGraph {
     private val slotLock = Any()
     private var appForeground = false
     private var bubbleOn = false
+    private var bubbleConvOn = false
     private var slot: ModelSlot? = null
     private var slotFactory: (() -> ModelSlot)? = null
+
+    /** True when the "Hey Nova" wake-word setting is turned on. */
+    fun wakeEnabled(): Boolean = latestSettings.value.wakeWord
+
+    private fun isKeyguardLocked(context: android.content.Context): Boolean =
+        context.getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked == true
+
+    /** True when NovaAgent is visibly in front and the keyguard is not locked. */
+    fun isWakeAppInFront(context: android.content.Context): Boolean {
+        return synchronized(slotLock) { appForeground } && !isKeyguardLocked(context)
+    }
+
+    private fun effectiveBubbleOnLocked(): Boolean =
+        if (latestSettings.value.wakeWord) bubbleConvOn else bubbleOn
+
+    private fun onBubbleConversationChanged(active: Boolean) {
+        _bubbleConversationActive.value = active
+        synchronized(slotLock) {
+            bubbleConvOn = active
+            slot?.setBubbleOn(effectiveBubbleOnLocked())
+        }
+    }
 
     /**
      * The phone brain's active model on llama.cpp (Rust core). Created on first use; the model itself loads
@@ -497,10 +526,13 @@ object AppGraph {
         slot?.onBackground()
     }
 
-    /** From [BubbleOverlay]: keeps the model loaded while the bubble is on. */
+    /**
+     * From [BubbleOverlay]: keeps the model loaded while the bubble is on.
+     * While wake word is on, only an active bubble conversation keeps it loaded.
+     */
     fun onBubbleChanged(on: Boolean) = synchronized(slotLock) {
         bubbleOn = on
-        slot?.setBubbleOn(on)
+        slot?.setBubbleOn(effectiveBubbleOnLocked())
     }
 
     private lateinit var appContext: Application
@@ -512,7 +544,12 @@ object AppGraph {
         appLauncher = AppLauncher(app)
         settingsRepository = SettingsRepository(app.settingsDataStore)
         settingsJob?.cancel()
-        settingsJob = scope.launch { settingsRepository.settings.collect { latestSettings.value = it } }
+        settingsJob = scope.launch {
+            settingsRepository.settings.collect {
+                latestSettings.value = it
+                synchronized(slotLock) { slot?.setBubbleOn(effectiveBubbleOnLocked()) }
+            }
+        }
         attachments = AttachmentStore(app, Dispatchers.IO, onDelete = { attachmentTurn.forget(); docSearch.forget() })
             .also { store ->
                 val startedAt = System.currentTimeMillis()
@@ -551,6 +588,8 @@ object AppGraph {
         modelManagerFactory = lazy { ModelManager(app, Dispatchers.IO, requireHttps = true) }
         scope.launch(Dispatchers.IO) {
             ModelManager.deleteLegacy(app.filesDir)
+            // Start voice pack initialization early so the state is ready before the first bubble tap.
+            modelManager.pack
             if (LlmModels.deleteLegacyLitertlm(app.filesDir)) {
                 migrationNotice.value = LlmModels.LLAMACPP_MIGRATION_NOTICE
             }
@@ -564,9 +603,18 @@ object AppGraph {
                 notifier = AndroidModelDownloadNotifier(app),
             )
         }
+        voiceBubbleConvJob?.cancel()
+        voiceBubbleConvJob = null
+        _bubbleConversationActive.value = false
+        synchronized(slotLock) { bubbleConvOn = false }
         voiceControllerFactory?.takeIf { it.isInitialized() }?.value?.shutdown()
         voiceControllerFactory = lazy {
-            VoiceController(app, modelManager, scope, onListeningStarted = ::warmPhoneBrain)
+            VoiceController(app, modelManager, scope, onListeningStarted = ::warmPhoneBrain).also { vc ->
+                voiceBubbleConvJob?.cancel()
+                voiceBubbleConvJob = scope.launch {
+                    vc.bubbleConversation.collect(::onBubbleConversationChanged)
+                }
+            }
         }
         chatViewModelFactory = lazy {
             ChatViewModel(
@@ -588,8 +636,14 @@ object AppGraph {
                     ContextCompat.checkSelfPermission(appContext, Manifest.permission.RECORD_AUDIO) ==
                         PackageManager.PERMISSION_GRANTED
                 },
-                isVoicePackReady = { modelManager.pack.value is PackState.Ready },
+                isVoicePackReady = { modelManager.packState() is PackState.Ready },
                 scope = scope,
+                voiceSession = object : com.prajanova.agent.platform.bubble.VoiceSession {
+                    override fun begin() = VoiceService.start(appContext)
+                    override fun end() {
+                        if (!wakeEnabled()) VoiceService.stop(appContext)
+                    }
+                },
             )
         }
         synchronized(slotLock) {
@@ -611,7 +665,7 @@ object AppGraph {
                         logLoadMemory(model.id, false, brainOptions().contextTokens)
                     },
                     afterFirstReply = { file, _ -> recordPssPeak(file, false) },
-                ).also { if (bubbleOn) it.setBubbleOn(true) }
+                ).also { if (effectiveBubbleOnLocked()) it.setBubbleOn(true) }
             }
         }
         toolExecutor = ToolExecutor(
@@ -629,6 +683,7 @@ object AppGraph {
             tasks = taskScheduler,
             notes = notesRepository,
             reminders = { reminderScheduler },
+            isLocked = { isKeyguardLocked(appContext) },
             lookAtImage = { path, question ->
                 try {
                     modelSlot.generate(LlmRequest(user = question, images = listOf(path), maxTokens = 16, temperature = 0.0))

@@ -2,6 +2,7 @@ package com.prajanova.agent.voice
 
 import com.prajanova.agent.core.LauncherSettings
 import com.prajanova.agent.voice.audio.MicException
+import com.prajanova.agent.voice.audio.MicOwner
 import com.prajanova.agent.voice.audio.MicStream
 import com.prajanova.agent.voice.models.VoiceModelId
 import com.prajanova.agent.voice.models.VoiceModelStore
@@ -41,6 +42,7 @@ internal class Speaker(
     private val vadDispatcher: CoroutineDispatcher,
     private val clockMs: () -> Long,
     private val timingLog: ((String) -> Unit)?,
+    private val micOwner: MicOwner = MicOwner.shared,
 ) {
     val outputLevel = MutableStateFlow(0f)
     val readingAloud = MutableStateFlow(false)
@@ -83,7 +85,7 @@ internal class Speaker(
                         if (pendingVoiceTurnId != turnId) throw CancellationException("stale turn")
                         if (delta.isEmpty()) return@collect
                         val settings = c.host?.currentSettings()
-                        if (!c.inForeground || (!c._talkMode.value && settings?.voiceReply != true)) {
+                        if (!c.canRunVoice() || (!c.isLooping() && settings?.voiceReply != true)) {
                             clearPendingVoiceTurn()
                             throw CancellationException("not speakable")
                         }
@@ -113,7 +115,7 @@ internal class Speaker(
                         pendingReplyTurnId = null
                         if (pendingReplyJob === myJob) pendingReplyJob = null
                         if (c._phase.value == VoicePhase.Thinking) {
-                            c.finishNonSpeakingTurn(c._talkMode.value)
+                            c.finishNonSpeakingTurn(c.isLooping())
                         }
                     }
                 } else {
@@ -132,7 +134,7 @@ internal class Speaker(
     }
 
     fun speakNotice(mySession: Long, text: String, preferFallback: Boolean) {
-        if (c.sessionId != mySession || !c.inForeground) return
+        if (c.sessionId != mySession || !c.canRunVoice()) return
         startSpeakTurn(
             turnId = -1L,
             textFlow = flowOf(text),
@@ -148,9 +150,10 @@ internal class Speaker(
         allowHandsFree: Boolean,
         preferFallback: Boolean = false,
         maxSentences: Int = VoiceController.VOICE_MAX_SENTENCES,
-        maxSeconds: Float = if (c._talkMode.value) VoiceController.TALK_MAX_SECONDS else VoiceController.SINGLE_MAX_SECONDS,
+        maxSeconds: Float = if (c.isLooping()) VoiceController.TALK_MAX_SECONDS else VoiceController.SINGLE_MAX_SECONDS,
         allowBargeIn: Boolean = true,
         openingOnly: Boolean = true,
+        allowBackground: Boolean = false,
     ): Job {
         c.listener.stopListeningNow()
         val prevSpeak = speakJob
@@ -166,7 +169,7 @@ internal class Speaker(
                 prevBarge?.cancel()
                 prevSpeak?.cancelAndJoin()
                 engines.ensureModelObserver()
-                if (c.sessionId != mySession || !c.inForeground) return@launch
+                if (c.sessionId != mySession || (!c.canRunVoice() && !allowBackground)) return@launch
 
                 var gotText = false
                 var firstTextMs = -1L
@@ -201,7 +204,7 @@ internal class Speaker(
                     }
                     playWatcherJob = launch {
                         speechPlayer.playing.collect { playing ->
-                            if (playing && c.sessionId == mySession && c.inForeground) {
+                            if (playing && c.sessionId == mySession && c.canRunVoice()) {
                                 logFirstAudio()
                                 ttsPlaying = true
                                 if (allowBargeIn) startBargeInMonitor(mySession)
@@ -273,7 +276,7 @@ internal class Speaker(
                     }
                     playWatcherJob = launch {
                         fallback.state.map { it.speaking }.distinctUntilChanged().collect { playing ->
-                            if (playing && c.sessionId == mySession && c.inForeground) {
+                            if (playing && c.sessionId == mySession && c.canRunVoice()) {
                                 logFirstAudio()
                                 ttsPlaying = true
                                 if (allowBargeIn) startBargeInMonitor(mySession)
@@ -316,7 +319,7 @@ internal class Speaker(
                 bargeInMonitorJob?.cancel()
                 bargeInMonitorJob = null
                 if (c.sessionId == mySession) {
-                    c._talkMode.value = false
+                    c.clearLoopModes()
                     c._phase.value = VoicePhase.Idle
                     c._message.value = t.message?.takeIf { it.isNotBlank() } ?: "Speech playback failed"
                 }
@@ -346,7 +349,7 @@ internal class Speaker(
     }
 
     private fun startBargeInMonitor(mySession: Long) {
-        if (!c.inForeground || !hasMicPermission()) return
+        if (!c.canRunVoice() || !hasMicPermission()) return
         val prevBarge = bargeInMonitorJob
         bargeInMonitorJob = scope.launch {
             prevBarge?.cancelAndJoin()
@@ -358,33 +361,37 @@ internal class Speaker(
             } catch (_: Throwable) {
                 return@launch
             }
-            // No volume boost or noise suppression here: the gate compares the mic level with the assistant's own
-            // output level, and automatic gain would change it underneath the comparison.
-            val mic = micFactory(true, false)
-            val monitorStartedMs = clockMs()
-            val gate = BargeInGate()
-            val monitorFlow = flow {
-                engines.vadMutex.withLock {
-                    mic.frames().collect { frame ->
-                        if (c.sessionId != mySession || !c.inForeground || c._phase.value != VoicePhase.Speaking) {
-                            throw StopCapture()
-                        }
-                        val elapsed = clockMs() - monitorStartedMs
-                        val micRms = frameRms(frame)
-                        val outLevel = engines.player?.outputPeak ?: 0f
-                        val interrupt = gate.onFrame(elapsed, vad.accept(frame), micRms, outLevel)
-                        if (interrupt) {
-                            // One debug-build line per interruption, useful if the gate ever needs retuning.
-                            timingLog?.invoke("barge trigger t=${elapsed}ms micRms=${"%.3f".format(micRms)} ttsOutputLevel=${"%.3f".format(outLevel)}")
-                            emit(Unit)
-                            throw StopCapture()
+            micOwner.claimVoice()
+            try {
+                if (c.sessionId != mySession || !c.canRunVoice() || c._phase.value != VoicePhase.Speaking) {
+                    return@launch
+                }
+                // No volume boost or noise suppression here: the gate compares the mic level with the assistant's own
+                // output level, and automatic gain would change it underneath the comparison.
+                val mic = micFactory(true, false)
+                val monitorStartedMs = clockMs()
+                val gate = BargeInGate()
+                val monitorFlow = flow {
+                    engines.vadMutex.withLock {
+                        mic.frames().collect { frame ->
+                            if (c.sessionId != mySession || !c.canRunVoice() || c._phase.value != VoicePhase.Speaking) {
+                                throw StopCapture()
+                            }
+                            val elapsed = clockMs() - monitorStartedMs
+                            val micRms = frameRms(frame)
+                            val outLevel = engines.player?.outputPeak ?: 0f
+                            val interrupt = gate.onFrame(elapsed, vad.accept(frame), micRms, outLevel)
+                            if (interrupt) {
+                                // One debug-build line per interruption, useful if the gate ever needs retuning.
+                                timingLog?.invoke("barge trigger t=${elapsed}ms micRms=${"%.3f".format(micRms)} ttsOutputLevel=${"%.3f".format(outLevel)}")
+                                emit(Unit)
+                                throw StopCapture()
+                            }
                         }
                     }
-                }
-            }.flowOn(vadDispatcher)
-            try {
+                }.flowOn(vadDispatcher)
                 monitorFlow.collect {
-                    if (c.sessionId == mySession && c.inForeground && c._phase.value == VoicePhase.Speaking) {
+                    if (c.sessionId == mySession && c.canRunVoice() && c._phase.value == VoicePhase.Speaking) {
                         c.bargeIn()
                     }
                 }
@@ -393,6 +400,8 @@ internal class Speaker(
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {
+            } finally {
+                micOwner.releaseVoice()
             }
         }
     }

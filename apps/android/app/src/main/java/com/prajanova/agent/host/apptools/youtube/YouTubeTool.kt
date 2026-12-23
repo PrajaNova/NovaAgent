@@ -15,6 +15,7 @@ import java.time.LocalDateTime
 /** Single YouTube app tool: search, list, play (by index), resume, pause, and back. */
 object YouTubeTool : AgentTool {
     override val spec = CoreHolder.spec("youtube")
+    override val needsUnlocked = true
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
         val action = call.args["action"]?.trim()?.lowercase().orEmpty()

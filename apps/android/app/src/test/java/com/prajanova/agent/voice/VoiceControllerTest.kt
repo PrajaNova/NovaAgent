@@ -2193,4 +2193,332 @@ class VoiceControllerTest {
         assertTrue(1L in host.moreOnScreenTurns)
         assertEquals(VoicePhase.Idle, vc.phase.value)
     }
+
+    @Test
+    fun bubbleConversationRelistensAfterReply() = runTest(dispatcher) {
+        val host = FakeChatHost()
+        val mic = FakeMic()
+        val tts = FakeTtsEngine()
+        val vc = controller(host = host, mic = mic, tts = tts)
+
+        vc.onAppBackground(); runCurrent()
+        vc.startBubbleConversation(); runCurrent()
+        assertTrue(vc.bubbleConversation.value)
+        assertEquals(VoicePhase.Listening, vc.phase.value)
+        assertEquals(ListenMode.BUBBLE, vc.listener.activeListenMode)
+
+        mic.emitSpeechAndSilence(); runCurrent()
+        assertEquals(listOf("hello"), host.submitted)
+        host.sendReply(1L, "Hi there.")
+        runCurrent()
+
+        assertEquals(listOf("Hi there."), tts.spoken.toList())
+        assertTrue(vc.bubbleConversation.value)
+        assertEquals(VoicePhase.Listening, vc.phase.value)
+        assertEquals(ListenMode.BUBBLE, vc.listener.activeListenMode)
+        vc.endBubbleConversation(); runCurrent()
+    }
+
+    @Test
+    fun bubbleConversationRelistensWhenTurnSettlesWithoutSpeech() = runTest(dispatcher) {
+        val host = object : VoiceChatHost by FakeChatHost(LauncherSettings(voiceReply = false)) {
+            override fun speechFlowFor(turnId: Long): Flow<String>? = null
+        }
+        val mic = FakeMic()
+        val vc = controller(host = host, mic = mic)
+
+        vc.onAppBackground(); runCurrent()
+        vc.startBubbleConversation(); runCurrent()
+        mic.emitSpeechAndSilence(); runCurrent()
+        assertEquals(VoicePhase.Thinking, vc.phase.value)
+
+        vc.onBubbleTurnSettled(); runCurrent()
+        assertTrue(vc.bubbleConversation.value)
+        assertEquals(VoicePhase.Listening, vc.phase.value)
+        assertEquals(ListenMode.BUBBLE, vc.listener.activeListenMode)
+        vc.endBubbleConversation(); runCurrent()
+    }
+
+    @Test
+    fun turnSettledWhileReplyPendingStillSpeaks() = runTest(dispatcher) {
+        val host = FakeChatHost()
+        val mic = FakeMic()
+        val ttsGate = CompletableDeferred<Unit>()
+        val tts = FakeTtsEngine(gate = ttsGate)
+        val vc = controller(host = host, mic = mic, tts = tts, sttFactory = { _ ->
+            object : SpeechToText {
+                override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript("hi", "en")
+            }
+        })
+
+        vc.onAppBackground(); runCurrent()
+        vc.startBubbleConversation(); runCurrent()
+        mic.emitSpeechAndSilence(); runCurrent()
+        assertEquals(listOf("hi"), host.submitted)
+        assertEquals(VoicePhase.Thinking, vc.phase.value)
+
+        vc.onBubbleTurnSettled(); runCurrent()
+        host.sendReply(1L, "Hello back.")
+        runCurrent()
+        assertEquals(VoicePhase.Speaking, vc.phase.value)
+
+        ttsGate.complete(Unit)
+        runCurrent()
+        assertEquals(listOf("Hello back."), tts.spoken.toList())
+        assertTrue(vc.bubbleConversation.value)
+        assertEquals(VoicePhase.Listening, vc.phase.value)
+        assertEquals(ListenMode.BUBBLE, vc.listener.activeListenMode)
+        vc.endBubbleConversation(); runCurrent()
+    }
+
+    @Test
+    fun turnSettledWithEmptyReplyRelistens() = runTest(dispatcher) {
+        val host = FakeChatHost()
+        val mic = FakeMic()
+        val vc = controller(host = host, mic = mic, sttFactory = { _ ->
+            object : SpeechToText {
+                override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript("hi", "en")
+            }
+        })
+
+        vc.onAppBackground(); runCurrent()
+        vc.startBubbleConversation(); runCurrent()
+        mic.emitSpeechAndSilence(); runCurrent()
+        assertEquals(listOf("hi"), host.submitted)
+        assertEquals(VoicePhase.Thinking, vc.phase.value)
+
+        vc.onBubbleTurnSettled(); runCurrent()
+        assertEquals(VoicePhase.Thinking, vc.phase.value)
+        host.channels.getValue(1L).close()
+        runCurrent()
+
+        assertTrue(vc.bubbleConversation.value)
+        assertEquals(VoicePhase.Listening, vc.phase.value)
+        assertEquals(ListenMode.BUBBLE, vc.listener.activeListenMode)
+        vc.endBubbleConversation(); runCurrent()
+    }
+
+    @Test
+    fun bubbleConversationEndsAfterSilence() = runTest(dispatcher) {
+        val host = FakeChatHost()
+        val mic = FakeMic()
+        val vc = controller(host = host, mic = mic)
+
+        assertEquals(12_000L, VoiceController.BUBBLE_SILENCE_TIMEOUT_MS)
+        vc.startBubbleConversation(); runCurrent()
+        assertTrue(vc.bubbleConversation.value)
+        assertEquals(VoicePhase.Listening, vc.phase.value)
+
+        advanceTimeBy(VoiceController.BUBBLE_SILENCE_TIMEOUT_MS - 1); runCurrent()
+        assertTrue(vc.bubbleConversation.value)
+        assertEquals(VoicePhase.Listening, vc.phase.value)
+
+        advanceTimeBy(1); runCurrent()
+        assertFalse(vc.bubbleConversation.value)
+        assertEquals(VoicePhase.Idle, vc.phase.value)
+    }
+
+    @Test
+    fun bubbleConversationEndsOnStopPhrase() = runTest(dispatcher) {
+        val host = FakeChatHost()
+        val mic = FakeMic()
+        val vc = controller(host = host, mic = mic, sttFactory = { _ ->
+            object : SpeechToText {
+                override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript("stop", "en")
+            }
+        })
+
+        vc.startBubbleConversation(); runCurrent()
+        mic.emitSpeechAndSilence(); runCurrent()
+
+        assertTrue(host.submitted.isEmpty())
+        assertFalse(vc.bubbleConversation.value)
+        assertEquals(VoicePhase.Idle, vc.phase.value)
+    }
+
+    @Test
+    fun bubbleConversationEndsAfterThreeEmpty() = runTest(dispatcher) {
+        val host = FakeChatHost()
+        val mic = FakeMic()
+        val vc = controller(host = host, mic = mic, sttFactory = { _ ->
+            object : SpeechToText {
+                override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript("", "en")
+            }
+        })
+
+        vc.startBubbleConversation(); runCurrent()
+        mic.emitSpeechAndSilence(); runCurrent()
+        assertTrue(vc.bubbleConversation.value)
+        mic.emitSpeechAndSilence(); runCurrent()
+        assertTrue(vc.bubbleConversation.value)
+        mic.emitSpeechAndSilence(); runCurrent()
+
+        assertFalse(vc.bubbleConversation.value)
+        assertEquals(VoicePhase.Idle, vc.phase.value)
+    }
+
+    @Test
+    fun bubbleModeKeepsConfirmChecks() = runTest(dispatcher) {
+        val host = FakeChatHost()
+        val mic = FakeMic()
+        val vc = controller(host = host, mic = mic, sttFactory = { _ ->
+            object : SpeechToText {
+                override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript("yes", "en")
+            }
+        })
+
+        // 1. Audio start before PERMISSION_ARM_MS has elapsed: confirmFromVoice must NOT be called.
+        val shownAt = testScheduler.currentTime
+        host.visibleCard = VisibleVoiceCard.Confirm(turnId = 7L, cardId = "c1", shownAtMs = shownAt, voiceConfirmable = true)
+        vc.startBubbleConversation(); runCurrent()
+        advanceTimeBy(PERMISSION_ARM_MS - 1)
+        mic.emitSpeechAndSilence(speechFrames = 3, silenceFrames = 50); runCurrent()
+        assertTrue("yes before PERMISSION_ARM_MS must be refused", host.confirmed.isEmpty())
+        assertTrue(vc.bubbleConversation.value)
+        assertEquals(VoicePhase.Listening, vc.phase.value)
+
+        // 2. TTS just stopped with aecActive = false: confirmFromVoice must NOT be called during cooldown.
+        advanceTimeBy(PERMISSION_ARM_MS + 1_000)
+        mic.aecActive = false
+        vc.speaker.lastTtsStoppedAtMs = testScheduler.currentTime
+        mic.emitSpeechAndSilence(speechFrames = 3, silenceFrames = 50); runCurrent()
+        assertTrue("yes during TTS cooldown without AEC must be refused", host.confirmed.isEmpty())
+        assertTrue(vc.bubbleConversation.value)
+        assertEquals(VoicePhase.Listening, vc.phase.value)
+        vc.endBubbleConversation(); runCurrent()
+    }
+
+    @Test
+    fun backgroundDoesNotEndBubbleConversation() = runTest(dispatcher) {
+        val host = FakeChatHost()
+        val mic = FakeMic()
+        val vc = controller(host = host, mic = mic)
+
+        vc.startBubbleConversation(); runCurrent()
+        assertTrue(vc.bubbleConversation.value)
+        assertEquals(VoicePhase.Listening, vc.phase.value)
+
+        vc.onAppBackground(); runCurrent()
+        assertTrue(vc.bubbleConversation.value)
+        assertEquals(VoicePhase.Listening, vc.phase.value)
+        assertEquals(1, mic.activeOpenCount)
+
+        // Tapping mic while listening in BUBBLE ends it.
+        vc.tapMic(); runCurrent()
+        assertFalse(vc.bubbleConversation.value)
+        assertEquals(VoicePhase.Idle, vc.phase.value)
+        assertEquals(0, mic.activeOpenCount)
+    }
+
+    @Test
+    fun cardShownInBubbleConversationOpensListen() = runTest(dispatcher) {
+        val host = FakeChatHost()
+        val mic = FakeMic()
+        val vc = controller(host = host, mic = mic)
+
+        vc.startBubbleConversation(); runCurrent()
+        mic.emitSpeechAndSilence(); runCurrent()
+        assertEquals(VoicePhase.Thinking, vc.phase.value)
+        assertTrue(vc.speaker.pendingReplyJob?.isActive == true)
+
+        host.visibleCard = VisibleVoiceCard.Confirm(
+            turnId = 1L,
+            cardId = "c1",
+            shownAtMs = testScheduler.currentTime,
+            voiceConfirmable = true,
+        )
+        vc.onBubbleCardShown(); runCurrent()
+
+        assertEquals(VoicePhase.Listening, vc.phase.value)
+        assertEquals(ListenMode.BUBBLE, vc.listener.activeListenMode)
+        assertTrue(vc.speaker.pendingReplyJob?.isActive == true)
+        vc.endBubbleConversation(); runCurrent()
+    }
+
+    @Test
+    fun spokenNoOnCardCancelsInBubble() = runTest(dispatcher) {
+        val host = FakeChatHost()
+        val mic = FakeMic()
+        val vc = controller(host = host, mic = mic, sttFactory = { _ ->
+            object : SpeechToText {
+                override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript("no", "en")
+            }
+        })
+
+        vc.startBubbleConversation(); runCurrent()
+        mic.emitSpeechAndSilence(); runCurrent()
+        assertEquals(VoicePhase.Thinking, vc.phase.value)
+
+        host.visibleCard = VisibleVoiceCard.Confirm(
+            turnId = 1L,
+            cardId = "c1",
+            shownAtMs = testScheduler.currentTime,
+            voiceConfirmable = true,
+        )
+        vc.onBubbleCardShown(); runCurrent()
+        advanceTimeBy(PERMISSION_ARM_MS + 100)
+        mic.emitSpeechAndSilence(speechFrames = 3, silenceFrames = 50); runCurrent()
+
+        assertEquals(listOf(1L to "c1"), host.cancelled)
+        assertTrue(host.confirmed.isEmpty())
+        vc.endBubbleConversation(); runCurrent()
+    }
+
+    @Test
+    fun spokenYesOnTapOnlyCardDoesNotConfirm() = runTest(dispatcher) {
+        val host = FakeChatHost()
+        val mic = FakeMic()
+        val tts = FakeTtsEngine()
+        val vc = controller(host = host, mic = mic, tts = tts, sttFactory = { _ ->
+            object : SpeechToText {
+                override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript("yes", "en")
+            }
+        })
+
+        vc.startBubbleConversation(); runCurrent()
+        mic.emitSpeechAndSilence(); runCurrent()
+        assertEquals(VoicePhase.Thinking, vc.phase.value)
+
+        host.visibleCard = VisibleVoiceCard.Confirm(
+            turnId = 1L,
+            cardId = "c-tap",
+            shownAtMs = testScheduler.currentTime,
+            voiceConfirmable = false,
+        )
+        vc.onBubbleCardShown(); runCurrent()
+        advanceTimeBy(PERMISSION_ARM_MS + 100)
+        mic.emitSpeechAndSilence(speechFrames = 3, silenceFrames = 50); runCurrent()
+
+        assertTrue(host.confirmed.isEmpty())
+        assertEquals(listOf(VoiceController.TAP_REQUIRED_SPEECH), tts.spoken.toList())
+        vc.endBubbleConversation(); runCurrent()
+    }
+
+    @Test
+    fun spokenYesTooSoonDoesNotConfirm() = runTest(dispatcher) {
+        val host = FakeChatHost()
+        val mic = FakeMic()
+        val vc = controller(host = host, mic = mic, sttFactory = { _ ->
+            object : SpeechToText {
+                override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript("yes", "en")
+            }
+        })
+
+        vc.startBubbleConversation(); runCurrent()
+        mic.emitSpeechAndSilence(); runCurrent()
+        assertEquals(VoicePhase.Thinking, vc.phase.value)
+
+        host.visibleCard = VisibleVoiceCard.Confirm(
+            turnId = 1L,
+            cardId = "c1",
+            shownAtMs = testScheduler.currentTime,
+            voiceConfirmable = true,
+        )
+        vc.onBubbleCardShown(); runCurrent()
+        advanceTimeBy(PERMISSION_ARM_MS - 1)
+        mic.emitSpeechAndSilence(speechFrames = 3, silenceFrames = 50); runCurrent()
+
+        assertTrue(host.confirmed.isEmpty())
+        vc.endBubbleConversation(); runCurrent()
+    }
 }

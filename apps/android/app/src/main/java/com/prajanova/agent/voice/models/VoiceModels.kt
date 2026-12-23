@@ -6,6 +6,7 @@ enum class VoiceModelId {
     VAD,
     ASR_MOONSHINE_BASE_EN,
     TTS_SUPERTONIC_EN,
+    KWS_EN,
 }
 
 /**
@@ -80,6 +81,20 @@ object VoiceModels {
             ),
             approxBytes = 128_774_318L,
             license = "OpenRAIL-M",
+        ),
+        VoiceModelSpec(
+            id = VoiceModelId.KWS_EN,
+            url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2",
+            sha256 = "f170013b4716e41b62b9bfd809687c207cef798ef9bc6534d524e17af9b6561a",
+            archive = true,
+            keep = listOf(
+                Regex("""(?:^|/)encoder-epoch-12-avg-2-chunk-16-left-64\.int8\.onnx$"""),
+                Regex("""(?:^|/)decoder-epoch-12-avg-2-chunk-16-left-64\.int8\.onnx$"""),
+                Regex("""(?:^|/)joiner-epoch-12-avg-2-chunk-16-left-64\.int8\.onnx$"""),
+                Regex("""(?:^|/)tokens\.txt$"""),
+            ),
+            approxBytes = 17_626_723L,
+            license = "Apache-2.0",
         ),
     )
 
