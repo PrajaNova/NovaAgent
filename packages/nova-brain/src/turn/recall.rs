@@ -211,7 +211,13 @@ impl Suggested {
             let (w, who) = (w.trim().to_lowercase(), self.who.to_lowercase());
             w.is_empty() || who.contains(&w) || w.contains(&who)
         });
-        if let Some(option) = picked {
+        // An id the model set is kept unless it is this suggestion's or an option number.
+        let id_ok = call.args.get("id").is_none_or(|id| {
+            id.trim()
+                .parse::<usize>()
+                .is_ok_and(|n| n == self.id as usize || (1..=self.options.len()).contains(&n))
+        });
+        if let Some(option) = picked.filter(|_| same_chat && id_ok) {
             call.args.insert("text".to_string(), option.clone());
             call.args.insert("id".to_string(), self.id.to_string());
         } else if same_chat && !call.args.contains_key("id") {
@@ -220,11 +226,17 @@ impl Suggested {
     }
 }
 
-/// The options of a numbered list ("1. A 2. B" or one per line), in order.
+/// The options of a numbered list, in order: one per line, or all on the line that starts
+/// with "1." ("1. A 2. B 3. C"). Numbers inside prose ("at 1. Then 2.") are not options.
 pub(super) fn numbered_options(text: &str) -> Vec<String> {
     let bytes = text.as_bytes();
+    let line_start = |i: usize| {
+        let before = text[..i].trim_end_matches([' ', '\t']);
+        before.is_empty() || before.ends_with('\n')
+    };
     let mut starts: Vec<(usize, usize)> = Vec::new();
     let mut from = 0;
+    let mut one_line = false;
     for n in 1..=9u8 {
         let digit = b'0' + n;
         let found = (from..bytes.len()).find(|&i| {
@@ -232,7 +244,26 @@ pub(super) fn numbered_options(text: &str) -> Vec<String> {
                 && (i == 0 || bytes[i - 1].is_ascii_whitespace())
                 && matches!(bytes.get(i + 1), Some(b'.' | b')'))
                 && bytes.get(i + 2).is_some_and(|c| c.is_ascii_whitespace())
+                && if n == 1 || !one_line {
+                    line_start(i)
+                } else {
+                    !text[from..i].contains('\n')
+                }
         });
+        let found = match found {
+            None if n == 2 => {
+                // No second option at a line start: try "1. A 2. B" on the first option's line.
+                one_line = true;
+                (from..bytes.len()).find(|&i| {
+                    bytes[i] == digit
+                        && bytes[i - 1].is_ascii_whitespace()
+                        && matches!(bytes.get(i + 1), Some(b'.' | b')'))
+                        && bytes.get(i + 2).is_some_and(|c| c.is_ascii_whitespace())
+                        && !text[from..i].contains('\n')
+                })
+            }
+            f => f,
+        };
         let Some(i) = found else { break };
         starts.push((i, i + 2));
         from = i + 2;
@@ -599,5 +630,36 @@ mod tests {
         let mut c = call("notifications", &[("action", "read")]);
         suggested().resolve(&mut c, "send 2");
         assert!(!c.args.contains_key("text"));
+    }
+
+    #[test]
+    fn pick_for_another_chat_is_not_overridden() {
+        let mut c = call(
+            "notifications",
+            &[("action", "reply"), ("who", "Bob"), ("text", "2")],
+        );
+        suggested().resolve(&mut c, "send 2");
+        assert_eq!(c.args["text"], "2");
+        assert!(!c.args.contains_key("id"));
+
+        // An id from a later read is another notification.
+        let mut c = call(
+            "notifications",
+            &[("action", "reply"), ("id", "17"), ("text", "2")],
+        );
+        suggested().resolve(&mut c, "send 2");
+        assert_eq!(c.args["text"], "2");
+        assert_eq!(c.args["id"], "17");
+    }
+
+    #[test]
+    fn options_start_at_a_line_start() {
+        assert!(numbered_options("Meet at 1. Then 2. ok").is_empty());
+        assert_eq!(numbered_options("Sure:\n1. A\n2. B"), vec!["A", "B"]);
+        assert_eq!(numbered_options("1. A 2. B 3. C"), vec!["A", "B", "C"]);
+        assert_eq!(
+            numbered_options("1. A\n2. B, at 3. pm"),
+            vec!["A", "B, at 3. pm"]
+        );
     }
 }

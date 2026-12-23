@@ -121,17 +121,20 @@ impl TurnBrain {
             .as_ref()
             .filter(|_| used_recall)
             .and_then(|r| recall_tools(&r.exchange).first().copied());
-        // A turn within the recall window after one that read untrusted content starts tainted.
-        let recall_tainted = kept_recall
-            .iter()
-            .chain(logged.iter().filter(|r| is_fresh(r, &now)))
-            .any(|r| is_exchange_tainted(&r.exchange));
         let suggested = self
             .suggested
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
             .filter(|s| !history.is_empty() && s.is_fresh(&now));
+        // A turn within the recall window after one that read untrusted content starts tainted.
+        // A fresh suggestion came from reading a chat, so it keeps the turn tainted even after
+        // its exchange has left the log or the history.
+        let recall_tainted = suggested.is_some()
+            || kept_recall
+                .iter()
+                .chain(logged.iter().filter(|r| is_fresh(r, &now)))
+                .any(|r| is_exchange_tainted(&r.exchange));
         let tainted = config.initial_tainted || is_history_tainted(&unsummarised) || recall_tainted;
 
         if cancel.load(Ordering::Acquire) {
@@ -328,19 +331,23 @@ impl TurnBrain {
                             .map(|a| a.trim().to_ascii_lowercase())
                             .unwrap_or_default()
                     };
-                    if let Some((_, result)) = state
+                    // The last notifications call decides: a suggest is kept; a reply, read
+                    // or summary ends the old suggestion.
+                    match state
                         .completed
                         .iter()
                         .rev()
-                        .find(|(c, _)| is_notifications_call(c) && action(c) == "suggest")
+                        .find(|(c, _)| is_notifications_call(c))
                     {
-                        *slot = Suggested::from_turn(result, &state.reply, &now);
-                    } else if state
-                        .completed
-                        .iter()
-                        .any(|(c, _)| is_notifications_call(c) && action(c) == "reply")
-                    {
-                        *slot = None;
+                        Some((c, result)) if action(c) == "suggest" => {
+                            *slot = Suggested::from_turn(result, &state.reply, &now);
+                        }
+                        Some((c, _))
+                            if matches!(action(c).as_str(), "reply" | "read" | "summary") =>
+                        {
+                            *slot = None;
+                        }
+                        _ => {}
                     }
                 }
                 if !fake_claim && !state.completed.is_empty() && !state.exchange.is_empty() {

@@ -615,6 +615,25 @@ fn put_recalled_first(ctx: &TurnCtx<'_>, res: &mut search_tools::SearchResult) {
     } else {
         format!("Call {name}: {description}")
     };
+    // Stay within MAX_HITS: the last hit and its result line go.
+    if res.hits.len() >= search_tools::MAX_HITS {
+        if let Some(gone) = res.hits.pop() {
+            let prefixes = if gone.is_skill {
+                vec![format!("Skill {} ", gone.name)]
+            } else {
+                vec![
+                    format!("Call {}(", gone.name),
+                    format!("Call {}:", gone.name),
+                ]
+            };
+            res.text = res
+                .text
+                .lines()
+                .filter(|l| !prefixes.iter().any(|p| l.starts_with(p.as_str())))
+                .collect::<Vec<_>>()
+                .join("\n");
+        }
+    }
     // Skill lines are not shown next to a tool hit (see search_tools::search).
     res.text = if res.hits.iter().all(|h| h.is_skill) {
         line

@@ -3580,6 +3580,115 @@ mod tests {
         assert!(brain.suggested.lock().unwrap().is_none(), "used up");
     }
 
+    /// Runs a `notifications suggest` turn for Mom that lists three numbered options.
+    fn suggest_for_mom(brain: &TurnBrain, host: &FakeHost) -> &'static str {
+        let options = "1. Can't today, sorry 2. Call you later 3. On my way";
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc(
+                "notifications",
+                r#"{"action":"suggest","who":"Mom"}"#,
+            )]),
+            Ok(vec![options.into()]),
+        ]);
+        brain.run_turn(
+            1,
+            "suggest something for Mom".into(),
+            vec![],
+            test_config(),
+            host,
+            &llm,
+            Arc::new(CollectListener::default()),
+            Arc::new(AtomicBool::new(false)),
+        );
+        assert!(brain.suggested.lock().unwrap().is_some());
+        options
+    }
+
+    #[test]
+    fn read_after_suggest_ends_send_n() {
+        let brain = TurnBrain::new();
+        let host = FakeHost::new(vec![
+            ToolResult {
+                text: "Chat: Mom (Messages), reply id 3\n- lunch?".into(),
+                is_error: false,
+                ..Default::default()
+            },
+            ToolResult {
+                text: "#7 Gmail · Bob: hi".into(),
+                is_error: false,
+                ..Default::default()
+            },
+        ]);
+        let options = suggest_for_mom(&brain, &host);
+        let llm_r = ScriptedLlm::new(vec![Ok(vec![tc("notifications", r#"{"action":"read"}"#)])]);
+        let mut history = vec![
+            chat_turn(true, "suggest something for Mom"),
+            chat_turn(false, options),
+        ];
+        brain.run_turn(
+            2,
+            "read them".into(),
+            history.clone(),
+            test_config(),
+            &host,
+            &llm_r,
+            Arc::new(CollectListener::default()),
+            Arc::new(AtomicBool::new(false)),
+        );
+        assert!(brain.suggested.lock().unwrap().is_none());
+        history.push(chat_turn(true, "read them"));
+        history.push(chat_turn(false, "#7 Gmail · Bob: hi"));
+        let llm_s = ScriptedLlm::new(vec![Ok(vec![tc(
+            "notifications",
+            r#"{"action":"reply","text":"send 2"}"#,
+        )])]);
+        brain.run_turn(
+            3,
+            "send 2".into(),
+            history,
+            test_config(),
+            &host,
+            &llm_s,
+            Arc::new(CollectListener::default()),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let calls = host.step_calls.lock().unwrap();
+        let (reply, _) = calls.last().expect("reply ran");
+        assert_eq!(reply.args["action"], "reply");
+        assert_eq!(reply.args["text"], "send 2", "not the old option 2");
+        assert!(!reply.args.contains_key("id"));
+    }
+
+    #[test]
+    fn fresh_suggestion_keeps_the_turn_tainted() {
+        let brain = TurnBrain::new();
+        let host = FakeHost::new(vec![ToolResult {
+            text: "Chat: Mom (Messages), reply id 3\n- lunch?".into(),
+            is_error: false,
+            ..Default::default()
+        }]);
+        suggest_for_mom(&brain, &host);
+        // The suggest pair is gone from the history (summarised), so no exchange is left.
+        let llm = ScriptedLlm::new(vec![Ok(vec!["Fine.".into()])]);
+        let listener = Arc::new(CollectListener::default());
+        brain.run_turn(
+            2,
+            "how are you".into(),
+            vec![chat_turn(true, "hi"), chat_turn(false, "Hello!")],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+        assert!(brain.exchanges.lock().unwrap().is_empty());
+        assert!(listener
+            .events
+            .lock()
+            .unwrap()
+            .contains(&TurnEvent::ReplyTainted));
+    }
+
     #[test]
     fn suggest_without_numbered_options_keeps_no_suggestion() {
         let brain = TurnBrain::new();
