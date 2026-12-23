@@ -209,3 +209,25 @@ LFM3 callable modes: tool 69–71/108 vs 108/108 shown; ~30 of the misses are `s
 2. **After a search that found a tool, `skill_read` is not callable in the next round.** It stays callable only when the search found skills and no tool. When it is callable, its `id` is an enum of the skill ids that search returned (in the spec sent with that round), so the grammar refuses invented ids. Applies in every FoundToolsMode. Tests: `search_with_tool_hit_drops_skill_read`, `search_with_only_skill_hit_offers_skill_read_with_found_ids`.
 3. fmt/clippy/test; Android unit tests once; commit `Core: grammar keeps actions and skill ids to the listed ones`.
 4. Then (controller): regenerate fixtures and run the round-2 gate in shown-3, lazy-3, required-3 for LFM3-1.7B-QAD-Q4_0, Qwen3.5-2B Q4_0 and gemma-4-E2B-it-qat-UD-Q4_K_XL; one table to the owner.
+
+### Task 9: Accept what small models write (owner go-ahead 2026-12-23, after the 3-model gate)
+
+3-model gate (bench2, 020713d): LFM3 lazy tool 101/108 arg 81/108, shown 108/94; Qwen lazy 85/67; Gemma lazy 14 (writes calls as text). LFM3 lazy misses: open_link for "open youtube" (6), flashlight as `phone_settings turn_on setting flashlight`, timer `time:"10"` without seconds, files `name` instead of `query`.
+
+**Files:** `packages/nova-brain/src/merged_tools.rs` (+ validation path in `turn/tools.rs` if needed), `tool_specs.rs` (open_link wording), tests.
+- `open_link` description: say it needs a full URL the user gave or a skill built, and that opening an app is `open_app` (≤ ~15 words).
+- `phone_settings` `turn_on`/`turn_off` with `setting` "flashlight" or "torch" → `flashlight {state on/off}` (same policy as flashlight_on/off: runs without asking).
+- `clock` `timer` with no `seconds` but a `time` duration: "10" (bare number = minutes), "10 minutes", "90s", "1h30m", "1 hour" → `seconds`. A time of day ("7:30", "7am") for a timer stays an error (as today).
+- `files` `name` when `query` is missing → `query`.
+- Extra keys the model adds that a merged action doesn't use must not make validation fail when every required key is there (check current behaviour; only change it if it refuses today).
+- Tests: one per alias in merged_tools; a turn test that `phone_settings turn_on setting flashlight` runs without asking as flashlight on.
+- fmt/clippy/test; commit `Core: accept the small models' common call shapes`.
+- Controller: regenerate fixtures, rerun LFM3 lazy-3 and shown-3.
+
+### Task 10: LFM3-1.7B Q4_0 is the default model (owner, 2026-12-23)
+
+**Files:** `apps/android/app/src/main/java/com/prajanova/agent/core/LlmModel.kt` (built-in list and default), `apps/apple/Sources/NovaAgentMac/Models/BuiltInModels.swift`, `packages/runtime-llamacpp/src/real.rs` (CPU/GPU choice), AGENTS.md owner decision, docs.
+- Built-in `lfm3_1_7b`: `https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/resolve/cd0c74c575b5c416f3011b5b4c298077f26ca8c2/LFM3-1.7B-QAD-Q4_0.gguf`, sha256 `43a7d09a0e9cba91b63eb7052488b9564569bddfd65754d2e426465e572a7452`, size 1049615680. It becomes the default for new installs and for users still on the old default (users who picked another model keep it). Qwen3.5-2B and 4B stay built-in options.
+- On Android load LFM3 on the CPU (the S22 OpenCL path is unproven for it; Q4_0 CPU measured ~144 tok/s prefill, ~19 tok/s decode on 2026-12-23).
+- AGENTS.md: replace the "Default model" owner decision line with LFM3-1.7B Q4_0 on the CPU (2026-12-23), keeping the Qwen3.5 GPU note as history in one clause.
+- Tests where the default id is asserted; Android unit tests; commit `App: LFM3 1.7B is the default model`.
