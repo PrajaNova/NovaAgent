@@ -1,6 +1,6 @@
 # Hugging Face model marketplace: search and filters
 
-Date: 2026-12-23. Status: approved by the owner in chat: any model llama.cpp can run can be downloaded (fixed list in the backend), the user decides which to use, a Load button, and Claude builds it (not agy).
+Date: 2026-12-23. Status: approved by the owner in chat: any model llama.cpp can run can be downloaded (fixed list in the backend), the user decides which to use, a Load button, a Hugging Face token in Settings, and Claude builds it (not agy).
 
 ## Why
 Today the Models tab only shows a handful of models: the app fetches the top 100 GGUF repos once (`CATALOG_URL` in `packages/source-hf/src/hf_catalog.rs`) and keeps only Qwen3/Qwen3.5 (`SUPPORTED_ARCHITECTURES`) with a Q4 file. The owner wants to browse all of Hugging Face from the phone, the way huggingface.co does (search bar, filters, sort), and download any GGUF model that our llama.cpp can run, without someone adding each model by hand.
@@ -14,7 +14,6 @@ Today the Models tab only shows a handful of models: the app fetches the top 100
 
 ## Non-goals
 - No new dependency: no `hf-hub` crate (not on the AGENTS.md list). `source-hf` already calls the HF API with `reqwest`; extend it.
-- No HF sign-in. Gated repos stay listed with the existing "needs sign-in" flag and can't be downloaded.
 - No split (multi-shard) GGUF downloads, no mmproj/vision files (vision is paused).
 - No change to how models load or run (CPU-for-delta-net rule in `runtime-llamacpp/src/arch.rs` stays as is).
 
@@ -80,6 +79,12 @@ Sort: Trending ▾
 - Tapping a card's quant chip opens a small list of its GGUF files; picking one sets the file, and size/SHA load for it.
 - **Load button** (owner, 2026-12-23): every downloaded chat model card on the Models tab (built-in, curated or from HF) has a Load button. Tap → unload the model that's loaded now, make this one active, and load it at once: `AppGraph.useModel(id)` (evicts with `EvictReason.SWITCH`, then `setActive`), then `ModelSlot.warmUp()`. The button reads "Load" when the model isn't the active loaded one, "Loading…" (disabled) while the slot is `Loading` for it, and "Loaded" (disabled) when it's active and `Ready`. Models that aren't downloaded show Download instead, never Load. A refused or failed load (memory gate, bad file) shows the error on the card and leaves the model active but unloaded, as a failed load does today.
 - Offline or HF error: show the cached first page (today's cache) and a one-line error with Retry.
+
+### Hugging Face token (owner, 2026-12-23)
+- Settings always has a **Hugging Face token** row (shown whether or not a token is set). It opens a small screen: a hidden text field, Save, Remove, and one line: "Lets NovaAgent download gated models. Accept each model's terms on huggingface.co first." The row's subtitle reads "Set" or "Not set", never the token.
+- Stored encrypted in the existing secret store as `hf_token` (same store as the per-model `hf_token_<id>` and the hosted key). Never logged or shown again after saving.
+- Used for every request to `huggingface.co`: search, file info, size probe, download. A per-model token (custom link) wins over the global one. `hf_auth_headers` already sends it only when the host is `huggingface.co`; the search and tree calls get the same rule.
+- Gated repos are **listed** now (they were hidden), with a "Gated" badge. With no token, their button reads "Add HF token" and opens the token screen. With a token, they download like any other; a 401/403 shows "No access: accept the model's terms on huggingface.co".
 
 ## Risks
 - Untested architectures may load but call tools badly, or give garbage on the S22 OpenCL GPU path (seen with Qwen3.5 before). The "untested" badge is the owner's accepted answer.

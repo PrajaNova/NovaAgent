@@ -19,6 +19,7 @@
 - Kotlin unit tests: only keep existing ones compiling (AGENTS.md: unit tests later, when the owner asks). Test on the phone.
 - Phone rules: one agent; tell the owner before and after; never tap Allow/Always/"Do it"; night 22:00–08:00 silent requests only.
 - Claude writes the code for this feature (owner, 2026-12-23), not agy.
+- The HF token is a secret: never log, print, commit or show it; only send it to `huggingface.co`.
 
 ## Review Focus
 1. Search text with spaces, `&`, `#` or non-ASCII must be URL-encoded, not break the query → test `query_url_encodes_search_text`.
@@ -137,6 +138,26 @@ impl HfCatalogClient {
 - [ ] **Step 1:** Implement. In `MarketplaceItemCard`, a downloaded chat card shows a `NovaPillButton` "Load" (Primary) / "Loading…" / "Loaded" (both disabled) next to the existing delete action; tap → `phoneBrain.onLoad(row.model.id)`. Not-downloaded cards keep Download only.
 - [ ] **Step 2:** `./gradlew :app:compileDebugKotlin` and `:app:testDebugUnitTest --tests '*PhoneBrainSettingsTest*'` pass.
 - [ ] **Step 3: Commit** `Marketplace: Load button switches and loads a downloaded model`.
+
+### Task 5b: Hugging Face token in Settings, gated models
+
+**Files:**
+- Modify: `packages/source-hf/src/hf_catalog.rs` (`HfCatalogClient::search`, `fetch_file_info` take `token: Option<&str>`; send `Authorization: Bearer` only when the URL host is `huggingface.co`, reuse `models::hf_auth_headers`)
+- Modify: `packages/nova-ffi/src/net.rs` (`hf_search(query, cursor, hf_token: Option<String>)`, `fetch_hf_file_info(..., hf_token: Option<String>)`)
+- Create: `apps/android/app/src/main/java/com/prajanova/agent/ui/settings/HfTokenScreen.kt`
+- Modify: `ui/settings/SettingsScreen.kt` (always-shown row "Hugging Face token", subtitle "Set"/"Not set"), the nav graph that opens settings screens
+- Modify: `core/LlmModels.kt` (`hfToken(model)` = per-model token ?: global `hf_token`), `core/HfCatalog.kt` (pass the global token), `app/AppGraph.kt` (wire the secret store), `ui/models/MarketplaceScreen.kt`
+
+**Interfaces:**
+- Produces: `object HfToken { const val SECRET = "hf_token" }`; `class HfTokenStore(secretStore) { suspend fun get(): String?; suspend fun set(value: String?); val isSet: StateFlow<Boolean> }` in `core/HfToken.kt` (Create), exposed as `AppGraph.hfToken`.
+- Rust tests: `search_sends_token_only_to_hf` (header map for an HF URL has `Authorization`, for a foreign URL it doesn't).
+
+- [ ] **Step 1:** Rust: add the token parameter and the test; `cargo test -p source-hf -p nova-ffi`, fmt, clippy.
+- [ ] **Step 2:** Android: `HfTokenStore`, `HfTokenScreen` (hidden field, Save, Remove, the spec's help line), Settings row. Saving trims spaces; empty = Remove.
+- [ ] **Step 3:** Marketplace: stop skipping `needsSignIn` entries; badge "Gated"; button "Add HF token" (opens the token screen) when no token is set, else the normal download. A 401/403 download error shows "No access: accept the model's terms on huggingface.co".
+- [ ] **Step 4:** `./gradlew :app:assembleDebug` succeeds.
+- [ ] **Step 5: Commit** `Settings: Hugging Face token for gated models`.
+- Phone check (Task 7): set a token, see "Set"; download a gated model whose terms the owner accepted (ask the owner which one; never type the token in an automated test: the owner types it).
 
 ### Task 6: Search bar, sort, filters, paging, badges, quant picker
 
