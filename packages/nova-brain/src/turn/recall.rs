@@ -10,15 +10,22 @@ use super::WHATSAPP_FOLLOW_UP_RETRY_HINT;
 
 pub(super) const RECALL_MINUTES: i64 = 10;
 pub(super) const RECALL_SCAN_TURNS: usize = 6;
-pub(crate) const RECALL_TOOLS: [&str; 3] = ["whatsapp", "read_notifications", "reply_notification"];
+pub(crate) const RECALL_TOOLS: [&str; 4] = [
+    "whatsapp",
+    "youtube",
+    "read_notifications",
+    "reply_notification",
+];
 
 pub(super) fn recall_tools(exchange: &[LlmTurn]) -> &'static [&'static str] {
-    if exchange
-        .iter()
-        .any(|t| t.tool.as_deref() == Some("whatsapp"))
-    {
-        &["whatsapp"]
-    } else if exchange.iter().any(|t| {
+    for t in exchange.iter().rev() {
+        match t.tool.as_deref() {
+            Some("whatsapp") => return &["whatsapp"],
+            Some("youtube") => return &["youtube"],
+            _ => {}
+        }
+    }
+    if exchange.iter().any(|t| {
         matches!(
             t.tool.as_deref(),
             Some("read_notifications" | "reply_notification")
@@ -111,6 +118,10 @@ pub(super) fn whatsapp_retry_hint(input: &str) -> &'static str {
     }
 }
 
+pub(super) fn is_youtube_call(call: &ToolCall) -> bool {
+    call.tool == "youtube"
+}
+
 pub(super) fn is_follow_up(input: &str) -> bool {
     static RE: OnceLock<Regex> = OnceLock::new();
     let re = RE.get_or_init(|| {
@@ -120,6 +131,25 @@ pub(super) fn is_follow_up(input: &str) -> bool {
         .unwrap()
     });
     re.is_match(input)
+}
+
+pub(super) fn is_youtube_follow_up(input: &str) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)(?:^\s*\d+\s*$|\b(?:pause|resume|continue|play|stop|back|next|list|screen|videos?|the\s+(?:first|second|third)|number\s+\d+)\b)",
+        )
+        .unwrap()
+    });
+    re.is_match(input)
+}
+
+pub(super) fn is_recall_follow_up(youtube: bool, input: &str) -> bool {
+    if youtube {
+        is_youtube_follow_up(input)
+    } else {
+        is_follow_up(input)
+    }
 }
 
 pub(super) fn insert_into(history: &[LlmTurn], r: &Remembered) -> Option<Vec<LlmTurn>> {
@@ -309,5 +339,65 @@ mod tests {
         assert!(!is_follow_up("hello"));
         assert!(!is_follow_up("what's the time"));
         assert!(!is_follow_up("set a timer for 2 minutes"));
+    }
+
+    #[test]
+    fn is_youtube_follow_up_words() {
+        for msg in [
+            "pause",
+            "pause the video",
+            "resume",
+            "continue",
+            "play",
+            "play 2",
+            "stop",
+            "back",
+            "go back",
+            "next",
+            "list",
+            "what videos are on the screen",
+            "2",
+            " 3 ",
+            "the first",
+            "the second one",
+            "the third",
+            "number 2",
+        ] {
+            assert!(is_youtube_follow_up(msg), "expected match for {msg:?}");
+        }
+        for msg in [
+            "hello",
+            "what's the time",
+            "set a timer for 2 minutes",
+            "send another one saying test 2",
+        ] {
+            assert!(!is_youtube_follow_up(msg), "unexpected match for {msg:?}");
+        }
+    }
+
+    #[test]
+    fn recall_tools_most_recent_between_whatsapp_and_youtube() {
+        let wa_then_yt = vec![
+            turn(LlmRole::User, "sent", Some("whatsapp")),
+            turn(LlmRole::User, "list", Some("youtube")),
+        ];
+        assert_eq!(recall_tools(&wa_then_yt), &["youtube"]);
+
+        let yt_then_wa = vec![
+            turn(LlmRole::User, "list", Some("youtube")),
+            turn(LlmRole::User, "sent", Some("whatsapp")),
+        ];
+        assert_eq!(recall_tools(&yt_then_wa), &["whatsapp"]);
+    }
+
+    #[test]
+    fn trim_whatsapp_results_preserves_youtube_list() {
+        let list = "Top two: A, and B.\n1. A | ch\n2. B | ch";
+        let out = trim_whatsapp_results(vec![
+            turn(LlmRole::User, "Sent.\nExtra", Some("whatsapp")),
+            turn(LlmRole::User, list, Some("youtube")),
+        ]);
+        assert_eq!(out[0].text, "Sent.");
+        assert_eq!(out[1].text, list);
     }
 }

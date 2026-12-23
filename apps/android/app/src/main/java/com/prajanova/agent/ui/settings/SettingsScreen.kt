@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -21,6 +22,7 @@ import com.prajanova.agent.ui.design.GlassIcons
 import com.prajanova.agent.ui.models.NovaDivider
 import com.prajanova.agent.ui.models.ModelsHeader
 import com.prajanova.agent.ui.models.ModelsScaffold
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import com.prajanova.agent.core.FontScale
 import com.prajanova.agent.core.Memory
@@ -33,12 +35,15 @@ internal fun SettingsScreen(
     onBack: () -> Unit,
     onOpenModels: () -> Unit,
     onOpenConnectLlm: () -> Unit,
+    onOpenHfToken: () -> Unit,
+    hfTokenSet: StateFlow<Boolean>,
     onOpenMemory: () -> Unit,
     onOpenVoice: () -> Unit,
     onOpenPhoneControls: () -> Unit,
     onOpenLicenses: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    val tokenSet by hfTokenSet.collectAsState()
     var textSizeMenuOpen by remember { mutableStateOf(false) }
 
     ModelsScaffold {
@@ -81,6 +86,13 @@ internal fun SettingsScreen(
                         label = "Connect local LLM",
                         leadingIcon = GlassIcons.Dns,
                         onClick = onOpenConnectLlm,
+                    )
+                    NovaDivider()
+                    SettingsRow(
+                        label = "Hugging Face token",
+                        leadingIcon = GlassIcons.Key,
+                        valueText = if (tokenSet) "Set" else "Not set",
+                        onClick = onOpenHfToken,
                     )
                     NovaDivider()
                     SettingsRow(

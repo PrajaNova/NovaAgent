@@ -408,7 +408,7 @@ const CASES: &[Case] = &[
         id: "h2_youtube",
         input: "play lofi music on youtube",
         query: "youtube",
-        expected_tool: "play_youtube|search_youtube",
+        expected_tool: "youtube",
     },
     Case {
         suite: "heldout2",

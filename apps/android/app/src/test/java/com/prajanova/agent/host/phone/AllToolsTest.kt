@@ -90,8 +90,7 @@ class AllToolsTest {
             "read_screen",
             "use_app",
             "screen_confirm",
-            "search_youtube",
-            "play_youtube",
+            "youtube",
             "whatsapp",
         )
         val byName = ALL_TOOLS.associateBy { it.spec.name }

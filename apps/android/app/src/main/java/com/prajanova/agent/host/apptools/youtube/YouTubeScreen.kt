@@ -1,4 +1,10 @@
-package com.prajanova.agent.host.phone
+package com.prajanova.agent.host.apptools.youtube
+
+import com.prajanova.agent.host.phone.AppScreen
+import com.prajanova.agent.host.phone.ItemKind
+import com.prajanova.agent.host.phone.OutlineLine
+import com.prajanova.agent.host.phone.ScreenReader
+import com.prajanova.agent.host.phone.ScreenReading
 
 /** Cleans YouTube accessibility outlines into video cards and detects the watch-page player. */
 object YouTubeScreen : AppScreen {
@@ -14,6 +20,8 @@ object YouTubeScreen : AppScreen {
     private const val SPOKEN_UNIT = """\d+\s+(?:hours?|minutes?|seconds?)"""
     private const val SPOKEN_DURATION = """$SPOKEN_UNIT(?:\s+$SPOKEN_UNIT)*"""
     private val PROGRESS_BAR_RE = Regex("""^$SPOKEN_DURATION\s+of\s+$SPOKEN_DURATION$""", RegexOption.IGNORE_CASE)
+    private val ELAPSED_CARD_RE = Regex("""^$SPOKEN_UNIT\b.*\belapsed of\b""", RegexOption.IGNORE_CASE)
+    private const val VIEW_ON_YOUTUBE = "View on YouTube"
     private val PRODUCTS_RE = Regex("""^\d+\s+products?$""", RegexOption.IGNORE_CASE)
     private val VIEWS_RE = Regex("""\b(?:views?|watching)\b""", RegexOption.IGNORE_CASE)
     private val AGE_RE = Regex("""\bago\b|^(?:Streamed|Premiered)\b""", RegexOption.IGNORE_CASE)
@@ -66,7 +74,19 @@ object YouTubeScreen : AppScreen {
     }
 
     fun videos(r: ScreenReading.Outline): List<OutlineLine> =
-        r.lines.filter { it.kind == ItemKind.CARD && it.parts.size >= 2 }
+        r.lines.filter { it.kind == ItemKind.CARD && it.parts.size >= 2 && !isNonVideoCard(it) }
+
+    private fun isNonVideoCard(item: OutlineLine): Boolean {
+        if (ELAPSED_CARD_RE.containsMatchIn(item.label.trim()) ||
+            item.parts.any { ELAPSED_CARD_RE.containsMatchIn(it.trim()) }
+        ) {
+            return true
+        }
+        return item.label.contains(VIEW_ON_YOUTUBE, ignoreCase = true) ||
+            item.parts.any { it.contains(VIEW_ON_YOUTUBE, ignoreCase = true) } ||
+            item.node.text?.contains(VIEW_ON_YOUTUBE, ignoreCase = true) == true ||
+            item.node.desc?.contains(VIEW_ON_YOUTUBE, ignoreCase = true) == true
+    }
 
     fun title(line: OutlineLine): String =
         line.parts.firstOrNull()?.takeIf { it.isNotBlank() } ?: line.label.substringBefore(" | ").trim()

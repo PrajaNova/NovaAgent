@@ -1,5 +1,6 @@
 package com.prajanova.agent.host.phone
 
+import com.prajanova.agent.host.apptools.youtube.YouTubeScreen
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull

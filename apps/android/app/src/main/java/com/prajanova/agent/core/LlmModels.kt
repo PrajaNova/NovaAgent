@@ -229,7 +229,7 @@ class LlmModels internal constructor(
 
     private fun hfToken(model: LlmModel): String? {
         val host = runCatching { URI(model.url).host }.getOrNull()
-        return if (host == HF_HOST) registry.token(model.id) else null
+        return if (host == HF_HOST) registry.downloadToken(model.id) else null
     }
 
     private fun marker(dir: File) = File(dir, VERIFIED_MARKER)

@@ -19,7 +19,17 @@ pub enum ToolClass {
 }
 
 /// Tools whose policy class depends on their `action` argument (e.g. `whatsapp.send`).
-pub const ACTION_TOOLS: &[&str] = &["whatsapp"];
+pub const ACTION_TOOLS: &[&str] = &["whatsapp", "youtube"];
+
+/// YouTube actions that run without asking, even in a tainted turn (owner decision 2026-12-21,
+/// extended 2026-12-23): `play` only plays from NovaAgent's own list, and `resume`/`pause`/`back`
+/// only press a key in YouTube.
+pub const YOUTUBE_ALWAYS_RUN: &[&str] = &[
+    "youtube.play",
+    "youtube.resume",
+    "youtube.pause",
+    "youtube.back",
+];
 
 /// Outward policy keys that run without a confirm card for now, even in a tainted turn
 /// (owner decision 2026-12-22; safety returns in `docs/features/safety.md`).
@@ -51,7 +61,10 @@ pub const TOOL_TABLE: &[(&str, ToolClass)] = &[
     ("open_link", ToolClass::Harmless),
     ("add_event", ToolClass::Harmless),
     ("create_file", ToolClass::Harmless),
-    ("play_youtube", ToolClass::Harmless),
+    ("youtube.play", ToolClass::Harmless),
+    ("youtube.resume", ToolClass::Harmless),
+    ("youtube.pause", ToolClass::Harmless),
+    ("youtube.back", ToolClass::Harmless),
     // ReadOnly
     ("open_file", ToolClass::ReadOnly),
     ("skill_read", ToolClass::ReadOnly),
@@ -65,7 +78,8 @@ pub const TOOL_TABLE: &[(&str, ToolClass)] = &[
     ("read_notifications", ToolClass::ReadsUserData),
     ("read_screen", ToolClass::ReadsUserData),
     ("read_calendar", ToolClass::ReadsUserData),
-    ("search_youtube", ToolClass::ReadsUserData),
+    ("youtube.search", ToolClass::ReadsUserData),
+    ("youtube.list", ToolClass::ReadsUserData),
     ("whatsapp.read", ToolClass::ReadsUserData),
     ("whatsapp.summarize", ToolClass::ReadsUserData),
     ("whatsapp.unread", ToolClass::ReadsUserData),
@@ -89,6 +103,7 @@ pub const TOOL_TABLE: &[(&str, ToolClass)] = &[
     ("whatsapp", ToolClass::Outward),
     ("whatsapp.send", ToolClass::Outward),
     ("whatsapp.reply", ToolClass::Outward),
+    ("youtube", ToolClass::Outward),
 ];
 
 /// Looks up a tool's (or policy key's) class in `TOOL_TABLE`.
@@ -125,8 +140,10 @@ pub fn may_use_hosted(source: TurnSource) -> bool {
 /// Decides whether a tool call may run, must ask first, or is refused.
 ///
 /// All sources follow this same table, with three exceptions:
-/// - `play_youtube` always runs, even in a tainted turn (owner decision, 2026-12-21): it can
-///   only play an item from the list `search_youtube` returned.
+/// - Keys in `YOUTUBE_ALWAYS_RUN` (`youtube.play`, `youtube.resume`, `youtube.pause`,
+///   `youtube.back`) always run, even in a tainted turn (owner decision, 2026-12-21, extended
+///   2026-12-23): `play` only plays from NovaAgent's own list, and `resume`, `pause` and `back`
+///   only press a key in YouTube.
 /// - Keys in `RUN_WITHOUT_ASKING_FOR_NOW` (`whatsapp.send`, `whatsapp.reply`) always run for now,
 ///   even in a tainted turn (owner decision, 2026-12-22; `docs/features/safety.md`).
 /// - `use_app` in an untainted `Bubble` turn: the spoken bubble command is permission for
@@ -136,8 +153,9 @@ pub fn decide(tool: &str, ctx: TurnContext) -> Decision {
     let Some(class) = classify_tool(tool) else {
         return Decision::Refuse;
     };
-    // Owner decision (2026-12-21): always run; play_youtube only plays from its own list.
-    if tool == "play_youtube" {
+    // Owner decision (2026-12-21, extended 2026-12-23): always run; play only plays from
+    // NovaAgent's own list, and resume/pause/back only press a key in YouTube.
+    if YOUTUBE_ALWAYS_RUN.contains(&tool) {
         return Decision::Run;
     }
     // Owner decision (2026-12-22): temporary bypass until feature 40 lands.
@@ -360,6 +378,7 @@ mod tests {
             "schedule_task",
             "screen_confirm",
             "whatsapp",
+            "youtube",
         ] {
             assert_eq!(
                 decide(tool, ctx(false, false, TurnSource::Brain)),
@@ -505,30 +524,28 @@ mod tests {
     }
 
     #[test]
-    fn play_youtube_runs_even_when_tainted() {
-        assert_eq!(
-            decide("play_youtube", ctx(true, false, TurnSource::Brain)),
-            Decision::Run
-        );
-        assert_eq!(
-            decide("play_youtube", ctx(true, false, TurnSource::Bubble)),
-            Decision::Run
-        );
-        assert_eq!(
-            decide("play_youtube", ctx(true, true, TurnSource::Brain)),
-            Decision::Run
-        );
-        assert_eq!(
-            decide("play_youtube", ctx(true, true, TurnSource::Bubble)),
-            Decision::Run
-        );
+    fn youtube_play_pause_back_run_even_when_tainted() {
+        for key in YOUTUBE_ALWAYS_RUN {
+            for holds_attachment in [false, true] {
+                for source in [TurnSource::Brain, TurnSource::Bubble] {
+                    assert_eq!(
+                        decide(key, ctx(true, holds_attachment, source)),
+                        Decision::Run,
+                        "{key} must run when tainted (attach={holds_attachment}, source={source:?})"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
     fn search_and_read_taint() {
-        assert!(taints_turn("search_youtube"));
+        assert!(taints_turn("youtube.search"));
+        assert!(taints_turn("youtube.list"));
         assert!(taints_turn("whatsapp.read"));
-        assert!(!taints_turn("play_youtube"));
+        assert!(!taints_turn("youtube.play"));
+        assert!(!taints_turn("youtube.resume"));
+        assert!(!taints_turn("youtube.back"));
     }
 
     #[test]
@@ -586,6 +603,7 @@ mod tests {
     fn policy_key_only_for_action_tools() {
         assert_eq!(policy_key("whatsapp", Some("send")), "whatsapp.send");
         assert_eq!(policy_key("whatsapp", Some(" READ ")), "whatsapp.read");
+        assert_eq!(policy_key("youtube", Some(" List ")), "youtube.list");
         assert_eq!(policy_key("whatsapp", Some("")), "whatsapp");
         assert_eq!(policy_key("whatsapp", Some("   ")), "whatsapp");
         assert_eq!(policy_key("whatsapp", None), "whatsapp");
@@ -627,6 +645,7 @@ mod tests {
             "reply_notification",
             "use_app",
             "whatsapp",
+            "youtube",
         ] {
             assert_eq!(classify_tool(key), Some(ToolClass::Outward));
             assert_eq!(
@@ -677,5 +696,13 @@ mod tests {
                 "{key} must ask"
             );
         }
+    }
+
+    #[test]
+    fn unknown_youtube_action_asks() {
+        assert_eq!(
+            decide("youtube.dislike", ctx(false, false, TurnSource::Brain)),
+            Decision::AskFirst
+        );
     }
 }

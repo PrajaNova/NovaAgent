@@ -20,6 +20,15 @@ pub fn validate(specs: &[ToolSpec], call: &ToolCall) -> Option<String> {
             }
             continue;
         };
+        if spec.name == "youtube"
+            && p.name == "query"
+            && call
+                .args
+                .get("action")
+                .is_some_and(|a| !a.trim().eq_ignore_ascii_case("search"))
+        {
+            continue;
+        }
         if let Some(err) = check_value(p, value) {
             return Some(err);
         }
@@ -215,12 +224,12 @@ mod tests {
     }
 
     #[test]
-    fn has_41_unique_tools() {
+    fn has_40_unique_tools() {
         let specs = all_specs();
-        assert_eq!(specs.len(), 41);
+        assert_eq!(specs.len(), 40);
         let names: std::collections::HashSet<&str> =
             specs.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names.len(), 41);
+        assert_eq!(names.len(), 40);
     }
 
     #[test]
@@ -398,6 +407,50 @@ mod tests {
             &call(
                 "remind",
                 &[("text", "x"), ("at", "2026-12-14T09:30:15.1234567890")]
+            )
+        )
+        .is_some());
+    }
+
+    #[test]
+    fn youtube_allows_empty_query_and_zero_index_except_search() {
+        let specs = all_specs();
+        for action in ["list", "play", "resume", "pause", "back"] {
+            assert_eq!(
+                validate(
+                    &specs,
+                    &call(
+                        "youtube",
+                        &[("action", action), ("query", ""), ("index", "0")]
+                    )
+                ),
+                None,
+                "action {action} should pass with empty query and index 0"
+            );
+        }
+        assert_eq!(
+            validate(
+                &specs,
+                &call(
+                    "youtube",
+                    &[("action", "pause"), ("query", "pause"), ("index", "0")]
+                )
+            ),
+            None
+        );
+        assert!(validate(
+            &specs,
+            &call(
+                "youtube",
+                &[("action", "search"), ("query", ""), ("index", "0")]
+            )
+        )
+        .is_some());
+        assert!(validate(
+            &specs,
+            &call(
+                "youtube",
+                &[("action", "dislike"), ("query", ""), ("index", "1")]
             )
         )
         .is_some());

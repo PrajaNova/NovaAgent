@@ -263,6 +263,7 @@ fn execute_validated_call(
             }
         }
         add_offered_tools(ctx, state, &found_names);
+        state.searched_tools = found_names.iter().map(|s| (*s).to_string()).collect();
         if callable_only {
             state.callable.retain(|s| s.name != "skill_read");
             if !found_skill_ids.is_empty() {
@@ -381,7 +382,17 @@ fn execute_validated_call(
             return None;
         }
     }
-    if matches!(call.tool.as_str(), "search_youtube" | "play_youtube") {
+    if call.tool == "youtube" {
+        state.exchange.push(LlmTurn {
+            role: LlmRole::Model,
+            text: replay_call(call),
+            tool: None,
+        });
+        state.exchange.push(LlmTurn {
+            role: LlmRole::User,
+            text: cap(&r.text, result_limit(&call.tool, ctx.opts.context_tokens)),
+            tool: Some(sanitize_markup(&call.tool)),
+        });
         state.say(ctx, &r.text);
         state.final_event = Some(TurnEvent::Done);
         return None;

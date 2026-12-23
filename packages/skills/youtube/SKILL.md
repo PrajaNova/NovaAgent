@@ -1,13 +1,14 @@
 ---
 name: YouTube
-description: Search YouTube, pick and play a video or song, control playback, or open a YouTube link.
-tools: search_youtube, play_youtube, media, open_link
+description: Search YouTube, list what's on screen, play, pause, resume or go back, or open a YouTube link.
+tools: youtube, open_link
 ---
-1. For "play X" or "search X", call search_youtube with 2 to 5 search words. Leave out "play" and "on YouTube".
-2. If the user just says "play" with no song or video name, call media (play) to resume, not search_youtube.
-3. If the user already picked (e.g. "play the first"), call play_youtube with that number. Otherwise reply with the search result exactly as given (its first line, then the list).
-4. When the user picks a number or title in the next message, call play_youtube with that number from the list.
-5. For pause, resume, next or previous, call media. Do not search again.
-6. If the user gave a youtu.be or youtube.com link, call open_link with that exact link. Never open other sites.
-7. If YouTube is missing or play fails, say so.
+1. For "search X", "find X" or "play X" (a song or video name), call youtube with action search, 2 to 5 search words in query, and index 1. Never use list for a search. Leave out "play" and "on YouTube".
+2. Only for "what's on screen", "read the list" or "what videos are there", call youtube with action list, query "", and index 1.
+3. When the user picks a number or title (now or in the next message), call youtube with action play, query "", and index set to the exact number the user said (play 2 means index 2, 1 is the first).
+4. For "resume", "continue" or a bare "play" with no song, video name or number, call youtube with action resume, query "", and index 1.
+5. For "pause" call youtube with action pause. For "go back" call youtube with action back. Use query "" and index 1 when not needed.
+6. Reply with the tool's text exactly. Do not search again.
+7. If the user gave a youtu.be or youtube.com link, call open_link with that exact link. Never open other sites.
+8. If YouTube is missing or play fails, say so.
 Never tap Subscribe, Join, Buy or a sign-in prompt.

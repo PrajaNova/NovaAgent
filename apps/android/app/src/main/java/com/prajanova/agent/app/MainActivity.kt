@@ -44,6 +44,7 @@ import com.prajanova.agent.ui.onboarding.OnboardingScreen
 import com.prajanova.agent.ui.settings.CustomiseScreen
 import com.prajanova.agent.ui.settings.CustomiseTab
 import com.prajanova.agent.ui.settings.ConnectLocalLlmScreen
+import com.prajanova.agent.ui.settings.HfTokenScreen
 import com.prajanova.agent.ui.settings.LicensesScreen
 import com.prajanova.agent.ui.settings.MemoryScreen
 import com.prajanova.agent.ui.settings.PhoneControlsScreen
@@ -169,6 +170,8 @@ class MainActivity : ComponentActivity() {
                                 onBack = ::pop,
                                 onOpenModels = { push(AppRoute.Marketplace) },
                                 onOpenConnectLlm = { push(AppRoute.ConnectLocalLlm) },
+                                onOpenHfToken = { push(AppRoute.HfToken) },
+                                hfTokenSet = AppGraph.hfToken.isSet,
                                 onOpenMemory = { push(AppRoute.Memory) },
                                 onOpenVoice = { push(AppRoute.VoiceSettings) },
                                 onOpenPhoneControls = { push(AppRoute.PhoneControls) },
@@ -181,7 +184,13 @@ class MainActivity : ComponentActivity() {
                                 onRemove = AppGraph::removeHostedConnection,
                                 onBack = ::pop,
                             )
+                            AppRoute.HfToken -> HfTokenScreen(
+                                store = AppGraph.hfToken,
+                                onBack = ::pop,
+                            )
                             AppRoute.Marketplace -> MarketplaceScreen(
+                                hfTokenSet = AppGraph.hfToken.isSet,
+                                onOpenHfToken = { push(AppRoute.HfToken) },
                                 phoneBrain = AppGraph.phoneBrainSettings,
                                 voiceModels = AppGraph.modelManager,
                                 hfCatalog = AppGraph.hfCatalog,
@@ -384,6 +393,7 @@ private sealed interface AppRoute {
     data object Settings : AppRoute
     data object Marketplace : AppRoute
     data object ConnectLocalLlm : AppRoute
+    data object HfToken : AppRoute
     data class ModelSettings(val modelId: String) : AppRoute
     data object VoiceSettings : AppRoute
     data object VoiceSetup : AppRoute
@@ -405,6 +415,7 @@ private val BackStackSaver = listSaver<List<AppRoute>, String>(
                 AppRoute.Settings -> "settings"
                 AppRoute.Marketplace -> "models"
                 AppRoute.ConnectLocalLlm -> "connect_local_llm"
+                AppRoute.HfToken -> "hf_token"
                 is AppRoute.ModelSettings -> "model_settings:${route.modelId}"
                 AppRoute.VoiceSettings -> "voice"
                 AppRoute.VoiceSetup -> "voice_setup"
@@ -426,6 +437,7 @@ private val BackStackSaver = listSaver<List<AppRoute>, String>(
                 entry == "settings" -> AppRoute.Settings
                 entry == "models" -> AppRoute.Marketplace
                 entry == "connect_local_llm" -> AppRoute.ConnectLocalLlm
+                entry == "hf_token" -> AppRoute.HfToken
                 entry.startsWith("model_settings:") -> AppRoute.ModelSettings(entry.substringAfter(':'))
                 entry == "voice" -> AppRoute.VoiceSettings
                 entry == "voice_setup" -> AppRoute.VoiceSetup
