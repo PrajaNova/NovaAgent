@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex};
 
 use nova_ports::{GenOptions, LoadOptions, ModelRuntime, RuntimeInfo, TokenSink};
-use nova_types::{GenStats, LlmError, LlmRequest};
+use nova_types::{GenStats, LlmError, LlmRequest, Speech};
 
 pub type Gate = Arc<(Mutex<bool>, Condvar)>;
 
@@ -23,6 +23,10 @@ pub enum FakeCall {
         gen_id: u64,
     },
     Unload,
+    Speak {
+        text: String,
+        voice: String,
+    },
 }
 
 enum ScriptedReply {
@@ -32,6 +36,8 @@ enum ScriptedReply {
 
 struct Inner {
     loaded: bool,
+    /// Loaded with a projector, so images, audio and speech work.
+    media: bool,
     info: Option<RuntimeInfo>,
     configured_info: Option<RuntimeInfo>,
     backend: String,
@@ -63,6 +69,7 @@ impl FakeRuntime {
         Self {
             inner: Mutex::new(Inner {
                 loaded: false,
+                media: false,
                 info: None,
                 configured_info: None,
                 backend: "fake".to_string(),
@@ -177,6 +184,29 @@ impl FakeRuntime {
 }
 
 impl ModelRuntime for FakeRuntime {
+    fn has_media(&self) -> bool {
+        let inner = self.inner.lock().unwrap();
+        inner.loaded && inner.media
+    }
+
+    fn speak(&self, text: &str, voice: &str) -> Result<Speech, LlmError> {
+        let mut inner = self.inner.lock().unwrap();
+        inner.calls.push(FakeCall::Speak {
+            text: text.to_string(),
+            voice: voice.to_string(),
+        });
+        if !inner.loaded {
+            return Err(LlmError::NotDownloaded);
+        }
+        if !inner.media {
+            return Err(LlmError::NoVision);
+        }
+        Ok(Speech {
+            sample_rate: 24000,
+            samples: vec![0.0; 2400],
+        })
+    }
+
     fn load(&self, path: &str, opts: LoadOptions) -> Result<(), LlmError> {
         let (panic_on_load, load_error, gate) = {
             let mut inner = self.inner.lock().unwrap();
@@ -206,6 +236,7 @@ impl ModelRuntime for FakeRuntime {
             max_context: opts.context_tokens,
         });
         inner.loaded = true;
+        inner.media = opts.projector.is_some();
         inner.info = Some(info);
         Ok(())
     }
@@ -242,6 +273,9 @@ impl ModelRuntime for FakeRuntime {
         };
         if !loaded {
             return Err(LlmError::NotDownloaded);
+        }
+        if (!req.images.is_empty() || !req.audio.is_empty()) && !self.has_media() {
+            return Err(LlmError::NoVision);
         }
         Self::wait_gate(gate);
         if self.inner.lock().unwrap().cancelled_gens.contains(&gen_id) {

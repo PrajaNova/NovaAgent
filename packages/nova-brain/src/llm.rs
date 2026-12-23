@@ -6,6 +6,7 @@ pub use nova_ports::SlotHost;
 use nova_ports::{GenOptions, LlmEngine, LoadOptions, ModelRuntime, RuntimeInfo, TokenSink};
 use nova_types::{
     EvictReason, LlmError, LlmOptions, LlmRequest, MemoryRefusal, ModelMemorySpec, SlotState,
+    Speech,
 };
 
 pub const DEFAULT_LOAD_FACTOR: f64 = 1.5;
@@ -16,6 +17,44 @@ pub const Q4_BYTES_PER_PARAM: f64 = 0.6;
 pub const MAX_TOTAL_RAM_FRACTION: f64 = 0.5;
 pub const RECOMMENDED_RAM_FRACTION: f64 = 0.25;
 pub const BACKGROUND_UNLOAD_MS: u64 = 2 * 60 * 1_000;
+
+/// System prompt of the transcript pass (LFM3-Omni model card).
+pub const ASR_SYSTEM_PROMPT: &str = "Perform ASR in English.";
+/// Longest transcript, in tokens.
+pub const TRANSCRIPT_MAX_TOKENS: i32 = 128;
+/// File name of a model's projector, next to the model file in its folder.
+pub const PROJECTOR_FILE: &str = "mmproj.gguf";
+
+/// The projector next to `model_path` (`mmproj.gguf` in the same folder), if there is one.
+pub fn projector_for(model_path: &str) -> Option<String> {
+    let p = std::path::Path::new(model_path)
+        .parent()?
+        .join(PROJECTOR_FILE);
+    p.is_file().then(|| p.to_string_lossy().into_owned())
+}
+
+fn strip_think(text: &str) -> String {
+    let mut out = text.to_string();
+    while let Some(start) = out.find("<think>") {
+        match out[start..].find("</think>") {
+            Some(end) => out.replace_range(start..start + end + "</think>".len(), ""),
+            None => out.truncate(start),
+        }
+    }
+    out
+}
+
+#[derive(Default)]
+struct TextSink(Mutex<String>);
+
+impl TokenSink for TextSink {
+    fn on_chunk(&self, chunk: String) {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push_str(&chunk);
+    }
+}
 
 /// Builds runtime [`LoadOptions`] from user-facing [`LlmOptions`].
 pub fn load_options(opts: &LlmOptions) -> LoadOptions {
@@ -299,6 +338,8 @@ struct SlotInner {
     reload_requested: bool,
     load_opts: LoadOptions,
     loaded_file: Option<String>,
+    /// The loaded model has a projector (images, audio, speech).
+    loaded_vision: bool,
     first_reply_pending: bool,
     state: SlotState,
 }
@@ -343,6 +384,7 @@ impl ModelSlot {
                 reload_requested: false,
                 load_opts: load_options(&LlmOptions::default()),
                 loaded_file: None,
+                loaded_vision: false,
                 first_reply_pending: false,
                 state: SlotState::Unloaded,
             }),
@@ -473,9 +515,6 @@ impl ModelSlot {
         sink: Arc<dyn TokenSink>,
         cancel: Option<Arc<AtomicBool>>,
     ) -> Result<(), LlmError> {
-        if !req.images.is_empty() {
-            return Err(LlmError::NoVision);
-        }
         let mut retried = false;
         let gen_id = self.register_generation(cancel.clone());
 
@@ -514,13 +553,13 @@ impl ModelSlot {
                         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
                         if inner.first_reply_pending {
                             inner.first_reply_pending = false;
-                            inner.loaded_file.clone()
+                            inner.loaded_file.clone().map(|f| (f, inner.loaded_vision))
                         } else {
                             None
                         }
                     };
-                    if let Some(file) = first {
-                        self.host.after_first_reply(file, false);
+                    if let Some((file, vision)) = first {
+                        self.host.after_first_reply(file, vision);
                     }
                     return Ok(());
                 }
@@ -554,6 +593,44 @@ impl ModelSlot {
                 }
             }
         }
+    }
+
+    /// `true` when the loaded model has a projector (images, audio in, speech out).
+    pub fn has_media(&self) -> bool {
+        self.runtime.has_media()
+    }
+
+    /// Writes down what is said in the WAV at `wav_path` (English), with the loaded model's projector.
+    pub fn transcribe(&self, wav_path: &str) -> Result<String, LlmError> {
+        let req = LlmRequest {
+            system: Some(ASR_SYSTEM_PROMPT.to_string()),
+            history: Vec::new(),
+            user: String::new(),
+            max_tokens: TRANSCRIPT_MAX_TOKENS,
+            stop: Vec::new(),
+            temperature: 0.0,
+            tools: Vec::new(),
+            callable_tools: Vec::new(),
+            call_only_callable: false,
+            require_callable_tool: false,
+            keep_prompt: false,
+            user_tool: None,
+            images: Vec::new(),
+            audio: vec![wav_path.to_string()],
+            thinking_tokens: 0,
+        };
+        let sink = Arc::new(TextSink::default());
+        self.generate(req, Arc::clone(&sink) as Arc<dyn TokenSink>, None)?;
+        let text = sink.0.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        Ok(strip_think(&text).trim().to_string())
+    }
+
+    /// Speaks `text` in `voice` ("female" or "male") with the loaded model's projector.
+    pub fn speak(&self, text: &str, voice: &str) -> Result<Speech, LlmError> {
+        self.lease(None, None)?;
+        let res = self.runtime.speak(text, voice);
+        self.release();
+        res
     }
 
     pub fn evict_begin(&self, reason: EvictReason) {
@@ -807,14 +884,18 @@ impl ModelSlot {
             .clone();
         let res = (|| -> Result<(), LlmError> {
             let file = self.host.model_file()?.ok_or(LlmError::NotDownloaded)?;
-            self.host.gate(file.clone(), false)?;
+            let mut opts = opts;
+            opts.projector = projector_for(&file);
+            let vision = opts.projector.is_some();
+            self.host.gate(file.clone(), vision)?;
             self.runtime.load(&file, opts)?;
             {
                 let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
                 inner.loaded_file = Some(file.clone());
+                inner.loaded_vision = vision;
                 inner.first_reply_pending = true;
             }
-            self.host.on_loaded(file, false);
+            self.host.on_loaded(file, vision);
             Ok(())
         })();
 
@@ -1678,21 +1759,124 @@ mod tests {
         assert!(matches!(slot.state(), SlotState::Failed { .. }));
     }
 
-    #[test]
-    fn images_are_refused() {
-        let runtime = Arc::new(FakeRuntime::new());
-        runtime.set_panic_on_load(true);
-        let host = FakeHost::new(Some("/m.gguf"));
-        let slot = ModelSlot::new(
-            Arc::clone(&runtime) as Arc<dyn ModelRuntime>,
-            Arc::clone(&host) as Arc<dyn SlotHost>,
+    mod tempdir {
+        use std::path::{Path, PathBuf};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+        /// A fresh directory under the system temp dir, removed on drop.
+        pub(super) struct Dir(PathBuf);
+
+        impl Dir {
+            pub(super) fn new() -> Self {
+                let n = NEXT.fetch_add(1, Ordering::SeqCst);
+                let p = std::env::temp_dir().join(format!("nova-brain-{}-{n}", std::process::id()));
+                std::fs::create_dir_all(&p).unwrap();
+                Self(p)
+            }
+
+            pub(super) fn path(&self) -> &Path {
+                &self.0
+            }
+        }
+
+        impl Drop for Dir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+    }
+
+    fn slot_with(runtime: &Arc<FakeRuntime>, file: &str) -> Arc<ModelSlot> {
+        let host = FakeHost::new(Some(file));
+        ModelSlot::new(
+            Arc::clone(runtime) as Arc<dyn ModelRuntime>,
+            host as Arc<dyn SlotHost>,
             true,
             BACKGROUND_UNLOAD_MS,
-        );
+        )
+    }
+
+    fn model_dir(with_projector: bool) -> (tempdir::Dir, String) {
+        let dir = tempdir::Dir::new();
+        let model = dir.path().join("model.gguf");
+        std::fs::write(&model, b"gguf").unwrap();
+        if with_projector {
+            std::fs::write(dir.path().join("mmproj.gguf"), b"gguf").unwrap();
+        }
+        let path = model.to_string_lossy().into_owned();
+        (dir, path)
+    }
+
+    #[test]
+    fn images_refused_without_projector() {
+        let (_dir, file) = model_dir(false);
+        let runtime = Arc::new(FakeRuntime::new());
+        let slot = slot_with(&runtime, &file);
         let sink = Arc::new(CollectSink::default());
         let err = slot.generate(req(vec!["/a.jpg"]), sink, None).unwrap_err();
         assert_eq!(err, LlmError::NoVision);
-        assert_eq!(runtime.load_count(), 0);
+        assert!(!slot.has_media());
+    }
+
+    #[test]
+    fn images_pass_with_projector() {
+        let (_dir, file) = model_dir(true);
+        let runtime = Arc::new(FakeRuntime::new());
+        runtime.push_reply("a cat");
+        let slot = slot_with(&runtime, &file);
+        let sink = Arc::new(CollectSink::default());
+        slot.generate(req(vec!["/a.jpg"]), sink, None).unwrap();
+        assert!(slot.has_media());
+        assert!(runtime.calls().iter().any(|c| matches!(
+            c,
+            FakeCall::Load { opts, .. } if opts.projector.as_deref().is_some_and(|p| p.ends_with("mmproj.gguf"))
+        )));
+    }
+
+    #[test]
+    fn transcribe_uses_asr_prompt() {
+        let (_dir, file) = model_dir(true);
+        let runtime = Arc::new(FakeRuntime::new());
+        runtime.push_reply("<think></think> Set a timer for 10 minutes. ");
+        let slot = slot_with(&runtime, &file);
+        let text = slot.transcribe("x.wav").unwrap();
+        assert_eq!(text, "Set a timer for 10 minutes.");
+        let r = runtime
+            .calls()
+            .into_iter()
+            .find_map(|c| match c {
+                FakeCall::Generate { req, .. } => Some(req),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(r.system.as_deref(), Some("Perform ASR in English."));
+        assert_eq!(r.audio, vec!["x.wav".to_string()]);
+        assert!(r.tools.is_empty());
+        assert_eq!(r.max_tokens, 128);
+        assert_eq!(r.thinking_tokens, 0);
+    }
+
+    #[test]
+    fn speak_goes_to_runtime() {
+        let (_dir, file) = model_dir(true);
+        let runtime = Arc::new(FakeRuntime::new());
+        let slot = slot_with(&runtime, &file);
+        let speech = slot.speak("Done.", "male").unwrap();
+        assert_eq!(speech.sample_rate, 24000);
+        assert!(runtime.calls().iter().any(|c| matches!(
+            c,
+            FakeCall::Speak { text, voice } if text == "Done." && voice == "male"
+        )));
+    }
+
+    #[test]
+    fn projector_found_next_to_model() {
+        let (_dir, file) = model_dir(true);
+        assert!(projector_for(&file).unwrap().ends_with("mmproj.gguf"));
+        let (_dir2, plain) = model_dir(false);
+        assert_eq!(projector_for(&plain), None);
     }
 
     #[test]
