@@ -1,11 +1,107 @@
 package com.prajanova.agent.host.phone
 
+import android.app.Application
+import androidx.test.core.app.ApplicationProvider
 import com.prajanova.agent.core.CoreHolder
+import com.prajanova.agent.core.NotesRepository
+import com.prajanova.agent.core.ToolCall
+import com.prajanova.agent.core.ToolRegistry
+import com.prajanova.agent.host.phone.PreparedStep.Ready
+import com.prajanova.agent.host.phone.PreparedStep.Unavailable
+import com.prajanova.agent.platform.apps.AppActions
+import com.prajanova.agent.platform.apps.AppEntry
+import com.prajanova.agent.platform.apps.AppRepository
+import com.prajanova.agent.platform.apps.FakeAppSource
+import com.prajanova.agent.platform.apps.appEntryOf
+import java.time.LocalDateTime
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import uniffi.nova_ffi.NotesStore
 
+@RunWith(RobolectricTestRunner::class)
 class AllToolsTest {
+    private val now = LocalDateTime.of(2026, 12, 23, 10, 0)
+
+    private fun lockedExecutor(locked: Boolean): Pair<ToolExecutor, NotesStore> {
+        val app: Application = ApplicationProvider.getApplicationContext()
+        val store = NotesStore.openInMemory()
+        val apps = AppRepository(
+            FakeAppSource(listOf(appEntryOf("Spotify", "com.spotify", "Main", 0L, false))),
+            CoroutineScope(Dispatchers.Unconfined),
+            Dispatchers.Unconfined,
+        ).apply { start() }
+        val noActions = object : AppActions {
+            override fun launch(app: AppEntry) = Unit
+            override fun openInfo(app: AppEntry) = Unit
+            override fun uninstall(app: AppEntry) = Unit
+        }
+        val exec = ToolExecutor(
+            context = app,
+            registry = ToolRegistry(),
+            apps = apps,
+            appActions = noActions,
+            contacts = ContactResolver(app),
+            system = SystemActions(app),
+            notes = NotesRepository(store) { 1L },
+            reminders = { error("unused") },
+            io = Dispatchers.Unconfined,
+            isLocked = { locked },
+        )
+        return exec to store
+    }
+
+    @Test
+    fun lockedOpenAppIsUnavailable() = runTest {
+        val (exec, store) = lockedExecutor(locked = true)
+        try {
+            val step = exec.prepare(listOf(ToolCall("open_app", mapOf("name" to "Spotify"))), now).single()
+            assertEquals(Unavailable("Unlock your phone first."), step)
+        } finally {
+            store.close()
+        }
+    }
+
+    @Test
+    fun lockedGetTimeStillReady() = runTest {
+        val (exec, store) = lockedExecutor(locked = true)
+        try {
+            val step = exec.prepare(listOf(ToolCall("get_time", emptyMap())), now).single()
+            assertTrue(step is Ready)
+        } finally {
+            store.close()
+        }
+    }
+
+    @Test
+    fun appToolsNeedUnlocked() {
+        val mustUnlock = setOf(
+            "open_app",
+            "open_link",
+            "open_file",
+            "open_settings",
+            "navigate",
+            "read_screen",
+            "use_app",
+            "screen_confirm",
+            "search_youtube",
+            "play_youtube",
+            "whatsapp",
+        )
+        val byName = ALL_TOOLS.associateBy { it.spec.name }
+        for (name in mustUnlock) {
+            assertTrue("$name should require unlocked phone", byName.getValue(name).needsUnlocked)
+        }
+        for (name in listOf("get_time", "flashlight", "note", "set_alarm", "set_timer")) {
+            assertFalse("$name should work on a locked phone", byName.getValue(name).needsUnlocked)
+        }
+    }
     @Test
     fun everyToolHasAUniqueName() {
         assertEquals(ALL_TOOLS.size, ALL_TOOLS.map { it.spec.name }.toSet().size)

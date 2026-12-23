@@ -170,6 +170,7 @@ object AppGraph {
             hostedConfig = ::hostedConfig,
             frontPackage = { com.prajanova.agent.platform.accessibility.NovaAccessibilityService.Bridge.frontPackage() },
             traces = traces,
+            isLocked = { isKeyguardLocked(appContext) },
         )
     }
 
@@ -326,10 +327,12 @@ object AppGraph {
     /** True when the "Hey Nova" wake-word setting is turned on. */
     fun wakeEnabled(): Boolean = latestSettings.value.wakeWord
 
+    private fun isKeyguardLocked(context: android.content.Context): Boolean =
+        context.getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked == true
+
     /** True when NovaAgent is visibly in front and the keyguard is not locked. */
     fun isWakeAppInFront(context: android.content.Context): Boolean {
-        val locked = context.getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked == true
-        return synchronized(slotLock) { appForeground } && !locked
+        return synchronized(slotLock) { appForeground } && !isKeyguardLocked(context)
     }
 
     private fun effectiveBubbleOnLocked(): Boolean =
@@ -669,6 +672,7 @@ object AppGraph {
             tasks = taskScheduler,
             notes = notesRepository,
             reminders = { reminderScheduler },
+            isLocked = { isKeyguardLocked(appContext) },
             lookAtImage = { path, question ->
                 try {
                     modelSlot.generate(LlmRequest(user = question, images = listOf(path), maxTokens = 16, temperature = 0.0))

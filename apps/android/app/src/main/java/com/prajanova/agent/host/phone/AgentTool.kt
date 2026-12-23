@@ -31,6 +31,9 @@ interface AgentTool {
     /** Offered on every turn, even when no skill matched. */
     val core: Boolean get() = false
 
+    /** True when the tool needs the phone unlocked before it can prepare or run. */
+    val needsUnlocked: Boolean get() = false
+
     /** Turns a validated, normalized [call] into what will happen (see [PreparedStep]). */
     suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep
 }
@@ -82,6 +85,7 @@ class ToolEnv(
     val skills: SkillCatalog = SkillCatalog.EMPTY,
     val memory: ChatMemory? = null,
     val tasks: TaskScheduler? = null,
+    val isLocked: () -> Boolean = { false },
 ) {
     fun resolves(intent: Intent) = intent.resolveActivity(ctx.packageManager) != null
 

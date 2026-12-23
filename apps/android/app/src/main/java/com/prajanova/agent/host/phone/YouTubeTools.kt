@@ -60,6 +60,7 @@ private suspend fun waitForResults(env: ToolEnv, query: String): ScreenReading.O
 /** Searches YouTube directly and lists the top videos from [OutlineLine.parts] (never the 60-char shown label). */
 object SearchYouTube : AgentTool {
     override val spec = CoreHolder.spec("search_youtube")
+    override val needsUnlocked = true
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
         if (!env.screen.enabled()) return needAccessibility()
@@ -114,6 +115,7 @@ object SearchYouTube : AgentTool {
 /** Plays one video from [YouTubeResults] by finding its card by title, reopening the search if needed. */
 object PlayYouTube : AgentTool {
     override val spec = CoreHolder.spec("play_youtube")
+    override val needsUnlocked = true
 
     override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
         if (!env.screen.enabled()) return needAccessibility()
