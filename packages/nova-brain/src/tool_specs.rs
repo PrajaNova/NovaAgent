@@ -506,16 +506,26 @@ pub fn all_specs() -> Vec<ToolSpec> {
             false,
         ),
         spec(
-            "search_youtube",
-            "Search YouTube and list the top videos as 1. title | channel. Read them to the user and ask which to play, unless they already said.",
-            vec![str_p("query", "Search query", true)],
-            false,
-            false,
-        ),
-        spec(
-            "play_youtube",
-            "Play one video by its number from the list search_youtube returned.",
-            vec![int_p("index", "Number from the search_youtube list", true)],
+            "youtube",
+            "YouTube: search videos (put the search words in query), list the videos on screen, play a video by the number the user said, resume, pause, or go back. Reply with the tool's text.",
+            vec![
+                enum_p(
+                    "action",
+                    "What to do",
+                    &["search", "list", "play", "resume", "pause", "back"],
+                    true,
+                ),
+                str_p(
+                    "query",
+                    "Search words the user said, e.g. rain sounds. Use \"\" for list, play, pause and back",
+                    true,
+                ),
+                int_p(
+                    "index",
+                    "The video number the user said, 1 for the first. Use 1 when no number is needed",
+                    true,
+                ),
+            ],
             false,
             false,
         ),
@@ -623,6 +633,32 @@ mod tests {
             .as_str();
         assert!(contact_desc.contains("\"send another one\""));
         assert!(desc("reply_notification").contains("reply to that"));
+    }
+
+    #[test]
+    fn youtube_spec_requires_action_query_and_index() {
+        let specs = all_specs();
+        let yt = specs
+            .iter()
+            .find(|s| s.name == "youtube")
+            .expect("missing youtube spec");
+        let required: Vec<&str> = yt
+            .params
+            .iter()
+            .filter(|p| p.required)
+            .map(|p| p.name.as_str())
+            .collect();
+        assert_eq!(required, vec!["action", "query", "index"]);
+        let action = yt.params.iter().find(|p| p.name == "action").unwrap();
+        let query = yt.params.iter().find(|p| p.name == "query").unwrap();
+        let index = yt.params.iter().find(|p| p.name == "index").unwrap();
+        assert_eq!(
+            action.enum_values,
+            vec!["search", "list", "play", "resume", "pause", "back"]
+        );
+        assert_eq!(query.param_type, ParamType::String);
+        assert_eq!(index.param_type, ParamType::Int);
+        assert!(index.description.contains("1 for the first"));
     }
 
     #[test]

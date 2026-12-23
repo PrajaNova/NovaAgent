@@ -1,4 +1,11 @@
-package com.prajanova.agent.host.phone
+package com.prajanova.agent.host.apptools.youtube
+
+import com.prajanova.agent.host.phone.AppScreens
+import com.prajanova.agent.host.phone.ItemKind
+import com.prajanova.agent.host.phone.ScreenNode
+import com.prajanova.agent.host.phone.ScreenReader
+import com.prajanova.agent.host.phone.ScreenReading
+import com.prajanova.agent.host.phone.ScreenRect
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -138,5 +145,57 @@ class YouTubeScreenTest {
         )))
         assertTrue(YouTubeScreen.isPlayer(playerPage))
         assertFalse(YouTubeScreen.isPlayer(resultsPage))
+    }
+
+    @Test fun watchPageVideosSkipProgressAndShopCards() {
+        val watchPage = read(ScreenNode(children = listOf(
+            ScreenNode(
+                clickable = true,
+                bounds = ScreenRect(0, 500, 1080, 560),
+                children = listOf(
+                    ScreenNode(text = "0 minutes 15 seconds elapsed of 2 hours 50 minutes 40 seconds"),
+                    ScreenNode(text = "/ 2:50:40"),
+                ),
+            ),
+            ScreenNode(
+                desc = "0 minutes 34 seconds of 2 hours 50 minutes 40 seconds",
+                clickable = true,
+                bounds = ScreenRect(0, 560, 1080, 620),
+            ),
+            ScreenNode(
+                clickable = true,
+                bounds = ScreenRect(0, 700, 540, 1000),
+                children = listOf(
+                    ScreenNode(text = "Winter Collection 2026 Vinyl | Seasons Vinyls Part 4 | Lofi Girl"),
+                    ScreenNode(text = ", SGD 56.94 , View on YouTube"),
+                ),
+            ),
+            ScreenNode(
+                clickable = true,
+                bounds = ScreenRect(540, 700, 1080, 1000),
+                children = listOf(
+                    ScreenNode(text = "Summer Collection 2026 | Seasons Vinyls Part 2, SGD 56.94 , View on YouTube"),
+                    ScreenNode(text = "Lofi Girl Store"),
+                ),
+            ),
+            ScreenNode(
+                clickable = true,
+                bounds = ScreenRect(0, 1050, 1080, 1400),
+                children = listOf(
+                    ScreenNode(text = "4 HOURS Rainy Lofi Music 📚 Midnight Focus Beats for Work & Study"),
+                    ScreenNode(text = "Lofi Girl"),
+                    ScreenNode(text = "1.2M views"),
+                ),
+            ),
+        )))
+        assertTrue(YouTubeScreen.isPlayer(watchPage))
+        assertTrue(watchPage.lines.any { it.label.contains("elapsed of", ignoreCase = true) })
+        assertTrue(watchPage.lines.any { it.label.contains("Winter Collection 2026 Vinyl") })
+        assertTrue(watchPage.lines.any { it.label.contains("Summer Collection 2026") })
+        val video = YouTubeScreen.videos(watchPage).single()
+        assertEquals(
+            "4 HOURS Rainy Lofi Music 📚 Midnight Focus Beats for Work & Study",
+            YouTubeScreen.title(video),
+        )
     }
 }

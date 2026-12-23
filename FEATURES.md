@@ -29,7 +29,7 @@ What the app does today, what is only a screen so far, and what comes next. Plan
 |---|---|---|
 | Apps | Open an app, a link or a settings page; control media | |
 | Apps | Carry out a task inside another app (screen control) | Yes |
-| YouTube | Search, pick and play | |
+| YouTube | Search, list what's on screen, play by number, pause, resume, go back | |
 | WhatsApp | Read, summarize, list unread | |
 | WhatsApp | Send and reply | Not for now |
 | People | Open the dialler; prepare a text message or an email | Yes |

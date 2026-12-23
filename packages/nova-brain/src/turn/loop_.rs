@@ -15,16 +15,18 @@ use crate::tool_call_parser::ToolCallFilter;
 use super::claims::{asks_for_action, asks_to_send, claims_sent, is_refusal, NOT_SENT};
 use super::history::{clean, estimated_prompt_tokens, fit, recent, refit_turns};
 use super::recall::{
-    asks_for_unread, asks_to_summarize, insert_into, is_follow_up, is_fresh, is_whatsapp_call,
-    recall_tools, trim_whatsapp_results, whatsapp_retry_hint, Remembered,
+    asks_for_unread, asks_to_summarize, insert_into, is_fresh, is_recall_follow_up,
+    is_whatsapp_call, is_youtube_call, recall_tools, trim_whatsapp_results, whatsapp_retry_hint,
+    Remembered,
 };
 use super::taint::{is_history_tainted, sanitize_markup};
 use super::tools::{fallback_tools, handle_tool_call, join_tool_names, parse_and_trace_call};
 use super::{
-    GenOutput, Known, TurnBrain, TurnConfig, TurnCtx, TurnState, COULDNT, CUT_SHORT,
-    DOWNLOAD_MESSAGE, GENERATION_FAILED, HISTORY_TURNS, LOADING, LOAD_FAILED, MAX_FACTS_CHARS,
-    NOT_MODEL_OUTPUT, NO_ANSWER, OUT_OF_MEMORY, QWEN_MODEL_ID, REFUSAL_RETRY_HINT, SMALL_CONTEXT,
-    TOOL_CALL_MAX_TEMPERATURE, TOOL_PARSE_REPAIR_HINT, TOO_LONG, TOO_LONG_CHAT,
+    found_tool_retry_hint, GenOutput, Known, TurnBrain, TurnConfig, TurnCtx, TurnState, COULDNT,
+    CUT_SHORT, DOWNLOAD_MESSAGE, GENERATION_FAILED, HISTORY_TURNS, LOADING, LOAD_FAILED,
+    MAX_FACTS_CHARS, NOT_MODEL_OUTPUT, NO_ANSWER, OUT_OF_MEMORY, QWEN_MODEL_ID, REFUSAL_RETRY_HINT,
+    SMALL_CONTEXT, TOOL_CALL_MAX_TEMPERATURE, TOOL_PARSE_REPAIR_HINT, TOO_LONG, TOO_LONG_CHAT,
+    YOUTUBE_FOLLOW_UP_RETRY_HINT,
 };
 
 impl TurnBrain {
@@ -99,7 +101,14 @@ impl TurnBrain {
         let (kept_recall, used_recall, start_turns) = match stored_recall {
             Some(r) if !history.is_empty() && is_fresh(&r, &now) => {
                 match insert_into(&base_turns, &r) {
-                    Some(with_exchange) if is_follow_up(&input) => (Some(r), true, with_exchange),
+                    Some(with_exchange)
+                        if is_recall_follow_up(
+                            recall_tools(&r.exchange) == ["youtube"],
+                            &input,
+                        ) =>
+                    {
+                        (Some(r), true, with_exchange)
+                    }
                     Some(_) => (Some(r), false, base_turns),
                     None => (None, false, base_turns),
                 }
@@ -110,12 +119,12 @@ impl TurnBrain {
             && kept_recall
                 .as_ref()
                 .is_some_and(|r| is_exchange_tainted(&r.exchange));
-        let recall_whatsapp = used_recall
-            && kept_recall.as_ref().is_some_and(|r| {
-                r.exchange
-                    .iter()
-                    .any(|t| t.tool.as_deref() == Some("whatsapp"))
-            });
+        let extra: &[&str] = match &kept_recall {
+            Some(r) if used_recall => recall_tools(&r.exchange),
+            _ => &[],
+        };
+        let recall_whatsapp = extra == ["whatsapp"];
+        let recall_youtube = extra == ["youtube"];
         let tainted = config.initial_tainted || is_history_tainted(&unsummarised) || recall_tainted;
 
         if cancel.load(Ordering::Acquire) {
@@ -147,10 +156,6 @@ impl TurnBrain {
         }
 
         let active_skills = Vec::new();
-        let extra: &[&str] = match &kept_recall {
-            Some(r) if used_recall => recall_tools(&r.exchange),
-            _ => &[],
-        };
         let offered = fallback_tools(&now, window, &known, &config, extra);
 
         let model_id = host.model_id();
@@ -180,6 +185,7 @@ impl TurnBrain {
             skill_reads: 0,
             offered,
             callable: Vec::new(),
+            searched_tools: Vec::new(),
             call_only_callable: false,
             exchange: Vec::new(),
             turns: Vec::new(),
@@ -199,6 +205,7 @@ impl TurnBrain {
             holds_attachment,
             recall_used: used_recall,
             recall_whatsapp,
+            recall_youtube,
             host,
             llm,
             listener: &listener,
@@ -279,20 +286,14 @@ impl TurnBrain {
                     state.emit_text(&ctx, msg);
                     state.emitted = true;
                 }
-                let is_helper = |tool: &str| {
-                    matches!(
-                        tool,
-                        "search_tools" | "get_time" | "skill_read" | "read_screen" | "open_app"
-                    )
-                };
                 let has_whatsapp = state.completed.iter().any(|(c, r)| is_whatsapp_call(c, r));
-                let has_other = state
-                    .completed
-                    .iter()
-                    .any(|(c, r)| !is_whatsapp_call(c, r) && !is_helper(&c.tool));
+                let has_youtube = state.completed.iter().any(|(c, _)| is_youtube_call(c));
+                let has_other = state.completed.iter().any(|(c, r)| {
+                    !is_whatsapp_call(c, r) && !is_youtube_call(c) && !is_helper(&c.tool)
+                });
                 let next_recall = if fake_claim {
                     kept_recall
-                } else if has_whatsapp && !has_other {
+                } else if (has_whatsapp || has_youtube) && !has_other {
                     Some(Remembered {
                         user_text: input.clone(),
                         reply_text: state.reply.clone(),
@@ -410,13 +411,69 @@ pub(super) fn build_request(
     }
 }
 
+fn is_helper(tool: &str) -> bool {
+    matches!(
+        tool,
+        "search_tools" | "get_time" | "skill_read" | "read_screen" | "open_app"
+    )
+}
+
+fn only_helpers_ran(state: &TurnState) -> bool {
+    state.ran_tool
+        && !state.completed.is_empty()
+        && state.completed.iter().all(|(c, _)| is_helper(&c.tool))
+}
+
+/// Picks the tool to name in the retry hint after `search_tools`: prefers one whose name appears
+/// in `input` (case-insensitive), else the first non-helper tool.
+pub(super) fn pick_retry_tool<'a>(found: &[&'a str], input: &str) -> Option<&'a str> {
+    let lower = input.to_ascii_lowercase();
+    let mut first = None;
+    for &name in found {
+        if matches!(name, "search_tools" | "get_time" | "skill_read") {
+            continue;
+        }
+        if first.is_none() {
+            first = Some(name);
+        }
+        if lower.contains(&name.to_ascii_lowercase()) {
+            return Some(name);
+        }
+    }
+    first
+}
+
+fn search_retry_tool<'a>(ctx: &TurnCtx<'_>, state: &'a TurnState) -> Option<&'a str> {
+    if !only_helpers_ran(state) {
+        return None;
+    }
+    let names: Vec<&str> = state
+        .searched_tools
+        .iter()
+        .map(String::as_str)
+        .filter(|name| {
+            state.offered.iter().any(|s| s.name == *name)
+                || state.callable.iter().any(|s| s.name == *name)
+        })
+        .collect();
+    pick_retry_tool(&names, ctx.input)
+}
+
+fn wants_tool_reply(ctx: &TurnCtx<'_>) -> bool {
+    asks_for_action(ctx.input)
+        || (ctx.recall_used
+            && (is_recall_follow_up(ctx.recall_youtube, ctx.input)
+                || (!ctx.recall_youtube && asks_to_summarize(ctx.input))))
+}
+
 fn can_retry_reply(ctx: &TurnCtx<'_>, state: &TurnState) -> bool {
-    !state.ran_tool
-        && !state.retried_refusal
+    !state.retried_refusal
         && !state.repair_retry
-        && state.offered.iter().any(|t| t.name == "search_tools")
-        && (asks_for_action(ctx.input)
-            || (ctx.recall_used && (is_follow_up(ctx.input) || asks_to_summarize(ctx.input))))
+        && if !state.ran_tool {
+            state.offered.iter().any(|t| t.name == "search_tools") && wants_tool_reply(ctx)
+        } else {
+            search_retry_tool(ctx, state).is_some()
+        }
 }
 
 fn flush_held(ctx: &TurnCtx<'_>, state: &mut TurnState, held: &mut String) {
@@ -536,19 +593,34 @@ fn finish_no_call(
         return false;
     }
     if shown {
-        if can_retry_reply(ctx, state) && (is_refusal(reply) || !reply.trim_end().ends_with('?')) {
+        let recall_wants_tool = ctx.recall_used
+            && (is_recall_follow_up(ctx.recall_youtube, ctx.input)
+                || (!ctx.recall_youtube && asks_to_summarize(ctx.input)));
+        let should_retry_text = if state.ran_tool {
+            is_refusal(reply) || (recall_wants_tool && !reply.trim_end().ends_with('?'))
+        } else {
+            is_refusal(reply) || !reply.trim_end().ends_with('?')
+        };
+        if can_retry_reply(ctx, state) && should_retry_text {
             state.retried_refusal = true;
             state.repair_retry = true;
             let action_request = asks_for_action(ctx.input);
-            let follow_up_retry = ctx.recall_used && is_follow_up(ctx.input);
-            let summarize_request = ctx.recall_used && asks_to_summarize(ctx.input);
-            let unread_request = ctx.recall_used && asks_for_unread(ctx.input);
-            let hint = if ctx.recall_whatsapp
+            let follow_up_retry =
+                ctx.recall_used && is_recall_follow_up(ctx.recall_youtube, ctx.input);
+            let summarize_request =
+                ctx.recall_used && !ctx.recall_youtube && asks_to_summarize(ctx.input);
+            let unread_request =
+                ctx.recall_used && !ctx.recall_youtube && asks_for_unread(ctx.input);
+            let hint = if let Some(tool) = search_retry_tool(ctx, state) {
+                found_tool_retry_hint(tool)
+            } else if ctx.recall_youtube && follow_up_retry {
+                YOUTUBE_FOLLOW_UP_RETRY_HINT.to_string()
+            } else if ctx.recall_whatsapp
                 && (summarize_request || unread_request || (!action_request && follow_up_retry))
             {
-                whatsapp_retry_hint(ctx.input)
+                whatsapp_retry_hint(ctx.input).to_string()
             } else {
-                REFUSAL_RETRY_HINT
+                REFUSAL_RETRY_HINT.to_string()
             };
             state.exchange.push(LlmTurn {
                 role: LlmRole::Model,
@@ -557,7 +629,7 @@ fn finish_no_call(
             });
             state.exchange.push(LlmTurn {
                 role: LlmRole::User,
-                text: hint.to_string(),
+                text: hint,
                 tool: None,
             });
             refit_turns(ctx, state);

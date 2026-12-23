@@ -1,15 +1,42 @@
-package com.prajanova.agent.host.phone
+package com.prajanova.agent.host.apptools.youtube
 
 import android.app.Application
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.media.AudioManager
+import android.view.KeyEvent
 import androidx.test.core.app.ApplicationProvider
 import com.prajanova.agent.core.NotesRepository
 import com.prajanova.agent.core.ToolCall
 import com.prajanova.agent.core.ToolRegistry
+import com.prajanova.agent.host.phone.ACCESSIBILITY_PERMISSION
+import com.prajanova.agent.host.phone.AppScreens
+import com.prajanova.agent.host.phone.BraveSearch
+import com.prajanova.agent.host.phone.CalendarReader
+import com.prajanova.agent.host.phone.ContactResolver
+import com.prajanova.agent.host.phone.DeviceSnapshot
+import com.prajanova.agent.host.phone.FileCreator
+import com.prajanova.agent.host.phone.FindFiles
+import com.prajanova.agent.host.phone.NoNotices
+import com.prajanova.agent.host.phone.NoScreen
+import com.prajanova.agent.host.phone.OutlineLine
+import com.prajanova.agent.host.phone.PageFetcher
 import com.prajanova.agent.host.phone.PreparedStep.Ready
 import com.prajanova.agent.host.phone.PreparedStep.Unavailable
+import com.prajanova.agent.host.phone.ReadFile
+import com.prajanova.agent.host.phone.ScreenControl
+import com.prajanova.agent.host.phone.ScreenNode
+import com.prajanova.agent.host.phone.ScreenReader
+import com.prajanova.agent.host.phone.ScreenReading
+import com.prajanova.agent.host.phone.ScreenRect
+import com.prajanova.agent.host.phone.ShizukuAccess
+import com.prajanova.agent.host.phone.ShizukuState
+import com.prajanova.agent.host.phone.SystemActions
+import com.prajanova.agent.host.phone.ToolEnv
+import com.prajanova.agent.host.phone.ToolExecutor
+import com.prajanova.agent.host.phone.ToolTexts
 import com.prajanova.agent.platform.apps.AppActions
 import com.prajanova.agent.platform.apps.AppEntry
 import com.prajanova.agent.platform.apps.AppRepository
@@ -35,7 +62,7 @@ import org.robolectric.Shadows.shadowOf
 import uniffi.nova_ffi.NotesStore
 
 @RunWith(RobolectricTestRunner::class)
-class YouTubeToolsTest {
+class YouTubeToolTest {
     @get:Rule val tmp = TemporaryFolder()
 
     private val app: Application = ApplicationProvider.getApplicationContext()
@@ -69,6 +96,7 @@ class YouTubeToolsTest {
         var onTap: FakeYouTubeScreen.(OutlineLine) -> Unit = { nodes = listOf(
             ScreenNode(desc = "Video player", clickable = true, bounds = ScreenRect(0, 0, 1080, 600), viewId = "com.google.android.youtube:id/watch_player"),
         ) },
+        var onPress: FakeYouTubeScreen.(String) -> Unit = {},
     ) : ScreenControl {
         val pageList = pages.toMutableList()
         var pageIndex = 0
@@ -78,6 +106,7 @@ class YouTubeToolsTest {
         val scrollDirs = mutableListOf<Boolean>()
         val tapped = mutableListOf<Int>()
         val tappedTitles = mutableListOf<String>()
+        val presses = mutableListOf<String>()
         private var last: ScreenReading.Outline? = null
         override fun enabled() = on
         override fun frontPackage(): String? = front
@@ -111,7 +140,11 @@ class YouTubeToolsTest {
             nodes = pageList[pageIndex]
             return true
         }
-        override fun press(button: String) = false
+        override fun press(button: String): Boolean {
+            presses += button
+            onPress(button)
+            return true
+        }
     }
 
     private fun installYouTube() {
@@ -171,7 +204,7 @@ class YouTubeToolsTest {
             videoCard(title, "ch", top = 160 + i * 320)
         }
         val screen = FakeYouTubeScreen(pages = listOf(cards))
-        val step = exec(screen).prepare(listOf(ToolCall("search_youtube", mapOf("query" to "lofi"))), now).single() as Ready
+        val step = exec(screen).prepare(listOf(ToolCall("youtube", mapOf("action" to "search", "query" to "lofi", "index" to "0"))), now).single() as Ready
         val result = exec(screen).runAll(listOf(step)).single()
         assertEquals(
             "Top two: A, and B. Which one should I play?\n1. A | ch\n2. B | ch\n3. C | ch\n4. D | ch\n5. E | ch",
@@ -186,7 +219,7 @@ class YouTubeToolsTest {
         installYouTube()
         val longTitle = "A very long song title that definitely exceeds sixty characters in length"
         val screen = FakeYouTubeScreen(pages = listOf(listOf(queryBox("long"), videoCard(longTitle, "Demo Channel", top = 160))))
-        val step = exec(screen).prepare(listOf(ToolCall("search_youtube", mapOf("query" to "long"))), now).single() as Ready
+        val step = exec(screen).prepare(listOf(ToolCall("youtube", mapOf("action" to "search", "query" to "long", "index" to "0"))), now).single() as Ready
         val result = exec(screen).runAll(listOf(step)).single()
         assertEquals(
             "I found ${longTitle.take(60)}. Should I play it?\n1. ${longTitle.take(60)} | Demo Channel",
@@ -203,7 +236,7 @@ class YouTubeToolsTest {
             videoCard(pipeTitle, "T-Series, verified", top = 160),
             videoCard("Another Mix | Part 2", "Another Mix, verified", top = 480),
         )))
-        val step = exec(screen).prepare(listOf(ToolCall("search_youtube", mapOf("query" to "arijit"))), now).single() as Ready
+        val step = exec(screen).prepare(listOf(ToolCall("youtube", mapOf("action" to "search", "query" to "arijit", "index" to "0"))), now).single() as Ready
         val result = exec(screen).runAll(listOf(step)).single()
         assertEquals(
             "Top two: Best Of Arijit Singh 2024, and Another Mix. Which one should I play?\n1. Best Of Arijit Singh 2024 | T-Series\n2. Another Mix",
@@ -220,7 +253,7 @@ class YouTubeToolsTest {
             listOf(queryBox("five"), videoCard("E", "ch", 160), videoCard("F", "ch", 480)),
         ))
         val e1 = exec(reachesFive)
-        val s1 = e1.prepare(listOf(ToolCall("search_youtube", mapOf("query" to "five"))), now).single() as Ready
+        val s1 = e1.prepare(listOf(ToolCall("youtube", mapOf("action" to "search", "query" to "five", "index" to "0"))), now).single() as Ready
         assertEquals(
             "Top two: A, and B. Which one should I play?\n1. A | ch\n2. B | ch\n3. C | ch\n4. D | ch\n5. E | ch",
             e1.runAll(listOf(s1)).single(),
@@ -235,7 +268,7 @@ class YouTubeToolsTest {
             listOf(queryBox("few"), videoCard("E", "ch", 160)),
         ))
         val e2 = exec(capsAtThree)
-        val s2 = e2.prepare(listOf(ToolCall("search_youtube", mapOf("query" to "few"))), now).single() as Ready
+        val s2 = e2.prepare(listOf(ToolCall("youtube", mapOf("action" to "search", "query" to "few", "index" to "0"))), now).single() as Ready
         assertEquals(
             "Top two: A, and B. Which one should I play?\n1. A | ch\n2. B | ch\n3. C | ch\n4. D | ch",
             e2.runAll(listOf(s2)).single(),
@@ -246,13 +279,11 @@ class YouTubeToolsTest {
     @Test fun badIndexOrNoListIsRefused() = runTest {
         installYouTube()
         val e = exec(FakeYouTubeScreen())
-        assertTrue(e.prepare(listOf(ToolCall("play_youtube", mapOf("index" to "1"))), now).single() is Unavailable)
+        assertTrue(e.prepare(listOf(ToolCall("youtube", mapOf("action" to "play", "query" to "", "index" to "1"))), now).single() is Unavailable)
 
         YouTubeResults.query = "lofi"
         YouTubeResults.titles = listOf("A", "B", "C", "D", "E")
-        val low = e.prepare(listOf(ToolCall("play_youtube", mapOf("index" to "0"))), now).single() as Unavailable
-        val high = e.prepare(listOf(ToolCall("play_youtube", mapOf("index" to "6"))), now).single() as Unavailable
-        assertTrue(low.message, low.message.contains("1 to 5"))
+        val high = e.prepare(listOf(ToolCall("youtube", mapOf("action" to "play", "query" to "", "index" to "6"))), now).single() as Unavailable
         assertTrue(high.message, high.message.contains("1 to 5"))
     }
 
@@ -266,7 +297,7 @@ class YouTubeToolsTest {
             videoCard("C", "ch3", 640),
         )))
         val e = exec(screen)
-        val step = e.prepare(listOf(ToolCall("play_youtube", mapOf("index" to "1"))), now).single() as Ready
+        val step = e.prepare(listOf(ToolCall("youtube", mapOf("action" to "play", "query" to "", "index" to "1"))), now).single() as Ready
         assertEquals("Playing C", e.runAll(listOf(step)).single())
         assertEquals(listOf(3), screen.tapped)
         assertEquals(listOf("C"), screen.tappedTitles)
@@ -282,7 +313,7 @@ class YouTubeToolsTest {
         )
         screen.beforeRead = { if (shadowOf(app).peekNextStartedActivity() != null) screen.front = YouTubeScreen.PKG }
         val e = exec(screen)
-        val step = e.prepare(listOf(ToolCall("play_youtube", mapOf("index" to "2"))), now).single() as Ready
+        val step = e.prepare(listOf(ToolCall("youtube", mapOf("action" to "play", "query" to "", "index" to "2"))), now).single() as Ready
         val result = e.runAll(listOf(step)).single()
         val started = shadowOf(app).nextStartedActivity
         assertNotNull(started)
@@ -302,7 +333,7 @@ class YouTubeToolsTest {
             onTap = { /* player never opens */ },
         )
         val e = exec(screen)
-        val step = e.prepare(listOf(ToolCall("play_youtube", mapOf("index" to "1"))), now).single() as Ready
+        val step = e.prepare(listOf(ToolCall("youtube", mapOf("action" to "play", "query" to "", "index" to "1"))), now).single() as Ready
         assertEquals("I couldn't start Target.", e.runAll(listOf(step)).single())
         assertEquals(listOf("Target"), screen.tappedTitles)
     }
@@ -313,8 +344,10 @@ class YouTubeToolsTest {
         YouTubeResults.titles = listOf("A")
         val e = exec(NoScreen)
         for (call in listOf(
-            ToolCall("search_youtube", mapOf("query" to "lofi")),
-            ToolCall("play_youtube", mapOf("index" to "1")),
+            ToolCall("youtube", mapOf("action" to "search", "query" to "lofi", "index" to "0")),
+            ToolCall("youtube", mapOf("action" to "play", "query" to "", "index" to "1")),
+            ToolCall("youtube", mapOf("action" to "list", "query" to "", "index" to "0")),
+            ToolCall("youtube", mapOf("action" to "back", "query" to "", "index" to "0")),
         )) {
             val u = e.prepare(listOf(call), now).single() as Unavailable
             assertEquals(ACCESSIBILITY_PERMISSION, u.permission)
@@ -334,7 +367,7 @@ class YouTubeToolsTest {
             }
         }
         val e = exec(screen)
-        val step = e.prepare(listOf(ToolCall("search_youtube", mapOf("query" to "new query"))), now).single() as Ready
+        val step = e.prepare(listOf(ToolCall("youtube", mapOf("action" to "search", "query" to "new query", "index" to "0"))), now).single() as Ready
         val result = e.runAll(listOf(step)).single()
         assertEquals(
             "Top two: Fresh A, and Fresh B. Which one should I play?\n1. Fresh A | newCh\n2. Fresh B | newCh",
@@ -366,7 +399,7 @@ class YouTubeToolsTest {
             }
         }
         val e = exec(screen)
-        val step = e.prepare(listOf(ToolCall("play_youtube", mapOf("index" to "1"))), now).single() as Ready
+        val step = e.prepare(listOf(ToolCall("youtube", mapOf("action" to "play", "query" to "", "index" to "1"))), now).single() as Ready
         val result = e.runAll(listOf(step)).single()
         assertEquals("Playing Target", result)
         assertEquals(0L, timeAtReopen)
@@ -384,7 +417,7 @@ class YouTubeToolsTest {
             listOf(queryBox("mix"), videoCard("D", "ch", 160), videoCard("E", "ch", 480)),
         ))
         val e = exec(screen)
-        val step = e.prepare(listOf(ToolCall("search_youtube", mapOf("query" to "mix"))), now).single() as Ready
+        val step = e.prepare(listOf(ToolCall("youtube", mapOf("action" to "search", "query" to "mix", "index" to "0"))), now).single() as Ready
         val result = e.runAll(listOf(step)).single()
         assertEquals(
             "Top two: A, and B. Which one should I play?\n1. A | ch\n2. B | ch\n3. C | ch\n4. D | ch\n5. E | ch",
@@ -415,7 +448,7 @@ class YouTubeToolsTest {
         screen.beforeRead = { if (shadowOf(app).peekNextStartedActivity() != null) screen.front = YouTubeScreen.PKG }
 
         val e = exec(screen)
-        val step = e.prepare(listOf(ToolCall("play_youtube", mapOf("index" to "1"))), now).single() as Ready
+        val step = e.prepare(listOf(ToolCall("youtube", mapOf("action" to "play", "query" to "", "index" to "1"))), now).single() as Ready
         assertEquals("Playing First", e.runAll(listOf(step)).single())
         assertEquals(listOf(false, false, false), screen.scrollDirs)
         assertEquals(3, screen.backScrolls)
@@ -441,7 +474,7 @@ class YouTubeToolsTest {
         screen.beforeRead = { if (shadowOf(app).peekNextStartedActivity() != null) screen.front = YouTubeScreen.PKG }
 
         val e = exec(screen)
-        val step = e.prepare(listOf(ToolCall("play_youtube", mapOf("index" to "4"))), now).single() as Ready
+        val step = e.prepare(listOf(ToolCall("youtube", mapOf("action" to "play", "query" to "", "index" to "4"))), now).single() as Ready
         assertEquals("Playing Fourth", e.runAll(listOf(step)).single())
         assertEquals(listOf(false, false, true, true, true), screen.scrollDirs)
         assertEquals(listOf("Fourth"), screen.tappedTitles)
@@ -452,7 +485,177 @@ class YouTubeToolsTest {
         YouTubeResults.titles = listOf("A")
         val e = exec(FakeYouTubeScreen())
         assertNull(shadowOf(app).nextStartedActivity)
-        assertTrue(e.prepare(listOf(ToolCall("search_youtube", mapOf("query" to "lofi"))), now).single() is Unavailable)
-        assertTrue(e.prepare(listOf(ToolCall("play_youtube", mapOf("index" to "1"))), now).single() is Unavailable)
+        assertTrue(e.prepare(listOf(ToolCall("youtube", mapOf("action" to "search", "query" to "lofi", "index" to "0"))), now).single() is Unavailable)
+        assertTrue(e.prepare(listOf(ToolCall("youtube", mapOf("action" to "play", "query" to "", "index" to "1"))), now).single() is Unavailable)
+    }
+
+    @Test fun backRefusedWhenYouTubeNotInFront() = runTest {
+        val screen = FakeYouTubeScreen(front = "com.other.app")
+        val u = exec(screen).prepare(listOf(ToolCall("youtube", mapOf("action" to "back", "query" to "", "index" to "0"))), now).single() as Unavailable
+        assertEquals("YouTube isn't open.", u.message)
+        assertTrue(screen.presses.isEmpty())
+    }
+
+    @Test fun backListsVideosWhenItLandsOnResults() = runTest {
+        YouTubeResults.query = "old"
+        YouTubeResults.titles = listOf("Old")
+        val screen = FakeYouTubeScreen(
+            front = YouTubeScreen.PKG,
+            pages = listOf(listOf(ScreenNode(desc = "Video player", clickable = true, bounds = ScreenRect(0, 0, 1080, 600), viewId = "com.google.android.youtube:id/watch_player"))),
+            onPress = {
+                nodes = listOf(
+                    videoCard("A", "ch1", 160),
+                    videoCard("B", "ch2", 480),
+                )
+            },
+        )
+        val e = exec(screen)
+        val step = e.prepare(listOf(ToolCall("youtube", mapOf("action" to "back", "query" to "", "index" to "0"))), now).single() as Ready
+        val result = e.runAll(listOf(step)).single()
+        assertEquals("Top two: A, and B. Which one should I play?\n1. A | ch1\n2. B | ch2", result)
+        assertEquals(listOf("back"), screen.presses)
+        assertNull(YouTubeResults.query)
+        assertEquals(listOf("A", "B"), YouTubeResults.titles)
+    }
+
+    @Test fun playAfterListUsesScreenNotSearch() = runTest {
+        val screen = FakeYouTubeScreen(
+            front = YouTubeScreen.PKG,
+            pages = listOf(listOf(
+                videoCard("A", "ch1", 160),
+                videoCard("B", "ch2", 480),
+                videoCard("C", "ch3", 800),
+            )),
+        )
+        val e = exec(screen)
+        val listStep = e.prepare(listOf(ToolCall("youtube", mapOf("action" to "list", "query" to "", "index" to "0"))), now).single() as Ready
+        assertEquals(
+            "Top two: A, and B. Which one should I play?\n1. A | ch1\n2. B | ch2\n3. C | ch3",
+            e.runAll(listOf(listStep)).single(),
+        )
+        assertNull(YouTubeResults.query)
+        val playStep = e.prepare(listOf(ToolCall("youtube", mapOf("action" to "play", "query" to "", "index" to "2"))), now).single() as Ready
+        assertEquals("Playing B", e.runAll(listOf(playStep)).single())
+        assertEquals(listOf("B"), screen.tappedTitles)
+        assertNull(shadowOf(app).nextStartedActivity)
+    }
+
+    @Test fun playWithoutIndexResumes() = runTest {
+        val e = exec(NoScreen)
+        val step = YouTubeTool.prepare(ToolCall("youtube", mapOf("action" to "play")), toolEnv(NoScreen), now) as Ready
+        assertEquals("Playing.", e.runAll(listOf(step)).single())
+    }
+
+    @Test fun resumeSendsPlayKey() = runTest {
+        val e = exec(NoScreen)
+        val step = e.prepare(listOf(ToolCall("youtube", mapOf("action" to "resume", "query" to "", "index" to "1"))), now).single() as Ready
+        assertEquals("Playing.", e.runAll(listOf(step)).single())
+        val audio = app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val events = shadowOf(audio).dispatchedMediaKeyEvents
+        assertEquals(2, events.size)
+        assertTrue(events.all { it.keyCode == KeyEvent.KEYCODE_MEDIA_PLAY })
+    }
+
+    @Test fun playIndexZeroIsBadIndex() = runTest {
+        YouTubeResults.query = "lofi"
+        YouTubeResults.titles = listOf("A", "B")
+        val e = exec(FakeYouTubeScreen())
+        val u = e.prepare(listOf(ToolCall("youtube", mapOf("action" to "play", "query" to "", "index" to "0"))), now).single() as Unavailable
+        assertEquals(ToolTexts.youtubeBadIndex(2), u.message)
+    }
+
+    @Test fun pauseIgnoresQuery() = runTest {
+        val e = exec(NoScreen)
+        val step = e.prepare(listOf(ToolCall("youtube", mapOf("action" to "pause", "query" to "pause", "index" to "0"))), now).single() as Ready
+        assertEquals("Paused.", e.runAll(listOf(step)).single())
+    }
+
+    @Test fun listIgnoresIndexAndQuery() = runTest {
+        val screen = FakeYouTubeScreen(
+            front = YouTubeScreen.PKG,
+            pages = listOf(listOf(videoCard("A", "ch1", 160), videoCard("B", "ch2", 480))),
+        )
+        val e = exec(screen)
+        val step = e.prepare(listOf(ToolCall("youtube", mapOf("action" to "list", "query" to "junk", "index" to "99"))), now).single() as Ready
+        assertEquals(
+            "Top two: A, and B. Which one should I play?\n1. A | ch1\n2. B | ch2",
+            e.runAll(listOf(step)).single(),
+        )
+    }
+
+    @Test fun registryAcceptsEmptyQueryAndZeroIndexForPause() {
+        assertNull(
+            ToolRegistry().validate(
+                ToolCall("youtube", mapOf("action" to "pause", "query" to "", "index" to "0")),
+            ),
+        )
+    }
+
+    @Test fun listWithNoVideosClearsList() = runTest {
+        YouTubeResults.query = "old"
+        YouTubeResults.titles = listOf("Old")
+        val screen = FakeYouTubeScreen(
+            front = YouTubeScreen.PKG,
+            pages = listOf(listOf(ScreenNode(text = "Settings", bounds = ScreenRect(0, 100, 400, 180)))),
+        )
+        val e = exec(screen)
+        val step = e.prepare(listOf(ToolCall("youtube", mapOf("action" to "list", "query" to "", "index" to "0"))), now).single() as Ready
+        assertEquals("I can't see any videos on this YouTube screen.", e.runAll(listOf(step)).single())
+        assertTrue(YouTubeResults.titles.isEmpty())
+        assertNull(YouTubeResults.query)
+    }
+
+    private fun toolEnv(screen: ScreenControl): ToolEnv = ToolEnv(
+        ctx = app,
+        io = Dispatchers.Unconfined,
+        apps = AppRepository(FakeAppSource(emptyList()), CoroutineScope(Dispatchers.Unconfined), Dispatchers.Unconfined),
+        appActions = noActions,
+        contacts = ContactResolver(app),
+        system = SystemActions(app),
+        notes = NotesRepository(store) { 1L },
+        reminders = { error("unused") },
+        findFiles = FindFiles(root = { root }, hasAccess = { true }, query = { _, _ -> null }),
+        readFile = ReadFile(root = { root }, hasAccess = { true }, pdfText = { _, _ -> null }),
+        device = { DeviceSnapshot(50, false, null, null, null, "16", "Pixel") },
+        shizuku = object : ShizukuAccess {
+            override fun state() = ShizukuState.UNAVAILABLE
+            override fun run(command: List<String>) = false
+            override fun requestPermission(onResult: (Boolean) -> Unit) = Unit
+        },
+        search = BraveSearch.create(app),
+        calendar = CalendarReader.create(app),
+        fileCreator = FileCreator.create(app),
+        pageFetcher = PageFetcher.create(),
+        sharedRoot = { root },
+        openFile = { _, _ -> true },
+        lookAtImage = { _, _ -> null },
+        notices = NoNotices,
+        screen = screen,
+    )
+
+    @Test fun unknownActionIsInvalid() = runTest {
+        val u = YouTubeTool.prepare(ToolCall("youtube", mapOf("action" to "dislike")), toolEnv(FakeYouTubeScreen()), now) as Unavailable
+        assertEquals(ToolTexts.invalid("unknown action"), u.message)
+    }
+
+    @Test fun playAcceptsStringIndex() = runTest {
+        installYouTube()
+        val screen = FakeYouTubeScreen(pages = listOf(listOf(
+            queryBox("lofi"),
+            videoCard("First", "ch1", 160),
+            videoCard("Second", "ch2", 480),
+        )))
+        val e = exec(screen)
+        val searchStep = e.prepare(listOf(ToolCall("youtube", mapOf("action" to "search", "query" to "lofi", "index" to "0"))), now).single() as Ready
+        e.runAll(listOf(searchStep))
+        val playStep = e.prepare(listOf(ToolCall("youtube", mapOf("action" to "play", "query" to "", "index" to "2"))), now).single() as Ready
+        assertEquals("Playing Second", e.runAll(listOf(playStep)).single())
+        assertEquals(listOf("Second"), screen.tappedTitles)
+    }
+
+    @Test fun pauseSaysPaused() = runTest {
+        val e = exec(NoScreen)
+        val step = e.prepare(listOf(ToolCall("youtube", mapOf("action" to "pause", "query" to "", "index" to "0"))), now).single() as Ready
+        assertEquals("Paused.", e.runAll(listOf(step)).single())
     }
 }

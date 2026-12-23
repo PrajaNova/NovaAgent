@@ -53,8 +53,13 @@ pub(super) const TOOL_PARSE_REPAIR_HINT: &str =
     "Your previous tool call was malformed. Emit one valid tool call with exact parameter names, or reply in plain text.";
 pub(super) const REFUSAL_RETRY_HINT: &str =
     "You can do this with your tools. Call search_tools with 1 to 3 keywords now.";
+pub(super) fn found_tool_retry_hint(tool: &str) -> String {
+    format!("Use your tools. Call {tool} now with the user's request.")
+}
 pub(super) const WHATSAPP_FOLLOW_UP_RETRY_HINT: &str =
     "Use your tools. Call whatsapp with action read to see what was said, or the tool that fits.";
+pub(super) const YOUTUBE_FOLLOW_UP_RETRY_HINT: &str =
+    "Use your tools. Call youtube with the action that fits: play, resume, pause, back or list.";
 pub(super) const SCREEN_CUT: &str = "(more items not shown)";
 pub(super) const QWEN_MODEL_ID: &str = "qwen3_1_7b";
 pub(super) const LATIN_MAX_CODE_POINT: u32 = 0x024F;
@@ -152,7 +157,7 @@ impl Default for TurnConfig {
     }
 }
 
-/// Per-brain turn runner that holds the most recent WhatsApp exchange in memory.
+/// Per-brain turn runner that holds the most recent WhatsApp or YouTube exchange in memory.
 pub struct TurnBrain {
     recall: Mutex<Option<recall::Remembered>>,
 }
@@ -180,6 +185,7 @@ pub(super) struct TurnState {
     pub(super) skill_reads: usize,
     pub(super) offered: Vec<ToolSpec>,
     pub(super) callable: Vec<ToolSpec>,
+    pub(super) searched_tools: Vec<String>,
     pub(super) call_only_callable: bool,
     pub(super) exchange: Vec<LlmTurn>,
     pub(super) turns: Vec<LlmTurn>,
@@ -217,6 +223,7 @@ pub(super) struct TurnCtx<'a> {
     pub(super) holds_attachment: bool,
     pub(super) recall_used: bool,
     pub(super) recall_whatsapp: bool,
+    pub(super) recall_youtube: bool,
     pub(super) host: &'a dyn PhoneHost,
     pub(super) llm: &'a dyn LlmEngine,
     pub(super) listener: &'a Arc<dyn TurnListener>,
@@ -1207,12 +1214,15 @@ mod tests {
     }
 
     #[test]
-    fn search_youtube_returns_tool_result_directly_and_taints_turn() {
+    fn youtube_search_returns_tool_result_directly_and_taints_turn() {
         let brain = TurnBrain::new();
         let reply =
             "Top two: Song A, and Song B. Which one should I play?\n1. Song A | Ch\n2. Song B | Ch";
         let llm = ScriptedLlm::new(vec![
-            Ok(vec![tc("search_youtube", r#"{"query":"lofi"}"#)]),
+            Ok(vec![tc(
+                "youtube",
+                r#"{"action":"search","query":"lofi","index":0}"#,
+            )]),
             Ok(vec!["I found a few videos for you.".into()]),
         ]);
         let host = FakeHost::new(vec![ToolResult {
@@ -1243,11 +1253,14 @@ mod tests {
     }
 
     #[test]
-    fn play_youtube_error_returns_tool_result_directly_without_taint() {
+    fn youtube_play_error_returns_tool_result_directly_without_taint() {
         let brain = TurnBrain::new();
         let err_text = "I couldn't start Song A.";
         let llm = ScriptedLlm::new(vec![
-            Ok(vec![tc("play_youtube", r#"{"index":1}"#)]),
+            Ok(vec![tc(
+                "youtube",
+                r#"{"action":"play","query":"","index":1}"#,
+            )]),
             Ok(vec!["I'm playing Song A.".into()]),
         ]);
         let host = FakeHost::new(vec![ToolResult {
@@ -1275,6 +1288,222 @@ mod tests {
         assert_eq!(text_of(&events), err_text);
         assert!(!events.contains(&TurnEvent::ReplyTainted));
         assert_eq!(events.last(), Some(&TurnEvent::Done));
+    }
+
+    #[test]
+    fn youtube_list_returns_tool_result_directly_and_taints_turn() {
+        let brain = TurnBrain::new();
+        let reply =
+            "Top two: Song A, and Song B. Which one should I play?\n1. Song A | Ch\n2. Song B | Ch";
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc(
+                "youtube",
+                r#"{"action":"list","query":"","index":0}"#,
+            )]),
+            Ok(vec!["Here are some videos.".into()]),
+        ]);
+        let host = FakeHost::new(vec![ToolResult {
+            text: reply.into(),
+            is_error: false,
+            outcome: ToolOutcome::Completed,
+            description: Some("Read the YouTube screen".into()),
+        }]);
+        let listener = Arc::new(CollectListener::default());
+        let cancel = Arc::new(AtomicBool::new(false));
+
+        brain.run_turn(
+            1,
+            "what videos are on screen".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::clone(&cancel),
+        );
+
+        assert_eq!(llm.requests.lock().unwrap().len(), 1);
+        let events = listener.events.lock().unwrap();
+        assert_eq!(text_of(&events), reply);
+        assert!(events.contains(&TurnEvent::ReplyTainted));
+        assert_eq!(events.last(), Some(&TurnEvent::Done));
+    }
+
+    #[test]
+    fn youtube_follow_up_offers_youtube_tool() {
+        let brain = TurnBrain::new();
+        let list =
+            "Top two: Rain 1, and Rain 2. Which one should I play?\n1. Rain 1 | Ch\n2. Rain 2 | Ch";
+        let host = FakeHost::new(vec![ToolResult {
+            text: list.into(),
+            is_error: false,
+            ..Default::default()
+        }]);
+        let llm_1 = ScriptedLlm::new(vec![Ok(vec![tc(
+            "youtube",
+            r#"{"action":"search","query":"rain sounds","index":1}"#,
+        )])]);
+        brain.run_turn(
+            1,
+            "search for rain sounds on youtube".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm_1,
+            Arc::new(CollectListener::default()),
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        host.set_now("2026-12-15T09:35");
+        let llm_2 = ScriptedLlm::new(vec![Ok(vec![tc(
+            "youtube",
+            r#"{"action":"pause","query":"","index":1}"#,
+        )])]);
+        let history = vec![
+            chat_turn(true, "search for rain sounds on youtube"),
+            chat_turn(false, list),
+        ];
+        brain.run_turn(
+            2,
+            "pause".into(),
+            history,
+            test_config(),
+            &host,
+            &llm_2,
+            Arc::new(CollectListener::default()),
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let reqs = llm_2.requests.lock().unwrap();
+        let offered: Vec<&str> = reqs[0].tools.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(offered, vec!["search_tools", "get_time", "youtube"]);
+        assert!(
+            reqs[0]
+                .history
+                .iter()
+                .any(|t| t.tool.as_deref() == Some("youtube")
+                    && t.text.contains("1. Rain 1 | Ch")
+                    && t.text.contains("2. Rain 2 | Ch")),
+            "expected numbered list in remembered youtube exchange, got: {:?}",
+            reqs[0].history
+        );
+    }
+
+    #[test]
+    fn youtube_follow_up_expires_after_recall_minutes() {
+        let brain = TurnBrain::new();
+        let list =
+            "Top two: Rain 1, and Rain 2. Which one should I play?\n1. Rain 1 | Ch\n2. Rain 2 | Ch";
+        let host = FakeHost::new(vec![ToolResult {
+            text: list.into(),
+            is_error: false,
+            ..Default::default()
+        }]);
+        let llm_1 = ScriptedLlm::new(vec![Ok(vec![tc(
+            "youtube",
+            r#"{"action":"search","query":"rain sounds","index":1}"#,
+        )])]);
+        brain.run_turn(
+            1,
+            "search for rain sounds on youtube".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm_1,
+            Arc::new(CollectListener::default()),
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        host.set_now("2026-12-15T09:41");
+        let llm_2 = ScriptedLlm::new(vec![Ok(vec!["Paused.".into()])]);
+        let history = vec![
+            chat_turn(true, "search for rain sounds on youtube"),
+            chat_turn(false, list),
+        ];
+        brain.run_turn(
+            2,
+            "pause".into(),
+            history,
+            test_config(),
+            &host,
+            &llm_2,
+            Arc::new(CollectListener::default()),
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let reqs = llm_2.requests.lock().unwrap();
+        let offered: Vec<&str> = reqs[0].tools.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(offered, vec!["search_tools", "get_time"]);
+    }
+
+    #[test]
+    fn youtube_follow_up_no_tool_retries_with_hint() {
+        let brain = TurnBrain::new();
+        let list =
+            "Top two: Rain 1, and Rain 2. Which one should I play?\n1. Rain 1 | Ch\n2. Rain 2 | Ch";
+        let host = FakeHost::new(vec![
+            ToolResult {
+                text: list.into(),
+                is_error: false,
+                ..Default::default()
+            },
+            ToolResult {
+                text: "Went back.".into(),
+                is_error: false,
+                ..Default::default()
+            },
+        ]);
+        let llm_1 = ScriptedLlm::new(vec![Ok(vec![tc(
+            "youtube",
+            r#"{"action":"search","query":"rain sounds","index":1}"#,
+        )])]);
+        brain.run_turn(
+            1,
+            "search for rain sounds on youtube".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm_1,
+            Arc::new(CollectListener::default()),
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        host.set_now("2026-12-15T09:32");
+        let llm_2 = ScriptedLlm::new(vec![
+            Ok(vec!["Okay, going back.".into()]),
+            Ok(vec![tc(
+                "youtube",
+                r#"{"action":"back","query":"","index":1}"#,
+            )]),
+        ]);
+        let listener_2 = Arc::new(CollectListener::default());
+        let history = vec![
+            chat_turn(true, "search for rain sounds on youtube"),
+            chat_turn(false, list),
+        ];
+        brain.run_turn(
+            2,
+            "go back".into(),
+            history,
+            test_config(),
+            &host,
+            &llm_2,
+            Arc::clone(&listener_2) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let reqs = llm_2.requests.lock().unwrap();
+        assert_eq!(
+            reqs.len(),
+            2,
+            "no-tool reply -> retry(youtube back) -> done"
+        );
+        assert_eq!(reqs[1].user, YOUTUBE_FOLLOW_UP_RETRY_HINT);
+        assert_eq!(reqs[1].user_tool, None);
+        assert!(reqs[1].temperature <= TOOL_CALL_MAX_TEMPERATURE);
+        let events = listener_2.events.lock().unwrap();
+        assert_eq!(text_of(&events), "Went back.");
+        assert!(matches!(events.last(), Some(TurnEvent::Done)));
     }
 
     #[test]
@@ -2593,6 +2822,7 @@ mod tests {
             holds_attachment: false,
             recall_used: false,
             recall_whatsapp: false,
+            recall_youtube: false,
             host: &host,
             llm: &llm,
             listener: &listener,
@@ -2615,6 +2845,7 @@ mod tests {
             skill_reads: 0,
             offered: vec![search_spec],
             callable: Vec::new(),
+            searched_tools: Vec::new(),
             call_only_callable: false,
             exchange: Vec::new(),
             turns: Vec::new(),
@@ -4450,5 +4681,159 @@ mod tests {
         let events = listener.events.lock().unwrap();
         assert!(matches!(events.last(), Some(TurnEvent::Failed { .. })));
         assert!(!events.iter().any(|e| matches!(e, TurnEvent::Stats { .. })));
+    }
+
+    #[test]
+    fn pick_retry_tool_prefers_named_tool_else_first_non_helper() {
+        assert_eq!(
+            super::loop_::pick_retry_tool(
+                &[
+                    "search_tools",
+                    "get_time",
+                    "display_sound",
+                    "youtube",
+                    "skill_read"
+                ],
+                "search for rain sounds on YouTube",
+            ),
+            Some("youtube")
+        );
+        assert_eq!(
+            super::loop_::pick_retry_tool(
+                &[
+                    "search_tools",
+                    "get_time",
+                    "display_sound",
+                    "youtube",
+                    "skill_read"
+                ],
+                "turn it up",
+            ),
+            Some("display_sound")
+        );
+        assert_eq!(
+            super::loop_::pick_retry_tool(&["search_tools", "get_time", "skill_read"], "hi"),
+            None
+        );
+    }
+
+    #[test]
+    fn refusal_after_search_tools_retries_once_naming_the_found_tool() {
+        let brain = TurnBrain::new();
+        let search_result = "1. Rain Sounds 10 Hours";
+        let host = FakeHost::new(vec![ToolResult {
+            text: search_result.into(),
+            is_error: false,
+            ..Default::default()
+        }]);
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc(
+                "search_tools",
+                r#"{"query":"rain sounds youtube"}"#,
+            )]),
+            Ok(vec![
+                "I cannot search YouTube directly from this phone.".into()
+            ]),
+            Ok(vec![tc(
+                "youtube",
+                r#"{"action":"search","query":"rain sounds","index":"1"}"#,
+            )]),
+        ]);
+        let listener = Arc::new(CollectListener::default());
+
+        brain.run_turn(
+            1,
+            "search for rain sounds on youtube".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let reqs = llm.requests.lock().unwrap();
+        assert_eq!(
+            reqs.len(),
+            3,
+            "search_tools -> refusal -> retry(youtube call)"
+        );
+        assert_eq!(
+            reqs[2].user,
+            "Use your tools. Call youtube now with the user's request."
+        );
+        assert_eq!(reqs[2].user_tool, None);
+        assert!(reqs[2].temperature <= TOOL_CALL_MAX_TEMPERATURE);
+        let calls = host.step_calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0.tool, "youtube");
+        let events = listener.events.lock().unwrap();
+        assert_eq!(text_of(&events), search_result);
+        assert_eq!(events.last(), Some(&TurnEvent::Done));
+    }
+
+    #[test]
+    fn refusal_after_search_tools_retries_only_once() {
+        let brain = TurnBrain::new();
+        let host = FakeHost::new(vec![]);
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc(
+                "search_tools",
+                r#"{"query":"rain sounds youtube"}"#,
+            )]),
+            Ok(vec![
+                "I cannot search YouTube directly from this phone.".into()
+            ]),
+            Ok(vec!["I still cannot search YouTube.".into()]),
+        ]);
+        let listener = Arc::new(CollectListener::default());
+
+        brain.run_turn(
+            1,
+            "search for rain sounds on youtube".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let reqs = llm.requests.lock().unwrap();
+        assert_eq!(reqs.len(), 3, "search_tools -> refusal -> single retry");
+        let events = listener.events.lock().unwrap();
+        assert_eq!(text_of(&events), "I still cannot search YouTube.");
+        assert_eq!(events.last(), Some(&TurnEvent::Done));
+    }
+
+    #[test]
+    fn question_after_search_tools_is_not_retried() {
+        let brain = TurnBrain::new();
+        let host = FakeHost::new(vec![]);
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc(
+                "search_tools",
+                r#"{"query":"rain sounds youtube"}"#,
+            )]),
+            Ok(vec!["Which rain video should I play?".into()]),
+        ]);
+        let listener = Arc::new(CollectListener::default());
+
+        brain.run_turn(
+            1,
+            "search for rain sounds on youtube".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let reqs = llm.requests.lock().unwrap();
+        assert_eq!(reqs.len(), 2, "search_tools -> question (no retry)");
+        let events = listener.events.lock().unwrap();
+        assert_eq!(text_of(&events), "Which rain video should I play?");
+        assert_eq!(events.last(), Some(&TurnEvent::Done));
     }
 }

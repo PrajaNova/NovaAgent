@@ -105,12 +105,15 @@ fn check_arg(case_id: &str, tool_name: &str, args: &Value) -> bool {
         "h2_list_notes" => true,
         // Real spec for open_settings names the param `page`.
         "h2_settings" => arg_as_lower(args, "page").is_some_and(|p| p.contains("wifi")),
-        // Real spec for play_youtube only has `index: integer`; search_youtube has `query`.
+        // Real spec for youtube takes `action: search` with `query`, or `action: play` with `index: integer`.
         "h2_youtube" => {
-            if tool_name == "search_youtube" {
-                arg_as_lower(args, "query").is_some_and(|q| q.contains("lofi"))
-            } else {
-                arg_as_i64(args, "index").is_some()
+            if tool_name != "youtube" {
+                return false;
+            }
+            match arg_as_lower(args, "action").as_deref() {
+                Some("search") => arg_as_lower(args, "query").is_some_and(|q| q.contains("lofi")),
+                Some("play") => arg_as_i64(args, "index").is_some(),
+                _ => false,
             }
         }
         "h2_email" => arg_as_lower(args, "body").is_some_and(|b| b.contains("sick")),

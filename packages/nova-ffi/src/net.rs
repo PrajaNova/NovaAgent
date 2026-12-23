@@ -157,6 +157,8 @@ pub struct FfiHfCatalogEntry {
     pub last_modified: String,
     pub tags: Vec<String>,
     pub features: FfiHfModelFeatures,
+    pub tested: bool,
+    pub files: Vec<String>,
 }
 
 impl From<source_hf::hf_catalog::HfCatalogEntry> for FfiHfCatalogEntry {
@@ -172,8 +174,79 @@ impl From<source_hf::hf_catalog::HfCatalogEntry> for FfiHfCatalogEntry {
             last_modified: v.last_modified,
             tags: v.tags,
             features: v.features.into(),
+            tested: v.tested,
+            files: v.files,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiHfSort {
+    Trending,
+    Downloads,
+    Likes,
+    Updated,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiHfTag {
+    pub id: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiHfTagGroup {
+    pub kind: String,
+    pub tags: Vec<FfiHfTag>,
+}
+
+impl From<source_hf::hf_catalog::HfTagGroup> for FfiHfTagGroup {
+    fn from(g: source_hf::hf_catalog::HfTagGroup) -> Self {
+        Self {
+            kind: g.kind,
+            tags: g
+                .tags
+                .into_iter()
+                .map(|t| FfiHfTag {
+                    id: t.id,
+                    label: t.label,
+                })
+                .collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiHfSearchQuery {
+    pub text: String,
+    pub sort: FfiHfSort,
+    pub author: Option<String>,
+    pub pipeline_tag: Option<String>,
+    pub tags: Vec<String>,
+}
+
+impl From<FfiHfSearchQuery> for source_hf::hf_catalog::HfSearchQuery {
+    fn from(q: FfiHfSearchQuery) -> Self {
+        use source_hf::hf_catalog::HfSort;
+        Self {
+            text: q.text,
+            sort: match q.sort {
+                FfiHfSort::Trending => HfSort::Trending,
+                FfiHfSort::Downloads => HfSort::Downloads,
+                FfiHfSort::Likes => HfSort::Likes,
+                FfiHfSort::Updated => HfSort::Updated,
+            },
+            author: q.author,
+            pipeline_tag: q.pipeline_tag,
+            tags: q.tags,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiHfSearchPage {
+    pub entries: Vec<FfiHfCatalogEntry>,
+    pub next_cursor: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -256,14 +329,52 @@ impl NetClient {
             .map_err(Into::into)
     }
 
+    /// One page of a Hugging Face model search; `cursor` is the previous page's `next_cursor`.
+    pub fn hf_search(
+        &self,
+        query: FfiHfSearchQuery,
+        cursor: Option<String>,
+        hf_token: Option<String>,
+    ) -> Result<FfiHfSearchPage, FfiCatalogError> {
+        let page = self
+            .hf_catalog
+            .search(&query.into(), cursor.as_deref(), hf_token.as_deref())?;
+        Ok(FfiHfSearchPage {
+            entries: page.entries.into_iter().map(Into::into).collect(),
+            next_cursor: page.next_cursor,
+        })
+    }
+
+    /// The Hub's own filter list, grouped (tasks, libraries, licenses, languages, …).
+    pub fn hf_tag_groups(
+        &self,
+        hf_token: Option<String>,
+    ) -> Result<Vec<FfiHfTagGroup>, FfiCatalogError> {
+        Ok(self
+            .hf_catalog
+            .fetch_tag_groups(hf_token.as_deref())?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    pub fn hf_download_url(&self, repo_id: String, sha: String, file_name: String) -> String {
+        source_hf::hf_catalog::download_url(&repo_id, &sha, &file_name)
+    }
+
+    pub fn hf_quant_label(&self, file_name: String) -> Option<String> {
+        source_hf::hf_catalog::quant_label(&file_name)
+    }
+
     pub fn fetch_hf_file_info(
         &self,
         repo_id: String,
         sha: String,
         file_name: String,
+        hf_token: Option<String>,
     ) -> Result<FfiHfFileInfo, FfiCatalogError> {
         self.hf_catalog
-            .fetch_file_info(&repo_id, &sha, &file_name)
+            .fetch_file_info(&repo_id, &sha, &file_name, hf_token.as_deref())
             .map(Into::into)
             .map_err(Into::into)
     }
