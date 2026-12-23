@@ -2199,7 +2199,7 @@ mod tests {
         let listener = Arc::new(CollectListener::default());
         let mut cfg = test_config();
         cfg.skills = all_shipped_skills();
-        assert_eq!(cfg.skills.len(), 20);
+        assert_eq!(cfg.skills.len(), 21);
 
         brain.run_turn(
             1,
@@ -6102,7 +6102,7 @@ mod tests {
         assert!(line.starts_with(expected_prefix), "{line}");
         assert_eq!(
             line,
-            "turn=5 search_tools=\"screen brightness\" tools=search_tools,get_time callable=phone_settings rule=best_match ranked=phone_settings:4.29,read_screen:2.96,youtube:1.81,files:1.54 ratio=1.45"
+            "turn=5 search_tools=\"screen brightness\" tools=search_tools,get_time callable=phone_settings rule=best_match ranked=phone_settings:4.29,read_screen:2.96,youtube:1.84,files:1.57 ratio=1.45"
         );
     }
 }

@@ -728,10 +728,23 @@ fn normalize_model_call(mut call: ToolCall, input: &str, config: &TurnConfig) ->
         }
     }
     if call.tool == "schedule_task" {
-        if let Some(req) = schedule_without_when(input) {
-            call.args.insert("request".to_string(), req);
-            return call;
+        // A contact the user never said (taken from memory or made up) is dropped, so the rule asks.
+        if let Some(contact) = call.args.get("contact") {
+            if !contact.trim().is_empty() && !contact_in_input(contact, input) {
+                call.args.remove("contact");
+            }
         }
+        let timed_request = call
+            .args
+            .get("request")
+            .is_some_and(|r| !r.trim().is_empty())
+            && call.args.get("trigger").is_none_or(|t| t == "time");
+        if timed_request {
+            if let Some(req) = schedule_without_when(input) {
+                call.args.insert("request".to_string(), req);
+            }
+        }
+        return call;
     }
     call
 }

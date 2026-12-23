@@ -504,7 +504,7 @@ impl Core {
         nova_policy::decide_ask_me_tap(&tool_key, &saved_action_key).into()
     }
 
-    /// Checks the `schedule` tool's arguments; `error` is one short question for the user.
+    /// Checks the `schedule_task` tool's arguments; `error` is one short question for the user.
     pub fn rule_from_args(&self, args: HashMap<String, String>) -> RuleCheck {
         match nova_brain::rules::rule_from_args(&args.into_iter().collect()) {
             Ok(d) => RuleCheck {

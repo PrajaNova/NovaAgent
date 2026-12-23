@@ -55,7 +55,7 @@ fn days_ok(days: &str) -> bool {
             .all(|d| DAY_NAMES.contains(&d.trim().to_ascii_lowercase().as_str()))
 }
 
-/// Checks the `schedule` tool's arguments. The error is one short question the model passes on to the user.
+/// Checks the `schedule_task` tool's arguments. The error is one short question the model passes on to the user.
 pub fn rule_from_args(args: &BTreeMap<String, String>) -> Result<RuleDraft, String> {
     let mut d = RuleDraft {
         request: arg(args, "request"),
