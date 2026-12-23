@@ -463,8 +463,8 @@ fn matching_apps(query: &str, apps: &[AppSearchItem]) -> Vec<String> {
 
 /// When the top tool's BM25F score is at least this multiple of the second tool's,
 /// drop all other tool hits. Chosen as the lowest 0.1 above the max keep-both ratio
-/// (1.635 for "make the screen brighter" and "play music").
-const BEST_MATCH_RATIO: f64 = 1.7;
+/// (1.230 for "unread messages").
+const BEST_MATCH_RATIO: f64 = 1.3;
 
 /// Everyday words that also happen to be single-token tool names.
 /// They never trigger the stand-alone rule on their own, and yield when paired
@@ -1581,15 +1581,13 @@ mod tests {
         }
         println!("\nKeep-both set (exact):");
         for query in [
-            "make the screen brighter",
+            "unread messages",
             "send message",
-            "play music",
+            "open app",
             "whatsapp notifications",
             "reply",
-            "open app",
             "latest messages",
-            "unread messages",
-            "text mom",
+            "pause the song",
         ] {
             let q_tokens = unique_tokens(query);
             let (ranked, named_tools) = rank_entries(&q_tokens, &specs, &skills, None);
@@ -1684,6 +1682,9 @@ mod tests {
         for (q, expected) in [
             ("read unread notifications", "notifications"),
             ("torch", "phone_settings"),
+            ("screen brightness", "phone_settings"),
+            ("text mom", "message"),
+            ("play music", "media"),
         ] {
             let res = search(q, &specs, &skills, &[]);
             let tools: Vec<&str> = res
@@ -1700,17 +1701,15 @@ mod tests {
             );
         }
 
-        // Known miss and ambiguous keep-both queries return 2 tools, prefixing only the first line.
+        // Ambiguous keep-both queries return 2 tools, prefixing only the first line.
         for q in [
-            "make the screen brighter",
-            "send message",
-            "play music",
-            "whatsapp notifications",
             "reply",
+            "whatsapp notifications",
             "open app",
-            "latest messages",
+            "send message",
             "unread messages",
-            "text mom",
+            "latest messages",
+            "pause the song",
         ] {
             let res = search(q, &specs, &skills, &[]);
             let tools = tool_names(q);
