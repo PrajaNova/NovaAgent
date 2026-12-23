@@ -18,10 +18,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import uniffi.nova_ffi.FfiHfCatalogEntry
-import uniffi.nova_ffi.FfiHfParamRange
 import uniffi.nova_ffi.FfiHfSearchQuery
 import uniffi.nova_ffi.FfiHfSort
-import uniffi.nova_ffi.FfiHfTask
 import uniffi.nova_ffi.NetClient
 
 @Serializable
@@ -86,19 +84,13 @@ enum class HfSort(val label: String) {
     Updated("Recently updated"),
 }
 
-enum class HfTask(val label: String) {
-    Any("Any"),
-    TextGeneration("Text"),
-    ImageTextToText("Image + text"),
-}
+/** One tag of the Hub's own filter list. */
+@Serializable
+data class HfTag(val id: String, val label: String)
 
-enum class HfParamRange(val label: String) {
-    Any("Any"),
-    Under1B("<1B"),
-    B1To3("1–3B"),
-    B3To7("3–7B"),
-    Over7B("7B+"),
-}
+/** One group of the Hub's filter list: `pipeline_tag` (tasks), `library`, `license`, `language`, … */
+@Serializable
+data class HfTagGroup(val kind: String, val tags: List<HfTag>)
 
 /** A Hugging Face search, sent to the Rust `source-hf` search. */
 @Serializable
@@ -106,14 +98,24 @@ data class HfQuery(
     val text: String = "",
     val sort: HfSort = HfSort.Trending,
     val author: String? = null,
-    val task: HfTask = HfTask.Any,
-    val params: HfParamRange = HfParamRange.Any,
+    /** A `pipeline_tag` id from the Hub's filter list. */
+    val pipelineTag: String? = null,
+    /** Tag ids from the Hub's filter list; a model must have all of them. */
+    val tags: List<String> = emptyList(),
 ) {
     val isDefault: Boolean get() = normalized() == HfQuery()
 
-    /** Trimmed text and author, so "qwen " and "qwen" are one search. */
-    fun normalized(): HfQuery = copy(text = text.trim(), author = author?.trim()?.takeIf { it.isNotEmpty() })
+    /** Trimmed text and author and no repeated tags, so "qwen " and "qwen" are one search. */
+    fun normalized(): HfQuery = copy(
+        text = text.trim(),
+        author = author?.trim()?.takeIf { it.isNotEmpty() },
+        pipelineTag = pipelineTag?.takeIf { it.isNotBlank() },
+        tags = tags.filter { it.isNotBlank() }.distinct(),
+    )
 }
+
+@Serializable
+private data class HfTagsCache(val fetchedAtMs: Long, val groups: List<HfTagGroup>)
 
 @Serializable
 private data class HfCatalogCache(
@@ -147,11 +149,52 @@ class HfCatalogRepository(
     private val _state = MutableStateFlow(HfCatalogState())
     val state: StateFlow<HfCatalogState> = _state.asStateFlow()
 
+    private val _tagGroups = MutableStateFlow<List<HfTagGroup>>(emptyList())
+
+    /** The Hub's filter list for the filter drawer; empty until [ensureTags] has loaded it. */
+    val tagGroups: StateFlow<List<HfTagGroup>> = _tagGroups.asStateFlow()
+    private var tagsJob: Job? = null
+    private val tagsFile = File(cacheFile.parentFile, "${cacheFile.nameWithoutExtension}_tags.json")
+
+    /** File choices and looked-up sizes by repo, kept across searches. */
+    private val remembered = java.util.concurrent.ConcurrentHashMap<String, HfCatalogEntry>()
+
     private val cacheLock = Mutex()
     private var started = false
     private var searchJob: Job? = null
     private var moreJob: Job? = null
+    @Volatile
     private var cacheTimestampMs: Long = 0L
+
+    /** Loads the Hub's filter list (cached 24 h); a failed load is tried again on the next call. */
+    fun ensureTags() {
+        if (_tagGroups.value.isNotEmpty() || tagsJob?.isActive == true) return
+        tagsJob = scope.launch {
+            val cached = withContext(io) {
+                runCatching { json.decodeFromString<HfTagsCache>(tagsFile.readText()) }.getOrNull()
+            }
+            if (cached != null) _tagGroups.value = cached.groups
+            if (cached != null && clock() - cached.fetchedAtMs < CACHE_TTL_MS) return@launch
+            val fetched = try {
+                withContext(io) {
+                    net.hfTagGroups(token()).map { g -> HfTagGroup(g.kind, g.tags.map { HfTag(it.id, it.label) }) }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
+            if (!fetched.isNullOrEmpty()) {
+                _tagGroups.value = fetched
+                withContext(io) {
+                    runCatching {
+                        tagsFile.parentFile?.mkdirs()
+                        tagsFile.writeText(json.encodeToString(HfTagsCache(clock(), fetched)))
+                    }
+                }
+            }
+        }
+    }
 
     fun ensureLoaded() {
         if (started) return
@@ -173,11 +216,13 @@ class HfCatalogRepository(
         startSearch(_state.value.query, debounce = false)
     }
 
-    /** Searches for [query] 400 ms after the last call; the list empties until the new results arrive. */
+    /** Searches for [query] 400 ms after the last call; the list empties at once, so no old card is tapped. */
     fun search(query: HfQuery) {
         val q = query.normalized()
         if (q == _state.value.query) return
-        _state.update { it.copy(query = q) }
+        _state.update {
+            it.copy(query = q, entries = emptyList(), nextCursor = null, loading = true, loadingMore = false, error = null)
+        }
         startSearch(q, debounce = true)
     }
 
@@ -193,12 +238,14 @@ class HfCatalogRepository(
             val page = fetchPage(q, cursor = null)
             if (_state.value.query != q) return@launch
             if (page == null) {
-                _state.update { it.copy(loading = false, error = OFFLINE_ERROR) }
+                // No old cursor survives a failed first page, so Retry fetches this search again.
+                _state.update { if (it.query != q) it else it.copy(loading = false, nextCursor = null, error = OFFLINE_ERROR) }
                 return@launch
             }
             val (fetched, cursor) = page
             val previous = _state.value.entries.associateBy { it.id }
-            val merged = fetched.map { item -> keepChoice(previous[item.id], item) }
+            val merged = fetched.map { item -> keepChoice(previous[item.id] ?: remembered[item.id], item) }
+            merged.forEach { remembered[it.id] = it }
             _state.update {
                 if (it.query != q) return@update it
                 it.copy(entries = merged, nextCursor = cursor, loading = false, error = null)
@@ -222,8 +269,10 @@ class HfCatalogRepository(
                 if (cur.query != s.query || cur.nextCursor != cursor) return@update cur.copy(loadingMore = false)
                 if (page == null) return@update cur.copy(loadingMore = false, error = OFFLINE_ERROR)
                 val ids = cur.entries.mapTo(HashSet()) { it.id }
+                val added = page.first.filter { it.id !in ids }.map { keepChoice(remembered[it.id], it) }
+                added.forEach { remembered[it.id] = it }
                 cur.copy(
-                    entries = cur.entries + page.first.filter { it.id !in ids },
+                    entries = cur.entries + added,
                     nextCursor = page.second,
                     loadingMore = false,
                     error = null,
@@ -246,7 +295,7 @@ class HfCatalogRepository(
                             quantization = net.hfQuantLabel(fileName),
                             sizeBytes = null,
                             sha256 = null,
-                        )
+                        ).also { remembered[it.id] = it }
                     }
                 },
             )
@@ -283,6 +332,7 @@ class HfCatalogRepository(
             }
             current.copy(entries = next)
         }
+        if (applied) remembered[id] = updated
         if (applied && _state.value.query.isDefault) saveCache()
         return updated.takeIf { applied }
     }
@@ -354,18 +404,8 @@ private fun HfQuery.toFfi(): FfiHfSearchQuery = FfiHfSearchQuery(
         HfSort.Updated -> FfiHfSort.UPDATED
     },
     author = author,
-    task = when (task) {
-        HfTask.Any -> FfiHfTask.ANY
-        HfTask.TextGeneration -> FfiHfTask.TEXT_GENERATION
-        HfTask.ImageTextToText -> FfiHfTask.IMAGE_TEXT_TO_TEXT
-    },
-    params = when (params) {
-        HfParamRange.Any -> FfiHfParamRange.ANY
-        HfParamRange.Under1B -> FfiHfParamRange.UNDER1_B
-        HfParamRange.B1To3 -> FfiHfParamRange.B1_TO3
-        HfParamRange.B3To7 -> FfiHfParamRange.B3_TO7
-        HfParamRange.Over7B -> FfiHfParamRange.OVER7_B
-    },
+    pipelineTag = pipelineTag,
+    tags = tags,
 )
 
 private fun FfiHfCatalogEntry.toEntry(): HfCatalogEntry = HfCatalogEntry(

@@ -86,6 +86,17 @@ Sort: Trending ▾
 - Used for every request to `huggingface.co`: search, file info, size probe, download. A per-model token (custom link) wins over the global one. `hf_auth_headers` already sends it only when the host is `huggingface.co`; the search and tree calls get the same rule.
 - Gated repos are **listed** now (they were hidden), with a "Gated" badge. With no token, their button reads "Add HF token" and opens the token screen. With a token, they download like any other; a 401/403 shows "No access: accept the model's terms on huggingface.co".
 
+### Filters come from Hugging Face (owner, 2026-12-23)
+- The filter drawer has no fixed filter lists. Its groups come from the Hub's own list, `GET /api/models-tags-by-type` (tasks, libraries, other, licenses, languages, regions, deploy, datasets, and any group the Hub adds later), cached 24 h. Tasks are single choice (`pipeline_tag`); every other tag can be combined (`filter=` repeated; a model must have all). Big groups have their own search box and show 40 tags at a time.
+- Author is free text. The fixed Task, Size and Author choices and the Feature/Type groups are gone. "Fits my phone" and Status stay: they are about this phone, not Hugging Face.
+- Sort stays HF's fields: Trending, Most downloads, Most likes, Recently updated.
+- The llama.cpp architecture check is not a filter: it decides what can run, so it stays in the backend.
+
+### Review fixes (2026-12-23)
+- A new search empties the list at once (no old card can be tapped) and a failed first page leaves no old page cursor.
+- Automatic paging stops after 3 pages that added no visible row and shows "Load more".
+- The Load/Use error shows at the top of the list. A second tap on Load while it runs does nothing.
+
 ## Risks
 - Untested architectures may load but call tools badly, or give garbage on the S22 OpenCL GPU path (seen with Qwen3.5 before). The "untested" badge is the owner's accepted answer.
 - HF rate limits unauthenticated calls; the debounce and 50-per-page limit keep calls low.

@@ -179,6 +179,7 @@ object GlassIcons {
     )
     val Search: ImageVector = strokeIcon("M18,11 A7,7 0 1,1 4,11 A7,7 0 1,1 18,11 Z M16,16 L20.5,20.5")
     val ExpandMore: ImageVector = strokeIcon("M6,9 L12,15 L18,9")
+    val ExpandLess: ImageVector = strokeIcon("M6,15 L12,9 L18,15")
     val Key: ImageVector = strokeIcon("M12,12 A4,4 0 1,1 4,12 A4,4 0 1,1 12,12 Z M12,12 L21,12 M17,12 L17,15 M20,12 L20,14.5")
     val Calendar: ImageVector = strokeIcon(
         "M5,5 H19 A2,2 0 0,1 21,7 V19 A2,2 0 0,1 19,21 H5 A2,2 0 0,1 3,19 V7 A2,2 0 0,1 5,5 Z " +

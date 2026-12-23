@@ -59,10 +59,9 @@ import androidx.compose.ui.unit.dp
 import com.prajanova.agent.core.AddResult
 import com.prajanova.agent.core.HfCatalogEntry
 import com.prajanova.agent.core.HfCatalogRepository
-import com.prajanova.agent.core.HfParamRange
 import com.prajanova.agent.core.HfQuery
 import com.prajanova.agent.core.HfSort
-import com.prajanova.agent.core.HfTask
+import com.prajanova.agent.core.HfTagGroup
 import com.prajanova.agent.core.LlmModel
 import com.prajanova.agent.core.MarketplaceEntry
 import com.prajanova.agent.core.MemoryGate
@@ -91,20 +90,8 @@ import kotlinx.coroutines.sync.withPermit
 
 internal enum class MarketplaceTab { Models, Mcp }
 
-private enum class FeatureFilter(val label: String, val icon: ImageVector? = null) {
-    All("All"),
-    Text("Text", GlassIcons.Article),
-    Vision("Vision", GlassIcons.Visibility),
-    Reasoning("Reasoning", GlassIcons.Psychology),
-    Voice("Voice", GlassIcons.Mic),
-    Tools("Tools", GlassIcons.Build),
-}
-
-private enum class TypeFilter(val label: String) {
-    All("All"),
-    TextModel("Text model"),
-    VisionModel("Vision model"),
-}
+/** Pages loaded in a row without a visible new row before paging waits for "Load more". */
+private const val AUTO_PAGES_WITHOUT_ROWS = 3
 
 private enum class StatusFilter(val label: String) {
     All("All"),
@@ -130,18 +117,36 @@ private sealed interface MarketplaceRowAction {
     data class Voice(val row: VoiceModelRow) : MarketplaceRowAction
 }
 
-/** Everything the filter drawer sets. Task, size and author go to the Hugging Face search; the rest filter locally. */
+/** The filters that are about this phone, not Hugging Face: they filter the list locally. */
 private data class MarketFilters(
-    val feature: FeatureFilter = FeatureFilter.All,
-    val type: TypeFilter = TypeFilter.All,
     val status: StatusFilter = StatusFilter.All,
-    val task: HfTask = HfTask.Any,
-    val params: HfParamRange = HfParamRange.Any,
-    val author: String? = null,
     val fitsPhone: Boolean = true,
 )
 
-private val SuggestedAuthors = listOf("unsloth", "bartowski", "ggml-org")
+/** What the filter drawer edits: this phone's filters plus the Hugging Face part of the search. */
+private data class FilterDraft(
+    val local: MarketFilters = MarketFilters(),
+    val author: String? = null,
+    val pipelineTag: String? = null,
+    val tags: List<String> = emptyList(),
+)
+
+/** Heading for one group of the Hub's filter list; a group the Hub adds later shows its own name. */
+private fun tagGroupTitle(kind: String): String = when (kind) {
+    "pipeline_tag" -> "Tasks"
+    "library" -> "Libraries"
+    "other" -> "Other"
+    "license" -> "Licenses"
+    "language" -> "Languages"
+    "region" -> "Regions"
+    "deploy" -> "Deploy"
+    "dataset" -> "Datasets"
+    "bucket" -> "Buckets"
+    else -> kind.replace('_', ' ').replaceFirstChar { it.uppercase() }
+}
+
+/** Tags shown at once in a group; the group's own search box finds the rest. */
+private const val TAGS_SHOWN = 40
 
 /** Load button of a downloaded chat model. */
 private enum class LoadState { Load, Loading, Loaded }
@@ -200,10 +205,11 @@ internal fun MarketplaceScreen(
 
     var selectedTab by remember { mutableStateOf(MarketplaceTab.Models) }
     var filterOpen by remember { mutableStateOf(false) }
-    var filters by remember {
-        val q = hfCatalog.state.value.query
-        mutableStateOf(MarketFilters(task = q.task, params = q.params, author = q.author))
-    }
+    var filters by remember { mutableStateOf(MarketFilters()) }
+    val tagGroups by hfCatalog.tagGroups.collectAsState()
+    val loadingIds by phoneBrain.loadingIds.collectAsState()
+    val latestCatalog by rememberUpdatedState(catalogState)
+    var autoLoadsWithoutRows by remember { mutableStateOf(0) }
     var searchText by remember { mutableStateOf(hfCatalog.state.value.query.text) }
     var sortMenuOpen by remember { mutableStateOf(false) }
     var quantPickerFor by remember { mutableStateOf<HfCatalogEntry?>(null) }
@@ -215,11 +221,13 @@ internal fun MarketplaceScreen(
 
     LaunchedEffect(Unit) {
         hfCatalog.ensureLoaded()
+        hfCatalog.ensureTags()
     }
 
     val allItems = remember(
         rows,
         slot,
+        loadingIds,
         tokenSet,
         catalogState.query,
         catalogState.entries,
@@ -230,6 +238,7 @@ internal fun MarketplaceScreen(
         buildMarketplaceItems(
             chatRows = rows,
             slot = slot,
+            loadingIds = loadingIds,
             query = catalogState.query,
             tokenSet = tokenSet,
             curated = ModelMarketplace.all,
@@ -243,41 +252,40 @@ internal fun MarketplaceScreen(
 
     val filteredItems = remember(allItems, filters) {
         allItems.filter { item ->
-            val featureOk = when (filters.feature) {
-                FeatureFilter.All -> true
-                FeatureFilter.Text -> FeatureChip.Text in item.chips
-                FeatureFilter.Vision -> FeatureChip.Vision in item.chips
-                FeatureFilter.Reasoning -> FeatureChip.Reasoning in item.chips
-                FeatureFilter.Voice -> FeatureChip.Voice in item.chips
-                FeatureFilter.Tools -> FeatureChip.Tools in item.chips
-            }
-            val typeOk = when (filters.type) {
-                TypeFilter.All -> true
-                TypeFilter.TextModel -> !item.isVoice
-                TypeFilter.VisionModel -> FeatureChip.Vision in item.chips
-            }
             val statusOk = when (filters.status) {
                 StatusFilter.All -> true
                 StatusFilter.Downloaded -> item.installed
                 StatusFilter.Available -> !item.installed
             }
             val fitsOk = !filters.fitsPhone || item.hfId == null || !item.tooBig
-            featureOk && typeOk && statusOk && fitsOk
+            statusOk && fitsOk
         }
     }
 
     val currentFiltered by rememberUpdatedState(filteredItems)
 
-    // Next Hugging Face page: near the end of the list, or while filters leave too few rows to scroll.
+    // A new search or filter starts the automatic page count again.
+    LaunchedEffect(catalogState.query, filters) { autoLoadsWithoutRows = 0 }
+
+    // Next Hugging Face page near the end of the list. When filters hide whole pages, it stops after
+    // AUTO_PAGES_WITHOUT_ROWS pages that added no visible row and shows "Load more" instead of paging all of HF.
     LaunchedEffect(Unit) {
+        var lastShown = -1
         snapshotFlow {
-            val s = hfCatalog.state.value
+            val s = latestCatalog
             val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
             val total = listState.layoutInfo.totalItemsCount
             val hfShown = currentFiltered.count { it.hfId != null }
-            s.nextCursor != null && !s.loading && !s.loadingMore && s.error == null &&
-                (lastVisible >= total - 5 || hfShown < 10)
-        }.collect { wantMore -> if (wantMore) hfCatalog.loadMore() }
+            val ready = s.nextCursor != null && !s.loading && !s.loadingMore && s.error == null
+            Triple(ready && lastVisible >= total - 5, hfShown, s.entries.size)
+        }.collect { (nearEnd, hfShown, _) ->
+            if (hfShown > lastShown) autoLoadsWithoutRows = 0
+            lastShown = hfShown
+            if (nearEnd && autoLoadsWithoutRows < AUTO_PAGES_WITHOUT_ROWS) {
+                autoLoadsWithoutRows++
+                hfCatalog.loadMore()
+            }
+        }
     }
 
     // Lazily fetch file size & RAM info for visible Hugging Face rows (3 at a time).
@@ -408,6 +416,18 @@ internal fun MarketplaceScreen(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                             contentPadding = PaddingValues(bottom = 8.dp),
                         ) {
+                            // At the top, so a failed Load or Use is seen however long the list is.
+                            notice?.let { message ->
+                                item(key = "notice") {
+                                    Text(
+                                        text = message,
+                                        style = NovaType.bodySm,
+                                        color = NovaColors.destructive,
+                                        modifier = Modifier.padding(bottom = 4.dp),
+                                    )
+                                }
+                            }
+
                             items(filteredItems, key = { it.key }) { item ->
                                 MarketplaceItemCard(
                                     item = item,
@@ -508,17 +528,6 @@ internal fun MarketplaceScreen(
                                 )
                             }
 
-                            notice?.let { message ->
-                                item(key = "notice") {
-                                    Text(
-                                        text = message,
-                                        style = NovaType.bodySm,
-                                        color = NovaColors.destructive,
-                                        modifier = Modifier.padding(top = 4.dp),
-                                    )
-                                }
-                            }
-
                             if (catalogState.error != null && catalogState.entries.isEmpty()) {
                                 item(key = "catalog-error") {
                                     ModelRowCard {
@@ -574,7 +583,19 @@ internal fun MarketplaceScreen(
                                         modifier = Modifier.padding(vertical = 8.dp),
                                     )
                                 }
-                            } else if (filteredItems.isEmpty() && !catalogState.loading) {
+                            } else if (catalogState.nextCursor != null && autoLoadsWithoutRows >= AUTO_PAGES_WITHOUT_ROWS) {
+                                item(key = "catalog-load-more") {
+                                    NovaPillButton(
+                                        text = "Load more",
+                                        onClick = {
+                                            autoLoadsWithoutRows = 0
+                                            hfCatalog.loadMore()
+                                        },
+                                        style = NovaButtonStyle.Outlined,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+                            } else if (filteredItems.isEmpty() && !catalogState.loading && catalogState.nextCursor == null) {
                                 item(key = "catalog-empty") {
                                     Text(
                                         text = "No models found",
@@ -605,14 +626,16 @@ internal fun MarketplaceScreen(
 
         if (filterOpen) {
             BackHandler { filterOpen = false }
+            val q = catalogState.query
             FilterDrawerSheet(
-                initial = filters,
+                initial = FilterDraft(filters, q.author, q.pipelineTag, q.tags),
+                groups = tagGroups,
                 onDismiss = { filterOpen = false },
-                onApply = { f ->
-                    filters = f
+                onApply = { d ->
+                    filters = d.local
                     filterOpen = false
                     hfCatalog.search(
-                        hfCatalog.state.value.query.copy(task = f.task, params = f.params, author = f.author),
+                        hfCatalog.state.value.query.copy(author = d.author, pipelineTag = d.pipelineTag, tags = d.tags),
                     )
                 },
             )
@@ -887,7 +910,7 @@ private fun MarketplaceItemCard(
                 }
                 if (item.errorText != null) {
                     Text(
-                        text = if (item.errorText == "HTTP 401" || item.errorText == "HTTP 403") {
+                        text = if (item.errorText.startsWith("HTTP 401") || item.errorText.startsWith("HTTP 403")) {
                             "No access: accept the model's terms on huggingface.co"
                         } else {
                             item.errorText
@@ -995,14 +1018,12 @@ private fun DisabledTooBigDownloadButton() {
 
 @Composable
 private fun FilterDrawerSheet(
-    initial: MarketFilters,
+    initial: FilterDraft,
+    groups: List<HfTagGroup>,
     onDismiss: () -> Unit,
-    onApply: (MarketFilters) -> Unit,
+    onApply: (FilterDraft) -> Unit,
 ) {
     var draft by remember(initial) { mutableStateOf(initial) }
-    var otherAuthor by remember(initial) {
-        mutableStateOf(initial.author?.takeIf { it !in SuggestedAuthors }.orEmpty())
-    }
 
     Box(Modifier.fillMaxSize()) {
         Box(
@@ -1058,81 +1079,52 @@ private fun FilterDrawerSheet(
                 FilterGroup(
                     title = "Fits my phone",
                     options = listOf(true, false),
-                    selected = draft.fitsPhone,
+                    selected = draft.local.fitsPhone,
                     label = { if (it) "Only models that fit" else "Show all" },
                     icon = { null },
-                    onSelect = { draft = draft.copy(fitsPhone = it) },
-                )
-
-                FilterGroup(
-                    title = "Task",
-                    options = HfTask.entries,
-                    selected = draft.task,
-                    label = { it.label },
-                    icon = { null },
-                    onSelect = { draft = draft.copy(task = it) },
-                )
-
-                FilterGroup(
-                    title = "Size",
-                    options = HfParamRange.entries,
-                    selected = draft.params,
-                    label = { it.label },
-                    icon = { null },
-                    onSelect = { draft = draft.copy(params = it) },
-                )
-
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterGroup(
-                        title = "Author",
-                        options = listOf<String?>(null) + SuggestedAuthors,
-                        selected = draft.author?.takeIf { it in SuggestedAuthors },
-                        label = { it ?: "Any" },
-                        icon = { null },
-                        onSelect = {
-                            otherAuthor = ""
-                            draft = draft.copy(author = it)
-                        },
-                    )
-                    LlmInputField(
-                        label = "Other author",
-                        helper = "A Hugging Face user or organisation.",
-                        value = otherAuthor,
-                        placeholder = "e.g. mradermacher",
-                        keyboardType = KeyboardType.Text,
-                        onValueChange = {
-                            otherAuthor = it
-                            draft = draft.copy(author = it.trim().ifEmpty { null })
-                        },
-                    )
-                }
-
-                FilterGroup(
-                    title = "Supported features",
-                    options = FeatureFilter.entries,
-                    selected = draft.feature,
-                    label = { it.label },
-                    icon = { it.icon },
-                    onSelect = { draft = draft.copy(feature = it) },
-                )
-
-                FilterGroup(
-                    title = "Type",
-                    options = TypeFilter.entries,
-                    selected = draft.type,
-                    label = { it.label },
-                    icon = { null },
-                    onSelect = { draft = draft.copy(type = it) },
+                    onSelect = { draft = draft.copy(local = draft.local.copy(fitsPhone = it)) },
                 )
 
                 FilterGroup(
                     title = "Status",
                     options = StatusFilter.entries,
-                    selected = draft.status,
+                    selected = draft.local.status,
                     label = { it.label },
                     icon = { null },
-                    onSelect = { draft = draft.copy(status = it) },
+                    onSelect = { draft = draft.copy(local = draft.local.copy(status = it)) },
                 )
+
+                LlmInputField(
+                    label = "Author",
+                    helper = "A Hugging Face user or organisation.",
+                    value = draft.author.orEmpty(),
+                    placeholder = "e.g. unsloth",
+                    keyboardType = KeyboardType.Text,
+                    onValueChange = { draft = draft.copy(author = it.ifBlank { null }) },
+                )
+
+                if (groups.isEmpty()) {
+                    Text(
+                        text = "Loading Hugging Face filters…",
+                        style = NovaType.labelSm,
+                        color = NovaColors.onSurfaceVariant,
+                    )
+                }
+                groups.forEach { group ->
+                    val single = group.kind == "pipeline_tag"
+                    val selected = if (single) listOfNotNull(draft.pipelineTag) else draft.tags
+                    HfTagSection(
+                        group = group,
+                        selected = selected,
+                        onToggle = { id ->
+                            draft = if (single) {
+                                draft.copy(pipelineTag = if (draft.pipelineTag == id) null else id)
+                            } else {
+                                draft.copy(tags = if (id in draft.tags) draft.tags - id else draft.tags + id)
+                            }
+                        },
+                    )
+                }
             }
 
             Row(
@@ -1143,10 +1135,7 @@ private fun FilterDrawerSheet(
             ) {
                 NovaPillButton(
                     text = "Reset",
-                    onClick = {
-                        draft = MarketFilters()
-                        otherAuthor = ""
-                    },
+                    onClick = { draft = FilterDraft() },
                     style = NovaButtonStyle.Outlined,
                     modifier = Modifier.weight(1f),
                 )
@@ -1155,6 +1144,76 @@ private fun FilterDrawerSheet(
                     onClick = { onApply(draft) },
                     style = NovaButtonStyle.Primary,
                     modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+}
+
+/** One group of the Hub's filter list: tap the heading to open it; big groups get their own search box. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun HfTagSection(
+    group: HfTagGroup,
+    selected: List<String>,
+    onToggle: (String) -> Unit,
+) {
+    var open by remember(group.kind) { mutableStateOf(false) }
+    var find by remember(group.kind) { mutableStateOf("") }
+    val chosen = selected.count { id -> group.tags.any { it.id == id } }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 48.dp)
+                .clickable(role = Role.Button, onClick = { open = !open }),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = tagGroupTitle(group.kind) + if (chosen > 0) " ($chosen)" else "",
+                style = NovaType.labelLg,
+                color = if (chosen > 0) NovaColors.accent else NovaColors.onSurfaceVariant,
+            )
+            Icon(
+                if (open) GlassIcons.ExpandLess else GlassIcons.ExpandMore,
+                contentDescription = if (open) "Close ${tagGroupTitle(group.kind)}" else "Open ${tagGroupTitle(group.kind)}",
+                tint = NovaColors.onSurfaceVariant,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+        if (!open) return@Column
+        if (group.tags.size > TAGS_SHOWN) {
+            LlmInputField(
+                label = "Find",
+                helper = "${group.tags.size} on Hugging Face",
+                value = find,
+                placeholder = "Type to find",
+                keyboardType = KeyboardType.Text,
+                onValueChange = { find = it },
+            )
+        }
+        val needle = find.trim()
+        val shown = group.tags
+            .filter { needle.isEmpty() || it.label.contains(needle, true) || it.id.contains(needle, true) }
+            .sortedByDescending { it.id in selected }
+            .take(TAGS_SHOWN)
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            shown.forEach { tag ->
+                val on = tag.id in selected
+                Text(
+                    text = tag.label,
+                    style = NovaType.labelSm,
+                    color = if (on) NovaColors.onPrimary else NovaColors.onSurface,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(if (on) NovaColors.accent else NovaColors.surfaceContainerHigh)
+                        .selectable(selected = on, role = Role.Checkbox, onClick = { onToggle(tag.id) })
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
                 )
             }
         }
@@ -1228,6 +1287,7 @@ private fun <T> FilterGroup(
 private fun buildMarketplaceItems(
     chatRows: List<ModelRowUi>,
     slot: SlotState,
+    loadingIds: Set<String>,
     query: HfQuery,
     tokenSet: Boolean,
     curated: List<MarketplaceEntry>,
@@ -1247,9 +1307,15 @@ private fun buildMarketplaceItems(
 
     return buildList {
         // 1. Chat models the user has (built-ins + registry rows).
+        val hfUrls = hfEntries.mapTo(HashSet()) { it.downloadUrl }
         for (row in chatRows) {
+            // While searching, an own model shows when it matches the text or is one of the results.
+            if (searching && row.model.url !in hfUrls &&
+                (text.isEmpty() || !row.model.name.contains(text, ignoreCase = true))
+            ) {
+                continue
+            }
             seenUrls += row.model.url
-            if (searching && (text.isEmpty() || !row.model.name.contains(text, ignoreCase = true))) continue
             val matchedHf = hfByUrl[row.model.url]
             val matchedCurated = curatedByUrl[row.model.url]
             val description = row.model.summary
@@ -1294,6 +1360,7 @@ private fun buildMarketplaceItems(
                     } else {
                         when {
                             row.active && slot is SlotState.Ready -> LoadState.Loaded
+                            row.model.id in loadingIds -> LoadState.Loading
                             row.active && slot is SlotState.Loading -> LoadState.Loading
                             else -> LoadState.Load
                         }
