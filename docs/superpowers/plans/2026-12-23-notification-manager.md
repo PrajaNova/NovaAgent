@@ -159,3 +159,21 @@ Behaviour:
 - [ ] Update tests that assert found tools land in `tools`; add `found_tool_is_callable_not_listed`.
 - [ ] fmt/clippy/test; commit `Core: found tools are callable, the tool list never changes`.
 - [ ] Phone: same 4 requests; record `reused`, `prompt_tokens`, `prefill_ms` per round and total time, against the 34 s baseline.
+
+### Task 7: Fewer tools — merge related tools into action tools (owner: "keep as small a list as possible", calls delegated to Claude, 2026-12-23)
+
+39 → 22 tools. Each merged tool takes a required `action` enum and joins `ACTION_TOOLS`; every `tool.action` key keeps the policy class its old tool had (no rule change).
+
+| New tool | actions → old tool |
+|---|---|
+| `clock` | alarm → set_alarm, timer → set_timer, reminder → remind |
+| `calendar` | add → add_event, read → read_calendar |
+| `notes` | save → note, list → list_notes, delete → delete_note |
+| `files` | find → find_files, read → read_file, open → open_file, create → create_file, delete → delete_files |
+| `maps` | show → navigate, routes → compare_routes |
+| `web` | search → web_search, read_page → fetch_page |
+| `phone_settings` | flashlight → flashlight, brightness/volume → display_sound, toggle → toggle, open_page → open_settings, info → device_info |
+
+Kept as is: open_app, use_app, phone_call, message, send_email, media, forget, schedule_task, notifications, whatsapp, youtube, open_link, search_tools, get_time, skill_read.
+
+Touches: `tool_specs.rs`, `nova-policy` TOOL_TABLE/ACTION_TOOLS (+ tests), `search_tools.rs` KEYWORDS, `packages/skills/*/SKILL.md`, round-2 fixtures, Android tool classes/registry/TaskWorker/tests, docs/features. Done after Task 6 so its effect is measured on its own (round-2 gate + phone).
