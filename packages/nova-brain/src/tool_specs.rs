@@ -240,7 +240,7 @@ pub fn all_specs() -> Vec<ToolSpec> {
         ),
         spec(
             "open_link",
-            "Open a YouTube, WhatsApp or Maps link (a URL) the user gave.",
+            "Open a full URL the user gave or a skill built. To open an app, use open_app.",
             vec![str_p("url", "Full https link", true)],
             false,
             false,

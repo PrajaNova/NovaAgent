@@ -76,6 +76,7 @@ pub(super) fn parse_and_trace_call(
             }
             normalized
         })
+        .map(|c| merged_tools::accept_shapes(&c))
         .map(|c| merged_tools::normalize_when(&c, ctx.host_specs, &ctx.config.specs, ctx.now));
 
     if let Some(body) = call_body {

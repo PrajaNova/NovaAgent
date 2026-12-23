@@ -256,6 +256,72 @@ pub fn to_exec(call: &ToolCall) -> ToolCall {
     }
 }
 
+/// Turns the shapes small models often write into the merged call they mean, before validation:
+/// `phone_settings turn_on/turn_off` with `setting` flashlight or torch is `flashlight_on/off`,
+/// a `clock timer` with a `time` duration ("10" is minutes, "90s", "1h30m") gets `seconds`, and
+/// `files find/delete` takes `name` as `query`. An alias only fills a key the model left out.
+/// Keys the action does not use are dropped, so they can't fail validation. Calls that are not a
+/// known merged action come back unchanged.
+pub fn accept_shapes(call: &ToolCall) -> ToolCall {
+    let Some(route) = route_of(call) else {
+        return call.clone();
+    };
+    let mut route = route;
+    let mut args = call.args.clone();
+    let missing = |args: &HashMap<String, String>, key: &str| {
+        args.get(key).is_none_or(|v| v.trim().is_empty())
+    };
+    match (route.tool, route.action) {
+        ("phone_settings", "turn_on" | "turn_off") => {
+            let setting = args
+                .get("setting")
+                .map(|v| v.trim().to_ascii_lowercase())
+                .unwrap_or_default();
+            if matches!(setting.as_str(), "flashlight" | "torch") {
+                let action = if route.action == "turn_on" {
+                    "flashlight_on"
+                } else {
+                    "flashlight_off"
+                };
+                if let Some(r) = ROUTES
+                    .iter()
+                    .find(|r| r.tool == "phone_settings" && r.action == action)
+                {
+                    route = r;
+                    args.insert("action".to_string(), action.to_string());
+                }
+            }
+        }
+        ("clock", "timer") if missing(&args, "seconds") => {
+            if let Some(secs) = args.get("time").and_then(|t| timer_secs(t)) {
+                args.insert("seconds".to_string(), secs.to_string());
+            }
+        }
+        ("files", "find" | "delete") if missing(&args, "query") => {
+            if let Some(name) = args.get("name").filter(|v| !v.trim().is_empty()) {
+                args.insert("query".to_string(), name.clone());
+            }
+        }
+        _ => {}
+    }
+    args.retain(|k, _| k == "action" || route.args.iter().any(|(m, _)| m == k));
+    ToolCall {
+        tool: call.tool.clone(),
+        args,
+    }
+}
+
+/// A timer length from a `time` the model wrote: a bare number is minutes, else a duration
+/// ("10 minutes", "90s", "1h30m"). A time of day gives `None`.
+fn timer_secs(time: &str) -> Option<i64> {
+    let t = time.trim();
+    if !t.is_empty() && t.chars().all(|c| c.is_ascii_digit()) {
+        let mins: i64 = t.parse().ok()?;
+        return (mins > 0).then_some(mins).and_then(|m| m.checked_mul(60));
+    }
+    when_args::duration_secs(t)
+}
+
 /// Parses time words (`7am`, `tomorrow 9am`, `5 minutes`) the way the older tool's spec wants
 /// them and writes the result back into the merged call. Other calls use `model_specs`.
 pub fn normalize_when(
@@ -640,6 +706,149 @@ mod tests {
             call("nope", &[]),
         ] {
             assert_eq!(to_exec(&c), c);
+        }
+    }
+
+    fn shaped(tool: &str, pairs: &[(&str, &str)]) -> ToolCall {
+        to_exec(&accept_shapes(&call(tool, pairs)))
+    }
+
+    #[test]
+    fn turn_on_flashlight_setting_is_flashlight_on() {
+        for setting in ["flashlight", "torch", " Torch "] {
+            assert_eq!(
+                shaped(
+                    "phone_settings",
+                    &[("action", "turn_on"), ("setting", setting)]
+                ),
+                call("flashlight", &[("state", "on")]),
+                "{setting}"
+            );
+        }
+    }
+
+    #[test]
+    fn turn_off_torch_setting_is_flashlight_off() {
+        for setting in ["torch", "flashlight"] {
+            assert_eq!(
+                shaped(
+                    "phone_settings",
+                    &[("action", "turn_off"), ("setting", setting)]
+                ),
+                call("flashlight", &[("state", "off")]),
+                "{setting}"
+            );
+        }
+    }
+
+    #[test]
+    fn turn_on_other_settings_stays_a_toggle() {
+        assert_eq!(
+            shaped(
+                "phone_settings",
+                &[("action", "turn_on"), ("setting", "wifi")]
+            ),
+            call("toggle", &[("setting", "wifi"), ("on", "true")])
+        );
+    }
+
+    #[test]
+    fn timer_time_duration_is_seconds() {
+        for (time, secs) in [
+            ("10", "600"),
+            (" 5 ", "300"),
+            ("10 minutes", "600"),
+            ("90s", "90"),
+            ("1h30m", "5400"),
+            ("1 hour", "3600"),
+        ] {
+            assert_eq!(
+                shaped("clock", &[("action", "timer"), ("time", time)]),
+                call("set_timer", &[("seconds", secs)]),
+                "{time}"
+            );
+        }
+    }
+
+    #[test]
+    fn timer_time_of_day_stays_an_error() {
+        for time in ["7:30", "7am", "0"] {
+            assert_eq!(
+                shaped("clock", &[("action", "timer"), ("time", time)]),
+                call("set_timer", &[]),
+                "{time}"
+            );
+        }
+    }
+
+    #[test]
+    fn timer_seconds_given_wins_over_time() {
+        assert_eq!(
+            shaped(
+                "clock",
+                &[("action", "timer"), ("seconds", "120"), ("time", "10")]
+            ),
+            call("set_timer", &[("seconds", "120")])
+        );
+    }
+
+    #[test]
+    fn files_name_is_query_when_query_is_missing() {
+        assert_eq!(
+            shaped("files", &[("action", "find"), ("name", "resume")]),
+            call("find_files", &[("query", "resume")])
+        );
+        assert_eq!(
+            shaped(
+                "files",
+                &[("action", "find"), ("name", "cv"), ("query", "resume")]
+            ),
+            call("find_files", &[("query", "resume")])
+        );
+        assert_eq!(
+            shaped(
+                "files",
+                &[("action", "create"), ("name", "list"), ("format", "md")]
+            ),
+            call("create_file", &[("name", "list"), ("kind", "md")])
+        );
+    }
+
+    #[test]
+    fn extra_keys_do_not_fail_validation_of_a_complete_merged_call() {
+        let specs = crate::tool_specs::model_specs();
+        for c in [
+            call(
+                "phone_settings",
+                &[("action", "turn_on"), ("setting", "wifi"), ("level", "50")],
+            ),
+            call(
+                "files",
+                &[("action", "find"), ("query", "resume"), ("format", "docx")],
+            ),
+            call(
+                "clock",
+                &[("action", "alarm"), ("time", "07:00"), ("evil", "x")],
+            ),
+        ] {
+            let shaped = accept_shapes(&c);
+            assert_eq!(
+                crate::tool_registry::validate(&specs, &shaped),
+                None,
+                "{c:?}"
+            );
+            assert_eq!(to_exec(&shaped), to_exec(&c), "{c:?}");
+        }
+    }
+
+    #[test]
+    fn accept_shapes_leaves_unknown_actions_and_other_tools() {
+        for c in [
+            call("clock", &[("action", "snooze"), ("evil", "x")]),
+            call("whatsapp", &[("action", "send"), ("name", "x")]),
+            call("set_timer", &[("time", "10")]),
+        ] {
+            assert_eq!(accept_shapes(&c), c);
         }
     }
 

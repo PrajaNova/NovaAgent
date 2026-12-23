@@ -983,6 +983,52 @@ mod tests {
     }
 
     #[test]
+    fn small_model_call_shapes_reach_the_host_as_their_old_calls() {
+        let cases: Vec<(&str, String, ToolCall, bool)> = vec![
+            (
+                "turn on the torch",
+                tc(
+                    "phone_settings",
+                    r#"{"action":"turn_on","setting":"flashlight"}"#,
+                ),
+                call_of("flashlight", &[("state", "on")]),
+                false,
+            ),
+            (
+                "turn off the torch",
+                tc(
+                    "phone_settings",
+                    r#"{"action":"turn_off","setting":"torch"}"#,
+                ),
+                call_of("flashlight", &[("state", "off")]),
+                false,
+            ),
+            (
+                "turn on wifi",
+                tc("phone_settings", r#"{"action":"turn_on","setting":"wifi"}"#),
+                call_of("toggle", &[("setting", "wifi"), ("on", "true")]),
+                true,
+            ),
+            (
+                "set a timer for 10 minutes",
+                tc("clock", r#"{"action":"timer","time":"10"}"#),
+                call_of("set_timer", &[("seconds", "600")]),
+                false,
+            ),
+            (
+                "find my resume",
+                tc("files", r#"{"action":"find","name":"resume"}"#),
+                call_of("find_files", &[("query", "resume")]),
+                false,
+            ),
+        ];
+        for (input, merged, old, asks) in cases {
+            let (steps, _, _) = run_merged(input, std::slice::from_ref(&merged));
+            assert_eq!(steps, vec![(old.clone(), asks)], "{input}");
+        }
+    }
+
+    #[test]
     fn merged_read_taints_turn_so_later_harmless_action_asks() {
         let (steps, _, events) = run_merged(
             "find my resume and turn on the torch",
