@@ -101,7 +101,7 @@ Behaviour:
 - `reply` with blank `text` → `Unavailable(ToolTexts.askReplyText(title) = "What should I say to $title?")` (no card, nothing sent). With text → `Ready(replyDesc(n, text))` running `notices.reply` → `replied(n)` / `replyFailed(app)` (existing texts).
 
 - [ ] **Step 1: Failing tests** with a fake `NoticeBoard`: `summary_calls_core_with_recent`, `read_filters_by_person`, `reply_without_text_asks_and_does_not_send` (Unavailable with "What should I say to Mom?", fake `reply` never called), `reply_by_person_picks_newest_repliable`, `reply_cannot_reply` (id of a non-repliable Gmail notice → cantReply), `suggest_unknown_person_says_no_replyable`, `no_access_asks_for_permission`. (Core calls behind an injectable function, as `WhatsAppTool` injects its helpers.)
-- [ ] **Step 2:** `./gradlew :app:testDebugUnitTest --tests '*NotificationsToolTest*'` → FAIL. (If `cargo: command not found` exit 127, put `~/.cargo/bin` on PATH first.)
+- [ ] **Step 2:** `./gradlew :app:testDebugUnitTest --tests '*NotificationsToolTest*'` → FAIL. (If `cargo: command not found` exit 127, run with `PATH="$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin:$PATH"` from `apps/android`; `assembleDebug` also needs the Android SDK cmake `~/.avm/tools/android/37.2/sdk/cmake/3.22.1/bin` on PATH.)
 - [ ] **Step 3:** Implement as above.
 - [ ] **Step 4:** `./gradlew :app:testDebugUnitTest` → PASS; `./gradlew :app:assembleDebug` ok.
 - [ ] **Step 5:** Commit `Android: notifications tool replaces read/reply_notification and whatsapp unread`.
