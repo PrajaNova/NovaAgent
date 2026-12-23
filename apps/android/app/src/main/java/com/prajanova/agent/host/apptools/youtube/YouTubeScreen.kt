@@ -1,4 +1,10 @@
-package com.prajanova.agent.host.phone
+package com.prajanova.agent.host.apptools.youtube
+
+import com.prajanova.agent.host.phone.AppScreen
+import com.prajanova.agent.host.phone.ItemKind
+import com.prajanova.agent.host.phone.OutlineLine
+import com.prajanova.agent.host.phone.ScreenReader
+import com.prajanova.agent.host.phone.ScreenReading
 
 /** Cleans YouTube accessibility outlines into video cards and detects the watch-page player. */
 object YouTubeScreen : AppScreen {

@@ -1,4 +1,11 @@
-package com.prajanova.agent.host.phone
+package com.prajanova.agent.host.apptools.youtube
+
+import com.prajanova.agent.host.phone.AppScreens
+import com.prajanova.agent.host.phone.ItemKind
+import com.prajanova.agent.host.phone.ScreenNode
+import com.prajanova.agent.host.phone.ScreenReader
+import com.prajanova.agent.host.phone.ScreenReading
+import com.prajanova.agent.host.phone.ScreenRect
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
