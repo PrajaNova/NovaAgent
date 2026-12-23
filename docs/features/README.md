@@ -24,6 +24,7 @@ Goal: Gemma 4 E2B operating the apps on the phone.
 | 43 | [Reply stats in chat](43-reply-stats.md) | **built, phone-tested** | shows tokens, tok/s, and llama.cpp time under each on-device reply |
 | 44 | [A fast round after `search_tools`](44-fast-round-two.md) | **built, phone-tested** (fast mode off) | result-line fixes and `skill_read` scoping; callable modes failed held-out gate so `Shown` is kept |
 | 45 | [A shorter round after `search_tools`](45-short-round-two.md) | **built, phone-tested** | skill tools wait for `skill_read`, 2 tool hits, app names find `open_app`; torch round 2 1404 → 983 tokens |
+| 09 | [Scheduled tasks: times, named routines (was 08), conditions](09-scheduled-tasks.md) | **time tasks built**; routines and conditions planned | phone checks first: a night of Doze, a reboot |
 | 11 | [Action gate and untrusted tags](11-risk-gate-and-untrusted-tags.md) | partly built | before the loop is used for real |
 | 18 | [Hand back to the user](18-hand-back-to-user.md) | with 03 | logins, OTPs, payments |
 | 21 | [Tool-loop limits](21-tool-loop-limits.md) | one item, with 03 | end with an answer |
@@ -32,7 +33,6 @@ Goal: Gemma 4 E2B operating the apps on the phone.
 | 14 | [Check numbers and names](14-answer-evidence-sources.md) | small | fewer wrong answers |
 | 10 | ["What did I miss?"](10-notification-triage.md) | partly built | reading and replying work |
 | 12 | [Correct a running task](12-steer-a-running-task.md) | after 03 | long tasks only |
-| 08 | [Named routines](08-route-replay-macros.md) | after 17 | "bedtime" |
 | 26 | [Widgets made by Claude](26-widgets-made-by-claude.md) | replaced | now a separate app, not part of Draco |
 
 ## Done
@@ -42,7 +42,6 @@ Goal: Gemma 4 E2B operating the apps on the phone.
 | 01 | [LiteRT-LM native tool calling](01-litertlm-native-tool-calling.md) | |
 | 02 | [Model memory requirements](02-model-memory-requirements.md) | |
 | 07 | Memory: facts from the user's own words (`fact_finder.rs`, `nova-store` memory, `ChatMemory.kt`, Settings > Memory); doc removed 2026-12-23, in git history | long everyday use; prompt reuse once facts pass 1,500 characters |
-| 09 | [Scheduled tasks](09-scheduled-and-triggered-tasks.md) (times only) | an overnight run, a reboot |
 | 22 | [Create files](22-create-files.md) | `create_file` |
 | 23 | [Tool review vs AnythingLLM Mobile](23-tool-review-vs-anythingllm-mobile.md) | `fetch_page` |
 | 25 | Attach photos, files and scans | Scan paper (camera), real paper and handwriting, scans of several pages |
@@ -58,6 +57,6 @@ Numbers are not reused; the old docs are in git history.
 - 20 Model browser and fit badge: the plan is E2B, and adding by link works.
 - 06 Capability groups (2026-12-23): replaced by `search_tools` (owner decision: no router); the prompt starts with 6 core tools and a search adds at most 2.
 
-Merged (2026-12-23): 04 Skills as text files and 05 App knowledge files are now part of 34.
+Merged (2026-12-23): 04 Skills as text files and 05 App knowledge files are now part of 34; 08 Named routines is part of 09.
 
 Rules for every feature: tools stay one file each (`agent/tools/`), outward actions keep their confirm card, text from outside the phone is untrusted, and each change is built test-first and checked on the phone with real, variable requests (not fixed prompts).

@@ -15,14 +15,14 @@ We already cover 8 of their 14. We should not copy their tools; we should add th
 | `getLocation` (not read) | none | **Skip.** Owner rule: no location permission. |
 | `getCurrentTime` (not read) | `now` is passed to every tool | Check the system prompt in `Prompts.kt` states date and time, so no tool is needed. |
 | `summarize` (not read) | skill `summarize_content` | Covered. |
-| `createScheduledJob` (not read) | none | Feature [09](09-scheduled-and-triggered-tasks.md). |
+| `createScheduledJob` (not read) | none | Feature [09](09-scheduled-tasks.md). |
 | `createTextFile`, `createPdfFile`, `createDocxFile`, `createPptxPresentation` (not read) | `create_file` | **Built 2026-12-16** (Feature [22](22-create-files.md)): `create_file(name, kind: txt\|md\|pdf, content)` into `Documents/NovaAgent/`. docx/pptx still skipped (library cost). |
 | `draftEmail` (not read) | `send_email` | Covered (opens mail app, owner taps send). |
 | `draftText` (not read) | `message` | Covered. |
 | `calendarEventCreation` (not read) | `add_event` | Covered. |
 | `calendarEventReading` (not read) | `read_calendar` | **Built 2026-12-16, phone-verified.** `read_calendar(today\|tomorrow\|week)`. Needs `READ_CALENDAR`. Output capped at 20 and tagged untrusted (event titles come from other people). Makes "what's on today" and the morning briefing real. |
 | `setReminder` (not read) | `remind` | Covered. Theirs is added on Android only. |
-| `openInApp` (read): enum action (navigate, find_place, play_music, call, watch_video, open_app) + query; shows a card the user taps; model cannot supply a URL; checks the target app exists; returns early in unattended runs | `navigate`, `media`, `open_link`, `open_app`, `call` | Ours is the same idea split into several tools. Keep ours. **Take two things:** the app-exists check before showing a card (we have `resolves` in `intentStep`, so already done), and "hidden from scheduled runs" for [09](09-scheduled-and-triggered-tasks.md). |
+| `openInApp` (read): enum action (navigate, find_place, play_music, call, watch_video, open_app) + query; shows a card the user taps; model cannot supply a URL; checks the target app exists; returns early in unattended runs | `navigate`, `media`, `open_link`, `open_app`, `call` | Ours is the same idea split into several tools. Keep ours. **Take two things:** the app-exists check before showing a card (we have `resolves` in `intentStep`, so already done), and "hidden from scheduled runs" for [09](09-scheduled-tasks.md). |
 
 ## Our tools they do not have
 Notes (4), file find/read/open/delete, device info, toggles, notification read/reply, the 5 accessibility screen tools, alarm, timer, flashlight, settings, skill_read. Their app is a chat agent; ours operates the phone.

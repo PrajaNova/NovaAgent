@@ -126,7 +126,7 @@ NovaAgent never runs an HTTP server on the phone (consistent with Feature 28; An
     adb exec-out run-as com.prajanova.agent cat databases/traces.db > /tmp/traces.db
     python3 scripts/trace-viewer.py /tmp/traces.db
     ```
-- Useful when you want zero external installs (no Phoenix/Docker) and direct views of `nova-policy` decisions, `ScreenReader` output, and `BenchmarkInfo` tok/s. Doubles as the eval/export corpus for Feature 08 (named routines) and FunctionGemma fine-tuning.
+- Useful when you want zero external installs (no Phoenix/Docker) and direct views of `nova-policy` decisions, `ScreenReader` output, and `BenchmarkInfo` tok/s. Doubles as the eval/export corpus for feature 09 (named routines) and FunctionGemma fine-tuning.
 
 ### 3. On the phone (away from your Mac)
 - **Settings → Diagnostics → Run Inspector:** Compose screen reading `traces.db` via `nova-ffi`. Lists recent traces (status badge, source, model, total ms, token count); tapping opens the nested span tree with expandable input/output/metrics JSON and a **Share / Export JSON** button.

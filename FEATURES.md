@@ -29,7 +29,7 @@ What the app does today, what is only a screen so far, and what comes next. Desi
 | People | Prepare a text message or an email, which you then send yourself | Yes |
 | People | Reply to a notification | Yes |
 | Time | Alarms, timers, reminders; add and read calendar events | |
-| Time | [Scheduled tasks](docs/features/09-scheduled-and-triggered-tasks.md) at set times | Yes |
+| Time | [Scheduled tasks](docs/features/09-scheduled-tasks.md) at set times | Yes |
 | Notes | Save and list notes | |
 | Notes | Delete a note; forget a remembered fact | Yes |
 | Files | Find, open, read and [create files](docs/features/22-create-files.md) | |
@@ -61,4 +61,4 @@ These screens exist so the design can be checked. They don't do their job yet.
 2. [Run records](docs/features/17-run-records-and-replay-viewer.md) that show why a task failed
 3. [Moving memory between phones](docs/features/24-memory-transfer-and-mac-refine.md)
 4. [Checking numbers and names](docs/features/14-answer-evidence-sources.md) in answers
-5. ["What did I miss?"](docs/features/10-notification-triage.md), [correcting a running task](docs/features/12-steer-a-running-task.md) and [named routines](docs/features/08-route-replay-macros.md)
+5. ["What did I miss?"](docs/features/10-notification-triage.md), [correcting a running task](docs/features/12-steer-a-running-task.md) and [named routines](docs/features/09-scheduled-tasks.md)
