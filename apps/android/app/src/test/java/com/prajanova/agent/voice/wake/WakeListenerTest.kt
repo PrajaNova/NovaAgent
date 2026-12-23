@@ -28,16 +28,21 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class WakeListenerTest {
 
-    private class FakeVad(private val speech: Boolean = false) : VadEngine {
+    private class FakeVad(private val speech: Boolean = false) : VadEngine, AutoCloseable {
+        var resets = 0
+        var closes = 0
         override fun accept(samples: FloatArray): Boolean = speech
-        override fun reset() = Unit
+        override fun reset() { resets++ }
+        override fun close() { closes++ }
     }
 
     private class FakeKws(private val hitOnCall: Int = -1) : KeywordEngine {
         var calls = 0
+        var resets = 0
+        var closes = 0
         override fun accept(samples: FloatArray): Boolean = calls++ == hitOnCall
-        override fun reset() = Unit
-        override fun close() = Unit
+        override fun reset() { resets++ }
+        override fun close() { closes++ }
     }
 
     private class ControlledMic(
@@ -443,5 +448,105 @@ class WakeListenerTest {
 
         listener.stop()
         runCurrent()
+    }
+
+    @Test
+    fun gateCreatedOncePerStartAndClosedOnStop() = runTest {
+        val owner = MicOwner()
+        val pause = MutableSharedFlow<PauseReason?>(extraBufferCapacity = 4)
+        var gateCreates = 0
+        val vad = FakeVad(speech = false)
+        val kws = FakeKws()
+        val listener = WakeListener(
+            scope = backgroundScope,
+            micFactory = { ControlledMic() },
+            gateFactory = {
+                gateCreates++
+                WakeGate(vad = vad, kws = kws, minRms = 0f)
+            },
+            pauseSignals = pause,
+            onWake = {},
+            idleUnload = {},
+            clockMs = { testScheduler.currentTime },
+            micOwner = owner,
+            playBeep = {},
+            log = { _, _ -> },
+        )
+
+        listener.start()
+        runCurrent()
+        assertEquals(WakeState.Waiting, listener.state.value)
+        assertEquals(1, gateCreates)
+        assertEquals(0, vad.closes)
+        assertEquals(0, kws.closes)
+
+        repeat(2) {
+            pause.emit(PauseReason.Call)
+            runCurrent()
+            assertEquals(WakeState.Paused, listener.state.value)
+            pause.emit(null)
+            runCurrent()
+            assertEquals(WakeState.Waiting, listener.state.value)
+        }
+
+        assertEquals(1, gateCreates)
+        assertEquals(2, vad.resets)
+        assertEquals(2, kws.resets)
+        assertEquals(0, vad.closes)
+        assertEquals(0, kws.closes)
+
+        listener.stop()
+        runCurrent()
+        assertEquals(WakeState.Off, listener.state.value)
+        assertEquals(1, gateCreates)
+        assertEquals(1, vad.closes)
+        assertEquals(1, kws.closes)
+    }
+
+    @Test
+    fun unexpectedErrorPausesAndRetries() = runTest {
+        val owner = MicOwner()
+        var gateCreates = 0
+        val vad = FakeVad(speech = false)
+        val kws = FakeKws()
+        val logged = mutableListOf<Throwable?>()
+        val listener = WakeListener(
+            scope = backgroundScope,
+            micFactory = { ControlledMic() },
+            gateFactory = {
+                gateCreates++
+                if (gateCreates == 1) throw IllegalArgumentException("bad gate")
+                WakeGate(vad = vad, kws = kws, minRms = 0f)
+            },
+            pauseSignals = emptyFlow(),
+            onWake = {},
+            idleUnload = {},
+            clockMs = { testScheduler.currentTime },
+            micOwner = owner,
+            playBeep = {},
+            log = { _, err -> logged += err },
+        )
+
+        listener.start()
+        runCurrent()
+        assertEquals(WakeState.Paused, listener.state.value)
+        assertEquals(1, gateCreates)
+        assertEquals(1, logged.size)
+        assertTrue(logged[0] is IllegalArgumentException)
+
+        advanceTimeBy(WakeListener.MAX_BACKOFF_MS - 1L)
+        runCurrent()
+        assertEquals(WakeState.Paused, listener.state.value)
+        assertEquals(1, gateCreates)
+
+        advanceTimeBy(1L)
+        runCurrent()
+        assertEquals(WakeState.Waiting, listener.state.value)
+        assertEquals(2, gateCreates)
+
+        listener.stop()
+        runCurrent()
+        assertEquals(1, vad.closes)
+        assertEquals(1, kws.closes)
     }
 }

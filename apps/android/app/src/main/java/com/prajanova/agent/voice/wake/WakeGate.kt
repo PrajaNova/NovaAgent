@@ -24,7 +24,7 @@ class WakeGate(
     private val minRms: Float = 0.004f,
     private val floorAdapt: Float = 0.02f,
     private val hangoverFrames: Int = 10,
-) {
+) : AutoCloseable {
     init {
         require(frameSamples > 0) { "frameSamples must be positive" }
         require(sampleRate > 0) { "sampleRate must be positive" }
@@ -104,6 +104,25 @@ class WakeGate(
             preRoll.removeFirst()
         }
         preRoll.addLast(frame)
+    }
+
+    fun reset() {
+        resetState()
+    }
+
+    override fun close() {
+        var first: Throwable? = null
+        try {
+            kws.close()
+        } catch (t: Throwable) {
+            first = t
+        }
+        try {
+            (vad as? AutoCloseable)?.close()
+        } catch (t: Throwable) {
+            if (first == null) first = t
+        }
+        if (first != null) throw first
     }
 
     private fun resetState() {

@@ -2,12 +2,14 @@ package com.prajanova.agent.voice.wake
 
 import android.media.AudioManager
 import android.media.ToneGenerator
+import android.util.Log
 import com.prajanova.agent.voice.audio.MicException
 import com.prajanova.agent.voice.audio.MicOwner
 import com.prajanova.agent.voice.audio.MicStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -21,6 +23,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class WakeState { Off, Waiting, Paused }
 
@@ -41,6 +44,7 @@ class WakeListener(
     private val clockMs: () -> Long = { System.nanoTime() / 1_000_000 },
     private val micOwner: MicOwner = MicOwner.shared,
     private val playBeep: () -> Unit = ::playDefaultBeep,
+    private val log: (String, Throwable?) -> Unit = { msg, err -> Log.w(TAG, msg, err) },
 ) {
     private class WakeHit : CancellationException("wake hit")
 
@@ -59,6 +63,16 @@ class WakeListener(
         runJob = scope.launch {
             val timerScope = this
             var wakeJob: Job? = null
+            var gate: WakeGate? = null
+            val obtainGate: () -> WakeGate = {
+                val existing = gate
+                if (existing == null) {
+                    gateFactory().also { gate = it }
+                } else {
+                    existing.reset()
+                    existing
+                }
+            }
 
             try {
                 effectivePause().collect { reason ->
@@ -71,14 +85,22 @@ class WakeListener(
                         }
                         _state.value = WakeState.Paused
                     } else if (wakeJob?.isActive != true) {
-                        wakeJob = launch { runWakeLoop(timerScope) }
+                        wakeJob = launch { runWakeLoop(timerScope, obtainGate) }
                     }
                 }
             } finally {
-                wakeJob?.cancel()
-                wakeJob = null
-                cancelIdleTimer()
-                _state.value = WakeState.Off
+                withContext(NonCancellable) {
+                    wakeJob?.cancelAndJoin()
+                    wakeJob = null
+                    cancelIdleTimer()
+                    try {
+                        gate?.close()
+                    } catch (t: Throwable) {
+                        log("Failed to close wake gate", t)
+                    }
+                    gate = null
+                    _state.value = WakeState.Off
+                }
             }
         }
     }
@@ -103,7 +125,7 @@ class WakeListener(
         }
     }.distinctUntilChanged()
 
-    private suspend fun runWakeLoop(timerScope: CoroutineScope) {
+    private suspend fun runWakeLoop(timerScope: CoroutineScope, obtainGate: () -> WakeGate) {
         while (currentCoroutineContext().isActive) {
             if (!micOwner.tryClaimWake()) {
                 cancelIdleTimer()
@@ -115,8 +137,8 @@ class WakeListener(
             var woke = false
             var retryDelayMs = 0L
             try {
+                val gate = obtainGate()
                 val mic = micFactory()
-                val gate = gateFactory()
                 _state.value = WakeState.Waiting
                 startIdleTimer(timerScope)
                 var goodAudioStartMs = -1L
@@ -148,6 +170,11 @@ class WakeListener(
                 } else {
                     MAX_BACKOFF_MS
                 }
+            } catch (e: Exception) {
+                log("Unexpected wake listener error", e)
+                cancelIdleTimer()
+                _state.value = WakeState.Paused
+                retryDelayMs = MAX_BACKOFF_MS
             } finally {
                 micOwner.releaseWake()
             }
@@ -187,6 +214,7 @@ class WakeListener(
     }
 
     companion object {
+        const val TAG = "NovaWake"
         const val IDLE_UNLOAD_MS = 60_000L
         const val INITIAL_BACKOFF_MS = 2_000L
         const val MAX_BACKOFF_MS = 60_000L
