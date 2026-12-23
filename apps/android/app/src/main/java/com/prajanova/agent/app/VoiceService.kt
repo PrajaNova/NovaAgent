@@ -21,6 +21,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.prajanova.agent.BuildConfig
 import com.prajanova.agent.R
+import com.prajanova.agent.core.AgentEngine
 import com.prajanova.agent.platform.accessibility.NovaAccessibilityService
 import com.prajanova.agent.voice.audio.MicCapture
 import com.prajanova.agent.voice.audio.MicOwner
@@ -212,6 +213,11 @@ class VoiceService : Service() {
                         ),
                     )
                 }
+            } else {
+                null
+            },
+            timingLog = if (BuildConfig.DEBUG) {
+                { msg -> Log.d(AgentEngine.TIMING_LOG_TAG, msg) }
             } else {
                 null
             },

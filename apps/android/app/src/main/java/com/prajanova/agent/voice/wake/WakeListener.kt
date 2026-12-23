@@ -2,6 +2,7 @@ package com.prajanova.agent.voice.wake
 
 import android.media.AudioManager
 import android.media.ToneGenerator
+import android.os.Process
 import android.util.Log
 import com.prajanova.agent.voice.audio.MicException
 import com.prajanova.agent.voice.audio.MicOwner
@@ -46,6 +47,8 @@ class WakeListener(
     private val playBeep: () -> Unit = ::playDefaultBeep,
     private val log: (String, Throwable?) -> Unit = { msg, err -> Log.w(TAG, msg, err) },
     private val statsLog: ((WakeStats) -> Unit)? = null,
+    private val cpuMs: () -> Long = Process::getElapsedCpuTime,
+    private val timingLog: ((String) -> Unit)? = null,
 ) {
     private class WakeHit : CancellationException("wake hit")
 
@@ -57,6 +60,12 @@ class WakeListener(
     private var idleUnloaded = false
     private var backoffMs = 0L
 
+    private class MinuteAccumulator {
+        val stats = WakeStats()
+        var hits = 0L
+        var cpuMs = 0L
+    }
+
     fun start() {
         if (runJob?.isActive == true) return
         backoffMs = 0L
@@ -65,6 +74,7 @@ class WakeListener(
             val timerScope = this
             var wakeJob: Job? = null
             var gate: WakeGate? = null
+            val minute = MinuteAccumulator()
             val obtainGate: () -> WakeGate = {
                 val existing = gate
                 if (existing == null) {
@@ -86,7 +96,7 @@ class WakeListener(
                         }
                         _state.value = WakeState.Paused
                     } else if (wakeJob?.isActive != true) {
-                        wakeJob = launch { runWakeLoop(timerScope, obtainGate) }
+                        wakeJob = launch { runWakeLoop(timerScope, obtainGate, minute) }
                     }
                 }
             } finally {
@@ -126,7 +136,11 @@ class WakeListener(
         }
     }.distinctUntilChanged()
 
-    private suspend fun runWakeLoop(timerScope: CoroutineScope, obtainGate: () -> WakeGate) {
+    private suspend fun runWakeLoop(
+        timerScope: CoroutineScope,
+        obtainGate: () -> WakeGate,
+        minute: MinuteAccumulator,
+    ) {
         while (currentCoroutineContext().isActive) {
             if (!micOwner.tryClaimWake()) {
                 cancelIdleTimer()
@@ -137,10 +151,14 @@ class WakeListener(
 
             var woke = false
             var retryDelayMs = 0L
+            var segmentCpuStartMs = -1L
             try {
                 val gate = obtainGate()
                 val mic = micFactory()
                 _state.value = WakeState.Waiting
+                if (timingLog != null) {
+                    segmentCpuStartMs = cpuMs()
+                }
                 startIdleTimer(timerScope)
                 var goodAudioStartMs = -1L
                 var framesSinceStats = 0
@@ -153,16 +171,41 @@ class WakeListener(
                         } else if (backoffMs > 0L && now - goodAudioStartMs >= GOOD_AUDIO_RESET_MS) {
                             backoffMs = 0L
                         }
-                        if (gate.accept(frame)) {
+                        val isHit = gate.accept(frame)
+                        if (_state.value == WakeState.Waiting && (statsLog != null || timingLog != null)) {
+                            framesSinceStats++
+                            if (isHit) minute.hits++
+                            val emitStats = statsLog != null && framesSinceStats >= STATS_INTERVAL_FRAMES
+                            val emitMinute = timingLog != null &&
+                                (minute.stats.frames + gate.stats.frames) >= STATS_MINUTE_FRAMES
+                            if (emitStats || emitMinute || (isHit && timingLog != null)) {
+                                val snap = gate.stats.snapshotAndReset()
+                                framesSinceStats = 0
+                                if (emitStats) {
+                                    statsLog(snap)
+                                }
+                                if (timingLog != null) {
+                                    minute.stats.frames += snap.frames
+                                    minute.stats.vadFrames += snap.vadFrames
+                                    minute.stats.kwsFrames += snap.kwsFrames
+                                    if (minute.stats.frames >= STATS_MINUTE_FRAMES) {
+                                        val nowCpu = cpuMs()
+                                        val deltaCpu = minute.cpuMs + (nowCpu - segmentCpuStartMs)
+                                        timingLog(
+                                            "wake frames=${minute.stats.frames} vad=${minute.stats.vadFrames} " +
+                                                "kws=${minute.stats.kwsFrames} hits=${minute.hits} cpuMs=$deltaCpu",
+                                        )
+                                        minute.stats.snapshotAndReset()
+                                        minute.hits = 0L
+                                        minute.cpuMs = 0L
+                                        segmentCpuStartMs = nowCpu
+                                    }
+                                }
+                            }
+                        }
+                        if (isHit) {
                             woke = true
                             throw WakeHit()
-                        }
-                        if (statsLog != null && _state.value == WakeState.Waiting) {
-                            framesSinceStats++
-                            if (framesSinceStats >= STATS_INTERVAL_FRAMES) {
-                                framesSinceStats = 0
-                                statsLog(gate.stats.snapshotAndReset())
-                            }
                         }
                     }
                 } catch (_: WakeHit) {
@@ -185,6 +228,9 @@ class WakeListener(
                 _state.value = WakeState.Paused
                 retryDelayMs = MAX_BACKOFF_MS
             } finally {
+                if (segmentCpuStartMs >= 0L) {
+                    minute.cpuMs += cpuMs() - segmentCpuStartMs
+                }
                 micOwner.releaseWake()
             }
 
@@ -228,6 +274,7 @@ class WakeListener(
         const val INITIAL_BACKOFF_MS = 2_000L
         const val MAX_BACKOFF_MS = 60_000L
         const val GOOD_AUDIO_RESET_MS = 30_000L
+        internal const val STATS_MINUTE_FRAMES = 1_875L // 60 s at 32 ms per 512-sample frame
         private const val HIT_RESUME_DELAY_MS = 500L
         private const val STATS_INTERVAL_FRAMES = 63 // ~2 s at 32 ms per 512-sample frame
         private const val BEEP_VOLUME = 60

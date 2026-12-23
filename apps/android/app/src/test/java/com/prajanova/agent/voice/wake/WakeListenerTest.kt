@@ -550,4 +550,111 @@ class WakeListenerTest {
         assertEquals(1, vad.closes)
         assertEquals(1, kws.closes)
     }
+
+    @Test
+    fun timingLogsOneLinePerMinuteWithDeltas() = runTest {
+        val owner = MicOwner()
+        var cpu = 100L
+        val timingLines = mutableListOf<String>()
+        val statsSnapshots = mutableListOf<WakeStats>()
+        val speechFrame = FloatArray(512) { 0.5f }
+        val loudFrame = FloatArray(512) { 0.2f }
+        val quietFrame = FloatArray(512)
+        val vad = object : VadEngine {
+            override fun accept(samples: FloatArray): Boolean = samples === speechFrame
+            override fun reset() {}
+        }
+        // Hit on the 10th KWS call (the last of the 10 pre-roll frames at onset).
+        val kws = FakeKws(hitOnCall = 9)
+        var emitted = 0
+        val listener = WakeListener(
+            scope = backgroundScope,
+            micFactory = {
+                ControlledMic(
+                    body = {
+                        while (emitted < WakeListener.STATS_MINUTE_FRAMES * 2) {
+                            val idx = emitted++
+                            val frame = when {
+                                idx in 0 until 100 -> loudFrame
+                                idx == 100 -> speechFrame
+                                idx in 1_885 until 1_890 -> loudFrame
+                                else -> quietFrame
+                            }
+                            if (idx == 1_874) cpu = 142L
+                            if (idx == 3_749) cpu = 157L
+                            emit(frame)
+                        }
+                        awaitCancellation()
+                    },
+                )
+            },
+            gateFactory = { WakeGate(vad = vad, kws = kws, minRms = 0.05f, floorAdapt = 0f) },
+            pauseSignals = emptyFlow(),
+            onWake = {},
+            idleUnload = {},
+            clockMs = { testScheduler.currentTime },
+            micOwner = owner,
+            playBeep = {},
+            statsLog = { statsSnapshots += it },
+            cpuMs = { cpu },
+            timingLog = { timingLines += it },
+        )
+
+        listener.start()
+        runCurrent()
+        // Advance past the post-hit resume delay so the listener reopens and finishes both minutes.
+        advanceTimeBy(1_000L)
+        runCurrent()
+
+        assertTrue("expected 2 s statsLog snapshots to have run", statsSnapshots.isNotEmpty())
+        assertEquals(
+            listOf(
+                "wake frames=1875 vad=101 kws=10 hits=1 cpuMs=42",
+                "wake frames=1875 vad=5 kws=0 hits=0 cpuMs=15",
+            ),
+            timingLines,
+        )
+
+        listener.stop()
+        runCurrent()
+    }
+
+    @Test
+    fun noTimingLogWhenLoggerIsNull() = runTest {
+        val owner = MicOwner()
+        var cpuCalls = 0
+        val listener = WakeListener(
+            scope = backgroundScope,
+            micFactory = {
+                ControlledMic(
+                    body = {
+                        repeat(WakeListener.STATS_MINUTE_FRAMES.toInt() * 2) {
+                            emit(FloatArray(512))
+                        }
+                        awaitCancellation()
+                    },
+                )
+            },
+            gateFactory = { alwaysPassGate() },
+            pauseSignals = emptyFlow(),
+            onWake = {},
+            idleUnload = {},
+            clockMs = { testScheduler.currentTime },
+            micOwner = owner,
+            playBeep = {},
+            cpuMs = {
+                cpuCalls++
+                10L
+            },
+            timingLog = null,
+        )
+
+        listener.start()
+        runCurrent()
+
+        assertEquals(0, cpuCalls)
+
+        listener.stop()
+        runCurrent()
+    }
 }
