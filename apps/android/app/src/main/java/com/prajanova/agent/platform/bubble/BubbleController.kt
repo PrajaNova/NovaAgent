@@ -55,6 +55,7 @@ class BubbleController(
     private var outcomeJob: Job? = null
     private var activeTurnId: Long? = null
     private var pickerPromptedTurnId: Long? = null
+    private var promptedConfirmKey: String? = null
     private var packNoticeSpoken = false
 
     init {
@@ -75,9 +76,20 @@ class BubbleController(
                     } else {
                         pickerPromptedTurnId = null
                     }
+                    val confirmKey = confirmCardKey(item.turnId, card)
+                    if (confirmKey != null) {
+                        val v = attachedVoice
+                        if (v != null && promptedConfirmKey != confirmKey) {
+                            promptedConfirmKey = confirmKey
+                            v.onBubbleCardShown()
+                        }
+                    } else {
+                        promptedConfirmKey = null
+                    }
                 } else if (item != null && item.turnId == activeTurnId) {
                     activeTurnId = null
                     pickerPromptedTurnId = null
+                    promptedConfirmKey = null
                     when {
                         card is AgentCard.Fallback || (card is AgentCard.Stream && card.failed != null) -> {
                             showOutcome(BubbleLook.Failed)
@@ -91,6 +103,7 @@ class BubbleController(
                 } else if (item == null) {
                     activeTurnId = null
                     pickerPromptedTurnId = null
+                    promptedConfirmKey = null
                 }
             }
         }
@@ -198,6 +211,7 @@ class BubbleController(
         startJob = null
         chat.setBubbleActive(false)
         pickerPromptedTurnId = null
+        promptedConfirmKey = null
         packNoticeSpoken = false
         val v = attachedVoice ?: return
         attachedVoice = null
@@ -239,6 +253,16 @@ class BubbleController(
             _outcome.value = null
             outcomeJob = null
         }
+    }
+
+    private fun confirmCardKey(turnId: Long, card: AgentCard?): String? {
+        val (confirm, shownAtMs) = when {
+            card is AgentCard.Confirm -> card to card.shownAtMs
+            card is AgentCard.Stream && card.running && card.toolCard is AgentCard.Confirm ->
+                card.toolCard to card.toolCardShownAtMs
+            else -> return null
+        }
+        return if (confirm.id != 0L) "$turnId:id:${confirm.id}" else "$turnId:at:$shownAtMs"
     }
 
     private fun isConfirmCard(card: AgentCard?): Boolean =

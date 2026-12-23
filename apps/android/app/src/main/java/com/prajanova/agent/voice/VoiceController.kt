@@ -239,6 +239,12 @@ class VoiceController internal constructor(
         listener.launchListen(ListenMode.BUBBLE, timeoutMs = BUBBLE_SILENCE_TIMEOUT_MS)
     }
 
+    /** Opens the bubble mic when a confirm card appears mid-turn so the user can answer by voice. */
+    fun onBubbleCardShown() {
+        if (!_bubbleConversation.value || _phase.value != VoicePhase.Thinking) return
+        listener.launchListen(ListenMode.BUBBLE, timeoutMs = BUBBLE_SILENCE_TIMEOUT_MS)
+    }
+
     /** Enters full-screen continuous Talk mode and starts listening immediately. */
     fun startTalkMode() {
         if (!inForeground) return

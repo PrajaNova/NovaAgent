@@ -2409,4 +2409,116 @@ class VoiceControllerTest {
         assertEquals(VoicePhase.Idle, vc.phase.value)
         assertEquals(0, mic.activeOpenCount)
     }
+
+    @Test
+    fun cardShownInBubbleConversationOpensListen() = runTest(dispatcher) {
+        val host = FakeChatHost()
+        val mic = FakeMic()
+        val vc = controller(host = host, mic = mic)
+
+        vc.startBubbleConversation(); runCurrent()
+        mic.emitSpeechAndSilence(); runCurrent()
+        assertEquals(VoicePhase.Thinking, vc.phase.value)
+        assertTrue(vc.speaker.pendingReplyJob?.isActive == true)
+
+        host.visibleCard = VisibleVoiceCard.Confirm(
+            turnId = 1L,
+            cardId = "c1",
+            shownAtMs = testScheduler.currentTime,
+            voiceConfirmable = true,
+        )
+        vc.onBubbleCardShown(); runCurrent()
+
+        assertEquals(VoicePhase.Listening, vc.phase.value)
+        assertEquals(ListenMode.BUBBLE, vc.listener.activeListenMode)
+        assertTrue(vc.speaker.pendingReplyJob?.isActive == true)
+        vc.endBubbleConversation(); runCurrent()
+    }
+
+    @Test
+    fun spokenNoOnCardCancelsInBubble() = runTest(dispatcher) {
+        val host = FakeChatHost()
+        val mic = FakeMic()
+        val vc = controller(host = host, mic = mic, sttFactory = { _ ->
+            object : SpeechToText {
+                override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript("no", "en")
+            }
+        })
+
+        vc.startBubbleConversation(); runCurrent()
+        mic.emitSpeechAndSilence(); runCurrent()
+        assertEquals(VoicePhase.Thinking, vc.phase.value)
+
+        host.visibleCard = VisibleVoiceCard.Confirm(
+            turnId = 1L,
+            cardId = "c1",
+            shownAtMs = testScheduler.currentTime,
+            voiceConfirmable = true,
+        )
+        vc.onBubbleCardShown(); runCurrent()
+        advanceTimeBy(PERMISSION_ARM_MS + 100)
+        mic.emitSpeechAndSilence(speechFrames = 3, silenceFrames = 50); runCurrent()
+
+        assertEquals(listOf(1L to "c1"), host.cancelled)
+        assertTrue(host.confirmed.isEmpty())
+        vc.endBubbleConversation(); runCurrent()
+    }
+
+    @Test
+    fun spokenYesOnTapOnlyCardDoesNotConfirm() = runTest(dispatcher) {
+        val host = FakeChatHost()
+        val mic = FakeMic()
+        val tts = FakeTtsEngine()
+        val vc = controller(host = host, mic = mic, tts = tts, sttFactory = { _ ->
+            object : SpeechToText {
+                override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript("yes", "en")
+            }
+        })
+
+        vc.startBubbleConversation(); runCurrent()
+        mic.emitSpeechAndSilence(); runCurrent()
+        assertEquals(VoicePhase.Thinking, vc.phase.value)
+
+        host.visibleCard = VisibleVoiceCard.Confirm(
+            turnId = 1L,
+            cardId = "c-tap",
+            shownAtMs = testScheduler.currentTime,
+            voiceConfirmable = false,
+        )
+        vc.onBubbleCardShown(); runCurrent()
+        advanceTimeBy(PERMISSION_ARM_MS + 100)
+        mic.emitSpeechAndSilence(speechFrames = 3, silenceFrames = 50); runCurrent()
+
+        assertTrue(host.confirmed.isEmpty())
+        assertEquals(listOf(VoiceController.TAP_REQUIRED_SPEECH), tts.spoken.toList())
+        vc.endBubbleConversation(); runCurrent()
+    }
+
+    @Test
+    fun spokenYesTooSoonDoesNotConfirm() = runTest(dispatcher) {
+        val host = FakeChatHost()
+        val mic = FakeMic()
+        val vc = controller(host = host, mic = mic, sttFactory = { _ ->
+            object : SpeechToText {
+                override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript("yes", "en")
+            }
+        })
+
+        vc.startBubbleConversation(); runCurrent()
+        mic.emitSpeechAndSilence(); runCurrent()
+        assertEquals(VoicePhase.Thinking, vc.phase.value)
+
+        host.visibleCard = VisibleVoiceCard.Confirm(
+            turnId = 1L,
+            cardId = "c1",
+            shownAtMs = testScheduler.currentTime,
+            voiceConfirmable = true,
+        )
+        vc.onBubbleCardShown(); runCurrent()
+        advanceTimeBy(PERMISSION_ARM_MS - 1)
+        mic.emitSpeechAndSilence(speechFrames = 3, silenceFrames = 50); runCurrent()
+
+        assertTrue(host.confirmed.isEmpty())
+        vc.endBubbleConversation(); runCurrent()
+    }
 }

@@ -23,6 +23,7 @@ import com.prajanova.agent.ui.chat.AgentCard
 import com.prajanova.agent.ui.chat.ChatViewModel
 import com.prajanova.agent.voice.VoiceController
 import com.prajanova.agent.voice.VoiceFallback
+import com.prajanova.agent.voice.VoicePhase
 import com.prajanova.agent.voice.VoiceUiState
 import com.prajanova.agent.voice.asr.SpeechToText
 import com.prajanova.agent.voice.asr.Transcript
@@ -900,5 +901,68 @@ class BubbleControllerTest {
         assertEquals(1, begins)
         assertEquals(listOf(BubbleController.PACK_MISSING_SPEECH), spoken)
         assertEquals(1, listenCalls)
+    }
+
+    @Test fun bubbleCallsOnCardShownOncePerCard() = runTest(main) {
+        var listenCalls = 0
+        var deliverResult: ((String) -> Unit)? = null
+        val voice = testVoice(onStartListen = {
+            listenCalls++
+            deliverResult = it
+        })
+        val chat = vm()
+        val b = BubbleController(chat = chat, voiceProvider = { voice }, scope = backgroundScope, trace = {})
+        runCurrent()
+
+        val firstReply = CompletableDeferred<ToolResult>()
+        val secondReply = CompletableDeferred<ToolResult>()
+        val emitSecond = CompletableDeferred<Unit>()
+        engineFlow = { turnId, _ ->
+            flow {
+                emit(
+                    TurnEvent.ToolRequest(
+                        turnId = turnId,
+                        call = ToolCall("toggle", mapOf("setting" to "wifi", "state" to "off")),
+                        reply = firstReply,
+                        requireConfirm = true,
+                        decidedByCore = true,
+                    ),
+                )
+                emitSecond.await()
+                emit(
+                    TurnEvent.ToolRequest(
+                        turnId = turnId,
+                        call = ToolCall("toggle", mapOf("setting" to "bluetooth", "state" to "off")),
+                        reply = secondReply,
+                        requireConfirm = true,
+                        decidedByCore = true,
+                    ),
+                )
+                secondReply.await()
+                emit(TurnEvent.Done)
+            }
+        }
+
+        b.onBubbleTap(); runCurrent()
+        assertEquals(1, listenCalls)
+
+        deliverResult?.invoke("turn off wifi and bluetooth"); runCurrent()
+        assertEquals(BubbleLook.Approval, b.look.value)
+        assertEquals(VoicePhase.Listening, voice.phase.value)
+        assertEquals(2, listenCalls)
+
+        // Same confirm card re-emitted (queuedTools increments) while Thinking must NOT re-trigger onBubbleCardShown.
+        voice._phase.value = VoicePhase.Thinking
+        emitSecond.complete(Unit)
+        runCurrent()
+        assertEquals(1, (chat.state.value.card as AgentCard.Stream).queuedTools)
+        assertEquals(2, listenCalls)
+        assertEquals(VoicePhase.Thinking, voice.phase.value)
+
+        // A new confirm card on the same turn MUST call onBubbleCardShown again.
+        firstReply.complete(ToolResult("ok", isError = false))
+        runCurrent()
+        assertEquals(3, listenCalls)
+        assertEquals(VoicePhase.Listening, voice.phase.value)
     }
 }
