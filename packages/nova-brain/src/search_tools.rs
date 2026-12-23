@@ -461,6 +461,11 @@ fn matching_apps(query: &str, apps: &[AppSearchItem]) -> Vec<String> {
     matched
 }
 
+/// Everyday words that also happen to be single-token tool names.
+/// They never trigger the stand-alone rule on their own, and yield when paired
+/// with a non-generic single-token tool (e.g. "whatsapp send message" -> whatsapp).
+const GENERIC_TOOL_NAMES: &[&str] = &["message"];
+
 /// Deterministic keyword search over tool specs, skills, and installed apps (registry order breaks ties).
 pub fn search(
     query: &str,
@@ -484,12 +489,19 @@ pub fn search(
     };
 
     let mut entries: Vec<IndexedEntry> = Vec::with_capacity(specs.len() + skills.len());
+    let mut named_tools: Vec<&str> = Vec::new();
 
     for spec in specs {
         if spec.name == "search_tools" {
             continue;
         }
         let mut name_toks = tokenize(&spec.name);
+        if name_toks.len() == 1
+            && q_tokens.contains(&name_toks[0])
+            && !GENERIC_TOOL_NAMES.contains(&spec.name.as_str())
+        {
+            named_tools.push(spec.name.as_str());
+        }
         if let Some((_, words)) = KEYWORDS.iter().find(|(name, _)| *name == spec.name) {
             for word in *words {
                 name_toks.extend(tokenize(word));
@@ -538,6 +550,11 @@ pub fn search(
 
     // Rust's sort_by is stable, so ties keep registry order (tools first, then skills).
     ranked.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let standalone_tool = if open_app_spec.is_none() && named_tools.len() == 1 {
+        Some(named_tools[0])
+    } else {
+        None
+    };
     let tool_cap = max_tool_hits();
     let mut tool_count = 0usize;
     let mut hits: Vec<SearchHit> = Vec::new();
@@ -555,7 +572,7 @@ pub fn search(
             break;
         }
         if !h.is_skill {
-            if tool_count >= tool_cap {
+            if standalone_tool.is_some_and(|name| h.name != name) || tool_count >= tool_cap {
                 continue;
             }
             tool_count += 1;
@@ -1470,5 +1487,63 @@ mod tests {
             "model-style query misses ({passed}/{}): {misses:?}",
             cases.len()
         );
+    }
+
+    #[test]
+    fn named_single_token_tool_stands_alone() {
+        let specs = model_specs();
+        let skills = shipped_skills();
+        let tool_names = |q: &str, apps: &[AppSearchItem]| -> Vec<String> {
+            search(q, &specs, &skills, apps)
+                .hits
+                .into_iter()
+                .filter(|h| !h.is_skill)
+                .map(|h| h.name)
+                .collect()
+        };
+
+        assert_eq!(tool_names("WhatsApp send message", &[]), vec!["whatsapp"]);
+        assert_eq!(tool_names("whatsapp messages", &[]), vec!["whatsapp"]);
+        assert_eq!(tool_names("youtube video", &[]), vec!["youtube"]);
+
+        // Generic single-token tool names never trigger the stand-alone rule on their own.
+        let send_msg = tool_names("send message", &[]);
+        assert_eq!(send_msg.first().map(String::as_str), Some("message"));
+        assert!(send_msg.len() > 1, "expected normal ranking: {send_msg:?}");
+
+        // Two non-generic single-token tool names keep normal ranking.
+        let wa_notif = tool_names("whatsapp notifications", &[]);
+        assert_eq!(wa_notif, vec!["notifications", "whatsapp"]);
+
+        // No single-token tool name in query leaves ranking unchanged.
+        let play_music = tool_names("play music", &[]);
+        assert_eq!(play_music.first().map(String::as_str), Some("media"));
+
+        // Installed-app open_app rule takes priority over stand-alone filtering.
+        let apps = vec![test_app("Slack", false)];
+        let slack_cal = tool_names("slack calendar", &apps);
+        assert_eq!(slack_cal, vec!["open_app", "calendar"]);
+
+        // Skills stay in hits when a named tool stands alone.
+        let mut with_skill = skills.clone();
+        with_skill.push(Skill {
+            id: "whatsapp_guide".into(),
+            name: "WhatsApp guide".into(),
+            description: "Guide for whatsapp steps.".into(),
+            tools: vec!["whatsapp".into()],
+            body: "1. Use whatsapp.".into(),
+        });
+        let res = search("WhatsApp send message", &specs, &with_skill, &[]);
+        let tools: Vec<&str> = res
+            .hits
+            .iter()
+            .filter(|h| !h.is_skill)
+            .map(|h| h.name.as_str())
+            .collect();
+        assert_eq!(tools, vec!["whatsapp"]);
+        assert!(res
+            .hits
+            .iter()
+            .any(|h| h.is_skill && h.name == "whatsapp_guide"));
     }
 }

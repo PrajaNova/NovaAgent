@@ -153,3 +153,13 @@ Short keyword queries matching what the model actually sends to `search_tools` (
 | message mom | message |
 
 With deduped name tokens, per-field length normalization (`b_name = 0`, `b_desc = 0.75`), `tf = max(3·tf_name/norm_name, 1·tf_desc/norm_desc)`, tool-only IDF when a token matches any tool, and `reply` moved from `message` (send-only SMS) to `notifications` (which has a `reply` action), `model_style_queries` scores 33/33 top-1 and `search_quality_table` stays at 53/54 top-1 (same remaining miss: "make the screen brighter" → `read_screen`).
+
+### A named tool stands alone
+
+Phone test evidence: for "send a whatsapp message to mahendra baghel ..." and "reply to mahendra baghel on whatsapp ...", the model searched `"WhatsApp send message"`. `search_tools` returned `whatsapp` first and `message` (SMS) second, and the model called `message` 3 times out of 3. The second tool hit is what let it go wrong.
+
+Rule in `search_tools::search`:
+- After tokenizing the query (so stemming and stopwords apply), find model tools (excluding `search_tools`) whose tokenized name is a single token present in the query tokens (e.g. `whatsapp`, `youtube`, `calendar`, `notes`, `maps`, `web`, `files`, `media`, `clock`, `notifications`, `forget`). Multi-token tool names (`read_screen`, `open_app`, `phone_call`, …) do not trigger the rule.
+- `GENERIC_TOOL_NAMES = ["message"]`: `"message"` is also an everyday word (and `"messages"` stems to `"message"`). Generic tool names never trigger the stand-alone rule on their own and yield when paired with a non-generic single-token tool, so `"WhatsApp send message"` and `"whatsapp messages"` both select `whatsapp` alone, while `"send message"` and `"unread messages"` keep normal ranking (`message` first and `notifications` first respectively).
+- When exactly one non-generic single-token tool is named and the `open_app` installed-app rule did not match, drop all other tool hits and return only that tool hit (skill hits remain unchanged).
+- When two or more non-generic single-token tools are named (e.g. `"whatsapp notifications"`), or when the `open_app` installed-app rule applies, keep normal ranking.
