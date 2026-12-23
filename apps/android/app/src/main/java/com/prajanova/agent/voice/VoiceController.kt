@@ -61,6 +61,8 @@ class VoiceController internal constructor(
     private val thinkingTimeoutMs: Long = THINKING_TIMEOUT_MS,
     /** Debug builds only: voice latency lines for the [AgentEngine.TIMING_LOG_TAG] log. */
     private val timingLog: ((String) -> Unit)? = null,
+    /** Debug builds only: listen-end diagnostic lines for the NovaListen log. */
+    private val trace: ((String) -> Unit)? = null,
     /**
      * Called each time listening starts, so the owner can load the reply model while the user is still
      * talking (loading it on the first message costs several seconds). Must return quickly.
@@ -92,6 +94,7 @@ class VoiceController internal constructor(
         hasMicPermission = hasMicPermission,
         requestMicPermission = requestMicPermission,
         timingLog = if (BuildConfig.DEBUG) { msg -> Log.d(AgentEngine.TIMING_LOG_TAG, msg) } else null,
+        trace = if (BuildConfig.DEBUG) { msg -> Log.d("NovaListen", msg) } else null,
         onListeningStarted = onListeningStarted,
     )
 
@@ -139,7 +142,7 @@ class VoiceController internal constructor(
         this, engines, models, scope, fallback, micFactory, hasMicPermission, uptimeMs, vadDispatcher, clockMs, timingLog,
     )
     internal val listener: Listener = Listener(
-        this, engines, models, scope, fallback, micFactory, uptimeMs, vadDispatcher, clockMs, timingLog, onListeningStarted,
+        this, engines, models, scope, fallback, micFactory, uptimeMs, vadDispatcher, clockMs, timingLog, trace, onListeningStarted,
     )
 
     val outputLevel: StateFlow<Float> = speaker.outputLevel.asStateFlow()

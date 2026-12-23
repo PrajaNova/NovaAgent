@@ -46,6 +46,7 @@ internal class Listener(
     private val vadDispatcher: CoroutineDispatcher,
     private val clockMs: () -> Long,
     private val timingLog: ((String) -> Unit)?,
+    private val trace: ((String) -> Unit)? = null,
     private val onListeningStarted: () -> Unit,
 ) {
     private class VadFrame(
@@ -200,6 +201,7 @@ internal class Listener(
         val endSilenceMs = ListenSensitivity.fromName(captureSettings.voiceListenSensitivity).endSilenceMs
         val mic = micFactory(echoCancel, captureSettings.voiceNoiseReduction)
         val transcriber = LiveTranscriber(currentStt, scope, clockMs = clockMs)
+        val captureStartMs = clockMs()
         var speechStarted = false
         var inHangover = false
         var lastSpeechSamples = 0
@@ -217,7 +219,16 @@ internal class Listener(
         val speechStartedFlag = AtomicBoolean(false)
         val audioStartMsRef = AtomicLong(0L)
         val sessionAecRef = AtomicBoolean(false)
+        val everAecRef = AtomicBoolean(false)
+        val timedOut = AtomicBoolean(false)
         val fallbackStartCard = c.host?.visibleVoiceCard()
+        var loggedEnd = false
+        fun logEnd(reason: String) {
+            if (loggedEnd) return
+            loggedEnd = true
+            val aec = sessionAecActive || sessionAecRef.get() || everAecRef.get() || mic.aecActive
+            trace?.invoke("listen end mode=$mode reason=$reason ms=${clockMs() - captureStartMs} aec=$aec")
+        }
 
         val detectorFlow = flow {
             engines.vadMutex.withLock {
@@ -227,6 +238,7 @@ internal class Listener(
                 var localInHangover = false
                 try {
                     mic.frames().collect { frame ->
+                        if (mic.aecActive) everAecRef.set(true)
                         if (c.sessionId != mySession || !c.canRunVoice()) throw StopCapture()
                         val events = detector.feed(frame)
                         val endsOrEntersHangover = events.any {
@@ -362,6 +374,7 @@ internal class Listener(
                             captureJob.join()
                         } ?: run {
                             if (!speechStartedFlag.get() && c.sessionId == mySession) {
+                                timedOut.set(true)
                                 captureJob.cancel(StopCapture())
                             }
                         }
@@ -386,6 +399,14 @@ internal class Listener(
                 partialJob?.cancel()
             }
         } catch (e: MicException) {
+            logEnd(
+                when (e) {
+                    is MicException.PermissionDenied -> "mic_permission_denied"
+                    is MicException.MicBusy -> "mic_busy"
+                    is MicException.Silenced -> "mic_silenced"
+                    is MicException.Unavailable -> "mic_unavailable"
+                },
+            )
             if (c.sessionId == mySession) {
                 c.clearLoopModes()
                 c._partial.value = ""
@@ -395,13 +416,19 @@ internal class Listener(
             }
             return
         } catch (e: CancellationException) {
-            if (e !is StopCapture) throw e
+            if (e !is StopCapture) {
+                logEnd("cancelled")
+                throw e
+            }
         } finally {
             partialJob?.cancel()
             c._level.value = 0f
         }
 
-        if (c.sessionId != mySession || !c.canRunVoice()) return
+        if (c.sessionId != mySession || !c.canRunVoice()) {
+            logEnd("cancelled")
+            return
+        }
 
         val finishAudio = when {
             endedByVad -> {
@@ -420,6 +447,13 @@ internal class Listener(
         }
 
         if (finishAudio == null || finishAudio.isEmpty()) {
+            logEnd(
+                when {
+                    timedOut.get() -> "no_speech_timeout"
+                    holdEnded -> "hold_end"
+                    else -> "empty_audio"
+                },
+            )
             c.clearLoopMode(mode)
             c._partial.value = ""
             c._phase.value = VoicePhase.Idle
@@ -433,8 +467,10 @@ internal class Listener(
                 timingLog?.invoke("stt audio=${finishAudio.size / 16}ms captureEnd→text=${clockMs() - finishStartMs}ms")
             }
         } catch (e: CancellationException) {
+            logEnd("cancelled")
             throw e
         } catch (e: Exception) {
+            logEnd("stt_error")
             if (!engines.isSttUsable(currentStt)) engines.releaseStt()
             if (c.sessionId == mySession) {
                 c.clearLoopModes()
@@ -445,7 +481,11 @@ internal class Listener(
             return
         }
 
-        if (c.sessionId != mySession || !c.canRunVoice()) return
+        if (c.sessionId != mySession || !c.canRunVoice()) {
+            logEnd("cancelled")
+            return
+        }
+        logEnd(if (endedByVad) "vad_end" else if (holdEnded) "hold_end" else "empty_audio")
         c._partial.value = ""
         c.handleTranscript(
             mySession = mySession,
