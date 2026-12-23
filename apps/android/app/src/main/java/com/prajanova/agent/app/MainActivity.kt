@@ -2,6 +2,7 @@ package com.prajanova.agent.app
 
 import android.Manifest
 import android.graphics.Color.TRANSPARENT
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -64,6 +65,7 @@ import com.prajanova.agent.ui.settings.openNotificationListenerSettings
 import com.prajanova.agent.ui.settings.openWriteSettings
 import com.prajanova.agent.ui.design.NovaColors
 import com.prajanova.agent.ui.design.NovaTheme
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -74,8 +76,22 @@ import com.prajanova.agent.ui.chat.VoiceSettings
 class MainActivity : ComponentActivity() {
     private val vm: ChatViewModel get() = AppGraph.chatViewModel
 
+    companion object {
+        /** A back-stack entry to open, such as "scheduled_task:12" (see [routeFromString]). */
+        const val EXTRA_ROUTE = "com.prajanova.agent.ROUTE"
+    }
+
+    /** A route asked for from outside the app (the Today widget), until it is opened. */
+    private val requestedRoute = MutableStateFlow<String?>(null)
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        requestedRoute.value = intent.getStringExtra(EXTRA_ROUTE)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) requestedRoute.value = intent?.getStringExtra(EXTRA_ROUTE)
         enableEdgeToEdge(SystemBarStyle.dark(TRANSPARENT), SystemBarStyle.dark(TRANSPARENT))
         setContent {
             val state by vm.state.collectAsState()
@@ -109,6 +125,17 @@ class MainActivity : ComponentActivity() {
             var customiseTab by rememberSaveable { mutableStateOf(CustomiseTab.Connectors) }
             var openSidebarOnHome by rememberSaveable { mutableStateOf(false) }
             var voiceSetupDismissed by rememberSaveable { mutableStateOf(false) }
+
+            val routeRequest by requestedRoute.collectAsState()
+            LaunchedEffect(routeRequest) {
+                val route = routeRequest?.let(::routeFromString) ?: return@LaunchedEffect
+                openSidebarOnHome = false
+                backStack = when (route) {
+                    is AppRoute.ScheduledTask -> listOf(AppRoute.Scheduled, route)
+                    else -> listOf(route)
+                }
+                requestedRoute.value = null
+            }
 
             fun push(route: AppRoute) {
                 openSidebarOnHome = false
@@ -447,29 +474,29 @@ private val BackStackSaver = listSaver<List<AppRoute>, String>(
             }
         }
     },
-    restore = { saved ->
-        saved.mapNotNull { entry ->
-            when {
-                entry == "settings" -> AppRoute.Settings
-                entry == "marketplace" -> AppRoute.Marketplace
-                entry == "models" -> AppRoute.MarketplaceModels
-                entry == "mcp_servers" -> AppRoute.McpServers
-                entry == "connect_local_llm" -> AppRoute.ConnectLocalLlm
-                entry == "hf_token" -> AppRoute.HfToken
-                entry.startsWith("model_settings:") -> AppRoute.ModelSettings(entry.substringAfter(':'))
-                entry == "voice" -> AppRoute.VoiceSettings
-                entry == "voice_setup" -> AppRoute.VoiceSetup
-                entry == "memory" -> AppRoute.Memory
-                entry == "phone_controls" -> AppRoute.PhoneControls
-                entry == "licenses" -> AppRoute.Licenses
-                entry == "library" -> AppRoute.Library
-                entry == "assistants" -> AppRoute.Assistants
-                entry == "notebook" -> AppRoute.Notebook
-                entry == "customise" -> AppRoute.Customise
-                entry == "scheduled" -> AppRoute.Scheduled
-                entry.startsWith("scheduled_task:") -> entry.substringAfter(':').toLongOrNull()?.let(AppRoute::ScheduledTask)
-                else -> null
-            }
-        }
-    },
+    restore = { saved -> saved.mapNotNull(::routeFromString) },
 )
+
+/** The route a saved back-stack entry (or [MainActivity.EXTRA_ROUTE]) names, or null. */
+private fun routeFromString(entry: String): AppRoute? =
+    when {
+        entry == "settings" -> AppRoute.Settings
+        entry == "marketplace" -> AppRoute.Marketplace
+        entry == "models" -> AppRoute.MarketplaceModels
+        entry == "mcp_servers" -> AppRoute.McpServers
+        entry == "connect_local_llm" -> AppRoute.ConnectLocalLlm
+        entry == "hf_token" -> AppRoute.HfToken
+        entry.startsWith("model_settings:") -> AppRoute.ModelSettings(entry.substringAfter(':'))
+        entry == "voice" -> AppRoute.VoiceSettings
+        entry == "voice_setup" -> AppRoute.VoiceSetup
+        entry == "memory" -> AppRoute.Memory
+        entry == "phone_controls" -> AppRoute.PhoneControls
+        entry == "licenses" -> AppRoute.Licenses
+        entry == "library" -> AppRoute.Library
+        entry == "assistants" -> AppRoute.Assistants
+        entry == "notebook" -> AppRoute.Notebook
+        entry == "customise" -> AppRoute.Customise
+        entry == "scheduled" -> AppRoute.Scheduled
+        entry.startsWith("scheduled_task:") -> entry.substringAfter(':').toLongOrNull()?.let(AppRoute::ScheduledTask)
+        else -> null
+    }
