@@ -1,10 +1,8 @@
 const MAX_CHUNK_BYTES: usize = 900;
 
 #[cfg(target_os = "android")]
-fn write_log(tag: &[u8], msg: &str) {
+fn write_log(prio: std::ffi::c_int, tag: &[u8], msg: &str) {
     use std::ffi::{c_char, c_int, CString};
-
-    const ANDROID_LOG_INFO: c_int = 4;
 
     extern "C" {
         fn __android_log_write(prio: c_int, tag: *const c_char, text: *const c_char) -> c_int;
@@ -15,23 +13,40 @@ fn write_log(tag: &[u8], msg: &str) {
         CString::new(msg.replace('\0', " ")).unwrap()
     });
     unsafe {
-        __android_log_write(ANDROID_LOG_INFO, tag.as_ptr().cast(), c_msg.as_ptr());
+        __android_log_write(prio, tag.as_ptr().cast(), c_msg.as_ptr());
     }
 }
 
 #[cfg(target_os = "android")]
+const ANDROID_LOG_INFO: std::ffi::c_int = 4;
+#[cfg(target_os = "android")]
+const ANDROID_LOG_WARN: std::ffi::c_int = 5;
+
+#[cfg(target_os = "android")]
 pub(crate) fn info(msg: &str) {
-    write_log(b"NovaLlama\0", msg);
+    write_log(ANDROID_LOG_INFO, b"NovaLlama\0", msg);
+}
+
+#[cfg(target_os = "android")]
+#[cfg_attr(not(feature = "native"), allow(dead_code))]
+pub(crate) fn warn(msg: &str) {
+    write_log(ANDROID_LOG_WARN, b"NovaLlama\0", msg);
 }
 
 #[cfg(target_os = "android")]
 pub(crate) fn dbg(msg: &str) {
-    write_log(b"NovaLlamaDbg\0", msg);
+    write_log(ANDROID_LOG_INFO, b"NovaLlamaDbg\0", msg);
 }
 
 #[cfg(not(target_os = "android"))]
 pub(crate) fn info(msg: &str) {
     eprintln!("[NovaLlama] {msg}");
+}
+
+#[cfg(not(target_os = "android"))]
+#[cfg_attr(not(feature = "native"), allow(dead_code))]
+pub(crate) fn warn(msg: &str) {
+    eprintln!("[NovaLlama] WARN {msg}");
 }
 
 #[cfg(not(target_os = "android"))]

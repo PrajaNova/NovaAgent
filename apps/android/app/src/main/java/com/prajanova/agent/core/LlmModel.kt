@@ -36,7 +36,24 @@ val LlmModel.folder: String
 internal fun llmFolder(id: String): String = "llm_$id"
 
 object BuiltInModels {
-    /** The default: on the S22 it runs on the CPU (Qwen3.5 can't use the GPU there) at ~19 tok/s decode. */
+    /** The default (owner, 2026-12-23). Not a delta-net model, so the backend rule in `runtime-llamacpp` leaves it on the GPU. */
+    val LFM3_1_7B = LlmModel(
+        id = "lfm3_1_7b",
+        name = "LFM3 1.7B",
+        url = "https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/resolve/" +
+            "cd0c74c575b5c416f3011b5b4c298077f26ca8c2/LFM3-1.7B-QAD-Q4_0.gguf",
+        sha256 = "43a7d09a0e9cba91b63eb7052488b9564569bddfd65754d2e426465e572a7452",
+        sizeBytes = 1_049_615_680L,
+        builtIn = true,
+        minTotalRamGb = 6,
+        maxContextTokens = 4_096,
+        memoryBytes = 2_000_000_000L, // estimate (file 1.05 GB + KV cache); not measured on the S22 yet
+        summary = "Fast everyday chat and local tool calling.",
+        vision = false,
+        tools = true,
+    )
+
+    /** The old default: on the S22 it runs on the CPU (Qwen3.5 can't use the GPU there) at ~19 tok/s decode. */
     val QWEN35_2B = LlmModel(
         id = "qwen3_5_2b",
         name = "Qwen3.5 2B",
@@ -73,8 +90,8 @@ object BuiltInModels {
         parameterCount = 4_590_000_000L,
     )
 
-    val all: List<LlmModel> = listOf(QWEN35_2B, QWEN35_4B)
-    val DEFAULT = QWEN35_2B
+    val all: List<LlmModel> = listOf(LFM3_1_7B, QWEN35_2B, QWEN35_4B)
+    val DEFAULT = LFM3_1_7B
 }
 
 /** A curated `.gguf` entry shown in the Models → Marketplace tab. */

@@ -7,7 +7,7 @@ pub const MAX_BODY_CHARS: usize = 1_200;
 
 /// Parses `---` / `key: value` lines / `---` followed by the body.
 /// Returns `None` when malformed, the id is invalid, the description is empty,
-/// or the body is empty or over `MAX_BODY_CHARS`. Unknown tool names are dropped.
+/// or the body is empty or over `MAX_BODY_CHARS`. Unknown tool names are dropped (see `is_known_tool`).
 pub fn parse_skill(id: &str, text: &str, known_tools: &HashSet<String>) -> Option<Skill> {
     if id.is_empty()
         || !id
@@ -42,7 +42,7 @@ pub fn parse_skill(id: &str, text: &str, known_tools: &HashSet<String>) -> Optio
         .unwrap_or("")
         .split(',')
         .map(str::trim)
-        .filter(|t| known_tools.contains(*t))
+        .filter(|t| is_known_tool(t, known_tools))
         .map(str::to_string)
         .collect();
 
@@ -60,6 +60,15 @@ pub fn parse_skill(id: &str, text: &str, known_tools: &HashSet<String>) -> Optio
         tools,
         body,
     })
+}
+
+/// A tool named in a skill is known when the host has it, or, for a merged tool (`clock`), when
+/// the host has any tool behind it (hosts list their own tools, e.g. `set_alarm`).
+fn is_known_tool(name: &str, known_tools: &HashSet<String>) -> bool {
+    known_tools.contains(name)
+        || crate::merged_tools::ROUTES
+            .iter()
+            .any(|r| r.tool == name && known_tools.contains(r.exec))
 }
 
 /// Formats one line per skill, `- <id>: <description>`; empty when there are no skills.
@@ -186,6 +195,14 @@ mod tests {
     }
 
     #[test]
+    fn merged_tool_is_known_when_the_host_has_a_tool_behind_it() {
+        let host: HashSet<String> = ["set_timer".to_string()].into_iter().collect();
+        let s = parse_skill("x", &md("D", "clock, notes, set_timer", "1. Do it."), &host)
+            .expect("valid skill");
+        assert_eq!(s.tools, vec!["clock", "set_timer"]);
+    }
+
+    #[test]
     fn shipped_skills_all_parse() {
         let root = skills_dir();
         let mut folders: Vec<PathBuf> = fs::read_dir(&root)
@@ -213,6 +230,13 @@ mod tests {
                 .map(str::to_string)
                 .collect();
             assert_eq!(declared, skill.tools, "{id}: unknown tool names");
+            let model: HashSet<String> = crate::tool_specs::model_specs()
+                .into_iter()
+                .map(|s| s.name)
+                .collect();
+            for t in &declared {
+                assert!(model.contains(t), "{id}: {t} is not a tool the model sees");
+            }
         }
     }
 
@@ -223,13 +247,13 @@ mod tests {
             .iter()
             .flat_map(|s| s.tools.iter().map(String::as_str))
             .collect();
-        let uncovered: Vec<String> = all_specs()
+        let uncovered: Vec<String> = crate::tool_specs::model_specs()
             .into_iter()
             .map(|s| s.name)
             .filter(|n| {
                 !matches!(
                     n.as_str(),
-                    "get_time" | "screen_confirm" | "search_tools" | "skill_read" | "use_app"
+                    "get_time" | "search_tools" | "skill_read" | "use_app"
                 )
             })
             .filter(|n| !covered.contains(n.as_str()))

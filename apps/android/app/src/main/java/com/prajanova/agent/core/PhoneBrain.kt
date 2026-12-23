@@ -123,7 +123,7 @@ class PhoneBrain(
                 runOnCaller({ FfiKnownContext("", "", emptyList(), "") }) {
                     val ktHistory = history.map { it.toKt() }
                     val (notes, unsummarised) = memory?.split(ktHistory) ?: ("" to ktHistory)
-                    val facts = memory?.facts(input, maxFactsChars).orEmpty()
+                    val facts = memory?.facts(maxFactsChars).orEmpty()
                     FfiKnownContext(facts, notes, unsummarised.map { it.toFfi() }, frontLabel.orEmpty())
                 }
             override fun runStep(turnId: Long, call: uniffi.nova_ffi.ToolCall, requireConfirm: Boolean): FfiToolResult {
@@ -293,7 +293,7 @@ class PhoneBrain(
 
 internal fun toFfiOptions(o: LlmOptions, maxContextTokens: Int?): FfiLlmOptions {
     val fitted = o.fitting(maxContextTokens)
-    return FfiLlmOptions(fitted.contextTokens, fitted.temperature, fitted.thinkingTokens)
+    return FfiLlmOptions(fitted.contextTokens, fitted.temperature, fitted.thinkingTokens, fitted.cpu)
 }
 
 private fun ChatTurn.toFfi(): FfiChatTurn = FfiChatTurn(fromUser, text, tainted, fromFile)

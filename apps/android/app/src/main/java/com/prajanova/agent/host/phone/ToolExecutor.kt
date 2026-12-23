@@ -3,6 +3,9 @@ package com.prajanova.agent.host.phone
 import android.Manifest
 import android.app.SearchManager
 import android.content.ActivityNotFoundException
+import com.prajanova.agent.host.apptools.notifications.NoNotices
+import com.prajanova.agent.host.apptools.notifications.NoticeBoard
+import com.prajanova.agent.host.apptools.notifications.NoticeView
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -82,6 +85,8 @@ object ToolTexts {
     fun readNoticesDesc(app: String?) = if (app == null) "Read notifications" else "Read $app notifications"
     fun noNotices(app: String?) = if (app == null) "No recent notifications" else "No recent $app notifications"
     fun noNotice(id: Int) = "That message is gone (notification #$id). Ask me to read notifications again."
+    const val NO_REPLYABLE = "I don't see a message I can reply to."
+    fun askReplyText(who: String) = "What should I say to $who?"
     fun cantReply(app: String) = "$app doesn't let me reply from the notification"
     fun replyDesc(n: NoticeView, text: String) = "Reply to ${n.title} on ${n.app}: $text"
     fun replied(n: NoticeView) = "Replied to ${n.title} on ${n.app}"
@@ -115,8 +120,6 @@ object ToolTexts {
     const val WHATSAPP_NO_SEND = "I typed the message but couldn't find the Send button, so nothing was sent."
     const val WHATSAPP_WHICH_CHAT = "Which WhatsApp chat?"
     const val WHATSAPP_NO_REPLY = "No WhatsApp message to reply to."
-    const val WHATSAPP_NO_UNREAD = "No unread WhatsApp messages."
-    const val WHATSAPP_UNREAD_DESC = "Check unread WhatsApp messages"
     fun whatsappReadDesc(chat: String) = if (chat.isEmpty()) "Read open WhatsApp chat" else "Read WhatsApp chat with $chat"
     fun whatsappSendDesc(chat: String, text: String) = "WhatsApp $chat: \"$text\""
     fun whatsappSent(chat: String, text: String): String = "Sent to $chat: \"$text\"."
@@ -124,8 +127,6 @@ object ToolTexts {
         "I tapped Send to $chat but couldn't see the message yet. Check WhatsApp before sending it again."
     fun whatsappReplyDesc(name: String, text: String) = "Reply to $name on WhatsApp: \"$text\""
     fun whatsappReplied(name: String, text: String) = "Replied to $name: \"$text\"."
-    fun whatsappUnread(grouped: Map<String, List<NoticeView>>) =
-        "Unread: " + grouped.entries.joinToString("; ") { (name, items) -> "$name (${items.size}): ${items.first().text}" }
     fun whatsappNotFound(chat: String) = "I couldn't find a WhatsApp chat matching \"$chat\"."
     fun whatsappSeveral(names: List<String>) =
         "Several WhatsApp chats match: " + names.mapIndexed { i, n -> "${i + 1}. $n" }.joinToString(", ") + ". Which one?"

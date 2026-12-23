@@ -14,7 +14,8 @@ import kotlinx.coroutines.flow.transformWhile
  */
 data class LlmOptions(
     val contextTokens: Int = DEFAULT_CONTEXT_TOKENS,
-    val cpu: Boolean = false,
+    /** CPU by default (owner, 2026-12-23): on the S22 the GPU path gave 59/78 right first moves vs 76/78 on the CPU. */
+    val cpu: Boolean = true,
     val temperature: Double = LlmRequest.DEFAULT_TEMPERATURE,
     val thinkingTokens: Int = 0,
 ) {
@@ -66,7 +67,7 @@ data class LlmTurn(val role: LlmRole, val text: String, val tool: String? = null
 
 /**
  * One generation request: callers pass structured turns, and the Rust chat format renders the
- * model's chat template (Qwen ChatML).
+ * model's own chat template (from its GGUF).
  * - [system] → system prompt (with the tool schema when tools are offered).
  * - [history] → prior user/model turns, oldest first.
  * - [user] → the message sent; the reply streams back.
@@ -91,7 +92,8 @@ data class LlmRequest(
 ) {
     companion object {
         const val DEFAULT_MAX_TOKENS = 512
-        const val DEFAULT_TEMPERATURE = 0.7
+        /** Liquid recommends 0 to 0.1 for LFM3; 0.1 gave 78/78 right first moves vs 59/78 at 0.7 (2026-12-23). */
+        const val DEFAULT_TEMPERATURE = 0.1
     }
 
     /** Half a character (text cut inside an emoji or fancy letter) makes the native engine abort the whole app. */

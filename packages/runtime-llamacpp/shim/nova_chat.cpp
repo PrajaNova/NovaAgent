@@ -28,6 +28,8 @@ struct nova_turn {
     common_chat_msg           last_msg;
     common_sampler *          sampler  = nullptr;
     bool                      finished = false;
+    std::string               grammar_text;
+    common_params_sampling    sampling_params;
 
     nova_turn(const common_chat_templates *        tmpls,
               const llama_vocab *                  vocab_,
@@ -176,6 +178,7 @@ nova_turn * nova_turn_begin(const nova_chat * chat, const struct llama_model * m
         sp.top_p = sampling.top_p;
         sp.seed  = sampling.seed;
         turn->session.apply_sampling(sp);
+        turn->grammar_text = sp.grammar.grammar;
 
         sp.reasoning_budget_tokens = -1;
         const std::string & start_tag = turn->session.thinking_start_tag();
@@ -188,6 +191,7 @@ nova_turn * nova_turn_begin(const nova_chat * chat, const struct llama_model * m
             }
         }
 
+        turn->sampling_params = sp;
         turn->sampler = common_sampler_init(model, sp);
         if (!turn->sampler) {
             set_err(err, "common_sampler_init returned null (grammar may have failed to parse)");
@@ -220,6 +224,52 @@ char * nova_turn_prompt(const nova_turn * turn) {
         return dup_cstr(out.dump_safe());
     } catch (...) {
         return nullptr;
+    }
+}
+
+char * nova_turn_grammar(const nova_turn * turn) {
+    try {
+        if (!turn) {
+            return nullptr;
+        }
+        return dup_cstr(turn->grammar_text);
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+int32_t nova_turn_set_grammar(nova_turn * turn, const struct llama_model * model,
+                              const char * grammar, char ** err) {
+    try {
+        if (!turn || !model || !grammar) {
+            set_err(err, "invalid argument to nova_turn_set_grammar");
+            return -1;
+        }
+        if (turn->sampling_params.grammar.grammar.empty()) {
+            set_err(err, "nova_turn_set_grammar: the turn has no tool-call grammar");
+            return -1;
+        }
+        // Keeps the grammar's type, laziness and triggers; only its text changes.
+        common_params_sampling sp = turn->sampling_params;
+        sp.grammar.grammar        = grammar;
+        common_sampler * sampler  = common_sampler_init(model, sp);
+        if (!sampler) {
+            set_err(err, "common_sampler_init returned null (grammar may have failed to parse)");
+            return -1;
+        }
+        if (turn->sampler) {
+            common_sampler_free(turn->sampler);
+        }
+        turn->sampler         = sampler;
+        turn->sampling_params = std::move(sp);
+        turn->grammar_text    = grammar;
+        return 0;
+    } catch (const std::exception & e) {
+        set_err(err, e.what());
+        return -1;
+    } catch (...) {
+        set_err(err, "unknown C++ exception in nova_turn_set_grammar");
+        return -1;
     }
 }
 

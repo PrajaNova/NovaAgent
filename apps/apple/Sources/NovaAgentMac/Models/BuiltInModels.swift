@@ -40,6 +40,19 @@ struct LlmModel: Identifiable, Hashable, Sendable {
 }
 
 enum BuiltInModels {
+    /// The default (owner, 2026-12-23).
+    static let lfm3_1_7B = LlmModel(
+        id: "lfm3_1_7b",
+        name: "LFM3 1.7B",
+        url: "https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/resolve/cd0c74c575b5c416f3011b5b4c298077f26ca8c2/LFM3-1.7B-QAD-Q4_0.gguf",
+        sha256: "43a7d09a0e9cba91b63eb7052488b9564569bddfd65754d2e426465e572a7452",
+        sizeBytes: 1_049_615_680,
+        memoryBytes: 2_000_000_000,
+        minTotalRamGb: 6,
+        maxContextTokens: 4_096,
+        summary: "Fast everyday chat and local tool calling."
+    )
+
     static let qwen35_2B = LlmModel(
         id: "qwen3_5_2b",
         name: "Qwen3.5 2B",
@@ -64,8 +77,8 @@ enum BuiltInModels {
         summary: "Balanced everyday chat and local tool calling."
     )
 
-    static let all: [LlmModel] = [qwen35_2B, qwen35_4B]
-    static let `default`: LlmModel = qwen35_2B
+    static let all: [LlmModel] = [lfm3_1_7B, qwen35_2B, qwen35_4B]
+    static let `default`: LlmModel = lfm3_1_7B
 
     static func model(id: String) -> LlmModel? {
         all.first { $0.id == id }

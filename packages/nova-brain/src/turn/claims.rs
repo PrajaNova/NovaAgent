@@ -37,6 +37,14 @@ pub(super) fn is_refusal(reply: &str) -> bool {
     refusal.is_match(&unquoted)
 }
 
+/// A numbered options list ("1. ... 2. ...") such as `notifications suggest` writes.
+/// Options like "Can't today" are replies to offer, not refusals.
+pub(super) fn is_options_list(text: &str) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?s)^\s*1[.)]\s.*\b2[.)]\s").unwrap())
+        .is_match(text)
+}
+
 pub(super) fn asks_to_send(input: &str) -> bool {
     static RE: OnceLock<Regex> = OnceLock::new();
     let re = RE.get_or_init(|| Regex::new(r"(?i)\b(send|reply|text|tell|forward)\b").unwrap());
@@ -91,6 +99,16 @@ mod tests {
         assert!(!asks_to_send("what did he say"));
         assert!(!asks_to_send("hello"));
         assert!(!asks_to_send("summarize my messages"));
+    }
+
+    #[test]
+    fn options_list_detected() {
+        assert!(is_options_list(
+            "1. Can't today, sorry 2. Call you later 3. On my way"
+        ));
+        assert!(is_options_list("1) Sure\n2) Later"));
+        assert!(!is_options_list("I can't do that."));
+        assert!(!is_options_list("1. Only one"));
     }
 
     #[test]

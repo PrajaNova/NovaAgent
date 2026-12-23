@@ -9,6 +9,12 @@ pub struct ThinkFilter {
     thinking: String,
     in_think: bool,
     trim_leading: bool,
+    /// Some visible (non-blank) text has gone out.
+    shown: bool,
+    /// LFM3 with thinking off sometimes writes its answer, a stray `</think>`, then the answer
+    /// again; its chat template keeps only the part after the tag. We already showed the first
+    /// copy, so everything after such a tag is hidden (2026-12-23, doubled replies on the phone).
+    done: bool,
 }
 
 impl Default for ThinkFilter {
@@ -31,6 +37,8 @@ impl ThinkFilter {
             thinking: String::new(),
             in_think: false,
             trim_leading: false,
+            shown: false,
+            done: false,
         }
     }
 
@@ -39,6 +47,9 @@ impl ThinkFilter {
     }
 
     pub fn feed(&mut self, chunk: &str) -> String {
+        if self.done {
+            return String::new();
+        }
         self.buf.push_str(chunk);
         let mut out = String::new();
         loop {
@@ -62,6 +73,11 @@ impl ThinkFilter {
                         let text = self.buf[..s].to_string();
                         self.visible(&mut out, &text);
                         self.buf.drain(..s + self.close_tag.len());
+                        if self.close_tag == "</think>" && self.shown {
+                            self.done = true;
+                            self.buf.clear();
+                            break;
+                        }
                     }
                     (_, Some(o)) => {
                         let text = self.buf[..o].to_string();
@@ -86,6 +102,10 @@ impl ThinkFilter {
     }
 
     pub fn flush(&mut self) -> String {
+        if self.done {
+            self.buf.clear();
+            return String::new();
+        }
         let mut out = String::new();
         let buf = std::mem::take(&mut self.buf);
         let thinking = std::mem::take(&mut self.thinking);
@@ -112,6 +132,9 @@ impl ThinkFilter {
         } else {
             text
         };
+        if !t.trim().is_empty() {
+            self.shown = true;
+        }
         out.push_str(t);
     }
 
@@ -173,9 +196,25 @@ mod tests {
     }
 
     #[test]
-    fn a_stray_close_tag_outside_a_block_is_dropped() {
-        assert_eq!("Hi there", run(&["Hi</think> there"]).concat());
-        assert_eq!("Hi there", run(&["Hi</th", "ink> there"]).concat());
+    fn a_stray_close_tag_before_any_text_is_dropped() {
+        assert_eq!("Hi there", run(&["</think>Hi there"]).concat());
+        assert_eq!("Hi there", run(&["  </th", "ink>Hi there"]).concat().trim());
+    }
+
+    #[test]
+    fn the_repeat_after_a_stray_close_tag_is_hidden() {
+        assert_eq!(
+            "15% of 240 is 36.",
+            run(&["15% of 240 is 36.</think>15% of 240 is 36."]).concat()
+        );
+        assert_eq!(
+            "Torch is now off.",
+            run(&[
+                "Torch is now off.</th",
+                "ink>Torch is now off. Anything else?"
+            ])
+            .concat()
+        );
     }
 
     #[test]

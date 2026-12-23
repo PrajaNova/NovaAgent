@@ -8,7 +8,7 @@ import com.prajanova.agent.core.HfTokenStore
 import com.prajanova.agent.core.LauncherSettings
 import com.prajanova.agent.core.SkillCatalog
 import com.prajanova.agent.core.fromAssets
-import com.prajanova.agent.host.phone.NoticeStore
+import com.prajanova.agent.host.apptools.notifications.NoticeStore
 import com.prajanova.agent.host.phone.RealShizuku
 import com.prajanova.agent.host.phone.ShizukuAccess
 import android.app.ActivityManager
@@ -595,6 +595,7 @@ object AppGraph {
             }
         }
         modelRegistry = ModelRegistry(app.phoneBrainModelsDataStore, secretStore)
+        modelRegistry.isInstalled = { id -> llmModels.readyFile(id) != null }
         llmModelsFactory = lazy {
             LlmModels(
                 File(app.filesDir, "voice"),

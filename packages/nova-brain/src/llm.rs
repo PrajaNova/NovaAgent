@@ -21,7 +21,7 @@ pub const BACKGROUND_UNLOAD_MS: u64 = 2 * 60 * 1_000;
 pub fn load_options(opts: &LlmOptions) -> LoadOptions {
     LoadOptions {
         context_tokens: opts.context_tokens.max(1) as u32,
-        cpu_only: false,
+        cpu_only: opts.cpu_only,
         threads: 0,
     }
 }
@@ -1764,5 +1764,21 @@ mod tests {
         slot.on_unload_timer(token);
         assert!(!runtime.is_loaded());
         assert_eq!(slot.state(), SlotState::Unloaded);
+    }
+}
+
+#[cfg(test)]
+mod cpu_only_tests {
+    use super::*;
+
+    #[test]
+    fn cpu_setting_reaches_the_loader() {
+        let gpu = load_options(&LlmOptions::default());
+        assert!(!gpu.cpu_only);
+        let cpu = load_options(&LlmOptions {
+            cpu_only: true,
+            ..LlmOptions::default()
+        });
+        assert!(cpu.cpu_only);
     }
 }

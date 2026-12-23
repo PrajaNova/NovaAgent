@@ -4,7 +4,7 @@ import com.prajanova.agent.core.CoreHolder
 import com.prajanova.agent.core.ToolCall
 import com.prajanova.agent.host.phone.AgentTool
 import com.prajanova.agent.host.phone.AppScreens
-import com.prajanova.agent.host.phone.NOTIFICATION_ACCESS_PERMISSION
+import com.prajanova.agent.host.apptools.notifications.NOTIFICATION_ACCESS_PERMISSION
 import com.prajanova.agent.host.phone.PreparedStep
 import com.prajanova.agent.host.phone.ToolEnv
 import com.prajanova.agent.host.phone.ToolTexts
@@ -12,7 +12,7 @@ import com.prajanova.agent.host.phone.needAccessibility
 import java.time.LocalDateTime
 import kotlinx.coroutines.delay
 
-/** Single WhatsApp app tool: send, read, summarize, reply, and unread. */
+/** Single WhatsApp app tool: send, read, summarize, and reply. */
 open class WhatsAppTool(
     val memory: WhatsAppMemory = WhatsAppMemory(),
     private val nowMs: () -> Long = System::currentTimeMillis,
@@ -36,7 +36,6 @@ open class WhatsAppTool(
             "read" -> prepareRead(call, env, DEFAULT_READ_COUNT)
             "summarize" -> prepareRead(call, env, DEFAULT_SUMMARIZE_COUNT)
             "reply" -> prepareReply(call, env)
-            "unread" -> prepareUnread(env)
             else -> PreparedStep.Unavailable(ToolTexts.invalid("unknown action"))
         }
     }
@@ -122,21 +121,6 @@ open class WhatsAppTool(
                 ToolTexts.whatsappReplied(notice.title, text)
             } else {
                 ToolTexts.replyFailed(notice.app)
-            }
-        }
-    }
-
-    private fun prepareUnread(env: ToolEnv): PreparedStep {
-        if (!env.notices.enabled()) {
-            return PreparedStep.Unavailable(ToolTexts.NEED_NOTIFICATION_ACCESS, NOTIFICATION_ACCESS_PERMISSION)
-        }
-        return PreparedStep.Ready(ToolTexts.WHATSAPP_UNREAD_DESC) {
-            val items = env.notices.recent("WhatsApp", NOTICE_LIMIT)
-            if (items.isEmpty()) {
-                ToolTexts.WHATSAPP_NO_UNREAD
-            } else {
-                memory.remember(items.first().title, nowMs())
-                ToolTexts.whatsappUnread(items.groupBy { it.title })
             }
         }
     }

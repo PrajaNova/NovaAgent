@@ -68,21 +68,21 @@ enum MacMemoryContext {
         return combined.filter { asked.contains($0) }.count
     }
 
-    static func facts(from store: MemoryStore?, input: String, maxChars: Int, core: Core) -> String {
-        guard let store, maxChars > 0 else { return "" }
-        guard let records = try? store.all(), !records.isEmpty else { return "" }
-        let asked = topicStems(input, core: core)
+    /// Facts for the prompt: all while they fit in `maxChars`, else health facts, then the newest.
+    /// The pick never depends on the message, so the system prompt stays the same every turn.
+    static func facts(from store: MemoryStore?, maxChars: Int) -> String {
+        guard let store, let records = try? store.all() else { return "" }
+        return facts(records: records, maxChars: maxChars)
+    }
 
-        let scored = records.map { rec -> (record: MemoryRecord, isHealth: Bool, score: Int) in
-            let isHealth = matches(healthPattern, rec.text)
-            let score = overlap(record: rec, asked: asked, core: core)
-            return (rec, isHealth, score)
-        }
-        let sorted = scored.sorted { a, b in
-            if a.isHealth != b.isHealth { return a.isHealth && !b.isHealth }
-            if a.score != b.score { return a.score > b.score }
-            return a.record.updatedAt > b.record.updatedAt
-        }
+    static func facts(records: [MemoryRecord], maxChars: Int) -> String {
+        guard maxChars > 0, !records.isEmpty else { return "" }
+        let sorted = records
+            .map { (record: $0, isHealth: matches(healthPattern, $0.text)) }
+            .sorted { a, b in
+                if a.isHealth != b.isHealth { return a.isHealth && !b.isHealth }
+                return a.record.updatedAt > b.record.updatedAt
+            }
 
         var remaining = maxChars
         var kept: [(key: String, line: String)] = []
@@ -158,12 +158,7 @@ final class MacHost: PhoneHost, @unchecked Sendable {
     }
 
     func knownContext(input: String, history: [ChatTurn], maxFactsChars: Int32) -> KnownContext {
-        let factsText = MacMemoryContext.facts(
-            from: env.memoryStore,
-            input: input,
-            maxChars: Int(maxFactsChars),
-            core: env.core
-        )
+        let factsText = MacMemoryContext.facts(from: env.memoryStore, maxChars: Int(maxFactsChars))
         return KnownContext(facts: factsText, summary: "", unsummarised: history, frontApp: "")
     }
 

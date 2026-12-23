@@ -14,10 +14,10 @@ import com.prajanova.agent.host.phone.ContactResolver
 import com.prajanova.agent.host.phone.DeviceSnapshot
 import com.prajanova.agent.host.phone.FileCreator
 import com.prajanova.agent.host.phone.FindFiles
-import com.prajanova.agent.host.phone.NoNotices
+import com.prajanova.agent.host.apptools.notifications.NoNotices
 import com.prajanova.agent.host.phone.NoScreen
-import com.prajanova.agent.host.phone.NoticeBoard
-import com.prajanova.agent.host.phone.NoticeStore
+import com.prajanova.agent.host.apptools.notifications.NoticeBoard
+import com.prajanova.agent.host.apptools.notifications.NoticeStore
 import com.prajanova.agent.host.phone.OutlineLine
 import com.prajanova.agent.host.phone.PageFetcher
 import com.prajanova.agent.host.phone.PreparedStep.Ready
@@ -746,65 +746,6 @@ class WhatsAppToolTest {
         ) as Ready
         assertEquals("Replied to Test Friend: \"On it\".", step.run())
         assertEquals("On it", repliedWith)
-    }
-
-    @Test fun unreadGrouping() = runTest {
-        val notices = NoticeStore(enabled = { true })
-        notices.add("k1", "com.whatsapp", "WhatsApp", "Test Friend", "older", 1_000L) { true }
-        notices.add("k2", "com.whatsapp", "WhatsApp", "Second Friend", "hello there", 2_000L) { true }
-        notices.add("k3", "com.whatsapp", "WhatsApp", "Test Friend", "newest", 3_000L) { true }
-        notices.add("k4", "com.google.android.gm", "Gmail", "Other App", "ignore me", 4_000L, reply = null)
-        val tool = newTool()
-        val step = tool.prepare(
-            ToolCall("whatsapp", mapOf("action" to "unread")),
-            env(NoScreen, notices = notices),
-            now,
-        ) as Ready
-        assertEquals("Unread: Test Friend (2): newest; Second Friend (1): hello there", step.run())
-
-        notices.clear()
-        val emptyStep = tool.prepare(
-            ToolCall("whatsapp", mapOf("action" to "unread")),
-            env(NoScreen, notices = notices),
-            now,
-        ) as Ready
-        assertEquals("No unread WhatsApp messages.", emptyStep.run())
-    }
-
-    @Test fun unread_sets_last_chat_then_send_without_contact_goes_there() = runTest {
-        val pkg = "com.whatsapp"
-        val notices = NoticeStore(enabled = { true })
-        notices.add("k1", "com.whatsapp", "WhatsApp", "Second Friend", "older", 1_000L) { true }
-        notices.add("k2", "com.whatsapp", "WhatsApp", "Test Friend", "hi how are you", 2_000L) { true }
-        val memory = WhatsAppMemory()
-        val tool = newTool(memory)
-
-        val unreadStep = tool.prepare(
-            ToolCall("whatsapp", mapOf("action" to "unread")),
-            env(NoScreen, notices = notices),
-            now,
-        ) as Ready
-        assertEquals("Unread: Test Friend (1): hi how are you; Second Friend (1): older", unreadStep.run())
-        assertEquals("Test Friend", memory.contactOrLast(clockMs))
-
-        val screen = searchFlowScreen(pkg = pkg, openedHeader = "Test Friend").apply {
-            front = "com.android.launcher"
-        }
-        val launchToFront = object : AppActions {
-            override fun launch(app: AppEntry) {
-                launched += app.packageName
-                screen.front = app.packageName
-            }
-            override fun openInfo(app: AppEntry) = Unit
-            override fun uninstall(app: AppEntry) = Unit
-        }
-        val sendStep = tool.prepare(
-            ToolCall("whatsapp", mapOf("action" to "send", "text" to "Got it")),
-            env(screen, appActions = launchToFront),
-            now,
-        ) as Ready
-        assertEquals("WhatsApp Test Friend: \"Got it\"", sendStep.description)
-        assertEquals("Sent to Test Friend: \"Got it\".", sendStep.run())
     }
 
     @Test fun read_sets_last_chat() = runTest {

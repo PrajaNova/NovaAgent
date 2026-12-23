@@ -5,7 +5,7 @@ use nova_types::{ChatTurn, LlmRequest, LlmRole, LlmTurn, ToolCall};
 use crate::native_tools::to_open_api_json;
 use crate::tool_wire;
 
-use super::claims::is_refusal;
+use super::claims::{is_options_list, is_refusal};
 use super::loop_::build_request;
 use super::taint::sanitize_markup;
 use super::{
@@ -27,7 +27,10 @@ pub(super) fn recent(history: &[ChatTurn], max: usize) -> Vec<LlmTurn> {
         if t.text.trim().is_empty() || (!t.from_user && NOT_MODEL_OUTPUT.contains(&t.text.trim())) {
             continue;
         }
-        if !t.from_user && (is_refusal(&t.text) || t.text.contains("you didn't answer in time")) {
+        if !t.from_user
+            && ((is_refusal(&t.text) && !is_options_list(&t.text))
+                || t.text.contains("you didn't answer in time"))
+        {
             if filtered.last().is_some_and(|prev| prev.from_user) {
                 filtered.pop();
             }
@@ -84,13 +87,21 @@ where
     let fits = |h: &[LlmTurn]| estimated_prompt_tokens(&make_request(h)) + max_tokens <= window;
     let mut h = turns;
     while !h.is_empty() && !fits(&h) {
-        h = clean(h.into_iter().skip(1).collect());
+        h = drop_oldest(h);
     }
     if fits(&h) {
         Some(h)
     } else {
         None
     }
+}
+
+/// Drops the oldest turn whole: its user message and its reply.
+pub(super) fn drop_oldest(turns: Vec<LlmTurn>) -> Vec<LlmTurn> {
+    if turns.is_empty() {
+        return turns;
+    }
+    clean(turns.into_iter().skip(1).collect())
 }
 
 pub fn estimated_prompt_tokens(req: &LlmRequest) -> i32 {

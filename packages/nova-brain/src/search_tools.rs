@@ -29,59 +29,111 @@ const KEYWORDS: &[(&str, &[&str])] = &[
     ("phone_call", &["ring", "dial", "voice", "telephone"]),
     ("message", &["text", "sms", "dm", "reply"]),
     ("send_email", &["mail", "compose", "inbox", "gmail"]),
-    ("set_alarm", &["wake", "morning", "alarm", "clock"]),
-    ("set_timer", &["countdown", "stopwatch", "minute", "cook"]),
-    ("add_event", &["book", "invite", "appointment", "meeting"]),
     (
-        "read_calendar",
-        &["schedule", "agenda", "meeting", "appointment"],
+        "clock",
+        &[
+            "alarm",
+            "wake",
+            "timer",
+            "countdown",
+            "stopwatch",
+            "minute",
+            "cook",
+            "remind",
+            "reminder",
+            "later",
+            "nudge",
+        ],
     ),
-    ("web_search", &["google", "lookup", "internet", "online"]),
-    ("navigate", &["directions", "maps", "route", "nearby"]),
-    ("open_link", &["url", "browser", "hyperlink", "web"]),
+    (
+        "calendar",
+        &[
+            "schedule",
+            "agenda",
+            "meeting",
+            "appointment",
+            "event",
+            "book",
+            "invite",
+        ],
+    ),
+    ("open_link", &["url", "browser", "hyperlink", "link"]),
     ("media", &["music", "song", "audio", "playback"]),
     (
-        "open_settings",
-        &["preferences", "config", "menu", "options"],
+        "notes",
+        &["note", "memo", "jot", "saved", "scratchpad", "list"],
     ),
-    ("flashlight", &["torch", "light", "dark", "lamp"]),
-    ("display_sound", &["bright", "dim", "loud", "quiet"]),
-    ("note", &["jot", "memo", "write", "scratchpad"]),
-    ("list_notes", &["memos", "saved", "notes", "browse"]),
-    ("delete_note", &["remove", "erase", "trash", "clear"]),
     ("forget", &["erase", "memory", "unremember", "drop"]),
-    ("remind", &["remember", "remind", "later", "nudge"]),
     ("schedule_task", &["repeat", "routine", "daily", "automate"]),
-    ("find_files", &["locate", "browse", "gallery", "downloads"]),
-    ("delete_files", &["remove", "trash", "cleanup", "erase"]),
-    ("create_file", &["export", "generate", "pdf", "document"]),
-    ("open_file", &["view", "preview", "launch", "show"]),
-    ("read_file", &["inspect", "cat", "contents", "document"]),
-    ("device_info", &["battery", "charge", "storage", "status"]),
-    ("toggle", &["wifi", "bluetooth", "silent", "switch"]),
     (
-        "read_notifications",
-        &["alerts", "missed", "unread", "inbox"],
+        "files",
+        &[
+            "file",
+            "locate",
+            "gallery",
+            "downloads",
+            "screenshot",
+            "pdf",
+            "document",
+            "photo",
+            "picture",
+            "export",
+        ],
     ),
     (
-        "reply_notification",
-        &["respond", "answer", "quick", "alert"],
+        "maps",
+        &[
+            "directions",
+            "navigate",
+            "route",
+            "nearby",
+            "near",
+            "commute",
+            "traffic",
+            "transit",
+            "eta",
+        ],
     ),
-    ("compare_routes", &["commute", "traffic", "transit", "eta"]),
-    ("fetch_page", &["scrape", "article", "webpage", "read"]),
-    ("read_screen", &["inspect", "visible", "ui", "buttons"]),
-    ("screen_confirm", &["approve", "permission", "allow", "tap"]),
+    (
+        "web",
+        &[
+            "google", "search", "lookup", "internet", "online", "weather", "news", "article",
+            "webpage",
+        ],
+    ),
+    (
+        "phone_settings",
+        &[
+            "flashlight",
+            "torch",
+            "brightness",
+            "bright",
+            "dim",
+            "volume",
+            "loud",
+            "quiet",
+            "mute",
+            "wifi",
+            "bluetooth",
+            "silent",
+            "toggle",
+            "battery",
+            "storage",
+            "settings",
+        ],
+    ),
+    (
+        "notifications",
+        &["alerts", "missed", "unread", "inbox", "suggest"],
+    ),
+    (
+        "read_screen",
+        &["screen", "visible", "inspect", "buttons", "showing"],
+    ),
     ("youtube", &["youtube", "video", "watch", "pause", "back"]),
     (
         "whatsapp",
-        &[
-            "whatsapp",
-            "message",
-            "reply",
-            "unread",
-            "chat",
-            "summarize",
-        ],
+        &["whatsapp", "message", "reply", "chat", "summarize"],
     ),
     (
         "skill_read",
@@ -291,7 +343,6 @@ pub fn search(
         specs.iter().find(|s| s.name == "open_app")
     };
 
-    let hide_notifications = query.to_ascii_lowercase().contains("whatsapp");
     let mut ranked: Vec<(usize, SearchHit)> = Vec::new();
 
     for spec in specs {
@@ -299,14 +350,6 @@ pub fn search(
             continue;
         }
         if open_app_spec.is_some() && spec.name == "open_app" {
-            continue;
-        }
-        if hide_notifications
-            && matches!(
-                spec.name.as_str(),
-                "read_notifications" | "reply_notification"
-            )
-        {
             continue;
         }
         let mut name_toks = tokenize(&spec.name);
@@ -383,12 +426,17 @@ pub fn search(
     } else {
         String::new()
     };
+    // After a tool hit skill_read is not offered next round (turn/tools.rs), so the text does
+    // not point at skills or skill_read then; the hits stay for callers that list them.
+    let tool_hit = hits.iter().any(|h| !h.is_skill && h.name != "skill_read");
+    let shown = |h: &&SearchHit| !tool_hit || (!h.is_skill && h.name != "skill_read");
     let text = if hits.is_empty() {
         NO_MATCH.to_string()
     } else {
         hits.iter()
             .filter(|h| !h.is_skill)
             .chain(hits.iter().filter(|h| h.is_skill))
+            .filter(shown)
             .map(|h| {
                 if h.is_skill {
                     format!(
@@ -423,7 +471,7 @@ mod tests {
     use std::path::PathBuf;
 
     use crate::skills::parse_skill;
-    use crate::tool_specs::all_specs;
+    use crate::tool_specs::{all_specs, model_specs};
 
     use super::*;
 
@@ -448,7 +496,7 @@ mod tests {
 
     #[test]
     fn example_queries_rank_expected_tools_and_skills() {
-        let specs = all_specs();
+        let specs = model_specs();
         let skills = shipped_skills();
 
         let cases = [
@@ -466,31 +514,24 @@ mod tests {
         let timer = search("timer", &specs, &skills, &[]);
         let timer_names: Vec<&str> = timer.hits.iter().map(|h| h.name.as_str()).collect();
         assert!(timer.hits.len() <= MAX_HITS);
-        assert!(timer_names.contains(&"set_timer"), "{timer_names:?}");
+        assert!(timer_names.contains(&"clock"), "{timer_names:?}");
         assert!(timer_names.contains(&"alarms_timers"), "{timer_names:?}");
 
         let alarm = search("set an alarm", &specs, &skills, &[]);
         let alarm_names: Vec<&str> = alarm.hits.iter().map(|h| h.name.as_str()).collect();
         assert!(alarm.hits.len() <= MAX_HITS);
-        assert!(alarm_names.contains(&"set_alarm"), "{alarm_names:?}");
+        assert!(alarm_names.contains(&"clock"), "{alarm_names:?}");
 
         let flash = search("flashlight", &specs, &skills, &[]);
         let flash_names: Vec<&str> = flash.hits.iter().map(|h| h.name.as_str()).collect();
         assert!(flash.hits.len() <= MAX_HITS);
-        assert!(flash_names.contains(&"flashlight"), "{flash_names:?}");
+        assert!(flash_names.contains(&"phone_settings"), "{flash_names:?}");
 
         let wa = search("send a whatsapp message", &specs, &skills, &[]);
         let wa_names: Vec<&str> = wa.hits.iter().map(|h| h.name.as_str()).collect();
         assert!(wa.hits.len() <= MAX_HITS);
         assert!(wa_names.contains(&"whatsapp"), "{wa_names:?}");
-        for kw in [
-            "whatsapp",
-            "message",
-            "reply",
-            "unread",
-            "chat",
-            "summarize",
-        ] {
+        for kw in ["whatsapp", "message", "reply", "chat", "summarize"] {
             let res = search(kw, &specs, &skills, &[]);
             let names: Vec<&str> = res.hits.iter().map(|h| h.name.as_str()).collect();
             assert!(
@@ -510,44 +551,98 @@ mod tests {
 
     #[test]
     fn hit_lines_name_exact_tool_or_skill_read() {
-        let specs = all_specs();
+        let specs = model_specs();
         let skills = shipped_skills();
         let res = search("timer", &specs, &skills, &[]);
         assert!(res.hits.len() <= MAX_HITS);
         let lines: Vec<&str> = res.text.lines().collect();
-        assert_eq!(lines.len(), res.hits.len());
         assert!(
             lines
                 .iter()
-                .any(|l| l.starts_with("Call set_timer: Start a countdown timer.")),
+                .any(|l| l.starts_with("Call clock(action: one of alarm|timer|reminder")),
             "{}",
             res.text
         );
         assert!(
-            lines.iter().any(|l| l.starts_with(
-                "Skill alarms_timers (read with skill_read, only for tasks with several steps): "
-            )),
-            "{}",
-            res.text
+            res.hits
+                .iter()
+                .any(|h| h.is_skill && h.name == "alarms_timers"),
+            "the skill is still a hit: {:?}",
+            res.hits
         );
+    }
+
+    #[test]
+    fn skill_lines_only_without_tool_hit() {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                crate::turn::tools::set_found_tools_call_mode_for_test(None);
+            }
+        }
+        let _reset = Reset;
+        let specs = model_specs();
+        let mut skills = shipped_skills();
+        skills.push(Skill {
+            id: "zebra_guide".into(),
+            name: "Zebra guide".into(),
+            description: "Zebra steps.".into(),
+            tools: vec!["clock".into()],
+            body: "1. Do zebra.".into(),
+        });
+        for mode in [
+            crate::turn::tools::FoundToolsMode::Shown,
+            crate::turn::tools::FoundToolsMode::CallableLazy,
+            crate::turn::tools::FoundToolsMode::CallableRequired,
+        ] {
+            crate::turn::tools::set_found_tools_call_mode_for_test(Some(mode));
+            // A tool hit: nothing points at skills or skill_read.
+            let res = search("timer", &specs, &skills, &[]);
+            assert!(
+                res.hits.iter().any(|h| h.is_skill),
+                "{mode:?}: {:?}",
+                res.hits
+            );
+            assert!(
+                !res.text.contains("Skill ") && !res.text.contains("skill_read"),
+                "{mode:?}: stale skill hint after a tool hit:\n{}",
+                res.text
+            );
+            assert_eq!(
+                res.text.lines().count(),
+                res.hits.iter().filter(|h| !h.is_skill).count()
+            );
+            // Only skills: the skill line keeps its skill_read hint.
+            let only = search("zebra", &specs, &skills, &[]);
+            assert!(
+                only.hits.iter().all(|h| h.is_skill),
+                "{mode:?}: {:?}",
+                only.hits
+            );
+            assert_eq!(
+                only.text,
+                "Skill zebra_guide (read with skill_read, only for tasks with several steps): Zebra steps.",
+                "{mode:?}"
+            );
+        }
     }
 
     #[test]
     fn weather_query_finds_web_search() {
-        let specs = all_specs();
+        let specs = model_specs();
         let skills = shipped_skills();
         let weather = search("weather", &specs, &skills, &[]);
         let weather_names: Vec<&str> = weather.hits.iter().map(|h| h.name.as_str()).collect();
-        assert!(weather_names.contains(&"web_search"), "{weather_names:?}");
+        assert!(weather_names.contains(&"web"), "{weather_names:?}");
 
         let news = search("news", &specs, &skills, &[]);
         let news_names: Vec<&str> = news.hits.iter().map(|h| h.name.as_str()).collect();
-        assert!(news_names.contains(&"web_search"), "{news_names:?}");
+        assert!(news_names.contains(&"web"), "{news_names:?}");
     }
 
     #[test]
     fn open_app_and_skill_steps_queries_find_expected_tools() {
-        let specs = all_specs();
+        let specs = model_specs();
         let skills = shipped_skills();
         for q in ["open the camera", "open app"] {
             let res = search(q, &specs, &skills, &[]);
@@ -561,12 +656,11 @@ mod tests {
 
     #[test]
     fn stems_trailing_s_and_ignores_punctuation_and_case() {
-        let specs = all_specs();
+        let specs = model_specs();
         let skills = shipped_skills();
         let res = search("TIMERS, alarms!", &specs, &skills, &[]);
         let names: Vec<&str> = res.hits.iter().map(|h| h.name.as_str()).collect();
-        assert!(names.contains(&"set_timer"), "{names:?}");
-        assert!(names.contains(&"set_alarm"), "{names:?}");
+        assert!(names.contains(&"clock"), "{names:?}");
     }
 
     #[test]
@@ -594,7 +688,7 @@ mod tests {
 
     #[test]
     fn every_tool_has_keywords() {
-        let specs = all_specs();
+        let specs = model_specs();
         let spec_names: HashSet<&str> = specs
             .iter()
             .map(|s| s.name.as_str())
@@ -608,12 +702,18 @@ mod tests {
         );
         assert_eq!(
             kw_names, spec_names,
-            "KEYWORDS must cover every all_specs() tool except search_tools"
+            "KEYWORDS must cover every model tool except search_tools"
         );
         for (name, words) in KEYWORDS {
+            // A merged tool stands for several older tools, so it gets their keywords.
+            let max = if crate::merged_tools::MERGED_TOOLS.contains(name) {
+                16
+            } else {
+                6
+            };
             assert!(
-                (2..=6).contains(&words.len()),
-                "{name} should have 2-6 keywords, got {}",
+                (2..=max).contains(&words.len()),
+                "{name} should have 2-{max} keywords, got {}",
                 words.len()
             );
             for w in *words {
@@ -626,8 +726,62 @@ mod tests {
     }
 
     #[test]
+    fn typical_queries_find_merged_tools() {
+        let specs = crate::tool_specs::model_specs();
+        let skills = shipped_skills();
+        let cases = [
+            ("set an alarm", "clock"),
+            ("timer", "clock"),
+            ("wake me up at 7", "clock"),
+            ("remind me later", "clock"),
+            ("turn on wifi", "phone_settings"),
+            ("bluetooth", "phone_settings"),
+            ("turn on the torch", "phone_settings"),
+            ("volume", "phone_settings"),
+            ("brightness", "phone_settings"),
+            ("battery", "phone_settings"),
+            ("settings", "phone_settings"),
+            ("find my resume pdf", "files"),
+            ("files", "files"),
+            ("screenshot", "files"),
+            ("best pizza near me", "maps"),
+            ("directions", "maps"),
+            ("weather", "web"),
+            ("news", "web"),
+            ("web search", "web"),
+            ("calendar", "calendar"),
+            ("what's on my schedule today", "calendar"),
+            ("save a note", "notes"),
+            ("delete note", "notes"),
+            ("what's on my screen", "read_screen"),
+            ("read this screen", "read_screen"),
+            ("summarize this chat on screen", "read_screen"),
+        ];
+        for (q, expected) in cases {
+            let res = search(q, &specs, &skills, &[]);
+            let tools: Vec<&str> = res
+                .hits
+                .iter()
+                .filter(|h| !h.is_skill)
+                .map(|h| h.name.as_str())
+                .collect();
+            assert!(
+                tools.contains(&expected),
+                "query {q:?}: expected {expected} in {tools:?}"
+            );
+            for h in res.hits.iter().filter(|h| !h.is_skill) {
+                assert!(
+                    specs.iter().any(|s| s.name == h.name),
+                    "{q:?}: {} is not a model tool",
+                    h.name
+                );
+            }
+        }
+    }
+
+    #[test]
     fn time_query_finds_get_time() {
-        let specs = all_specs();
+        let specs = model_specs();
         let res = search("time", &specs, &[], &[]);
         let names: Vec<&str> = res.hits.iter().map(|h| h.name.as_str()).collect();
         assert!(names.contains(&"get_time"), "{names:?}");
@@ -635,11 +789,11 @@ mod tests {
 
     #[test]
     fn everyday_words_find_tools() {
-        let specs = all_specs();
+        let specs = model_specs();
         let cases = [
-            ("wake me up at 7", "set_alarm"),
-            ("turn on the torch", "flashlight"),
-            ("what's on my schedule today", "read_calendar"),
+            ("wake me up at 7", "clock"),
+            ("turn on the torch", "phone_settings"),
+            ("what's on my schedule today", "calendar"),
             ("text my brother", "message"),
             ("ring mom", "phone_call"),
         ];
@@ -654,41 +808,23 @@ mod tests {
     }
 
     #[test]
-    fn whatsapp_query_hides_notification_tools() {
-        let specs = all_specs();
+    fn notification_queries_find_notifications_tool() {
+        let specs = model_specs();
         let skills = shipped_skills();
-        for q in ["WhatsApp messages", "whatsapp", "unread whatsapp"] {
+        for q in [
+            "missed",
+            "notifications",
+            "suggest a reply",
+            "inbox",
+            "unread",
+        ] {
             let res = search(q, &specs, &skills, &[]);
             let names: Vec<&str> = res.hits.iter().map(|h| h.name.as_str()).collect();
             assert!(
-                names.contains(&"whatsapp"),
-                "query {q:?}: expected whatsapp in {names:?}"
-            );
-            assert!(
-                !names.contains(&"read_notifications"),
-                "query {q:?}: read_notifications should be hidden: {names:?}"
-            );
-            assert!(
-                !names.contains(&"reply_notification"),
-                "query {q:?}: reply_notification should be hidden: {names:?}"
+                names.contains(&"notifications"),
+                "query {q:?}: expected notifications in {names:?}"
             );
         }
-    }
-
-    #[test]
-    fn notification_query_still_finds_notification_tools() {
-        let specs = all_specs();
-        let skills = shipped_skills();
-        let res = search("notifications", &specs, &skills, &[]);
-        let names: Vec<&str> = res.hits.iter().map(|h| h.name.as_str()).collect();
-        assert!(
-            names.contains(&"read_notifications"),
-            "expected read_notifications in {names:?}"
-        );
-        assert!(
-            names.contains(&"reply_notification"),
-            "expected reply_notification in {names:?}"
-        );
     }
 
     #[test]
@@ -703,11 +839,11 @@ mod tests {
         crate::turn::tools::set_found_tools_call_mode_for_test(Some(
             crate::turn::tools::FoundToolsMode::CallableLazy,
         ));
-        let specs = all_specs();
+        let specs = model_specs();
         let res = search("timer", &specs, &[], &[]);
         let lines: Vec<&str> = res.text.lines().collect();
         assert!(
-            lines.contains(&"Call set_timer(seconds: integer, required — Duration, e.g. 5 minutes; label: string — Timer label): Start a countdown timer."),
+            lines.contains(&"Call clock(action: one of alarm|timer|reminder, required — What to do; time: string — Alarm or reminder time, e.g. 7am, tomorrow 9am; seconds: integer — Timer length in seconds, e.g. 120; text: string — Label, or what to remind): Clock: alarm (time of day), timer (countdown), reminder (date and time)."),
             "unexpected lines: {lines:?}"
         );
         let time_res = search("time", &specs, &[], &[]);
@@ -736,7 +872,7 @@ mod tests {
     }
 
     #[test]
-    fn tools_listed_before_skills() {
+    fn tool_hit_hides_skill_lines_but_keeps_hits() {
         let specs = vec![ToolSpec {
             name: "alpha".into(),
             description: "Widget helper".into(),
@@ -754,17 +890,9 @@ mod tests {
         // Skill scores higher (matches id + name + description), tool only matches description.
         let res = search("widget guide", &specs, &skills, &[]);
         let lines: Vec<&str> = res.text.lines().collect();
-        assert_eq!(lines.len(), 2, "{lines:?}");
-        assert!(
-            lines[0].starts_with("Call alpha:"),
-            "tool must come before skill: {lines:?}"
-        );
-        assert!(
-            lines[1].starts_with(
-                "Skill widget_guide (read with skill_read, only for tasks with several steps): "
-            ),
-            "unexpected skill line: {lines:?}"
-        );
+        assert_eq!(lines, vec!["Call alpha(): Widget helper"]);
+        let names: Vec<&str> = res.hits.iter().map(|h| h.name.as_str()).collect();
+        assert_eq!(names, vec!["widget_guide", "alpha"]);
     }
 
     #[test]
@@ -776,7 +904,7 @@ mod tests {
             }
         }
         let _reset = Reset;
-        let specs = all_specs();
+        let specs = model_specs();
         let skills = shipped_skills();
 
         // With a cap of 5, a broad query has more than 2 tool hits.
@@ -822,7 +950,7 @@ mod tests {
 
     #[test]
     fn app_name_finds_open_app() {
-        let specs = all_specs();
+        let specs = model_specs();
         let skills = shipped_skills();
         let apps = vec![test_app("Calculator", false), test_app("Spotify", false)];
 
@@ -885,7 +1013,7 @@ mod tests {
 
     #[test]
     fn app_match_ignores_common_words() {
-        let specs = all_specs();
+        let specs = model_specs();
         let skills = shipped_skills();
         let apps = vec![
             test_app("Notes", false),
@@ -935,7 +1063,7 @@ mod tests {
 
     #[test]
     fn no_apps_no_change() {
-        let specs = all_specs();
+        let specs = model_specs();
         let skills = shipped_skills();
         let calc = search("calculator", &specs, &skills, &[]);
         assert!(calc.hits.is_empty());

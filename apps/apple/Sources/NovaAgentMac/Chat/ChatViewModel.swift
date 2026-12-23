@@ -241,7 +241,7 @@ final class ChatViewModel {
         } else {
             llmOptions = LlmOptions(
                 contextTokens: modelsViewModel.contextTokens(for: activeModel),
-                temperature: 0.7,
+                temperature: 0.1,
                 thinkingTokens: 0
             )
             modelId = activeModel.id

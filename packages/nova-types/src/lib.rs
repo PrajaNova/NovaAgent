@@ -134,6 +134,17 @@ pub struct AppSearchItem {
     pub is_work: bool,
 }
 
+/// One notification as the notification manager sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoticeItem {
+    pub id: u32,
+    pub app: String,
+    pub title: String,
+    pub text: String,
+    pub posted_ms: i64,
+    pub can_reply: bool,
+}
+
 /// One match returned by `app_search`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppSearchHit {
@@ -157,14 +168,18 @@ pub struct LlmOptions {
     pub context_tokens: i32,
     pub temperature: f64,
     pub thinking_tokens: i32,
+    /// Load the model on the CPU only (the app's "Run on GPU or CPU" setting).
+    #[serde(default)]
+    pub cpu_only: bool,
 }
 
 impl Default for LlmOptions {
     fn default() -> Self {
         Self {
             context_tokens: 8_192,
-            temperature: 0.7,
+            temperature: 0.1,
             thinking_tokens: 0,
+            cpu_only: false,
         }
     }
 }

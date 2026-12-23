@@ -8,11 +8,11 @@ use nova_types::{
 };
 use regex::Regex;
 
+use crate::merged_tools;
 use crate::prompts;
 use crate::search_tools;
 use crate::skills;
 use crate::tool_registry;
-use crate::when_args;
 
 use super::confirm::{cancelled_tool_reply, check_permission};
 use super::history::{cap, cap_lines, estimated_prompt_tokens, refit_turns, replay_call};
@@ -33,9 +33,10 @@ pub enum FoundToolsMode {
     CallableRequired,
 }
 
-/// Active mode for found tools; Task 3 failed (shown 33/36 vs callable 0/36), Task 3b measures
-/// `CallableLazy` and `CallableRequired`.
-const FOUND_TOOLS_CALL_MODE: FoundToolsMode = FoundToolsMode::Shown;
+/// Active mode for found tools. `CallableLazy` keeps the listed tools (`search_tools`, `get_time`)
+/// and the system prompt the same on every round and turn, so the prompt only grows and its cache
+/// is reused (round-2 gate: lazy 107/108 vs shown 108/108 tool cases, plain questions 21/24 both).
+const FOUND_TOOLS_CALL_MODE: FoundToolsMode = FoundToolsMode::CallableLazy;
 
 thread_local! {
     static FOUND_TOOLS_MODE_OVERRIDE: std::cell::Cell<Option<FoundToolsMode>> =
@@ -50,6 +51,16 @@ pub(crate) fn found_tools_call_mode() -> FoundToolsMode {
 
 pub(crate) fn found_tools_callable_only() -> bool {
     found_tools_call_mode() != FoundToolsMode::Shown
+}
+
+/// Skills whose steps go into the system prompt. In callable modes the steps stay only in the
+/// `skill_read` result, so the system prompt never changes within a turn.
+pub(super) fn prompt_skills(active: &[Skill]) -> &[Skill] {
+    if found_tools_callable_only() {
+        &[]
+    } else {
+        active
+    }
 }
 
 #[doc(hidden)]
@@ -76,7 +87,14 @@ pub(super) fn parse_and_trace_call(
             }
             normalized
         })
-        .map(|c| when_args::normalize_when(&c, &ctx.config.specs, ctx.now));
+        .map(|c| merged_tools::accept_shapes(&c, ctx.input))
+        .map(|c| merged_tools::normalize_when(&c, ctx.host_specs, &ctx.config.specs, ctx.now))
+        .map(|mut c| {
+            if let Some(s) = ctx.suggested {
+                s.resolve(&mut c, ctx.input);
+            }
+            c
+        });
 
     if let Some(body) = call_body {
         let preview: String = body.chars().take(200).collect();
@@ -85,7 +103,7 @@ pub(super) fn parse_and_trace_call(
             None => ("null", "null".to_string()),
         };
         ctx.host.trace(format!(
-            "turn={} call={tool_name} args={args_dbg} body={preview}",
+            "turn={} call={tool_name} args={args_dbg} model_wrote={preview}",
             ctx.turn_id
         ));
     }
@@ -133,8 +151,22 @@ pub(super) fn handle_tool_call(
     }
 
     let call = tool_registry::normalize(&ctx.config.specs, &call);
+    // What policy and the host see: the older tool behind a merged call.
+    let exec = tool_registry::normalize(ctx.host_specs, &merged_tools::to_exec(&call));
+    // How to call the tools a skill_read made callable; added after the capped result, never cut.
+    let mut call_lines: Vec<String> = Vec::new();
     let rejection = if let Some(inv) = tool_registry::validate(&ctx.config.specs, &call) {
         Some(format!("Error: {inv}"))
+    } else if let Some(inv) = merged_tools::unused_key_error(&call) {
+        Some(format!("Error: {inv}"))
+    } else if let Some(inv) = (exec.tool != call.tool)
+        .then(|| tool_registry::validate(ctx.host_specs, &exec))
+        .flatten()
+    {
+        Some(format!(
+            "Error: {}",
+            merged_tools::explain_error(&call, &inv)
+        ))
     } else if !state.active_skills.is_empty()
         && call.tool != "skill_read"
         && call.tool != "use_app"
@@ -176,7 +208,7 @@ pub(super) fn handle_tool_call(
         state.fallback_text = Some(COULDNT.to_string());
         err_msg
     } else {
-        let Some(out) = execute_validated_call(ctx, state, &call) else {
+        let Some(out) = execute_validated_call(ctx, state, &call, &exec, &mut call_lines) else {
             return false;
         };
         out
@@ -192,7 +224,7 @@ pub(super) fn handle_tool_call(
         ctx.turn_id,
         preview.replace('\n', "\\n")
     ));
-    if call.tool == "read_screen" {
+    if exec.tool == "read_screen" {
         for item in &mut state.exchange {
             if item.tool.as_deref() == Some("read_screen") {
                 item.text = OLD_SCREEN.to_string();
@@ -204,11 +236,11 @@ pub(super) fn handle_tool_call(
         text: replay_call(&call),
         tool: None,
     });
-    let mut limit = result_limit(&call.tool, ctx.opts.context_tokens);
+    let mut limit = result_limit(&exec.tool, ctx.opts.context_tokens);
     let sanitized_tool = sanitize_markup(&call.tool);
     let fed = |lim: usize| LlmTurn {
         role: LlmRole::User,
-        text: if call.tool == "read_screen" {
+        text: if exec.tool == "read_screen" {
             cap_lines(&result, lim)
         } else {
             cap(&result, lim)
@@ -216,14 +248,19 @@ pub(super) fn handle_tool_call(
         tool: Some(sanitized_tool.clone()),
     };
     state.exchange.push(fed(limit));
-    while limit > MAX_RESULT_CHARS
-        && estimated_prompt_tokens(&build_request(ctx, state, &[])) + ctx.config.max_tokens
+    let too_big = |state: &TurnState| {
+        estimated_prompt_tokens(&build_request(ctx, state, &[])) + ctx.config.max_tokens
             > ctx.window
-    {
-        limit = (limit * 3 / 4).max(MAX_RESULT_CHARS);
-        if let Some(last) = state.exchange.last_mut() {
-            *last = fed(limit);
+    };
+    if call_lines.is_empty() {
+        while limit > MAX_RESULT_CHARS && too_big(state) {
+            limit = (limit * 3 / 4).max(MAX_RESULT_CHARS);
+            if let Some(last) = state.exchange.last_mut() {
+                *last = fed(limit);
+            }
         }
+    } else {
+        fit_call_lines(ctx, state, &result, limit, call_lines, too_big);
     }
     refit_turns(ctx, state);
     state.retried_empty = false;
@@ -231,10 +268,80 @@ pub(super) fn handle_tool_call(
     true
 }
 
+/// Sets the last exchange turn to the capped `body` followed by whole `lines`. Shrinks the body
+/// first (to nothing if need be), then drops whole lines from the end, with their tools.
+fn fit_call_lines(
+    ctx: &TurnCtx<'_>,
+    state: &mut TurnState,
+    body: &str,
+    mut limit: usize,
+    mut lines: Vec<String>,
+    too_big: impl Fn(&TurnState) -> bool,
+) {
+    let tool = state.exchange.last().and_then(|t| t.tool.clone());
+    let fed = |lim: usize, lines: &[String]| {
+        let body = if lim == 0 {
+            String::new()
+        } else {
+            cap(body, lim)
+        };
+        let lines = lines
+            .iter()
+            .map(|l| sanitize_markup(l))
+            .collect::<Vec<_>>()
+            .join("\n");
+        LlmTurn {
+            role: LlmRole::User,
+            text: if body.is_empty() {
+                lines
+            } else if lines.is_empty() {
+                body
+            } else {
+                format!("{body}\n{lines}")
+            },
+            tool: tool.clone(),
+        }
+    };
+    let set = |state: &mut TurnState, lim: usize, lines: &[String]| {
+        if let Some(last) = state.exchange.last_mut() {
+            *last = fed(lim, lines);
+        }
+    };
+    set(state, limit, &lines);
+    while limit > 0 && too_big(state) {
+        limit = if limit <= MAX_RESULT_CHARS / 4 {
+            0
+        } else {
+            limit * 3 / 4
+        };
+        set(state, limit, &lines);
+    }
+    let described = lines.len();
+    while !lines.is_empty() && too_big(state) {
+        lines.pop();
+        set(state, limit, &lines);
+    }
+    if lines.len() < described {
+        // A tool whose call line was dropped is not callable either; the lines follow
+        // `state.callable` (the skill's tools) in order.
+        state.callable.truncate(lines.len());
+        ctx.host.trace(format!(
+            "turn={} skill_call_lines_dropped={}",
+            ctx.turn_id,
+            described - lines.len()
+        ));
+    }
+}
+
+/// Runs a validated call. `call` is what the model wrote (its words go back into the exchange);
+/// `exec` is the older tool behind it, which policy, the host and the turn's records see.
+/// For a `skill_read` in callable mode, `call_lines` gets the skill tools' call lines.
 fn execute_validated_call(
     ctx: &TurnCtx<'_>,
     state: &mut TurnState,
     call: &ToolCall,
+    exec: &ToolCall,
+    call_lines: &mut Vec<String>,
 ) -> Option<String> {
     if ctx.cancel.load(Ordering::Acquire) {
         return None;
@@ -243,7 +350,8 @@ fn execute_validated_call(
         check_permission(ctx, state, call)?;
         let query = call.args.get("query").map(String::as_str).unwrap_or("");
         let apps = ctx.host.apps();
-        let res = search_tools::search(query, &ctx.config.specs, &ctx.config.skills, &apps);
+        let mut res = search_tools::search(query, &ctx.config.specs, &ctx.config.skills, &apps);
+        put_recalled_first(ctx, &mut res);
         state.ran_tool = true;
         let callable_only = found_tools_callable_only();
         let mut found_names: Vec<&str> = Vec::new();
@@ -251,39 +359,42 @@ fn execute_validated_call(
         for h in &res.hits {
             if h.is_skill {
                 found_skill_ids.push(h.name.as_str());
-                if !callable_only {
-                    found_names.push("skill_read");
-                }
             } else {
-                for tool in &h.tools {
-                    if !callable_only || tool != "skill_read" {
-                        found_names.push(tool.as_str());
-                    }
-                }
+                found_names.extend(
+                    h.tools
+                        .iter()
+                        .map(String::as_str)
+                        .filter(|t| *t != "skill_read"),
+                );
             }
         }
         add_offered_tools(ctx, state, &found_names);
         state.searched_tools = found_names.iter().map(|s| (*s).to_string()).collect();
-        if callable_only {
-            state.callable.retain(|s| s.name != "skill_read");
-            if !found_skill_ids.is_empty() {
-                if let Some(base) = ctx.config.specs.iter().find(|s| s.name == "skill_read") {
-                    let mut candidate = state.callable.clone();
-                    candidate.push(crate::tool_specs::skill_read_for_ids(
-                        base,
-                        &found_skill_ids,
-                    ));
-                    if fits_with(
-                        ctx.now,
-                        &state.offered,
-                        &candidate,
-                        &state.active_skills,
-                        ctx.window,
-                        ctx.known,
-                        ctx.config,
-                    ) {
-                        state.callable = candidate;
-                    }
+        // skill_read is callable next round only when the search found skills and no tool,
+        // and then only for the skills it found (the grammar refuses other ids).
+        state.offered.retain(|s| s.name != "skill_read");
+        state.callable.retain(|s| s.name != "skill_read");
+        if found_names.is_empty() && !found_skill_ids.is_empty() {
+            if let Some(base) = ctx.config.specs.iter().find(|s| s.name == "skill_read") {
+                let limited = crate::tool_specs::skill_read_for_ids(base, &found_skill_ids);
+                let (mut offered, mut callable) = (state.offered.clone(), state.callable.clone());
+                if callable_only {
+                    callable.push(limited);
+                } else {
+                    offered.push(limited);
+                }
+                if fits_with(
+                    ctx.now,
+                    &offered,
+                    &callable,
+                    &state.active_skills,
+                    ctx.window,
+                    ctx.known,
+                    ctx.config,
+                ) {
+                    state.offered = offered;
+                    state.callable = callable;
+                    state.searched_tools.push("skill_read".to_string());
                 }
             }
         }
@@ -317,19 +428,19 @@ fn execute_validated_call(
         return Some(text);
     }
 
-    let confirm = check_permission(ctx, state, call)?;
-    let r = ctx.host.run_step(ctx.turn_id, call.clone(), confirm);
+    let confirm = check_permission(ctx, state, exec)?;
+    let r = ctx.host.run_step(ctx.turn_id, exec.clone(), confirm);
     if ctx.cancel.load(Ordering::Acquire) {
         return None;
     }
     state.ran_tool = true;
     if r.outcome != ToolOutcome::Completed {
-        let reply = cancelled_tool_reply(r.outcome, r.description.as_deref(), Some(&call.tool));
+        let reply = cancelled_tool_reply(r.outcome, r.description.as_deref(), Some(&exec.tool));
         state.say(ctx, &reply);
         state.final_event = Some(TurnEvent::Done);
         return None;
     }
-    state.completed.push((call.clone(), r.text.clone()));
+    state.completed.push((exec.clone(), r.text.clone()));
 
     if call.tool == "use_app" && !r.is_error {
         if let (Some(app), Some(goal)) = (call.args.get("app"), call.args.get("task")) {
@@ -348,7 +459,7 @@ fn execute_validated_call(
         }
     }
 
-    let key = policy_key(&call.tool, call.args.get("action").map(String::as_str));
+    let key = policy_key(&exec.tool, exec.args.get("action").map(String::as_str));
     if taints_turn(&key) {
         state.mark_tainted(ctx);
     }
@@ -358,10 +469,7 @@ fn execute_validated_call(
             .get("action")
             .map(|a| a.trim().to_ascii_lowercase())
             .unwrap_or_default();
-        if matches!(
-            action.as_str(),
-            "send" | "read" | "reply" | "unread" | "summarize"
-        ) {
+        if matches!(action.as_str(), "send" | "read" | "reply" | "summarize") {
             state.exchange.push(LlmTurn {
                 role: LlmRole::Model,
                 text: replay_call(call),
@@ -378,6 +486,28 @@ fn execute_validated_call(
                 r.text
             };
             state.say(ctx, &reply);
+            state.final_event = Some(TurnEvent::Done);
+            return None;
+        }
+    }
+    if call.tool == "notifications" {
+        let action = call
+            .args
+            .get("action")
+            .map(|a| a.trim().to_ascii_lowercase())
+            .unwrap_or_default();
+        if matches!(action.as_str(), "summary" | "read" | "reply") {
+            state.exchange.push(LlmTurn {
+                role: LlmRole::Model,
+                text: replay_call(call),
+                tool: None,
+            });
+            state.exchange.push(LlmTurn {
+                role: LlmRole::User,
+                text: cap(&r.text, result_limit(&call.tool, ctx.opts.context_tokens)),
+                tool: Some(sanitize_markup(&call.tool)),
+            });
+            state.say(ctx, &r.text);
             state.final_event = Some(TurnEvent::Done);
             return None;
         }
@@ -409,6 +539,10 @@ fn execute_validated_call(
                 ctx.config,
             );
             if found_tools_callable_only() {
+                *call_lines = skill_tools
+                    .iter()
+                    .map(search_tools::format_tool_line)
+                    .collect();
                 state.callable = skill_tools;
             } else {
                 state.offered = skill_tools;
@@ -428,7 +562,7 @@ fn execute_validated_call(
         cap(&r.text, MAX_RESULT_CHARS)
     });
 
-    let spec = ctx.config.specs.iter().find(|s| s.name == call.tool);
+    let spec = ctx.host_specs.iter().find(|s| s.name == exec.tool);
     let direct = if !r.is_error && spec.is_some_and(|s| s.direct_text) {
         let t = r.text.trim();
         if t.is_empty() {
@@ -453,6 +587,68 @@ fn execute_validated_call(
     } else {
         r.text
     })
+}
+
+/// In a follow-up to a recalled exchange ("send 2", "play the second one") the recalled tool
+/// leads the search results, with its description, even when the words alone miss it.
+fn put_recalled_first(ctx: &TurnCtx<'_>, res: &mut search_tools::SearchResult) {
+    let Some(name) = ctx.recall_tool else {
+        return;
+    };
+    if res
+        .hits
+        .iter()
+        .any(|h| !h.is_skill && h.tools.iter().any(|t| t == name))
+    {
+        return;
+    }
+    let Some(spec) = ctx.config.specs.iter().find(|s| s.name == name) else {
+        return;
+    };
+    let description = spec
+        .description
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let line = if found_tools_callable_only() {
+        search_tools::format_tool_line(spec)
+    } else {
+        format!("Call {name}: {description}")
+    };
+    // Stay within MAX_HITS: the last hit and its result line go.
+    if res.hits.len() >= search_tools::MAX_HITS {
+        if let Some(gone) = res.hits.pop() {
+            let prefixes = if gone.is_skill {
+                vec![format!("Skill {} ", gone.name)]
+            } else {
+                vec![
+                    format!("Call {}(", gone.name),
+                    format!("Call {}:", gone.name),
+                ]
+            };
+            res.text = res
+                .text
+                .lines()
+                .filter(|l| !prefixes.iter().any(|p| l.starts_with(p.as_str())))
+                .collect::<Vec<_>>()
+                .join("\n");
+        }
+    }
+    // Skill lines are not shown next to a tool hit (see search_tools::search).
+    res.text = if res.hits.iter().all(|h| h.is_skill) {
+        line
+    } else {
+        format!("{line}\n{}", res.text)
+    };
+    res.hits.insert(
+        0,
+        search_tools::SearchHit {
+            name: name.to_string(),
+            description,
+            tools: vec![name.to_string()],
+            is_skill: false,
+        },
+    );
 }
 
 const SUMMARIZE_WHATSAPP_SYSTEM: &str =
@@ -501,7 +697,11 @@ fn summarize_whatsapp(ctx: &TurnCtx<'_>, state: &TurnState, messages: &str) -> O
 
 fn normalize_model_call(mut call: ToolCall, input: &str, config: &TurnConfig) -> ToolCall {
     let known_tool = config.specs.iter().any(|s| s.name == call.tool);
-    if !known_tool && config.skills.iter().any(|s| s.id == call.tool) {
+    // Some merged tools share a skill's id (`calendar`, `files`): a bare call with no
+    // arguments still means the skill, as it did before the merge.
+    let bare_merged =
+        merged_tools::MERGED_TOOLS.contains(&call.tool.as_str()) && call.args.is_empty();
+    if (!known_tool || bare_merged) && config.skills.iter().any(|s| s.id == call.tool) {
         let mut args = HashMap::new();
         args.insert("id".to_string(), call.tool);
         return ToolCall {
@@ -602,11 +802,9 @@ pub(super) fn fallback_tools(
     window: i32,
     known: &Known,
     config: &TurnConfig,
-    extra: &[&str],
 ) -> Vec<ToolSpec> {
     let mut specs: Vec<ToolSpec> = ["search_tools", "get_time"]
         .into_iter()
-        .chain(extra.iter().copied())
         .filter_map(|name| config.specs.iter().find(|s| s.name == name).cloned())
         .collect();
     while !specs.is_empty() && !fits_with(now, &specs, &[], &[], window, known, config) {
@@ -638,7 +836,7 @@ fn fits_with(
             now,
             offered,
             &config.skills,
-            active,
+            prompt_skills(active),
             &known.facts,
             &known.summary,
             matches!(config.source, TurnSource::Voice | TurnSource::Bubble),

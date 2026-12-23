@@ -38,7 +38,7 @@ class ToolRunReceiverTest {
         assertFalse(ran)
 
         val replyResult = runToolIfAllowed(
-            ToolCall("reply_notification", mapOf("app" to "SMS", "text" to "hi")),
+            ToolCall("notifications", mapOf("action" to "reply", "who" to "SMS", "text" to "hi")),
             fakeExecutor,
         )
         assertEquals("NovaTool refused: asks first", replyResult)

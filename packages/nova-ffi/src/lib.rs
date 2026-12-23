@@ -353,6 +353,29 @@ pub struct AppSearchItem {
     pub is_work: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct NoticeItem {
+    pub id: u32,
+    pub app: String,
+    pub title: String,
+    pub text: String,
+    pub posted_ms: i64,
+    pub can_reply: bool,
+}
+
+impl From<NoticeItem> for nova_types::NoticeItem {
+    fn from(v: NoticeItem) -> Self {
+        Self {
+            id: v.id,
+            app: v.app,
+            title: v.title,
+            text: v.text,
+            posted_ms: v.posted_ms,
+            can_reply: v.can_reply,
+        }
+    }
+}
+
 impl From<AppSearchItem> for nova_types::AppSearchItem {
     fn from(v: AppSearchItem) -> Self {
         Self {
@@ -505,6 +528,20 @@ impl Core {
         nova_brain::app_search::normalize(&s)
     }
 
+    pub fn notices_summary(&self, items: Vec<NoticeItem>) -> String {
+        let items: Vec<nova_types::NoticeItem> = items.into_iter().map(Into::into).collect();
+        nova_brain::notices::summary(&items)
+    }
+
+    pub fn notices_suggest_context(
+        &self,
+        items: Vec<NoticeItem>,
+        target_id: u32,
+    ) -> Option<String> {
+        let items: Vec<nova_types::NoticeItem> = items.into_iter().map(Into::into).collect();
+        nova_brain::notices::suggest_context(&items, target_id)
+    }
+
     pub fn app_search_filter(&self, query: String, apps: Vec<AppSearchItem>) -> Vec<AppSearchHit> {
         let items: Vec<nova_types::AppSearchItem> = apps.into_iter().map(Into::into).collect();
         nova_brain::app_search::filter(&query, &items)
@@ -633,7 +670,8 @@ impl Core {
         specs: Vec<ToolSpec>,
         skills: Vec<Skill>,
     ) -> Vec<String> {
-        let sp: Vec<nova_types::ToolSpec> = specs.into_iter().map(Into::into).collect();
+        let host: Vec<nova_types::ToolSpec> = specs.into_iter().map(Into::into).collect();
+        let sp = nova_brain::merged_tools::model_specs(&host);
         let sk: Vec<nova_types::Skill> = skills.into_iter().map(Into::into).collect();
         nova_brain::search_tools::search(&query, &sp, &sk, &[])
             .hits
@@ -678,6 +716,9 @@ pub struct LlmOptions {
     pub context_tokens: i32,
     pub temperature: f64,
     pub thinking_tokens: i32,
+    /// The app's "Run on GPU or CPU" setting; it was dropped here before 2026-12-23.
+    #[uniffi(default = false)]
+    pub cpu_only: bool,
 }
 
 impl From<LlmOptions> for nova_types::LlmOptions {
@@ -686,6 +727,7 @@ impl From<LlmOptions> for nova_types::LlmOptions {
             context_tokens: v.context_tokens,
             temperature: v.temperature,
             thinking_tokens: v.thinking_tokens,
+            cpu_only: v.cpu_only,
         }
     }
 }

@@ -224,12 +224,28 @@ mod tests {
     }
 
     #[test]
-    fn has_40_unique_tools() {
+    fn has_39_unique_tools() {
         let specs = all_specs();
-        assert_eq!(specs.len(), 40);
+        assert_eq!(specs.len(), 39);
         let names: std::collections::HashSet<&str> =
             specs.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names.len(), 40);
+        assert_eq!(names.len(), 39);
+    }
+
+    #[test]
+    fn model_sees_23_unique_tools() {
+        let specs = crate::tool_specs::model_specs();
+        let names: std::collections::HashSet<&str> =
+            specs.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(specs.len(), 23, "{names:?}");
+        assert_eq!(names.len(), 23);
+        for merged in crate::merged_tools::MERGED_TOOLS {
+            let spec = specs.iter().find(|s| s.name == *merged).unwrap();
+            let action = &spec.params[0];
+            assert_eq!(action.name, "action", "{merged}");
+            assert!(action.required, "{merged}");
+            assert_eq!(action.param_type, ParamType::Enum, "{merged}");
+        }
     }
 
     #[test]

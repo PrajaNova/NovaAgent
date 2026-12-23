@@ -19,7 +19,7 @@ pub enum ToolClass {
 }
 
 /// Tools whose policy class depends on their `action` argument (e.g. `whatsapp.send`).
-pub const ACTION_TOOLS: &[&str] = &["whatsapp", "youtube"];
+pub const ACTION_TOOLS: &[&str] = &["whatsapp", "youtube", "notifications"];
 
 /// YouTube actions that run without asking, even in a tainted turn (owner decision 2026-12-21,
 /// extended 2026-12-23): `play` only plays from NovaAgent's own list, and `resume`/`pause`/`back`
@@ -75,14 +75,15 @@ pub const TOOL_TABLE: &[(&str, ToolClass)] = &[
     ("find_files", ToolClass::ReadsUserData),
     ("read_file", ToolClass::ReadsUserData),
     ("list_notes", ToolClass::ReadsUserData),
-    ("read_notifications", ToolClass::ReadsUserData),
     ("read_screen", ToolClass::ReadsUserData),
     ("read_calendar", ToolClass::ReadsUserData),
     ("youtube.search", ToolClass::ReadsUserData),
     ("youtube.list", ToolClass::ReadsUserData),
     ("whatsapp.read", ToolClass::ReadsUserData),
     ("whatsapp.summarize", ToolClass::ReadsUserData),
-    ("whatsapp.unread", ToolClass::ReadsUserData),
+    ("notifications.summary", ToolClass::ReadsUserData),
+    ("notifications.read", ToolClass::ReadsUserData),
+    ("notifications.suggest", ToolClass::ReadsUserData),
     // Web
     ("web_search", ToolClass::Web),
     ("fetch_page", ToolClass::Web),
@@ -94,7 +95,8 @@ pub const TOOL_TABLE: &[(&str, ToolClass)] = &[
     ("toggle", ToolClass::Outward),
     ("message", ToolClass::Outward),
     ("send_email", ToolClass::Outward),
-    ("reply_notification", ToolClass::Outward),
+    ("notifications", ToolClass::Outward),
+    ("notifications.reply", ToolClass::Outward),
     ("delete_note", ToolClass::Outward),
     ("delete_files", ToolClass::Outward),
     ("forget", ToolClass::Outward),
@@ -310,7 +312,7 @@ mod tests {
             "open_file",
             "list_notes",
             "device_info",
-            "read_notifications",
+            "notifications.read",
             "read_screen",
             "read_calendar",
             "skill_read",
@@ -371,7 +373,7 @@ mod tests {
             "toggle",
             "message",
             "send_email",
-            "reply_notification",
+            "notifications",
             "delete_note",
             "delete_files",
             "forget",
@@ -642,7 +644,8 @@ mod tests {
         for key in [
             "message",
             "send_email",
-            "reply_notification",
+            "notifications",
+            "notifications.reply",
             "use_app",
             "whatsapp",
             "youtube",
@@ -658,7 +661,7 @@ mod tests {
 
     #[test]
     fn whatsapp_reads_run_and_taint() {
-        for action in ["read", "summarize", "unread"] {
+        for action in ["read", "summarize"] {
             let key = policy_key("whatsapp", Some(action));
             assert_eq!(classify_tool(&key), Some(ToolClass::ReadsUserData));
             assert!(taints_turn(&key), "{key} must taint the turn");
@@ -680,6 +683,29 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn notifications_actions_classes() {
+        for a in ["summary", "read", "suggest"] {
+            let key = policy_key("notifications", Some(a));
+            assert_eq!(classify_tool(&key), Some(ToolClass::ReadsUserData), "{key}");
+            assert!(taints_turn(&key), "{key} must taint the turn");
+        }
+        let key = policy_key("notifications", Some("reply"));
+        assert_eq!(classify_tool(&key), Some(ToolClass::Outward));
+        for key in [
+            policy_key("notifications", None),
+            policy_key("notifications", Some("unknown")),
+        ] {
+            assert_eq!(classify_tool(&key), Some(ToolClass::Outward));
+            assert_eq!(
+                decide(&key, ctx(false, false, TurnSource::Brain)),
+                Decision::AskFirst,
+                "{key} must ask"
+            );
+        }
+        assert_eq!(classify_tool("whatsapp.unread"), Some(ToolClass::Outward));
     }
 
     #[test]

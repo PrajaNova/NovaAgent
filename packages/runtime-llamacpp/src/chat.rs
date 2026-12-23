@@ -3,6 +3,7 @@ use std::ptr;
 
 use crate::backend::{ParsedMsg, SamplerConfig, TokenId, TurnStart};
 use crate::ffi;
+use crate::grammar_enums;
 
 fn take_c_string(ptr: *mut c_char) -> Option<String> {
     if ptr.is_null() {
@@ -85,7 +86,11 @@ impl NativeTurn {
         if ptr.is_null() {
             return Err(take_err(err, "nova_turn_begin failed"));
         }
-        let turn = Self { ptr };
+        let mut turn = Self { ptr };
+        if let Err(e) = turn.enforce_enums(model, request_json) {
+            // The turn keeps llama.cpp's own grammar: values are then not limited to the enum.
+            crate::log::warn(&format!("enum grammar not applied: {e}"));
+        }
         let raw_prompt = take_c_string(unsafe { ffi::nova_turn_prompt(turn.ptr) })
             .ok_or_else(|| "nova_turn_prompt returned null".to_string())?;
         let val: serde_json::Value = serde_json::from_str(&raw_prompt)
@@ -105,6 +110,46 @@ impl NativeTurn {
             })
             .unwrap_or_default();
         Ok((turn, TurnStart { prompt, stops }))
+    }
+
+    /// The GBNF grammar the sampler constrains tool calls with (empty when none).
+    pub(crate) fn grammar(&self) -> String {
+        take_c_string(unsafe { ffi::nova_turn_grammar(self.ptr) }).unwrap_or_default()
+    }
+
+    /// llama.cpp leaves string `enum`s out of the grammar for XML-style and Gemma calls; puts
+    /// them back so the model can only write a listed value (see `grammar_enums`).
+    fn enforce_enums(
+        &mut self,
+        model: *const ffi::llama_model,
+        request_json: &str,
+    ) -> Result<(), String> {
+        let req: serde_json::Value =
+            serde_json::from_str(request_json).map_err(|e| format!("invalid request json: {e}"))?;
+        let enums = grammar_enums::enums_from_request(&req);
+        if enums.is_empty() {
+            return Ok(());
+        }
+        let rewrite = grammar_enums::enforce_enums(&self.grammar(), &enums);
+        if !rewrite.missed.is_empty() {
+            crate::log::warn(&format!(
+                "enum grammar not applied: {} of {} enum params ({})",
+                rewrite.missed.len(),
+                enums.len(),
+                rewrite.missed.join(", ")
+            ));
+        }
+        let Some(grammar) = rewrite.grammar else {
+            return Ok(());
+        };
+        let c_grammar = CString::new(grammar).map_err(|_| "grammar contains NUL byte")?;
+        let mut err: *mut c_char = ptr::null_mut();
+        let rc =
+            unsafe { ffi::nova_turn_set_grammar(self.ptr, model, c_grammar.as_ptr(), &mut err) };
+        if rc != 0 {
+            return Err(take_err(err, "nova_turn_set_grammar failed"));
+        }
+        Ok(())
     }
 
     pub(crate) fn sample(&mut self, ctx: *mut ffi::llama_context) -> Result<TokenId, String> {
@@ -206,7 +251,11 @@ mod tests {
     }
 
     fn hi_timer_req_json() -> String {
-        let req = LlmRequest {
+        to_chat_json(&hi_timer_req()).to_string()
+    }
+
+    fn hi_timer_req() -> LlmRequest {
+        LlmRequest {
             system: None,
             history: vec![],
             user: "hi".into(),
@@ -221,8 +270,7 @@ mod tests {
             user_tool: None,
             images: vec![],
             thinking_tokens: 0,
-        };
-        to_chat_json(&req).to_string()
+        }
     }
 
     fn greedy_sampler() -> SamplerConfig {
@@ -293,6 +341,34 @@ mod tests {
         let msg = turn.finish().expect("finish text");
         assert_eq!(msg.content, "Hello!");
         assert!(msg.tool_calls.is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires NOVA_TEST_GGUF"]
+    fn native_grammar_lists_enum_values_in_every_mode() {
+        let model = TestModel::load_from_env();
+        let chat = NativeChat::new(model.0).expect("init chat");
+        // set_timer's `unit` is an enum of "s" and "m"; `label` is a free string.
+        let shown = hi_timer_req();
+        let mut lazy = hi_timer_req();
+        lazy.callable_tools = vec![set_timer_spec()];
+        lazy.call_only_callable = true;
+        let mut required = lazy.clone();
+        required.require_callable_tool = true;
+        for (mode, req) in [("shown", shown), ("lazy", lazy), ("required", required)] {
+            let (turn, _start) = NativeTurn::begin(
+                &chat,
+                model.0,
+                &to_chat_json(&req).to_string(),
+                &greedy_sampler(),
+            )
+            .expect("begin turn");
+            let grammar = turn.grammar();
+            assert!(
+                grammar.contains(r#"("s" | "m")"#),
+                "{mode}: unit must be limited to its enum:\n{grammar}"
+            );
+        }
     }
 
     #[test]

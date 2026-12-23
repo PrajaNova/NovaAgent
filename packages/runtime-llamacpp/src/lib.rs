@@ -21,6 +21,9 @@ pub(crate) mod ffi {
     include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
 }
 mod disk_cache;
+// Used by the native chat path; plain builds only run its unit tests.
+#[cfg_attr(not(feature = "native"), allow(dead_code))]
+mod grammar_enums;
 mod log;
 mod prompt_cache;
 #[cfg(feature = "native")]

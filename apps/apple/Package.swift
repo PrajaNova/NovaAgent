@@ -36,5 +36,10 @@ let package = Package(
             dependencies: ["NovaCore"],
             path: "Sources/NovaAgentMac"
         ),
+        .testTarget(
+            name: "NovaAgentMacTests",
+            dependencies: ["NovaAgentMac", "NovaCore"],
+            path: "Tests/NovaAgentMacTests"
+        ),
     ]
 )

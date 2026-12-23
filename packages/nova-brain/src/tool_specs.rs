@@ -77,23 +77,56 @@ const TOGGLE_SETTINGS: &[&str] = &[
     "vibrate",
 ];
 const TRAVEL_MODES: &[&str] = &["driving", "walking", "bicycling", "transit"];
+const SETTINGS_PAGES: &[&str] = &[
+    "wifi",
+    "bluetooth",
+    "display",
+    "battery",
+    "sound",
+    "apps",
+    "notifications",
+    "location",
+    "data",
+    "airplane",
+    "nfc",
+    "date_time",
+    "language",
+    "accessibility",
+    "security",
+    "storage",
+    "dnd",
+    "app_info",
+    "keyboard",
+    "default_apps",
+    "developer",
+];
+const DISPLAY_SOUND_ACTIONS: &[&str] = &[
+    "brightness_up",
+    "brightness_down",
+    "brightness_set",
+    "volume_up",
+    "volume_down",
+    "volume_set",
+    "mute",
+];
 
-/// Every tool specification in `ALL_TOOLS` order.
+/// Every tool the hosts run, in `ALL_TOOLS` order. The model sees `model_specs()` instead:
+/// the tools behind a merged tool (`merged_tools`) and `read_screen`/`screen_confirm` are host-only.
 pub fn all_specs() -> Vec<ToolSpec> {
     vec![
         spec(
             "open_app",
-            "Only open an app, nothing else. Open an installed app by name (e.g. camera, clock, browser).",
+            "Only open an app, nothing else (e.g. camera, browser).",
             vec![str_p("name", "App name", true)],
             false,
             false,
         ),
         spec(
             "use_app",
-            "Do a task inside an app (not just opening it). Do something inside an app by tapping, typing and scrolling in it, or look something up in it. Use this instead of open_app when the user wants more than just opening the app.",
+            "Do a task inside an app (not just opening it): tap, type, scroll, look up.",
             vec![
                 str_p("app", "App name", true),
-                str_p("task", "What to do in the app, in the user's words", true),
+                str_p("task", "What to do, in the user's words", true),
             ],
             false,
             false,
@@ -107,10 +140,10 @@ pub fn all_specs() -> Vec<ToolSpec> {
         ),
         spec(
             "message",
-            "Send a text message to a contact or number.",
+            "Send a text message (SMS) to a contact or number.",
             vec![
                 str_p("who", "Contact name or phone number", true),
-                str_p("text", "Message body", true),
+                str_p("text", "Message text", true),
             ],
             false,
             false,
@@ -119,7 +152,7 @@ pub fn all_specs() -> Vec<ToolSpec> {
             "send_email",
             "Write an email to an address or a contact.",
             vec![
-                str_p("to", "Email address, or a contact name", false),
+                str_p("to", "Email address or contact name", false),
                 str_p("subject", "Subject line", false),
                 str_p("body", "What the email says", true),
             ],
@@ -207,8 +240,8 @@ pub fn all_specs() -> Vec<ToolSpec> {
         ),
         spec(
             "open_link",
-            "Open a YouTube, WhatsApp or Google Maps link in its app. Used by the youtube and whatsapp skills.",
-            vec![str_p("url", "Full https link, as the skill gives it", true)],
+            "Open a full URL the user gave or a skill built. To open an app, use open_app.",
+            vec![str_p("url", "Full https link", true)],
             false,
             false,
         ),
@@ -227,34 +260,7 @@ pub fn all_specs() -> Vec<ToolSpec> {
         spec(
             "open_settings",
             "Open a system settings page.",
-            vec![enum_p(
-                "page",
-                "Settings page",
-                &[
-                    "wifi",
-                    "bluetooth",
-                    "display",
-                    "battery",
-                    "sound",
-                    "apps",
-                    "notifications",
-                    "location",
-                    "data",
-                    "airplane",
-                    "nfc",
-                    "date_time",
-                    "language",
-                    "accessibility",
-                    "security",
-                    "storage",
-                    "dnd",
-                    "app_info",
-                    "keyboard",
-                    "default_apps",
-                    "developer",
-                ],
-                true,
-            )],
+            vec![enum_p("page", "Settings page", SETTINGS_PAGES, true)],
             false,
             false,
         ),
@@ -269,20 +275,7 @@ pub fn all_specs() -> Vec<ToolSpec> {
             "display_sound",
             "Adjust screen brightness or media/alarm volume.",
             vec![
-                enum_p(
-                    "action",
-                    "Action to perform",
-                    &[
-                        "brightness_up",
-                        "brightness_down",
-                        "brightness_set",
-                        "volume_up",
-                        "volume_down",
-                        "volume_set",
-                        "mute",
-                    ],
-                    true,
-                ),
+                enum_p("action", "Action to perform", DISPLAY_SOUND_ACTIONS, true),
                 int_p(
                     "level",
                     "Percentage 0-100 for brightness_set or volume_set",
@@ -321,7 +314,7 @@ pub fn all_specs() -> Vec<ToolSpec> {
         ),
         spec(
             "forget",
-            "Delete something you remember about the user.",
+            "Forget something you remember about the user.",
             vec![str_p("what", "What to forget, in a few words", true)],
             false,
             false,
@@ -344,13 +337,9 @@ pub fn all_specs() -> Vec<ToolSpec> {
         ),
         spec(
             "schedule_task",
-            "Do something for the user again and again at a set time, such as a briefing every morning. Only schedules it: don't do it now.",
+            "Repeat a request at a set time, e.g. a daily briefing. Doesn't run it now.",
             vec![
-                str_p(
-                    "request",
-                    "What to do each time, in the user's words, without the time",
-                    true,
-                ),
+                str_p("request", "What to do each time, without the time", true),
                 s("time", ParamType::TimeHhmm, "24h HH:mm", true, &[]),
                 enum_p("days", "Which days", SCHEDULE_DAYS, true),
             ],
@@ -455,21 +444,23 @@ pub fn all_specs() -> Vec<ToolSpec> {
             false,
         ),
         spec(
-            "read_notifications",
-            "Read the user's recent notifications (messages from WhatsApp, SMS, mail...), newest first. Each has an id.",
+            "notifications",
+            "Notifications: summary (what's new), read, suggest (replies), reply (also \"send 2\"). Put the person or app the user said in who.",
             vec![
-                str_p("app", "Only this app, e.g. WhatsApp", false),
-                int_p("limit", "How many (1-10)", false),
-            ],
-            false,
-            false,
-        ),
-        spec(
-            "reply_notification",
-            "Reply to a notification by its id from read_notifications. For \"reply to that\", use the newest id. The user confirms first.",
-            vec![
-                int_p("id", "Notification id from read_notifications", true),
-                str_p("text", "The reply", true),
+                enum_p(
+                    "action",
+                    "What to do",
+                    &["summary", "read", "suggest", "reply"],
+                    true,
+                ),
+                str_p("who", "Person or app, e.g. Mom or WhatsApp", false),
+                int_p("id", "Id from read or suggest, not an option number", false),
+                str_p(
+                    "text",
+                    "User's exact words; for \"send 2\", option 2's text",
+                    false,
+                ),
+                int_p("limit", "How many, 1-10", false),
             ],
             false,
             false,
@@ -493,7 +484,7 @@ pub fn all_specs() -> Vec<ToolSpec> {
         ),
         spec(
             "read_screen",
-            "Read what is on the screen right now as a numbered list of buttons, inputs and text.",
+            "Read what is on the screen now: a numbered list of buttons and text.",
             vec![],
             false,
             false,
@@ -507,7 +498,7 @@ pub fn all_specs() -> Vec<ToolSpec> {
         ),
         spec(
             "youtube",
-            "YouTube: search videos (put the search words in query), list the videos on screen, play a video by the number the user said, resume, pause, or go back. Reply with the tool's text.",
+            "YouTube: search, list (videos on screen), play (by number), resume, pause, back.",
             vec![
                 enum_p(
                     "action",
@@ -517,34 +508,30 @@ pub fn all_specs() -> Vec<ToolSpec> {
                 ),
                 str_p(
                     "query",
-                    "Search words the user said, e.g. rain sounds. Use \"\" for list, play, pause and back",
+                    "Search words, e.g. rain sounds; \"\" if not search",
                     true,
                 ),
-                int_p(
-                    "index",
-                    "The video number the user said, 1 for the first. Use 1 when no number is needed",
-                    true,
-                ),
+                int_p("index", "Video number said, 1 for the first; else 1", true),
             ],
             false,
             false,
         ),
         spec(
             "whatsapp",
-            "WhatsApp: send a message, read or summarize a chat, reply to the newest WhatsApp message, or list unread chats (new messages). Put the name the user said in contact.",
+            "WhatsApp: send, read, summarize (a chat), reply (to the newest). Put the name the user said in contact.",
             vec![
                 enum_p(
                     "action",
                     "What to do",
-                    &["send", "read", "summarize", "reply", "unread"],
+                    &["send", "read", "summarize", "reply"],
                     true,
                 ),
                 str_p(
                     "contact",
-                    "Name or phone number the user said. Leave empty only if the user named no one, e.g. \"send another one\"",
+                    "Name or number said; empty for \"send another one\"",
                     false,
                 ),
-                str_p("text", "Message text for send or reply", false),
+                str_p("text", "Text for send or reply", false),
                 int_p("count", "How many messages, 1-10", false),
             ],
             false,
@@ -552,7 +539,7 @@ pub fn all_specs() -> Vec<ToolSpec> {
         ),
         spec(
             "search_tools",
-            "Find the tool for anything the phone can do: timer, alarm, message, call, settings, flashlight, volume, notes, calendar, files, apps, maps, web, weather, news. Call this first with 1 to 3 keywords, then call the tool it returns.",
+            "Find the tool for any phone task or live info. Call it first with 1-3 keywords.",
             vec![str_p("query", "1 to 3 keywords", true)],
             false,
             false,
@@ -566,12 +553,136 @@ pub fn all_specs() -> Vec<ToolSpec> {
         ),
         spec(
             "skill_read",
-            "Read the steps of a skill by its id returned from search_tools.",
-            vec![str_p("id", "Skill id returned by search_tools", true)],
+            "Read a skill's steps by the id search_tools returned.",
+            vec![str_p("id", "Skill id from search_tools", true)],
             false,
             false,
         ),
     ]
+}
+
+/// The merged action tools with every action; `merged_tools::model_specs` keeps the actions a
+/// host has. Each action runs as an older tool (`merged_tools::ROUTES`).
+pub fn merged_specs() -> Vec<ToolSpec> {
+    let action = |values: &[&str]| enum_p("action", "What to do", values, true);
+    let mut phone_actions = vec!["flashlight_on", "flashlight_off"];
+    phone_actions.extend_from_slice(DISPLAY_SOUND_ACTIONS);
+    phone_actions.extend_from_slice(&["turn_on", "turn_off", "open_page", "info"]);
+    // `flashlight` is not a host toggle: `merged_tools::accept_shapes` turns it into
+    // `flashlight_on/off` before the call is checked against the host's `toggle`.
+    let mut merged_settings = TOGGLE_SETTINGS.to_vec();
+    merged_settings.push("flashlight");
+    vec![
+        spec(
+            "clock",
+            "Clock: alarm (time of day), timer (countdown), reminder (date and time).",
+            vec![
+                action(&["alarm", "timer", "reminder"]),
+                str_p("time", "Alarm or reminder time, e.g. 7am, tomorrow 9am", false),
+                int_p("seconds", "Timer length in seconds, e.g. 120", false),
+                str_p("text", "Label, or what to remind", false),
+            ],
+            false,
+            false,
+        ),
+        spec(
+            "calendar",
+            "Calendar: add (a new event), read (events today, tomorrow or this week).",
+            vec![
+                action(&["add", "read"]),
+                str_p("title", "Event title", false),
+                s(
+                    "start",
+                    ParamType::Datetime,
+                    "Start, e.g. tomorrow 9am",
+                    false,
+                    &[],
+                ),
+                s(
+                    "end",
+                    ParamType::Datetime,
+                    "End, e.g. tomorrow 10am",
+                    false,
+                    &[],
+                ),
+                str_p("location", "Event location", false),
+                enum_p("range", "Days to read", &["today", "tomorrow", "week"], false),
+            ],
+            false,
+            false,
+        ),
+        spec(
+            "notes",
+            "Notes: save (a new note), list (saved notes), delete (by id).",
+            vec![
+                action(&["save", "list", "delete"]),
+                str_p("text", "Note text", false),
+                int_p("id", "Note id from list", false),
+            ],
+            false,
+            false,
+        ),
+        spec(
+            "files",
+            "Files, photos: find, read (text), open (on screen), create (txt/md/pdf), delete (asks first).",
+            vec![
+                action(&["find", "read", "open", "create", "delete"]),
+                str_p("query", "Words from the name, e.g. invoice", false),
+                enum_p("folder", "Only if the user names it", FOLDERS, false),
+                enum_p("kind", "Kind of file", KINDS, false),
+                enum_p("period", "When modified", PERIODS, false),
+                str_p("date", "Exact day, yyyy-MM-dd", false),
+                int_p("limit", "Max files 1-10; 1 for the latest", false),
+                str_p("showing", "What a picture shows, e.g. a TV guide", false),
+                str_p("path", "Full path from find", false),
+                str_p("name", "New file name, e.g. packing list", false),
+                enum_p("format", "New file type", &["txt", "md", "pdf"], false),
+                str_p("content", "Full text of the new file", false),
+            ],
+            false,
+            false,
+        ),
+        spec(
+            "maps",
+            "Maps: show (a place, nearby places, directions to it), routes (compare travel times or buses).",
+            vec![
+                action(&["show", "routes"]),
+                str_p("destination", "Place or address, e.g. ATM", false),
+                enum_p("mode", "Travel mode", TRAVEL_MODES, false),
+            ],
+            false,
+            false,
+        ),
+        spec(
+            "web",
+            "Web: search (live news, weather, prices, scores), read_page (text of a URL).",
+            vec![
+                action(&["search", "read_page"]),
+                str_p("query", "Search words, e.g. weather Pune", false),
+                str_p("url", "Full http(s) URL", false),
+            ],
+            false,
+            false,
+        ),
+        spec(
+            "phone_settings",
+            "Phone: flashlight, brightness, volume, turn a setting on or off, settings page, battery info.",
+            vec![
+                action(&phone_actions),
+                int_p("level", "0-100, for brightness_set or volume_set", false),
+                enum_p("stream", "Volume stream, default media", &["media", "alarm"], false),
+                enum_p("setting", "For turn_on and turn_off", &merged_settings, false),
+                enum_p("page", "For open_page", SETTINGS_PAGES, false),
+            ],
+            false,
+            false,
+        ),
+    ]
+}
+
+/// The tools the model sees: kept tools plus the merged action tools (see `merged_tools`).
+pub fn model_specs() -> Vec<ToolSpec> {
+    crate::merged_tools::model_specs(&all_specs())
 }
 
 /// Returns a copy of `skill_read` whose `id` parameter only allows `skill_ids`.
@@ -632,7 +743,30 @@ mod tests {
             .description
             .as_str();
         assert!(contact_desc.contains("\"send another one\""));
-        assert!(desc("reply_notification").contains("reply to that"));
+    }
+
+    #[test]
+    fn notifications_spec_shape() {
+        let specs = all_specs();
+        let n = specs
+            .iter()
+            .find(|s| s.name == "notifications")
+            .expect("missing notifications spec");
+        assert!(n
+            .description
+            .contains("Put the person or app the user said in who."));
+        let required: Vec<&str> = n
+            .params
+            .iter()
+            .filter(|p| p.required)
+            .map(|p| p.name.as_str())
+            .collect();
+        assert_eq!(required, vec!["action"]);
+        let names: Vec<&str> = n.params.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, vec!["action", "who", "id", "text", "limit"]);
+        assert!(specs
+            .iter()
+            .all(|s| s.name != "read_notifications" && s.name != "reply_notification"));
     }
 
     #[test]
@@ -659,6 +793,44 @@ mod tests {
         assert_eq!(query.param_type, ParamType::String);
         assert_eq!(index.param_type, ParamType::Int);
         assert!(index.description.contains("1 for the first"));
+    }
+
+    #[test]
+    #[ignore = "writes target/tool-specs.json (the model's tool definitions) to count their tokens"]
+    fn write_model_tool_specs() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/tool-specs.json");
+        let defs: Vec<String> = model_specs()
+            .iter()
+            .map(crate::native_tools::to_open_api_json)
+            .collect();
+        std::fs::write(&path, format!("[{}]", defs.join(","))).expect("write tool-specs.json");
+    }
+
+    #[test]
+    fn model_descriptions_are_short() {
+        let words = |t: &str| t.split_whitespace().count();
+        for spec in model_specs() {
+            // One sentence of at most ~15 words, plus a needed rule ("Put the name ... in contact.").
+            let first = spec.description.split(". ").next().unwrap_or("");
+            assert!(
+                words(first) <= 15,
+                "{}: {} words: {}",
+                spec.name,
+                words(first),
+                spec.description
+            );
+            assert!(words(&spec.description) <= 24, "{}", spec.name);
+            for p in &spec.params {
+                assert!(
+                    words(&p.description) <= 9,
+                    "{}.{}: {}",
+                    spec.name,
+                    p.name,
+                    p.description
+                );
+            }
+        }
     }
 
     #[test]

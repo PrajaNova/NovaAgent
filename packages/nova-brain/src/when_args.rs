@@ -50,6 +50,11 @@ pub fn normalize_when(call: &ToolCall, specs: &[ToolSpec], now_iso: &str) -> Too
     }
 }
 
+/// Seconds in a duration such as "10 minutes", "90s" or "1h30m"; `None` for anything else.
+pub(crate) fn duration_secs(raw: &str) -> Option<i64> {
+    parse_duration_secs(raw, true)
+}
+
 fn parse_duration_secs(raw: &str, allow_words: bool) -> Option<i64> {
     let owned;
     let s = if allow_words {

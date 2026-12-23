@@ -4,8 +4,8 @@ use std::sync::{Arc, Mutex};
 use nova_policy::{classify_tool, policy_key, taints_turn, ToolClass};
 use nova_ports::{LlmEngine, PhoneHost, TokenSink, TurnListener};
 use nova_types::{
-    ChatTurn, GenStats, LlmError, LlmRequest, LlmRole, LlmTurn, ReplyStats, TurnAction, TurnEvent,
-    TurnSource,
+    ChatTurn, GenStats, LlmError, LlmRequest, LlmRole, LlmTurn, ReplyStats, ToolCall, TurnAction,
+    TurnEvent, TurnSource,
 };
 
 use crate::prompts;
@@ -13,11 +13,11 @@ use crate::think_filter::ThinkFilter;
 use crate::tool_call_parser::ToolCallFilter;
 
 use super::claims::{asks_for_action, asks_to_send, claims_sent, is_refusal, NOT_SENT};
-use super::history::{clean, estimated_prompt_tokens, fit, recent, refit_turns};
+use super::history::{drop_oldest, estimated_prompt_tokens, fit, recent, refit_turns};
 use super::recall::{
-    asks_for_unread, asks_to_summarize, insert_into, is_fresh, is_recall_follow_up,
-    is_whatsapp_call, is_youtube_call, recall_tools, trim_whatsapp_results, whatsapp_retry_hint,
-    Remembered,
+    has_pair, is_fresh, is_notifications_call, is_recall_follow_up, is_whatsapp_call,
+    is_youtube_call, pair_in_scan, recall_tools, trim_whatsapp_results, Remembered, Suggested,
+    MAX_LOGGED_EXCHANGES,
 };
 use super::taint::{is_history_tainted, sanitize_markup};
 use super::tools::{fallback_tools, handle_tool_call, join_tool_names, parse_and_trace_call};
@@ -26,13 +26,14 @@ use super::{
     CUT_SHORT, DOWNLOAD_MESSAGE, GENERATION_FAILED, HISTORY_TURNS, LOADING, LOAD_FAILED,
     MAX_FACTS_CHARS, NOT_MODEL_OUTPUT, NO_ANSWER, OUT_OF_MEMORY, QWEN_MODEL_ID, REFUSAL_RETRY_HINT,
     SMALL_CONTEXT, TOOL_CALL_MAX_TEMPERATURE, TOOL_PARSE_REPAIR_HINT, TOO_LONG, TOO_LONG_CHAT,
-    YOUTUBE_FOLLOW_UP_RETRY_HINT,
 };
 
 impl TurnBrain {
     pub fn new() -> Self {
         Self {
             recall: Mutex::new(None),
+            exchanges: Mutex::new(Vec::new()),
+            suggested: Mutex::new(None),
         }
     }
 
@@ -53,6 +54,10 @@ impl TurnBrain {
         cancel: Arc<AtomicBool>,
     ) {
         let now = host.now_local();
+        // The model sees merged tools; calls go back to the host's own tools via `to_exec`.
+        let mut config = config;
+        let host_specs = std::mem::take(&mut config.specs);
+        config.specs = crate::merged_tools::model_specs(&host_specs);
 
         llm.await_switch();
         if cancel.load(Ordering::Acquire) {
@@ -96,35 +101,40 @@ impl TurnBrain {
             front_app: sanitize_markup(&raw_known.front_app),
         };
         let unsummarised = raw_known.unsummarised;
-        let base_turns = recent(&unsummarised, max_turns);
+        // Past turns reach the model as plain user and assistant text: no tool calls, results
+        // or tool lists. What earlier tool turns leave behind (taint, the recalled tool, a reply
+        // suggestion) is core state below.
+        let plain_turns = recent(&unsummarised, max_turns);
+        let logged = {
+            let all_turns = recent(&unsummarised, unsummarised.len());
+            let mut log = self.exchanges.lock().unwrap_or_else(|e| e.into_inner());
+            log.retain(|r| has_pair(&all_turns, r));
+            log.clone()
+        };
         let stored_recall = self.recall.lock().unwrap_or_else(|e| e.into_inner()).take();
-        let (kept_recall, used_recall, start_turns) = match stored_recall {
-            Some(r) if !history.is_empty() && is_fresh(&r, &now) => {
-                match insert_into(&base_turns, &r) {
-                    Some(with_exchange)
-                        if is_recall_follow_up(
-                            recall_tools(&r.exchange) == ["youtube"],
-                            &input,
-                        ) =>
-                    {
-                        (Some(r), true, with_exchange)
-                    }
-                    Some(_) => (Some(r), false, base_turns),
-                    None => (None, false, base_turns),
-                }
-            }
-            _ => (None, false, base_turns),
-        };
-        let recall_tainted = used_recall
-            && kept_recall
-                .as_ref()
-                .is_some_and(|r| is_exchange_tainted(&r.exchange));
-        let extra: &[&str] = match &kept_recall {
-            Some(r) if used_recall => recall_tools(&r.exchange),
-            _ => &[],
-        };
-        let recall_whatsapp = extra == ["whatsapp"];
-        let recall_youtube = extra == ["youtube"];
+        let kept_recall = stored_recall
+            .filter(|r| !history.is_empty() && is_fresh(r, &now) && pair_in_scan(&plain_turns, r));
+        let used_recall = kept_recall
+            .as_ref()
+            .is_some_and(|r| is_recall_follow_up(recall_tools(&r.exchange) == ["youtube"], &input));
+        let recall_tool = kept_recall
+            .as_ref()
+            .filter(|_| used_recall)
+            .and_then(|r| recall_tools(&r.exchange).first().copied());
+        let suggested = self
+            .suggested
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .filter(|s| !history.is_empty() && s.is_fresh(&now));
+        // A turn within the recall window after one that read untrusted content starts tainted.
+        // A fresh suggestion came from reading a chat, so it keeps the turn tainted even after
+        // its exchange has left the log or the history.
+        let recall_tainted = suggested.is_some()
+            || kept_recall
+                .iter()
+                .chain(logged.iter().filter(|r| is_fresh(r, &now)))
+                .any(|r| is_exchange_tainted(&r.exchange));
         let tainted = config.initial_tainted || is_history_tainted(&unsummarised) || recall_tainted;
 
         if cancel.load(Ordering::Acquire) {
@@ -156,7 +166,7 @@ impl TurnBrain {
         }
 
         let active_skills = Vec::new();
-        let offered = fallback_tools(&now, window, &known, &config, extra);
+        let offered = fallback_tools(&now, window, &known, &config);
 
         let model_id = host.model_id();
         if cancel.load(Ordering::Acquire) {
@@ -202,10 +212,11 @@ impl TurnBrain {
             window,
             known: &known,
             config: &config,
+            host_specs: &host_specs,
             holds_attachment,
             recall_used: used_recall,
-            recall_whatsapp,
-            recall_youtube,
+            recall_tool,
+            suggested: suggested.as_ref(),
             host,
             llm,
             listener: &listener,
@@ -214,8 +225,7 @@ impl TurnBrain {
         if state.tainted {
             state.mark_tainted(&ctx);
         }
-
-        let Some(turns) = fit(start_turns, window, config.max_tokens, |h| {
+        let Some(turns) = fit(plain_turns, window, config.max_tokens, |h| {
             build_request(&ctx, &state, h)
         }) else {
             if cancel.load(Ordering::Acquire) {
@@ -288,12 +298,19 @@ impl TurnBrain {
                 }
                 let has_whatsapp = state.completed.iter().any(|(c, r)| is_whatsapp_call(c, r));
                 let has_youtube = state.completed.iter().any(|(c, _)| is_youtube_call(c));
+                let has_notifications = state
+                    .completed
+                    .iter()
+                    .any(|(c, _)| is_notifications_call(c));
                 let has_other = state.completed.iter().any(|(c, r)| {
-                    !is_whatsapp_call(c, r) && !is_youtube_call(c) && !is_helper(&c.tool)
+                    !is_whatsapp_call(c, r)
+                        && !is_youtube_call(c)
+                        && !is_notifications_call(c)
+                        && !is_helper(&c.tool)
                 });
                 let next_recall = if fake_claim {
                     kept_recall
-                } else if (has_whatsapp || has_youtube) && !has_other {
+                } else if (has_whatsapp || has_youtube || has_notifications) && !has_other {
                     Some(Remembered {
                         user_text: input.clone(),
                         reply_text: state.reply.clone(),
@@ -306,6 +323,44 @@ impl TurnBrain {
                     kept_recall
                 };
                 *self.recall.lock().unwrap_or_else(|e| e.into_inner()) = next_recall;
+                if !fake_claim {
+                    let mut slot = self.suggested.lock().unwrap_or_else(|e| e.into_inner());
+                    let action = |c: &ToolCall| {
+                        c.args
+                            .get("action")
+                            .map(|a| a.trim().to_ascii_lowercase())
+                            .unwrap_or_default()
+                    };
+                    // The last notifications call decides: a suggest is kept; a reply, read
+                    // or summary ends the old suggestion.
+                    match state
+                        .completed
+                        .iter()
+                        .rev()
+                        .find(|(c, _)| is_notifications_call(c))
+                    {
+                        Some((c, result)) if action(c) == "suggest" => {
+                            *slot = Suggested::from_turn(result, &state.reply, &now);
+                        }
+                        Some((c, _))
+                            if matches!(action(c).as_str(), "reply" | "read" | "summary") =>
+                        {
+                            *slot = None;
+                        }
+                        _ => {}
+                    }
+                }
+                if !fake_claim && !state.completed.is_empty() && !state.exchange.is_empty() {
+                    let mut log = self.exchanges.lock().unwrap_or_else(|e| e.into_inner());
+                    log.push(Remembered {
+                        user_text: input.clone(),
+                        reply_text: state.reply.clone(),
+                        exchange: trim_whatsapp_results(state.exchange.clone()),
+                        at: now.clone(),
+                    });
+                    let over = log.len().saturating_sub(MAX_LOGGED_EXCHANGES);
+                    log.drain(..over);
+                }
             }
             if let Some(ev) = state.final_event {
                 if matches!(ev, TurnEvent::Done) {
@@ -328,14 +383,19 @@ fn is_exchange_tainted(exchange: &[LlmTurn]) -> bool {
         let Some(tool) = t.tool.as_deref() else {
             return false;
         };
-        let action = if i > 0 {
-            crate::tool_wire::parse_call_turn(&exchange[i - 1].text)
-                .filter(|c| c.tool == tool)
-                .and_then(|c| c.args.get("action").cloned())
-        } else {
-            None
-        };
-        taints_turn(&policy_key(tool, action.as_deref()))
+        let call = (i > 0)
+            .then(|| crate::tool_wire::parse_call_turn(&exchange[i - 1].text))
+            .flatten()
+            .filter(|c| c.tool == tool)
+            .unwrap_or_else(|| ToolCall {
+                tool: tool.to_string(),
+                args: Default::default(),
+            });
+        let exec = crate::merged_tools::to_exec(&call);
+        taints_turn(&policy_key(
+            &exec.tool,
+            exec.args.get("action").map(String::as_str),
+        ))
     })
 }
 
@@ -348,7 +408,7 @@ pub(super) fn build_request(
         ctx.now,
         &state.offered,
         &ctx.config.skills,
-        &state.active_skills,
+        super::tools::prompt_skills(&state.active_skills),
         &ctx.known.facts,
         &ctx.known.summary,
         matches!(ctx.config.source, TurnSource::Voice | TurnSource::Bubble),
@@ -460,10 +520,7 @@ fn search_retry_tool<'a>(ctx: &TurnCtx<'_>, state: &'a TurnState) -> Option<&'a 
 }
 
 fn wants_tool_reply(ctx: &TurnCtx<'_>) -> bool {
-    asks_for_action(ctx.input)
-        || (ctx.recall_used
-            && (is_recall_follow_up(ctx.recall_youtube, ctx.input)
-                || (!ctx.recall_youtube && asks_to_summarize(ctx.input))))
+    asks_for_action(ctx.input) || ctx.recall_used
 }
 
 fn can_retry_reply(ctx: &TurnCtx<'_>, state: &TurnState) -> bool {
@@ -593,32 +650,26 @@ fn finish_no_call(
         return false;
     }
     if shown {
-        let recall_wants_tool = ctx.recall_used
-            && (is_recall_follow_up(ctx.recall_youtube, ctx.input)
-                || (!ctx.recall_youtube && asks_to_summarize(ctx.input)));
+        let recall_wants_tool = ctx.recall_used;
+        // Options written after `notifications suggest` ("Can't today") are not refusals.
+        let suggested = state.completed.iter().any(|(c, _)| {
+            c.tool == "notifications"
+                && c.args
+                    .get("action")
+                    .is_some_and(|a| a.trim().eq_ignore_ascii_case("suggest"))
+        });
+        let refusal = is_refusal(reply) && !suggested;
         let should_retry_text = if state.ran_tool {
-            is_refusal(reply) || (recall_wants_tool && !reply.trim_end().ends_with('?'))
+            refusal || (recall_wants_tool && !reply.trim_end().ends_with('?'))
         } else {
-            is_refusal(reply) || !reply.trim_end().ends_with('?')
+            refusal || !reply.trim_end().ends_with('?')
         };
         if can_retry_reply(ctx, state) && should_retry_text {
             state.retried_refusal = true;
             state.repair_retry = true;
-            let action_request = asks_for_action(ctx.input);
-            let follow_up_retry =
-                ctx.recall_used && is_recall_follow_up(ctx.recall_youtube, ctx.input);
-            let summarize_request =
-                ctx.recall_used && !ctx.recall_youtube && asks_to_summarize(ctx.input);
-            let unread_request =
-                ctx.recall_used && !ctx.recall_youtube && asks_for_unread(ctx.input);
+            // Only a tool found this turn is named; otherwise the model searches first.
             let hint = if let Some(tool) = search_retry_tool(ctx, state) {
                 found_tool_retry_hint(tool)
-            } else if ctx.recall_youtube && follow_up_retry {
-                YOUTUBE_FOLLOW_UP_RETRY_HINT.to_string()
-            } else if ctx.recall_whatsapp
-                && (summarize_request || unread_request || (!action_request && follow_up_retry))
-            {
-                whatsapp_retry_hint(ctx.input).to_string()
             } else {
                 REFUSAL_RETRY_HINT.to_string()
             };
@@ -725,10 +776,12 @@ fn handle_generation_error(ctx: &TurnCtx<'_>, state: &mut TurnState, err: LlmErr
                 return false;
             }
             state.trimmed = true;
-            let prev = std::mem::take(&mut state.turns);
-            let keep = prev.len() / 2;
-            let drop_count = prev.len() - keep;
-            state.turns = clean(prev.into_iter().skip(drop_count).collect());
+            let mut turns = std::mem::take(&mut state.turns);
+            let keep = turns.len() / 2;
+            while turns.len() > keep {
+                turns = drop_oldest(turns);
+            }
+            state.turns = turns;
             true
         }
         LlmError::ToolCallParse { .. } | LlmError::NoVision => {
