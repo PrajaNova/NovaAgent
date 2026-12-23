@@ -108,6 +108,43 @@
   - Record the results in `docs/features/phone-checks.md`.
 - [ ] **Step 6: Commit** `Bubble: tap starts a conversation that keeps listening`.
 
+### Task 2b: Microphone foreground service for the bubble conversation (added after the phone check)
+
+The phone check on 2026-12-23 showed that once NovaAgent is in the background, Android feeds the app silence on the automatic re-listen after a reply. `MicCapture` throws `Silenced` after 63 zero frames, the conversation ends 2.1 s later, and only a listen started right after a tap gets real audio. So the bubble conversation needs a foreground service of type `microphone` now. Task 6 extends this same service for the wake word instead of adding a second one.
+
+**Files:**
+- Create: `apps/android/app/src/main/java/com/prajanova/agent/app/VoiceService.kt`
+- Modify: `apps/android/app/src/main/AndroidManifest.xml` (service `.app.VoiceService`, `android:foregroundServiceType="microphone"`, `exported="false"`; `<uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />`)
+- Modify: `apps/android/app/src/main/java/com/prajanova/agent/platform/bubble/BubbleController.kt`
+- Test: `apps/android/app/src/test/java/com/prajanova/agent/platform/bubble/BubbleControllerTest.kt`
+
+**Interfaces:**
+- Produces:
+  - `object VoiceService.Companion { fun start(context: Context); fun stop(context: Context) }`
+  - `BubbleController(..., voiceSession: VoiceSession = NoVoiceSession)`, where:
+    - `interface VoiceSession { fun begin(); fun end() }`
+    - `object NoVoiceSession : VoiceSession`
+    - `AppGraph` passes an implementation that calls `VoiceService.start` and `VoiceService.stop`.
+
+**Rules:**
+- `startConversation()` calls `voiceSession.begin()` before `startBubbleConversation()`, so the service starts inside the tap, while Android still allows it.
+- When `voice.bubbleConversation` turns false (collect it in `attachVoice`), and on `closeBubble()`, call `voiceSession.end()`.
+- `VoiceService` behaves as follows:
+  - It calls `startForeground(id, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)`, with failures caught and logged as in `TurnService.enterForeground()`.
+  - Its notification is low importance, says "NovaAgent is listening" and has a "Stop" action. "Stop" calls `AppGraph.bubbleControllerIfCreated()?.stop()` and stops the service.
+  - It returns `START_NOT_STICKY`.
+- Log on start (tag `NovaVoiceService`): whether `startForeground` succeeded, so the phone check can see it.
+
+- [ ] **Step 1: Write failing tests:**
+  - `conversationBeginsVoiceSession`: tap, so the fake `VoiceSession.begin` is called once, before the voice controller's `startBubbleConversation`.
+  - `conversationEndEndsVoiceSession`: the conversation ends by silence timeout, so `end` is called.
+  - `closeBubbleEndsVoiceSession`.
+- [ ] **Step 2: Run** `--tests '*BubbleControllerTest*'`. Expected: FAIL.
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run** the voice and bubble tests and `:app:assembleDebug`. Expected: PASS and BUILD SUCCESSFUL.
+- [ ] **Step 5: Phone check** (Claude). Repeat the Task 2 Step 5 check, and also confirm in `adb shell dumpsys audio` that the re-listen after a reply records for the full 12 s with no `Silenced` stop.
+- [ ] **Step 6: Commit** `Bubble: microphone foreground service while a conversation runs`.
+
 ### Task 3: `WakeGate`, the cheap cascade (pure Kotlin)
 
 **Files:**
@@ -227,11 +264,12 @@
 - [ ] **Step 4: Run** the voice tests: `--tests 'com.prajanova.agent.voice.*'`. Expected: PASS.
 - [ ] **Step 5: Commit** `Voice: wake listener with shared mic owner and auto-pause`.
 
-### Task 6: `WakeService`, wiring and wake routing
+### Task 6: Wake mode in `VoiceService`, wiring and wake routing
+
+In this task "WakeService" means `VoiceService` from Task 2b, kept running in wake mode while the "Hey Nova" setting is on. The manifest entry and permission already exist from Task 2b.
 
 **Files:**
-- Create: `apps/android/app/src/main/java/com/prajanova/agent/app/WakeService.kt`
-- Modify: `apps/android/app/src/main/AndroidManifest.xml` (service with `foregroundServiceType="microphone"`; `<uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />`)
+- Modify: `apps/android/app/src/main/java/com/prajanova/agent/app/VoiceService.kt` (wake mode: runs `WakeListener`, uses the wake notification text, stays running between conversations)
 - Modify: `apps/android/app/src/main/java/com/prajanova/agent/app/AppGraph.kt`
 - Modify: `apps/android/app/src/main/java/com/prajanova/agent/app/MainActivity.kt`
 - Test: `apps/android/app/src/test/java/com/prajanova/agent/app/WakeRouterTest.kt`
