@@ -16,7 +16,7 @@ What the app does today, what is only a screen so far, and what comes next. Plan
 - Attach files and ask about them. Photos and scans are read by LFM3-Omni; other models say to switch in Model settings.
 
 ### Voice
-- LFM3-Omni hears your words and speaks the reply itself (female or male voice); the small voice pack holds only voice detection and "Hey Nova". English only. With another model the mic is hidden.
+- LFM3-Omni hears your words and speaks the reply itself (female or male voice). Any other model, or Voice engine set to Voice pack, uses the voice pack (≈ 240 MB: Moonshine listens, Supertonic speaks, 10 voices and a speed setting); the model then loads text-only. English only. Voice detection and "Hey Nova" serve both.
 - Short spoken replies; the rest stays on screen.
 - Talk mode for a hands-free conversation.
 - The voice bubble shows over every other app whenever NovaAgent is not in front, with the same assistant and history as the chat.
