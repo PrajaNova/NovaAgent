@@ -14,7 +14,8 @@ import kotlinx.coroutines.flow.transformWhile
  */
 data class LlmOptions(
     val contextTokens: Int = DEFAULT_CONTEXT_TOKENS,
-    val cpu: Boolean = false,
+    /** CPU by default (owner, 2026-12-23): on the S22 the GPU path gave 59/78 right first moves vs 76/78 on the CPU. */
+    val cpu: Boolean = true,
     val temperature: Double = LlmRequest.DEFAULT_TEMPERATURE,
     val thinkingTokens: Int = 0,
 ) {

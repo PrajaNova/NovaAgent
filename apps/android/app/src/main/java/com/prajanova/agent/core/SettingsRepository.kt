@@ -98,7 +98,7 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
                 ?: LlmOptions.DEFAULT_CONTEXT_TOKENS
             LlmOptions(
                 contextTokens = context,
-                cpu = p[brainCpuKey(id)] ?: p[Keys.brainCpu] ?: false,
+                cpu = p[brainCpuKey(id)] ?: p[Keys.brainCpu] ?: true,
                 // Stored in tenths' precision: rounding drops the float noise (0.7f reads as 0.699999988).
                 temperature = (p[brainTemperatureKey(id)] ?: p[Keys.brainTemperature])
                     ?.let { (it * 10).roundToInt() / 10.0 }
