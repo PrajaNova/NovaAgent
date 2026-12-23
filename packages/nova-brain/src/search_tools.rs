@@ -466,30 +466,19 @@ fn matching_apps(query: &str, apps: &[AppSearchItem]) -> Vec<String> {
 /// with a non-generic single-token tool (e.g. "whatsapp send message" -> whatsapp).
 const GENERIC_TOOL_NAMES: &[&str] = &["message"];
 
-/// Deterministic keyword search over tool specs, skills, and installed apps (registry order breaks ties).
-pub fn search(
-    query: &str,
-    specs: &[ToolSpec],
+struct RankedHit {
+    score: f64,
+    hit: SearchHit,
+}
+
+fn rank_entries<'a>(
+    q_tokens: &[String],
+    specs: &'a [ToolSpec],
     skills: &[Skill],
-    apps: &[AppSearchItem],
-) -> SearchResult {
-    let q_tokens = unique_tokens(query);
-    if q_tokens.is_empty() {
-        return SearchResult {
-            hits: Vec::new(),
-            text: NO_MATCH.to_string(),
-        };
-    }
-
-    let matched_apps = matching_apps(query, apps);
-    let open_app_spec = if matched_apps.is_empty() {
-        None
-    } else {
-        specs.iter().find(|s| s.name == "open_app")
-    };
-
+    open_app_spec: Option<&ToolSpec>,
+) -> (Vec<RankedHit>, Vec<&'a str>) {
     let mut entries: Vec<IndexedEntry> = Vec::with_capacity(specs.len() + skills.len());
-    let mut named_tools: Vec<&str> = Vec::new();
+    let mut named_tools: Vec<&'a str> = Vec::new();
 
     for spec in specs {
         if spec.name == "search_tools" {
@@ -540,16 +529,45 @@ pub fn search(
         });
     }
 
-    let scores = score_bm25f(&entries, &q_tokens);
-    let mut ranked: Vec<(f64, SearchHit)> = entries
+    let scores = score_bm25f(&entries, q_tokens);
+    let mut ranked: Vec<RankedHit> = entries
         .into_iter()
         .zip(scores)
         .filter(|(entry, score)| !entry.skip && *score > 0.0)
-        .map(|(entry, score)| (score, entry.hit))
+        .map(|(entry, score)| RankedHit {
+            score,
+            hit: entry.hit,
+        })
         .collect();
 
     // Rust's sort_by is stable, so ties keep registry order (tools first, then skills).
-    ranked.sort_by(|a, b| b.0.total_cmp(&a.0));
+    ranked.sort_by(|a, b| b.score.total_cmp(&a.score));
+    (ranked, named_tools)
+}
+
+/// Deterministic keyword search over tool specs, skills, and installed apps (registry order breaks ties).
+pub fn search(
+    query: &str,
+    specs: &[ToolSpec],
+    skills: &[Skill],
+    apps: &[AppSearchItem],
+) -> SearchResult {
+    let q_tokens = unique_tokens(query);
+    if q_tokens.is_empty() {
+        return SearchResult {
+            hits: Vec::new(),
+            text: NO_MATCH.to_string(),
+        };
+    }
+
+    let matched_apps = matching_apps(query, apps);
+    let open_app_spec = if matched_apps.is_empty() {
+        None
+    } else {
+        specs.iter().find(|s| s.name == "open_app")
+    };
+
+    let (ranked, named_tools) = rank_entries(&q_tokens, specs, skills, open_app_spec);
     let standalone_tool = if open_app_spec.is_none() && named_tools.len() == 1 {
         Some(named_tools[0])
     } else {
@@ -567,17 +585,17 @@ pub fn search(
         });
         tool_count = 1;
     }
-    for (_, h) in ranked {
+    for r in ranked {
         if hits.len() >= MAX_HITS {
             break;
         }
-        if !h.is_skill {
-            if standalone_tool.is_some_and(|name| h.name != name) || tool_count >= tool_cap {
+        if !r.hit.is_skill {
+            if standalone_tool.is_some_and(|name| r.hit.name != name) || tool_count >= tool_cap {
                 continue;
             }
             tool_count += 1;
         }
-        hits.push(h);
+        hits.push(r.hit);
     }
     let callable_only = crate::turn::tools::found_tools_callable_only();
     let app_suffix = if open_app_spec.is_some() {
@@ -1317,70 +1335,107 @@ mod tests {
         );
     }
 
+    const SEARCH_QUALITY_CASES: &[(&str, &str)] = &[
+        ("timer", "clock"),
+        ("set a timer for 5 minutes", "clock"),
+        ("set an alarm", "clock"),
+        ("wake me up at 7", "clock"),
+        ("remind me to call mom later", "clock"),
+        ("turn on the torch", "phone_settings"),
+        ("flashlight", "phone_settings"),
+        ("make the screen brighter", "phone_settings"),
+        ("turn the volume up", "phone_settings"),
+        ("turn off bluetooth", "phone_settings"),
+        ("how much battery is left", "phone_settings"),
+        ("what time is it", "get_time"),
+        ("what is the date today", "get_time"),
+        ("what day is it", "get_time"),
+        ("save a note", "notes"),
+        ("add milk to my shopping list", "notes"),
+        ("show my notes", "notes"),
+        ("what's on my calendar", "calendar"),
+        ("book a meeting tomorrow", "calendar"),
+        ("any appointments today", "calendar"),
+        ("call mom", "phone_call"),
+        ("dial 911", "phone_call"),
+        ("calling dad", "phone_call"),
+        ("text john", "message"),
+        ("send an sms to sara", "message"),
+        ("send a whatsapp message to mom", "whatsapp"),
+        ("summarize my whatsapp chat", "whatsapp"),
+        ("send an email to my boss", "send_email"),
+        ("compose a mail", "send_email"),
+        ("what did I miss", "notifications"),
+        ("read my unread notifications", "notifications"),
+        ("any missed alerts", "notifications"),
+        ("play some music", "media"),
+        ("pause the song", "media"),
+        ("play a youtube video", "youtube"),
+        ("watch cat videos", "youtube"),
+        ("directions to the airport", "maps"),
+        ("navigate home", "maps"),
+        ("restaurants nearby", "maps"),
+        ("how is the traffic", "maps"),
+        ("weather today", "web"),
+        ("search the web for rust", "web"),
+        ("latest news", "web"),
+        ("open this link", "open_link"),
+        ("open the browser url", "open_link"),
+        ("find my pdf", "files"),
+        ("show my downloads", "files"),
+        ("find the screenshot from yesterday", "files"),
+        ("what's on my screen", "read_screen"),
+        ("tap the send button", "use_app"),
+        ("scroll down", "use_app"),
+        ("launch the camera", "open_app"),
+        ("forget my address", "forget"),
+        ("run my morning routine every day", "schedule_task"),
+    ];
+
+    const MODEL_STYLE_CASES: &[(&str, &str)] = &[
+        ("screen brightness", "phone_settings"),
+        ("brightness", "phone_settings"),
+        ("torch", "phone_settings"),
+        ("save note", "notes"),
+        ("downloads", "files"),
+        ("calendar", "calendar"),
+        ("calendar today", "calendar"),
+        ("volume", "phone_settings"),
+        ("screen", "read_screen"),
+        ("send message", "message"),
+        ("whatsapp message", "whatsapp"),
+        ("call", "phone_call"),
+        ("timer", "clock"),
+        ("alarm", "clock"),
+        ("weather", "web"),
+        ("note", "notes"),
+        ("open app", "open_app"),
+        ("missed notifications", "notifications"),
+        ("play music", "media"),
+        ("directions", "maps"),
+        ("brightness_up", "phone_settings"),
+        ("flashlight on", "phone_settings"),
+        ("read screen", "read_screen"),
+        ("youtube video", "youtube"),
+        ("reply", "notifications"),
+        ("whatsapp notifications", "notifications"),
+        ("suggest reply", "notifications"),
+        ("unread messages", "notifications"),
+        ("reply whatsapp", "whatsapp"),
+        ("send whatsapp", "whatsapp"),
+        ("summarize chat", "whatsapp"),
+        ("text mom", "message"),
+        ("message mom", "message"),
+    ];
+
     #[test]
     fn search_quality_table() {
         let specs = model_specs();
         let skills = shipped_skills();
-        let cases = [
-            ("timer", "clock"),
-            ("set a timer for 5 minutes", "clock"),
-            ("set an alarm", "clock"),
-            ("wake me up at 7", "clock"),
-            ("remind me to call mom later", "clock"),
-            ("turn on the torch", "phone_settings"),
-            ("flashlight", "phone_settings"),
-            ("make the screen brighter", "phone_settings"),
-            ("turn the volume up", "phone_settings"),
-            ("turn off bluetooth", "phone_settings"),
-            ("how much battery is left", "phone_settings"),
-            ("what time is it", "get_time"),
-            ("what is the date today", "get_time"),
-            ("what day is it", "get_time"),
-            ("save a note", "notes"),
-            ("add milk to my shopping list", "notes"),
-            ("show my notes", "notes"),
-            ("what's on my calendar", "calendar"),
-            ("book a meeting tomorrow", "calendar"),
-            ("any appointments today", "calendar"),
-            ("call mom", "phone_call"),
-            ("dial 911", "phone_call"),
-            ("calling dad", "phone_call"),
-            ("text john", "message"),
-            ("send an sms to sara", "message"),
-            ("send a whatsapp message to mom", "whatsapp"),
-            ("summarize my whatsapp chat", "whatsapp"),
-            ("send an email to my boss", "send_email"),
-            ("compose a mail", "send_email"),
-            ("what did I miss", "notifications"),
-            ("read my unread notifications", "notifications"),
-            ("any missed alerts", "notifications"),
-            ("play some music", "media"),
-            ("pause the song", "media"),
-            ("play a youtube video", "youtube"),
-            ("watch cat videos", "youtube"),
-            ("directions to the airport", "maps"),
-            ("navigate home", "maps"),
-            ("restaurants nearby", "maps"),
-            ("how is the traffic", "maps"),
-            ("weather today", "web"),
-            ("search the web for rust", "web"),
-            ("latest news", "web"),
-            ("open this link", "open_link"),
-            ("open the browser url", "open_link"),
-            ("find my pdf", "files"),
-            ("show my downloads", "files"),
-            ("find the screenshot from yesterday", "files"),
-            ("what's on my screen", "read_screen"),
-            ("tap the send button", "use_app"),
-            ("scroll down", "use_app"),
-            ("launch the camera", "open_app"),
-            ("forget my address", "forget"),
-            ("run my morning routine every day", "schedule_task"),
-        ];
 
         let mut passed = 0usize;
         let mut misses = Vec::new();
-        for (query, expected) in cases {
+        for &(query, expected) in SEARCH_QUALITY_CASES {
             let res = search(query, &specs, &skills, &[]);
             let got = res
                 .hits
@@ -1403,7 +1458,7 @@ mod tests {
             "how is the traffic",
             "tap the send button",
         ];
-        println!("top-1: {passed}/{}", cases.len());
+        println!("top-1: {passed}/{}", SEARCH_QUALITY_CASES.len());
         for (query, expected, got) in &misses {
             println!("  MISS: {query:?} -> expected {expected}, got {got:?}");
         }
@@ -1418,8 +1473,8 @@ mod tests {
         assert!(
             passed >= 53,
             "expected top-1 >= 53/{}, got {passed}/{}",
-            cases.len(),
-            cases.len()
+            SEARCH_QUALITY_CASES.len(),
+            SEARCH_QUALITY_CASES.len()
         );
     }
 
@@ -1427,45 +1482,10 @@ mod tests {
     fn model_style_queries() {
         let specs = model_specs();
         let skills = shipped_skills();
-        let cases = [
-            ("screen brightness", "phone_settings"),
-            ("brightness", "phone_settings"),
-            ("torch", "phone_settings"),
-            ("save note", "notes"),
-            ("downloads", "files"),
-            ("calendar", "calendar"),
-            ("calendar today", "calendar"),
-            ("volume", "phone_settings"),
-            ("screen", "read_screen"),
-            ("send message", "message"),
-            ("whatsapp message", "whatsapp"),
-            ("call", "phone_call"),
-            ("timer", "clock"),
-            ("alarm", "clock"),
-            ("weather", "web"),
-            ("note", "notes"),
-            ("open app", "open_app"),
-            ("missed notifications", "notifications"),
-            ("play music", "media"),
-            ("directions", "maps"),
-            ("brightness_up", "phone_settings"),
-            ("flashlight on", "phone_settings"),
-            ("read screen", "read_screen"),
-            ("youtube video", "youtube"),
-            ("reply", "notifications"),
-            ("whatsapp notifications", "notifications"),
-            ("suggest reply", "notifications"),
-            ("unread messages", "notifications"),
-            ("reply whatsapp", "whatsapp"),
-            ("send whatsapp", "whatsapp"),
-            ("summarize chat", "whatsapp"),
-            ("text mom", "message"),
-            ("message mom", "message"),
-        ];
 
         let mut passed = 0usize;
         let mut misses = Vec::new();
-        for (query, expected) in cases {
+        for &(query, expected) in MODEL_STYLE_CASES {
             let res = search(query, &specs, &skills, &[]);
             let got = res
                 .hits
@@ -1478,15 +1498,56 @@ mod tests {
                 misses.push((query, expected, got));
             }
         }
-        println!("model-style top-1: {passed}/{}", cases.len());
+        println!("model-style top-1: {passed}/{}", MODEL_STYLE_CASES.len());
         for (query, expected, got) in &misses {
             println!("  MISS: {query:?} -> expected {expected}, got {got:?}");
         }
         assert!(
             misses.is_empty(),
             "model-style query misses ({passed}/{}): {misses:?}",
-            cases.len()
+            MODEL_STYLE_CASES.len()
         );
+    }
+
+    #[test]
+    fn print_score_ratios() {
+        let specs = model_specs();
+        let skills = shipped_skills();
+        println!("| table | query | top | top_score | second | second_score | ratio | named_rule |");
+        println!("|---|---|---|---|---|---|---|---|");
+        for (table, cases) in [
+            ("search_quality", SEARCH_QUALITY_CASES),
+            ("model_style", MODEL_STYLE_CASES),
+        ] {
+            for &(query, _) in cases {
+                let q_tokens = unique_tokens(query);
+                let (ranked, named_tools) = rank_entries(&q_tokens, &specs, &skills, None);
+                let named_rule = if named_tools.len() == 1 {
+                    named_tools[0]
+                } else {
+                    "-"
+                };
+                let tools: Vec<&RankedHit> = ranked.iter().filter(|r| !r.hit.is_skill).collect();
+                let (top_name, top_score) = tools
+                    .first()
+                    .map(|r| (r.hit.name.as_str(), r.score))
+                    .unwrap_or(("-", 0.0));
+                let (sec_name, sec_score) = tools
+                    .get(1)
+                    .map(|r| (r.hit.name.as_str(), r.score))
+                    .unwrap_or(("-", 0.0));
+                let ratio = if tools.len() >= 2 && sec_score > 0.0 {
+                    format!("{:.3}", top_score / sec_score)
+                } else if tools.len() == 1 {
+                    "inf".to_string()
+                } else {
+                    "-".to_string()
+                };
+                println!(
+                    "| {table} | {query} | {top_name} | {top_score:.3} | {sec_name} | {sec_score:.3} | {ratio} | {named_rule} |"
+                );
+            }
+        }
     }
 
     #[test]
