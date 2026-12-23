@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copies of NovaColors (ui/design/NovaDesign.kt) for Home screen widgets, which cannot read Compose colors. -->
+<resources>
+    <color name="nova_surface_container">#FF1C1C1C</color>
+    <color name="nova_surface_container_high">#FF2A2A2A</color>
+    <color name="nova_on_surface">#FFE6E6E6</color>
+    <color name="nova_on_surface_variant">#FF9A9A9A</color>
+    <color name="nova_accent">#FF4FA3AD</color>
+</resources>

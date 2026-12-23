@@ -12,6 +12,7 @@ import androidx.work.OutOfQuotaPolicy
 import androidx.work.WorkManager
 import androidx.work.workDataOf
 import com.prajanova.agent.app.AppGraph
+import com.prajanova.agent.platform.widget.TodayWidget
 import java.time.LocalDateTime
 import java.time.ZoneId
 import kotlinx.coroutines.Dispatchers
@@ -49,6 +50,7 @@ class TaskScheduler(private val context: Context, private val store: TasksStore,
         }
         changes.update { it + 1 }
         arm(task.copy(id = id))
+        TodayWidget.refreshAll(context)
         id
     }
 
@@ -59,18 +61,21 @@ class TaskScheduler(private val context: Context, private val store: TasksStore,
         }
         changes.update { it + 1 }
         arm(task)
+        TodayWidget.refreshAll(context)
     }
 
     suspend fun setEnabled(id: Long, enabled: Boolean) = withContext(NonCancellable) {
         withContext(Dispatchers.IO) { store.setEnabled(id, enabled) }
         changes.update { it + 1 }
         get(id)?.let(::arm)
+        TodayWidget.refreshAll(context)
     }
 
     suspend fun delete(id: Long) = withContext(NonCancellable) {
         withContext(Dispatchers.IO) { store.delete(id) }
         changes.update { it + 1 }
         alarms.cancel(alarmIntent(id))
+        TodayWidget.refreshAll(context)
     }
 
     /** Runs the task once, now; its schedule stays. A run already going on isn't started twice. */
@@ -87,7 +92,10 @@ class TaskScheduler(private val context: Context, private val store: TasksStore,
     }
 
     /** Alarms are lost on reboot and force-stop, and a new time zone moves them; safe to call at any time. */
-    suspend fun armAll() = tasks.first().forEach(::arm)
+    suspend fun armAll() {
+        tasks.first().forEach(::arm)
+        TodayWidget.refreshAll(context)
+    }
 
     private fun arm(task: ScheduledTask) {
         if (!task.enabled) {

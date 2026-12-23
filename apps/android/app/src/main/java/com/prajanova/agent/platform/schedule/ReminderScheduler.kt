@@ -1,5 +1,6 @@
 package com.prajanova.agent.platform.schedule
 
+import com.prajanova.agent.platform.widget.TodayWidget
 import uniffi.nova_ffi.WidgetsStore
 import android.app.AlarmManager
 import android.app.PendingIntent
@@ -52,7 +53,11 @@ class ReminderScheduler(
             .addTag(TAG)
             .build()
         workManager.enqueueUniqueWork(key, ExistingWorkPolicy.REPLACE, request)
-        runCatching { widgets?.addReminder(key, text, triggerAt) }
+        val saved = widgets
+        if (saved != null) {
+            runCatching { saved.addReminder(key, text, triggerAt) }
+            TodayWidget.refreshAll(context)
+        }
         return true
     }
 

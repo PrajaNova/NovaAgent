@@ -84,6 +84,31 @@
             android:name=".platform.schedule.ReminderReceiver"
             android:exported="false" />
 
+        <!-- The Today Home screen widget. Exported because the launcher binds it. -->
+        <receiver
+            android:name=".platform.widget.TodayWidget"
+            android:exported="true"
+            android:label="@string/widget_today_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="android.intent.action.DATE_CHANGED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_today_info" />
+        </receiver>
+
+        <!-- Opens what a Today widget row stands for, then closes. -->
+        <activity
+            android:name=".platform.widget.WidgetActionActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.NoDisplay" />
+
         <service
             android:name=".app.TurnService"
             android:exported="false"
