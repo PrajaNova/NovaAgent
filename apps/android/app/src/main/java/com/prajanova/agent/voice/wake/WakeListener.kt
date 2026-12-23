@@ -1,0 +1,220 @@
+package com.prajanova.agent.voice.wake
+
+import android.media.AudioManager
+import android.media.ToneGenerator
+import com.prajanova.agent.voice.audio.MicException
+import com.prajanova.agent.voice.audio.MicOwner
+import com.prajanova.agent.voice.audio.MicStream
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+
+enum class WakeState { Off, Waiting, Paused }
+
+enum class PauseReason { Call, MicBusy, BatterySaver, ScreenOff, VoiceInUse }
+
+/**
+ * Listens for the wake phrase through [WakeGate], coordinating exclusive microphone access with
+ * [micOwner], pausing on [pauseSignals] or mic contention, and backing off on [MicException.MicBusy]
+ * or [MicException.Silenced].
+ */
+class WakeListener(
+    private val scope: CoroutineScope,
+    private val micFactory: () -> MicStream,
+    private val gateFactory: () -> WakeGate,
+    private val pauseSignals: Flow<PauseReason?>,
+    private val onWake: () -> Unit,
+    private val idleUnload: () -> Unit = {},
+    private val clockMs: () -> Long = { System.nanoTime() / 1_000_000 },
+    private val micOwner: MicOwner = MicOwner.shared,
+    private val playBeep: () -> Unit = ::playDefaultBeep,
+) {
+    private class WakeHit : CancellationException("wake hit")
+
+    private val _state = MutableStateFlow(WakeState.Off)
+    val state: StateFlow<WakeState> = _state.asStateFlow()
+
+    private var runJob: Job? = null
+    private var idleJob: Job? = null
+    private var idleUnloaded = false
+    private var backoffMs = 0L
+
+    fun start() {
+        if (runJob?.isActive == true) return
+        backoffMs = 0L
+        idleUnloaded = false
+        runJob = scope.launch {
+            val timerScope = this
+            var wakeJob: Job? = null
+
+            try {
+                effectivePause().collect { reason ->
+                    if (reason != null) {
+                        wakeJob?.cancelAndJoin()
+                        wakeJob = null
+                        cancelIdleTimer()
+                        if (reason == PauseReason.VoiceInUse) {
+                            idleUnloaded = false
+                        }
+                        _state.value = WakeState.Paused
+                    } else if (wakeJob?.isActive != true) {
+                        wakeJob = launch { runWakeLoop(timerScope) }
+                    }
+                }
+            } finally {
+                wakeJob?.cancel()
+                wakeJob = null
+                cancelIdleTimer()
+                _state.value = WakeState.Off
+            }
+        }
+    }
+
+    fun stop() {
+        runJob?.cancel()
+        runJob = null
+        cancelIdleTimer()
+        idleUnloaded = false
+        backoffMs = 0L
+        _state.value = WakeState.Off
+    }
+
+    private fun effectivePause(): Flow<PauseReason?> = combine(
+        pauseSignals.onStart { if (pauseSignals !is StateFlow<*>) emit(null) },
+        micOwner.owner,
+    ) { signal, owner ->
+        when {
+            owner == MicOwner.Who.VOICE -> PauseReason.VoiceInUse
+            signal != null -> signal
+            else -> null
+        }
+    }.distinctUntilChanged()
+
+    private suspend fun runWakeLoop(timerScope: CoroutineScope) {
+        while (currentCoroutineContext().isActive) {
+            if (!micOwner.tryClaimWake()) {
+                cancelIdleTimer()
+                _state.value = WakeState.Paused
+                micOwner.owner.first { it != MicOwner.Who.VOICE }
+                continue
+            }
+
+            var woke = false
+            var retryDelayMs = 0L
+            try {
+                val mic = micFactory()
+                val gate = gateFactory()
+                _state.value = WakeState.Waiting
+                startIdleTimer(timerScope)
+                var goodAudioStartMs = -1L
+
+                try {
+                    mic.frames().collect { frame ->
+                        val now = clockMs()
+                        if (goodAudioStartMs < 0L) {
+                            goodAudioStartMs = now
+                        } else if (backoffMs > 0L && now - goodAudioStartMs >= GOOD_AUDIO_RESET_MS) {
+                            backoffMs = 0L
+                        }
+                        if (gate.accept(frame)) {
+                            woke = true
+                            throw WakeHit()
+                        }
+                    }
+                } catch (_: WakeHit) {
+                    // Normal wake exit: mic.frames() has closed its AudioRecord before unwinding.
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: MicException) {
+                cancelIdleTimer()
+                _state.value = WakeState.Paused
+                retryDelayMs = if (e is MicException.MicBusy || e is MicException.Silenced) {
+                    backoffMs = nextBackoffMs(backoffMs)
+                    backoffMs
+                } else {
+                    MAX_BACKOFF_MS
+                }
+            } finally {
+                micOwner.releaseWake()
+            }
+
+            if (woke) {
+                cancelIdleTimer()
+                idleUnloaded = false
+                _state.value = WakeState.Paused
+                playBeep()
+                onWake()
+                // Give onWake() a moment to claim VOICE; if it doesn't, resume listening so we don't go deaf.
+                delay(HIT_RESUME_DELAY_MS)
+                continue
+            }
+
+            if (retryDelayMs == 0L) {
+                retryDelayMs = INITIAL_BACKOFF_MS
+            }
+            delay(retryDelayMs)
+        }
+    }
+
+    private fun startIdleTimer(timerScope: CoroutineScope) {
+        if (idleUnloaded || idleJob?.isActive == true) return
+        idleJob = timerScope.launch {
+            delay(IDLE_UNLOAD_MS)
+            if (_state.value == WakeState.Waiting && !idleUnloaded) {
+                idleUnloaded = true
+                idleUnload()
+            }
+        }
+    }
+
+    private fun cancelIdleTimer() {
+        idleJob?.cancel()
+        idleJob = null
+    }
+
+    companion object {
+        const val IDLE_UNLOAD_MS = 60_000L
+        const val INITIAL_BACKOFF_MS = 2_000L
+        const val MAX_BACKOFF_MS = 60_000L
+        const val GOOD_AUDIO_RESET_MS = 30_000L
+        private const val HIT_RESUME_DELAY_MS = 500L
+        private const val BEEP_VOLUME = 60
+        private const val BEEP_DURATION_MS = 120
+
+        internal fun nextBackoffMs(current: Long): Long =
+            if (current <= 0L) INITIAL_BACKOFF_MS else (current * 2L).coerceAtMost(MAX_BACKOFF_MS)
+
+        private fun playDefaultBeep() {
+            try {
+                val tone = ToneGenerator(AudioManager.STREAM_NOTIFICATION, BEEP_VOLUME)
+                tone.startTone(ToneGenerator.TONE_PROP_BEEP, BEEP_DURATION_MS)
+                Thread {
+                    try {
+                        Thread.sleep(BEEP_DURATION_MS.toLong() + 50L)
+                    } catch (_: InterruptedException) {
+                    } finally {
+                        try {
+                            tone.release()
+                        } catch (_: Throwable) {
+                        }
+                    }
+                }.apply { isDaemon = true }.start()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+}

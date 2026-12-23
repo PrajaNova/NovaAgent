@@ -11,6 +11,7 @@ import com.prajanova.agent.core.LauncherSettings
 import com.prajanova.agent.voice.asr.MoonshineStt
 import com.prajanova.agent.voice.asr.SpeechToText
 import com.prajanova.agent.voice.audio.MicCapture
+import com.prajanova.agent.voice.audio.MicOwner
 import com.prajanova.agent.voice.audio.MicStream
 import com.prajanova.agent.voice.models.VoiceModelId
 import com.prajanova.agent.voice.models.VoiceModelStore
@@ -68,6 +69,7 @@ class VoiceController internal constructor(
      * talking (loading it on the first message costs several seconds). Must return quickly.
      */
     private val onListeningStarted: () -> Unit = {},
+    private val micOwner: MicOwner = MicOwner.shared,
 ) {
     constructor(
         context: Context,
@@ -139,10 +141,10 @@ class VoiceController internal constructor(
         onTtsChanging = { if (_phase.value == VoicePhase.Speaking) speaker.stopSpeakingNow() },
     )
     internal val speaker: Speaker = Speaker(
-        this, engines, models, scope, fallback, micFactory, hasMicPermission, uptimeMs, vadDispatcher, clockMs, timingLog,
+        this, engines, models, scope, fallback, micFactory, hasMicPermission, uptimeMs, vadDispatcher, clockMs, timingLog, micOwner,
     )
     internal val listener: Listener = Listener(
-        this, engines, models, scope, fallback, micFactory, uptimeMs, vadDispatcher, clockMs, timingLog, trace, onListeningStarted,
+        this, engines, models, scope, fallback, micFactory, uptimeMs, vadDispatcher, clockMs, timingLog, trace, onListeningStarted, micOwner,
     )
 
     val outputLevel: StateFlow<Float> = speaker.outputLevel.asStateFlow()

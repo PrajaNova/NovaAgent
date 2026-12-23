@@ -161,6 +161,34 @@ class MicCaptureTest {
     }
 
     @Test
+    fun framesPerReadSplitsIntoFrames() = runBlocking {
+        val dataReadSizes = mutableListOf<Int>()
+        val chunk = ShortArray(4096) { i -> ((i / 512) * 1000 + 1).toShort() }
+        val backing = FakeAudioInput(ArrayDeque(listOf(chunk)))
+        val input = object : MicCapture.AudioInput by backing {
+            override fun read(buffer: ShortArray, offset: Int, size: Int): Int {
+                val n = backing.read(buffer, offset, size)
+                if (n > 0) synchronized(dataReadSizes) { dataReadSizes += size }
+                return n
+            }
+        }
+        val mic = MicCapture(app, audioInputFactory = { input }, framesPerRead = 8)
+
+        val frames = withTimeout(5_000) { mic.frames().take(8).toList() }
+
+        assertEquals(8, frames.size)
+        synchronized(dataReadSizes) {
+            assertEquals(listOf(4096), dataReadSizes)
+        }
+        for (i in 0 until 8) {
+            assertEquals(512, frames[i].size)
+            assertEquals((i * 1000 + 1) / 32768f, frames[i][0], 1e-6f)
+        }
+        assertTrue(backing.stopped)
+        assertTrue(backing.released)
+    }
+
+    @Test
     fun cancelReleasesMic() = runBlocking {
         val firstFrame = CompletableDeferred<Unit>()
         val input = EndlessInput(sample = 100)

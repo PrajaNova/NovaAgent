@@ -2,6 +2,7 @@ package com.prajanova.agent.voice
 
 import com.prajanova.agent.core.LauncherSettings
 import com.prajanova.agent.voice.audio.MicException
+import com.prajanova.agent.voice.audio.MicOwner
 import com.prajanova.agent.voice.audio.MicStream
 import com.prajanova.agent.voice.models.VoiceModelId
 import com.prajanova.agent.voice.models.VoiceModelStore
@@ -41,6 +42,7 @@ internal class Speaker(
     private val vadDispatcher: CoroutineDispatcher,
     private val clockMs: () -> Long,
     private val timingLog: ((String) -> Unit)?,
+    private val micOwner: MicOwner = MicOwner.shared,
 ) {
     val outputLevel = MutableStateFlow(0f)
     val readingAloud = MutableStateFlow(false)
@@ -359,31 +361,35 @@ internal class Speaker(
             } catch (_: Throwable) {
                 return@launch
             }
-            // No volume boost or noise suppression here: the gate compares the mic level with the assistant's own
-            // output level, and automatic gain would change it underneath the comparison.
-            val mic = micFactory(true, false)
-            val monitorStartedMs = clockMs()
-            val gate = BargeInGate()
-            val monitorFlow = flow {
-                engines.vadMutex.withLock {
-                    mic.frames().collect { frame ->
-                        if (c.sessionId != mySession || !c.canRunVoice() || c._phase.value != VoicePhase.Speaking) {
-                            throw StopCapture()
-                        }
-                        val elapsed = clockMs() - monitorStartedMs
-                        val micRms = frameRms(frame)
-                        val outLevel = engines.player?.outputPeak ?: 0f
-                        val interrupt = gate.onFrame(elapsed, vad.accept(frame), micRms, outLevel)
-                        if (interrupt) {
-                            // One debug-build line per interruption, useful if the gate ever needs retuning.
-                            timingLog?.invoke("barge trigger t=${elapsed}ms micRms=${"%.3f".format(micRms)} ttsOutputLevel=${"%.3f".format(outLevel)}")
-                            emit(Unit)
-                            throw StopCapture()
+            micOwner.claimVoice()
+            try {
+                if (c.sessionId != mySession || !c.canRunVoice() || c._phase.value != VoicePhase.Speaking) {
+                    return@launch
+                }
+                // No volume boost or noise suppression here: the gate compares the mic level with the assistant's own
+                // output level, and automatic gain would change it underneath the comparison.
+                val mic = micFactory(true, false)
+                val monitorStartedMs = clockMs()
+                val gate = BargeInGate()
+                val monitorFlow = flow {
+                    engines.vadMutex.withLock {
+                        mic.frames().collect { frame ->
+                            if (c.sessionId != mySession || !c.canRunVoice() || c._phase.value != VoicePhase.Speaking) {
+                                throw StopCapture()
+                            }
+                            val elapsed = clockMs() - monitorStartedMs
+                            val micRms = frameRms(frame)
+                            val outLevel = engines.player?.outputPeak ?: 0f
+                            val interrupt = gate.onFrame(elapsed, vad.accept(frame), micRms, outLevel)
+                            if (interrupt) {
+                                // One debug-build line per interruption, useful if the gate ever needs retuning.
+                                timingLog?.invoke("barge trigger t=${elapsed}ms micRms=${"%.3f".format(micRms)} ttsOutputLevel=${"%.3f".format(outLevel)}")
+                                emit(Unit)
+                                throw StopCapture()
+                            }
                         }
                     }
-                }
-            }.flowOn(vadDispatcher)
-            try {
+                }.flowOn(vadDispatcher)
                 monitorFlow.collect {
                     if (c.sessionId == mySession && c.canRunVoice() && c._phase.value == VoicePhase.Speaking) {
                         c.bargeIn()
@@ -394,6 +400,8 @@ internal class Speaker(
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {
+            } finally {
+                micOwner.releaseVoice()
             }
         }
     }

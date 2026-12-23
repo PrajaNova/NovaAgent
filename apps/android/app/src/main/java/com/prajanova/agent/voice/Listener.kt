@@ -4,6 +4,7 @@ import com.prajanova.agent.core.LauncherSettings
 import com.prajanova.agent.voice.asr.LiveTranscriber
 import com.prajanova.agent.voice.asr.SpeechToText
 import com.prajanova.agent.voice.audio.MicException
+import com.prajanova.agent.voice.audio.MicOwner
 import com.prajanova.agent.voice.audio.MicStream
 import com.prajanova.agent.voice.models.VoiceModelId
 import com.prajanova.agent.voice.models.VoiceModelStore
@@ -48,6 +49,7 @@ internal class Listener(
     private val timingLog: ((String) -> Unit)?,
     private val trace: ((String) -> Unit)? = null,
     private val onListeningStarted: () -> Unit,
+    private val micOwner: MicOwner = MicOwner.shared,
 ) {
     private class VadFrame(
         val events: List<DetectorEvent>,
@@ -199,9 +201,9 @@ internal class Listener(
         val echoCancel = c.speaker.shouldUseEchoCancel()
         val captureSettings = c.host?.currentSettings() ?: LauncherSettings()
         val endSilenceMs = ListenSensitivity.fromName(captureSettings.voiceListenSensitivity).endSilenceMs
-        val mic = micFactory(echoCancel, captureSettings.voiceNoiseReduction)
         val transcriber = LiveTranscriber(currentStt, scope, clockMs = clockMs)
         val captureStartMs = clockMs()
+        var mic: MicStream? = null
         var speechStarted = false
         var inHangover = false
         var lastSpeechSamples = 0
@@ -226,85 +228,93 @@ internal class Listener(
         fun logEnd(reason: String) {
             if (loggedEnd) return
             loggedEnd = true
-            val aec = sessionAecActive || sessionAecRef.get() || everAecRef.get() || mic.aecActive
+            val aec = sessionAecActive || sessionAecRef.get() || everAecRef.get() || (mic?.aecActive == true)
             trace?.invoke("listen end mode=$mode reason=$reason ms=${clockMs() - captureStartMs} aec=$aec")
         }
 
-        val detectorFlow = flow {
-            engines.vadMutex.withLock {
-                val detector = SpeechDetector(vad, endSilenceMs = endSilenceMs, maxUtteranceMs = VoiceTuning.MAX_UTTERANCE_MS)
-                detector.reset()
-                var localSpeechStarted = false
-                var localInHangover = false
-                try {
-                    mic.frames().collect { frame ->
-                        if (mic.aecActive) everAecRef.set(true)
-                        if (c.sessionId != mySession || !c.canRunVoice()) throw StopCapture()
-                        val events = detector.feed(frame)
-                        val endsOrEntersHangover = events.any {
-                            it is DetectorEvent.SpeechEnd || it is DetectorEvent.SpeechEnding
-                        }
-                        var audioSnapshot: FloatArray? = null
-                        var startLeadMs = 0L
-                        var eventTimeMs = 0L
-                        var speechEndAudio: FloatArray? = null
-                        for (ev in events) {
-                            when (ev) {
-                                DetectorEvent.SpeechStart -> {
-                                    localSpeechStarted = true
-                                    localInHangover = false
-                                    eventTimeMs = uptimeMs()
-                                    startLeadMs = detector.speechStartLeadMs
-                                    speechStartedFlag.set(true)
-                                    audioStartMsRef.set(eventTimeMs - startLeadMs)
-                                    sessionAecRef.set(mic.aecActive)
-                                    if (transcriber.canSchedulePartial()) {
-                                        audioSnapshot = detector.currentAudio()
+        micOwner.claimVoice()
+        try {
+            if (c.sessionId != mySession || !c.canRunVoice()) {
+                logEnd("cancelled")
+                return
+            }
+            val openedMic = micFactory(echoCancel, captureSettings.voiceNoiseReduction)
+            mic = openedMic
+
+            val detectorFlow = flow {
+                engines.vadMutex.withLock {
+                    val detector = SpeechDetector(vad, endSilenceMs = endSilenceMs, maxUtteranceMs = VoiceTuning.MAX_UTTERANCE_MS)
+                    detector.reset()
+                    var localSpeechStarted = false
+                    var localInHangover = false
+                    try {
+                        openedMic.frames().collect { frame ->
+                            if (openedMic.aecActive) everAecRef.set(true)
+                            if (c.sessionId != mySession || !c.canRunVoice()) throw StopCapture()
+                            val events = detector.feed(frame)
+                            val endsOrEntersHangover = events.any {
+                                it is DetectorEvent.SpeechEnd || it is DetectorEvent.SpeechEnding
+                            }
+                            var audioSnapshot: FloatArray? = null
+                            var startLeadMs = 0L
+                            var eventTimeMs = 0L
+                            var speechEndAudio: FloatArray? = null
+                            for (ev in events) {
+                                when (ev) {
+                                    DetectorEvent.SpeechStart -> {
+                                        localSpeechStarted = true
+                                        localInHangover = false
+                                        eventTimeMs = uptimeMs()
+                                        startLeadMs = detector.speechStartLeadMs
+                                        speechStartedFlag.set(true)
+                                        audioStartMsRef.set(eventTimeMs - startLeadMs)
+                                        sessionAecRef.set(openedMic.aecActive)
+                                        if (transcriber.canSchedulePartial()) {
+                                            audioSnapshot = detector.currentAudio()
+                                        }
                                     }
-                                }
-                                DetectorEvent.SpeechEnding -> {
-                                    localInHangover = true
-                                }
-                                DetectorEvent.SpeechResumed -> {
-                                    localInHangover = false
-                                    if (transcriber.canSchedulePartial()) {
-                                        audioSnapshot = detector.currentAudio()
+                                    DetectorEvent.SpeechEnding -> {
+                                        localInHangover = true
                                     }
-                                }
-                                is DetectorEvent.SpeechEnd -> {
-                                    speechEndAudio = ev.audio
-                                    endedByVadFlag.set(true)
-                                }
-                                is DetectorEvent.Level -> {
-                                    if (localSpeechStarted && !endsOrEntersHangover && !localInHangover &&
-                                        audioSnapshot == null && transcriber.canSchedulePartial()
-                                    ) {
-                                        audioSnapshot = detector.currentAudio()
+                                    DetectorEvent.SpeechResumed -> {
+                                        localInHangover = false
+                                        if (transcriber.canSchedulePartial()) {
+                                            audioSnapshot = detector.currentAudio()
+                                        }
+                                    }
+                                    is DetectorEvent.SpeechEnd -> {
+                                        speechEndAudio = ev.audio
+                                        endedByVadFlag.set(true)
+                                    }
+                                    is DetectorEvent.Level -> {
+                                        if (localSpeechStarted && !endsOrEntersHangover && !localInHangover &&
+                                            audioSnapshot == null && transcriber.canSchedulePartial()
+                                        ) {
+                                            audioSnapshot = detector.currentAudio()
+                                        }
                                     }
                                 }
                             }
+                            emit(
+                                VadFrame(
+                                    events = events,
+                                    speechSamples = detector.currentSpeechSamples,
+                                    audioSnapshot = audioSnapshot,
+                                    speechStartLeadMs = startLeadMs,
+                                    eventTimeMs = eventTimeMs,
+                                    aecActive = openedMic.aecActive,
+                                ),
+                            )
+                            if (speechEndAudio != null) throw StopCapture()
                         }
-                        emit(
-                            VadFrame(
-                                events = events,
-                                speechSamples = detector.currentSpeechSamples,
-                                audioSnapshot = audioSnapshot,
-                                speechStartLeadMs = startLeadMs,
-                                eventTimeMs = eventTimeMs,
-                                aecActive = mic.aecActive,
-                            ),
-                        )
-                        if (speechEndAudio != null) throw StopCapture()
-                    }
-                } finally {
-                    if (localSpeechStarted && !endedByVadFlag.get()) {
-                        holdAudioRef.set(detector.currentAudio())
+                    } finally {
+                        if (localSpeechStarted && !endedByVadFlag.get()) {
+                            holdAudioRef.set(detector.currentAudio())
+                        }
                     }
                 }
-            }
-        }.flowOn(vadDispatcher)
+            }.flowOn(vadDispatcher)
 
-        try {
             coroutineScope {
                 val captureJob = launch {
                     detectorFlow.collect { frame ->
@@ -421,6 +431,7 @@ internal class Listener(
                 throw e
             }
         } finally {
+            micOwner.releaseVoice()
             partialJob?.cancel()
             c._level.value = 0f
         }

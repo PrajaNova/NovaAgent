@@ -1,0 +1,447 @@
+package com.prajanova.agent.voice.wake
+
+import com.prajanova.agent.voice.audio.MicException
+import com.prajanova.agent.voice.audio.MicOwner
+import com.prajanova.agent.voice.audio.MicStream
+import com.prajanova.agent.voice.vad.VadEngine
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class WakeListenerTest {
+
+    private class FakeVad(private val speech: Boolean = false) : VadEngine {
+        override fun accept(samples: FloatArray): Boolean = speech
+        override fun reset() = Unit
+    }
+
+    private class FakeKws(private val hitOnCall: Int = -1) : KeywordEngine {
+        var calls = 0
+        override fun accept(samples: FloatArray): Boolean = calls++ == hitOnCall
+        override fun reset() = Unit
+        override fun close() = Unit
+    }
+
+    private class ControlledMic(
+        private val onOpen: () -> Unit = {},
+        private val onClose: () -> Unit = {},
+        private val body: suspend kotlinx.coroutines.flow.FlowCollector<FloatArray>.() -> Unit = {
+            awaitCancellation()
+        },
+    ) : MicStream {
+        override val aecActive: Boolean = false
+        var active: Boolean = false
+            private set
+
+        override fun frames(): Flow<FloatArray> = flow {
+            active = true
+            onOpen()
+            try {
+                body()
+            } finally {
+                active = false
+                onClose()
+            }
+        }
+    }
+
+    private fun alwaysPassGate(hitOnCall: Int = -1): WakeGate = WakeGate(
+        vad = FakeVad(speech = true),
+        kws = FakeKws(hitOnCall = hitOnCall),
+        minRms = 0f,
+    )
+
+    @Test
+    fun wakeMicClosedWhileConversationOwnsMic() = runTest {
+        val owner = MicOwner()
+        var micActive = false
+        val opens = AtomicInteger()
+        val closes = AtomicInteger()
+        val listener = WakeListener(
+            scope = backgroundScope,
+            micFactory = {
+                ControlledMic(
+                    onOpen = {
+                        micActive = true
+                        opens.incrementAndGet()
+                    },
+                    onClose = {
+                        micActive = false
+                        closes.incrementAndGet()
+                    },
+                )
+            },
+            gateFactory = { alwaysPassGate() },
+            pauseSignals = emptyFlow(),
+            onWake = {},
+            idleUnload = {},
+            clockMs = { testScheduler.currentTime },
+            micOwner = owner,
+            playBeep = {},
+        )
+
+        listener.start()
+        runCurrent()
+        assertEquals(WakeState.Waiting, listener.state.value)
+        assertTrue(micActive)
+        assertEquals(1, opens.get())
+        assertEquals(MicOwner.Who.WAKE, owner.owner.value)
+
+        val claimJob = launch { owner.claimVoice() }
+        runCurrent()
+        assertTrue("claimVoice must finish once wake mic closes", claimJob.isCompleted)
+        assertFalse("wake mic must be closed while voice owns mic", micActive)
+        assertEquals(1, closes.get())
+        assertEquals(WakeState.Paused, listener.state.value)
+        assertEquals(MicOwner.Who.VOICE, owner.owner.value)
+
+        owner.releaseVoice()
+        runCurrent()
+        assertEquals(WakeState.Waiting, listener.state.value)
+        assertTrue(micActive)
+        assertEquals(2, opens.get())
+        assertEquals(MicOwner.Who.WAKE, owner.owner.value)
+
+        listener.stop()
+        runCurrent()
+        assertFalse(micActive)
+        assertNull(owner.owner.value)
+        assertEquals(WakeState.Off, listener.state.value)
+    }
+
+    @Test
+    fun voiceClaimSuspendsUntilWakeMicFinishesClosing() = runTest {
+        val owner = MicOwner()
+        val allowClose = CompletableDeferred<Unit>()
+        var wakeClosed = false
+        var voiceOpenedAfterWakeClosed = false
+        val listener = WakeListener(
+            scope = backgroundScope,
+            micFactory = {
+                ControlledMic(
+                    body = {
+                        try {
+                            awaitCancellation()
+                        } finally {
+                            withContext(NonCancellable) {
+                                allowClose.await()
+                                wakeClosed = true
+                            }
+                        }
+                    },
+                )
+            },
+            gateFactory = { alwaysPassGate() },
+            pauseSignals = emptyFlow(),
+            onWake = {},
+            idleUnload = {},
+            clockMs = { testScheduler.currentTime },
+            micOwner = owner,
+            playBeep = {},
+        )
+
+        listener.start()
+        runCurrent()
+        assertEquals(MicOwner.Who.WAKE, owner.owner.value)
+
+        val voiceJob = launch {
+            owner.claimVoice()
+            voiceOpenedAfterWakeClosed = wakeClosed
+            owner.releaseVoice()
+        }
+        runCurrent()
+        assertFalse("claimVoice must suspend until wake releases its mic", voiceJob.isCompleted)
+        assertFalse(wakeClosed)
+
+        allowClose.complete(Unit)
+        runCurrent()
+        assertTrue(voiceJob.isCompleted)
+        assertTrue(wakeClosed)
+        assertTrue(voiceOpenedAfterWakeClosed)
+
+        listener.stop()
+        runCurrent()
+    }
+
+    @Test
+    fun pausesInCallAndResumes() = runTest {
+        val owner = MicOwner()
+        val pause = MutableSharedFlow<PauseReason?>(extraBufferCapacity = 4)
+        var micActive = false
+        val listener = WakeListener(
+            scope = backgroundScope,
+            micFactory = {
+                ControlledMic(
+                    onOpen = { micActive = true },
+                    onClose = { micActive = false },
+                )
+            },
+            gateFactory = { alwaysPassGate() },
+            pauseSignals = pause,
+            onWake = {},
+            idleUnload = {},
+            clockMs = { testScheduler.currentTime },
+            micOwner = owner,
+            playBeep = {},
+        )
+
+        listener.start()
+        runCurrent()
+        assertEquals(WakeState.Waiting, listener.state.value)
+        assertTrue(micActive)
+
+        pause.emit(PauseReason.Call)
+        runCurrent()
+        assertEquals(WakeState.Paused, listener.state.value)
+        assertFalse(micActive)
+
+        pause.emit(null)
+        runCurrent()
+        assertEquals(WakeState.Waiting, listener.state.value)
+        assertTrue(micActive)
+
+        listener.stop()
+        runCurrent()
+    }
+
+    @Test
+    fun initialPauseSignalDoesNotOpenMic() = runTest {
+        val owner = MicOwner()
+        val pause = MutableStateFlow<PauseReason?>(PauseReason.Call)
+        var opens = 0
+        val listener = WakeListener(
+            scope = backgroundScope,
+            micFactory = {
+                opens++
+                ControlledMic()
+            },
+            gateFactory = { alwaysPassGate() },
+            pauseSignals = pause,
+            onWake = {},
+            idleUnload = {},
+            clockMs = { testScheduler.currentTime },
+            micOwner = owner,
+            playBeep = {},
+        )
+
+        listener.start()
+        runCurrent()
+        assertEquals(WakeState.Paused, listener.state.value)
+        assertEquals(0, opens)
+
+        pause.value = null
+        runCurrent()
+        assertEquals(WakeState.Waiting, listener.state.value)
+        assertEquals(1, opens)
+
+        listener.stop()
+        runCurrent()
+    }
+
+    @Test
+    fun micBusyBacksOffNotSpins() = runTest {
+        val owner = MicOwner()
+        var opens = 0
+        val listener = WakeListener(
+            scope = backgroundScope,
+            micFactory = {
+                opens++
+                ControlledMic(body = { throw MicException.MicBusy() })
+            },
+            gateFactory = { alwaysPassGate() },
+            pauseSignals = emptyFlow(),
+            onWake = {},
+            idleUnload = {},
+            clockMs = { testScheduler.currentTime },
+            micOwner = owner,
+            playBeep = {},
+        )
+
+        listener.start()
+        runCurrent()
+        assertEquals(WakeState.Paused, listener.state.value)
+        assertEquals(1, opens)
+
+        advanceTimeBy(30_000L)
+        runCurrent()
+        // Backoff: 0s (1), 2s (2), 6s (3), 14s (4), 30s (5)
+        assertTrue("expected at most 5 opens in 30s, got $opens", opens <= 5)
+        assertEquals(5, opens)
+
+        listener.stop()
+        runCurrent()
+    }
+
+    @Test
+    fun backoffResetsAfterThirtySecondsOfGoodAudio() = runTest {
+        val owner = MicOwner()
+        val openTimes = mutableListOf<Long>()
+        var attempt = 0
+        val listener = WakeListener(
+            scope = backgroundScope,
+            micFactory = {
+                attempt++
+                val thisAttempt = attempt
+                ControlledMic(
+                    onOpen = { openTimes += testScheduler.currentTime },
+                    body = {
+                        when (thisAttempt) {
+                            1, 2 -> throw MicException.MicBusy()
+                            3 -> {
+                                emit(FloatArray(512) { 0.01f })
+                                kotlinx.coroutines.delay(30_000L)
+                                emit(FloatArray(512) { 0.01f })
+                                throw MicException.Silenced()
+                            }
+                            else -> awaitCancellation()
+                        }
+                    },
+                )
+            },
+            gateFactory = { alwaysPassGate() },
+            pauseSignals = emptyFlow(),
+            onWake = {},
+            idleUnload = {},
+            clockMs = { testScheduler.currentTime },
+            micOwner = owner,
+            playBeep = {},
+        )
+
+        listener.start()
+        runCurrent()
+        // attempt 1 @ 0 -> backoff 2s
+        advanceTimeBy(2_000L)
+        runCurrent()
+        // attempt 2 @ 2_000 -> backoff 4s
+        advanceTimeBy(4_000L)
+        runCurrent()
+        // attempt 3 @ 6_000 -> good audio for 30s, resets backoff, then Silenced @ 36_000 -> backoff 2s (not 8s)
+        advanceTimeBy(30_000L)
+        runCurrent()
+        assertEquals(3, openTimes.size)
+        advanceTimeBy(1_999L)
+        runCurrent()
+        assertEquals(3, openTimes.size)
+        advanceTimeBy(1L)
+        runCurrent()
+        assertEquals(4, openTimes.size)
+        assertEquals(38_000L, openTimes[3])
+
+        listener.stop()
+        runCurrent()
+    }
+
+    @Test
+    fun hitCallsOnWakeOnce() = runTest {
+        val owner = MicOwner()
+        var micActive = false
+        var micActiveAtBeep = true
+        var micActiveAtWake = true
+        var ownerAtWake: MicOwner.Who? = MicOwner.Who.WAKE
+        var beeps = 0
+        var wakes = 0
+        val events = mutableListOf<String>()
+        val listener = WakeListener(
+            scope = backgroundScope,
+            micFactory = {
+                ControlledMic(
+                    onOpen = {
+                        micActive = true
+                        events += "open"
+                    },
+                    onClose = {
+                        micActive = false
+                        events += "close"
+                    },
+                    body = {
+                        emit(FloatArray(512) { 0.5f })
+                        awaitCancellation()
+                    },
+                )
+            },
+            gateFactory = { alwaysPassGate(hitOnCall = 0) },
+            pauseSignals = emptyFlow(),
+            onWake = {
+                wakes++
+                micActiveAtWake = micActive
+                ownerAtWake = owner.owner.value
+                events += "wake"
+            },
+            idleUnload = {},
+            clockMs = { testScheduler.currentTime },
+            micOwner = owner,
+            playBeep = {
+                beeps++
+                micActiveAtBeep = micActive
+                events += "beep"
+            },
+        )
+
+        listener.start()
+        runCurrent()
+
+        assertEquals(1, wakes)
+        assertEquals(1, beeps)
+        assertFalse(micActiveAtBeep)
+        assertFalse(micActiveAtWake)
+        assertNull(ownerAtWake)
+        assertEquals(listOf("open", "close", "beep", "wake"), events)
+
+        listener.stop()
+        runCurrent()
+    }
+
+    @Test
+    fun idleUnloadAfterSixtySeconds() = runTest {
+        val owner = MicOwner()
+        var unloads = 0
+        val listener = WakeListener(
+            scope = backgroundScope,
+            micFactory = { ControlledMic() },
+            gateFactory = { alwaysPassGate() },
+            pauseSignals = emptyFlow(),
+            onWake = {},
+            idleUnload = { unloads++ },
+            clockMs = { testScheduler.currentTime },
+            micOwner = owner,
+            playBeep = {},
+        )
+
+        listener.start()
+        runCurrent()
+        assertEquals(WakeState.Waiting, listener.state.value)
+
+        advanceTimeBy(59_999L)
+        runCurrent()
+        assertEquals(0, unloads)
+
+        advanceTimeBy(1L)
+        runCurrent()
+        assertEquals(1, unloads)
+
+        advanceTimeBy(120_000L)
+        runCurrent()
+        assertEquals(1, unloads)
+
+        listener.stop()
+        runCurrent()
+    }
+}
