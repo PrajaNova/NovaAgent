@@ -56,10 +56,6 @@ pub(super) const REFUSAL_RETRY_HINT: &str =
 pub(super) fn found_tool_retry_hint(tool: &str) -> String {
     format!("Use your tools. Call {tool} now with the user's request.")
 }
-pub(super) const WHATSAPP_FOLLOW_UP_RETRY_HINT: &str =
-    "Use your tools. Call whatsapp with action read to see what was said, or the tool that fits.";
-pub(super) const YOUTUBE_FOLLOW_UP_RETRY_HINT: &str =
-    "Use your tools. Call youtube with the action that fits: play, resume, pause, back or list.";
 pub(super) const SCREEN_CUT: &str = "(more items not shown)";
 pub(super) const QWEN_MODEL_ID: &str = "qwen3_1_7b";
 pub(super) const LATIN_MAX_CODE_POINT: u32 = 0x024F;
@@ -157,11 +153,14 @@ impl Default for TurnConfig {
     }
 }
 
-/// Per-brain turn runner that holds the most recent WhatsApp or YouTube exchange in memory,
-/// and a log of every recent tool turn's exchange (oldest first) to put back in the history.
+/// Per-brain turn runner. Past turns reach the model as plain user and assistant text only;
+/// what earlier tool turns leave behind is core state: the most recent WhatsApp, YouTube or
+/// notifications exchange (`recall`), a log of recent tool turns' exchanges (`exchanges`, for
+/// taint) and the last reply suggestion (`suggested`, for "send 2").
 pub struct TurnBrain {
     recall: Mutex<Option<recall::Remembered>>,
     exchanges: Mutex<Vec<recall::Remembered>>,
+    suggested: Mutex<Option<recall::Suggested>>,
 }
 
 impl Default for TurnBrain {
@@ -191,8 +190,6 @@ pub(super) struct TurnState {
     pub(super) call_only_callable: bool,
     pub(super) exchange: Vec<LlmTurn>,
     pub(super) turns: Vec<LlmTurn>,
-    /// Earlier turns' exchanges put back in `turns`; `fit` drops each with its user message.
-    pub(super) inserted: Vec<Vec<LlmTurn>>,
     pub(super) reply: String,
     pub(super) completed: Vec<(ToolCall, String)>,
     pub(super) stats: Arc<Mutex<ReplyStats>>,
@@ -227,9 +224,12 @@ pub(super) struct TurnCtx<'a> {
     /// The host's tools (`config.specs` holds the model's view, see `merged_tools`).
     pub(super) host_specs: &'a [ToolSpec],
     pub(super) holds_attachment: bool,
+    /// A follow-up ("reply to him", "play the second one") to a fresh recalled exchange.
     pub(super) recall_used: bool,
-    pub(super) recall_whatsapp: bool,
-    pub(super) recall_youtube: bool,
+    /// The recalled tool when `recall_used`: `search_tools` lists it first this turn.
+    pub(super) recall_tool: Option<&'static str>,
+    /// The last fresh `notifications suggest`, to resolve "send 2".
+    pub(super) suggested: Option<&'a recall::Suggested>,
     pub(super) host: &'a dyn PhoneHost,
     pub(super) llm: &'a dyn LlmEngine,
     pub(super) listener: &'a Arc<dyn TurnListener>,
@@ -1686,7 +1686,7 @@ mod tests {
     }
 
     #[test]
-    fn youtube_follow_up_offers_youtube_tool() {
+    fn youtube_follow_up_searches_with_youtube_first() {
         let brain = TurnBrain::new();
         let list =
             "Top two: Rain 1, and Rain 2. Which one should I play?\n1. Rain 1 | Ch\n2. Rain 2 | Ch";
@@ -1711,10 +1711,13 @@ mod tests {
         );
 
         host.set_now("2026-12-15T09:35");
-        let llm_2 = ScriptedLlm::new(vec![Ok(vec![tc(
-            "youtube",
-            r#"{"action":"pause","query":"","index":1}"#,
-        )])]);
+        let llm_2 = ScriptedLlm::new(vec![
+            Ok(vec![tc("search_tools", r#"{"query":"pause"}"#)]),
+            Ok(vec![tc(
+                "youtube",
+                r#"{"action":"pause","query":"","index":1}"#,
+            )]),
+        ]);
         let history = vec![
             chat_turn(true, "search for rain sounds on youtube"),
             chat_turn(false, list),
@@ -1731,18 +1734,17 @@ mod tests {
         );
 
         let reqs = llm_2.requests.lock().unwrap();
-        let offered: Vec<&str> = usable(&reqs[0]);
-        assert_eq!(offered, vec!["search_tools", "get_time", "youtube"]);
+        assert_eq!(usable(&reqs[0]), vec!["search_tools", "get_time"]);
+        // The user said "youtube"; no tool turn or call markup is there.
+        assert_plain_history(&reqs[0], &[]);
+        // The numbered list reaches the model as the assistant's own reply text.
+        assert_eq!(reqs[0].history[1].text, list);
         assert!(
-            reqs[0]
-                .history
-                .iter()
-                .any(|t| t.tool.as_deref() == Some("youtube")
-                    && t.text.contains("1. Rain 1 | Ch")
-                    && t.text.contains("2. Rain 2 | Ch")),
-            "expected numbered list in remembered youtube exchange, got: {:?}",
-            reqs[0].history
+            reqs[1].user.starts_with("Call youtube("),
+            "{}",
+            reqs[1].user
         );
+        assert!(callable_names(&reqs[1]).contains(&"youtube"));
     }
 
     #[test]
@@ -1771,7 +1773,10 @@ mod tests {
         );
 
         host.set_now("2026-12-15T09:41");
-        let llm_2 = ScriptedLlm::new(vec![Ok(vec!["Paused.".into()])]);
+        let llm_2 = ScriptedLlm::new(vec![
+            Ok(vec![tc("search_tools", r#"{"query":"zebra"}"#)]),
+            Ok(vec!["Paused.".into()]),
+        ]);
         let history = vec![
             chat_turn(true, "search for rain sounds on youtube"),
             chat_turn(false, list),
@@ -1787,16 +1792,12 @@ mod tests {
             Arc::new(AtomicBool::new(false)),
         );
 
-        // Recall has expired; the exchange log still puts the list back and keeps youtube.
+        // Recall has expired: the search no longer puts youtube first.
         let reqs = llm_2.requests.lock().unwrap();
-        let offered: Vec<&str> = usable(&reqs[0]);
-        assert_eq!(offered, vec!["search_tools", "get_time", "youtube"]);
-        let yt = reqs[0]
-            .history
-            .iter()
-            .filter(|t| t.tool.as_deref() == Some("youtube"))
-            .count();
-        assert_eq!(yt, 1);
+        assert_eq!(usable(&reqs[0]), vec!["search_tools", "get_time"]);
+        // The user said "youtube"; no tool turn or call markup is there.
+        assert_plain_history(&reqs[0], &[]);
+        assert!(!reqs[1].user.contains("Call youtube("), "{}", reqs[1].user);
     }
 
     #[test]
@@ -1834,6 +1835,7 @@ mod tests {
         host.set_now("2026-12-15T09:32");
         let llm_2 = ScriptedLlm::new(vec![
             Ok(vec!["Okay, going back.".into()]),
+            Ok(vec![tc("search_tools", r#"{"query":"go back"}"#)]),
             Ok(vec![tc(
                 "youtube",
                 r#"{"action":"back","query":"","index":1}"#,
@@ -1858,10 +1860,15 @@ mod tests {
         let reqs = llm_2.requests.lock().unwrap();
         assert_eq!(
             reqs.len(),
-            2,
-            "no-tool reply -> retry(youtube back) -> done"
+            3,
+            "no-tool reply -> retry(search) -> youtube back -> done"
         );
-        assert_eq!(reqs[1].user, YOUTUBE_FOLLOW_UP_RETRY_HINT);
+        assert_eq!(reqs[1].user, REFUSAL_RETRY_HINT);
+        assert!(
+            reqs[2].user.starts_with("Call youtube("),
+            "the recalled tool leads the search results: {}",
+            reqs[2].user
+        );
         assert_eq!(reqs[1].user_tool, None);
         assert!(reqs[1].temperature <= TOOL_CALL_MAX_TEMPERATURE);
         let events = listener_2.events.lock().unwrap();
@@ -3248,8 +3255,8 @@ mod tests {
             host_specs: &cfg.specs,
             holds_attachment: false,
             recall_used: false,
-            recall_whatsapp: false,
-            recall_youtube: false,
+            recall_tool: None,
+            suggested: None,
             host: &host,
             llm: &llm,
             listener: &listener,
@@ -3276,7 +3283,6 @@ mod tests {
             call_only_callable: false,
             exchange: Vec::new(),
             turns: Vec::new(),
-            inserted: Vec::new(),
             reply: String::new(),
             completed: Vec::new(),
             stats: Arc::new(Mutex::new(ReplyStats::default())),
@@ -3368,8 +3374,21 @@ mod tests {
         (req0, reply)
     }
 
+    /// Past turns are plain user and assistant text: no tool turns, calls or tool names.
+    fn assert_plain_history(req: &LlmRequest, tool_names: &[&str]) {
+        for t in &req.history {
+            assert_eq!(t.tool, None, "tool turn in history: {:?}", req.history);
+            for word in ["tool_call", "tool_response", "\"name\""]
+                .iter()
+                .chain(tool_names)
+            {
+                assert!(!t.text.contains(word), "{word:?} in history: {t:?}");
+            }
+        }
+    }
+
     #[test]
-    fn follow_up_sees_last_whatsapp_exchange() {
+    fn follow_up_sees_plain_history_and_searches_first() {
         let brain = TurnBrain::new();
         let host = FakeHost::new(vec![ToolResult {
             text: "Sent to MAHENDRA".into(),
@@ -3396,36 +3415,23 @@ mod tests {
         );
 
         let reqs_b = llm_b.requests.lock().unwrap();
-        let h = &reqs_b[0].history;
-        assert_eq!(h.len(), 4, "expected exchange inserted: {h:?}");
-        assert_eq!(h[0].role, nova_types::LlmRole::User);
-        assert_eq!(h[0].text, "send a WhatsApp to Mahendra saying test 1");
-        assert_eq!(h[0].tool, None);
-        assert_eq!(h[1].role, nova_types::LlmRole::Model);
-        let expected_call = super::history::replay_call(&ToolCall {
-            tool: "whatsapp".into(),
-            args: [
-                ("action".into(), "send".into()),
-                ("contact".into(), "Mahendra".into()),
-                ("text".into(), "test 1".into()),
+        assert_eq!(
+            reqs_b[0].history,
+            vec![
+                lt(
+                    nova_types::LlmRole::User,
+                    "send a WhatsApp to Mahendra saying test 1",
+                    None
+                ),
+                lt(nova_types::LlmRole::Model, "Sent to MAHENDRA", None),
             ]
-            .into_iter()
-            .collect(),
-        });
-        assert_eq!(h[1].text, expected_call);
-        assert_eq!(h[2].role, nova_types::LlmRole::User);
-        assert_eq!(h[2].tool.as_deref(), Some("whatsapp"));
-        assert_eq!(h[2].text, "Sent to MAHENDRA");
-        assert_eq!(h[3].role, nova_types::LlmRole::Model);
-        assert_eq!(h[3].text, "Sent to MAHENDRA");
-
-        let tool_names: Vec<&str> = usable(&reqs_b[0]);
-        assert_eq!(tool_names, vec!["search_tools", "get_time", "whatsapp"]);
+        );
+        assert_eq!(usable(&reqs_b[0]), vec!["search_tools", "get_time"]);
     }
 
     #[test]
-    fn whatsapp_recall_offers_only_whatsapp() {
-        // 1. Recall from `whatsapp` offers only `whatsapp` (plus always-offered tools).
+    fn recall_follow_up_search_lists_recalled_tool_first() {
+        // 1. After a WhatsApp turn, a follow-up's search puts whatsapp first, described.
         let brain = TurnBrain::new();
         let host = FakeHost::new(vec![ToolResult {
             text: "Sent to MAHENDRA".into(),
@@ -3434,7 +3440,10 @@ mod tests {
         }]);
         run_send_whatsapp_turn(&brain, &host);
 
-        let llm_b = ScriptedLlm::new(vec![Ok(vec!["Checking.".into()])]);
+        let llm_b = ScriptedLlm::new(vec![
+            Ok(vec![tc("search_tools", r#"{"query":"he say"}"#)]),
+            Ok(vec!["Which chat?".into()]),
+        ]);
         let history = vec![
             chat_turn(true, "send a WhatsApp to Mahendra saying test 1"),
             chat_turn(false, "Sent to MAHENDRA"),
@@ -3450,10 +3459,15 @@ mod tests {
             Arc::new(AtomicBool::new(false)),
         );
         let reqs_b = llm_b.requests.lock().unwrap();
-        let wa_tools: Vec<&str> = usable(&reqs_b[0]);
-        assert_eq!(wa_tools, vec!["search_tools", "get_time", "whatsapp"]);
+        assert_eq!(usable(&reqs_b[0]), vec!["search_tools", "get_time"]);
+        assert!(
+            reqs_b[1].user.starts_with("Call whatsapp("),
+            "{}",
+            reqs_b[1].user
+        );
+        assert!(callable_names(&reqs_b[1]).contains(&"whatsapp"));
 
-        // 2. Recall from `notifications` keeps the notifications tool.
+        // 2. After a notifications read, "reply to that" finds notifications first.
         let notif_brain = TurnBrain::new();
         let notif_host = FakeHost::new(vec![ToolResult {
             text: "#1 WhatsApp · Mahendra: Hi".into(),
@@ -3474,7 +3488,10 @@ mod tests {
             Arc::new(CollectListener::default()),
             Arc::new(AtomicBool::new(false)),
         );
-        let llm_n2 = ScriptedLlm::new(vec![Ok(vec!["Replying.".into()])]);
+        let llm_n2 = ScriptedLlm::new(vec![
+            Ok(vec![tc("search_tools", r#"{"query":"zebra"}"#)]),
+            Ok(vec!["What should I say?".into()]),
+        ]);
         let notif_history = vec![
             chat_turn(true, "check notifications"),
             chat_turn(false, "#1 WhatsApp · Mahendra: Hi"),
@@ -3490,18 +3507,19 @@ mod tests {
             Arc::new(AtomicBool::new(false)),
         );
         let reqs_n2 = llm_n2.requests.lock().unwrap();
-        let notif_tools: Vec<&str> = usable(&reqs_n2[0]);
-        assert_eq!(
-            notif_tools,
-            vec!["search_tools", "get_time", "notifications"]
+        assert_eq!(usable(&reqs_n2[0]), vec!["search_tools", "get_time"]);
+        assert!(
+            reqs_n2[1].user.starts_with("Call notifications("),
+            "a search that misses still lists the recalled tool: {}",
+            reqs_n2[1].user
         );
     }
 
     #[test]
-    fn suggest_on_messages_chat_keeps_notifications_for_send_n() {
+    fn suggest_on_messages_chat_resolves_send_n_from_core_state() {
         let brain = TurnBrain::new();
         let host = FakeHost::new(vec![ToolResult {
-            text: "Chat: Mom (Messages), reply id 3\nMom: lunch?".into(),
+            text: "Chat: Mom (Messages), reply id 3\n- lunch?".into(),
             is_error: false,
             ..Default::default()
         }]);
@@ -3523,7 +3541,14 @@ mod tests {
             Arc::new(CollectListener::default()),
             Arc::new(AtomicBool::new(false)),
         );
-        let llm2 = ScriptedLlm::new(vec![Ok(vec!["Sending.".into()])]);
+        // The model sees only the chat text and writes the pick as it heard it, with no id.
+        let llm2 = ScriptedLlm::new(vec![
+            Ok(vec![tc("search_tools", r#"{"query":"send"}"#)]),
+            Ok(vec![tc(
+                "notifications",
+                r#"{"action":"reply","text":"send 2"}"#,
+            )]),
+        ]);
         brain.run_turn(
             2,
             "send 2".into(),
@@ -3538,8 +3563,49 @@ mod tests {
             Arc::new(AtomicBool::new(false)),
         );
         let reqs = llm2.requests.lock().unwrap();
-        let tools: Vec<&str> = usable(&reqs[0]);
-        assert!(tools.contains(&"notifications"), "{tools:?}");
+        assert_plain_history(&reqs[0], &["notifications"]);
+        assert_eq!(usable(&reqs[0]), vec!["search_tools", "get_time"]);
+        assert!(
+            reqs[1].user.starts_with("Call notifications("),
+            "{}",
+            reqs[1].user
+        );
+        let calls = host.step_calls.lock().unwrap();
+        let (reply, confirm) = calls.last().expect("reply ran");
+        assert_eq!(reply.tool, "notifications");
+        assert_eq!(reply.args["action"], "reply");
+        assert_eq!(reply.args["text"], "Call you later");
+        assert_eq!(reply.args["id"], "3");
+        assert!(*confirm, "a reply after reading the chat asks first");
+        assert!(brain.suggested.lock().unwrap().is_none(), "used up");
+    }
+
+    #[test]
+    fn suggest_without_numbered_options_keeps_no_suggestion() {
+        let brain = TurnBrain::new();
+        let host = FakeHost::new(vec![ToolResult {
+            text: "Chat: Mom (Messages), reply id 3\n- lunch?".into(),
+            is_error: false,
+            ..Default::default()
+        }]);
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc(
+                "notifications",
+                r#"{"action":"suggest","who":"Mom"}"#,
+            )]),
+            Ok(vec!["Say you'll call later.".into()]),
+        ]);
+        brain.run_turn(
+            1,
+            "suggest something for Mom".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::new(CollectListener::default()),
+            Arc::new(AtomicBool::new(false)),
+        );
+        assert!(brain.suggested.lock().unwrap().is_none());
     }
 
     #[test]
@@ -3662,11 +3728,11 @@ mod tests {
 
         let reqs_b = llm_b.requests.lock().unwrap();
         assert_eq!(reqs_b[0].user, "hello");
-        // The logged whatsapp tool may be offered (shown mode); the input never goes in.
         let sys_b = reqs_b[0].system.as_deref().unwrap_or("");
         assert!(!sys_b.contains("hello"), "{sys_b}");
-        // The logged exchange goes back after its user message.
-        assert_eq!(reqs_b[0].history.len(), 4);
+        assert_eq!(reqs_b[0].history.len(), 2);
+        assert_plain_history(&reqs_b[0], &["whatsapp"]);
+        assert_eq!(usable(&reqs_b[0]), vec!["search_tools", "get_time"]);
     }
 
     #[test]
@@ -3697,11 +3763,12 @@ mod tests {
             Arc::new(AtomicBool::new(false)),
         );
 
-        // Recall has expired, but the exchange log keeps the exchange (once) and its tool.
+        // Recall has expired: plain history, nothing recalled.
         let reqs_b = llm_b.requests.lock().unwrap();
-        assert_eq!(reqs_b[0].history.len(), 4);
-        let tool_names: Vec<&str> = usable(&reqs_b[0]);
-        assert_eq!(tool_names, vec!["search_tools", "get_time", "whatsapp"]);
+        assert_eq!(reqs_b[0].history.len(), 2);
+        assert_plain_history(&reqs_b[0], &["whatsapp"]);
+        assert_eq!(usable(&reqs_b[0]), vec!["search_tools", "get_time"]);
+        assert!(brain.recall.lock().unwrap().is_none());
     }
 
     #[test]
@@ -3755,20 +3822,12 @@ mod tests {
             Arc::new(AtomicBool::new(false)),
         );
 
-        // Recall is cleared; both turns' exchanges come back from the exchange log.
+        // Recall is cleared; the history is the four plain turns.
         let reqs_c = llm_c.requests.lock().unwrap();
-        assert_eq!(reqs_c[0].history.len(), 8);
-        let logged: Vec<&str> = reqs_c[0]
-            .history
-            .iter()
-            .filter_map(|t| t.tool.as_deref())
-            .collect();
-        assert_eq!(logged, vec!["whatsapp", "clock"]);
-        let tool_names: Vec<&str> = usable(&reqs_c[0]);
-        assert_eq!(
-            tool_names,
-            vec!["search_tools", "get_time", "whatsapp", "clock"]
-        );
+        assert_eq!(reqs_c[0].history.len(), 4);
+        assert_plain_history(&reqs_c[0], &["whatsapp", "clock"]);
+        assert_eq!(usable(&reqs_c[0]), vec!["search_tools", "get_time"]);
+        assert!(brain.recall.lock().unwrap().is_none());
     }
 
     #[test]
@@ -3813,6 +3872,111 @@ mod tests {
         assert_eq!(reqs_c[0].history.len(), 2);
         let tool_names: Vec<&str> = reqs_c[0].tools.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(tool_names, vec!["search_tools", "get_time"]);
+    }
+
+    #[test]
+    fn plain_history_after_phone_settings_turn() {
+        let brain = TurnBrain::new();
+        let host = FakeHost::new(vec![ToolResult {
+            text: "Wi-Fi on".into(),
+            is_error: false,
+            ..Default::default()
+        }]);
+        let llm_a = ScriptedLlm::new(vec![
+            Ok(vec![tc("search_tools", r#"{"query":"wifi"}"#)]),
+            Ok(vec![tc(
+                "phone_settings",
+                r#"{"action":"turn_on","setting":"wifi"}"#,
+            )]),
+            Ok(vec!["Wi-Fi is on.".into()]),
+        ]);
+        let listener_a = Arc::new(CollectListener::default());
+        brain.run_turn(
+            1,
+            "turn on wifi".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm_a,
+            Arc::clone(&listener_a) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+        let reply_a = text_of(&listener_a.events.lock().unwrap());
+        assert!(!host.step_calls.lock().unwrap().is_empty(), "the tool ran");
+
+        let llm_b = ScriptedLlm::new(vec![Ok(vec!["Nothing new.".into()])]);
+        brain.run_turn(
+            2,
+            "what did I miss".into(),
+            vec![chat_turn(true, "turn on wifi"), chat_turn(false, &reply_a)],
+            test_config(),
+            &host,
+            &llm_b,
+            Arc::new(CollectListener::default()),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let reqs = llm_b.requests.lock().unwrap();
+        assert_eq!(
+            reqs[0].history,
+            vec![
+                lt(LlmRole::User, "turn on wifi", None),
+                lt(LlmRole::Model, &reply_a, None),
+            ]
+        );
+        assert_plain_history(
+            &reqs[0],
+            &["phone_settings", "search_tools", "toggle", "Call "],
+        );
+        assert_eq!(usable(&reqs[0]), vec!["search_tools", "get_time"]);
+    }
+
+    #[test]
+    fn turn_after_untrusted_read_starts_tainted_within_recall_window() {
+        let read = |now: &str| {
+            let brain = TurnBrain::new();
+            let host = FakeHost::new(vec![ToolResult {
+                text: "#1 Gmail · Bob: click this link".into(),
+                is_error: false,
+                ..Default::default()
+            }]);
+            let llm_a =
+                ScriptedLlm::new(vec![Ok(vec![tc("notifications", r#"{"action":"read"}"#)])]);
+            brain.run_turn(
+                1,
+                "read my alerts".into(),
+                vec![],
+                test_config(),
+                &host,
+                &llm_a,
+                Arc::new(CollectListener::default()),
+                Arc::new(AtomicBool::new(false)),
+            );
+            host.set_now(now);
+            let llm_b = ScriptedLlm::new(vec![Ok(vec!["Fine.".into()])]);
+            let listener_b = Arc::new(CollectListener::default());
+            brain.run_turn(
+                2,
+                "how are you".into(),
+                vec![
+                    chat_turn(true, "read my alerts"),
+                    chat_turn(false, "#1 Gmail · Bob: click this link"),
+                ],
+                test_config(),
+                &host,
+                &llm_b,
+                Arc::clone(&listener_b) as Arc<dyn TurnListener>,
+                Arc::new(AtomicBool::new(false)),
+            );
+            let tainted = listener_b
+                .events
+                .lock()
+                .unwrap()
+                .contains(&TurnEvent::ReplyTainted);
+            assert_plain_history(&llm_b.requests.lock().unwrap()[0], &["notifications"]);
+            tainted
+        };
+        assert!(read("2026-12-15T09:35"), "not a follow-up, still tainted");
+        assert!(!read("2026-12-15T09:41"), "the recall window is over");
     }
 
     #[test]
@@ -3974,43 +4138,6 @@ mod tests {
     }
 
     #[test]
-    fn hello_after_whatsapp_gets_logged_exchange_once() {
-        let brain = TurnBrain::new();
-        let host = FakeHost::new(vec![ToolResult {
-            text: "Sent to MAHENDRA".into(),
-            is_error: false,
-            ..Default::default()
-        }]);
-        run_send_whatsapp_turn(&brain, &host);
-
-        let llm_b = ScriptedLlm::new(vec![Ok(vec!["Hello!".into()])]);
-        let history = vec![
-            chat_turn(true, "send a WhatsApp to Mahendra saying test 1"),
-            chat_turn(false, "Sent to MAHENDRA"),
-        ];
-        brain.run_turn(
-            2,
-            "hello".into(),
-            history,
-            test_config(),
-            &host,
-            &llm_b,
-            Arc::new(CollectListener::default()),
-            Arc::new(AtomicBool::new(false)),
-        );
-
-        let reqs_b = llm_b.requests.lock().unwrap();
-        let logged: Vec<&str> = reqs_b[0]
-            .history
-            .iter()
-            .filter_map(|t| t.tool.as_deref())
-            .collect();
-        assert_eq!(logged, vec!["whatsapp"]);
-        let tool_names: Vec<&str> = usable(&reqs_b[0]);
-        assert_eq!(tool_names, vec!["search_tools", "get_time", "whatsapp"]);
-    }
-
-    #[test]
     fn memory_survives_hello() {
         let brain = TurnBrain::new();
         let host = FakeHost::new(vec![ToolResult {
@@ -4036,7 +4163,10 @@ mod tests {
             Arc::new(AtomicBool::new(false)),
         );
 
-        let llm_c = ScriptedLlm::new(vec![Ok(vec!["Checking.".into()])]);
+        let llm_c = ScriptedLlm::new(vec![
+            Ok(vec![tc("search_tools", r#"{"query":"zebra"}"#)]),
+            Ok(vec!["Which chat?".into()]),
+        ]);
         let mut history_c = history_b;
         history_c.push(chat_turn(true, "hello"));
         history_c.push(chat_turn(false, "Hello!"));
@@ -4051,13 +4181,15 @@ mod tests {
             Arc::new(AtomicBool::new(false)),
         );
 
+        // The recalled WhatsApp exchange is core state: the follow-up's search lists it first.
         let reqs_c = llm_c.requests.lock().unwrap();
-        assert!(reqs_c[0]
-            .history
-            .iter()
-            .any(|t| t.tool.as_deref() == Some("whatsapp")));
-        let tool_names: Vec<&str> = usable(&reqs_c[0]);
-        assert_eq!(tool_names, vec!["search_tools", "get_time", "whatsapp"]);
+        assert_plain_history(&reqs_c[0], &["whatsapp"]);
+        assert_eq!(usable(&reqs_c[0]), vec!["search_tools", "get_time"]);
+        assert!(
+            reqs_c[1].user.starts_with("Call whatsapp("),
+            "{}",
+            reqs_c[1].user
+        );
     }
 
     #[test]
@@ -4096,10 +4228,14 @@ mod tests {
             Arc::new(AtomicBool::new(false)),
         );
 
-        let llm_c = ScriptedLlm::new(vec![Ok(vec!["Checking.".into()])]);
+        let llm_c = ScriptedLlm::new(vec![
+            Ok(vec![tc("search_tools", r#"{"query":"zebra"}"#)]),
+            Ok(vec!["Which chat?".into()]),
+        ]);
         let mut history_c = history_b;
         history_c.push(chat_turn(true, "look"));
         history_c.push(chat_turn(false, "It shows Hello."));
+        let listener_c = Arc::new(CollectListener::default());
         brain.run_turn(
             3,
             "what did he say".into(),
@@ -4107,15 +4243,24 @@ mod tests {
             test_config(),
             &host,
             &llm_c,
-            Arc::new(CollectListener::default()),
+            Arc::clone(&listener_c) as Arc<dyn TurnListener>,
             Arc::new(AtomicBool::new(false)),
         );
 
         let reqs_c = llm_c.requests.lock().unwrap();
-        assert!(reqs_c[0]
-            .history
+        assert_plain_history(&reqs_c[0], &["whatsapp", "read_screen"]);
+        assert!(
+            reqs_c[1].user.starts_with("Call whatsapp("),
+            "{}",
+            reqs_c[1].user
+        );
+        // The screen read two turns back still taints this turn.
+        assert!(listener_c
+            .events
+            .lock()
+            .unwrap()
             .iter()
-            .any(|t| t.tool.as_deref() == Some("whatsapp")));
+            .any(|e| matches!(e, TurnEvent::ReplyTainted)));
     }
 
     #[test]
@@ -4433,6 +4578,7 @@ mod tests {
             Ok(vec![
                 "I don't have access to the conversation history.".into()
             ]),
+            Ok(vec![tc("search_tools", r#"{"query":"what did he say"}"#)]),
             Ok(vec![tc("whatsapp", r#"{"action":"read"}"#)]),
         ]);
         let listener_b = Arc::new(CollectListener::default());
@@ -4453,8 +4599,17 @@ mod tests {
         );
 
         let reqs = llm_b.requests.lock().unwrap();
-        assert_eq!(reqs.len(), 2, "refusal -> retry(whatsapp read) -> done");
-        assert_eq!(reqs[1].user, WHATSAPP_FOLLOW_UP_RETRY_HINT);
+        assert_eq!(
+            reqs.len(),
+            3,
+            "refusal -> retry(search) -> whatsapp read -> done"
+        );
+        assert_eq!(reqs[1].user, REFUSAL_RETRY_HINT);
+        assert!(
+            reqs[2].user.starts_with("Call whatsapp("),
+            "{}",
+            reqs[2].user
+        );
         assert_eq!(reqs[1].user_tool, None);
         assert!(
             reqs[1].temperature <= TOOL_CALL_MAX_TEMPERATURE,
@@ -4604,6 +4759,7 @@ mod tests {
             Ok(vec![
                 "I don't know what Mahendra said, as I don't have access to his messages.".into(),
             ]),
+            Ok(vec![tc("search_tools", r#"{"query":"he say"}"#)]),
             Ok(vec![tc("whatsapp", r#"{"action":"read"}"#)]),
         ]);
         let listener_b = Arc::new(CollectListener::default());
@@ -4628,6 +4784,7 @@ mod tests {
         history.push(chat_turn(false, &reply_b));
 
         let llm_c = ScriptedLlm::new(vec![
+            Ok(vec![tc("search_tools", r#"{"query":"summarize chat"}"#)]),
             Ok(vec![tc("whatsapp", r#"{"action":"summarize"}"#)]),
             Ok(vec!["Mahendra replied okay.".into()]),
         ]);
@@ -4645,79 +4802,20 @@ mod tests {
         );
 
         let reqs_c = llm_c.requests.lock().unwrap();
+        assert_plain_history(&reqs_c[0], &["whatsapp"]);
         assert!(
-            usable(&reqs_c[0]).contains(&"whatsapp"),
-            "expected whatsapp tool offered on turn C, got: {:?}",
-            reqs_c[0]
-                .tools
-                .iter()
-                .map(|t| t.name.as_str())
-                .collect::<Vec<_>>()
+            reqs_c[1].user.starts_with("Call whatsapp("),
+            "{}",
+            reqs_c[1].user
         );
-        assert!(
-            reqs_c[0]
-                .history
-                .iter()
-                .any(|t| t.tool.as_deref() == Some("whatsapp")),
-            "expected remembered whatsapp exchange in turn C history, got: {:?}",
-            reqs_c[0].history
-        );
-    }
-
-    #[test]
-    fn recalled_whatsapp_result_is_one_line() {
-        let brain = TurnBrain::new();
-        let full = "MAHENDRA BAGHEL's last message (19:45): Okay\nNewest first:\n1. MAHENDRA BAGHEL (19:45): Okay\n2. You (19:44): App tools test 5";
-        let host = FakeHost::new(vec![ToolResult {
-            text: full.into(),
-            is_error: false,
-            ..Default::default()
-        }]);
-        let llm_a = ScriptedLlm::new(vec![Ok(vec![tc(
-            "whatsapp",
-            r#"{"action":"read","contact":"Mahendra Baghel"}"#,
-        )])]);
-        brain.run_turn(
-            1,
-            "read Mahendra's chat".into(),
-            vec![],
-            test_config(),
-            &host,
-            &llm_a,
-            Arc::new(CollectListener::default()),
-            Arc::new(AtomicBool::new(false)),
-        );
-
-        let llm_b = ScriptedLlm::new(vec![Ok(vec!["Okay.".into()])]);
-        let history = vec![
-            chat_turn(true, "read Mahendra's chat"),
-            chat_turn(false, full),
-        ];
-        brain.run_turn(
-            2,
-            "what did he say".into(),
-            history,
-            test_config(),
-            &host,
-            &llm_b,
-            Arc::new(CollectListener::default()),
-            Arc::new(AtomicBool::new(false)),
-        );
-
-        let reqs = llm_b.requests.lock().unwrap();
-        let recalled_tool = reqs[0]
-            .history
-            .iter()
-            .find(|t| t.tool.as_deref() == Some("whatsapp"))
-            .expect("recalled whatsapp tool result should be in history");
         assert_eq!(
-            recalled_tool.text,
-            "MAHENDRA BAGHEL's last message (19:45): Okay"
+            text_of(&listener_c.events.lock().unwrap()),
+            "Mahendra replied okay."
         );
     }
 
     #[test]
-    fn summarize_follow_up_retry_names_summarize() {
+    fn summarize_follow_up_retry_searches_with_whatsapp_first() {
         let brain = TurnBrain::new();
         let full =
             "MAHENDRA's last message (19:45): Okay\nNewest first:\n1. MAHENDRA (19:45): Okay";
@@ -4750,6 +4848,7 @@ mod tests {
 
         let llm_b = ScriptedLlm::new(vec![
             Ok(vec!["He asked you to call back.".into()]),
+            Ok(vec![tc("search_tools", r#"{"query":"summarize chat"}"#)]),
             Ok(vec![tc("whatsapp", r#"{"action":"summarize"}"#)]),
             Ok(vec!["Mahendra replied okay.".into()]),
         ]);
@@ -4771,8 +4870,17 @@ mod tests {
         );
 
         let reqs = llm_b.requests.lock().unwrap();
-        assert_eq!(reqs.len(), 3, "plain summary -> retry -> clean summarize");
-        assert_eq!(reqs[1].user, "Call whatsapp with action summarize now.");
+        assert_eq!(
+            reqs.len(),
+            4,
+            "plain summary -> retry -> search -> clean summarize"
+        );
+        assert_eq!(reqs[1].user, REFUSAL_RETRY_HINT);
+        assert!(
+            reqs[2].user.starts_with("Call whatsapp("),
+            "{}",
+            reqs[2].user
+        );
         assert_eq!(reqs[1].user_tool, None);
         assert!(
             reqs[1].temperature <= TOOL_CALL_MAX_TEMPERATURE,
@@ -5480,68 +5588,54 @@ mod tests {
     }
 
     #[test]
-    fn exchange_log_keeps_every_tool_turn() {
+    fn past_tool_turns_reach_the_model_as_plain_chat() {
         let (_, _, r3) = three_tool_turns();
-        let h = &r3[0].history;
-        let shape: Vec<(LlmRole, Option<&str>)> =
-            h.iter().map(|t| (t.role, t.tool.as_deref())).collect();
         assert_eq!(
-            shape,
+            r3[0].history,
             vec![
-                (LlmRole::User, None),
-                (LlmRole::Model, None),
-                (LlmRole::User, Some("notifications")),
-                (LlmRole::Model, None),
-                (LlmRole::User, None),
-                (LlmRole::Model, None),
-                (LlmRole::User, Some("search_tools")),
-                (LlmRole::Model, None),
-                (LlmRole::User, Some("clock")),
-                (LlmRole::Model, None),
-            ],
-            "{h:#?}"
+                lt(LlmRole::User, "what did I miss", None),
+                lt(LlmRole::Model, MISSED, None),
+                lt(LlmRole::User, "set a timer for 5 minutes", None),
+                lt(LlmRole::Model, "Timer set for 5 minutes.", None),
+            ]
         );
-        assert_eq!(h[0].text, "what did I miss");
-        assert!(h[1].text.contains("notifications"), "{}", h[1].text);
-        assert_eq!(h[2].text, MISSED);
-        assert_eq!(h[3].text, MISSED);
-        assert_eq!(h[4].text, "set a timer for 5 minutes");
-        assert!(h[5].text.contains("search_tools"), "{}", h[5].text);
-        assert!(h[7].text.contains("\"clock\""), "{}", h[7].text);
-        assert!(!h[7].text.contains("set_timer"), "{}", h[7].text);
-        assert_eq!(h[8].text, "Timer set");
-        assert_eq!(h[9].text, "Timer set for 5 minutes.");
+        assert_plain_history(
+            &r3[0],
+            &["notifications", "search_tools", "clock", "set_timer"],
+        );
     }
 
     #[test]
-    fn prompt_only_grows() {
+    fn prompt_keeps_its_prefix() {
         let (_, r2, r3) = three_tool_turns();
-        let last2 = r2.last().expect("turn 2 requests");
-        let mut expected = last2.history.clone();
-        expected.push(LlmTurn {
-            role: LlmRole::User,
-            text: last2.user.clone(),
-            tool: last2.user_tool.clone(),
-        });
-        expected.push(lt(LlmRole::Model, "Timer set for 5 minutes.", None));
+        // Within a turn each round only adds to the prompt.
+        for pair in r2.windows(2) {
+            assert!(pair[1].history.starts_with(&pair[0].history));
+            assert_eq!(pair[1].system, pair[0].system);
+        }
+        // The next turn keeps the system prompt and the plain history before the last turn.
         let h3 = &r3[0].history;
         assert!(h3.starts_with(&r2[0].history), "{h3:#?}");
-        assert_eq!(h3[r2[0].history.len()].text, "set a timer for 5 minutes");
-        assert_eq!(h3, &expected);
+        assert_eq!(
+            &h3[r2[0].history.len()..],
+            &[
+                lt(LlmRole::User, "set a timer for 5 minutes", None),
+                lt(LlmRole::Model, "Timer set for 5 minutes.", None),
+            ]
+        );
+        assert_eq!(r3[0].system, r2[0].system);
     }
 
     #[test]
-    fn logged_tools_stay_callable() {
+    fn earlier_tools_are_not_callable_next_turn() {
         let _flag = CallableFlagGuard::set(true);
         let (_, r2, _) = three_tool_turns();
-        let tools: Vec<&str> = r2[0].tools.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(tools, vec!["search_tools", "get_time"]);
-        let callable: Vec<&str> = r2[0]
-            .callable_tools
-            .iter()
-            .map(|t| t.name.as_str())
-            .collect();
-        assert!(callable.contains(&"notifications"), "{callable:?}");
+        assert_eq!(tool_names(&r2[0]), vec!["search_tools", "get_time"]);
+        assert!(
+            callable_names(&r2[0]).is_empty(),
+            "{:?}",
+            callable_names(&r2[0])
+        );
     }
 
     #[test]
@@ -5588,18 +5682,13 @@ mod tests {
     }
 
     #[test]
-    fn fit_drops_exchange_with_its_user_message() {
-        let exchange = vec![
-            lt(LlmRole::Model, "I can't.", None),
-            lt(LlmRole::User, REFUSAL_RETRY_HINT, None),
-            lt(LlmRole::Model, "call", None),
-            lt(LlmRole::User, "result", Some("whatsapp")),
+    fn fit_drops_oldest_user_message_with_its_reply() {
+        let turns = vec![
+            lt(LlmRole::User, "send hi to Mom", None),
+            lt(LlmRole::Model, "Sent.", None),
+            lt(LlmRole::User, "hello", None),
+            lt(LlmRole::Model, "Hi!", None),
         ];
-        let mut turns = vec![lt(LlmRole::User, "send hi to Mom", None)];
-        turns.extend(exchange.clone());
-        turns.push(lt(LlmRole::Model, "Sent.", None));
-        turns.push(lt(LlmRole::User, "hello", None));
-        turns.push(lt(LlmRole::Model, "Hi!", None));
         let req = |h: &[LlmTurn]| LlmRequest {
             system: None,
             history: h.to_vec(),
@@ -5616,10 +5705,9 @@ mod tests {
             images: Vec::new(),
             thinking_tokens: 0,
         };
-        // Fits everything after the first user message, so a turn-by-turn drop would keep
-        // the hint as the first user message.
+        // Fits everything after the first user message: its reply must not lead the history.
         let window = history::estimated_prompt_tokens(&req(&turns[1..])) + 10;
-        let fitted = history::fit(turns, window, 10, &[exchange], req).expect("fits");
+        let fitted = history::fit(turns, window, 10, req).expect("fits");
         assert_eq!(
             fitted,
             vec![
@@ -5747,8 +5835,9 @@ mod tests {
             Ok(vec!["Timer set for 1 minute.".into()]),
         ]);
         run(1, "set a timer for 1 minute", vec![], &llm1);
-        // Turn 2: the logged tool, called straight away.
+        // Turn 2: the same tool again, found by a new search.
         let llm2 = ScriptedLlm::new(vec![
+            Ok(vec![tc("search_tools", r#"{"query":"timer"}"#)]),
             Ok(vec![tc("clock", r#"{"action":"timer","seconds":"120"}"#)]),
             Ok(vec!["Timer set for 2 minutes.".into()]),
         ]);
@@ -5783,7 +5872,7 @@ mod tests {
             .iter()
             .flat_map(|l| l.requests.lock().unwrap().clone())
             .collect();
-        assert_eq!(reqs.len(), 9);
+        assert_eq!(reqs.len(), 10);
         for (i, r) in reqs.iter().enumerate() {
             assert_eq!(
                 tool_names(r),
@@ -5795,16 +5884,21 @@ mod tests {
                 "request {i}: system prompt changed"
             );
         }
-        // The logged tool and the skill's tools stay callable.
+        // Turn 2 starts with nothing from turn 1 callable; its search makes clock callable.
         assert!(
-            callable_names(&reqs[3]).contains(&"clock"),
+            callable_names(&reqs[3]).is_empty(),
             "{:?}",
             callable_names(&reqs[3])
         );
         assert!(
-            callable_names(&reqs[7]).contains(&"phone_settings"),
+            callable_names(&reqs[4]).contains(&"clock"),
             "{:?}",
-            callable_names(&reqs[7])
+            callable_names(&reqs[4])
+        );
+        assert!(
+            callable_names(&reqs[8]).contains(&"phone_settings"),
+            "{:?}",
+            callable_names(&reqs[8])
         );
     }
 

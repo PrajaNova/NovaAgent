@@ -88,7 +88,13 @@ pub(super) fn parse_and_trace_call(
             normalized
         })
         .map(|c| merged_tools::accept_shapes(&c, ctx.input))
-        .map(|c| merged_tools::normalize_when(&c, ctx.host_specs, &ctx.config.specs, ctx.now));
+        .map(|c| merged_tools::normalize_when(&c, ctx.host_specs, &ctx.config.specs, ctx.now))
+        .map(|mut c| {
+            if let Some(s) = ctx.suggested {
+                s.resolve(&mut c, ctx.input);
+            }
+            c
+        });
 
     if let Some(body) = call_body {
         let preview: String = body.chars().take(200).collect();
@@ -344,7 +350,8 @@ fn execute_validated_call(
         check_permission(ctx, state, call)?;
         let query = call.args.get("query").map(String::as_str).unwrap_or("");
         let apps = ctx.host.apps();
-        let res = search_tools::search(query, &ctx.config.specs, &ctx.config.skills, &apps);
+        let mut res = search_tools::search(query, &ctx.config.specs, &ctx.config.skills, &apps);
+        put_recalled_first(ctx, &mut res);
         state.ran_tool = true;
         let callable_only = found_tools_callable_only();
         let mut found_names: Vec<&str> = Vec::new();
@@ -582,6 +589,49 @@ fn execute_validated_call(
     })
 }
 
+/// In a follow-up to a recalled exchange ("send 2", "play the second one") the recalled tool
+/// leads the search results, with its description, even when the words alone miss it.
+fn put_recalled_first(ctx: &TurnCtx<'_>, res: &mut search_tools::SearchResult) {
+    let Some(name) = ctx.recall_tool else {
+        return;
+    };
+    if res
+        .hits
+        .iter()
+        .any(|h| !h.is_skill && h.tools.iter().any(|t| t == name))
+    {
+        return;
+    }
+    let Some(spec) = ctx.config.specs.iter().find(|s| s.name == name) else {
+        return;
+    };
+    let description = spec
+        .description
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let line = if found_tools_callable_only() {
+        search_tools::format_tool_line(spec)
+    } else {
+        format!("Call {name}: {description}")
+    };
+    // Skill lines are not shown next to a tool hit (see search_tools::search).
+    res.text = if res.hits.iter().all(|h| h.is_skill) {
+        line
+    } else {
+        format!("{line}\n{}", res.text)
+    };
+    res.hits.insert(
+        0,
+        search_tools::SearchHit {
+            name: name.to_string(),
+            description,
+            tools: vec![name.to_string()],
+            is_skill: false,
+        },
+    );
+}
+
 const SUMMARIZE_WHATSAPP_SYSTEM: &str =
     "Summarize this WhatsApp chat for the user in two or three short sentences. \"You\" is the user. Use only these messages.";
 const SUMMARIZE_MAX_TOKENS: i32 = 160;
@@ -733,11 +783,9 @@ pub(super) fn fallback_tools(
     window: i32,
     known: &Known,
     config: &TurnConfig,
-    extra: &[&str],
 ) -> Vec<ToolSpec> {
     let mut specs: Vec<ToolSpec> = ["search_tools", "get_time"]
         .into_iter()
-        .chain(extra.iter().copied())
         .filter_map(|name| config.specs.iter().find(|s| s.name == name).cloned())
         .collect();
     while !specs.is_empty() && !fits_with(now, &specs, &[], &[], window, known, config) {

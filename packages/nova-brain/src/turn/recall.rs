@@ -6,7 +6,6 @@ use regex::Regex;
 use crate::prompts::parse_iso_local_datetime;
 
 use super::taint::sanitize_markup;
-use super::WHATSAPP_FOLLOW_UP_RETRY_HINT;
 
 pub(super) const RECALL_MINUTES: i64 = 10;
 /// Most tool turns the exchange log keeps (newest win).
@@ -91,20 +90,6 @@ pub(super) fn trim_whatsapp_results(exchange: Vec<LlmTurn>) -> Vec<LlmTurn> {
         .collect()
 }
 
-pub(super) fn asks_to_summarize(input: &str) -> bool {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"(?i)\b(summarize|summarise|summary)\b").unwrap())
-        .is_match(input)
-}
-
-pub(super) fn whatsapp_retry_hint(input: &str) -> &'static str {
-    if asks_to_summarize(input) {
-        "Call whatsapp with action summarize now."
-    } else {
-        WHATSAPP_FOLLOW_UP_RETRY_HINT
-    }
-}
-
 /// Any `notifications` call is recall-eligible, so "send 2" after a `suggest`
 /// still has the tool, whatever app the chat was in.
 pub(super) fn is_notifications_call(call: &ToolCall) -> bool {
@@ -145,26 +130,17 @@ pub(super) fn is_recall_follow_up(youtube: bool, input: &str) -> bool {
     }
 }
 
-pub(super) fn insert_into(history: &[LlmTurn], r: &Remembered) -> Option<Vec<LlmTurn>> {
+/// Whether `r`'s user message and reply are among the last `RECALL_SCAN_TURNS` turns of `history`.
+pub(super) fn pair_in_scan(history: &[LlmTurn], r: &Remembered) -> bool {
     if history.len() < 2 {
-        return None;
+        return false;
     }
     let user = sanitize_markup(&r.user_text);
     let reply = sanitize_markup(&r.reply_text);
     let start = history.len().saturating_sub(RECALL_SCAN_TURNS);
-    let idx = (start..history.len() - 1).rev().find(|&i| {
-        history[i].role == LlmRole::User
-            && history[i].tool.is_none()
-            && history[i].text == user
-            && history[i + 1].role == LlmRole::Model
-            && history[i + 1].tool.is_none()
-            && history[i + 1].text == reply
-    })?;
-    let mut out = Vec::with_capacity(history.len() + r.exchange.len());
-    out.extend_from_slice(&history[..=idx]);
-    out.extend_from_slice(&r.exchange);
-    out.extend_from_slice(&history[idx + 1..]);
-    Some(out)
+    (start..history.len() - 1)
+        .rev()
+        .any(|i| is_pair_at(history, i, &user, &reply))
 }
 
 fn is_pair_at(history: &[LlmTurn], i: usize, user: &str, reply: &str) -> bool {
@@ -184,30 +160,114 @@ pub(super) fn has_pair(history: &[LlmTurn], r: &Remembered) -> bool {
     (0..history.len()).any(|i| is_pair_at(history, i, &user, &reply))
 }
 
-/// Puts each logged exchange right after its user message, searching the whole `history`.
-/// Newer entries claim later matching pairs first, so a repeated request maps to the same
-/// place every turn; entries whose pair is missing are skipped.
-pub(super) fn insert_all(history: &[LlmTurn], log: &[Remembered]) -> Vec<LlmTurn> {
-    let mut at: Vec<Option<&Remembered>> = vec![None; history.len()];
-    for r in log.iter().rev() {
-        let user = sanitize_markup(&r.user_text);
-        let reply = sanitize_markup(&r.reply_text);
-        if let Some(i) = (0..history.len())
-            .rev()
-            .find(|&i| at[i].is_none() && is_pair_at(history, i, &user, &reply))
-        {
-            at[i] = Some(r);
+/// The last `notifications suggest`: which notification to reply to and the options the reply
+/// listed, so "send 2" resolves from core state and not from the chat history.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Suggested {
+    pub id: u32,
+    pub who: String,
+    pub options: Vec<String>,
+    pub at: String,
+}
+
+impl Suggested {
+    /// From a `suggest` result ("Chat: Mom (Messages), reply id 3 ...") and the reply that
+    /// listed the options ("1. ... 2. ..."). None unless both are there.
+    pub(super) fn from_turn(result: &str, reply: &str, at: &str) -> Option<Self> {
+        static RE: OnceLock<Regex> = OnceLock::new();
+        let re =
+            RE.get_or_init(|| Regex::new(r"(?m)^Chat: (.*) \([^()]*\), reply id (\d+)$").unwrap());
+        let caps = re.captures(result)?;
+        let options = numbered_options(reply);
+        if options.len() < 2 {
+            return None;
+        }
+        Some(Self {
+            id: caps[2].parse().ok()?,
+            who: caps[1].trim().to_string(),
+            options,
+            at: at.to_string(),
+        })
+    }
+
+    pub(super) fn is_fresh(&self, now_iso: &str) -> bool {
+        matches!(minutes_between(&self.at, now_iso), Some(m) if (0..RECALL_MINUTES).contains(&m))
+    }
+
+    /// Fills a `notifications reply` from this suggestion: the option the user picked
+    /// ("send 2"; else a bare pick the model wrote as text) and the notification id.
+    pub(super) fn resolve(&self, call: &mut ToolCall, input: &str) {
+        let is_reply = call
+            .args
+            .get("action")
+            .is_some_and(|a| a.trim().eq_ignore_ascii_case("reply"));
+        if call.tool != "notifications" || !is_reply {
+            return;
+        }
+        let text = call.args.get("text").map(|t| t.trim()).unwrap_or("");
+        let pick = pick_number(input).or_else(|| pick_number(text));
+        let picked = pick.and_then(|n| self.options.get(n.wrapping_sub(1)));
+        let same_chat = call.args.get("who").is_none_or(|w| {
+            let (w, who) = (w.trim().to_lowercase(), self.who.to_lowercase());
+            w.is_empty() || who.contains(&w) || w.contains(&who)
+        });
+        if let Some(option) = picked {
+            call.args.insert("text".to_string(), option.clone());
+            call.args.insert("id".to_string(), self.id.to_string());
+        } else if same_chat && !call.args.contains_key("id") {
+            call.args.insert("id".to_string(), self.id.to_string());
         }
     }
-    let extra: usize = at.iter().flatten().map(|r| r.exchange.len()).sum();
-    let mut out = Vec::with_capacity(history.len() + extra);
-    for (t, r) in history.iter().zip(&at) {
-        out.push(t.clone());
-        if let Some(r) = r {
-            out.extend_from_slice(&r.exchange);
-        }
+}
+
+/// The options of a numbered list ("1. A 2. B" or one per line), in order.
+pub(super) fn numbered_options(text: &str) -> Vec<String> {
+    let bytes = text.as_bytes();
+    let mut starts: Vec<(usize, usize)> = Vec::new();
+    let mut from = 0;
+    for n in 1..=9u8 {
+        let digit = b'0' + n;
+        let found = (from..bytes.len()).find(|&i| {
+            bytes[i] == digit
+                && (i == 0 || bytes[i - 1].is_ascii_whitespace())
+                && matches!(bytes.get(i + 1), Some(b'.' | b')'))
+                && bytes.get(i + 2).is_some_and(|c| c.is_ascii_whitespace())
+        });
+        let Some(i) = found else { break };
+        starts.push((i, i + 2));
+        from = i + 2;
     }
-    out
+    starts
+        .iter()
+        .enumerate()
+        .map(|(k, &(_, body))| {
+            let end = starts.get(k + 1).map_or(text.len(), |&(next, _)| next);
+            text[body..end]
+                .trim()
+                .trim_matches(|c| matches!(c, '"' | '\u{201c}' | '\u{201d}'))
+                .trim()
+                .to_string()
+        })
+        .filter(|o| !o.is_empty())
+        .collect()
+}
+
+/// The option number in a pick such as "send 2", "2", "option 2" or "the second one".
+pub(super) fn pick_number(text: &str) -> Option<usize> {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)^\s*(?:(?:ok|okay|yes)[,\s]+)?(?:(?:send|reply|pick|choose|use|go\s+with)\s+(?:with\s+)?)?(?:the\s+)?(?:#|option\s+|number\s+|no\.?\s*)?(\d|first|second|third|1st|2nd|3rd)(?:\s+one)?(?:\s+option)?\s*(?:please)?\s*[.!]?\s*$",
+        )
+        .unwrap()
+    });
+    let caps = re.captures(text)?;
+    match caps[1].to_ascii_lowercase().as_str() {
+        "first" | "1st" => Some(1),
+        "second" | "2nd" => Some(2),
+        "third" | "3rd" => Some(3),
+        d => d.parse().ok().filter(|n| *n > 0),
+    }
 }
 
 #[cfg(test)]
@@ -265,15 +325,6 @@ mod tests {
     }
 
     #[test]
-    fn unread_question_gets_generic_whatsapp_hint() {
-        assert_eq!(
-            whatsapp_retry_hint("any unread messages?"),
-            WHATSAPP_FOLLOW_UP_RETRY_HINT
-        );
-        assert!(!whatsapp_retry_hint("any unread messages?").contains("unread now"));
-    }
-
-    #[test]
     fn notifications_calls_are_recall_eligible() {
         assert!(is_notifications_call(&call("notifications", &[])));
         assert!(!is_notifications_call(&call("whatsapp", &[])));
@@ -311,39 +362,24 @@ mod tests {
     }
 
     #[test]
-    fn exchange_goes_between_pair() {
+    fn pair_in_scan_finds_recent_pair() {
         let history = vec![
             turn(LlmRole::User, "hi", None),
             turn(LlmRole::Model, "Hello!", None),
             turn(LlmRole::User, "send test 1", None),
             turn(LlmRole::Model, "Sent.", None),
         ];
-        let exchange = vec![
-            turn(LlmRole::Model, "call", None),
-            turn(LlmRole::User, "result", Some("whatsapp")),
-        ];
         let r = Remembered {
             user_text: "send test 1".into(),
             reply_text: "Sent.".into(),
-            exchange: exchange.clone(),
+            exchange: vec![],
             at: "2026-12-22T16:17".into(),
         };
-        let got = insert_into(&history, &r).expect("pair should be found");
-        assert_eq!(
-            got,
-            vec![
-                turn(LlmRole::User, "hi", None),
-                turn(LlmRole::Model, "Hello!", None),
-                turn(LlmRole::User, "send test 1", None),
-                exchange[0].clone(),
-                exchange[1].clone(),
-                turn(LlmRole::Model, "Sent.", None),
-            ]
-        );
+        assert!(pair_in_scan(&history, &r));
     }
 
     #[test]
-    fn pair_missing_means_no_insert() {
+    fn pair_missing_is_not_in_scan() {
         let history = vec![
             turn(LlmRole::User, "hi", None),
             turn(LlmRole::Model, "Hello!", None),
@@ -356,7 +392,7 @@ mod tests {
             exchange: vec![],
             at: "2026-12-22T16:17".into(),
         };
-        assert_eq!(insert_into(&history, &r), None);
+        assert!(!pair_in_scan(&history, &r));
     }
 
     #[test]
@@ -379,7 +415,7 @@ mod tests {
             exchange: vec![],
             at: "2026-12-22T16:17".into(),
         };
-        assert_eq!(insert_into(&history, &r), None);
+        assert!(!pair_in_scan(&history, &r));
     }
 
     #[test]
@@ -453,68 +489,115 @@ mod tests {
         assert_eq!(out[1].text, list);
     }
 
-    fn entry(user: &str, reply: &str, exchange: Vec<LlmTurn>) -> Remembered {
-        Remembered {
-            user_text: user.into(),
-            reply_text: reply.into(),
-            exchange,
-            at: "2026-12-22T16:17".into(),
-        }
-    }
-
     #[test]
-    fn insert_all_puts_every_exchange_after_its_user_message() {
-        let mut history = vec![
-            turn(LlmRole::User, "send test 1", None),
-            turn(LlmRole::Model, "Sent.", None),
-        ];
-        for i in 0..5 {
-            history.push(turn(LlmRole::User, &format!("u{i}"), None));
-            history.push(turn(LlmRole::Model, &format!("m{i}"), None));
-        }
-        let ex1 = vec![
-            turn(LlmRole::Model, "call1", None),
-            turn(LlmRole::User, "r1", Some("whatsapp")),
-        ];
-        let ex2 = vec![
-            turn(LlmRole::Model, "call2", None),
-            turn(LlmRole::User, "r2", Some("set_timer")),
-        ];
-        let log = vec![
-            entry("send test 1", "Sent.", ex1.clone()),
-            entry("u4", "m4", ex2.clone()),
-            entry("gone", "Sent.", vec![turn(LlmRole::Model, "x", None)]),
-        ];
-        let got = insert_all(&history, &log);
-        assert_eq!(got.len(), history.len() + 4);
-        assert_eq!(&got[1..3], &ex1[..]);
-        assert_eq!(got[3], history[1]);
-        let n = got.len();
-        assert_eq!(&got[n - 3..n - 1], &ex2[..]);
-        assert_eq!(got[n - 1], history[history.len() - 1]);
-        assert_eq!(insert_all(&history, &log), got);
-    }
-
-    #[test]
-    fn insert_all_repeated_request_maps_newest_to_latest() {
+    fn has_pair_needs_reply_right_after_user() {
         let history = vec![
             turn(LlmRole::User, "timer", None),
             turn(LlmRole::Model, "Set.", None),
-            turn(LlmRole::User, "timer", None),
-            turn(LlmRole::Model, "Set.", None),
         ];
-        let old = vec![turn(LlmRole::User, "old", Some("set_timer"))];
-        let new = vec![turn(LlmRole::User, "new", Some("set_timer"))];
-        let got = insert_all(
-            &history,
+        let r = |reply: &str| Remembered {
+            user_text: "timer".into(),
+            reply_text: reply.into(),
+            exchange: vec![],
+            at: "2026-12-22T16:17".into(),
+        };
+        assert!(has_pair(&history, &r("Set.")));
+        assert!(!has_pair(&history, &r("Nope.")));
+    }
+
+    const SUGGEST_RESULT: &str =
+        "Chat: Mom (Messages), reply id 3\n- lunch?\nWrite 3 short replies";
+
+    fn suggested() -> Suggested {
+        Suggested::from_turn(
+            SUGGEST_RESULT,
+            "1. Can't today, sorry 2. Call you later 3. On my way",
+            "2026-12-22T16:17",
+        )
+        .expect("suggestion")
+    }
+
+    #[test]
+    fn suggestion_keeps_id_who_and_options() {
+        let s = suggested();
+        assert_eq!(s.id, 3);
+        assert_eq!(s.who, "Mom");
+        assert_eq!(
+            s.options,
+            vec!["Can't today, sorry", "Call you later", "On my way"]
+        );
+        let lines = Suggested::from_turn(SUGGEST_RESULT, "1) \"Yes\"\n2) No\n", "t").unwrap();
+        assert_eq!(lines.options, vec!["Yes", "No"]);
+        assert_eq!(Suggested::from_turn(SUGGEST_RESULT, "Sure.", "t"), None);
+        assert_eq!(Suggested::from_turn("Mom: hi", "1. a 2. b", "t"), None);
+        assert!(s.is_fresh("2026-12-22T16:26"));
+        assert!(!s.is_fresh("2026-12-22T16:27"));
+    }
+
+    #[test]
+    fn picks_are_numbers_or_ordinals() {
+        for (text, n) in [
+            ("send 2", 2),
+            ("2", 2),
+            ("Send option 3.", 3),
+            ("the second one", 2),
+            ("ok send the first one", 1),
+            ("reply with number 1", 1),
+        ] {
+            assert_eq!(pick_number(text), Some(n), "{text:?}");
+        }
+        for text in [
+            "send 2 dollars to Bob",
+            "set a timer for 2 minutes",
+            "hi",
+            "",
+        ] {
+            assert_eq!(pick_number(text), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn send_n_fills_option_text_and_id() {
+        let mut c = call("notifications", &[("action", "reply"), ("text", "send 2")]);
+        suggested().resolve(&mut c, "send 2");
+        assert_eq!(c.args["text"], "Call you later");
+        assert_eq!(c.args["id"], "3");
+
+        let mut c = call(
+            "notifications",
+            &[("action", "reply"), ("id", "2"), ("text", "2")],
+        );
+        suggested().resolve(&mut c, "the second one");
+        assert_eq!(c.args["text"], "Call you later");
+        assert_eq!(c.args["id"], "3", "an option number is not an id");
+    }
+
+    #[test]
+    fn own_words_keep_text_and_get_id_for_same_chat() {
+        let mut c = call(
+            "notifications",
             &[
-                entry("timer", "Set.", old.clone()),
-                entry("timer", "Set.", new.clone()),
+                ("action", "reply"),
+                ("who", "mom"),
+                ("text", "Running late"),
             ],
         );
-        assert_eq!(got[1], old[0]);
-        assert_eq!(got[4], new[0]);
-        assert!(has_pair(&history, &entry("timer", "Set.", vec![])));
-        assert!(!has_pair(&history, &entry("timer", "Nope.", vec![])));
+        suggested().resolve(&mut c, "reply to mom running late");
+        assert_eq!(c.args["text"], "Running late");
+        assert_eq!(c.args["id"], "3");
+
+        let mut c = call(
+            "notifications",
+            &[("action", "reply"), ("who", "Bob"), ("text", "hi")],
+        );
+        suggested().resolve(&mut c, "reply to bob hi");
+        assert!(
+            !c.args.contains_key("id"),
+            "another chat keeps its own target"
+        );
+
+        let mut c = call("notifications", &[("action", "read")]);
+        suggested().resolve(&mut c, "send 2");
+        assert!(!c.args.contains_key("text"));
     }
 }
