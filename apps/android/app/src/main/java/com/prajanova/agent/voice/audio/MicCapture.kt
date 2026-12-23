@@ -164,8 +164,10 @@ class MicCapture(
                     if (s.toInt() != 0) allZero = false
                     s / 32768f
                 }
-                silentFrames = if (allZero) silentFrames + 1 else 0
-                if (silentFrames >= SILENT_FRAME_LIMIT) throw MicException.Silenced()
+                if (!input.aecActive) {
+                    silentFrames = if (allZero) silentFrames + 1 else 0
+                    if (silentFrames >= SILENT_FRAME_LIMIT) throw MicException.Silenced()
+                }
 
                 offerDroppingOldest(queue, frame)
             }

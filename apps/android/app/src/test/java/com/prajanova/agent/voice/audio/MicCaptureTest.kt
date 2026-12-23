@@ -75,6 +75,7 @@ class MicCaptureTest {
     private class EndlessInput(
         private val sample: Short,
         private val silencedAfter: Int = Int.MAX_VALUE,
+        override val aecActive: Boolean = false,
     ) : MicCapture.AudioInput {
         @Volatile var stopped = false
         @Volatile var released = false
@@ -404,5 +405,29 @@ class MicCaptureTest {
         }
         assertTrue(activeDuringCapture.await())
         assertTrue(!mic.aecActive)
+    }
+
+    @Test
+    fun aecInputAllZeroFramesAreNotSilenced() = runBlocking {
+        val input = EndlessInput(sample = 0, aecActive = true)
+        val mic = MicCapture(app, echoCancel = true, audioInputFactory = { input })
+
+        val received = withTimeout(10_000) { mic.frames().take(200).toList() }
+
+        assertEquals(200, received.size)
+        assertTrue(input.released)
+    }
+
+    @Test
+    fun aecInputPlatformSilencedStillThrows() = runBlocking {
+        val input = EndlessInput(sample = 0, silencedAfter = 0, aecActive = true)
+        val mic = MicCapture(app, echoCancel = true, audioInputFactory = { input })
+
+        try {
+            withTimeout(5_000) { mic.frames().collect {} }
+            fail("Expected MicException.Silenced")
+        } catch (_: MicException.Silenced) {
+        }
+        assertTrue(input.released)
     }
 }
