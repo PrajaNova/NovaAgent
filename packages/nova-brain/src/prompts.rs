@@ -5,7 +5,7 @@ pub const HOSTED_LINE: &str =
     "You run on a server the user connected; your tools act on this phone.";
 
 const SEARCH_TOOLS_HINT: &str =
-    "To do anything on the phone or get live information, call search_tools first with 1 to 3 keywords, then call the tool it finds. You can send and read WhatsApp, SMS and email messages and use the phone's apps through these tools: never say you can't. For the current time, call get_time. Never guess a tool name. Answer plain questions, maths and small talk directly with no tool. One tool at a time. Never say an action is done until its tool result says so.";
+    "To do anything on the phone or get live information, call search_tools first with 1 to 3 keywords, then call the tool it finds. You can send and read WhatsApp, SMS and email messages, read and reply to the phone's notifications (\"what did I miss\", \"any messages\") and use the phone's apps through these tools: never say you can't. For the current time, call get_time. Never guess a tool name. Answer plain questions, maths and small talk directly with no tool. One tool at a time. Never say an action is done until its tool result says so.";
 
 const WITH_TOOLS: &str =
     "When a tool below can do what the user asks, call it right away. Don't ask what they mean, don't \

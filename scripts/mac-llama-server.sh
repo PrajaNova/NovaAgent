@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Serves a GGUF model from this Mac so NovaAgent on the phone can use it as its hosted model (fast tool tests).
 #
-#   scripts/mac-llama-server.sh [path/to/model.gguf]
+#   scripts/mac-llama-server.sh [path/to/model.gguf] [extra llama-server flags, e.g. -v]
 #
 # Default model: the phone's default, ~/bench-llamacpp/models/qwen35-2b-q40.gguf.
 # The model name to type in NovaAgent is the file name without .gguf (printed below).
@@ -11,6 +11,7 @@
 set -euo pipefail
 
 MODEL="${1:-${LLAMA_MODEL:-$HOME/bench-llamacpp/models/qwen35-2b-q40.gguf}}"
+shift $(( $# > 0 ? 1 : 0 ))
 [[ -f "$MODEL" ]] || { echo "No model file at $MODEL" >&2; exit 1; }
 ALIAS="${LLAMA_ALIAS:-$(basename "$MODEL" .gguf)}"
 SRC="${LLAMA_SRC:-$HOME/bench-llamacpp/llama.cpp}"
@@ -31,4 +32,4 @@ else
   echo "Anyone on this Wi-Fi can use this server while it runs (no key)."
 fi
 echo "NovaAgent → Connect local LLM: URL http://$HOST:$PORT/v1, model name $ALIAS"
-exec "$BUILD/bin/llama-server" -m "$MODEL" --jinja --alias "$ALIAS" --host "$HOST" --port "$PORT" -c 8192
+exec "$BUILD/bin/llama-server" -m "$MODEL" --jinja --alias "$ALIAS" --host "$HOST" --port "$PORT" -c 8192 "$@"

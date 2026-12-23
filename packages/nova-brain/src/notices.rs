@@ -43,11 +43,14 @@ pub fn summary(items: &[NoticeItem]) -> String {
         .iter()
         .map(|g| {
             if g.repliable {
-                let people: Vec<String> =
-                    g.people.iter().map(|(t, n)| format!("{t} {n}")).collect();
-                format!("{} {}: {}", g.app, g.count, people.join(", "))
+                let people: Vec<String> = g
+                    .people
+                    .iter()
+                    .map(|(t, n)| format!("{n} from {t}"))
+                    .collect();
+                format!("{}: {}", g.app, people.join(", "))
             } else {
-                format!("{} {}", g.app, g.count)
+                format!("{}: {}", g.app, g.count)
             }
         })
         .collect();
@@ -96,9 +99,10 @@ pub fn suggest_context(items: &[NoticeItem], target_id: u32) -> Option<String> {
         out.push_str("\n- ");
         out.push_str(t);
     }
-    out.push_str(
-        "\nWrite 3 short replies the user could send, numbered 1 to 3, each under 12 words. Do not send anything.",
-    );
+    out.push_str(&format!(
+        "\nWrite 3 short replies the user could send, numbered 1 to 3, each under 12 words. Do not send anything yet: when the user picks one (\"send 2\"), call notifications with action reply, id {} and that reply's text.",
+        target.id
+    ));
     Some(out)
 }
 
@@ -134,7 +138,7 @@ mod tests {
         ];
         assert_eq!(
             summary(&items),
-            "6 new notifications:\nWhatsApp 3: Mom 2, Ravi 1\nGmail 3"
+            "6 new notifications:\nWhatsApp: 2 from Mom, 1 from Ravi\nGmail: 3"
         );
     }
 
@@ -146,7 +150,7 @@ mod tests {
         ];
         assert_eq!(
             summary(&items),
-            "2 new notifications:\nWhatsApp 1: Mom 1\nMessages 1: Mom 1"
+            "2 new notifications:\nWhatsApp: 1 from Mom\nMessages: 1 from Mom"
         );
     }
 
@@ -160,7 +164,7 @@ mod tests {
         let lines: Vec<&str> = s.lines().collect();
         assert_eq!(lines.len(), 6);
         assert_eq!(lines[0], "8 new notifications:");
-        assert_eq!(lines[4], "App4 1");
+        assert_eq!(lines[4], "App4: 1");
         assert_eq!(lines[5], "4 more from 3 other apps");
     }
 
@@ -173,7 +177,7 @@ mod tests {
         let s = suggest_context(&items, 1).unwrap();
         assert_eq!(
             s,
-            "Chat: Mom (WhatsApp), reply id 1\n- m5\n- m4\n- m3\n- m2\n- m1\nWrite 3 short replies the user could send, numbered 1 to 3, each under 12 words. Do not send anything."
+            "Chat: Mom (WhatsApp), reply id 1\n- m5\n- m4\n- m3\n- m2\n- m1\nWrite 3 short replies the user could send, numbered 1 to 3, each under 12 words. Do not send anything yet: when the user picks one (\"send 2\"), call notifications with action reply, id 1 and that reply's text."
         );
     }
 
@@ -187,7 +191,7 @@ mod tests {
         ];
         assert_eq!(
             suggest_context(&items, 12).unwrap(),
-            "Chat: Mom (WhatsApp), reply id 12\n- are you free?\n- call me when free\nWrite 3 short replies the user could send, numbered 1 to 3, each under 12 words. Do not send anything."
+            "Chat: Mom (WhatsApp), reply id 12\n- are you free?\n- call me when free\nWrite 3 short replies the user could send, numbered 1 to 3, each under 12 words. Do not send anything yet: when the user picks one (\"send 2\"), call notifications with action reply, id 12 and that reply's text."
         );
     }
 
@@ -195,7 +199,7 @@ mod tests {
     fn summary_single_notification() {
         assert_eq!(
             summary(&[n(1, "Gmail", "x", "y", false)]),
-            "1 new notification:\nGmail 1"
+            "1 new notification:\nGmail: 1"
         );
     }
 
@@ -207,7 +211,7 @@ mod tests {
         let s = suggest_context(&items, 7).unwrap();
         assert_eq!(
             s,
-            "Chat: Mom (WhatsApp), reply id 7\n- m7\n- m4\n- m3\n- m2\n- m1\nWrite 3 short replies the user could send, numbered 1 to 3, each under 12 words. Do not send anything."
+            "Chat: Mom (WhatsApp), reply id 7\n- m7\n- m4\n- m3\n- m2\n- m1\nWrite 3 short replies the user could send, numbered 1 to 3, each under 12 words. Do not send anything yet: when the user picks one (\"send 2\"), call notifications with action reply, id 7 and that reply's text."
         );
     }
 

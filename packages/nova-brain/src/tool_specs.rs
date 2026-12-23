@@ -456,7 +456,7 @@ pub fn all_specs() -> Vec<ToolSpec> {
         ),
         spec(
             "notifications",
-            "Notifications from all apps: summary for what's new or missed, read the full text, suggest replies for a chat, or reply. Put the person or app the user said in who.",
+            "Notifications from all apps: summary for what's new or missed, read the full text, suggest replies for a chat, or reply (also to send a suggested reply the user picked, e.g. \"send 2\"). Put the person or app the user said in who.",
             vec![
                 enum_p(
                     "action",
@@ -465,10 +465,14 @@ pub fn all_specs() -> Vec<ToolSpec> {
                     true,
                 ),
                 str_p("who", "Person or app the user said, e.g. Mom or WhatsApp", false),
-                int_p("id", "Notification id from read or suggest", false),
+                int_p(
+                    "id",
+                    "Notification id (the reply id) from read or suggest, never the number of a suggested reply",
+                    false,
+                ),
                 str_p(
                     "text",
-                    "The exact reply words. Leave empty if the user has not said them",
+                    "The exact words to send: what the user said, or the full text of the suggested reply they picked (for \"send 2\", reply 2's text). Empty only if neither",
                     false,
                 ),
                 int_p("limit", "How many, 1-10", false),
@@ -554,7 +558,7 @@ pub fn all_specs() -> Vec<ToolSpec> {
         ),
         spec(
             "search_tools",
-            "Find the tool for anything the phone can do: timer, alarm, message, call, settings, flashlight, volume, notes, calendar, files, apps, maps, web, weather, news. Call this first with 1 to 3 keywords, then call the tool it returns.",
+            "Find the tool for anything the phone can do: timer, alarm, message, notifications (what did I miss), call, settings, flashlight, volume, notes, calendar, files, apps, maps, web, weather, news. Call this first with 1 to 3 keywords, then call the tool it returns.",
             vec![str_p("query", "1 to 3 keywords", true)],
             false,
             false,

@@ -31,7 +31,10 @@ open class NotificationsTool(
         if (!env.notices.enabled()) {
             return PreparedStep.Unavailable(ToolTexts.NEED_NOTIFICATION_ACCESS, NOTIFICATION_ACCESS_PERMISSION)
         }
-        val who = call.args["who"]?.trim()?.ifEmpty { null }
+        // Small models copy counts from the summary ("WhatsApp: 2 from Mom" → "Mom 2", "2 from Mom").
+        val who = call.args["who"]?.trim()
+            ?.replace(Regex("^\\d+\\s+from\\s+", RegexOption.IGNORE_CASE), "")
+            ?.replace(Regex("\\s+\\d+$"), "")?.trim()?.ifEmpty { null }
         return when (action) {
             "summary" -> PreparedStep.Ready(ToolTexts.readNoticesDesc(who)) {
                 val items = env.notices.recent(who, WINDOW)

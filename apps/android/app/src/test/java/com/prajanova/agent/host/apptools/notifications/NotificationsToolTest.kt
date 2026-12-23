@@ -144,6 +144,13 @@ class NotificationsToolTest {
         assertTrue(text, !text.contains("Sam") && !text.contains("Boss"))
     }
 
+    @Test fun read_ignores_counts_copied_from_summary() = runTest {
+        for (who in listOf("Mom 2", "2 from Mom")) {
+            val text = (prepare(FakeBoard(items, sent = sent), "action" to "read", "who" to who) as Ready).run()
+            assertTrue("$who → $text", text.contains("Mom: dinner?") && !text.contains("Boss"))
+        }
+    }
+
     @Test fun read_none_says_no_notifications() = runTest {
         val s = prepare(FakeBoard(items, sent = sent), "action" to "read", "who" to "Zed") as Ready
         assertEquals(ToolTexts.noNotices("Zed"), s.run())
