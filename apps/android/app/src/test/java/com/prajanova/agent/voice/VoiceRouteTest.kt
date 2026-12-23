@@ -30,4 +30,13 @@ class VoiceRouteTest {
         assertFalse(BuiltInModels.LFM3_1_7B.nativeVoice)
         assertFalse(BuiltInModels.QWEN35_2B.nativeVoice)
     }
+
+    @Test
+    fun voiceEngineReadyNeedsThePackOnlyOnThePackRoute() {
+        assertTrue(voiceEngineReady(VoiceEngineChoice.AUTO, nativeVoice = true, speechPackReady = false))
+        assertFalse(voiceEngineReady(VoiceEngineChoice.AUTO, nativeVoice = false, speechPackReady = false))
+        assertTrue(voiceEngineReady(VoiceEngineChoice.AUTO, nativeVoice = false, speechPackReady = true))
+        assertFalse(voiceEngineReady(VoiceEngineChoice.PACK, nativeVoice = true, speechPackReady = false))
+        assertTrue(voiceEngineReady(VoiceEngineChoice.PACK, nativeVoice = true, speechPackReady = true))
+    }
 }

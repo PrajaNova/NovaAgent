@@ -140,6 +140,7 @@ fun HomeScreen(
     voiceIfCreated: () -> VoiceController? = { null },
     isVoicePackReady: () -> Boolean = { true },
     onNeedVoiceSetup: (() -> Unit)? = null,
+    onOpenVoiceSettings: () -> Unit = {},
     onOpenSettings: () -> Unit,
     onOpenModelSettings: (String) -> Unit = {},
     onOpenLibrary: () -> Unit = {},
@@ -363,6 +364,7 @@ fun HomeScreen(
                 onRequestPermission = onRequestPermission,
                 onFailureAction = vm::onFailureAction,
                 onOpenPhoneBrainSettings = vm::onOpenPhoneBrainSettings,
+                onOpenVoiceSettings = onOpenVoiceSettings,
                 readingTurnId = if (readingAloud) readingTurnId else null,
                 onReadAloud = { turnId, text ->
                     readingTurnId = turnId
@@ -525,6 +527,7 @@ private fun HomeContent(
     onRequestPermission: (Long, String) -> Unit,
     onFailureAction: (TurnAction) -> Unit = {},
     onOpenPhoneBrainSettings: () -> Unit = {},
+    onOpenVoiceSettings: () -> Unit = {},
     readingTurnId: Long? = null,
     onReadAloud: (Long, String) -> Unit = { _, _ -> },
     onStopReading: () -> Unit = {},
@@ -716,9 +719,9 @@ private fun HomeContent(
             )
         } else if (state.voiceNote != null) {
             GlassChip(
-                text = "${state.voiceNote} Model settings",
+                text = "${state.voiceNote} Voice settings",
                 selected = false,
-                onClick = onOpenPhoneBrainSettings,
+                onClick = onOpenVoiceSettings,
                 modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 8.dp),
             )
         }

@@ -460,7 +460,7 @@ class BubbleControllerTest {
         assertEquals(listOf("home"), pressed)
     }
 
-    @Test fun modelWithoutOmniDoesNotListen() = runTest(main) {
+    @Test fun packRouteWithoutPackDoesNotListen() = runTest(main) {
         val spoken = ArrayList<String>()
         var listenCalls = 0
         val store = object : VoiceModelStore {
@@ -511,7 +511,7 @@ class BubbleControllerTest {
         val b = BubbleController(
             chat = chat,
             voiceProvider = { voice },
-            hearsAndSpeaks = { false },
+            voiceEngineReady = { false },
             scope = backgroundScope,
             trace = {},
         )

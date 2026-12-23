@@ -60,7 +60,7 @@ internal fun VoiceSetupScreen(
                     modifier = Modifier.semantics { heading() },
                 )
                 Text(
-                    text = "NovaAgent downloads its voice once (≈ 245 MB). It works offline after that.",
+                    text = "NovaAgent downloads its voice detection once (< 1 MB). It works offline after that.",
                     style = NovaType.bodyMd,
                     color = NovaColors.onSurfaceVariant,
                 )
@@ -140,7 +140,7 @@ internal fun VoiceSetupScreen(
                     modifier = Modifier.weight(1f),
                 )
                 else -> NovaPillButton(
-                    text = "Download (≈ 245 MB)",
+                    text = "Download (< 1 MB)",
                     onClick = onDownload,
                     style = NovaButtonStyle.Primary,
                     leadingIcon = GlassIcons.Download,

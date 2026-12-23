@@ -25,3 +25,10 @@ enum class VoiceEngineChoice {
 
 fun voiceRoute(choice: VoiceEngineChoice, nativeVoice: Boolean): VoiceRoute =
     if (choice == VoiceEngineChoice.AUTO && nativeVoice) VoiceRoute.NATIVE else VoiceRoute.PACK
+
+/** Voice can run: the model's own voice, or the voice pack once it is downloaded. */
+fun voiceEngineReady(choice: VoiceEngineChoice, nativeVoice: Boolean, speechPackReady: Boolean): Boolean =
+    voiceRoute(choice, nativeVoice) == VoiceRoute.NATIVE || speechPackReady
+
+/** Chat chip when the voice engine in use is the voice pack and it is not downloaded. */
+const val VOICE_PACK_NEEDED = "Voice needs the voice pack."

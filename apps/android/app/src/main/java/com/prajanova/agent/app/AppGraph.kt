@@ -44,6 +44,7 @@ import com.prajanova.agent.core.SettingsRepository
 import com.prajanova.agent.voice.VoiceController
 import com.prajanova.agent.voice.VoiceEngineChoice
 import com.prajanova.agent.voice.VoiceRoute
+import com.prajanova.agent.voice.voiceEngineReady
 import com.prajanova.agent.voice.voiceRoute
 import com.prajanova.agent.voice.models.ModelManager
 import com.prajanova.agent.voice.models.ModelState
@@ -88,7 +89,6 @@ import kotlinx.coroutines.launch
 import com.prajanova.agent.BuildConfig
 import com.prajanova.agent.DebugAgent
 import com.prajanova.agent.core.BuiltInModels
-import com.prajanova.agent.core.hearsAndSpeaks
 import com.prajanova.agent.ui.chat.ChatViewModel
 
 private val Application.settingsDataStore by preferencesDataStore(name = "launcher_settings")
@@ -649,6 +649,7 @@ object AppGraph {
                 engine = turnEngine,
                 phoneBrainMissing = phoneBrainMissing,
                 activeModel = modelRegistry.active,
+                speechPackReady = modelManager.speechPack.map { it is PackState.Ready },
                 useDefaultModel = { useModel(BuiltInModels.LIGHTEST.id) },
                 attachments = attachments,
                 chatStore = chats,
@@ -664,7 +665,13 @@ object AppGraph {
                         PackageManager.PERMISSION_GRANTED
                 },
                 isVoicePackReady = { modelManager.packState() is PackState.Ready },
-                hearsAndSpeaks = { modelRegistry.active.first().hearsAndSpeaks },
+                voiceEngineReady = {
+                    voiceEngineReady(
+                        VoiceEngineChoice.fromName(latestSettings.value.voiceEngine),
+                        activeNativeVoice,
+                        modelManager.speechPackState() is PackState.Ready,
+                    )
+                },
                 scope = scope,
                 voiceSession = object : com.prajanova.agent.platform.bubble.VoiceSession {
                     override fun begin() = VoiceService.start(appContext)

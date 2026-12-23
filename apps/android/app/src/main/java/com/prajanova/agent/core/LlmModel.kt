@@ -38,9 +38,6 @@ data class LlmModel(
 )
 
 /** Bytes to download: the model plus its projector; null while the model's size is unknown. */
-/** The model hears and speaks itself ([LlmModel.nativeVoice]); otherwise voice uses the voice pack. */
-val LlmModel.hearsAndSpeaks: Boolean get() = nativeVoice
-
 val LlmModel.downloadBytes: Long?
     get() = sizeBytes?.let { it + (projector?.sizeBytes ?: 0L) }
 

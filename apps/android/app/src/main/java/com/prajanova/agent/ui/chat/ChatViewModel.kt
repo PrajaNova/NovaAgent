@@ -12,7 +12,6 @@ import com.prajanova.agent.core.SettingsRepository
 import com.prajanova.agent.core.TurnAction
 import com.prajanova.agent.core.TurnEngine
 import com.prajanova.agent.core.TurnEvent
-import com.prajanova.agent.core.hearsAndSpeaks
 import com.prajanova.agent.host.phone.ContactOption
 import com.prajanova.agent.host.phone.StepExecutor
 import com.prajanova.agent.platform.attach.AttachResult
@@ -23,7 +22,9 @@ import com.prajanova.agent.voice.Markdown
 import com.prajanova.agent.voice.MdBlock
 import com.prajanova.agent.voice.MdBlockList
 import com.prajanova.agent.voice.SpeechTurnEvent
-import com.prajanova.agent.voice.VOICE_NEEDS_OMNI
+import com.prajanova.agent.voice.VOICE_PACK_NEEDED
+import com.prajanova.agent.voice.VoiceEngineChoice
+import com.prajanova.agent.voice.voiceEngineReady
 import com.prajanova.agent.voice.VisibleVoiceCard
 import com.prajanova.agent.voice.VoiceChatHost
 import com.prajanova.agent.voice.permissionClockMs
@@ -68,8 +69,10 @@ class ChatViewModel(
     private val parseMarkdown: (String) -> List<MdBlock> = Markdown::parse,
     /** True while the phone brain's model is neither downloaded nor downloading. */
     phoneBrainMissing: Flow<Boolean> = flowOf(false),
-    /** The active local model; the mic shows only when it hears and speaks. Null: not known yet. */
+    /** The active local model; with its own voice the mic needs no voice pack. Null: not known yet. */
     activeModel: Flow<LlmModel?> = flowOf(null),
+    /** Moonshine and Supertonic are downloaded. */
+    speechPackReady: Flow<Boolean> = flowOf(true),
     /** Switches to the smallest built-in model from a memory-refusal failure card. */
     private val useDefaultModel: suspend () -> Unit = {},
     private val attachments: Attachments? = null,
@@ -123,12 +126,14 @@ class ChatViewModel(
             local,
             phoneBrainMissing.onStart { emit(false) },
             activeModel.onStart { emit(null) },
-        ) { settings, l, missing, model ->
-            val mic = model?.hearsAndSpeaks ?: true
+            speechPackReady.onStart { emit(true) },
+        ) { settings, l, missing, model, packReady ->
+            val mic = model == null ||
+                voiceEngineReady(VoiceEngineChoice.fromName(settings.voiceEngine), model.nativeVoice, packReady)
             derive(settings, l).copy(
                 phoneBrainNudge = missing,
                 micVisible = mic,
-                voiceNote = if (mic) null else VOICE_NEEDS_OMNI,
+                voiceNote = if (mic) null else VOICE_PACK_NEEDED,
             )
         }.flowOn(compute).stateIn(viewModelScope, SharingStarted.Eagerly, HomeUiState())
 
