@@ -559,4 +559,135 @@ class BubbleControllerTest {
         assertEquals(listOf(BubbleController.PACK_MISSING_SPEECH, BubbleController.PACK_MISSING_SPEECH), spoken)
         assertEquals(3, listenCalls)
     }
+
+    private fun TestScope.testVoice(
+        onStartListen: ((onResult: (String) -> Unit) -> Unit)? = null,
+    ): VoiceController {
+        val store = object : VoiceModelStore {
+            private val m = VoiceModelId.entries.associateWith { MutableStateFlow<ModelState>(ModelState.Missing) }
+            override fun state(id: VoiceModelId): StateFlow<ModelState> = m.getValue(id)
+            override suspend fun ready(id: VoiceModelId): File? = null
+        }
+        val fallback = object : VoiceFallback {
+            override val state = MutableStateFlow(VoiceUiState())
+            override fun startListening(onPartial: (String) -> Unit, onResult: (String) -> Unit, onError: (String) -> Unit) {
+                state.value = state.value.copy(listening = true)
+                onStartListen?.invoke(onResult)
+            }
+            override fun stopListening() {
+                state.value = state.value.copy(listening = false)
+            }
+            override fun speak(text: String, onDone: (String?) -> Unit) { onDone(null) }
+            override fun stopSpeaking() {}
+            override fun shutdown() {}
+        }
+        return VoiceController(
+            models = store,
+            scope = backgroundScope,
+            initialHost = null,
+            vadFactory = { object : VadEngine { override fun accept(samples: FloatArray) = false; override fun reset() {} } },
+            sttFactory = { _ -> object : SpeechToText { override suspend fun transcribe(audio: FloatArray, sampleRate: Int) = Transcript("", "en") } },
+            ttsFactory = { _, _, _ -> error("tts not used") },
+            audioSinkFactory = { error("sink not used") },
+            micFactory = { _, _ -> object : MicStream { override val aecActive = false; override fun frames() = MutableStateFlow(FloatArray(0)) } },
+            fallback = fallback,
+            hasMicPermission = { true },
+            requestMicPermission = {},
+            uptimeMs = { now },
+            synthDispatcher = main,
+            audioDispatcher = main,
+            vadDispatcher = main,
+            clockMs = { now },
+        )
+    }
+
+    @Test fun tapStartsConversation() = runTest(main) {
+        val voice = testVoice()
+        val chat = vm()
+        val b = BubbleController(chat = chat, voiceProvider = { voice }, scope = backgroundScope, trace = {})
+        runCurrent()
+
+        b.onBubbleTap()
+        runCurrent()
+        assertTrue(voice.bubbleConversation.value)
+        assertEquals(BubbleLook.Listening, b.look.value)
+    }
+
+    @Test fun turnDoneRelistens() = runTest(main) {
+        var deliverResult: ((String) -> Unit)? = null
+        val voice = testVoice(onStartListen = { deliverResult = it })
+        val repo = SettingsRepository(MemoryPrefs())
+        repo.setVoiceReply(false)
+        val chat = ChatViewModel(
+            settingsRepository = repo,
+            toolExecutor = tools,
+            engine = engine,
+            compute = main,
+            io = main,
+            uptimeMs = { now },
+            parseMarkdown = { emptyList() },
+        )
+        val b = BubbleController(chat = chat, voiceProvider = { voice }, scope = backgroundScope, trace = {})
+        runCurrent()
+
+        val gate = CompletableDeferred<Unit>()
+        engineFlow = { _, _ ->
+            flow {
+                emit(TurnEvent.Status("Working..."))
+                gate.await()
+                emit(TurnEvent.Done)
+            }
+        }
+
+        b.onBubbleTap(); runCurrent()
+        assertEquals(BubbleLook.Listening, b.look.value)
+
+        deliverResult?.invoke("turn on the torch"); runCurrent()
+        assertEquals(BubbleLook.Working, b.look.value)
+
+        gate.complete(Unit); runCurrent()
+        advanceTimeBy(BubbleController.OUTCOME_HOLD_MS + 1); runCurrent()
+        assertTrue(voice.bubbleConversation.value)
+        assertEquals(BubbleLook.Listening, b.look.value)
+    }
+
+    @Test fun closeBubbleEndsConversation() = runTest(main) {
+        val voice = testVoice()
+        val chat = vm()
+        val b = BubbleController(chat = chat, voiceProvider = { voice }, scope = backgroundScope, trace = {})
+        runCurrent()
+
+        b.onBubbleTap(); runCurrent()
+        assertTrue(voice.bubbleConversation.value)
+
+        b.closeBubble(); runCurrent()
+        assertFalse(voice.bubbleConversation.value)
+        assertEquals(BubbleLook.Idle, b.look.value)
+    }
+
+    @Test fun tapWhileWorkingStillStops() = runTest(main) {
+        var deliverResult: ((String) -> Unit)? = null
+        val voice = testVoice(onStartListen = { deliverResult = it })
+        val chat = vm()
+        val b = BubbleController(chat = chat, voiceProvider = { voice }, scope = backgroundScope, trace = {})
+        runCurrent()
+
+        val gate = CompletableDeferred<Unit>()
+        engineFlow = { _, _ ->
+            flow {
+                emit(TurnEvent.Status("Working..."))
+                gate.await()
+                emit(TurnEvent.Done)
+            }
+        }
+
+        b.onBubbleTap(); runCurrent()
+        deliverResult?.invoke("scroll down"); runCurrent()
+        assertEquals(BubbleLook.Working, b.look.value)
+
+        b.onBubbleTap(); runCurrent()
+        assertTrue(cancelCalls > 0)
+        assertFalse(voice.bubbleConversation.value)
+        assertEquals(BubbleLook.Idle, b.look.value)
+    }
 }

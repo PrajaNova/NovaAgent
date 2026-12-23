@@ -56,7 +56,7 @@ class BubbleController(
                     if (needsChatPicker(card)) {
                         if (pickerPromptedTurnId != item.turnId) {
                             pickerPromptedTurnId = item.turnId
-                            attachedVoice?.readAloud(PICK_IN_APP_SPEECH)
+                            attachedVoice?.readAloud(PICK_IN_APP_SPEECH, allowBackground = true)
                         }
                     } else {
                         pickerPromptedTurnId = null
@@ -65,10 +65,14 @@ class BubbleController(
                     activeTurnId = null
                     pickerPromptedTurnId = null
                     when {
-                        card is AgentCard.Fallback || (card is AgentCard.Stream && card.failed != null) ->
+                        card is AgentCard.Fallback || (card is AgentCard.Stream && card.failed != null) -> {
                             showOutcome(BubbleLook.Failed)
-                        card is AgentCard.Done || card is AgentCard.Answer || (card is AgentCard.Stream && !card.running) ->
+                            attachedVoice?.onBubbleTurnSettled()
+                        }
+                        card is AgentCard.Done || card is AgentCard.Answer || (card is AgentCard.Stream && !card.running) -> {
                             showOutcome(BubbleLook.Done)
+                            attachedVoice?.onBubbleTurnSettled()
+                        }
                     }
                 } else if (item == null) {
                     activeTurnId = null
@@ -104,8 +108,17 @@ class BubbleController(
                 stop()
                 return
             }
+            BubbleLook.Listening, BubbleLook.Speaking -> {
+                attachedVoice?.tapMic()
+                return
+            }
             else -> Unit
         }
+        startConversation()
+    }
+
+    /** Starts a continuous bubble conversation (from a tap or, later, a wake word). */
+    fun startConversation() {
         outcomeJob?.cancel()
         outcomeJob = null
         _outcome.value = null
@@ -113,21 +126,24 @@ class BubbleController(
         if (!hasMicPermission()) {
             trace("tap=no_mic_perm")
             showOutcome(BubbleLook.Failed)
-            v.onAppForeground()
-            v.readAloud(MIC_PERMISSION_SPEECH)
+            v.readAloud(MIC_PERMISSION_SPEECH, allowBackground = true)
             return
         }
         if (!isVoicePackReady() && !packNoticeSpoken) {
             packNoticeSpoken = true
             trace("tap=pack_missing_notice")
-            v.onAppForeground()
-            v.readAloud(PACK_MISSING_SPEECH) {
-                if (attachedVoice === v) v.tapMic()
+            v.readAloud(PACK_MISSING_SPEECH, allowBackground = true) {
+                if (attachedVoice === v) v.startBubbleConversation()
             }
             return
         }
-        v.onAppForeground()
-        v.tapMic()
+        v.startBubbleConversation()
+    }
+
+    /** Closes the bubble from the ✕ target: ends any conversation and detaches. */
+    fun closeBubble() {
+        attachedVoice?.endBubbleConversation()
+        detach()
     }
 
     fun approve() {
@@ -151,7 +167,7 @@ class BubbleController(
         outcomeJob?.cancel()
         outcomeJob = null
         _outcome.value = null
-        attachedVoice?.stop()
+        attachedVoice?.endBubbleConversation()
     }
 
     fun detach() {
