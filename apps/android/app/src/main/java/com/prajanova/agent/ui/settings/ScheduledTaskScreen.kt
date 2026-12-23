@@ -116,10 +116,13 @@ internal fun ScheduledTaskScreen(
     val formattedTime = String.format(Locale.US, "%02d:%02d", hour, minute)
     val formattedDays = ScheduledTask.formatDays(selectedDays)
     val trimmedRequest = request.trim()
-    val hasChanges = trimmedRequest != task.request.trim() ||
-        formattedTime != task.time ||
-        formattedDays != ScheduledTask.formatDays(task.selectedDays())
-    val canSave = trimmedRequest.isNotBlank() && selectedDays.isNotEmpty() && hasChanges && !busy
+    // Until the Stitch Schedule screen exists, only a timed rule's time and an agent rule's request can be edited here.
+    val editsRequest = task.action == "agent"
+    val editsTime = task.isTimed
+    val hasChanges = (editsRequest && trimmedRequest != task.request.trim()) ||
+        (editsTime && formattedTime != task.time) ||
+        (editsTime && formattedDays != ScheduledTask.formatDays(task.selectedDays()))
+    val canSave = (!editsRequest || trimmedRequest.isNotBlank()) && (!editsTime || selectedDays.isNotEmpty()) && hasChanges && !busy
 
     ModelsScaffold {
         Column(
@@ -137,7 +140,12 @@ internal fun ScheduledTaskScreen(
                     .padding(start = 24.dp, end = 24.dp, top = 4.dp, bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(24.dp),
             ) {
-                NovaFormField(
+                Text(text = task.describe, style = NovaType.bodyLg, color = NovaColors.onSurface)
+                if (task.lastResult.isNotEmpty()) {
+                    Text(text = "Last run: ${task.lastResult}", style = NovaType.labelSm, color = NovaColors.onSurfaceVariant)
+                }
+
+                if (editsRequest) NovaFormField(
                     label = "Request",
                     value = request,
                     onValueChange = { request = it },
@@ -146,7 +154,7 @@ internal fun ScheduledTaskScreen(
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                 )
 
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (editsTime) Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     SettingsSectionLabel("Time")
                     Row(
                         Modifier
@@ -184,7 +192,7 @@ internal fun ScheduledTaskScreen(
                     }
                 }
 
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (editsTime) Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     SettingsSectionLabel("Repeat")
                     Row(
                         Modifier.fillMaxWidth(),
@@ -230,7 +238,7 @@ internal fun ScheduledTaskScreen(
                             }
                         },
                         style = NovaButtonStyle.Outlined,
-                        enabled = !hasChanges && !busy,
+                        enabled = !hasChanges && !busy && task.isTimed,
                         horizontalPadding = 16.dp,
                         modifier = Modifier.weight(1f),
                     )
@@ -289,7 +297,7 @@ internal fun ScheduledTaskScreen(
     if (confirmDelete) {
         NovaDialog(
             title = "Delete scheduled task?",
-            message = task.request,
+            message = task.request.ifEmpty { task.describe },
             onDismiss = { confirmDelete = false },
             dismissText = "Cancel",
             confirmText = "Delete",

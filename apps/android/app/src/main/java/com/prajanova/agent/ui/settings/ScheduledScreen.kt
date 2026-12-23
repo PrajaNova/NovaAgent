@@ -225,22 +225,29 @@ private fun ScheduledTaskRow(
     ) {
         Column(Modifier.weight(1f).padding(end = 16.dp)) {
             Text(
-                text = task.request,
+                text = if (task.action == "agent") task.request else task.describe.substringAfter(" · "),
                 style = NovaType.bodyLg,
                 color = NovaColors.onSurface,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text = task.whenText,
+                text = if (task.isTimed) task.whenText else task.describe.substringBefore(" · "),
                 style = NovaType.labelSm.copy(fontFeatureSettings = "tnum"),
                 color = NovaColors.onSurfaceVariant,
             )
+            if (task.lastResult.isNotEmpty()) {
+                Text(
+                    text = "Last run: ${task.lastResult}",
+                    style = NovaType.labelSm,
+                    color = NovaColors.onSurfaceVariant,
+                )
+            }
         }
         NovaSwitch(
             checked = task.enabled,
             onCheckedChange = onToggle,
-            contentDescription = "Toggle ${task.request}",
+            contentDescription = "Toggle ${task.request.ifEmpty { task.describe }}",
         )
     }
 }
