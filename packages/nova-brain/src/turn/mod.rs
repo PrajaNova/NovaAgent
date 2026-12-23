@@ -2061,6 +2061,134 @@ mod tests {
     }
 
     #[test]
+    fn shown_skill_hit_adds_only_skill_read() {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                super::tools::set_found_tools_call_mode_for_test(None);
+            }
+        }
+        let _reset = Reset;
+        super::tools::set_found_tools_call_mode_for_test(Some(super::tools::FoundToolsMode::Shown));
+        let phone_settings = Skill {
+            id: "phone_settings".into(),
+            name: "Phone settings".into(),
+            description:
+                "Flashlight, brightness, volume, and settings toggles on or off, or open a settings page."
+                    .into(),
+            tools: vec![
+                "toggle".into(),
+                "display_sound".into(),
+                "flashlight".into(),
+                "open_settings".into(),
+            ],
+            body: "1. Call flashlight.".into(),
+        };
+        let mut cfg = test_config();
+        cfg.skills = vec![phone_settings];
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc("search_tools", r#"{"query":"flashlight"}"#)]),
+            Ok(vec!["Done.".into()]),
+        ]);
+        let host = FakeHost::new(vec![]);
+        let listener = Arc::new(CollectListener::default());
+
+        brain.run_turn(
+            1,
+            "turn on the torch".into(),
+            vec![],
+            cfg,
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let reqs = llm.requests.lock().unwrap();
+        assert_eq!(reqs.len(), 2);
+        let tool_names: Vec<&str> = reqs[1].tools.iter().map(|t| t.name.as_str()).collect();
+        assert!(
+            tool_names.contains(&"flashlight"),
+            "tool hit flashlight must be offered: {tool_names:?}"
+        );
+        assert!(
+            tool_names.contains(&"skill_read"),
+            "skill hit must offer skill_read: {tool_names:?}"
+        );
+        for leaked in ["toggle", "display_sound", "open_settings"] {
+            assert!(
+                !tool_names.contains(&leaked),
+                "skill tool {leaked} must not be offered before skill_read: {tool_names:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn skill_tools_added_after_skill_read() {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                super::tools::set_found_tools_call_mode_for_test(None);
+            }
+        }
+        let _reset = Reset;
+        super::tools::set_found_tools_call_mode_for_test(Some(super::tools::FoundToolsMode::Shown));
+        let phone_settings = Skill {
+            id: "phone_settings".into(),
+            name: "Phone settings".into(),
+            description:
+                "Flashlight, brightness, volume, and settings toggles on or off, or open a settings page."
+                    .into(),
+            tools: vec![
+                "toggle".into(),
+                "display_sound".into(),
+                "flashlight".into(),
+                "open_settings".into(),
+            ],
+            body: "1. Call toggle or display_sound.".into(),
+        };
+        let mut cfg = test_config();
+        cfg.skills = vec![phone_settings];
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc("search_tools", r#"{"query":"flashlight"}"#)]),
+            Ok(vec![tc("skill_read", r#"{"id":"phone_settings"}"#)]),
+            Ok(vec!["Done.".into()]),
+        ]);
+        let host = FakeHost::new(vec![ToolResult {
+            text: "1. Call toggle or display_sound.".into(),
+            is_error: false,
+            ..Default::default()
+        }]);
+        let listener = Arc::new(CollectListener::default());
+
+        brain.run_turn(
+            1,
+            "adjust phone settings".into(),
+            vec![],
+            cfg,
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let reqs = llm.requests.lock().unwrap();
+        assert_eq!(reqs.len(), 3);
+        let r2_tools: Vec<&str> = reqs[1].tools.iter().map(|t| t.name.as_str()).collect();
+        assert!(!r2_tools.contains(&"toggle"), "r2={r2_tools:?}");
+        assert!(r2_tools.contains(&"skill_read"), "r2={r2_tools:?}");
+        let r3_tools: Vec<&str> = reqs[2].tools.iter().map(|t| t.name.as_str()).collect();
+        for expected in ["toggle", "display_sound", "flashlight", "open_settings"] {
+            assert!(
+                r3_tools.contains(&expected),
+                "skill tool {expected} must be offered after skill_read: {r3_tools:?}"
+            );
+        }
+    }
+
+    #[test]
     fn skill_hit_does_not_leak_its_tools() {
         struct Reset;
         impl Drop for Reset {
@@ -2202,6 +2330,93 @@ mod tests {
                     ok,
                     "query={query}: callable tool {} not shown in search result:\n{result_text}",
                     spec.name
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn offered_tools_match_result_lines() {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                super::tools::set_found_tools_call_mode_for_test(None);
+                crate::search_tools::set_max_tool_hits_for_test(None);
+            }
+        }
+        let _reset = Reset;
+        super::tools::set_found_tools_call_mode_for_test(Some(super::tools::FoundToolsMode::Shown));
+        let queries = [
+            "timer",
+            "alarm",
+            "flashlight",
+            "remind",
+            "volume",
+            "brightness",
+            "note",
+            "open app",
+            "calendar",
+            "message",
+            "call",
+            "weather",
+            "web search",
+        ];
+        for cap in [2usize, 3, 5] {
+            crate::search_tools::set_max_tool_hits_for_test(Some(cap));
+            for query in queries {
+                let mut cfg = test_config();
+                cfg.skills = all_shipped_skills();
+                let brain = TurnBrain::new();
+                let args = format!(r#"{{"query":"{query}"}}"#);
+                let llm = ScriptedLlm::new(vec![
+                    Ok(vec![tc("search_tools", &args)]),
+                    Ok(vec!["Done.".into()]),
+                ]);
+                let host = FakeHost::new(vec![]);
+                let listener = Arc::new(CollectListener::default());
+
+                brain.run_turn(
+                    1,
+                    format!("help with {query}"),
+                    vec![],
+                    cfg,
+                    &host,
+                    &llm,
+                    Arc::clone(&listener) as Arc<dyn TurnListener>,
+                    Arc::new(AtomicBool::new(false)),
+                );
+
+                let reqs = llm.requests.lock().unwrap();
+                assert_eq!(reqs.len(), 2, "cap={cap} query={query}");
+                assert_eq!(reqs[1].user_tool.as_deref(), Some("search_tools"));
+                let base: std::collections::HashSet<&str> =
+                    reqs[0].tools.iter().map(|t| t.name.as_str()).collect();
+                let added: std::collections::HashSet<&str> = reqs[1]
+                    .tools
+                    .iter()
+                    .map(|t| t.name.as_str())
+                    .filter(|n| !base.contains(n))
+                    .collect();
+                let mut expected: std::collections::HashSet<&str> =
+                    std::collections::HashSet::new();
+                let mut has_skill = false;
+                for line in reqs[1].user.lines() {
+                    if let Some(rest) = line.strip_prefix("Call ") {
+                        let name = rest.split(['(', ':']).next().unwrap_or("");
+                        if !name.is_empty() && !base.contains(name) {
+                            expected.insert(name);
+                        }
+                    } else if line.starts_with("Skill ") {
+                        has_skill = true;
+                    }
+                }
+                if has_skill && !base.contains("skill_read") {
+                    expected.insert("skill_read");
+                }
+                assert_eq!(
+                    added, expected,
+                    "cap={cap} query={query}: offered tools mismatch result lines:\n{}",
+                    reqs[1].user
                 );
             }
         }

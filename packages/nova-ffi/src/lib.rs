@@ -635,7 +635,7 @@ impl Core {
     ) -> Vec<String> {
         let sp: Vec<nova_types::ToolSpec> = specs.into_iter().map(Into::into).collect();
         let sk: Vec<nova_types::Skill> = skills.into_iter().map(Into::into).collect();
-        nova_brain::search_tools::search(&query, &sp, &sk)
+        nova_brain::search_tools::search(&query, &sp, &sk, &[])
             .hits
             .into_iter()
             .map(|h| h.name)

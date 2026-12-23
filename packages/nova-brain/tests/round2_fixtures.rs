@@ -7,7 +7,9 @@ use std::sync::{Arc, Mutex};
 use nova_brain::skills::parse_skill;
 use nova_brain::tool_specs::all_specs;
 use nova_brain::turn::{LlmEngine, PhoneHost, TokenSink, TurnBrain, TurnConfig, TurnListener};
-use nova_brain::{set_found_tools_call_mode_for_test, tool_wire, FoundToolsMode};
+use nova_brain::{
+    set_found_tools_call_mode_for_test, set_max_tool_hits_for_test, tool_wire, FoundToolsMode,
+};
 use nova_types::{
     AppSearchItem, ChatTurn, KnownContext, LlmError, LlmOptions, LlmRequest, Skill, ToolCall,
     ToolResult, TurnEvent,
@@ -64,7 +66,15 @@ impl PhoneHost for StubHost {
     }
 
     fn apps(&self) -> Vec<AppSearchItem> {
-        Vec::new()
+        ["Calculator", "Spotify", "YouTube"]
+            .into_iter()
+            .map(|label| AppSearchItem {
+                id: format!("com.example.{}", label.to_ascii_lowercase()),
+                label: label.to_string(),
+                search_key: nova_brain::app_search::normalize(label),
+                is_work: false,
+            })
+            .collect()
     }
 
     fn options(&self) -> LlmOptions {
@@ -443,10 +453,26 @@ const CASES: &[Case] = &[
         query: "night",
         expected_tool: "",
     },
+    // Feature 45 Task 4 apps set (2 cases, fixed before seeing results).
+    Case {
+        suite: "apps",
+        id: "a_calculator",
+        input: "open the calculator",
+        query: "calculator",
+        expected_tool: "open_app",
+    },
+    Case {
+        suite: "apps",
+        id: "a_spotify",
+        input: "launch spotify",
+        query: "spotify",
+        expected_tool: "open_app",
+    },
 ];
 
-fn capture(case: &Case, mode: FoundToolsMode) -> (LlmRequest, LlmRequest) {
+fn capture(case: &Case, mode: FoundToolsMode, tool_cap: Option<usize>) -> (LlmRequest, LlmRequest) {
     set_found_tools_call_mode_for_test(Some(mode));
+    set_max_tool_hits_for_test(tool_cap);
     let brain = TurnBrain::new();
     let llm = CaptureLlm {
         query: case.query.to_string(),
@@ -469,6 +495,7 @@ fn capture(case: &Case, mode: FoundToolsMode) -> (LlmRequest, LlmRequest) {
         listener,
         Arc::new(AtomicBool::new(false)),
     );
+    set_max_tool_hits_for_test(None);
     set_found_tools_call_mode_for_test(None);
     let mut reqs = llm.reqs.lock().unwrap();
     assert!(
@@ -483,19 +510,19 @@ fn capture(case: &Case, mode: FoundToolsMode) -> (LlmRequest, LlmRequest) {
 }
 
 #[test]
-#[ignore = "writes target/round2/ fixtures for Task 3b quality gate"]
+#[ignore = "writes target/round2/ fixtures for round-2 quality gate"]
 fn write_round2_fixtures() {
     let out_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/round2");
     fs::create_dir_all(&out_dir).expect("create target/round2");
 
     let mut entries: Vec<Value> = Vec::new();
     for case in CASES {
-        for (label, mode) in [
-            ("shown", FoundToolsMode::Shown),
-            ("lazy", FoundToolsMode::CallableLazy),
-            ("required", FoundToolsMode::CallableRequired),
+        for (label, mode, cap) in [
+            ("shown-5", FoundToolsMode::Shown, Some(5)),
+            ("shown-3", FoundToolsMode::Shown, Some(3)),
+            ("shown-2", FoundToolsMode::Shown, Some(2)),
         ] {
-            let (round1, round2) = capture(case, mode);
+            let (round1, round2) = capture(case, mode, cap);
             let path = out_dir.join(format!("{}-{label}.json", case.id));
             let doc = json!({
                 "suite": case.suite,

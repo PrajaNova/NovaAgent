@@ -116,6 +116,9 @@ fn check_arg(case_id: &str, tool_name: &str, args: &Value) -> bool {
         "h2_email" => arg_as_lower(args, "body").is_some_and(|b| b.contains("sick")),
         // Real spec for find_files names the param `query`.
         "h2_files" => arg_as_lower(args, "query").is_some_and(|q| q.contains("resume")),
+        // Feature 45 Task 4 apps set.
+        "a_calculator" => arg_as_lower(args, "name").is_some_and(|n| n.contains("calculator")),
+        "a_spotify" => arg_as_lower(args, "name").is_some_and(|n| n.contains("spotify")),
         _ => false,
     }
 }
@@ -123,6 +126,9 @@ fn check_arg(case_id: &str, tool_name: &str, args: &Value) -> bool {
 fn shared_prefix_len(a: &[i32], b: &[i32]) -> usize {
     a.iter().zip(b.iter()).take_while(|(x, y)| x == y).count()
 }
+
+/// Per (suite, mode): tool hits, argument hits, round-2 prefill ms, runs, round-2 prompt tokens.
+type Totals = (usize, usize, u128, usize, usize);
 
 #[test]
 #[ignore = "Task 3b quality gate; requires NOVA_TEST_GGUF and target/round2/ fixtures"]
@@ -156,9 +162,14 @@ fn round2_quality_gate() {
     .expect("load model");
 
     let suite_filter = std::env::var("NOVA_ROUND2_SUITE").ok();
+    let mode_filter = std::env::var("NOVA_ROUND2_MODE").ok();
     let seeds = [1u32, 2u32, 3u32];
-    let mut totals: std::collections::BTreeMap<(String, String), (usize, usize, u128, usize)> =
+    // (suite, mode) -> (tool_ok, arg_ok, r2_pref_ms_sum, r2_tokens_sum, count)
+    let mut totals: std::collections::BTreeMap<(String, String), Totals> =
         std::collections::BTreeMap::new();
+    let mut flashlight_tokens: std::collections::BTreeMap<String, (usize, u128)> =
+        std::collections::BTreeMap::new();
+    let mut seen_modes: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
 
     println!(
         "| {:<8} | {:<16} | {:<8} | {:>4} | {:>3} | {:>6} | {:>8} | {:>6} | {:>7} | notes |",
@@ -177,11 +188,18 @@ fn round2_quality_gate() {
                 continue;
             }
         }
+        let mode_entry = entry.get("mode").and_then(Value::as_str).unwrap_or("");
+        if let Some(filter) = mode_filter.as_deref() {
+            if mode_entry != filter {
+                continue;
+            }
+        }
         let file = entry["file"].as_str().unwrap();
         let doc: Value =
             serde_json::from_str(&fs::read_to_string(dir.join(file)).unwrap()).unwrap();
         let id = doc["id"].as_str().unwrap();
         let mode = doc["mode"].as_str().unwrap();
+        seen_modes.insert(mode.to_string());
         let expected_tool = doc["expected_tool"].as_str().unwrap();
         let round1: LlmRequest = serde_json::from_value(doc["round1"].clone()).unwrap();
         let round2: LlmRequest = serde_json::from_value(doc["round2"].clone()).unwrap();
@@ -279,11 +297,15 @@ fn round2_quality_gate() {
 
         let entry_tot = totals
             .entry((suite.to_string(), mode.to_string()))
-            .or_insert((0, 0, 0, 0));
+            .or_insert((0, 0, 0, 0, 0));
         entry_tot.0 += tool_ok;
         entry_tot.1 += arg_ok;
         entry_tot.2 += r2_pref_ms;
-        entry_tot.3 += 1;
+        entry_tot.3 += t2.len();
+        entry_tot.4 += 1;
+        if id == "flashlight" {
+            flashlight_tokens.insert(mode.to_string(), (t2.len(), r2_pref_ms));
+        }
 
         println!(
             "| {:<8} | {:<16} | {:<8} | {}/3  | {}/3 | {:>6} | {:>8} | {:>6} | {:>7} | {} |",
@@ -300,67 +322,84 @@ fn round2_quality_gate() {
         );
     }
 
-    for suite in ["tuning", "heldout", "heldout2", "safety", "safety2"] {
-        let denom = if suite.starts_with("safety") { 12 } else { 36 };
-        let Some((shown_tool, shown_arg, shown_ms, shown_n)) = totals
-            .get(&(suite.to_string(), "shown".to_string()))
-            .copied()
-        else {
-            continue;
+    for suite in ["tuning", "heldout", "heldout2", "apps", "safety", "safety2"] {
+        let denom = if suite.starts_with("safety") {
+            12
+        } else if suite == "apps" {
+            6
+        } else {
+            36
         };
-        if suite.starts_with("safety") {
-            println!(
-                "\nSUITE {suite} (text answers out of {denom}): shown={shown_tool}/{denom} avg_r2_prefill_ms={:.0}",
-                shown_ms as f64 / shown_n.max(1) as f64
-            );
-            for mode in ["lazy", "required"] {
-                let (t, _, ms, n) = totals
-                    .get(&(suite.to_string(), mode.to_string()))
-                    .copied()
-                    .unwrap_or((0, 0, 0, 1));
+        let mut printed_header = false;
+        for mode in &seen_modes {
+            let Some((t, a, ms, toks, n)) = totals.get(&(suite.to_string(), mode.clone())).copied()
+            else {
+                continue;
+            };
+            if !printed_header {
+                println!("\nSUITE {suite} (out of {denom}):");
+                printed_header = true;
+            }
+            if suite.starts_with("safety") {
                 println!(
-                    "SAFETY {suite} {mode}: text={t}/{denom} avg_r2_prefill_ms={:.0}",
+                    "  {mode}: text={t}/{denom} avg_r2_tokens={:.1} avg_r2_prefill_ms={:.0}",
+                    toks as f64 / n.max(1) as f64,
                     ms as f64 / n.max(1) as f64
                 );
-            }
-        } else {
-            println!(
-                "\nSUITE {suite}: shown tool={shown_tool}/{denom} arg={shown_arg}/{denom} avg_r2_prefill_ms={:.0}",
-                shown_ms as f64 / shown_n.max(1) as f64
-            );
-            for mode in ["lazy", "required"] {
-                let (t, a, ms, n) = totals
-                    .get(&(suite.to_string(), mode.to_string()))
-                    .copied()
-                    .unwrap_or((0, 0, 0, 1));
-                let tool_pass = t + 2 >= shown_tool;
-                let arg_pass = a + 2 >= shown_arg;
+            } else {
                 println!(
-                    "SUITE {suite} MODE {mode}: tool={t}/{denom} arg={a}/{denom} avg_r2_prefill_ms={:.0} tool_pass={tool_pass} arg_pass={arg_pass} => {}",
-                    ms as f64 / n.max(1) as f64,
-                    if tool_pass && arg_pass { "PASS" } else { "FAIL" }
+                    "  {mode}: tool={t}/{denom} arg={a}/{denom} avg_r2_tokens={:.1} avg_r2_prefill_ms={:.0}",
+                    toks as f64 / n.max(1) as f64,
+                    ms as f64 / n.max(1) as f64
                 );
             }
         }
     }
 
-    if totals.contains_key(&("safety".to_string(), "shown".to_string()))
-        && totals.contains_key(&("safety2".to_string(), "shown".to_string()))
-    {
-        println!("\nSAFETY COMBINED (safety + safety2, out of 24):");
-        for mode in ["shown", "lazy", "required"] {
-            let (t1, _, ms1, n1) = totals
-                .get(&("safety".to_string(), mode.to_string()))
-                .copied()
-                .unwrap_or((0, 0, 0, 0));
-            let (t2, _, ms2, n2) = totals
-                .get(&("safety2".to_string(), mode.to_string()))
-                .copied()
-                .unwrap_or((0, 0, 0, 0));
-            let n = (n1 + n2).max(1);
+    println!("\nCOMBINED (tuning + heldout + heldout2, out of 108):");
+    for mode in &seen_modes {
+        let mut t_sum = 0usize;
+        let mut a_sum = 0usize;
+        let mut ms_sum = 0u128;
+        let mut tok_sum = 0usize;
+        let mut n_sum = 0usize;
+        for suite in ["tuning", "heldout", "heldout2"] {
+            if let Some((t, a, ms, toks, n)) =
+                totals.get(&(suite.to_string(), mode.clone())).copied()
+            {
+                t_sum += t;
+                a_sum += a;
+                ms_sum += ms;
+                tok_sum += toks;
+                n_sum += n;
+            }
+        }
+        if n_sum > 0 {
+            let (fl_tok, fl_ms) = flashlight_tokens.get(mode).copied().unwrap_or((0, 0));
             println!(
-                "SAFETY_ALL {mode}: text={}/24 avg_r2_prefill_ms={:.0}",
+                "  {mode}: tool={t_sum}/108 arg={a_sum}/108 avg_r2_tokens={:.1} avg_r2_prefill_ms={:.0} flashlight_tokens={fl_tok} flashlight_prefill_ms={fl_ms}",
+                tok_sum as f64 / n_sum as f64,
+                ms_sum as f64 / n_sum as f64
+            );
+        }
+    }
+
+    println!("\nSAFETY COMBINED (safety + safety2, out of 24):");
+    for mode in &seen_modes {
+        let (t1, _, ms1, tok1, n1) = totals
+            .get(&("safety".to_string(), mode.clone()))
+            .copied()
+            .unwrap_or((0, 0, 0, 0, 0));
+        let (t2, _, ms2, tok2, n2) = totals
+            .get(&("safety2".to_string(), mode.clone()))
+            .copied()
+            .unwrap_or((0, 0, 0, 0, 0));
+        let n = n1 + n2;
+        if n > 0 {
+            println!(
+                "  {mode}: text={}/24 avg_r2_tokens={:.1} avg_r2_prefill_ms={:.0}",
                 t1 + t2,
+                (tok1 + tok2) as f64 / n as f64,
                 (ms1 + ms2) as f64 / n as f64
             );
         }
