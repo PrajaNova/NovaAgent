@@ -400,16 +400,23 @@ class VoiceService : Service() {
                     val dir = File(cacheDir, WAKE_DUMP_DIR)
                     dir.mkdirs()
                     File(dir, "seg_$n.wav").writeBytes(encodeWavPcm16(samples, WAKE_SAMPLE_RATE))
-                    val files = dir.listFiles { f -> f.isFile && f.name.startsWith("seg_") && f.name.endsWith(".wav") }
-                        ?.sortedBy { it.name.removePrefix("seg_").removeSuffix(".wav").toIntOrNull() ?: Int.MAX_VALUE }
-                        .orEmpty()
-                    if (files.size > WAKE_DUMP_MAX_FILES) {
-                        files.take(files.size - WAKE_DUMP_MAX_FILES).forEach { it.delete() }
-                    }
+                    pruneWakeDumps(dir)
                     Log.d(WAKE_TAG, "wake segment n=$n ms=$ms hit=$hit")
                 }.onFailure { err ->
                     Log.w(WAKE_TAG, "wake segment dump failed n=$n", err)
                 }
+            }
+        }
+
+        internal fun pruneWakeDumps(dir: File, maxFiles: Int = WAKE_DUMP_MAX_FILES) {
+            val files = dir.listFiles { f -> f.isFile && f.name.startsWith("seg_") && f.name.endsWith(".wav") }
+                ?.sortedWith(
+                    compareBy<File> { it.lastModified() }
+                        .thenBy { it.name.removePrefix("seg_").removeSuffix(".wav").toIntOrNull() ?: Int.MAX_VALUE },
+                )
+                .orEmpty()
+            if (files.size > maxFiles) {
+                files.take(files.size - maxFiles).forEach { it.delete() }
             }
         }
 
