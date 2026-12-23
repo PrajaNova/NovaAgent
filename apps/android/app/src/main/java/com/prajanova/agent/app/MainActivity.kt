@@ -52,6 +52,7 @@ import com.prajanova.agent.ui.settings.MemoryScreen
 import com.prajanova.agent.ui.settings.PhoneControlsScreen
 import com.prajanova.agent.ui.settings.ScheduledScreen
 import com.prajanova.agent.ui.settings.ScheduledTaskScreen
+import com.prajanova.agent.ui.settings.RuleHistoryScreen
 import com.prajanova.agent.ui.settings.SettingsScreen
 import com.prajanova.agent.ui.settings.TurnOnScreenControlScreen
 import com.prajanova.agent.ui.settings.VoiceSettingsScreen
@@ -290,12 +291,20 @@ class MainActivity : ComponentActivity() {
                                 tasks = AppGraph.taskScheduler,
                                 onMenu = ::popToMenu,
                                 onTaskClick = { id -> push(AppRoute.ScheduledTask(id)) },
+                                onRuleClick = { id -> push(AppRoute.RuleHistory(id)) },
                                 onAskNova = ::popToChat,
                             )
                             is AppRoute.ScheduledTask -> ScheduledTaskScreen(
                                 taskId = route.taskId,
                                 tasks = AppGraph.taskScheduler,
                                 onBack = ::pop,
+                            )
+                            is AppRoute.RuleHistory -> RuleHistoryScreen(
+                                taskId = route.taskId,
+                                tasks = AppGraph.taskScheduler,
+                                onBack = ::pop,
+                                onEdit = { id -> push(AppRoute.ScheduledTask(id)) },
+                                onAskNova = ::popToChat,
                             )
                             null -> HomeScreen(
                                 vm = vm,
@@ -420,6 +429,7 @@ private sealed interface AppRoute {
     data object Customise : AppRoute
     data object Scheduled : AppRoute
     data class ScheduledTask(val taskId: Long) : AppRoute
+    data class RuleHistory(val taskId: Long) : AppRoute
 }
 
 private val BackStackSaver = listSaver<List<AppRoute>, String>(
@@ -444,6 +454,7 @@ private val BackStackSaver = listSaver<List<AppRoute>, String>(
                 AppRoute.Customise -> "customise"
                 AppRoute.Scheduled -> "scheduled"
                 is AppRoute.ScheduledTask -> "scheduled_task:${route.taskId}"
+                is AppRoute.RuleHistory -> "rule_history:${route.taskId}"
             }
         }
     },
@@ -468,6 +479,7 @@ private val BackStackSaver = listSaver<List<AppRoute>, String>(
                 entry == "customise" -> AppRoute.Customise
                 entry == "scheduled" -> AppRoute.Scheduled
                 entry.startsWith("scheduled_task:") -> entry.substringAfter(':').toLongOrNull()?.let(AppRoute::ScheduledTask)
+                entry.startsWith("rule_history:") -> entry.substringAfter(':').toLongOrNull()?.let(AppRoute::RuleHistory)
                 else -> null
             }
         }

@@ -83,6 +83,7 @@ internal fun ScheduledScreen(
     tasks: TaskScheduler,
     onMenu: () -> Unit,
     onTaskClick: (Long) -> Unit,
+    onRuleClick: (Long) -> Unit = onTaskClick,
     onAskNova: () -> Unit,
 ) {
     val scheduled by remember(tasks) { tasks.tasks }.collectAsState(initial = null)
@@ -142,7 +143,7 @@ internal fun ScheduledScreen(
                     items(loaded, key = { it.id }) { task ->
                         ScheduledTaskRow(
                             task = task,
-                            onClick = { onTaskClick(task.id) },
+                            onClick = { onRuleClick(task.id) },
                             onToggle = { enabled ->
                                 if (enabled) {
                                     gate { scope.launch { tasks.setEnabled(task.id, true) } }

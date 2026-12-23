@@ -74,7 +74,6 @@ internal fun ScheduledTaskScreen(
     taskId: Long,
     tasks: TaskScheduler,
     onBack: () -> Unit,
-    onHistory: (Long) -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -126,9 +125,6 @@ internal fun ScheduledTaskScreen(
                 title = "Rule",
                 onBack = ::exitOnce,
                 backEnabled = !busy,
-                trailing = {
-                    HeaderIconButton(icon = GlassIcons.History, contentDescription = "Past runs", onClick = { onHistory(task.id) })
-                },
             )
 
             Column(

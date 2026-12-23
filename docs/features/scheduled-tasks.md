@@ -11,7 +11,8 @@
 - Code does every send; the model only writes words; recipient and app come from the saved rule. Message rules reply through the notification's own Reply action, so they work locked; a timed WhatsApp send with the phone locked is skipped and reported as failed.
 - `RuleMatcher` (fed by `NovaNotificationListener`) fires a message rule at most once per chat per 15 minutes, never for group chats, and never on the re-post after our own reply.
 - Every send posts a quiet "Sent to …" notification; Settings > Scheduled shows each rule's last run.
-- Still to do: the Stitch Schedule section (rules show in Settings > Scheduled until then); trying the full agent tool loop for `agent` rules on the phone.
+- Screens (Settings > Scheduled): the list (Stitch 28) shows each rule with what, when and its last run; a tap opens its history (Stitch 70), the last 30 runs with copy, and a Send button on the newest waiting run of a timed "ask me first" rule (12 hours); its tune button opens the rule editor (Stitch 55): what starts it, the hours, what it does, and whether it asks first.
+- Still to do: trying the screens and the full agent tool loop for `agent` rules on the phone.
 
 ## To build
 
