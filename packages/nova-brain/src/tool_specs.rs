@@ -455,21 +455,23 @@ pub fn all_specs() -> Vec<ToolSpec> {
             false,
         ),
         spec(
-            "read_notifications",
-            "Read the user's recent notifications (messages from WhatsApp, SMS, mail...), newest first. Each has an id.",
+            "notifications",
+            "Notifications from all apps: summary for what's new or missed, read the full text, suggest replies for a chat, or reply. Put the person or app the user said in who.",
             vec![
-                str_p("app", "Only this app, e.g. WhatsApp", false),
-                int_p("limit", "How many (1-10)", false),
-            ],
-            false,
-            false,
-        ),
-        spec(
-            "reply_notification",
-            "Reply to a notification by its id from read_notifications. For \"reply to that\", use the newest id. The user confirms first.",
-            vec![
-                int_p("id", "Notification id from read_notifications", true),
-                str_p("text", "The reply", true),
+                enum_p(
+                    "action",
+                    "What to do",
+                    &["summary", "read", "suggest", "reply"],
+                    true,
+                ),
+                str_p("who", "Person or app the user said, e.g. Mom or WhatsApp", false),
+                int_p("id", "Notification id from read or suggest", false),
+                str_p(
+                    "text",
+                    "The exact reply words. Leave empty if the user has not said them",
+                    false,
+                ),
+                int_p("limit", "How many, 1-10", false),
             ],
             false,
             false,
@@ -531,12 +533,12 @@ pub fn all_specs() -> Vec<ToolSpec> {
         ),
         spec(
             "whatsapp",
-            "WhatsApp: send a message, read or summarize a chat, reply to the newest WhatsApp message, or list unread chats (new messages). Put the name the user said in contact.",
+            "WhatsApp: send a message, read or summarize a chat, reply to the newest WhatsApp message. Put the name the user said in contact.",
             vec![
                 enum_p(
                     "action",
                     "What to do",
-                    &["send", "read", "summarize", "reply", "unread"],
+                    &["send", "read", "summarize", "reply"],
                     true,
                 ),
                 str_p(
@@ -632,7 +634,30 @@ mod tests {
             .description
             .as_str();
         assert!(contact_desc.contains("\"send another one\""));
-        assert!(desc("reply_notification").contains("reply to that"));
+    }
+
+    #[test]
+    fn notifications_spec_shape() {
+        let specs = all_specs();
+        let n = specs
+            .iter()
+            .find(|s| s.name == "notifications")
+            .expect("missing notifications spec");
+        assert!(n
+            .description
+            .contains("Put the person or app the user said in who."));
+        let required: Vec<&str> = n
+            .params
+            .iter()
+            .filter(|p| p.required)
+            .map(|p| p.name.as_str())
+            .collect();
+        assert_eq!(required, vec!["action"]);
+        let names: Vec<&str> = n.params.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, vec!["action", "who", "id", "text", "limit"]);
+        assert!(specs
+            .iter()
+            .all(|s| s.name != "read_notifications" && s.name != "reply_notification"));
     }
 
     #[test]

@@ -10,12 +10,7 @@ use super::WHATSAPP_FOLLOW_UP_RETRY_HINT;
 
 pub(super) const RECALL_MINUTES: i64 = 10;
 pub(super) const RECALL_SCAN_TURNS: usize = 6;
-pub(crate) const RECALL_TOOLS: [&str; 4] = [
-    "whatsapp",
-    "youtube",
-    "read_notifications",
-    "reply_notification",
-];
+pub(crate) const RECALL_TOOLS: [&str; 3] = ["whatsapp", "youtube", "notifications"];
 
 pub(super) fn recall_tools(exchange: &[LlmTurn]) -> &'static [&'static str] {
     for t in exchange.iter().rev() {
@@ -25,13 +20,11 @@ pub(super) fn recall_tools(exchange: &[LlmTurn]) -> &'static [&'static str] {
             _ => {}
         }
     }
-    if exchange.iter().any(|t| {
-        matches!(
-            t.tool.as_deref(),
-            Some("read_notifications" | "reply_notification")
-        )
-    }) {
-        &["read_notifications", "reply_notification"]
+    if exchange
+        .iter()
+        .any(|t| t.tool.as_deref() == Some("notifications"))
+    {
+        &["notifications"]
     } else {
         &[]
     }
@@ -48,10 +41,10 @@ pub(super) struct Remembered {
 pub(super) fn is_whatsapp_call(call: &ToolCall, result: &str) -> bool {
     match call.tool.as_str() {
         "whatsapp" => true,
-        "read_notifications" | "reply_notification" => {
+        "notifications" => {
             let app_matches = call
                 .args
-                .get("app")
+                .get("who")
                 .is_some_and(|a| a.to_ascii_lowercase().contains("whatsapp"));
             app_matches || result.to_ascii_lowercase().contains("whatsapp")
         }
@@ -205,26 +198,27 @@ mod tests {
     fn whatsapp_calls_are_recognised() {
         assert!(is_whatsapp_call(&call("whatsapp", &[]), "ok"));
         assert!(is_whatsapp_call(
-            &call("read_notifications", &[("app", "WhatsApp")]),
+            &call("notifications", &[("who", "WhatsApp")]),
             ""
         ));
         assert!(is_whatsapp_call(
-            &call("read_notifications", &[]),
+            &call("notifications", &[("action", "read")]),
             "#2 WhatsApp Business · MAHENDRA BAGHEL: How are you doing"
-        ));
-        assert!(is_whatsapp_call(
-            &call("reply_notification", &[("app", "whatsapp")]),
-            "Sent"
-        ));
-        assert!(is_whatsapp_call(
-            &call("reply_notification", &[]),
-            "Replied on WhatsApp"
         ));
         assert!(!is_whatsapp_call(&call("set_timer", &[]), "ok"));
         assert!(!is_whatsapp_call(
-            &call("read_notifications", &[]),
+            &call("notifications", &[]),
             "#1 Gmail · Bob: hi"
         ));
+    }
+
+    #[test]
+    fn recall_keeps_notifications_after_suggest() {
+        let ex = vec![
+            turn(LlmRole::Model, "notifications", None),
+            turn(LlmRole::User, "Mom: lunch?", Some("notifications")),
+        ];
+        assert_eq!(recall_tools(&ex), &["notifications"]);
     }
 
     #[test]

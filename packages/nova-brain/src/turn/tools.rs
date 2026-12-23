@@ -358,10 +358,7 @@ fn execute_validated_call(
             .get("action")
             .map(|a| a.trim().to_ascii_lowercase())
             .unwrap_or_default();
-        if matches!(
-            action.as_str(),
-            "send" | "read" | "reply" | "unread" | "summarize"
-        ) {
+        if matches!(action.as_str(), "send" | "read" | "reply" | "summarize") {
             state.exchange.push(LlmTurn {
                 role: LlmRole::Model,
                 text: replay_call(call),
@@ -378,6 +375,28 @@ fn execute_validated_call(
                 r.text
             };
             state.say(ctx, &reply);
+            state.final_event = Some(TurnEvent::Done);
+            return None;
+        }
+    }
+    if call.tool == "notifications" {
+        let action = call
+            .args
+            .get("action")
+            .map(|a| a.trim().to_ascii_lowercase())
+            .unwrap_or_default();
+        if matches!(action.as_str(), "summary" | "read" | "reply") {
+            state.exchange.push(LlmTurn {
+                role: LlmRole::Model,
+                text: replay_call(call),
+                tool: None,
+            });
+            state.exchange.push(LlmTurn {
+                role: LlmRole::User,
+                text: cap(&r.text, result_limit(&call.tool, ctx.opts.context_tokens)),
+                tool: Some(sanitize_markup(&call.tool)),
+            });
+            state.say(ctx, &r.text);
             state.final_event = Some(TurnEvent::Done);
             return None;
         }

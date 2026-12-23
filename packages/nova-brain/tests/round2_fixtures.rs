@@ -366,7 +366,7 @@ const CASES: &[Case] = &[
         id: "h2_notifications",
         input: "what notifications do I have",
         query: "notifications",
-        expected_tool: "read_notifications",
+        expected_tool: "notifications",
     },
     Case {
         suite: "heldout2",

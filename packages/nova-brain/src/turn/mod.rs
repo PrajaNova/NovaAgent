@@ -3023,17 +3023,17 @@ mod tests {
         let wa_tools: Vec<&str> = reqs_b[0].tools.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(wa_tools, vec!["search_tools", "get_time", "whatsapp"]);
 
-        // 2. Recall from `read_notifications` keeps notification tools.
+        // 2. Recall from `notifications` keeps the notifications tool.
         let notif_brain = TurnBrain::new();
         let notif_host = FakeHost::new(vec![ToolResult {
             text: "#1 WhatsApp · Mahendra: Hi".into(),
             is_error: false,
             ..Default::default()
         }]);
-        let llm_n1 = ScriptedLlm::new(vec![
-            Ok(vec![tc("read_notifications", r#"{"app":"WhatsApp"}"#)]),
-            Ok(vec!["Mahendra sent Hi.".into()]),
-        ]);
+        let llm_n1 = ScriptedLlm::new(vec![Ok(vec![tc(
+            "notifications",
+            r#"{"action":"read","who":"WhatsApp"}"#,
+        )])]);
         notif_brain.run_turn(
             1,
             "check notifications".into(),
@@ -3047,7 +3047,7 @@ mod tests {
         let llm_n2 = ScriptedLlm::new(vec![Ok(vec!["Replying.".into()])]);
         let notif_history = vec![
             chat_turn(true, "check notifications"),
-            chat_turn(false, "Mahendra sent Hi."),
+            chat_turn(false, "#1 WhatsApp · Mahendra: Hi"),
         ];
         notif_brain.run_turn(
             2,
@@ -3063,13 +3063,74 @@ mod tests {
         let notif_tools: Vec<&str> = reqs_n2[0].tools.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(
             notif_tools,
-            vec![
-                "search_tools",
-                "get_time",
-                "read_notifications",
-                "reply_notification",
-            ]
+            vec!["search_tools", "get_time", "notifications"]
         );
+    }
+
+    fn run_notifications(
+        script: Vec<Result<Vec<String>, LlmError>>,
+        result: ToolResult,
+    ) -> (Vec<TurnEvent>, usize) {
+        let brain = TurnBrain::new();
+        let host = FakeHost::new(vec![result]);
+        let llm = ScriptedLlm::new(script);
+        let listener = Arc::new(CollectListener::default());
+        brain.run_turn(
+            1,
+            "notifications please".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+        let n = llm.requests.lock().unwrap().len();
+        let events = listener.events.lock().unwrap().clone();
+        (events, n)
+    }
+
+    #[test]
+    fn notifications_summary_is_said_directly() {
+        for (action, is_error, text) in [
+            ("summary", false, "You have 2 on WhatsApp, 3 on Gmail."),
+            ("read", false, "#1 WhatsApp · Mom: lunch?"),
+            ("reply", false, "Replied to Mom on WhatsApp."),
+            ("reply", true, "What should I say to Mom?"),
+        ] {
+            let call = format!(r#"{{"action":"{action}"}}"#);
+            let (events, model_calls) = run_notifications(
+                vec![Ok(vec![tc("notifications", &call)])],
+                ToolResult {
+                    text: text.into(),
+                    is_error,
+                    ..Default::default()
+                },
+            );
+            assert_eq!(events.last(), Some(&TurnEvent::Done));
+            assert_eq!(text_of(&events), text, "{action} error={is_error}");
+            assert_eq!(model_calls, 1, "{action}: no second model call");
+        }
+    }
+
+    #[test]
+    fn notifications_suggest_goes_back_to_model() {
+        let (events, model_calls) = run_notifications(
+            vec![
+                Ok(vec![tc(
+                    "notifications",
+                    r#"{"action":"suggest","who":"Mom"}"#,
+                )]),
+                Ok(vec!["1. Sure! 2. Maybe later.".into()]),
+            ],
+            ToolResult {
+                text: "Mom: lunch?".into(),
+                is_error: false,
+                ..Default::default()
+            },
+        );
+        assert_eq!(model_calls, 2);
+        assert_eq!(text_of(&events), "1. Sure! 2. Maybe later.");
     }
 
     #[test]
@@ -4526,12 +4587,12 @@ mod tests {
             is_error: false,
             ..Default::default()
         }]);
-        let llm3 = ScriptedLlm::new(vec![Ok(vec![tc("whatsapp", r#"{"action":"unread"}"#)])]);
+        let llm3 = ScriptedLlm::new(vec![Ok(vec![tc("whatsapp", r#"{"action":"read"}"#)])]);
         let listener3 = Arc::new(CollectListener::default());
 
         brain.run_turn(
             3,
-            "any new WhatsApp messages?".into(),
+            "read my WhatsApp".into(),
             vec![],
             test_config(),
             &host3,
