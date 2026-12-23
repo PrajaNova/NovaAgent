@@ -167,7 +167,10 @@ fn round2_quality_gate() {
     }
     let _cleanup = Cleanup(cache_file);
 
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/round2");
+    // NOVA_ROUND2_DIR lets the gate run on a phone (fixtures pushed with adb).
+    let dir = std::env::var("NOVA_ROUND2_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/round2"));
     let index_text =
         fs::read_to_string(dir.join("index.json")).expect("run nova-brain round2_fixtures first");
     let index: Vec<Value> = serde_json::from_str(&index_text).expect("valid index.json");
@@ -176,8 +179,12 @@ fn round2_quality_gate() {
     rt.load(
         &model_path,
         LoadOptions {
-            context_tokens: 2048,
-            cpu_only: true,
+            // NOVA_ROUND2_CTX / NOVA_ROUND2_GPU=1 match how the app loads the model.
+            context_tokens: std::env::var("NOVA_ROUND2_CTX")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(2048),
+            cpu_only: std::env::var("NOVA_ROUND2_GPU").map_or(true, |v| v != "1"),
             threads: 4,
         },
     )
