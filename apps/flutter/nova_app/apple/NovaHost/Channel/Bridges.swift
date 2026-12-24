@@ -76,15 +76,26 @@ final class AppBridge: HostBridge {
                 e.chat.refreshChats()
                 return nil
             },
-            "activity.list": sync { a in
+            "perm.status": async { _ in
+                await ApplePermissions.status()
+            },
+            "perm.request": async { a in
+                await ApplePermissions.request(try a.str("permission"))
+            },
+            "activity.list": async { a in
                 let limit = Int(max(1, min(a.int64OrNil("limit") ?? 50, 500)))
                 let before = a.int64OrNil("before")
+                let traces = e.tracesStore
+                let turns = await Task.detached {
+                    (try? traces?.recentTurns(limit: ActivityRows.maxTurns)) ?? []
+                }.value
                 let chats = (try? e.chatsStore?.allChats()) ?? []
-                return chats
-                    .filter { before == nil || $0.updatedAt < before! }
-                    .sorted { $0.updatedAt > $1.updatedAt }
-                    .prefix(limit)
-                    .map { ["atMs": $0.updatedAt, "kind": "turn", "title": $0.title, "result": $0.brain, "chatId": $0.id] }
+                let rules = e.rules.all().map { task in
+                    let trimmed = task.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let title = trimmed.isEmpty ? e.core.describeRule(record: task) : trimmed
+                    return ActivityRows.Rule(id: task.id, title: title.isEmpty ? task.request : title, runs: e.rules.runs(task.id))
+                }
+                return ActivityRows.build(turns: turns, chats: chats, rules: rules, limit: limit, before: before)
             },
             "files.open": sync { a in
                 ["ok": PlatformSupport.open(URL(fileURLWithPath: try a.str("path")))]
@@ -112,6 +123,32 @@ final class AppBridge: HostBridge {
                 ((try? e.memoryStore?.all()) ?? [])
                     .sorted { $0.updatedAt > $1.updatedAt }
                     .map { ["key": $0.key, "text": $0.text, "updatedAt": $0.updatedAt] }
+            },
+            "perm.status": { _, emit in
+                var last: [String: Any]?
+                var active = true
+                let emitCurrent: @MainActor () -> Void = {
+                    Task { @MainActor in
+                        let status = await ApplePermissions.status()
+                        let wired = HostValue.wire(status)
+                        guard active, !HostValue.same(HostValue.wire(last), wired) else { return }
+                        last = status
+                        emit(status)
+                    }
+                }
+                var first = true
+                let cancel = self.lifecycle.observe { value in
+                    if first {
+                        first = false
+                        emitCurrent()
+                    } else if (value["resumed"] as? Bool) == true {
+                        emitCurrent()
+                    }
+                }
+                return HostCancel {
+                    active = false
+                    cancel.cancel()
+                }
             },
             "app.lifecycle": lifecycle.topic { $0 },
         ]
@@ -172,6 +209,114 @@ final class AppBridge: HostBridge {
         guard let data = out.jpegData(compressionQuality: 0.85) else { return ["status": "invalid"] }
         return ["status": "ok", "bytes": data]
         #endif
+    }
+}
+
+/// `activity.list` rows (apps/flutter/SPEC.md "As built on Apple"), mirroring Android `ActivityRows.kt`:
+/// - Turn rows: `{atMs, kind:"turn", source:"chat"|"bubble", title, result, steps, chatId?}`.
+/// - Rule rows: `{atMs, kind:"rule", source:"rule", title, result, text, ruleId, steps}`.
+enum ActivityRows {
+    static let maxTurns: UInt32 = 200
+    private static let matchWindowMs: Int64 = 10 * 60 * 1000
+    // On Apple `RulesScheduler.runNow` captures `startMs` just before `runTurn` records `startedAtMs`.
+    private static let matchSlackMs: Int64 = 5_000
+
+    struct Rule {
+        let id: Int64
+        let title: String
+        let runs: [RunRecord]
+    }
+
+    private struct TurnKey: Hashable {
+        let turnId: Int64
+        let startedAtMs: Int64
+    }
+
+    static func source(_ turnSource: String) -> String {
+        switch turnSource {
+        case "bubble": return "bubble"
+        case "task": return "rule"
+        default: return "chat"
+        }
+    }
+
+    static func result(_ status: String) -> String {
+        switch status {
+        case "ok": return "Done"
+        case "cancelled": return "Stopped"
+        default: return "Failed"
+        }
+    }
+
+    static func build(
+        turns: [TurnSummary],
+        chats: [ChatRecord],
+        rules: [Rule],
+        limit: Int,
+        before: Int64?
+    ) -> [[String: Any]] {
+        let userTurns = turns.filter { $0.source != "task" }
+        var chatOf: [TurnKey: String] = [:]
+        for c in chats {
+            if let best = userTurns
+                .filter({ $0.startedAtMs <= c.updatedAt && $0.startedAtMs > c.updatedAt - matchWindowMs })
+                .max(by: { $0.startedAtMs < $1.startedAtMs }) {
+                let key = TurnKey(turnId: best.turnId, startedAtMs: best.startedAtMs)
+                if chatOf[key] == nil {
+                    chatOf[key] = c.id
+                }
+            }
+        }
+
+        var rows: [[String: Any]] = []
+        for t in userTurns {
+            var row: [String: Any] = [
+                "atMs": t.startedAtMs,
+                "kind": "turn",
+                "source": source(t.source),
+                "title": t.input,
+                "result": result(t.status),
+                "steps": t.steps,
+            ]
+            if let chatId = chatOf[TurnKey(turnId: t.turnId, startedAtMs: t.startedAtMs)] {
+                row["chatId"] = chatId
+            }
+            rows.append(row)
+        }
+
+        let ruleTurns = turns.filter { $0.source == "task" }
+        for rule in rules {
+            for r in rule.runs {
+                let turn = ruleTurns
+                    .filter {
+                        let dt = $0.startedAtMs - r.atMs
+                        return dt <= matchSlackMs && dt > -matchWindowMs
+                    }
+                    .min(by: { abs($0.startedAtMs - r.atMs) < abs($1.startedAtMs - r.atMs) })
+                let fallbackSteps = r.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? [] : [r.text]
+                rows.append([
+                    "atMs": r.atMs,
+                    "kind": "rule",
+                    "source": "rule",
+                    "title": rule.title,
+                    "result": r.result,
+                    "text": r.text,
+                    "ruleId": rule.id,
+                    "steps": turn?.steps ?? fallbackSteps,
+                ])
+            }
+        }
+
+        let clampedLimit = max(1, min(limit, 500))
+        return Array(
+            rows
+                .filter { row in
+                    guard let before else { return true }
+                    return (row["atMs"] as? Int64 ?? 0) < before
+                }
+                .sorted { ($0["atMs"] as? Int64 ?? 0) > ($1["atMs"] as? Int64 ?? 0) }
+                .prefix(clampedLimit)
+        )
     }
 }
 

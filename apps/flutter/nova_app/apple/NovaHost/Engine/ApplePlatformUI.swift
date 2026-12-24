@@ -1,6 +1,8 @@
+import AVFoundation
 import Contacts
 import Foundation
 import UniformTypeIdentifiers
+import UserNotifications
 #if os(macOS)
 import AppKit
 #else
@@ -257,6 +259,132 @@ enum AppleShare {
     }
 }
 
+/// `perm.status` and `perm.request` on macOS and iOS.
+/// Only keys that exist on this platform are included so the Dart PhoneControls screen hides the rest:
+/// - macOS: `contacts`, `microphone`, `files` (always true, app is not sandboxed), `showNotifications`.
+/// - iOS: `contacts`, `microphone`, `showNotifications`.
+/// `calendar` (no Apple tool reads EventKit), `screenControl`, `readNotifications`, and `shizuku` are omitted.
+enum ApplePermissions {
+    static func contactsAuthorized() -> Bool {
+        let status = CNContactStore.authorizationStatus(for: .contacts)
+        if status == .authorized { return true }
+        #if os(iOS)
+        if #available(iOS 18.0, *), status == .limited { return true }
+        #endif
+        return false
+    }
+
+    static func microphoneAuthorized() -> Bool {
+        AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+    }
+
+    static func notificationsAuthorized() async -> Bool {
+        guard Bundle.main.bundleURL.pathExtension == "app" else { return false }
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        switch settings.authorizationStatus {
+        case .authorized, .provisional:
+            return true
+        #if os(iOS)
+        case .ephemeral:
+            return true
+        #endif
+        default:
+            return false
+        }
+    }
+
+    static func status() async -> [String: Any] {
+        let notifications = await notificationsAuthorized()
+        var out: [String: Any] = [
+            "contacts": contactsAuthorized(),
+            "microphone": microphoneAuthorized(),
+            "showNotifications": notifications,
+        ]
+        #if os(macOS)
+        out["files"] = true
+        #endif
+        return out
+    }
+
+    /// Asks the system prompt when allowed (status `.notDetermined`), else opens System Settings / app settings.
+    /// Returns `{granted, openedSettings}` like Android `PermBridge`, or `{supported: false}` for absent keys.
+    static func request(_ permission: String) async -> [String: Any] {
+        switch permission {
+        case "contacts":
+            let status = CNContactStore.authorizationStatus(for: .contacts)
+            if status == .notDetermined {
+                let granted = (try? await CNContactStore().requestAccess(for: .contacts)) ?? false
+                return ["granted": granted, "openedSettings": false]
+            }
+            let opened = openSettings(for: "contacts")
+            return ["granted": contactsAuthorized(), "openedSettings": opened]
+
+        case "microphone":
+            let status = AVCaptureDevice.authorizationStatus(for: .audio)
+            if status == .notDetermined {
+                let granted = await AVCaptureDevice.requestAccess(for: .audio)
+                return ["granted": granted, "openedSettings": false]
+            }
+            let opened = openSettings(for: "microphone")
+            return ["granted": microphoneAuthorized(), "openedSettings": opened]
+
+        case "showNotifications":
+            guard Bundle.main.bundleURL.pathExtension == "app" else {
+                return ["granted": false, "openedSettings": false]
+            }
+            let center = UNUserNotificationCenter.current()
+            let settings = await center.notificationSettings()
+            if settings.authorizationStatus == .notDetermined {
+                let granted = (try? await center.requestAuthorization(options: [.alert, .sound])) ?? false
+                return ["granted": granted, "openedSettings": false]
+            }
+            let opened = openSettings(for: "showNotifications")
+            let granted = await notificationsAuthorized()
+            return ["granted": granted, "openedSettings": opened]
+
+        case "files":
+            #if os(macOS)
+            let opened = openSettings(for: "files")
+            return ["granted": true, "openedSettings": opened]
+            #else
+            return unsupported
+            #endif
+
+        default:
+            return unsupported
+        }
+    }
+
+    static func openSettings(for permission: String) -> Bool {
+        #if os(macOS)
+        let urlString: String
+        switch permission {
+        case "contacts":
+            urlString = "x-apple.systempreferences:com.apple.preference.security?Privacy_Contacts"
+        case "microphone":
+            urlString = "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
+        case "files":
+            urlString = "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders"
+        case "showNotifications":
+            urlString = "x-apple.systempreferences:com.apple.Notifications-Settings.extension"
+        default:
+            return false
+        }
+        guard let url = URL(string: urlString) else { return false }
+        return PlatformSupport.open(url)
+        #else
+        let urlString: String
+        if permission == "showNotifications", #available(iOS 16.0, *) {
+            urlString = UIApplication.openNotificationSettingsURLString
+        } else {
+            urlString = UIApplication.openSettingsURLString
+        }
+        guard let url = URL(string: urlString) else { return false }
+        return PlatformSupport.open(url)
+        #endif
+    }
+}
+
 /// `contacts.names` via the Contacts framework.
 enum AppleContacts {
     static let permissionMessage = "Allow contacts access to pick a contact"
@@ -264,12 +392,7 @@ enum AppleContacts {
     static func names() async throws -> [String] {
         let store = CNContactStore()
         let status = CNContactStore.authorizationStatus(for: .contacts)
-        var allowed = status == .authorized
-        #if os(iOS)
-        if !allowed, #available(iOS 18.0, *), status == .limited {
-            allowed = true
-        }
-        #endif
+        let allowed = ApplePermissions.contactsAuthorized()
         if !allowed {
             if status == .notDetermined {
                 let granted = (try? await store.requestAccess(for: .contacts)) ?? false
