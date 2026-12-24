@@ -229,10 +229,7 @@ class FakeHost extends NovaHost {
         'models.prompt' => null,
         'models.notice' => null,
         'hf.state' => {
-            'entries': [
-              {'id': 'LiquidAI/LFM3-1.7B-GGUF', 'author': 'LiquidAI', 'downloads': 48210, 'likes': 312},
-              {'id': 'Qwen/Qwen3.5-2B-GGUF', 'author': 'Qwen', 'downloads': 91544, 'likes': 860},
-            ],
+            'entries': _hfExampleEntries,
             'loading': false,
             'loadingMore': false,
             'query': {'text': '', 'sort': 'downloads'},
@@ -341,6 +338,8 @@ class FakeHost extends NovaHost {
   @override
   Future<Object?> invoke(String method, [JsonMap args = const {}]) async {
     calls.add((method, args));
+    final handled = _modelsInvoke(method, args);
+    if (!identical(handled, _notHandled)) return handled;
     switch (method) {
       case 'app.bootstrap':
         return {
@@ -554,6 +553,163 @@ class FakeHost extends NovaHost {
         return _get('screen.state');
       default:
         return null;
+    }
+  }
+
+  // ------------------------------------------------------------ models, Hugging Face, hosted (flow 7)
+
+  static const _notHandled = Object();
+  final Map<String, JsonMap> _options = {};
+
+  static final List<JsonMap> _hfExampleEntries = [
+    {
+      'id': 'LiquidAI/LFM3-1.7B-GGUF', 'name': 'LFM3 1.7B (Example)', 'author': 'LiquidAI', 'downloads': 48210, 'likes': 312,
+      'fileName': 'LFM3-1.7B-Q4_0.gguf', 'downloadUrl': 'https://example.invalid/LiquidAI/LFM3-1.7B-GGUF/LFM3-1.7B-Q4_0.gguf',
+      'files': ['LFM3-1.7B-Q4_0.gguf', 'LFM3-1.7B-Q8_0.gguf'], 'defaultFileName': 'LFM3-1.7B-Q4_0.gguf',
+      'fileSizes': {'LFM3-1.7B-Q4_0.gguf': 1073741824, 'LFM3-1.7B-Q8_0.gguf': 1932735283}, 'sizeBytes': 1073741824,
+      'tools': true, 'contextWindow': 32768,
+    },
+    {
+      'id': 'Qwen/Qwen3.5-2B-GGUF', 'name': 'Qwen3.5 2B (Example)', 'author': 'Qwen', 'downloads': 91544, 'likes': 860,
+      'fileName': 'Qwen3.5-2B-Q4_0.gguf', 'downloadUrl': 'https://example.invalid/Qwen/Qwen3.5-2B-GGUF/Qwen3.5-2B-Q4_0.gguf',
+      'files': ['Qwen3.5-2B-Q4_0.gguf', 'Qwen3.5-2B-Q4_K_M.gguf'], 'defaultFileName': 'Qwen3.5-2B-Q4_0.gguf',
+      'fileSizes': {'Qwen3.5-2B-Q4_0.gguf': 1288490189}, 'sizeBytes': 1288490189, 'tools': true, 'contextWindow': 32768,
+    },
+  ];
+
+  /// Example model rows (previews of flow 7). [model] and [row] use the
+  /// `models.rows` wire shapes.
+  static JsonMap exampleModelRow(JsonMap model, JsonMap row, {bool active = false, bool maybeTooBig = false, int downloaded = 0, bool hasToken = false}) =>
+      {..._staticRow(model, row, active: active, maybeTooBig: maybeTooBig, downloaded: downloaded), 'hasToken': hasToken};
+
+  static JsonMap _staticRow(JsonMap model, JsonMap row, {bool active = false, bool maybeTooBig = false, int downloaded = 0}) => {
+        'model': model,
+        'row': row,
+        'active': active,
+        'maybeTooBig': maybeTooBig,
+        'hasToken': false,
+        'memoryNeedBytes': (((model['sizeBytes'] as int?) ?? 0) * 1.3).round(),
+        'downloadedBytes': downloaded,
+        'totalBytes': model['sizeBytes'] ?? 0,
+      };
+
+  /// Replaces `models.rows`.
+  void setModelRows(List<JsonMap> rows) {
+    _models = rows;
+    _set('models.rows', _models);
+  }
+
+  void setModelSlot(JsonMap slot) => _set('models.slot', slot);
+  void setModelPrompt(JsonMap? prompt) => _set('models.prompt', prompt);
+  void setModelNotice(String? notice) => _set('models.notice', notice);
+  void setHfTokenSet(bool isSet) => _set('hfToken.isSet', isSet);
+
+  /// Sets what `hosted.get` returns.
+  void setHosted(JsonMap hosted) => _hosted = hosted;
+
+  /// Sets a raw settings field (keys the typed [NovaSettings] doesn't name).
+  void setSettingRaw(String key, Object? value) {
+    _settings = NovaSettings.fromMap({..._settings.toMap(), key: value});
+    _set('settings', _settings.toMap());
+  }
+
+  JsonMap? _rowOf(Object? id) {
+    for (final r in _models) {
+      if (asMap(r['model'])['id'] == id) return r;
+    }
+    return null;
+  }
+
+  void _startDownload(Object? id) {
+    _models = [
+      for (final r in _models)
+        if (asMap(r['model'])['id'] == id) {...r, 'row': {'state': 'Downloading', 'percent': 0}} else r,
+    ];
+    _set('models.rows', _models);
+  }
+
+  Object? _modelsInvoke(String method, JsonMap args) {
+    switch (method) {
+      case 'models.download':
+        final r = _rowOf(args['id']);
+        if (r != null && r['maybeTooBig'] == true) {
+          _set('models.prompt', {'kind': 'MaybeTooBig', 'id': args['id']});
+          return null;
+        }
+        _startDownload(args['id']);
+        return null;
+      case 'models.confirmPrompt':
+        final p = asMap(_get('models.prompt'));
+        _set('models.prompt', null);
+        if (p['kind'] == 'MaybeTooBig' || p['kind'] == 'MeteredWarning') _startDownload(p['id']);
+        return null;
+      case 'models.dismissPrompt':
+        _set('models.prompt', null);
+        return null;
+      case 'models.remove':
+        final r = _rowOf(args['id']);
+        if (r != null && asMap(r['model'])['builtIn'] != true) _set('models.prompt', {'kind': 'ConfirmRemove', 'id': args['id']});
+        return null;
+      case 'models.confirmRemove':
+        final p = asMap(_get('models.prompt'));
+        _set('models.prompt', null);
+        if (p['kind'] == 'ConfirmRemove') {
+          _models = [for (final r in _models) if (asMap(r['model'])['id'] != p['id']) r];
+          _set('models.rows', _models);
+        }
+        return null;
+      case 'models.edit':
+        _models = [
+          for (final r in _models)
+            if (asMap(r['model'])['id'] == args['id'])
+              {
+                ...r,
+                'model': {...asMap(r['model']), 'name': args['name']},
+                'hasToken': switch (asMap(args['token'])) { final t when t['clear'] == true => false, final t when t['set'] != null => true, _ => r['hasToken'] },
+              }
+            else
+              r,
+        ];
+        _set('models.rows', _models);
+        return null;
+      case 'models.load':
+        _models = [for (final r in _models) {...r, 'active': asMap(r['model'])['id'] == args['id']}];
+        _set('models.rows', _models);
+        final name = str(asMap(_rowOf(args['id'])?['model']), 'name');
+        _set('models.slot', {'state': 'Ready', 'backend': 'CPU', 'status': '$name on the CPU'});
+        return null;
+      case 'models.options.get':
+        return _options[str(args, 'id')] ?? {'contextTokens': 4096, 'cpu': true, 'temperature': 0.7, 'thinkingTokens': 0, 'min': 1024, 'max': 32768};
+      case 'models.options.set':
+        _options[str(args, 'id')] = {...args, 'min': 1024, 'max': 32768}..remove('id');
+        return null;
+      case 'hf.ensureLoaded':
+      case 'hf.refresh':
+      case 'hf.loadMore':
+        return null;
+      case 'hf.search':
+        final q = str(args, 'text').toLowerCase();
+        _set('hf.state', {
+          'entries': [for (final e in _hfExampleEntries) if (q.isEmpty || '${e['id']} ${e['name']}'.toLowerCase().contains(q)) e],
+          'loading': false,
+          'loadingMore': false,
+          'query': {'text': str(args, 'text'), 'sort': str(args, 'sort', 'Trending'), 'recommendedOnly': args['recommendedOnly'] == true},
+        });
+        return null;
+      case 'hf.chooseFile':
+        final st = asMap(_get('hf.state'));
+        _set('hf.state', {
+          ...st,
+          'entries': [
+            for (final e in asList(st['entries']).map(asMap))
+              if (e['id'] == args['id']) {...e, 'fileName': args['fileName'], 'sizeBytes': asMap(e['fileSizes'])[args['fileName']]} else e,
+          ],
+        });
+        return null;
+      case 'hf.prefetchFileInfo':
+        return null;
+      default:
+        return _notHandled;
     }
   }
 
