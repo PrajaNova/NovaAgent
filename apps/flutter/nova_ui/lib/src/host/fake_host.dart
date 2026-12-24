@@ -306,6 +306,50 @@ class FakeHost extends NovaHost {
   }
 
   void setVoice(JsonMap state) => _set('voice.state', state);
+
+  /// `app.startupCheck` asks for the screen control prompt while true.
+  bool showScreenControlPrompt = false;
+
+  /// What `activity.list` pages through, newest first (the Activity board).
+  late List<JsonMap> activity = [
+    {
+      'atMs': _now - (20 * 60 + 30) * 60000,
+      'kind': 'rule',
+      'source': 'rule',
+      'title': 'Goodnight text to Mom',
+      'result': 'Done',
+      'ruleId': 2,
+      'steps': ['Opened WhatsApp', 'Sent “Goodnight Mom”'],
+    },
+    {
+      'atMs': _now - (23 * 60 + 18) * 60000,
+      'kind': 'turn',
+      'source': 'bubble',
+      'title': 'Book a table in another app',
+      'result': 'Stopped',
+      'chatId': 'c3',
+      'steps': ['Opened the app', 'Picked 8 pm', 'Stopped: you said no to Confirm'],
+    },
+    {
+      'atMs': _now - (23 * 60 + 50) * 60000,
+      'kind': 'turn',
+      'source': 'chat',
+      'title': 'Set a timer',
+      'result': 'Done',
+      'chatId': 'c1',
+      'steps': ['Timer set for 10 minutes'],
+    },
+  ];
+
+  /// A running screen task (TaskRunning), or one paused for the user
+  /// (HandBack) with [handBack] set. Null clears it.
+  void setScreenTask(JsonMap? task) => _set('screen.state', {
+        'enabled': true,
+        'connected': true,
+        'frontPackage': 'com.example.booking',
+        'frontLabel': 'A booking app',
+        'task': task,
+      });
   void setMemories(List<JsonMap> list) {
     _memories = list;
     _set('memory.list', _memories);
@@ -352,7 +396,10 @@ class FakeHost extends NovaHost {
           'appVersion': '0.1.0 (Example data)',
         };
       case 'app.startupCheck':
-        return {'missingRuntime': <String>[], 'showScreenControlPrompt': false};
+        return {'missingRuntime': <String>[], 'showScreenControlPrompt': showScreenControlPrompt};
+      case 'app.dismissScreenControlPrompt':
+        showScreenControlPrompt = false;
+        return null;
       case 'app.requestStartupPermissions':
         return {'granted': <String, bool>{}};
       case 'app.licenses':
@@ -544,14 +591,22 @@ class FakeHost extends NovaHost {
       case 'perm.request':
         return {'granted': false, 'openedSettings': true};
       case 'activity.list':
+        final before = intOrNull(args, 'before');
+        final limit = intOrNull(args, 'limit') ?? 50;
         return [
-          {'atMs': _now - 60000, 'kind': 'tool', 'title': 'Set a timer · 10:00', 'result': 'Done', 'chatId': 'c1'},
-          {'atMs': _now - 3600000, 'kind': 'turn', 'title': 'Rent PDF for Sam', 'result': 'Waiting', 'chatId': 'c2'},
-          {'atMs': _now - 11 * 3600000, 'kind': 'rule', 'title': 'Example: tell me the weather', 'result': 'Done', 'ruleId': 1, 'text': 'Example: 12 degrees and dry all day.'},
-          {'atMs': _now - 30 * 3600000, 'kind': 'tool', 'title': 'Tap Sign in in Example Bank', 'result': 'Stopped'},
-        ];
+          for (final a in activity)
+            if (before == null || integer(a, 'atMs') < before) a,
+        ].take(limit).toList();
       case 'screen.state':
         return _get('screen.state');
+      case 'screen.stop':
+        _set('screen.state', {...asMap(_get('screen.state')), 'task': null});
+        return null;
+      case 'screen.resume':
+        final st = asMap(_get('screen.state'));
+        final task = st['task'];
+        if (task is Map) _set('screen.state', {...st, 'task': {...asMap(task), 'handBack': null}});
+        return null;
       default:
         return null;
     }

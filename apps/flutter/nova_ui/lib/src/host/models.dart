@@ -1112,7 +1112,17 @@ class PermRequestResult {
 }
 
 class ActivityEntry {
-  const ActivityEntry({required this.atMs, required this.kind, required this.title, this.result = '', this.chatId, this.ruleId, this.text});
+  const ActivityEntry({
+    required this.atMs,
+    required this.kind,
+    required this.title,
+    this.result = '',
+    this.chatId,
+    this.ruleId,
+    this.text,
+    this.source,
+    this.steps = const [],
+  });
   final int atMs;
 
   /// "turn", "rule" or "tool".
@@ -1123,6 +1133,14 @@ class ActivityEntry {
   final String? chatId;
   final int? ruleId;
   final String? text;
+
+  /// Where it started: "chat", "bubble" or "rule" (proposed; absent today,
+  /// then [kind] decides).
+  final String? source;
+
+  /// What it did, in order ("Opened WhatsApp", "Sent “Goodnight Mom”")
+  /// (proposed; absent today).
+  final List<String> steps;
   factory ActivityEntry.fromMap(JsonMap m) => ActivityEntry(
         atMs: integer(m, 'atMs'),
         kind: str(m, 'kind', 'turn'),
@@ -1131,20 +1149,75 @@ class ActivityEntry {
         chatId: strOrNull(m, 'chatId'),
         ruleId: intOrNull(m, 'ruleId'),
         text: strOrNull(m, 'text'),
+        source: strOrNull(m, 'source'),
+        steps: strings(m, 'steps'),
       );
-  JsonMap toMap() => {'atMs': atMs, 'kind': kind, 'title': title, 'result': result, 'chatId': ?chatId, 'ruleId': ?ruleId, 'text': ?text};
+  JsonMap toMap() => {
+        'atMs': atMs,
+        'kind': kind,
+        'title': title,
+        'result': result,
+        'chatId': ?chatId,
+        'ruleId': ?ruleId,
+        'text': ?text,
+        'source': ?source,
+        if (steps.isNotEmpty) 'steps': steps,
+      };
 }
 
 class ScreenState {
-  const ScreenState({this.enabled = false, this.connected = false, this.frontPackage, this.task, this.supported = true});
+  const ScreenState({
+    this.enabled = false,
+    this.connected = false,
+    this.frontPackage,
+    this.frontLabel,
+    this.task,
+    this.step,
+    this.handBack,
+    this.supported = true,
+  });
   final bool enabled, connected;
-  final String? frontPackage, task;
+  final String? frontPackage;
+
+  /// The front app's name ("Example Bank") when native knows it (proposed).
+  final String? frontLabel;
+
+  /// What the running task is doing now ("Picking the 8 pm table…"); null
+  /// when no task runs. `task` is a string today, or (proposed) a map
+  /// `{label, step?, handBack?:{title, message}}`.
+  final String? task;
+
+  /// The step number of the running task (proposed).
+  final int? step;
+
+  /// Set when the task paused for the user (a login, a code, a payment).
+  final ScreenHandBack? handBack;
   final bool supported;
-  factory ScreenState.fromMap(JsonMap m) => ScreenState(
-        enabled: boolean(m, 'enabled'),
-        connected: boolean(m, 'connected'),
-        frontPackage: strOrNull(m, 'frontPackage'),
-        task: strOrNull(m, 'task'),
-        supported: boolean(m, 'supported', true),
-      );
+  factory ScreenState.fromMap(JsonMap m) {
+    final t = m['task'];
+    final tm = t is Map ? asMap(t) : null;
+    final hb = tm?['handBack'] ?? m['handBack'];
+    return ScreenState(
+      enabled: boolean(m, 'enabled'),
+      connected: boolean(m, 'connected'),
+      frontPackage: strOrNull(m, 'frontPackage'),
+      frontLabel: strOrNull(m, 'frontLabel'),
+      task: tm != null ? strOrNull(tm, 'label') : strOrNull(m, 'task'),
+      step: tm != null ? intOrNull(tm, 'step') : intOrNull(m, 'step'),
+      handBack: hb is Map ? ScreenHandBack.fromMap(asMap(hb)) : null,
+      supported: boolean(m, 'supported', true),
+    );
+  }
+}
+
+/// A screen task paused for the user (proposed `task.handBack`).
+class ScreenHandBack {
+  const ScreenHandBack({required this.title, required this.message});
+
+  /// "Your turn: sign in".
+  final String title;
+
+  /// "This app wants your password. …"
+  final String message;
+  factory ScreenHandBack.fromMap(JsonMap m) => ScreenHandBack(title: str(m, 'title'), message: str(m, 'message'));
 }

@@ -214,6 +214,10 @@ abstract class NovaHost {
   Future<ScreenState> screenState() async => ScreenState.fromMap(await _map('screen.state'));
   Future<void> screenStop() => _void('screen.stop');
 
+  /// Hands the phone back to a paused task after the user did their part
+  /// (proposed `screen.resume`, `{}` -> null).
+  Future<void> screenResume() => _void('screen.resume');
+
   // ------------------------------------------------------------ topics
   /// `chat.state`: the first event has full `items`; later events send
   /// `order` (every key, in order) and `upserts` (changed items only; key =
