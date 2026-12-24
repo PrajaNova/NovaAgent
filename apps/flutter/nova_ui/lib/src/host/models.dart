@@ -543,6 +543,7 @@ class StreamCard extends ChatCard {
     this.failed,
     this.media = const [],
     this.stats,
+    this.digest = const [],
   });
 
   final String input;
@@ -559,6 +560,10 @@ class StreamCard extends ChatCard {
   final List<MediaFile> media;
   final ReplyStats? stats;
 
+  /// "What did I miss": grouped items (messages, calendar, …) shown as
+  /// cards under the reply. Empty for every other reply.
+  final List<DigestSection> digest;
+
   factory StreamCard.fromMap(JsonMap m) => StreamCard(
         input: str(m, 'input'),
         text: str(m, 'text'),
@@ -574,7 +579,29 @@ class StreamCard extends ChatCard {
         failed: m['failed'] == null ? null : TurnFailure.fromMap(asMap(m['failed'])),
         media: listOf(m['media'], MediaFile.fromMap),
         stats: m['stats'] == null ? null : ReplyStats.fromMap(asMap(m['stats'])),
+        digest: listOf(m['digest'], DigestSection.fromMap),
       );
+}
+
+/// One group of a "What did I miss" reply: `{kind, title, items}`.
+class DigestSection {
+  const DigestSection({required this.kind, required this.title, this.items = const []});
+
+  /// "messages", "calendar", "email" or "notifications".
+  final String kind;
+  final String title;
+  final List<DigestItem> items;
+  factory DigestSection.fromMap(JsonMap m) =>
+      DigestSection(kind: str(m, 'kind'), title: str(m, 'title'), items: listOf(m['items'], DigestItem.fromMap));
+}
+
+/// `{title, text, replyTo?}`: [replyTo] (a contact name) shows Reply.
+class DigestItem {
+  const DigestItem({required this.title, this.text = '', this.replyTo});
+  final String title, text;
+  final String? replyTo;
+  factory DigestItem.fromMap(JsonMap m) =>
+      DigestItem(title: str(m, 'title'), text: str(m, 'text'), replyTo: strOrNull(m, 'replyTo'));
 }
 
 class UnknownCard extends ChatCard {

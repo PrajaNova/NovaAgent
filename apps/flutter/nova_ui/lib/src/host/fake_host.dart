@@ -101,6 +101,7 @@ class FakeHost extends NovaHost {
         'running': true,
         'steps': [
           {'label': 'Searched your files', 'state': 'done'},
+          {'label': 'Found rent-december.pdf', 'state': 'done'},
           {'label': 'Finding Sam in your contacts', 'state': 'running'},
           {'label': 'Ask you before sending', 'state': 'todo'},
         ],
@@ -111,26 +112,42 @@ class FakeHost extends NovaHost {
       _user('t4', 'What did I miss?'),
       _agent('t4', {
         'type': 'stream',
-        'text': 'While you were away:\n\n- **Sam** asked if the rent is sorted.\n- Your **10:00** standup moved to 10:30.\n- 2 new emails from the bank.',
+        'text': 'Three things since 2 pm. One message is waiting on you.',
+        'digest': [
+          {
+            'kind': 'messages',
+            'title': 'Messages',
+            'items': [
+              {'title': 'Sam', 'text': 'Are we still on for 6?', 'replyTo': 'Sam'},
+              {'title': 'Mom', 'text': 'Call me when you are free', 'replyTo': 'Mom'},
+            ],
+          },
+          {
+            'kind': 'calendar',
+            'title': 'Calendar',
+            'items': [
+              {'title': 'Dentist', 'text': 'Tomorrow at 9:30'},
+            ],
+          },
+        ],
         'running': false,
         'tainted': true,
         'steps': [
           {'label': 'Read your notifications', 'state': 'done'},
         ],
-        'stats': {'outTokens': 61, 'prefillMs': 900, 'decodeMs': 2900},
       }),
     ];
     _chatItems['c4'] = [
       _user('t5', 'Delete my grocery list note'),
       _agent('t5', {
         'type': 'stream',
-        'text': 'This note will be deleted.',
+        'text': 'Found it. Delete this note?',
         'running': true,
         'toolCard': {
           'type': 'confirm',
           'id': 'stream-confirm:t5:0',
           'title': 'Delete note',
-          'lines': ['“Grocery list”'],
+          'lines': ['Grocery list', 'Milk, eggs, rice, coffee'],
           'verb': 'Delete',
           'target': 'Grocery list',
           'danger': true,
@@ -299,6 +316,59 @@ class FakeHost extends NovaHost {
     _set('chat.state', _chat);
   }
 
+  /// A new chat with a PDF attached and a question typed (FileAttached).
+  void showFileAttachedExample() {
+    clearChat();
+    _chat = {
+      ..._chat,
+      'query': 'When does the lease end?',
+      'attachment': {'name': 'lease-2026.pdf', 'kind': 'PDF', 'pages': 6, 'label': 'PDF · 6 pages'},
+      'attachmentIsNew': true,
+    };
+    _set('chat.state', _chat);
+  }
+
+  /// A finished turn that read a file and made one (FileMade).
+  void showFileMadeExample() {
+    if (!_chats.any((c) => c['id'] == 'c6')) {
+      _chats.insert(0, {'id': 'c6', 'title': 'Lease summary', 'updatedAt': _now, 'brain': 'phone'});
+      _set('chat.list', List.of(_chats));
+    }
+    _chatItems['c6'] = [
+      _user('t7', 'When does the lease end? Then make me a short summary file.'),
+      _agent('t7', {
+        'type': 'stream',
+        'input': 'When does the lease end? Then make me a short summary file.',
+        'text': 'The lease ends on [DATE]. I put the key dates and the notice period in a summary.',
+        'running': false,
+        'fromFile': true,
+        'steps': [
+          {'label': 'Read lease-2026.pdf', 'state': 'done'},
+          {'label': 'Made lease-summary.md', 'state': 'done'},
+        ],
+        'media': [
+          {'name': 'lease-summary.md', 'sizeLabel': 'Saved in Documents', 'mime': 'text/markdown', 'path': '/storage/emulated/0/Documents/lease-summary.md'},
+        ],
+        'stats': {'rounds': 3, 'promptTokens': 2400, 'reusedTokens': 0, 'outTokens': 212, 'prefillMs': 42, 'decodeMs': 11158},
+      }),
+    ];
+    _openChat('c6');
+  }
+
+  /// A turn that failed, with Try again and Model settings.
+  void showFailedExample() {
+    _chatItems['c5'] = [
+      _user('t6', 'Set an alarm for 7 am'),
+      _agent('t6', {
+        'type': 'stream',
+        'text': '',
+        'running': false,
+        'failed': {'message': 'The model stopped before it answered.', 'retryable': true, 'action': 'OPEN_PHONE_BRAIN_SETTINGS'},
+      }),
+    ];
+    _openChat('c5');
+  }
+
   /// Opens an empty new chat.
   void clearChat() {
     _chat = {'chatId': null, 'chatBrain': 'phone', 'query': '', 'items': const <JsonMap>[]};
@@ -409,6 +479,17 @@ class FakeHost extends NovaHost {
         _set('chat.list', List.of(_chats));
         if (_chat['chatId'] == id) clearChat();
         return null;
+      case 'chat.rename':
+        // Not in SPEC yet: `chat.rename {chatId, title}` -> null.
+        final id = strOrNull(args, 'chatId') ?? strOrNull(_chat, 'chatId');
+        for (var i = 0; i < _chats.length; i++) {
+          if (_chats[i]['id'] == id) _chats[i] = {..._chats[i], 'title': str(args, 'title')};
+        }
+        _set('chat.list', List.of(_chats));
+        return null;
+      case 'chat.retry':
+        _updateAgent(str(args, 'turnId'), (c) => {...c, 'failed': null, 'running': false, 'text': 'Done. Your alarm is set for 7:00 tomorrow.'});
+        return null;
       case 'chat.search':
         final q = str(args, 'q').toLowerCase();
         return [for (final c in _chats) if (str(c, 'title').toLowerCase().contains(q)) c];
@@ -424,6 +505,9 @@ class FakeHost extends NovaHost {
       case 'attach.pick':
         attachExample();
         return {'picked': true};
+      case 'attach.summarise':
+        _submit('Summarise ${str(asMap(_chat['attachment']), 'name', 'the file')}');
+        return null;
       case 'attach.remove':
         _chat = {..._chat, 'attachment': null, 'attachmentIsNew': false};
         _set('chat.state', _chat);

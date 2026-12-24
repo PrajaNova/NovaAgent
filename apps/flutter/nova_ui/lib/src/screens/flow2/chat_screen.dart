@@ -1,291 +1,352 @@
+import 'dart:async';
+
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import '../../app/routes.dart';
 import '../../app/shell.dart';
 import '../../host/models.dart';
-import '../../host/nova_host.dart';
 import '../../host/scope.dart';
 import '../../icons/nova_icons.dart';
 import '../../theme/tokens.dart';
 import '../../widgets/buttons.dart';
-import '../../widgets/chat.dart';
 import '../../widgets/composer.dart';
-import '../../widgets/controls.dart';
 import '../../widgets/overlays.dart';
+import '../../widgets/pressable.dart' show NovaSpinner;
 import '../../widgets/surfaces.dart';
+import 'chat_items.dart';
+import 'sheets.dart';
 
-/// The chat screen. Canvas boards Chat, Working, FileAttached, Missed and
-/// DeleteConfirm are this one screen in different host states.
-class ChatScreen extends StatelessWidget {
-  const ChatScreen({super.key});
+export 'chat_items.dart' show ChatItemView;
+export 'sheets.dart' show PlusMenuScreen, showModelForChat;
+
+/// A sheet the chat opens on start (canvas boards that show one).
+enum ChatSheet { none, model, rename, delete }
+
+/// The chat screen. Canvas boards Chat, Working, FileAttached, FileMade,
+/// Missed, DeleteConfirm and ModelPicker are this one screen in different
+/// host states; everything comes from `chat.state` (with its order/upserts
+/// diff applied by NovaHost) and `chat.list`.
+class ChatScreen extends StatefulWidget {
+  const ChatScreen({super.key, this.openSheet = ChatSheet.none});
+
+  final ChatSheet openSheet;
+
+  @override
+  State<ChatScreen> createState() => _ChatScreenState();
+}
+
+class _ChatScreenState extends State<ChatScreen> {
+  final _text = TextEditingController();
+  final _scroll = ScrollController();
+
+  /// Recent values we sent with chat.setQuery: their echoes are ignored so
+  /// a late echo can't overwrite newer typing.
+  final List<String> _sent = [];
+  StreamSubscription<int>? _resets;
+  String? _appliedQuery;
+  bool _atBottom = true;
+  Object? _lastSignature;
+  int _lastCount = -1;
+  String _title = 'New chat';
+  String? _chatId;
+
+  @override
+  void initState() {
+    super.initState();
+    _scroll.addListener(() {
+      final p = _scroll.position;
+      _atBottom = p.pixels >= p.maxScrollExtent - 80;
+    });
+    if (widget.openSheet != ChatSheet.none) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _openStartSheet());
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _resets ??= context.host.chatInputReset.listen((_) {
+      _appliedQuery = '';
+      _text.clear();
+    }, onError: (Object _) {});
+  }
+
+  @override
+  void dispose() {
+    _resets?.cancel();
+    _text.dispose();
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  Future<void> _openStartSheet() async {
+    if (!mounted) return;
+    switch (widget.openSheet) {
+      case ChatSheet.model:
+        await showModelForChat(context);
+      case ChatSheet.rename:
+        await showRenameChat(context, chatId: _chatId, title: _title);
+      case ChatSheet.delete:
+        await showDeleteChat(context, chatId: _chatId, title: _title);
+      case ChatSheet.none:
+        break;
+    }
+  }
+
+  void _onChanged(String t) {
+    _sent.add(t);
+    if (_sent.length > 40) _sent.removeAt(0);
+    _appliedQuery = t;
+    context.host.chatSetQuery(t);
+  }
+
+  void _syncQuery(String query) {
+    if (query == _appliedQuery || _sent.contains(query)) return;
+    _appliedQuery = query;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _text.text == query) return;
+      _text.value = TextEditingValue(
+        text: query,
+        selection: TextSelection.collapsed(offset: query.length),
+      );
+    });
+  }
+
+  void _prefill(String text) {
+    _onChanged(text);
+    _text.value = TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(offset: text.length),
+    );
+  }
+
+  Future<void> _submit(String text) async {
+    _atBottom = true;
+    _text.clear();
+    _appliedQuery = '';
+    try {
+      await context.host.chatSubmit(text);
+    } on PlatformException catch (e) {
+      if (mounted) showNovaSnackbar(context, e.message ?? "Couldn't send that. Try again.");
+    }
+  }
+
+  Future<void> _dictate() async {
+    final host = context.host;
+    try {
+      final needsSetup = await host.voiceTapMic();
+      if (needsSetup && mounted) context.novaPush('VoiceSetup');
+    } on PlatformException catch (e) {
+      if (mounted) showNovaSnackbar(context, e.message ?? "Couldn't start the microphone.");
+    }
+  }
+
+  /// Follows the newest item while the person is at the bottom (and always
+  /// when a new item arrives, such as their own message).
+  void _follow(ChatState s) {
+    final last = s.items.isEmpty ? null : s.items.last;
+    final card = last is AgentItem ? last.card : null;
+    final sig = (
+      last?.key,
+      card is StreamCard
+          ? (card.text.length, card.steps.length, card.toolCard != null, card.running, card.media.length, card.failed != null)
+          : card,
+    );
+    final grew = s.items.length != _lastCount;
+    if (sig == _lastSignature && !grew) return;
+    _lastSignature = sig;
+    _lastCount = s.items.length;
+    if (!_atBottom && !grew) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scroll.hasClients) return;
+      final max = _scroll.position.maxScrollExtent;
+      final d = NovaMotion.of(context, NovaMotion.slow);
+      if (d == Duration.zero) {
+        _scroll.jumpTo(max);
+      } else {
+        _scroll.animateTo(max, duration: d, curve: NovaMotion.curve);
+      }
+    });
+  }
 
   @override
   Widget build(BuildContext context) => HostStreamBuilder<List<ChatEntry>>(
-        stream: (h) => h.chatList,
-        initial: const [],
-        builder: (context, chats) => HostStreamBuilder<ChatState>(
-          stream: (h) => h.chatState,
-          initial: const ChatState(),
-          builder: (context, state) {
-            final title = chats.where((c) => c.id == state.chatId).map((c) => c.title).firstOrNull ?? 'New chat';
-            return _ChatBody(state: state, title: title);
-          },
+    stream: (h) => h.chatList,
+    initial: const [],
+    builder: (context, chats) => HostStreamBuilder<ChatState?>(
+      stream: (h) => h.chatState,
+      initial: null,
+      builder: (context, state) {
+        _chatId = state?.chatId;
+        _title = chats.where((c) => c.id == state?.chatId).map((c) => c.title).firstOrNull ?? 'New chat';
+        if (state != null) {
+          _syncQuery(state.query);
+          _follow(state);
+        }
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _header(context, state),
+            Expanded(child: _body(context, state)),
+            if (state != null) _composer(context, state),
+          ],
+        );
+      },
+    ),
+  );
+
+  Widget _header(BuildContext context, ChatState? state) {
+    final shell = ShellScope.maybeOf(context);
+    final phone = shell != null ? !shell.hasSidebar : isPhoneWidth(context);
+    final top = MediaQuery.viewPaddingOf(context).top;
+    final chatId = state?.chatId;
+    final actions = <Widget>[
+      if (chatId != null) ...[
+        NovaIconButton(icon: NovaIcons.model, semanticLabel: 'Model for this chat', onPressed: () => showModelForChat(context)),
+        NovaIconButton(
+          icon: NovaIcons.edit,
+          semanticLabel: 'Rename chat',
+          onPressed: () => showRenameChat(context, chatId: chatId, title: _title),
         ),
-      );
-}
-
-class _ChatBody extends StatelessWidget {
-  const _ChatBody({required this.state, required this.title});
-  final ChatState state;
-  final String title;
-
-  Future<void> _rename(BuildContext context) async {
-    final c = TextEditingController(text: title);
-    await showNovaSheet<void>(
-      context,
-      alert: true,
-      title: 'Rename chat',
-      builder: (ctx) => Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        NovaTextField(label: 'Chat name', controller: c, autofocus: true),
-        const SizedBox(height: 16),
-        Row(children: [
-          Expanded(child: NovaButton.outlined(label: 'Cancel', expand: true, onPressed: () => Navigator.pop(ctx))),
-          const SizedBox(width: 8),
-          // Renaming is not in NovaHost yet; Save closes the dialog.
-          Expanded(child: NovaButton.filled(label: 'Save', expand: true, onPressed: () => Navigator.pop(ctx))),
-        ]),
-      ]),
-    );
-    c.dispose();
-  }
-
-  Future<void> _delete(BuildContext context) => showNovaSheet<void>(
-        context,
-        alert: true,
-        title: 'Delete this chat?',
-        builder: (ctx) => Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          Text('“$title” will be removed. You can’t undo this.', style: NovaText.bubble.copyWith(color: NovaColors.muted)),
-          const SizedBox(height: 16),
-          Row(children: [
-            Expanded(child: NovaButton.outlined(label: 'Keep it', expand: true, onPressed: () => Navigator.pop(ctx))),
-            const SizedBox(width: 8),
-            Expanded(
-              child: NovaButton.danger(
-                label: 'Delete',
-                expand: true,
-                onPressed: () {
-                  Navigator.pop(ctx);
-                  ctx.host.chatDelete(state.chatId);
-                  context.novaGo(NovaRoutes.main);
-                },
+        NovaIconButton(
+          icon: NovaIcons.trash,
+          semanticLabel: 'Delete chat',
+          color: NovaColors.danger,
+          onPressed: () => showDeleteChat(context, chatId: chatId, title: _title),
+        ),
+      ],
+    ];
+    final lead = phone && shell != null
+        ? NovaIconButton(icon: NovaIcons.menu, semanticLabel: 'Menu', iconSize: 22, onPressed: shell.openDrawer)
+        : const SizedBox(width: 48, height: 48);
+    // Balance the centred title on desktop; on a phone keep the room for it.
+    final balance = actions.isEmpty || phone ? 0.0 : 48.0 * (actions.length - 1);
+    return Padding(
+      padding: EdgeInsets.fromLTRB(8, 12 + top, 8, 4),
+      child: Row(
+        children: [
+          lead,
+          SizedBox(width: balance),
+          Expanded(
+            child: Semantics(
+              header: true,
+              child: Text(
+                _title,
+                textAlign: TextAlign.center,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: NovaText.rowTitle.weight(600),
               ),
             ),
-          ]),
-        ]),
-      );
+          ),
+          if (actions.isEmpty) const SizedBox(width: 48) else ...actions,
+        ],
+      ),
+    );
+  }
 
-  @override
-  Widget build(BuildContext context) {
+  Widget _body(BuildContext context, ChatState? state) {
+    if (state == null) {
+      return const Center(child: NovaSpinner(size: 24));
+    }
+    if (state.items.isEmpty) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+          child: Text(
+            state.attachment != null ? 'Ask anything about the file.' : 'Ask NovaAgent anything.',
+            textAlign: TextAlign.center,
+            style: NovaText.body.copyWith(color: NovaColors.muted),
+          ),
+        ),
+      );
+    }
+    final items = state.items;
+    return ListView.builder(
+      controller: _scroll,
+      padding: const EdgeInsets.fromLTRB(0, 16, 0, 24),
+      itemCount: items.length,
+      itemBuilder: (context, i) => NovaColumn(
+        key: ValueKey(items[i].key),
+        padding: EdgeInsets.fromLTRB(20, i == 0 ? 0 : NovaSpace.message, 20, 0),
+        child: ChatItemView(item: items[i], state: state, onPrefill: _prefill),
+      ),
+    );
+  }
+
+  Widget _composer(BuildContext context, ChatState state) {
     final host = context.host;
     final working = state.running && !state.toolCardPending;
-    final turnId = state.items.isEmpty ? null : state.items.last.turnId;
+    String? runningTurn;
+    for (final it in state.items.reversed) {
+      if (it is AgentItem) {
+        runningTurn = it.turnId;
+        break;
+      }
+    }
     final a = state.attachment;
-    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      NovaTopBar(title: title, actions: [
-        NovaIconButton(icon: NovaIcons.edit, semanticLabel: 'Rename chat', onPressed: () => _rename(context)),
-        NovaIconButton(icon: NovaIcons.trash, semanticLabel: 'Delete chat', color: NovaColors.danger, onPressed: () => _delete(context)),
-      ]),
-      Expanded(
-        child: ListView(
-          reverse: false,
-          padding: EdgeInsets.zero,
-          children: [
-            NovaColumn(
-              padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
-              child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                for (var i = 0; i < state.items.length; i++) ...[
-                  if (i > 0) const SizedBox(height: NovaSpace.message),
-                  ChatItemView(item: state.items[i], state: state),
-                ],
-              ]),
-            ),
-          ],
-        ),
-      ),
-      ComposerDock(
-        child: Composer(
-          mode: working ? ComposerMode.working : ComposerMode.chat,
-          onSubmit: (t) => host.chatSubmit(t),
-          onDictate: () => host.voiceTapMic(),
-          onTalk: () => context.novaPush(NovaRoutes.talk),
-          onStop: turnId == null ? null : () => host.chatStop(turnId),
-          attachment: a == null
-              ? null
-              : AttachmentChip(
-                  name: a.name,
-                  detail: a.label.isEmpty ? null : a.label,
-                  icon: a.kind == 'PICTURE' ? NovaIcons.image : NovaIcons.file,
-                  onRemove: () => host.attachRemove(),
-                ),
-        ),
-      ),
-    ]);
-  }
-}
-
-/// One item of a chat: the person's bubble or NovaAgent's reply with its
-/// tool lines, steps, card and stats. Exposed for other screens (bubble
-/// previews, Missed) to reuse.
-class ChatItemView extends StatelessWidget {
-  const ChatItemView({super.key, required this.item, required this.state});
-  final ChatItem item;
-  final ChatState state;
-
-  @override
-  Widget build(BuildContext context) {
-    final it = item;
-    switch (it) {
-      case UserItem():
-        return UserMessage(
-          it.text,
-          attachment: it.attachment == null ? null : AttachmentChip(name: it.attachment!.name, detail: it.attachment!.label),
-        );
-      case AgentItem():
-        return _agent(context, it);
-    }
-  }
-
-  Widget _agent(BuildContext context, AgentItem it) {
-    final host = context.host;
-    final card = it.card;
-    switch (card) {
-      case StreamCard():
-        final done = [for (final s in card.steps) if (s.state == 'done') s.label];
-        final active = card.steps.any((s) => s.state != 'done');
-        final showSteps = card.running && active && card.toolCard == null;
-        return AssistantReply(
-          toolLines: showSteps ? const [] : done,
-          text: card.text,
-          stats: card.running ? null : card.stats?.label,
-          children: [
-            if (showSteps)
-              StepList(
-                steps: [
-                  for (final s in card.steps)
-                    (s.label, switch (s.state) { 'done' => NovaStepState.done, 'running' => NovaStepState.running, _ => NovaStepState.todo }),
-                ],
-                waitLine: card.status,
-              )
-            else if (card.running && card.text.isEmpty && card.toolCard == null)
-              StepList(steps: const [], waitLine: card.status ?? 'Working…'),
-            if (card.toolCard != null) _toolCard(context, it.turnId, card.toolCard!, card.tainted),
-            for (final m in card.media)
-              FileCard(
-                name: m.name,
-                detail: m.sizeLabel,
-                onOpen: () => host.filesOpen(path: m.path, mime: m.mime, name: m.name),
-                onShare: () => host.filesShare(path: m.path, mime: m.mime, name: m.name),
-              ),
-            if (card.failed != null) _failure(host, it.turnId, card.failed!),
-          ],
-        );
-      case WorkingCard():
-        return AssistantReply(children: [
-          StepList(steps: [(card.label.isEmpty ? 'Working' : card.label, NovaStepState.running)]),
-        ]);
-      case AnswerCard():
-        return AssistantReply(text: card.text);
-      case DoneCard():
-        return AssistantReply(text: card.text);
-      case StatusCard():
-        return AssistantReply(children: [Text(card.text, style: NovaText.caption.copyWith(color: NovaColors.muted))]);
-      case FallbackCard():
-        return AssistantReply(text: card.message);
-      case ConfirmCardData() || ChooseContactCard() || NeedsPermissionCard():
-        return AssistantReply(children: [_toolCard(context, it.turnId, card, false)]);
-      case UnknownCard():
-        return const SizedBox.shrink();
-    }
-  }
-
-  Widget _failure(NovaHost host, String turnId, TurnFailure f) => Column(
+    Widget? attachment;
+    if (a != null || state.attaching || state.attachError != null) {
+      attachment = Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text(f.message, style: NovaText.body.copyWith(color: NovaColors.danger)),
-          if (f.retryable || f.action != null) ...[
-            const SizedBox(height: 8),
-            Wrap(spacing: 8, runSpacing: 8, children: [
-              if (f.retryable) NovaButton.tonal(label: 'Try again', icon: NovaIcons.retry, onPressed: () => host.chatRetry(turnId)),
-              if (f.action == 'OPEN_PHONE_BRAIN_SETTINGS')
-                NovaButton.outlined(label: 'Model settings', onPressed: () => host.chatFailureAction(f.action!)),
-              if (f.action == 'USE_DEFAULT_MODEL')
-                NovaButton.outlined(label: 'Use the default model', onPressed: () => host.chatFailureAction(f.action!)),
-            ]),
-          ],
+          if (a != null || state.attaching)
+            LayoutBuilder(
+              builder: (context, c) => Row(
+                children: [
+                  ConstrainedBox(
+                    // Room for Remove (54) and Summarise (~110) after the chip.
+                    constraints: BoxConstraints(maxWidth: (c.maxWidth - 170).clamp(120.0, 360.0)),
+                    child: AttachedFileChip(
+                      attachment: a ?? const ChatAttachment(name: 'Attaching…', kind: 'TEXT'),
+                      loading: a == null,
+                    ),
+                  ),
+                  if (a != null) ...[
+                    const SizedBox(width: 6),
+                    NovaIconButton(
+                      icon: NovaIcons.close,
+                      semanticLabel: 'Remove file',
+                      iconSize: 18,
+                      color: NovaColors.muted,
+                      onPressed: () => host.attachRemove(),
+                    ),
+                    const Spacer(),
+                    NovaButton.text(label: 'Summarise', onPressed: () => host.attachSummarise()),
+                  ],
+                ],
+              ),
+            ),
+          if (state.attachError != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(state.attachError!, style: NovaText.caption.copyWith(color: NovaColors.danger)),
+            ),
         ],
       );
-
-  Widget _toolCard(BuildContext context, String turnId, ChatCard card, bool tainted) {
-    final host = context.host;
-    switch (card) {
-      case ConfirmCardData():
-        // "Send text to Mom": the target is shown in bold ink.
-        final t = card.target;
-        final title = t.isNotEmpty && card.title.endsWith(t) ? card.title.substring(0, card.title.length - t.length).trimRight() : card.title;
-        return ConfirmCard(
-          title: title,
-          target: title == card.title ? null : t,
-          lines: card.lines,
-          verb: card.verb,
-          danger: card.danger,
-          alwaysLabel: card.danger ? null : card.alwaysLabel,
-          note: card.danger
-              ? "This can't be undone."
-              : tainted
-                  ? 'This chat read outside text, so actions here ask first.'
-                  : null,
-          shownAtMs: card.shownAtMs,
-          onNo: () => host.chatCancelCard(turnId),
-          onOnce: () => host.chatConfirm(turnId: turnId, cardId: card.id, choice: 'once'),
-          onAlways: () => host.chatConfirm(turnId: turnId, cardId: card.id, choice: 'always'),
-        );
-      case ChooseContactCard():
-        return LiteCard(
-          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: [
-            Text('Which one?', style: NovaText.caption.copyWith(color: NovaColors.muted)),
-            for (final o in card.options) ...[
-              const SizedBox(height: 8),
-              NovaButton.outlined(
-                label: o.label.isEmpty ? '${o.name} · ${o.number}' : '${o.name} · ${o.label}',
-                expand: true,
-                onPressed: () => host.chatPickContact(turnId, o, cardId: card.id),
-              ),
-            ],
-            const SizedBox(height: 8),
-            NovaButton.text(label: 'Cancel', onPressed: () => host.chatCancelCard(turnId)),
-          ]),
-        );
-      case NeedsPermissionCard():
-        return LiteCard(
-          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: [
-            Text(card.message, style: NovaText.body),
-            const SizedBox(height: 12),
-            Row(children: [
-              Expanded(child: NovaButton.outlined(label: 'Not now', expand: true, onPressed: () => host.chatCancelCard(turnId))),
-              const SizedBox(width: 8),
-              Expanded(
-                child: NovaButton.filled(
-                  label: 'Allow access',
-                  expand: true,
-                  onPressed: () => host.chatRequestPermission(turnId, card.permission, cardId: card.id),
-                ),
-              ),
-            ]),
-          ]),
-        );
-      default:
-        return const SizedBox.shrink();
     }
+    final turn = runningTurn;
+    return HostStreamBuilder<VoiceState>(
+      stream: (h) => h.voiceState,
+      initial: const VoiceState(),
+      builder: (context, voice) {
+        final listening = voice.phase == 'Listening' && !voice.talkMode;
+        return ComposerDock(
+          child: Composer(
+            mode: working ? ComposerMode.working : ComposerMode.chat,
+            controller: _text,
+            placeholder: listening ? (voice.partial.isEmpty ? 'Listening…' : voice.partial) : null,
+            onChanged: _onChanged,
+            onSubmit: _submit,
+            onDictate: _dictate,
+            onTalk: () => context.novaPush(NovaRoutes.talk),
+            onStop: turn == null ? null : () => host.chatStop(turn),
+            attachment: attachment,
+          ),
+        );
+      },
+    );
   }
 }
