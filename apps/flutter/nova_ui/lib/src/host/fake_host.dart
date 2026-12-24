@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart' show PlatformException;
+
 import 'models.dart';
 import 'nova_host.dart';
 
@@ -43,6 +45,7 @@ class FakeHost extends NovaHost {
   late NovaSettings _settings;
   late List<JsonMap> _models;
   late List<JsonMap> _rules;
+  late Map<int, List<JsonMap>> _runs;
   late List<JsonMap> _memories;
   late List<JsonMap> _allow;
   late JsonMap _perm;
@@ -169,11 +172,25 @@ class FakeHost extends NovaHost {
         maybeTooBig: true,
       ),
     ];
+    // Rules and runs follow the canvas (flow 5); `describe` says Example.
+    int at(int daysBack, int hour) => DateTime(2026, 12, 24 - daysBack, hour).millisecondsSinceEpoch;
     _rules = [
-      {'id': 1, 'request': 'Example: tell me the weather', 'time': '07:30', 'days': 'Mon,Tue,Wed,Thu,Fri', 'enabled': true, 'trigger': 'time', 'action': 'agent', 'describe': 'Example: every weekday at 7:30, tell me the weather', 'whenText': 'Weekdays at 07:30', 'nextRunMs': h + 13 * 3600000, 'lastRunMs': h - 11 * 3600000, 'lastResult': 'Done'},
-      {'id': 2, 'request': 'Example: reply to Sam that I am driving', 'trigger': 'message', 'contact': 'Sam', 'app': 'WhatsApp', 'action': 'reply', 'text': "I'm driving, I'll call you back.", 'enabled': true, 'describe': 'Example: when Sam messages on WhatsApp, reply that I am driving', 'whenText': 'When Sam messages', 'actionKey': 'whatsapp.reply'},
-      {'id': 3, 'request': 'Example: remind me to water the plants', 'time': '18:00', 'days': 'Sun', 'enabled': false, 'trigger': 'time', 'action': 'agent', 'describe': 'Example: every Sunday at 18:00, remind me to water the plants', 'whenText': 'Sundays at 18:00'},
+      {'id': 1, 'request': 'Morning briefing', 'time': '07:00', 'days': 'weekdays', 'enabled': true, 'trigger': 'time', 'action': 'agent', 'deliver': 'notify', 'mode': 'auto', 'describe': 'Example: Weekdays at 07:00 · Agent: Morning briefing → notification', 'whenText': 'Weekdays at 07:00', 'nextRunMs': at(-1, 7), 'lastRunMs': at(0, 7), 'lastResult': 'notified'},
+      {'id': 2, 'request': '', 'time': '22:00', 'days': 'daily', 'enabled': true, 'trigger': 'time', 'contact': 'Mom', 'app': 'whatsapp', 'action': 'send_text', 'text': 'Goodnight Mom', 'deliver': 'notify', 'mode': 'auto', 'describe': 'Example: Every day at 22:00 · WhatsApp Mom: "Goodnight Mom"', 'whenText': 'Every day at 22:00', 'actionKey': 'whatsapp.send:Mom', 'nextRunMs': at(0, 22), 'lastRunMs': at(1, 22), 'lastResult': 'sent'},
+      {'id': 3, 'request': '', 'enabled': false, 'trigger': 'message', 'contact': 'Mom', 'app': 'whatsapp', 'windowFrom': '22:00', 'windowTo': '08:00', 'action': 'write_reply', 'note': "Example: I'm asleep, I'll call in the morning", 'deliver': 'notify', 'mode': 'auto', 'describe': "Example: When Mom messages on WhatsApp (22:00–08:00) · Write a reply", 'whenText': '', 'actionKey': 'whatsapp.reply:Mom'},
     ];
+    // Oldest first, as native sends them.
+    _runs = {
+      1: [
+        for (final d in [3, 2, 1, 0]) {'atMs': at(d, 7), 'status': 'Done', 'label': 'Completed', 'text': 'Briefing read out', 'canSend': false},
+      ],
+      2: [
+        {'atMs': at(4, 22), 'status': 'Failed', 'label': 'Failed', 'text': 'WhatsApp wasn’t set up for screen control. Fix it in Phone controls.', 'canSend': false},
+        {'atMs': at(3, 22), 'status': 'Done', 'label': 'Sent', 'text': '“Goodnight Mom”', 'canSend': false},
+        {'atMs': at(1, 22), 'status': 'Done', 'label': 'Sent', 'text': '“Goodnight Mom”', 'canSend': false},
+      ],
+      3: [],
+    };
     _memories = [
       {'key': 'm1', 'text': 'Example: prefers short replies', 'updatedAt': h - 86400000},
       {'key': 'm2', 'text': 'Example: Sam is my flatmate', 'updatedAt': h - 3 * 86400000},
@@ -240,11 +257,7 @@ class FakeHost extends NovaHost {
         'hfToken.isSet' => false,
         'memory.list' => _memories,
         'rules.list' => _rules,
-        'rules.runs' => [
-            {'atMs': _now - 11 * 3600000, 'status': 'Done', 'label': 'Ran at 07:30', 'text': 'Example: 12 degrees and dry all day.', 'canSend': false},
-            {'atMs': _now - 35 * 3600000, 'status': 'Waiting', 'label': 'Needs you', 'text': "Example: I'm driving, I'll call you back.", 'canSend': true},
-            {'atMs': _now - 59 * 3600000, 'status': 'Failed', 'label': 'Failed', 'text': 'Example: the model was not loaded.', 'canSend': false},
-          ],
+        'rules.runs' => _runs[args['id']] ?? const <JsonMap>[],
         'perm.status' => _perm,
         'screen.state' => const {'enabled': false, 'connected': false},
         'app.lifecycle' => const {'resumed': true},
@@ -285,6 +298,62 @@ class FakeHost extends NovaHost {
   /// Items as native sends them: each with `key` = `user:<turnId>` / `agent:<turnId>`.
   static List<JsonMap> _keyed(List<JsonMap> items) =>
       [for (final it in items) {...it, 'key': '${it['type']}:${it['turnId']}'}];
+
+  /// Route arguments for previews of a route opened without them (flow 5:
+  /// the rule id for RuleHistory, a draft NovaTask for RuleEditor).
+  Object? previewArguments;
+
+  /// `contacts.names` throws `needsPermission` until `perm.request contacts`.
+  bool contactsNeedPermission = false;
+
+  /// Replaces the rules (e.g. `[]` for the empty Scheduled screen).
+  void setRules(List<JsonMap> rules) {
+    _rules = rules;
+    _set('rules.list', _rules);
+  }
+
+  /// Replaces one rule's runs (oldest first).
+  void setRuleRuns(int id, List<JsonMap> runs) {
+    _runs[id] = runs;
+    _set('rules.runs', runs, {'id': id});
+  }
+
+  /// A subset of the Rust rule check (nova-brain rules.rs): one question
+  /// when something is missing, else the task.
+  JsonMap _checkRule(JsonMap a) {
+    String s(String k) => '${a[k] ?? ''}'.trim();
+    final timed = s('trigger') != 'message';
+    final action = s('action').isEmpty ? 'agent' : s('action');
+    String? ask;
+    if (timed && s('time').isEmpty) ask = 'What time?';
+    if (!timed && s('contact').isEmpty) ask = 'Whose messages should start it?';
+    if (ask == null && (s('windowFrom').isEmpty != s('windowTo').isEmpty)) ask = 'From what time to what time?';
+    ask ??= switch (action) {
+        'send_text' when s('text').isEmpty => 'What should I send?',
+        'send_text' when timed && s('contact').isEmpty => 'Who should I send it to?',
+        'write_reply' when timed => 'I can only write a reply when someone messages.',
+        'write_reply' when s('note').isEmpty => 'What should the reply say?',
+        'agent' when s('request').isEmpty => 'What should I do each time?',
+        _ => null,
+      };
+    if (ask != null) return {'ask': ask};
+    final deliver = s('deliver').isEmpty ? 'notify' : s('deliver');
+    final sends = action != 'agent' || deliver != 'notify';
+    return {
+      'task': {
+        ...a,
+        'id': 0,
+        'app': 'whatsapp',
+        'action': action,
+        'deliver': deliver,
+        'days': timed ? (s('days').isEmpty ? 'daily' : s('days')) : '',
+        'time': timed ? s('time') : '',
+        'mode': s('mode') == 'ask_me' ? 'ask_me' : 'auto',
+        'describe': 'Example: a checked rule',
+        'actionKey': sends ? 'whatsapp.send:${action == 'agent' ? deliver : s('contact')}' : null,
+      },
+    };
+  }
 
   /// Replaces the open chat's items (for previews of one state).
   void showChat(String id) => _openChat(id);
@@ -510,14 +579,16 @@ class FakeHost extends NovaHost {
           {'id': 'files', 'name': 'Files', 'description': 'Example: find, read and share files on this device.', 'tools': ['files.search', 'files.read']},
         ];
       case 'contacts.names':
+        if (contactsNeedPermission) throw PlatformException(code: 'needsPermission', message: 'Allow contacts');
         return ['Mom', 'Sam', 'Priya', 'Alex'];
       case 'rules.get':
         return _rules.firstWhere((r) => r['id'] == args['id'], orElse: () => const {});
       case 'rules.check':
-        return {'task': {...args, 'describe': 'Example: ${str(args, 'request')}', 'whenText': str(args, 'time')}};
+        return _checkRule(args);
       case 'rules.add':
         final id = _seq++;
         _rules = [..._rules, {...args, 'id': id}];
+        _runs[id] = [];
         _set('rules.list', _rules);
         return {'id': id};
       case 'rules.update':
@@ -532,16 +603,32 @@ class FakeHost extends NovaHost {
         _rules = [for (final r in _rules) if (r['id'] != args['id']) r];
         _set('rules.list', _rules);
         return null;
+      case 'rules.runNow':
+        final id = args['id'] as int;
+        _runs[id] = [...?_runs[id], {'atMs': _now, 'status': 'Done', 'label': 'Completed', 'text': 'Example: ran just now', 'canSend': false}];
+        _set('rules.runs', _runs[id], {'id': id});
+        return null;
       case 'rules.sendWaiting':
+        final id = args['id'] as int;
+        _runs[id] = [
+          for (final r in _runs[id] ?? const <JsonMap>[])
+            if (r['atMs'] == args['atMs']) {...r, 'status': 'Done', 'label': 'Sent', 'canSend': false} else r,
+        ];
+        _set('rules.runs', _runs[id], {'id': id});
         return {'result': 'sent'};
       case 'rules.suggested':
         return [
-          {'title': 'Morning weather', 'description': 'Example: the weather every weekday at 07:30', 'request': 'Tell me the weather', 'time': '07:30', 'days': 'Mon,Tue,Wed,Thu,Fri'},
-          {'title': 'Evening summary', 'description': 'Example: what you missed, every evening at 19:00', 'request': 'What did I miss today?', 'time': '19:00', 'days': 'Mon,Tue,Wed,Thu,Fri,Sat,Sun'},
+          {'title': 'Goodnight message', 'description': 'Example: send the same words to someone every night'},
+          {'title': 'Auto reply at night', 'description': 'Example: answer a contact while you sleep'},
+          {'title': 'News digest', 'description': 'Example: a daily summary on topics you follow', 'request': 'Search the web for the top world news', 'time': '08:00', 'days': 'daily'},
         ];
       case 'perm.status':
         return _perm;
       case 'perm.request':
+        if (args['permission'] == 'contacts' && contactsNeedPermission) {
+          contactsNeedPermission = false;
+          return {'granted': true, 'openedSettings': false};
+        }
         return {'granted': false, 'openedSettings': true};
       case 'activity.list':
         return [
