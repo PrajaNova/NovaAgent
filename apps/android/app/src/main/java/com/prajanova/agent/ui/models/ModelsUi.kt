@@ -292,8 +292,8 @@ internal fun NovaDialog(
     title: String,
     message: String? = null,
     onDismiss: () -> Unit,
-    confirmText: String,
-    onConfirm: () -> Unit,
+    confirmText: String? = null,
+    onConfirm: () -> Unit = {},
     dismissText: String? = null,
     destructiveConfirm: Boolean = false,
     confirmEnabled: Boolean = true,
@@ -347,14 +347,16 @@ internal fun NovaDialog(
                             modifier = Modifier.weight(1f),
                         )
                     }
-                    NovaPillButton(
-                        text = confirmText,
-                        onClick = onConfirm,
-                        style = if (destructiveConfirm) NovaButtonStyle.DestructiveInCard else NovaButtonStyle.Primary,
-                        enabled = confirmEnabled,
-                        horizontalPadding = 8.dp,
-                        modifier = Modifier.weight(1f),
-                    )
+                    if (confirmText != null) {
+                        NovaPillButton(
+                            text = confirmText,
+                            onClick = onConfirm,
+                            style = if (destructiveConfirm) NovaButtonStyle.DestructiveInCard else NovaButtonStyle.Primary,
+                            enabled = confirmEnabled,
+                            horizontalPadding = 8.dp,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                 }
             }
         }

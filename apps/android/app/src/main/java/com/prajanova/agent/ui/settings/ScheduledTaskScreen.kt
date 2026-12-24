@@ -15,9 +15,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
@@ -52,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.prajanova.agent.core.ScheduledTask
+import com.prajanova.agent.host.phone.ContactResolver
 import com.prajanova.agent.platform.schedule.TaskScheduler
 import com.prajanova.agent.ui.design.GlassIcons
 import com.prajanova.agent.ui.models.CardCornerShape
@@ -67,7 +71,9 @@ import java.time.DayOfWeek
 import java.time.LocalTime
 import java.time.format.TextStyle
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 internal fun ScheduledTaskScreen(
@@ -166,7 +172,7 @@ internal fun ScheduledTaskScreen(
                         }
                     }
                     if (f.needsContact) {
-                        RuleRow(if (f.contact.isEmpty()) "Contact · choose" else "Contact · ${f.contact}") { editContact = f.contact }
+                        RuleRow(if (f.contact.isEmpty()) "Contact · choose" else "Contact · ${f.contact}") { editContact = "" }
                         RuleRow("App · WhatsApp", chevron = false) {}
                     }
                 }
@@ -318,24 +324,15 @@ internal fun ScheduledTaskScreen(
     }
 
     editContact?.let { draft ->
-        NovaDialog(
-            title = "Contact",
-            onDismiss = { editContact = null },
-            dismissText = "Cancel",
-            confirmText = "Done",
-            confirmEnabled = draft.isNotBlank(),
-            onConfirm = {
-                set(f.copy(contact = draft.trim()))
+        ContactPickerDialog(
+            query = draft,
+            onQueryChange = { editContact = it },
+            onPick = { name ->
+                set(f.copy(contact = name))
                 editContact = null
             },
-        ) {
-            NovaFormField(
-                label = "Name as it shows in WhatsApp",
-                value = draft,
-                onValueChange = { editContact = it },
-                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
-            )
-        }
+            onDismiss = { editContact = null },
+        )
     }
 
     if (confirmDelete) {
@@ -363,6 +360,115 @@ internal fun ScheduledTaskScreen(
 }
 
 private enum class Picking { None, Time, From, To }
+
+internal data class ContactPicks(
+    val useTyped: String?,
+    val matches: List<String>,
+)
+
+internal fun filterContacts(names: List<String>, query: String): ContactPicks {
+    val q = query.trim()
+    val matches = if (q.isEmpty()) {
+        names
+    } else {
+        names.filter { it.contains(q, ignoreCase = true) }
+    }
+    val useTyped = q.takeIf { it.isNotEmpty() && names.none { n -> n.equals(it, ignoreCase = true) } }
+    return ContactPicks(useTyped = useTyped, matches = matches)
+}
+
+@Composable
+private fun ContactPickerDialog(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    onPick: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val resolver = remember(context) { ContactResolver(context) }
+    var contacts by remember { mutableStateOf<List<String>?>(null) }
+
+    LaunchedEffect(resolver) {
+        contacts = withContext(Dispatchers.IO) { resolver.allNames() }
+    }
+
+    NovaDialog(
+        title = "Contact",
+        onDismiss = onDismiss,
+        dismissText = "Cancel",
+    ) {
+        NovaFormField(
+            label = "Search contacts",
+            value = query,
+            onValueChange = onQueryChange,
+            containerColor = NovaColors.surfaceContainerHigh,
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
+        )
+        val loaded = contacts
+        if (loaded == null) {
+            Text(
+                text = "Loading contacts…",
+                style = NovaType.bodyMd,
+                color = NovaColors.onSurfaceVariant,
+            )
+        } else {
+            val picks = remember(loaded, query) { filterContacts(loaded, query) }
+            if (loaded.isEmpty()) {
+                Text(
+                    text = "No contacts to show. Type the name as it shows in WhatsApp.",
+                    style = NovaType.bodyMd,
+                    color = NovaColors.onSurfaceVariant,
+                )
+            }
+            if (picks.useTyped != null || picks.matches.isNotEmpty()) {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    picks.useTyped?.let { typed ->
+                        item(key = "__use_typed__") {
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(NovaColors.surfaceContainerHigh)
+                                    .clickable(role = Role.Button) { onPick(typed) }
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                contentAlignment = Alignment.CenterStart,
+                            ) {
+                                Text(
+                                    text = "Use \"$typed\"",
+                                    style = NovaType.bodyMd,
+                                    color = NovaColors.accent,
+                                )
+                            }
+                        }
+                    }
+                    items(picks.matches, key = { it }) { name ->
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 48.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable(role = Role.Button) { onPick(name) }
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            Text(
+                                text = name,
+                                style = NovaType.bodyMd,
+                                color = NovaColors.onSurface,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
 
 @Composable
 private fun RuleCard(content: @Composable ColumnScope.() -> Unit) {

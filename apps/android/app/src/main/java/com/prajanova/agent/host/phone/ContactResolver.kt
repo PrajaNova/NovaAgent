@@ -7,6 +7,7 @@ import android.net.Uri
 import android.provider.ContactsContract
 import android.provider.ContactsContract.CommonDataKinds.Phone
 import androidx.core.content.ContextCompat
+import java.util.Locale
 
 data class ContactOption(val name: String, val number: String, val label: String)
 
@@ -59,6 +60,35 @@ class ContactResolver(context: Context) {
         } catch (_: SecurityException) {
             null
         }
+    }
+
+    /** Every contact's primary display name, sorted, blanks dropped, case-insensitive duplicates removed. Blocking: call on IO. */
+    fun allNames(): List<String> {
+        if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_CONTACTS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return emptyList()
+        }
+        val names = ArrayList<String>()
+        try {
+            ctx.contentResolver.query(
+                ContactsContract.Contacts.CONTENT_URI,
+                arrayOf(ContactsContract.Contacts.DISPLAY_NAME_PRIMARY),
+                null,
+                null,
+                "${ContactsContract.Contacts.DISPLAY_NAME_PRIMARY} COLLATE NOCASE ASC",
+            )?.use { c ->
+                while (c.moveToNext()) {
+                    val name = c.getString(0)?.trim()
+                    if (!name.isNullOrEmpty()) names += name
+                }
+            }
+        } catch (_: SecurityException) {
+            return emptyList()
+        }
+        return names
+            .distinctBy { it.lowercase(Locale.ROOT) }
+            .sortedWith(String.CASE_INSENSITIVE_ORDER)
     }
 
     private fun queryRows(query: String): List<ContactOption> {
