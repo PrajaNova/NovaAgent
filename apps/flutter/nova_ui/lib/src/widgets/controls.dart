@@ -37,7 +37,9 @@ class NovaChip extends StatelessWidget {
         widthFactor: 1,
         child: AnimatedContainer(
           duration: NovaMotion.of(context),
-          constraints: BoxConstraints(minHeight: compact ? 40 : NovaSpace.target),
+          // A finite max width even in a sideways scroll, so the label can
+          // flex and ellipsise ("I work 9 to 6, Monday to Friday").
+          constraints: BoxConstraints(minHeight: compact ? 40 : NovaSpace.target, maxWidth: 360),
           padding: EdgeInsets.symmetric(horizontal: compact ? 14 : 16, vertical: 6),
           decoration: BoxDecoration(
             color: on
@@ -53,7 +55,15 @@ class NovaChip extends StatelessWidget {
               NovaIcon(icon!, size: 18, color: NovaColors.ink2),
               const SizedBox(width: 6),
             ],
-            Text(label, style: on ? NovaText.label : NovaText.labelMedium),
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                softWrap: false,
+                overflow: TextOverflow.ellipsis,
+                style: on ? NovaText.label : NovaText.labelMedium,
+              ),
+            ),
           ]),
         ),
       ),
