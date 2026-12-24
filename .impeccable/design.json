@@ -1,0 +1,273 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-24T07:52:23+00:00",
+  "title": "Design System: NovaAgent",
+  "extensions": {
+    "colorMeta": {
+      "indigo": {
+        "role": "primary",
+        "displayName": "Nova Indigo",
+        "canonical": "#3e63dd",
+        "tonalRamp": [
+          "#1d2e61",
+          "#253c86",
+          "#2f4eb2",
+          "#3e63dd",
+          "#6b88e6",
+          "#9db1ef",
+          "#cdd8f8",
+          "#eef2fe"
+        ]
+      },
+      "ground": {
+        "role": "neutral",
+        "displayName": "Morning Ground",
+        "canonical": "#f3f6ff"
+      },
+      "ink": {
+        "role": "neutral",
+        "displayName": "Night Ink",
+        "canonical": "#0f172a",
+        "tonalRamp": [
+          "#0f172a",
+          "#1e293b",
+          "#334155",
+          "#4a5572",
+          "#6f7b9c",
+          "#9aa3bd",
+          "#c5cde3",
+          "#eef1f8"
+        ]
+      },
+      "muted": {
+        "role": "neutral",
+        "displayName": "Muted",
+        "canonical": "#4a5572"
+      },
+      "faint": {
+        "role": "neutral",
+        "displayName": "Faint",
+        "canonical": "#6f7b9c"
+      },
+      "success": {
+        "role": "status",
+        "displayName": "Done",
+        "canonical": "#18794e"
+      },
+      "warning": {
+        "role": "status",
+        "displayName": "Waiting",
+        "canonical": "#ab6400"
+      },
+      "danger": {
+        "role": "status",
+        "displayName": "Stopped or destructive",
+        "canonical": "#ce2c31"
+      }
+    },
+    "typographyMeta": {
+      "display": {
+        "displayName": "Display",
+        "purpose": "The Home greeting and the Talk transcript. One per screen."
+      },
+      "headline": {
+        "displayName": "Headline",
+        "purpose": "Top-level screen titles."
+      },
+      "title-lg": {
+        "displayName": "Title large",
+        "purpose": "Sheet and dialog titles."
+      },
+      "title": {
+        "displayName": "Title",
+        "purpose": "Card and row titles."
+      },
+      "body-lg": {
+        "displayName": "Body large",
+        "purpose": "The composer and drafts in confirm cards."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Chat messages and descriptions."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "Buttons, chips, nav items."
+      },
+      "caption": {
+        "displayName": "Caption",
+        "purpose": "Row descriptions, step lines, notes."
+      },
+      "overline": {
+        "displayName": "Overline",
+        "purpose": "Footnotes only."
+      },
+      "data": {
+        "displayName": "Data",
+        "purpose": "Times, sizes, file names and reply stats."
+      }
+    },
+    "shadows": [
+      {
+        "name": "glass",
+        "value": "inset 0 1px rgba(255,255,255,0.95), 0 12px 40px rgba(30,58,138,0.14)",
+        "purpose": "Composer, sidebar, sheets, dialogs; with backdrop-filter: blur(24px) saturate(180%)."
+      },
+      {
+        "name": "float",
+        "value": "0 12px 40px rgba(15,23,42,0.18)",
+        "purpose": "Bubble cards and the screen-control bar over other apps, snackbars."
+      },
+      {
+        "name": "knob",
+        "value": "0 1px 3px rgba(15,23,42,0.2)",
+        "purpose": "Switch knobs and the selected segment."
+      }
+    ],
+    "motion": [
+      {
+        "name": "ease-out-state",
+        "value": "200ms cubic-bezier(0.2, 0, 0, 1)",
+        "purpose": "State changes such as switches, selection and sheets."
+      },
+      {
+        "name": "spin",
+        "value": "0.9s linear infinite",
+        "purpose": "Running step spinner; stops with Reduce Motion."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "compact",
+        "value": "860px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Filled button",
+      "kind": "button",
+      "refersTo": "button-filled",
+      "description": "The one primary action on a screen.",
+      "html": "<button class=\"ds-btn ds-btn-filled\">Send once</button>",
+      "css": ".ds-btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:48px;padding:0 20px;border-radius:9999px;border:0;font:600 14px/20px 'Plus Jakarta Sans',system-ui,sans-serif;cursor:pointer;transition:background .2s}.ds-btn:focus-visible{outline:2px solid #3e63dd;outline-offset:2px}.ds-btn-filled{background:#3e63dd;color:#fff}.ds-btn-filled:hover{background:#3358d4}.ds-btn-filled:active{background:#2f4eb2}"
+    },
+    {
+      "name": "Tonal button",
+      "kind": "button",
+      "refersTo": "button-tonal",
+      "description": "The softer second action; always used for Always allow.",
+      "html": "<button class=\"ds-btn ds-btn-tonal\">Always allow texts to Mom</button>",
+      "css": ".ds-btn{display:inline-flex;align-items:center;justify-content:center;min-height:48px;padding:0 20px;border-radius:9999px;border:0;font:600 14px/20px 'Plus Jakarta Sans',system-ui,sans-serif;cursor:pointer}.ds-btn:focus-visible{outline:2px solid #3e63dd;outline-offset:2px}.ds-btn-tonal{background:rgba(62,99,221,.1);color:#3a5bc7}.ds-btn-tonal:hover{background:rgba(62,99,221,.16)}.ds-btn-tonal:active{background:rgba(62,99,221,.22)}"
+    },
+    {
+      "name": "Outlined button",
+      "kind": "button",
+      "refersTo": "button-outlined",
+      "description": "The safe way out: No, Cancel, Keep it.",
+      "html": "<button class=\"ds-btn ds-btn-outlined\">No</button>",
+      "css": ".ds-btn{display:inline-flex;align-items:center;justify-content:center;min-height:48px;padding:0 20px;border-radius:9999px;border:0;font:600 14px/20px 'Plus Jakarta Sans',system-ui,sans-serif;cursor:pointer}.ds-btn:focus-visible{outline:2px solid #3e63dd;outline-offset:2px}.ds-btn-outlined{background:rgba(255,255,255,.8);color:#0f172a;box-shadow:inset 0 0 0 1px rgba(15,23,42,.14)}.ds-btn-outlined:hover{background:#fff}.ds-btn-outlined:active{background:#e8edff}"
+    },
+    {
+      "name": "Danger button",
+      "kind": "button",
+      "refersTo": "button-danger",
+      "description": "Replaces the filled button only when something is deleted.",
+      "html": "<button class=\"ds-btn ds-btn-danger\">Delete</button>",
+      "css": ".ds-btn{display:inline-flex;align-items:center;justify-content:center;min-height:48px;padding:0 20px;border-radius:9999px;border:0;font:600 14px/20px 'Plus Jakarta Sans',system-ui,sans-serif;cursor:pointer}.ds-btn:focus-visible{outline:2px solid #ce2c31;outline-offset:2px}.ds-btn-danger{background:#ce2c31;color:#fff}.ds-btn-danger:hover{background:#b72a2e}.ds-btn-danger:active{background:#9e2428}"
+    },
+    {
+      "name": "Chip",
+      "kind": "chip",
+      "refersTo": "chip",
+      "description": "Suggestions above the composer and filters.",
+      "html": "<button class=\"ds-chip\">What did I miss?</button><button class=\"ds-chip\" aria-pressed=\"true\">All 20</button>",
+      "css": ".ds-chip{display:inline-flex;align-items:center;min-height:48px;padding:0 16px;margin-right:8px;border-radius:9999px;border:1px solid rgba(255,255,255,.8);background:rgba(255,255,255,.55);color:#0f172a;font:500 14px/20px 'Plus Jakarta Sans',system-ui,sans-serif;cursor:pointer}.ds-chip:hover{background:rgba(255,255,255,.8)}.ds-chip:active{background:#fff}.ds-chip:focus-visible{outline:2px solid #3e63dd;outline-offset:2px}.ds-chip[aria-pressed=true]{background:#e8edff;border-color:transparent;font-weight:600}"
+    },
+    {
+      "name": "Text field",
+      "kind": "input",
+      "refersTo": "input",
+      "description": "Label above, hint below; errors say what to do next.",
+      "html": "<label class=\"ds-field\"><span>API key</span><input type=\"password\" placeholder=\"sk-ant-…\"><small>Stays on this device.</small></label>",
+      "css": ".ds-field{display:flex;flex-direction:column;gap:6px;font:600 14px/20px 'Plus Jakarta Sans',system-ui,sans-serif;color:#0f172a}.ds-field input{min-height:48px;padding:0 16px;border-radius:16px;border:1px solid rgba(15,23,42,.14);background:#fff;font:400 16px/24px 'Plus Jakarta Sans',system-ui,sans-serif;color:#0f172a}.ds-field input:hover{border-color:rgba(15,23,42,.28)}.ds-field input:focus-visible{outline:2px solid #3e63dd;outline-offset:2px}.ds-field small{font-weight:400;font-size:13px;line-height:18px;color:#4a5572}"
+    },
+    {
+      "name": "Nav item",
+      "kind": "nav",
+      "refersTo": "nav-item-current",
+      "description": "Sidebar and drawer entries; current item uses Selected.",
+      "html": "<a class=\"ds-nav\" href=\"#\" aria-current=\"page\">Scheduled rules</a><a class=\"ds-nav\" href=\"#\">Memory</a>",
+      "css": ".ds-nav{display:flex;align-items:center;min-height:44px;padding:0 14px;border-radius:9999px;color:#334155;text-decoration:none;font:500 14px/20px 'Plus Jakarta Sans',system-ui,sans-serif}.ds-nav:hover{background:rgba(15,23,42,.05)}.ds-nav:active{background:rgba(15,23,42,.08)}.ds-nav:focus-visible{outline:2px solid #3e63dd;outline-offset:2px}.ds-nav[aria-current=page]{background:#e8edff;color:#0f172a;font-weight:600}"
+    },
+    {
+      "name": "Confirm card",
+      "kind": "card",
+      "refersTo": "card-lite",
+      "description": "Shows exactly what will be sent before an ask-first action runs.",
+      "html": "<section class=\"ds-confirm\"><span class=\"ds-cap\">Text to Mom · SMS</span><p class=\"ds-draft\">Running 10 minutes late</p><div class=\"ds-row\"><button class=\"ds-b ds-o\">No</button><button class=\"ds-b ds-f\">Send once</button></div><button class=\"ds-b ds-t\">Always allow texts to Mom</button></section>",
+      "css": ".ds-confirm{max-width:440px;display:flex;flex-direction:column;gap:12px;padding:16px;border-radius:20px;background:rgba(255,255,255,.55);border:1px solid rgba(255,255,255,.8);font-family:'Plus Jakarta Sans',system-ui,sans-serif;color:#0f172a}.ds-cap{font-size:13px;color:#4a5572}.ds-draft{margin:0;padding:12px 14px;border-radius:12px;background:#fff;font-size:16px;line-height:24px}.ds-row{display:flex;gap:8px}.ds-row .ds-b{flex:1}.ds-b{min-height:48px;padding:0 20px;border-radius:9999px;border:0;font:600 14px/20px inherit;font-family:inherit;cursor:pointer}.ds-b:focus-visible{outline:2px solid #3e63dd;outline-offset:2px}.ds-o{background:rgba(255,255,255,.8);color:#0f172a;box-shadow:inset 0 0 0 1px rgba(15,23,42,.14)}.ds-o:hover{background:#fff}.ds-f{background:#3e63dd;color:#fff}.ds-f:hover{background:#3358d4}.ds-f:active{background:#2f4eb2}.ds-t{background:rgba(62,99,221,.1);color:#3a5bc7}.ds-t:hover{background:rgba(62,99,221,.16)}"
+    },
+    {
+      "name": "Composer",
+      "kind": "custom",
+      "refersTo": "composer",
+      "description": "The glass panel at the bottom of Home and every chat.",
+      "html": "<div class=\"ds-composer\"><input aria-label=\"Message\" placeholder=\"Ask NovaAgent\"><button class=\"ds-talk\" aria-label=\"Talk\"><svg width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\"><path d=\"M2 10v3\"/><path d=\"M6 6v11\"/><path d=\"M10 3v18\"/><path d=\"M14 8v7\"/><path d=\"M18 5v13\"/><path d=\"M22 10v3\"/></svg></button></div>",
+      "css": ".ds-composer{display:flex;align-items:center;gap:8px;max-width:760px;padding:10px 10px 10px 18px;border-radius:28px;background:linear-gradient(135deg,rgba(255,255,255,.62),rgba(255,255,255,.3));border:1px solid rgba(255,255,255,.65);-webkit-backdrop-filter:blur(24px) saturate(180%);backdrop-filter:blur(24px) saturate(180%);box-shadow:inset 0 1px rgba(255,255,255,.95),0 12px 40px rgba(30,58,138,.14)}.ds-composer input{flex:1;min-width:0;border:0;outline:none;background:transparent;font:400 16px/24px 'Plus Jakarta Sans',system-ui,sans-serif;color:#0f172a}.ds-talk{width:48px;height:48px;border-radius:9999px;border:0;background:#3e63dd;color:#fff;display:flex;align-items:center;justify-content:center;cursor:pointer}.ds-talk:hover{background:#3358d4}.ds-talk:active{background:#2f4eb2}.ds-talk:focus-visible{outline:2px solid #3e63dd;outline-offset:2px}"
+    }
+  ],
+  "narrative": {
+    "northStar": "Morning Glass",
+    "overview": "**Creative North Star: \"Morning Glass\"**\n\nNovaAgent should feel like a calm, bright room at the start of the day. Soft daylight colour pools in the corners of every screen (blue, pink, peach, mint), and the few things that float over it, such as the place you type, a sheet or the sidebar, are panes of frosted glass. Everything else sits quietly on the page: plain text for the assistant's replies, light cards for lists, and one indigo for the action that matters.\n\nThe assistant is honest and small. The design never shouts, never celebrates, and never hides what it is doing: steps tick as they run, confirm cards show exactly what will be sent, and lines like \"Runs on this device\" say plainly where data goes. Familiar patterns from Gemini and Claude-style chat apps carry the structure: a big greeting, the composer at the bottom, replies without bubbles. Brand shows through colour, glass and type, not new controls.\n\nRejected: dark themes picked by category, neon or purple gradients, gradient text, glass as decoration on content, emoji or Unicode icons, badges and eyebrows used as ornament, card grids as page structure, mono type as a \"tech\" costume, and anything that looks like the old dark teal Stitch screens.",
+    "keyCharacteristics": [
+      "Light ground with four corner blobs; content reads ink on white glass.",
+      "Glass only on layers that float; lite cards for content in the flow.",
+      "One indigo, kept for the primary action, the current selection, focus and the logo.",
+      "Plus Jakarta Sans everywhere; Geist Mono only for data.",
+      "Pills for everything you press, 48px tall.",
+      "The same screen works at desktop and phone width; the sidebar becomes a drawer under 860px."
+    ],
+    "rules": [
+      {
+        "name": "The One Indigo Rule",
+        "body": "A screen has one filled indigo button. A second action is tonal, outlined or text.",
+        "section": "colors"
+      },
+      {
+        "name": "The Daylight Contrast Rule",
+        "body": "Body text over the ground or glass is Night Ink or Muted (4.5:1 or more). Faint is for 24px text and larger, and nothing important sits on the strongest part of a blob.",
+        "section": "colors"
+      },
+      {
+        "name": "The Glass Floats Rule",
+        "body": "If it scrolls with the content, it is not glass. Glass means \"this sits above the page\".",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "**Do** put the four blobs on every screen's ground (#f3f6ff), sized to the screen.",
+      "**Do** keep glass to the composer, sidebar, sheets, dialogs and bubble cards.",
+      "**Do** make every touch target at least 48px, and keep 8px between neighbours.",
+      "**Do** use one filled indigo (#3e63dd) button per screen or card.",
+      "**Do** show a confirm card with No, once and Always allow for every ask-first action.",
+      "**Do** say plainly where data goes (\"Runs on this device. Nothing leaves it.\") and be honest about waits.",
+      "**Do** label sample content \"Example\" in designs, and leave unknown facts as [PLACEHOLDER].",
+      "**Do** stop spinners and voice bars when Reduce Motion is on; keep state changes to 150–250ms ease-out."
+    ],
+    "donts": [
+      "**Don't** use a dark theme, neon, purple gradients or gradient text.",
+      "**Don't** put glass or blur on content that scrolls with the page, or a card inside a card.",
+      "**Don't** use Geist Mono for anything but data.",
+      "**Don't** set text under 12px, or Faint (#6f7b9c) under 24px.",
+      "**Don't** use emoji or Unicode symbols as icons; use 1.8px line icons.",
+      "**Don't** add eyebrows above headings, decorative badges, one-sided accent borders, or same-size icon card grids as page structure.",
+      "**Don't** show ads, \"Upgrade\" buttons, other companies' logos, or the old name \"Draco\"."
+    ]
+  },
+  "designMdFingerprint": {
+    "algorithm": "sha256",
+    "normalization": "lf-v1",
+    "digest": "ef2a8a899423b2b8044066163cd721a19c00e18cfee6f0ce7878f8bf41fb491a"
+  }
+}
