@@ -1,4 +1,4 @@
-package com.prajanova.agent.ui.settings
+package com.prajanova.agent.settings
 
 import com.prajanova.agent.core.ScheduledTask
 

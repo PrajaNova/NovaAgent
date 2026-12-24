@@ -1,4 +1,4 @@
-package com.prajanova.agent.ui.chat
+package com.prajanova.agent.chat
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -67,6 +67,8 @@ class ChatViewModel(
     private val useDefaultModel: suspend () -> Unit = {},
     private val attachments: Attachments? = null,
     private val chatStore: ChatStore? = null,
+    /** The always-allow label for a call nova-policy lets the user save with ✓✓, else null. */
+    private val alwaysLabelFor: (com.prajanova.agent.core.ToolCall) -> String? = { null },
 ) : ViewModel(), VoiceChatHost {
 
     /** What a turn answers from; kept so a retry reads the same file. */
@@ -103,7 +105,7 @@ class ChatViewModel(
     private val taintedTurns = mutableSetOf<Long>()
     private val statsTurns = mutableMapOf<Long, ReplyStats>()
     private val markdown = ReplyMarkdown(chat, viewModelScope, compute, uptimeMs, parseMarkdown)
-    private val cards = ToolCardQueue(this, chat, toolExecutor, clock, io, uptimeMs, viewModelScope)
+    private val cards = ToolCardQueue(this, chat, toolExecutor, clock, io, uptimeMs, viewModelScope, alwaysLabelFor)
 
     private val _inputResets = MutableStateFlow(0)
 
@@ -197,6 +199,15 @@ class ChatViewModel(
     fun onSubmit() {
         submitHome(local.value.query, fromVoice = false)
     }
+
+    /** Sends [text] as a typed message (the Flutter UI owns its text field) and returns the new turn's ID. */
+    fun submitText(text: String): Long? = submitHome(text, fromVoice = false)
+
+    /** The thread and actionable turn as they are right now, ahead of [state] (which is derived off the main thread). */
+    internal fun liveThread(): Pair<List<ThreadItem>, Long?> = local.value.let { it.thread to it.actionableTurnId }
+
+    /** The chat currently open, as it is right now. */
+    internal fun liveChatId(): String? = local.value.chatId
 
     /** Submits a transcribed voice prompt directly on home and returns its turn ID (or null if blank). */
     override fun submitFromVoice(text: String): Long? = submitHome(text, fromVoice = true)

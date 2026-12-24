@@ -1,4 +1,4 @@
-package com.prajanova.agent.ui.chat
+package com.prajanova.agent.chat
 
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences

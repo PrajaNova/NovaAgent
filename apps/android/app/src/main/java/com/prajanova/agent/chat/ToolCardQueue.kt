@@ -1,4 +1,4 @@
-package com.prajanova.agent.ui.chat
+package com.prajanova.agent.chat
 
 import com.prajanova.agent.core.AgentOutcome
 import com.prajanova.agent.core.CoreHolder
@@ -34,6 +34,7 @@ internal class ToolCardQueue(
     private val io: CoroutineDispatcher,
     private val uptimeMs: () -> Long,
     private val scope: CoroutineScope,
+    private val alwaysLabelFor: (ToolCall) -> String? = { null },
 ) {
     private class PendingTool(
         val call: ToolCall,
@@ -248,7 +249,7 @@ internal class ToolCardQueue(
                 }
             }
             is PreparedStep.ChooseContact -> {
-                showToolCard(turnId, input, AgentCard.ChooseContact(step.call, step.options, input = input))
+                showToolCard(turnId, input, AgentCard.ChooseContact(step.call, step.options, input = input, id = ++cardSeq))
             }
             is PreparedStep.Ready -> {
                 pending.onDescription?.invoke(step.description)
@@ -273,6 +274,8 @@ internal class ToolCardQueue(
                             // Always-confirm and phone-brain-forced (requireConfirm) cards need a tap, never a spoken yes.
                             voiceConfirmable = !cancelPrimary,
                             id = ++cardSeq,
+                            call = pending.call,
+                            alwaysLabel = runCatching { alwaysLabelFor(pending.call) }.getOrNull(),
                         ),
                     )
                 } else if (pending.reply.isCompleted) {
@@ -417,6 +420,7 @@ internal class ToolCardQueue(
                     CoreHolder.policyKey(choose.call.tool, choose.call.args["action"]),
                     source = TurnSource.LOCAL,
                 ),
+                id = ++cardSeq,
             )
         }
         val ready = steps.filterIsInstance<PreparedStep.Ready>()

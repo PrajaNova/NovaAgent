@@ -1,4 +1,4 @@
-package com.prajanova.agent.ui.chat
+package com.prajanova.agent.chat
 
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
@@ -57,7 +57,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import com.prajanova.agent.voice.PERMISSION_ARM_MS
-import com.prajanova.agent.ui.talk.TalkUi
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChatViewModelVoiceTest {
@@ -528,62 +527,6 @@ class ChatViewModelVoiceTest {
         assertTrue(vc.talkMode.value)
         assertEquals(VoicePhase.Listening, vc.phase.value)
         vc.endTalkMode()
-    }
-
-    @Test
-    fun talkUiContentShowsSessionTurnsOrActionablePendingCard() {
-        val oldAnswer = ThreadItem.AgentItem(
-            1L,
-            AgentCard.Answer("Old reply", com.prajanova.agent.core.Source.LOCAL, "old"),
-        )
-        val stateWithOldOnly = HomeUiState(
-            thread = listOf(ThreadItem.UserMsg(1L, "old"), oldAnswer),
-            actionableTurnId = null,
-        )
-        assertEquals(null, TalkUi.latestItem(stateWithOldOnly, baseTurnId = 1L))
-
-        val pendingConfirm = ThreadItem.AgentItem(
-            2L,
-            AgentCard.Confirm(listOf("Delete note"), emptyList(), id = 10L),
-        )
-        val stateWithPending = HomeUiState(
-            thread = listOf(ThreadItem.UserMsg(1L, "old"), oldAnswer, pendingConfirm),
-            actionableTurnId = 2L,
-        )
-        assertEquals(pendingConfirm, TalkUi.latestItem(stateWithPending, baseTurnId = 2L))
-
-        val newAnswer = ThreadItem.AgentItem(
-            3L,
-            AgentCard.Answer("New talk reply", com.prajanova.agent.core.Source.LOCAL, "new"),
-        )
-        val stateWithNew = HomeUiState(
-            thread = listOf(oldAnswer, ThreadItem.UserMsg(3L, "new"), newAnswer),
-            actionableTurnId = 3L,
-        )
-        assertEquals(newAnswer, TalkUi.latestItem(stateWithNew, baseTurnId = 1L))
-        assertEquals("Listening", TalkUi.phaseLabel(VoicePhase.Listening))
-        assertEquals("Thinking", TalkUi.phaseLabel(VoicePhase.Thinking))
-        assertEquals("Speaking", TalkUi.phaseLabel(VoicePhase.Speaking))
-    }
-
-    @Test
-    fun talkUiRestrictsInterruptWhenActionableCardVisible() {
-        val confirmItem = ThreadItem.AgentItem(2L, AgentCard.Confirm(listOf("Send"), emptyList(), id = 1L))
-        val contactItem = ThreadItem.AgentItem(
-            3L,
-            AgentCard.ChooseContact(ToolCall("phone_call", emptyMap()), emptyList()),
-        )
-        val permItem = ThreadItem.AgentItem(4L, AgentCard.NeedsPermission("p", "msg", "in", 1L))
-        val answerItem = ThreadItem.AgentItem(
-            5L,
-            AgentCard.Answer("Hi", Source.LOCAL, "hi"),
-        )
-
-        assertTrue(TalkUi.isActionableCardVisible(HomeUiState(thread = listOf(confirmItem), actionableTurnId = 2L), 1L))
-        assertTrue(TalkUi.isActionableCardVisible(HomeUiState(thread = listOf(contactItem), actionableTurnId = 3L), 1L))
-        assertTrue(TalkUi.isActionableCardVisible(HomeUiState(thread = listOf(permItem), actionableTurnId = 4L), 1L))
-        assertFalse(TalkUi.isActionableCardVisible(HomeUiState(thread = listOf(answerItem), actionableTurnId = 5L), 1L))
-        assertFalse(TalkUi.isActionableCardVisible(HomeUiState(thread = listOf(confirmItem), actionableTurnId = null), 1L))
     }
 
     @Test

@@ -1,4 +1,4 @@
-package com.prajanova.agent.ui.chat
+package com.prajanova.agent.chat
 
 import com.prajanova.agent.voice.PERMISSION_ARM_MS
 import com.prajanova.agent.voice.SpeechTurnEvent

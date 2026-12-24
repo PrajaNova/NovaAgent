@@ -1,4 +1,4 @@
-package com.prajanova.agent.ui.chat
+package com.prajanova.agent.chat
 
 import com.prajanova.agent.core.LauncherSettings
 import com.prajanova.agent.core.Source
@@ -31,6 +31,10 @@ sealed interface AgentCard {
         /** [permissionClockMs] when shown standalone; taps count from [PERMISSION_ARM_MS] later. */
         val shownAtMs: Long = 0L,
         val title: String = "Confirm",
+        /** The tool call this card approves, when it is one call: the UI's verb, target and Always allow come from it. */
+        val call: ToolCall? = null,
+        /** Set only when nova-policy lets this exact call be saved with ✓✓ always allow: the entry's label. */
+        val alwaysLabel: String? = null,
     ) : AgentCard
     data class ChooseContact(
         val call: ToolCall,
@@ -42,6 +46,8 @@ sealed interface AgentCard {
         val shownAtMs: Long = 0L,
         /** Carried to the Confirm card after the pick: an always-tap action stays tap-only. */
         val cancelPrimary: Boolean = false,
+        /** Card number, so a stale tap from the UI can't pick on a newer card. */
+        val id: Long = 0L,
     ) : AgentCard
     data class NeedsPermission(
         val permission: String,

@@ -1,4 +1,4 @@
-package com.prajanova.agent.ui.settings
+package com.prajanova.agent.settings
 
 import com.prajanova.agent.core.ScheduledTask
 import uniffi.nova_ffi.RunRecord
