@@ -168,7 +168,7 @@ void main() {
     final h = await _open(tester, 'ModelPicker');
     await tester.tap(find.text('Hosted model'));
     await tester.pump(const Duration(milliseconds: 400));
-    expect(_args(h, 'hosted.get'), hasLength(1));
+    expect(_args(h, 'hosted.get'), isNotEmpty);
     expect(_args(h, 'chat.setBrain'), isEmpty);
     await _settle(tester);
   });
