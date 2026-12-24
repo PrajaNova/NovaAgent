@@ -181,6 +181,7 @@ class ChatViewModelAgentTest {
         mainDispatcher: kotlinx.coroutines.CoroutineDispatcher = dispatcher,
         computeDispatcher: kotlinx.coroutines.CoroutineDispatcher = mainDispatcher,
         parseMarkdown: (String) -> List<MdBlock> = Markdown::parse,
+        digestFor: (ToolCall) -> List<com.prajanova.agent.host.apptools.notifications.DigestSection> = { emptyList() },
     ): ChatViewModel {
         val vm = ChatViewModel(
             settingsRepository = settings,
@@ -191,6 +192,7 @@ class ChatViewModelAgentTest {
             io = mainDispatcher,
             uptimeMs = { testScheduler.currentTime },
             parseMarkdown = parseMarkdown,
+            digestFor = digestFor,
         )
         runCurrent()
         return vm
@@ -1327,5 +1329,31 @@ class ChatViewModelAgentTest {
         }
         val contacts = ThreadItem.AgentItem(1L, AgentCard.NeedsPermission(Manifest.permission.READ_CONTACTS, "m", "in", 1L))
         assertNotNull(autoPromptKey(contacts))
+    }
+
+    @Test fun digestSurvivesWhenNotificationsToolFinishesOnWorkingCard() = runTest(dispatcher) {
+        val expected = listOf(
+            com.prajanova.agent.host.apptools.notifications.DigestSection(
+                kind = "messages",
+                title = "Messages",
+                items = listOf(
+                    com.prajanova.agent.host.apptools.notifications.DigestItem("Sam", "Still on for 6?", replyTo = "Sam"),
+                ),
+            ),
+        )
+        val script = engine.script("what did I miss")
+        val vm = vm(digestFor = { expected })
+        val turn = send(vm, "what did I miss")
+        assertTrue(vm.cardOf(turn) is AgentCard.Working)
+
+        executor.nextPrepare = { listOf(PreparedStep.Ready("Read notifications") { "1 message from Sam" }) }
+        val reply = CompletableDeferred<ToolResult>()
+        script.send(TurnEvent.ToolRequest(turn, ToolCall("notifications", mapOf("action" to "summary")), reply))
+        runCurrent()
+        assertEquals(ToolResult("1 message from Sam", isError = false), reply.await())
+
+        val card = vm.cardOf(turn) as AgentCard.Stream
+        assertEquals("what did I miss", card.input)
+        assertEquals(expected, card.digest)
     }
 }

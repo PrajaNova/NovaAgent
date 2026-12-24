@@ -2316,6 +2316,37 @@ mod tests {
     }
 
     #[test]
+    fn get_time_includes_zone_when_present() {
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc("get_time", "{}")]),
+            Ok(vec!["It is 18:00 (UTC+08:00).".into()]),
+        ]);
+        let host = FakeHost::new(vec![]);
+        host.set_now("2026-12-24T18:00:00+08:00");
+        let listener = Arc::new(CollectListener::default());
+
+        brain.run_turn(
+            1,
+            "what is the time".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let reqs = llm.requests.lock().unwrap();
+        assert_eq!(reqs.len(), 2);
+        assert_eq!(
+            reqs[1].user,
+            "It is 18:00 on Thursday 24 December 2026 (UTC+08:00)."
+        );
+        assert_eq!(reqs[1].user_tool.as_deref(), Some("get_time"));
+    }
+
+    #[test]
     fn request_user_message_carries_context() {
         let brain = TurnBrain::new();
         let llm = ScriptedLlm::new(vec![
@@ -6161,7 +6192,7 @@ mod tests {
         assert!(line.starts_with(expected_prefix), "{line}");
         assert_eq!(
             line,
-            "turn=5 search_tools=\"screen brightness\" tools=search_tools,get_time callable=phone_settings rule=best_match ranked=phone_settings:4.29,read_screen:2.96,youtube:1.84,files:1.57 ratio=1.45"
+            "turn=5 search_tools=\"screen brightness\" tools=search_tools,get_time callable=phone_settings rule=best_match ranked=phone_settings:4.29,read_screen:2.96,youtube:1.85,files:1.58 ratio=1.45"
         );
     }
 

@@ -2,6 +2,7 @@ package com.prajanova.agent.core
 
 import java.io.File
 import java.time.LocalDateTime
+import java.time.ZoneId
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -89,5 +90,12 @@ class PhoneBrainTest {
         assertEquals(512, ffi.thinkingTokens)
         assertEquals(0.7, ffi.temperature, 0.0)
         assertEquals(8_192, toFfiOptions(saved, maxContextTokens = null).contextTokens)
+    }
+
+    @Test
+    fun formatNowLocalIncludesOffset() {
+        val local = LocalDateTime.of(2026, 12, 24, 18, 0)
+        assertEquals("2026-12-24T18:00:00+08:00", formatNowLocal(local, ZoneId.of("Asia/Singapore")))
+        assertEquals("2026-12-24T18:00:00Z", formatNowLocal(local, ZoneId.of("UTC")))
     }
 }
