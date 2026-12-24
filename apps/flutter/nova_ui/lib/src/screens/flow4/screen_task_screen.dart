@@ -59,6 +59,13 @@ Future<void> _stop(BuildContext context) async {
   if (context.mounted) context.novaGo(NovaRoutes.activity);
 }
 
+Future<void> _resume(BuildContext context, {required bool go}) async {
+  try {
+    await context.host.screenResume(go: go);
+  } catch (_) {}
+  if (!go && context.mounted) context.novaGo(NovaRoutes.activity);
+}
+
 class _Frame extends StatelessWidget {
   const _Frame({required this.child});
   final Widget child;
@@ -254,13 +261,19 @@ class _HandBackCard extends StatelessWidget {
               Text(message, style: NovaText.label.weight(400).copyWith(color: NovaColors.ink2)),
               const SizedBox(height: 12),
               Row(children: [
-                Expanded(child: NovaButton.outlined(label: 'Stop task', expand: true, onPressed: () => _stop(context))),
+                Expanded(
+                  child: NovaButton.outlined(
+                    label: 'Stop task',
+                    expand: true,
+                    onPressed: () => _resume(context, go: false),
+                  ),
+                ),
                 const SizedBox(width: 8),
                 Expanded(
                   child: NovaButton.filled(
                     label: 'Continue',
                     expand: true,
-                    onPressed: () => context.host.screenResume().catchError((Object _) {}),
+                    onPressed: () => _resume(context, go: true),
                   ),
                 ),
               ]),

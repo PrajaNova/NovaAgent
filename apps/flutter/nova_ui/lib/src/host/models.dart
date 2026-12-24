@@ -1217,11 +1217,11 @@ class ScreenState {
   final String? frontLabel;
 
   /// What the running task is doing now ("Picking the 8 pm table…"); null
-  /// when no task runs. `task` is a string today, or (proposed) a map
-  /// `{label, step?, handBack?:{title, message}}`.
+  /// when no task runs. `task` is `{label, step?, app?, goal?, handBack?}`
+  /// (or a plain string from older hosts).
   final String? task;
 
-  /// The step number of the running task (proposed).
+  /// The step number of the running task (from 1; null before the first action).
   final int? step;
 
   /// Set when the task paused for the user (a login, a code, a payment).
@@ -1244,14 +1244,21 @@ class ScreenState {
   }
 }
 
-/// A screen task paused for the user (proposed `task.handBack`).
+/// A screen task paused for the user (`task.handBack`).
 class ScreenHandBack {
-  const ScreenHandBack({required this.title, required this.message});
+  const ScreenHandBack({required this.title, required this.message, this.reason});
+
+  /// "SignIn", "Code" or "Payment" when reported by native.
+  final String? reason;
 
   /// "Your turn: sign in".
   final String title;
 
   /// "This app wants your password. …"
   final String message;
-  factory ScreenHandBack.fromMap(JsonMap m) => ScreenHandBack(title: str(m, 'title'), message: str(m, 'message'));
+  factory ScreenHandBack.fromMap(JsonMap m) => ScreenHandBack(
+        reason: strOrNull(m, 'reason'),
+        title: str(m, 'title'),
+        message: str(m, 'message'),
+      );
 }

@@ -214,9 +214,10 @@ abstract class NovaHost {
   Future<ScreenState> screenState() async => ScreenState.fromMap(await _map('screen.state'));
   Future<void> screenStop() => _void('screen.stop');
 
-  /// Hands the phone back to a paused task after the user did their part
-  /// (proposed `screen.resume`, `{}` -> null).
-  Future<void> screenResume() => _void('screen.resume');
+  /// Answers a paused task's hand-back (`continue`: true = Continue, false =
+  /// Stop task). Returns `{resumed}` or throws `PlatformException("notPaused")`.
+  Future<bool> screenResume({required bool go}) async =>
+      boolean(await _map('screen.resume', {'continue': go}), 'resumed');
 
   // ------------------------------------------------------------ topics
   /// `chat.state`: the first event has full `items`; later events send

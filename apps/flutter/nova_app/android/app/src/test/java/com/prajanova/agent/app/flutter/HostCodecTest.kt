@@ -273,7 +273,20 @@ class HostCodecTest {
             true, true, "com.x", "X",
             com.prajanova.agent.platform.accessibility.ScreenTask.Live(app = "X", goal = "book", step = 2, label = "X: tapped 8 pm"),
         )
-        assertEquals(mapOf("label" to "X: tapped 8 pm", "step" to 2L, "app" to "X", "goal" to "book"), running["task"])
+        assertEquals(mapOf("label" to "X: tapped 8 pm", "step" to 2L, "app" to "X", "goal" to "book", "handBack" to null), running["task"])
+        val paused = PermBridge.encodeScreen(
+            true, true, "com.x", "X",
+            com.prajanova.agent.platform.accessibility.ScreenTask.Live(app = "X", goal = "book", step = 2, label = "X: tapped 8 pm"),
+            handBack = com.prajanova.agent.platform.accessibility.HandBack.SignIn,
+        )
+        assertEquals(
+            mapOf(
+                "reason" to "SignIn",
+                "title" to com.prajanova.agent.platform.accessibility.HandBack.SignIn.title,
+                "message" to com.prajanova.agent.platform.accessibility.HandBack.SignIn.text,
+            ),
+            (paused["task"] as Map<*, *>)["handBack"],
+        )
         val starting = PermBridge.encodeScreen(true, true, null, null, com.prajanova.agent.platform.accessibility.ScreenTask.Live("X", "book", 0, "Looking at X"))
         assertNull((starting["task"] as Map<*, *>)["step"])
         val waiting = PermBridge.encodeScreen(true, true, null, null, com.prajanova.agent.platform.accessibility.ScreenTask.Live("X", "book", 3, "X: typed", waitingForYou = true))

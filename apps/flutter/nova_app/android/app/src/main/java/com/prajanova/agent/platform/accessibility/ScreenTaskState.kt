@@ -78,10 +78,8 @@ object ScreenTaskState : ScreenTaskProgress {
         }
     }
 
-    /** The hand-back card's Continue (true) or Stop task (false). */
-    fun answer(go: Boolean) {
-        pending?.complete(go)
-    }
+    /** The hand-back card's Continue (true) or Stop task (false). Returns true if a paused task was waiting. */
+    fun answer(go: Boolean): Boolean = pending?.complete(go) == true
 
     override fun ended() {
         pending?.complete(false)

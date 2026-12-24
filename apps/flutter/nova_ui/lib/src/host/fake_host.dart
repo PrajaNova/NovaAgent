@@ -958,10 +958,19 @@ class FakeHost extends NovaHost {
         _set('screen.state', {...asMap(_get('screen.state')), 'task': null});
         return null;
       case 'screen.resume':
+        final go = args['continue'];
+        if (go is! bool) throw PlatformException(code: 'badArgs', message: 'Missing continue');
         final st = asMap(_get('screen.state'));
         final task = st['task'];
-        if (task is Map) _set('screen.state', {...st, 'task': {...asMap(task), 'handBack': null}});
-        return null;
+        final tm = task is Map ? asMap(task) : null;
+        if (tm == null || tm['handBack'] == null) {
+          throw PlatformException(code: 'notPaused', message: 'No screen task is paused');
+        }
+        _set('screen.state', {
+          ...st,
+          'task': go ? {...tm, 'handBack': null} : null,
+        });
+        return {'resumed': go};
       default:
         return null;
     }
