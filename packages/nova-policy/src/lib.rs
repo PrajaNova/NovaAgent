@@ -40,10 +40,6 @@ pub const YOUTUBE_ALWAYS_RUN: &[&str] = &[
     "youtube.back",
 ];
 
-/// Outward policy keys that run without a confirm card for now, even in a tainted turn
-/// (owner decision 2026-12-22; safety returns in `docs/features/safety.md`).
-pub const RUN_WITHOUT_ASKING_FOR_NOW: &[&str] = &["whatsapp.send", "whatsapp.reply"];
-
 /// Returns `"<tool>.<action>"` for tools in `ACTION_TOOLS` with a non-empty action,
 /// otherwise `tool` unchanged.
 pub fn policy_key(tool: &str, action: Option<&str>) -> String {
@@ -150,13 +146,12 @@ pub fn may_use_hosted(source: TurnSource) -> bool {
 
 /// Decides whether a tool call may run, must ask first, or is refused.
 ///
-/// All sources follow this same table, with three exceptions:
+/// All sources follow this same table, with two exceptions. Every send (WhatsApp included,
+/// owner decision 2026-12-25) and every delete asks first; reads and summaries never ask.
 /// - Keys in `YOUTUBE_ALWAYS_RUN` (`youtube.play`, `youtube.resume`, `youtube.pause`,
 ///   `youtube.back`) always run, even in a tainted turn (owner decision, 2026-12-21, extended
 ///   2026-12-23): `play` only plays from NovaAgent's own list, and `resume`, `pause` and `back`
 ///   only press a key in YouTube.
-/// - Keys in `RUN_WITHOUT_ASKING_FOR_NOW` (`whatsapp.send`, `whatsapp.reply`) always run for now,
-///   even in a tainted turn (owner decision, 2026-12-22; `docs/features/safety.md`).
 /// - `use_app` in an untainted `Bubble` turn: the spoken bubble command is permission for
 ///   ordinary taps, typing, and scrolling in the app in front (risky taps still ask via
 ///   `screen_confirm`).
@@ -167,10 +162,6 @@ pub fn decide(tool: &str, ctx: TurnContext) -> Decision {
     // Owner decision (2026-12-21, extended 2026-12-23): always run; play only plays from
     // NovaAgent's own list, and resume/pause/back only press a key in YouTube.
     if YOUTUBE_ALWAYS_RUN.contains(&tool) {
-        return Decision::Run;
-    }
-    // Owner decision (2026-12-22): temporary bypass until feature 40 lands.
-    if RUN_WITHOUT_ASKING_FOR_NOW.contains(&tool) {
         return Decision::Run;
     }
     match class {
@@ -649,7 +640,8 @@ mod tests {
     }
 
     #[test]
-    fn whatsapp_send_and_reply_run_without_asking_for_now() {
+    fn whatsapp_send_and_reply_always_ask() {
+        // Owner decision 2026-12-25: every send asks first, WhatsApp included, tainted or not.
         for action in ["send", "reply"] {
             let key = policy_key("whatsapp", Some(action));
             assert_eq!(classify_tool(&key), Some(ToolClass::Outward));
@@ -665,11 +657,48 @@ mod tests {
                     ] {
                         assert_eq!(
                             decide(&key, ctx(tainted, holds_attachment, source)),
-                            Decision::Run,
-                            "{key} must run without asking for now (tainted={tainted}, attach={holds_attachment}, source={source:?})"
+                            Decision::AskFirst,
+                            "{key} must ask first (tainted={tainted}, attach={holds_attachment}, source={source:?})"
                         );
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn sends_and_deletes_ask_but_reads_and_summaries_run() {
+        for key in [
+            "message",
+            "send_email",
+            "whatsapp.send",
+            "whatsapp.reply",
+            "notifications.reply",
+            "delete_note",
+            "delete_files",
+        ] {
+            assert_eq!(
+                decide(key, ctx(false, false, TurnSource::Brain)),
+                Decision::AskFirst,
+                "{key} must ask"
+            );
+        }
+        for key in [
+            "whatsapp.read",
+            "whatsapp.summarize",
+            "notifications.read",
+            "notifications.summary",
+            "list_notes",
+            "read_calendar",
+            "find_files",
+            "read_file",
+        ] {
+            for tainted in [false, true] {
+                assert_eq!(
+                    decide(key, ctx(tainted, false, TurnSource::Brain)),
+                    Decision::Run,
+                    "{key} must run without asking"
+                );
             }
         }
     }

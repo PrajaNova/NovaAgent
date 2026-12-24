@@ -327,6 +327,10 @@ impl TokenSink for TeeSink {
     fn on_stats(&self, stats: nova_types::GenStats) {
         self.inner.on_stats(stats);
     }
+
+    fn wants_stop(&self) -> bool {
+        self.inner.wants_stop()
+    }
 }
 
 pub(crate) struct TracingLlm<'a> {

@@ -40,6 +40,9 @@ pub const TOO_MANY_STEPS: &str = "That needs more steps than I can take. Try a s
 pub const MAX_TOOL_ROUNDS: usize = 3;
 pub const MAX_SKILL_ROUNDS: usize = 6;
 pub const MAX_SKILL_READS: usize = 2;
+/// `search_tools` calls a turn may make before they count against the round limit, so a
+/// request with several actions can look up each tool and still take MAX_TOOL_ROUNDS actions.
+pub const MAX_FREE_SEARCHES: usize = 3;
 pub const MAX_RESULT_CHARS: usize = 600;
 pub const MAX_READ_CHARS: usize = 2_000;
 pub(super) const SMALL_CONTEXT: i32 = 2_048;
@@ -208,6 +211,9 @@ pub(super) struct TurnState {
     pub(super) fallback_text: Option<String>,
     pub(super) active_skills: Vec<Skill>,
     pub(super) skill_reads: usize,
+    pub(super) searches: usize,
+    /// A read result (notifications, WhatsApp, found files) was shown word for word this turn.
+    pub(super) result_shown: bool,
     /// Repeated identical calls skipped this turn; the first one gives its round back.
     pub(super) repeats: usize,
     pub(super) offered: Vec<ToolSpec>,
@@ -314,6 +320,8 @@ mod tests {
         ready: AtomicBool,
         cancelled: AtomicBool,
         cancel_after_chunks: Option<usize>,
+        /// Chunks left unsent because the sink asked to stop (as the real runtime does).
+        unsent: std::sync::atomic::AtomicUsize,
     }
 
     impl ScriptedLlm {
@@ -326,6 +334,7 @@ mod tests {
                 ready: AtomicBool::new(true),
                 cancelled: AtomicBool::new(false),
                 cancel_after_chunks: None,
+                unsent: std::sync::atomic::AtomicUsize::new(0),
             }
         }
 
@@ -357,8 +366,13 @@ mod tests {
             let stats = self.round_stats.lock().unwrap().pop_front().flatten();
             match next {
                 Ok(chunks) => {
+                    let n = chunks.len();
                     for (i, ch) in chunks.into_iter().enumerate() {
                         if self.cancelled.load(Ordering::Acquire) {
+                            break;
+                        }
+                        if sink.wants_stop() {
+                            self.unsent.store(n - i, Ordering::Release);
                             break;
                         }
                         sink.on_chunk(ch);
@@ -877,6 +891,70 @@ mod tests {
     }
 
     #[test]
+    fn searches_between_actions_do_not_use_up_rounds() {
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc("search_tools", r#"{"query":"battery"}"#)]),
+            Ok(vec![tc("phone_settings", r#"{"action":"info"}"#)]),
+            Ok(vec![tc("search_tools", r#"{"query":"flashlight"}"#)]),
+            Ok(vec![tc("phone_settings", r#"{"action":"flashlight_on"}"#)]),
+            Ok(vec![tc("search_tools", r#"{"query":"brightness"}"#)]),
+            Ok(vec![tc(
+                "phone_settings",
+                r#"{"action":"brightness_down"}"#,
+            )]),
+            Ok(vec!["All done.".into()]),
+        ]);
+        let host = FakeHost::new(vec![]);
+        let listener = Arc::new(CollectListener::default());
+        brain.run_turn(
+            1,
+            "battery, torch on, dim the screen".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        assert_eq!(host.step_calls.lock().unwrap().len(), MAX_TOOL_ROUNDS);
+        let events = listener.events.lock().unwrap();
+        assert_eq!(text_of(&events), "All done.");
+    }
+
+    #[test]
+    fn endless_searching_still_stops() {
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(
+            (0..20)
+                .map(|i| {
+                    Ok(vec![tc(
+                        "search_tools",
+                        &format!(r#"{{"query":"thing {i}"}}"#),
+                    )])
+                })
+                .collect(),
+        );
+        let host = FakeHost::new(vec![]);
+        let listener = Arc::new(CollectListener::default());
+        brain.run_turn(
+            1,
+            "loop".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        assert!(llm.requests.lock().unwrap().len() <= MAX_FREE_SEARCHES + MAX_TOOL_ROUNDS + 1);
+        let events = listener.events.lock().unwrap();
+        assert_eq!(text_of(&events), TOO_MANY_STEPS);
+    }
+
+    #[test]
     fn final_whatsapp_result_on_last_round_has_no_step_limit_text() {
         let brain = TurnBrain::new();
         let messages =
@@ -912,7 +990,7 @@ mod tests {
             Arc::new(AtomicBool::new(false)),
         );
 
-        assert_eq!(llm.requests.lock().unwrap().len(), 4);
+        assert_eq!(llm.requests.lock().unwrap().len(), 5);
         assert_eq!(host.step_calls.lock().unwrap().len(), 2);
         let events = listener.events.lock().unwrap();
         let text = text_of(&events);
@@ -3404,6 +3482,8 @@ mod tests {
             fallback_text: None,
             active_skills: Vec::new(),
             skill_reads: 0,
+            searches: 0,
+            result_shown: false,
             repeats: 0,
             offered: vec![search_spec],
             callable: Vec::new(),
@@ -3912,8 +3992,88 @@ mod tests {
             );
             assert_eq!(events.last(), Some(&TurnEvent::Done));
             assert_eq!(text_of(&events), text, "{action} error={is_error}");
-            assert_eq!(model_calls, 1, "{action}: no second model call");
+            assert_eq!(model_calls, 2, "{action}: one more look, cut at its text");
         }
+    }
+
+    #[test]
+    fn read_then_whatsapp_reply_asks_first() {
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc("notifications", r#"{"action":"read"}"#)]),
+            Ok(vec![tc(
+                "whatsapp",
+                r#"{"action":"reply","contact":"Rahul","text":"I'll be there at 8"}"#,
+            )]),
+            Ok(vec!["Replied to Rahul.".into()]),
+        ]);
+        let host = FakeHost::new(vec![
+            ToolResult {
+                text: "#1 WhatsApp · Rahul: are you coming tonight?".into(),
+                ..Default::default()
+            },
+            ToolResult {
+                text: "Replied to Rahul.".into(),
+                ..Default::default()
+            },
+        ]);
+        let listener = Arc::new(CollectListener::default());
+        brain.run_turn(
+            1,
+            "Read my notifications and reply to Rahul on WhatsApp that I'll be there at 8".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+        let steps = host.step_calls.lock().unwrap();
+        assert_eq!(steps.len(), 2);
+        assert_eq!(steps[0].0.tool, "notifications");
+        assert!(!steps[0].1, "reading runs without asking");
+        assert_eq!(steps[1].0.tool, "whatsapp");
+        assert!(steps[1].1, "a send after reading asks first");
+        let events = listener.events.lock().unwrap();
+        let text = text_of(&events);
+        assert!(text.starts_with("#1 WhatsApp · Rahul"), "{text}");
+        assert!(text.contains("Replied to Rahul."), "{text}");
+    }
+
+    #[test]
+    fn text_after_shown_result_is_stopped_and_hidden() {
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc("notifications", r#"{"action":"read"}"#)]),
+            Ok(vec![
+                "You have a message".into(),
+                " from Mom asking".into(),
+                " about lunch.".into(),
+            ]),
+        ]);
+        let host = FakeHost::new(vec![ToolResult {
+            text: "#1 WhatsApp · Mom: lunch?".into(),
+            ..Default::default()
+        }]);
+        let listener = Arc::new(CollectListener::default());
+        brain.run_turn(
+            1,
+            "read my notifications".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+        let events = listener.events.lock().unwrap();
+        assert_eq!(text_of(&events), "#1 WhatsApp · Mom: lunch?");
+        assert_eq!(events.last(), Some(&TurnEvent::Done));
+        assert_eq!(
+            llm.unsent.load(Ordering::Acquire),
+            2,
+            "generation stops at the first text"
+        );
     }
 
     #[test]
@@ -4933,8 +5093,8 @@ mod tests {
         let reqs = llm_b.requests.lock().unwrap();
         assert_eq!(
             reqs.len(),
-            3,
-            "refusal -> retry(search) -> whatsapp read -> done"
+            4,
+            "refusal -> retry(search) -> whatsapp read -> one more look, cut at its text"
         );
         assert_eq!(reqs[1].user, refusal_retry_hint("what did he say"));
         assert!(
@@ -5204,7 +5364,7 @@ mod tests {
         let reqs = llm_b.requests.lock().unwrap();
         assert_eq!(
             reqs.len(),
-            4,
+            5,
             "plain summary -> retry -> search -> clean summarize"
         );
         assert_eq!(reqs[1].user, refusal_retry_hint("summarize that chat"));
@@ -5252,7 +5412,7 @@ mod tests {
         );
 
         let reqs = llm.requests.lock().unwrap();
-        assert_eq!(reqs.len(), 1);
+        assert_eq!(reqs.len(), 2);
         let events = listener.events.lock().unwrap();
         assert_eq!(text_of(&events), "Sent to Test Friend: \"hi\".");
         assert_eq!(events.last(), Some(&TurnEvent::Done));
@@ -5323,7 +5483,7 @@ mod tests {
         );
 
         let reqs = llm.requests.lock().unwrap();
-        assert_eq!(reqs.len(), 1);
+        assert_eq!(reqs.len(), 2);
         let events = listener.events.lock().unwrap();
         assert_eq!(text_of(&events), result);
         assert!(events.contains(&TurnEvent::ReplyTainted));
@@ -5360,7 +5520,7 @@ mod tests {
         );
 
         let reqs = llm.requests.lock().unwrap();
-        assert_eq!(reqs.len(), 2);
+        assert_eq!(reqs.len(), 3);
         let clean = &reqs[1];
         assert!(clean.tools.is_empty(), "summarize call must have no tools");
         assert!(

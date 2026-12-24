@@ -258,6 +258,35 @@ impl Backend for RealBackend {
                 });
             }
 
+            // Experiment hook: NOVA_LORA_PATH applies a LoRA adapter (GGUF) on top of the base.
+            // A LoRA changes the KV cache, so the disk cache is off while one is active.
+            let lora_active = match std::env::var("NOVA_LORA_PATH") {
+                Ok(lp) if !lp.is_empty() => {
+                    let c_lora = CString::new(lp.clone()).map_err(|_| LlmError::LoadFailed {
+                        message: format!("{lp}: LoRA path contains a NUL byte"),
+                    })?;
+                    let adapter = ffi::llama_adapter_lora_init(model, c_lora.as_ptr());
+                    if adapter.is_null() {
+                        ffi::llama_free(ctx);
+                        ffi::llama_model_free(model);
+                        return Err(LlmError::LoadFailed {
+                            message: format!("{lp}: failed to load LoRA adapter"),
+                        });
+                    }
+                    let mut adapters = [adapter];
+                    let mut scales = [1.0f32];
+                    ffi::llama_set_adapters_lora(
+                        ctx,
+                        adapters.as_mut_ptr(),
+                        1,
+                        scales.as_mut_ptr(),
+                    );
+                    log::info(&format!("lora applied path={lp}"));
+                    true
+                }
+                _ => false,
+            };
+
             let chat = match NativeChat::new(model) {
                 Ok(chat) => chat,
                 Err(err) => {
@@ -292,7 +321,7 @@ impl Backend for RealBackend {
             self.pos = 0;
             self.live.clear();
             self.cache.clear();
-            self.disk_cache_path = Some(disk_cache::cache_path(Path::new(path)));
+            self.disk_cache_path = (!lora_active).then(|| disk_cache::cache_path(Path::new(path)));
             self.disk_cache_key = disk_cache::make_key(
                 Path::new(path),
                 ctx_size,
