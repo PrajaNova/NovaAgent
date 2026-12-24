@@ -15,6 +15,7 @@ List<NovaRoute> flow6Routes() => [
     name: 'SearchChats',
     title: 'Search chats',
     flow: 6,
+    nav: NovaDestination.searchChats,
     preview: (h) => searchPreviewQuery[h] = 'timer',
     note: 'chat.search (debounced; optional `snippet` per item) and chat.open.',
     builder: (_) => const SearchChatsScreen(),

@@ -3,10 +3,11 @@ import 'package:flutter/widgets.dart';
 import '../icons/logo.dart';
 import '../icons/nova_icons.dart';
 import '../theme/tokens.dart';
+import 'buttons.dart';
 import 'pressable.dart';
 
 /// Places the sidebar and drawer lead to.
-enum NovaDestination { newChat, talk, scheduled, memory, activity, settings }
+enum NovaDestination { newChat, talk, scheduled, memory, activity, searchChats, settings }
 
 /// A recent chat in the nav.
 @immutable
@@ -17,7 +18,9 @@ class NavChat {
 
 /// The sidebar (desktop) and drawer (phone) content: wordmark, New chat
 /// (filled), Talk, Scheduled rules, Memory, Activity, Recent chats, Settings.
-/// The current item uses Selected and is announced as selected.
+/// The current item uses Selected and is announced as selected. Search
+/// chats is a search icon at the end of the Recent heading: it belongs to
+/// the chats, and the canvas nav list stays as drawn.
 class NavPanel extends StatelessWidget {
   const NavPanel({
     super.key,
@@ -60,11 +63,22 @@ class NavPanel extends StatelessWidget {
         const SizedBox(height: 2),
         _item(NovaDestination.activity, 'Activity', NovaIcons.activity),
         Padding(
-          padding: const EdgeInsets.fromLTRB(14, 22, 14, 6),
-          child: Semantics(
-            header: true,
-            child: Text('Recent', style: NovaText.caption.weight(500).copyWith(color: NovaColors.muted)),
-          ),
+          padding: const EdgeInsets.fromLTRB(14, 10, 0, 0),
+          child: Row(children: [
+            Expanded(
+              child: Semantics(
+                header: true,
+                child: Text('Recent', style: NovaText.caption.weight(500).copyWith(color: NovaColors.muted)),
+              ),
+            ),
+            NovaIconButton(
+              icon: NovaIcons.search,
+              semanticLabel: 'Search chats',
+              iconSize: 18,
+              color: current == NovaDestination.searchChats ? NovaColors.indigo : NovaColors.muted,
+              onPressed: () => onSelect(NovaDestination.searchChats),
+            ),
+          ]),
         ),
         Expanded(
           child: ListView.separated(
