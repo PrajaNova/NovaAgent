@@ -303,8 +303,11 @@ impl TasksStore {
 
     pub fn delete(&self, id: i64) -> Result<u64, StoreError> {
         let conn = self.lock()?;
-        conn.execute("DELETE FROM rule_runs WHERE task_id = ?1", params![id])?;
-        let changed = conn.execute("DELETE FROM tasks WHERE id = ?1", params![id])?;
+        // One transaction, so a failure can't leave a rule without its history or a history without its rule.
+        let tx = conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM rule_runs WHERE task_id = ?1", params![id])?;
+        let changed = tx.execute("DELETE FROM tasks WHERE id = ?1", params![id])?;
+        tx.commit()?;
         Ok(changed as u64)
     }
 
