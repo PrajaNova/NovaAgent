@@ -9,11 +9,10 @@ build/
 *.apk
 .kotlin/
 __pycache__/
-apps/android/app/libs/*.aar
-apps/android/app/src/main/jniLibs/**/*.so
-/apps/android/app/build/generated/uniffi/
+apps/flutter/nova_app/android/app/libs/*.aar
+apps/flutter/nova_app/android/app/src/main/jniLibs/**/*.so
 /designs/
-/apps/android/app/reports/
+/apps/flutter/nova_app/android/app/reports/
 .avm.json
 .avm.json.lock
 

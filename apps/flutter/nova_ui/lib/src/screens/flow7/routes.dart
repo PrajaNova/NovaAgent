@@ -4,8 +4,13 @@
 // flow here; boards that are states of one real screen share `screen` and
 // the same widget, with `preview` putting the FakeHost into that state.
 import '../../app/route.dart';
-import '../placeholder.dart';
+import 'always_allowed_screen.dart';
+import 'phone_controls_screen.dart';
+import 'settings_screen.dart';
+import 'skills_screen.dart';
+import 'voice_settings_screen.dart';
 import '../../widgets/nav_panel.dart';
+import 'routes_models.dart';
 
 List<NovaRoute> flow7Routes() => [
       NovaRoute(
@@ -13,62 +18,35 @@ List<NovaRoute> flow7Routes() => [
         title: 'Settings',
         flow: 7,
         nav: NovaDestination.settings,
-        builder: (_) => const PlaceholderScreen(title: 'Settings', flow: 7, note: 'Desktop: 200px section list + detail pane, 40px apart.'),
-      ),
-      NovaRoute(
-        name: 'ModelSettings',
-        title: 'Models (search)',
-        flow: 7,
-        nav: NovaDestination.settings,
-        builder: (_) => const PlaceholderScreen(title: 'Models (search)', flow: 7, note: 'models.rows, hf.state, hf.search. Warn that on some phones the GPU gives worse answers.'),
-      ),
-      NovaRoute(
-        name: 'ModelDetail',
-        title: 'Model details',
-        flow: 7,
-        nav: NovaDestination.settings,
-        builder: (_) => const PlaceholderScreen(title: 'Model details', flow: 7, note: 'models.options.get/set, models.memoryCheck.'),
-      ),
-      NovaRoute(
-        name: 'AddModelLink',
-        title: 'Add a model by link',
-        flow: 7,
-        nav: NovaDestination.settings,
-        builder: (_) => const PlaceholderScreen(title: 'Add a model by link', flow: 7, note: 'models.add -> {added} or {invalid}.'),
-      ),
-      NovaRoute(
-        name: 'HostedModel',
-        title: 'Hosted model',
-        flow: 7,
-        nav: NovaDestination.settings,
-        builder: (_) => const PlaceholderScreen(title: 'Hosted model', flow: 7, note: 'hosted.get/save/remove. The key goes to native only.'),
+        builder: (_) => const SettingsScreen(),
       ),
       NovaRoute(
         name: 'VoiceSettings',
         title: 'Voice settings',
         flow: 7,
         nav: NovaDestination.settings,
-        builder: (_) => const PlaceholderScreen(title: 'Voice settings', flow: 7, note: 'settings.set voice*; voice.voices; voice.previewVoice.'),
+        builder: (_) => const VoiceSettingsScreen(),
       ),
       NovaRoute(
         name: 'AlwaysAllowed',
         title: 'Always allowed',
         flow: 7,
         nav: NovaDestination.settings,
-        builder: (_) => const PlaceholderScreen(title: 'Always allowed', flow: 7, note: 'allowList.list / allowList.remove.'),
+        builder: (_) => const AlwaysAllowedScreen(),
       ),
       NovaRoute(
         name: 'PhoneControls',
         title: 'Phone controls',
         flow: 7,
         nav: NovaDestination.settings,
-        builder: (_) => const PlaceholderScreen(title: 'Phone controls', flow: 7, note: 'perm.status topic, perm.request, perm.openSettings. Android only.'),
+        builder: (_) => const PhoneControlsScreen(),
       ),
       NovaRoute(
         name: 'Skills',
         title: 'Skills',
         flow: 7,
         nav: NovaDestination.settings,
-        builder: (_) => const PlaceholderScreen(title: 'Skills', flow: 7, note: 'skills.list.'),
+        builder: (_) => const SkillsScreen(),
       ),
+      ...flow7ModelRoutes(),
     ];

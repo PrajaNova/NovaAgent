@@ -15,11 +15,11 @@ fi
 cargo ndk \
     -t arm64-v8a \
     -P "${ANDROID_API_LEVEL:-28}" \
-    -o apps/android/app/src/main/jniLibs \
+    -o apps/flutter/nova_app/android/app/src/main/jniLibs \
     build --release -p nova-ffi --features runtime-llamacpp
 
 ADRENO_SO="$(ls -t target/aarch64-linux-android/release/build/runtime-llamacpp/*/out/libadreno-opencl-kernels.so target/aarch64-linux-android/release/build/runtime-llamacpp-*/out/libadreno-opencl-kernels.so 2>/dev/null | head -n 1 || true)"
 if [[ -n "$ADRENO_SO" && -f "$ADRENO_SO" ]]; then
-    mkdir -p apps/android/app/src/main/jniLibs/arm64-v8a
-    cp "$ADRENO_SO" apps/android/app/src/main/jniLibs/arm64-v8a/libadreno-opencl-kernels.so
+    mkdir -p apps/flutter/nova_app/android/app/src/main/jniLibs/arm64-v8a
+    cp "$ADRENO_SO" apps/flutter/nova_app/android/app/src/main/jniLibs/arm64-v8a/libadreno-opencl-kernels.so
 fi
