@@ -183,6 +183,8 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
 
     implementation(libs.kotlinx.serialization.json)
+    // The Flutter UI module (owner-approved, 2026-12-24).
+    implementation(project(":flutter"))
     implementation(libs.shizuku.api)
     implementation(libs.shizuku.provider)
     // BouncyCastle is only for encrypted PDFs (~8 MB); without it those fail and read_file says it can't read them.

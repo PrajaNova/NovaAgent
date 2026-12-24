@@ -1,0 +1,142 @@
+package com.prajanova.agent.app.flutter
+
+import android.Manifest
+import com.prajanova.agent.app.AppGraph
+import com.prajanova.agent.chat.openManageAllFiles
+import com.prajanova.agent.platform.accessibility.NovaAccessibilityService
+import com.prajanova.agent.settings.PhoneControlsStatus
+import com.prajanova.agent.settings.hasPermission
+import com.prajanova.agent.settings.isAccessibilityServiceEnabled
+import com.prajanova.agent.settings.openAccessibilitySettings
+import com.prajanova.agent.settings.openAppDetailsSettings
+import com.prajanova.agent.settings.openAppNotificationSettings
+import com.prajanova.agent.settings.openDndAccessSettings
+import com.prajanova.agent.settings.openNotificationListenerSettings
+import com.prajanova.agent.settings.openWriteSettings
+import com.prajanova.agent.settings.readPhoneControlsStatus
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+
+/** `perm.*` (Phone controls) and `screen.*` (screen control through the accessibility service). */
+internal class PermBridge(private val env: HostEnv) : HostBridge {
+
+    override val methods: Map<String, HostMethod> = mapOf(
+        "perm.status" to { _ -> status() },
+        "perm.request" to { a -> request(a.str("permission")) },
+        "perm.openSettings" to { a ->
+            val ctx = env.activity?.activity ?: env.app
+            when (a.str("page")) {
+                "accessibility" -> openAccessibilitySettings(ctx)
+                "notificationListener" -> openNotificationListenerSettings(ctx)
+                "allFiles" -> openManageAllFiles(ctx)
+                "writeSettings" -> openWriteSettings(ctx)
+                "dnd" -> openDndAccessSettings(ctx)
+                "appNotifications" -> openAppNotificationSettings(ctx)
+                "appDetails" -> openAppDetailsSettings(ctx)
+                else -> throw HostException("badArgs", "Unknown page")
+            }
+            null
+        },
+        "screen.state" to { _ -> screenState() },
+        // A screen task runs inside a chat turn: stopping the running turns stops it.
+        "screen.stop" to { _ -> AppGraph.chatViewModel.supersedeInFlight(); null },
+    )
+
+    override val topics: Map<String, HostTopic> = mapOf(
+        // Re-read on every resume: the user may have changed access in Settings.
+        "perm.status" to { _ -> env.resumes.map { status() }.distinctUntilChanged() },
+        // The accessibility bridge has no Flow: polled once a second while watched.
+        "screen.state" to { _ ->
+            flow {
+                while (true) {
+                    emit(screenState())
+                    delay(SCREEN_POLL_MS)
+                }
+            }.distinctUntilChanged()
+        },
+    )
+
+    private fun status(): HostMap = encodeStatus(readPhoneControlsStatus(env.app), shizukuReady())
+
+    /** null when Shizuku isn't installed or running, else whether NovaAgent may use it. */
+    private fun shizukuReady(): Boolean? = when (runCatching { AppGraph.shizuku.state() }.getOrNull()) {
+        com.prajanova.agent.host.phone.ShizukuState.READY -> true
+        com.prajanova.agent.host.phone.ShizukuState.NOT_GRANTED -> false
+        else -> null
+    }
+
+    /**
+     * The Phone controls row tap: a runtime dialog when it can still show, else the app's Settings page (the dialog
+     * was refused for good). A granted POST_NOTIFICATIONS goes on to notification access, as before.
+     */
+    private suspend fun request(permission: String): HostMap {
+        val ctx = env.activity?.activity ?: env.app
+        when (permission) {
+            "files", Manifest.permission.MANAGE_EXTERNAL_STORAGE -> {
+                openManageAllFiles(ctx)
+                return mapOf("granted" to false, "openedSettings" to true)
+            }
+            "screenControl" -> {
+                openAccessibilitySettings(ctx)
+                return mapOf("granted" to false, "openedSettings" to true)
+            }
+            "readNotifications" -> {
+                openNotificationListenerSettings(ctx)
+                return mapOf("granted" to false, "openedSettings" to true)
+            }
+        }
+        val runtime = RUNTIME[permission] ?: permission
+        if (hasPermission(env.app, runtime)) {
+            openAppDetailsSettings(ctx)
+            return mapOf("granted" to true, "openedSettings" to true)
+        }
+        val activity = env.requireActivity()
+        val wasRationale = activity.shouldShowRationale(runtime)
+        val granted = activity.requestPermission(runtime)
+        if (granted) {
+            val opened = runtime == Manifest.permission.POST_NOTIFICATIONS && !readPhoneControlsStatus(env.app).readNotifications
+            if (opened) openNotificationListenerSettings(ctx)
+            return mapOf("granted" to true, "openedSettings" to opened)
+        }
+        if (!wasRationale && !activity.shouldShowRationale(runtime)) {
+            if (runtime == Manifest.permission.POST_NOTIFICATIONS) openAppNotificationSettings(ctx) else openAppDetailsSettings(ctx)
+            return mapOf("granted" to false, "openedSettings" to true)
+        }
+        return mapOf("granted" to false, "openedSettings" to false)
+    }
+
+    private fun screenState(): HostMap {
+        val bridge = NovaAccessibilityService.Bridge
+        return mapOf(
+            "enabled" to isAccessibilityServiceEnabled(env.app),
+            "connected" to bridge.enabled(),
+            "frontPackage" to runCatching { bridge.frontPackage() }.getOrNull(),
+            "task" to null,
+        )
+    }
+
+    companion object {
+        private const val SCREEN_POLL_MS = 1_000L
+
+        /** perm.request names (the perm.status keys) to Android permissions. */
+        private val RUNTIME = mapOf(
+            "contacts" to Manifest.permission.READ_CONTACTS,
+            "calendar" to Manifest.permission.READ_CALENDAR,
+            "microphone" to Manifest.permission.RECORD_AUDIO,
+            "showNotifications" to Manifest.permission.POST_NOTIFICATIONS,
+        )
+
+        fun encodeStatus(s: PhoneControlsStatus, shizuku: Boolean?): HostMap = mapOf(
+            "contacts" to s.contacts,
+            "calendar" to s.calendar,
+            "microphone" to s.microphone,
+            "files" to s.files,
+            "showNotifications" to s.showNotifications,
+            "readNotifications" to s.readNotifications,
+            "screenControl" to s.screenControl,
+            "shizuku" to shizuku,
+        )
+    }
+}

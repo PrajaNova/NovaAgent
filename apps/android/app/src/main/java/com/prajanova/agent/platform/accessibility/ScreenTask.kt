@@ -49,17 +49,23 @@ class ScreenTask(
     @Volatile var lastOk: Boolean = false
         private set
 
-    /** [app] is already opening (or already in front). [approve] shows a tap-only card in NovaAgent. Returns the reply for the user. */
+    /**
+     * [app] is already opening (or already in front). [approve] shows a tap-only card in NovaAgent. [allowed] is asked
+     * first with the app's label and the button's words: true (a saved ✓✓ always allow, untainted turn) taps
+     * without the card. [approveTap] shows the card with the same app and button (for ✓✓). Returns the reply for the user.
+     */
     suspend fun run(
         app: String,
         goal: String,
         status: suspend (String) -> Unit,
         approve: suspend (String) -> Boolean,
+        allowed: suspend (app: String, button: String) -> Boolean = { _, _ -> false },
+        approveTap: suspend (card: String, app: String, button: String) -> Boolean = { card, _, _ -> approve(card) },
     ): String {
         lastOk = false
         val target = findApp(app, apps()) ?: return "No app called $app"
         val inPlace = screen.frontPackage() == target.packageName
-        return run(target, goal, status, approve, inPlace = inPlace)
+        return run(target, goal, status, approve, inPlace = inPlace, allowed = allowed, approveTap = approveTap)
     }
 
     /** Runs in [target], either freshly opened (`inPlace = false`) or already in front (`inPlace = true`). */
@@ -69,11 +75,13 @@ class ScreenTask(
         status: suspend (String) -> Unit,
         approve: suspend (String) -> Boolean,
         inPlace: Boolean = true,
+        allowed: suspend (app: String, button: String) -> Boolean = { _, _ -> false },
+        approveTap: suspend (card: String, app: String, button: String) -> Boolean = { card, _, _ -> approve(card) },
     ): String {
         lastOk = false
         val done = ArrayList<String>()
         val result = try {
-            steps(target, goal, done, status, approve, inPlace)
+            steps(target, goal, done, status, inPlace, allowed, approveTap)
         } catch (e: LlmError) {
             trace("task error=${e.message}")
             val msg = when (e) {
@@ -99,8 +107,9 @@ class ScreenTask(
         goal: String,
         done: MutableList<String>,
         status: suspend (String) -> Unit,
-        approve: suspend (String) -> Boolean,
         inPlace: Boolean,
+        allowed: suspend (app: String, button: String) -> Boolean,
+        approveTap: suspend (card: String, app: String, button: String) -> Boolean,
     ): End {
         var reading = if (inPlace) screen.read(MAX_LINES) else waitFor(target)
         var note = if (inPlace) "${target.label} is open." else "${target.label} was just opened."
@@ -162,11 +171,14 @@ class ScreenTask(
             when (call.tool) {
                 "screen_tap" -> {
                     what = "tapped ${line?.let(::nameOf)}"
-                    if (line != null && needsApproval(line)) {
+                    // A nameless button is never always-allowed: there is nothing to save it by.
+                    if (line != null && needsApproval(line) &&
+                        !(line.name.isNotEmpty() && allowed(target.label, line.name.take(ScreenReader.MAX_SHOWN)))
+                    ) {
                         val card = "In ${target.label}: tap ${nameOf(line)}" +
                             if (typed.isEmpty()) "" else typed.joinToString(prefix = " (after typing ", postfix = ")") { "\"$it\"" }
                         if (!inPlace) screen.press("home") // the card is in NovaAgent
-                        if (!approve(card)) return End("You didn't approve \"tap ${nameOf(line)}\", so I stopped.", goHome = false)
+                        if (!approveTap(card, target.label, line.name.take(ScreenReader.MAX_SHOWN))) return End("You didn't approve \"tap ${nameOf(line)}\", so I stopped.", goHome = false)
                         if (inPlace) {
                             before = screen.read(MAX_LINES) as? ScreenReading.Outline ?: return End(CHANGED)
                             if (before.pkg != target.packageName || !sameEditables(fresh, before)) return End(CHANGED)

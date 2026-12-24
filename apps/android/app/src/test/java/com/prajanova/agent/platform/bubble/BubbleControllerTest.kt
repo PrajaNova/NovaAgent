@@ -19,8 +19,8 @@ import com.prajanova.agent.host.phone.StepExecutor
 import com.prajanova.agent.platform.accessibility.ScreenTask
 import com.prajanova.agent.platform.apps.AppEntry
 import com.prajanova.agent.core.LlmOptions
-import com.prajanova.agent.ui.chat.AgentCard
-import com.prajanova.agent.ui.chat.ChatViewModel
+import com.prajanova.agent.chat.AgentCard
+import com.prajanova.agent.chat.ChatViewModel
 import com.prajanova.agent.voice.VoiceController
 import com.prajanova.agent.voice.VoiceFallback
 import com.prajanova.agent.voice.VoicePhase

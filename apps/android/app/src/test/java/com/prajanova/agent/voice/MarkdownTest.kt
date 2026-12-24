@@ -1,6 +1,6 @@
 package com.prajanova.agent.voice
 
-import com.prajanova.agent.ui.chat.isSafeHttpUrl
+import com.prajanova.agent.chat.isSafeHttpUrl
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
