@@ -37,6 +37,7 @@ List<NovaRoute> flow4Routes() => [
           'label': 'Signing in',
           'step': 4,
           'handBack': {
+            'reason': 'SignIn',
             'title': 'Your turn: sign in',
             'message': 'This app wants your password. NovaAgent never types passwords, codes or card numbers. '
                 'Sign in yourself, then tap Continue.',

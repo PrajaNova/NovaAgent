@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nova_ui/nova_ui.dart';
@@ -106,17 +107,78 @@ void main() {
     expect(_called(host, 'screen.stop'), isTrue);
   });
 
-  testWidgets('HandBack Continue resumes and Stop task stops', (tester) async {
+  testWidgets('HandBack Continue resumes and Stop stops', (tester) async {
     final host = await _open(tester, 'HandBack');
+    expect(find.text('Screen control paused'), findsOneWidget);
     expect(find.text('Your turn: sign in'), findsOneWidget);
     await tester.tap(find.text('Continue'));
     await tester.pump();
-    expect(_called(host, 'screen.resume'), isTrue);
+    expect(_called(host, 'screen.resume', {'continue': true}), isTrue);
     // Resumed: back to the running bar.
     expect(find.text('Stop'), findsOneWidget);
     await tester.tap(find.text('Stop'));
     await tester.pump();
     expect(_called(host, 'screen.stop'), isTrue);
+  });
+
+  testWidgets('HandBack Stop task calls screen.resume with continue false', (tester) async {
+    final host = await _open(tester, 'HandBack');
+    expect(find.text('Your turn: sign in'), findsOneWidget);
+    await tester.tap(find.text('Stop task'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(_called(host, 'screen.resume', {'continue': false}), isTrue);
+    expect((await host.screenState()).task, isNull);
+    expect(find.byType(ActivityScreen), findsOneWidget);
+  });
+
+  testWidgets('TaskRunning switches to HandBack when screen.state pauses', (tester) async {
+    final host = await _open(tester, 'TaskRunning');
+    expect(find.text('Picking the 8 pm table…'), findsOneWidget);
+    host.setScreenTask({
+      'label': 'Picking the 8 pm table…',
+      'step': 3,
+      'handBack': {
+        'reason': 'Code',
+        'title': 'Your turn: enter the code',
+        'message': 'This app wants a code. NovaAgent never types passwords, codes or card numbers. '
+            'Enter it yourself, then tap Continue.',
+      },
+    });
+    await tester.pump();
+    expect(find.text('Screen control paused'), findsOneWidget);
+    expect(find.text('Your turn: enter the code'), findsOneWidget);
+    await tester.tap(find.text('Continue'));
+    await tester.pump();
+    expect(_called(host, 'screen.resume', {'continue': true}), isTrue);
+    expect(find.text('Picking the 8 pm table…'), findsOneWidget);
+    expect(find.text('Your turn: enter the code'), findsNothing);
+    // Ending the task shows the empty state.
+    host.setScreenTask(null);
+    await tester.pump();
+    expect(find.text('No task in another app'), findsOneWidget);
+  });
+
+  test('FakeHost screen.resume throws notPaused when nothing is paused', () async {
+    final host = FakeHost(live: false);
+    addTearDown(host.dispose);
+    await expectLater(
+      host.screenResume(go: true),
+      throwsA(isA<PlatformException>().having((e) => e.code, 'code', 'notPaused')),
+    );
+    host.setScreenTask({'label': 'Working', 'step': 1});
+    await expectLater(
+      host.screenResume(go: false),
+      throwsA(isA<PlatformException>().having((e) => e.code, 'code', 'notPaused')),
+    );
+    host.setScreenTask({
+      'label': 'Signing in',
+      'step': 2,
+      'handBack': {'reason': 'SignIn', 'title': 'Your turn: sign in', 'message': 'Sign in yourself.'},
+    });
+    expect(await host.screenResume(go: true), isTrue);
+    expect((await host.screenState()).handBack, isNull);
+    expect((await host.screenState()).task, 'Signing in');
   });
 
   testWidgets('no task shows the empty state', (tester) async {
