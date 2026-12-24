@@ -1,5 +1,6 @@
 package com.prajanova.agent.ui.settings
 
+import android.util.Log
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -71,6 +72,7 @@ import java.time.DayOfWeek
 import java.time.LocalTime
 import java.time.format.TextStyle
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -272,6 +274,11 @@ internal fun ScheduledTaskScreen(
                                                 ),
                                             )
                                             exitOnce()
+                                        } catch (e: CancellationException) {
+                                            throw e
+                                        } catch (e: Exception) {
+                                            Log.w("NovaTask", "Saving the rule failed", e)
+                                            problem = "Couldn't save the rule. Try again."
                                         } finally {
                                             busy = false
                                         }
@@ -349,6 +356,11 @@ internal fun ScheduledTaskScreen(
                     try {
                         tasks.delete(task.id)
                         exitOnce()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.w("NovaTask", "Deleting the rule failed", e)
+                        problem = "Couldn't delete the rule. Try again."
                     } finally {
                         busy = false
                     }

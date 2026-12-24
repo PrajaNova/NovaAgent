@@ -155,6 +155,27 @@ class RuleRunnerTest {
         assertEquals("Boss", s.tools.ran.single().args["contact"])
     }
 
+    @Test fun agentStepLimitIsNeverSentToContact() = runBlocking {
+        val s = Setup(agentText = "It's 14:22. That needs more steps than I can take. Try a simpler request.")
+        val brief = ScheduledTask(request = "time and battery", time = "18:00", days = "daily", deliver = "Boss")
+        assertEquals(RunResult.Failed("it needed more steps than it can take"), s.runner.run(brief, null, now))
+        assertTrue(s.tools.ran.isEmpty())
+        assertEquals(listOf("failed it needed more steps than it can take"), s.poster.log)
+    }
+
+    @Test fun agentCouldntIsNotShownAsAnswer() = runBlocking {
+        val s = Setup(agentText = "I couldn't do that.")
+        val brief = ScheduledTask(request = "give me work news", time = "07:00", days = "weekdays")
+        assertEquals(RunResult.Failed("the phone brain couldn't answer"), s.runner.run(brief, null, now))
+        assertEquals(listOf("failed the phone brain couldn't answer"), s.poster.log)
+    }
+
+    @Test fun writeReplyNoAnswerIsNotSent() = runBlocking {
+        val s = Setup(reply = "I don't have an answer for that.")
+        assertEquals(RunResult.Failed("the phone brain couldn't answer"), s.runner.run(momReply, 42, now))
+        assertTrue(s.notices.replies.isEmpty())
+    }
+
     @Test fun askMeSendsNothingAndPostsPayload() = runBlocking {
         val s = Setup()
         val r = s.runner.run(goodnight.copy(id = 3, mode = "ask_me"), null, now)

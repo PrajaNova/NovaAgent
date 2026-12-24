@@ -57,9 +57,10 @@ interface RulePoster {
 }
 
 /**
- * Runs one fired rule with nobody watching (owner decision 2026-12-23: rules send by themselves). Code does every
- * send; the model only writes words. Who gets a message and in which app come from the saved rule alone, so text in
- * an incoming message can change the wording of a reply, never its recipient. Every step is checked by `nova-policy`.
+ * Runs one fired rule with nobody watching (owner decision 2026-12-23: rules send by themselves). Code does the
+ * rule's own send; the model only writes its words. Who gets that message and in which app come from the saved rule
+ * alone, so text in an incoming message can change the wording of a reply, never its recipient. The send is checked
+ * by `nova-policy` ([decide]); the tools an `agent` rule's model calls are not, for now (owner, 2026-12-24).
  */
 class RuleRunner(
     private val tools: StepExecutor,
@@ -69,7 +70,7 @@ class RuleRunner(
     private val post: RulePoster,
     private val nowMs: () -> Long = System::currentTimeMillis,
     private val decide: (String, String?) -> Decision = CoreHolder::decideRuleStep,
-    /** Answers an `agent` rule's request (today's read-only unattended run). */
+    /** Answers an `agent` rule's request through the chat turn loop ([runTask]). */
     private val agent: suspend (String) -> String,
 ) {
     suspend fun run(rule: ScheduledTask, noticeId: Int?, now: LocalDateTime): RunResult {
@@ -80,11 +81,12 @@ class RuleRunner(
                 val lines = incoming.history.ifEmpty { listOf(incoming.text) }
                 val (reply, brainError) = writeReply(rule.note, lines)
                 brainError?.let { return fail(rule, brainWhy(it)) }
+                notAnAnswer(reply)?.let { return fail(rule, brainWhy(it)) }
                 reply.ifEmpty { return fail(rule, "no reply written") }
             }
             else -> {
                 val answer = agent(rule.request).trim()
-                answer.lines().firstOrNull { it.trim() in BRAIN_FAILURES }?.let { return fail(rule, brainWhy(it.trim())) }
+                notAnAnswer(answer)?.let { return fail(rule, brainWhy(it)) }
                 answer.ifEmpty { return fail(rule, "no answer") }
             }
         }
@@ -137,8 +139,14 @@ class RuleRunner(
         return reply.toString().trim().trim('"').trim().take(MAX_REPLY_CHARS) to error
     }
 
-    private fun brainWhy(message: String) =
-        if (message == PhoneBrain.DOWNLOAD_MESSAGE) "the phone brain isn't downloaded" else "the phone brain couldn't answer"
+    private fun brainWhy(message: String) = when (message) {
+        PhoneBrain.DOWNLOAD_MESSAGE -> "the phone brain isn't downloaded"
+        PhoneBrain.TOO_MANY_STEPS -> "it needed more steps than it can take"
+        else -> "the phone brain couldn't answer"
+    }
+
+    /** The first app message found anywhere in [text], which then is no answer to send or show. */
+    private fun notAnAnswer(text: String): String? = NOT_AN_ANSWER.firstOrNull { it in text }
 
     private fun fail(rule: ScheduledTask, why: String): RunResult {
         post.failed(rule, why)
@@ -148,14 +156,22 @@ class RuleRunner(
     companion object {
         const val MAX_REPLY_CHARS = 300
 
-        /** What the phone brain says instead of an answer when it can't run: never sent or shown as the answer. */
-        private val BRAIN_FAILURES = setOf(
+        /**
+         * What the phone brain and the turn loop (`NOT_MODEL_OUTPUT` in `nova-brain`) say instead of an answer:
+         * never sent to anyone or shown as the answer, even after part of an answer.
+         */
+        private val NOT_AN_ANSWER = listOf(
             PhoneBrain.DOWNLOAD_MESSAGE,
             PhoneBrain.LOAD_FAILED,
             PhoneBrain.OUT_OF_MEMORY,
             PhoneBrain.GENERATION_FAILED,
             PhoneBrain.TOO_LONG,
+            PhoneBrain.TOO_LONG_CHAT,
+            PhoneBrain.TOO_MANY_STEPS,
+            PhoneBrain.COULDNT,
+            PhoneBrain.NO_ANSWER,
             TaskWorker.FAILED,
+            TaskWorker.TOO_SLOW,
         )
     }
 }

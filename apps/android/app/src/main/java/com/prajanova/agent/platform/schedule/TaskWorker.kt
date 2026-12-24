@@ -50,7 +50,7 @@ class TaskWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         return Result.success()
     }
 
-    /** Runs an `agent` rule through the chat turn loop with read-only rule policy. */
+    /** Runs an `agent` rule through the chat turn loop ([runTask]); its tools run with no policy check for now. */
     private suspend fun agentAnswer(request: String): String = try {
         runTask(AppGraph.taskBrain, AppGraph.toolExecutor, request, LocalDateTime.now())
     } catch (e: CancellationException) {
