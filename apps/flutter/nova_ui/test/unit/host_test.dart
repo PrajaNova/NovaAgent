@@ -94,4 +94,10 @@ void main() {
     expect(r.reason, 'STALE_CARD');
     h.dispose();
   });
+
+  test('UserItem parses string attachment name', () {
+    final item = ChatItem.fromMap({'type': 'user', 'turnId': '1', 'text': 'Summarise', 'attachment': 'notes.pdf'});
+    expect(item, isA<UserItem>());
+    expect((item as UserItem).attachment?.name, 'notes.pdf');
+  });
 }
