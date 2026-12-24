@@ -293,7 +293,7 @@ class BubbleOverlay(
                 cardJob = scope.launch {
                     controller.card.collect {
                         cardFlow.value = it
-                        syncCard()
+                        syncTask() // a confirm card brings the bubble back from behind the bar
                     }
                 }
             }
@@ -307,6 +307,7 @@ class BubbleOverlay(
         bubbleParams.flags = bubbleParams.flags and WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED.inv()
         cardJob?.cancel()
         cardJob = null
+        cardFlow.value = null
         if (bubbleAdded) {
             bubbleView?.let { runCatching { windowManager.removeViewImmediate(it) } }
             bubbleOwner.pause()
@@ -355,7 +356,8 @@ class BubbleOverlay(
 
     private fun syncCard() {
         val card = cardFlow.value
-        val want = card != null && bubbleAdded && !bubbleSuppressed && taskUi == null
+        // While a screen task runs, only a confirm card (a risky tap it asks about) rises above the bubble.
+        val want = card != null && bubbleAdded && !bubbleSuppressed && (taskUi == null || card is BubbleCard.Confirm)
         val wantScrim = want && card is BubbleCard.Confirm
         if (wantScrim && !scrimAdded) {
             val scrim = scrimView ?: View(context).apply { setBackgroundColor(SCRIM_ARGB) }.also { scrimView = it }
@@ -460,8 +462,8 @@ class BubbleOverlay(
         } else {
             removeTask()
         }
-        // The bar stands in for the bubble; the hand-back card shows with it.
-        val suppress = ui != null && ui.handBack == null
+        // The bar stands in for the bubble, except for a confirm card; the hand-back card shows with it.
+        val suppress = ui != null && ui.handBack == null && cardFlow.value !is BubbleCard.Confirm
         if (suppress != bubbleSuppressed) {
             bubbleSuppressed = suppress
             applySuppression()
