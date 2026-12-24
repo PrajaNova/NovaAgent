@@ -1,0 +1,2 @@
+[{"type":"function","name":"get_time","description":"Get the current local time.","parameters":{"type":"object","properties":{}}},
+ {"type":"function","name":"flashlight","description":"Turn the phone's flashlight (torch) on or off.","parameters":{"type":"object","properties":{"on":{"type":"boolean"}},"required":["on"]}}]
