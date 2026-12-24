@@ -203,8 +203,9 @@ class NovaBackButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => NovaIconButton(
-        icon: NovaIcons.back,
+        icon: NovaIcons.chevronLeft,
         semanticLabel: 'Back',
+        iconSize: 22,
         onPressed: onPressed ?? () => Navigator.of(context).maybePop(),
       );
 }
