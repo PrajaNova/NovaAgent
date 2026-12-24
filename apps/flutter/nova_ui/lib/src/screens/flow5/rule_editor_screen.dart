@@ -171,7 +171,7 @@ class _RuleEditorScreenState extends State<RuleEditorScreen> {
           child: SingleChildScrollView(
             child: NovaColumn(
               maxWidth: NovaSpace.columnNarrow,
-              padding: const EdgeInsets.fromLTRB(20, 4, 20, 32),
+              padding: EdgeInsets.fromLTRB(20, 4, 20, 32 + MediaQuery.viewPaddingOf(context).bottom),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [

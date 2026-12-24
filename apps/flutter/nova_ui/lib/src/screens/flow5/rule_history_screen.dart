@@ -218,7 +218,7 @@ class _RuleHistoryScreenState extends State<RuleHistoryScreen> {
         ),
         Expanded(
           child: SingleChildScrollView(
-            child: NovaColumn(maxWidth: NovaSpace.columnNarrow, padding: const EdgeInsets.fromLTRB(20, 4, 20, 32), child: body),
+            child: NovaColumn(maxWidth: NovaSpace.columnNarrow, padding: EdgeInsets.fromLTRB(20, 4, 20, 32 + MediaQuery.viewPaddingOf(context).bottom), child: body),
           ),
         ),
       ],

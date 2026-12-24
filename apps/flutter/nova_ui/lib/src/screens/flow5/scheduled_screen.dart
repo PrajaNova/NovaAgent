@@ -128,7 +128,8 @@ class _ScheduledScreenState extends State<ScheduledScreen> {
                 child: SingleChildScrollView(
                   child: NovaColumn(
                     maxWidth: NovaSpace.columnNarrow,
-                    padding: const EdgeInsets.fromLTRB(20, 4, 20, 112),
+                    // Room for the New rule button and the system bar.
+                    padding: EdgeInsets.fromLTRB(20, 4, 20, 112 + MediaQuery.viewPaddingOf(context).bottom),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [

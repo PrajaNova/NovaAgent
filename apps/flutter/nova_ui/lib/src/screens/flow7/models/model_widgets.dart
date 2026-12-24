@@ -59,7 +59,9 @@ class ModelsPage extends StatelessWidget {
               child: SingleChildScrollView(
                 child: NovaColumn(
                   maxWidth: NovaSpace.columnNarrow,
-                  padding: EdgeInsets.fromLTRB(20, 4, 20, 32 + bottom),
+                  // With a floating button, room for it (24 + 48) and a gap,
+                  // so it never covers the last card.
+                  padding: EdgeInsets.fromLTRB(20, 4, 20, (floating == null ? 32 : 112) + bottom),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [

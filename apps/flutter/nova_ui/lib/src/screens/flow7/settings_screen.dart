@@ -159,7 +159,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           child: Semantics(header: true, child: Text(t, style: NovaText.caption.weight(500).copyWith(color: NovaColors.muted))),
         );
     return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(8, 4, 8, 24),
+      padding: EdgeInsets.fromLTRB(8, 4, 8, 24 + MediaQuery.viewPaddingOf(context).bottom),
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16),
