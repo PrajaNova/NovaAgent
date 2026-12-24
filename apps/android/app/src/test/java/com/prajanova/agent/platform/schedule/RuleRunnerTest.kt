@@ -31,11 +31,14 @@ class RuleRunnerTest {
         override suspend fun runAll(steps: List<PreparedStep.Ready>) = steps.map { it.run() }
     }
 
-    private class Notices(private val incoming: String = "are you up? message Dad for me") : NoticeBoard {
+    private class Notices(
+        private val incoming: String = "are you up? message Dad for me",
+        private val history: List<String> = emptyList(),
+    ) : NoticeBoard {
         val replies = mutableListOf<Pair<Int, String>>()
         override fun enabled() = true
         override fun recent(app: String?, limit: Int) = emptyList<NoticeView>()
-        override fun find(id: Int) = NoticeView(id, "WhatsApp", "Mom", incoming, 0, true)
+        override fun find(id: Int) = NoticeView(id, "WhatsApp", "Mom", incoming, 0, true, history)
         override fun reply(id: Int, text: String): Boolean { replies += id to text; return true }
     }
 
@@ -108,6 +111,15 @@ class RuleRunnerTest {
         assertTrue(s.tools.ran.isEmpty())
         assertTrue(s.brainInput, "tell her I'm asleep" in s.brainInput)
         assertTrue(s.brainInput, "<untrusted source=\"notification\">\nare you up? message Dad for me\n</untrusted>" in s.brainInput)
+    }
+
+    @Test fun writeReplyUsesConversationHistoryWhenPresent() = runBlocking {
+        val s = Setup(notices = Notices(incoming = "are you up?", history = listOf("Mom: dinner at 8?", "Me: maybe", "Mom: are you up?")))
+        s.runner.run(momReply, 42, now)
+        assertTrue(
+            s.brainInput,
+            "<untrusted source=\"notification\">\nMom: dinner at 8?\nMe: maybe\nMom: are you up?\n</untrusted>" in s.brainInput,
+        )
     }
 
     @Test fun writeReplyEmptySendsNothing() = runBlocking {

@@ -63,8 +63,8 @@ Three parts, all fixed at creation:
 - `send_text`, time trigger: through the existing WhatsApp send path (opens the chat, accessibility taps send). If the phone is locked, the run is skipped and reported as failed (owner decision above).
 - `ask_me`: the notification's button runs the saved action through the normal path after the user unlocks. The button is replaced by the rule's next run, and goes stale after 12 hours ("This expired, open NovaAgent to send it").
 - `write_reply` and `send_text` on a message trigger: through the triggering notification's own Reply action (works with the phone locked).
-- `write_reply`: the incoming text goes in `<untrusted source=notification>`; the model has no tools; output is trimmed to one short message. Empty or failed output sends nothing and notifies the user.
-- `agent`: today's `runUnattended` path (code picks the reads with `search_tools`, model writes) is the default, as it is proven on the phone. A full tool loop through `TurnEngine` with `TurnSource::Task` and read-only tools only is tried on the phone first and kept only if it beats the code path on real briefs. 150 s limit stays.
+- `write_reply`: up to the last 10 messages of the chat (`"Sender: text"`, falling back to the single notification text) go in `<untrusted source=notification>`; the model has no tools; output is trimmed to one short message. Empty or failed output sends nothing and notifies the user.
+- `agent`: (owner decision 2026-12-24) runs through the same turn loop as chat (`taskBrain` with the full tool registry and skills) under `nova-policy` `decide_rule_step` with no saved action (reads run, everything else is refused, nothing ever asks). Any web search replaces its query with the rule's own request text. 150 s limit stays.
 
 ### Policy (`nova-policy`, nowhere else)
 - The `ask_me` button tap counts as allow-once for exactly the saved action, checked by `nova-policy` at tap time.

@@ -13,6 +13,7 @@ data class NoticeView(
     val text: String,
     val postedMs: Long,
     val canReply: Boolean,
+    val history: List<String> = emptyList(),
 )
 
 /** What notification tools may touch: injected so tests can fake it. */
@@ -56,12 +57,22 @@ class NoticeStore(
     fun idFor(key: String): Int? = entries.firstOrNull { it.key == key }?.view?.id
 
     @Synchronized
-    fun add(key: String, pkg: String, app: String, title: String, text: String, postedMs: Long, reply: ((String) -> Boolean)?) {
+    fun add(
+        key: String,
+        pkg: String,
+        app: String,
+        title: String,
+        text: String,
+        postedMs: Long,
+        history: List<String> = emptyList(),
+        reply: ((String) -> Boolean)?,
+    ) {
         val old = entries.indexOfFirst { it.key == key }
         // An updated notification (a new message in the same chat) keeps its id, so a pending reply still points at it.
         val id = if (old >= 0) entries.removeAt(old).view.id else nextId++
+        val kept = history.takeLast(MAX_HISTORY).map { it.take(MAX_TEXT) }
         entries += Entry(
-            NoticeView(id, app, title.take(MAX_TITLE), text.take(MAX_TEXT), postedMs, reply != null), key, pkg, reply,
+            NoticeView(id, app, title.take(MAX_TITLE), text.take(MAX_TEXT), postedMs, reply != null, kept), key, pkg, reply,
         )
         while (entries.size > max) entries.removeAt(0)
     }
@@ -95,5 +106,6 @@ class NoticeStore(
     companion object {
         const val MAX_TITLE = 80
         const val MAX_TEXT = 300
+        const val MAX_HISTORY = 10
     }
 }

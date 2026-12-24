@@ -8,7 +8,9 @@ import android.content.Intent
 import android.os.Bundle
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import androidx.core.app.NotificationCompat
 import com.prajanova.agent.app.AppGraph
+import com.prajanova.agent.host.apptools.notifications.NoticeStore
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 
@@ -52,8 +54,28 @@ class NovaNotificationListener : NotificationListenerService() {
         val app = runCatching {
             packageManager.getApplicationLabel(packageManager.getApplicationInfo(sbn.packageName, 0)).toString()
         }.getOrDefault(sbn.packageName)
-        AppGraph.notices.add(sbn.key, sbn.packageName, app, title, text, sbn.postTime, replyFor(n, applicationContext))
+        AppGraph.notices.add(
+            sbn.key,
+            sbn.packageName,
+            app,
+            title,
+            text,
+            sbn.postTime,
+            messageHistory(n),
+            replyFor(n, applicationContext),
+        )
         return true
+    }
+
+    internal fun messageHistory(n: Notification): List<String> {
+        val style = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(n)
+        val messages = style?.messages ?: return emptyList()
+        val me = style.user.name?.toString()?.trim()?.ifEmpty { null } ?: "Me"
+        return messages.mapNotNull { m ->
+            val body = m.text?.toString()?.trim()?.ifEmpty { null } ?: return@mapNotNull null
+            val sender = m.person?.name?.toString()?.trim()?.ifEmpty { null } ?: me
+            "$sender: $body"
+        }.takeLast(NoticeStore.MAX_HISTORY)
     }
 
     private fun replyFor(n: Notification, ctx: Context): ((String) -> Boolean)? {

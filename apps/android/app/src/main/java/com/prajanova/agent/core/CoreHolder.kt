@@ -160,7 +160,7 @@ object CoreHolder {
         more: String,
     ): String = core.promptsScreenTaskUser(app, task, alreadyDone, note, outline, more)
 
-    fun promptsRuleReply(note: String, incoming: String): String = core.promptsRuleReply(note, incoming)
+    fun promptsRuleReply(note: String, messages: List<String>): String = core.promptsRuleReply(note, messages)
 
     fun promptsTaskInputPlain(request: String): String = core.promptsTaskInputPlain(request)
 

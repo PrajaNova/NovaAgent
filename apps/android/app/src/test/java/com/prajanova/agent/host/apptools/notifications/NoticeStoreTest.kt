@@ -8,7 +8,7 @@ import org.junit.Test
 
 class NoticeStoreTest {
     private fun NoticeStore.msg(key: String, app: String, who: String, text: String, reply: ((String) -> Boolean)? = null) =
-        add(key, "pkg.$app", app, who, text, 1_000L, reply)
+        add(key, "pkg.$app", app, who, text, 1_000L, reply = reply)
 
     @Test fun newestFirstAndFilteredByApp() {
         val s = NoticeStore()
@@ -64,5 +64,12 @@ class NoticeStoreTest {
         val n = s.recent(null, 1).single()
         assertEquals(NoticeStore.MAX_TITLE, n.title.length)
         assertEquals(NoticeStore.MAX_TEXT, n.text.length)
+    }
+
+    @Test fun historyIsCappedToLastTen() {
+        val s = NoticeStore()
+        val lines = (1..12).map { "Mom: msg $it" }
+        s.add("a", "pkg.wa", "WhatsApp", "Mom", "msg 12", 1_000L, history = lines, reply = null)
+        assertEquals((3..12).map { "Mom: msg $it" }, s.recent(null, 1).single().history)
     }
 }

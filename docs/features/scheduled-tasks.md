@@ -3,10 +3,10 @@
 ## Built: tasks at set times
 - "Every morning at 7 give me my briefing" calls `schedule_task` (always a card). Saved in `nova-store` (`tasks.rs`); Settings > Scheduled lists, edits, runs, turns on or off and deletes tasks.
 - One exact alarm per task starts an expedited WorkManager job (`TaskWorker`); `TaskAlarmReceiver` re-arms after a reboot or a clock change.
-- A run is read-only: the model gets no tools. `search_tools` picks what to read, code reads it (skipping anything `nova-policy` says must ask), the model writes the answer, and it arrives as a notification. Failures (no model, over 150 s) are notifications too.
+- A run uses the same turn loop as chat (`taskBrain` with the full tool registry and skills). `nova-policy` `decide_rule_step` lets only reads run (nothing ever asks), a web search only ever searches the rule's own request text, and the answer arrives as a notification. Failures (no model, over 150 s) are notifications too.
 
 ## Built: rules (owner design 2026-12-23, `docs/superpowers/specs/2026-12-23-scheduled-rules-design.md`)
-- A rule is a trigger (a time, or a WhatsApp message from a contact, optionally only inside a time window), an action (`agent`: today's read-only brief; `send_text`: the same words; `write_reply`: the model writes a reply from the message and the user's note) and a mode (`auto` sends by itself; `ask_me` posts a notification with one Send button, stale after 12 hours or the rule's next run).
+- A rule is a trigger (a time, or a WhatsApp message from a contact, optionally only inside a time window), an action (`agent`: a read-only turn through the chat loop; `send_text`: the same words; `write_reply`: the model writes a reply from up to the last 10 messages and the user's note) and a mode (`auto` sends by itself; `ask_me` posts a notification with one Send button, stale after 12 hours or the rule's next run).
 - Created by talking: the `schedule` skill and the flat `schedule_task` arguments, checked and described in `nova-brain::rules`; one tap-only card shows the whole rule.
 - Code does every send; the model only writes words; recipient and app come from the saved rule. Message rules reply through the notification's own Reply action, so they work locked; a timed WhatsApp send with the phone locked is skipped and reported as failed.
 - `RuleMatcher` (fed by `NovaNotificationListener`) fires a message rule at most once per chat per 15 minutes, never for group chats, and never on the re-post after our own reply.

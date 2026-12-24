@@ -183,10 +183,7 @@ object AppGraph {
         )
     }
 
-    /**
-     * The same model for scheduled tasks, with no tools or skills and no local parser, so it can only write text:
-     * [com.prajanova.agent.platform.schedule.runUnattended] reads what it needs.
-     */
+    /** The same model for written rule replies: no tools or skills, so it can only write words. */
     val unattendedBrain: PhoneBrain by lazy {
         PhoneBrain(
             slot = modelSlot,
@@ -200,6 +197,26 @@ object AppGraph {
             learns = false,
             source = uniffi.nova_ffi.TurnSource.TASK,
             traces = traces,
+        )
+    }
+
+    /** The same model for `agent` rules: chat's tools and skills, `TurnSource.TASK`, no learning. */
+    val taskBrain: PhoneBrain by lazy {
+        PhoneBrain(
+            slot = modelSlot,
+            clock = { LocalDateTime.now() },
+            apps = { appRepository.apps.value },
+            registry = toolRegistry,
+            trace = { if (BuildConfig.DEBUG) Log.d("NovaBrain", it) },
+            modelId = { modelRegistry.active.first().id },
+            skills = skills,
+            memory = memory,
+            options = ::brainOptions,
+            maxContextTokens = { modelRegistry.active.first().maxContextTokens },
+            learns = false,
+            source = uniffi.nova_ffi.TurnSource.TASK,
+            traces = traces,
+            isLocked = { isKeyguardLocked(appContext) },
         )
     }
 

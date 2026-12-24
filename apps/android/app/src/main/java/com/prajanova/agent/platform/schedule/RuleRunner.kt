@@ -77,7 +77,8 @@ class RuleRunner(
             "send_text" -> rule.text
             "write_reply" -> {
                 val incoming = noticeId?.let(notices::find) ?: return fail(rule, "the message is gone")
-                val (reply, brainError) = writeReply(rule.note, incoming.text)
+                val lines = incoming.history.ifEmpty { listOf(incoming.text) }
+                val (reply, brainError) = writeReply(rule.note, lines)
                 brainError?.let { return fail(rule, brainWhy(it)) }
                 reply.ifEmpty { return fail(rule, "no reply written") }
             }
@@ -126,10 +127,10 @@ class RuleRunner(
     private fun recipient(rule: ScheduledTask) = if (rule.action == "agent") rule.deliver else rule.contact
 
     /** The reply, and the phone brain's failure message if it could not write one. */
-    private suspend fun writeReply(note: String, incoming: String): Pair<String, String?> {
+    private suspend fun writeReply(note: String, messages: List<String>): Pair<String, String?> {
         val reply = StringBuilder()
         var error: String? = null
-        brain.run(0, CoreHolder.promptsRuleReply(note, sanitizeMarkup(incoming)), emptyList()).collect { event ->
+        brain.run(0, CoreHolder.promptsRuleReply(note, messages.map(::sanitizeMarkup)), emptyList()).collect { event ->
             if (event is TurnEvent.TextDelta) reply.append(event.text)
             if (event is TurnEvent.Failed) error = event.message
         }

@@ -663,8 +663,8 @@ impl Core {
         nova_brain::prompts::screen_task_user(&app, &task, &already_done, &note, &outline, &more)
     }
 
-    pub fn prompts_rule_reply(&self, note: String, incoming: String) -> String {
-        nova_brain::prompts::rule_reply(&note, &incoming)
+    pub fn prompts_rule_reply(&self, note: String, messages: Vec<String>) -> String {
+        nova_brain::prompts::rule_reply(&note, &messages)
     }
 
     pub fn prompts_task_input_plain(&self, request: String) -> String {
