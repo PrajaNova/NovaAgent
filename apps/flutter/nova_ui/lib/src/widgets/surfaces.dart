@@ -127,7 +127,14 @@ class OuterShadowPainter extends CustomPainter {
       Path()..addRRect(rrect),
     ));
     for (final s in shadows) {
-      canvas.drawRRect(rrect.shift(s.offset).inflate(s.spreadRadius), s.toPaint());
+      // Blur through a layer image filter rather than a mask filter: it
+      // renders the same on every backend (the test renderer ignores mask
+      // filters, which left a hard-edged slab in screenshots).
+      final sigma = s.blurSigma;
+      final shape = rrect.shift(s.offset).inflate(s.spreadRadius);
+      canvas.saveLayer(shape.outerRect.inflate(sigma * 3), Paint()..imageFilter = ImageFilter.blur(sigmaX: sigma, sigmaY: sigma));
+      canvas.drawRRect(shape, Paint()..color = s.color);
+      canvas.restore();
     }
     canvas.restore();
   }
