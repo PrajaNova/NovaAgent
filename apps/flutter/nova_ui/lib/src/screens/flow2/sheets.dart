@@ -1,5 +1,6 @@
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
+import 'package:material_ui/material_ui.dart' show Material, MaterialType;
 
 import '../../app/routes.dart';
 import '../../app/shell.dart';
@@ -17,26 +18,30 @@ import '../flow1/home_screen.dart';
 import 'chat_items.dart' show CompactButton;
 import 'host_ext.dart';
 
-/// [showNovaSheet] with the title drawn inside a DefaultTextStyle (the
-/// shared frame has none, so its text shows the debug underline).
+/// [showNovaSheet] with the title drawn inside a Material and a
+/// DefaultTextStyle (the shared frame has neither, so text fields fail and
+/// text shows the debug underline).
 Future<void> _sheet(BuildContext context, {String? title, bool alert = false, String? semanticLabel, required WidgetBuilder builder}) =>
     showNovaSheet<void>(
       context,
       alert: alert,
       semanticLabel: semanticLabel ?? title,
-      builder: (ctx) => DefaultTextStyle(
-        style: NovaText.body.copyWith(color: NovaColors.ink),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            if (title != null)
-              Padding(
-                padding: alert ? const EdgeInsets.only(bottom: 16) : const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                child: Semantics(header: true, child: Text(title, style: NovaText.titleLg)),
-              ),
-            Flexible(child: builder(ctx)),
-          ],
+      builder: (ctx) => Material(
+        type: MaterialType.transparency,
+        child: DefaultTextStyle(
+          style: NovaText.body.copyWith(color: NovaColors.ink),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (title != null)
+                Padding(
+                  padding: alert ? const EdgeInsets.only(bottom: 16) : const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                  child: Semantics(header: true, child: Text(title, style: NovaText.titleLg)),
+                ),
+              Flexible(child: builder(ctx)),
+            ],
+          ),
         ),
       ),
     );
@@ -86,40 +91,62 @@ Future<void> showReplyActions(BuildContext context, {required String turnId, req
 // ---------------------------------------------------------------- rename and delete
 
 /// "Rename chat": the name field, Cancel and Save (`chat.rename`).
-Future<void> showRenameChat(BuildContext context, {required String? chatId, required String title}) async {
+Future<void> showRenameChat(BuildContext context, {required String? chatId, required String title}) {
   final host = context.host;
-  final c = TextEditingController(text: title);
-  void save(BuildContext ctx) {
-    final t = c.text.trim();
-    Navigator.pop(ctx);
-    if (t.isNotEmpty && t != title) host.chatRename(chatId, t);
-  }
-
-  await _sheet(
+  return _sheet(
     context,
     alert: true,
     title: 'Rename chat',
-    builder: (ctx) => Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        NovaTextField(label: 'Chat name', controller: c, autofocus: true, onSubmitted: (_) => save(ctx)),
-        const SizedBox(height: 16),
-        Row(
-          children: [
-            Expanded(
-              child: NovaButton.outlined(label: 'Cancel', expand: true, onPressed: () => Navigator.pop(ctx)),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: NovaButton.filled(label: 'Save', expand: true, onPressed: () => save(ctx)),
-            ),
-          ],
-        ),
-      ],
+    builder: (ctx) => _RenameBody(
+      title: title,
+      onSave: (t) {
+        Navigator.pop(ctx);
+        if (t.isNotEmpty && t != title) host.chatRename(chatId, t);
+      },
     ),
   );
-  c.dispose();
+}
+
+/// Owns its controller, so it lives as long as the dialog (exit animation
+/// included).
+class _RenameBody extends StatefulWidget {
+  const _RenameBody({required this.title, required this.onSave});
+  final String title;
+  final ValueChanged<String> onSave;
+
+  @override
+  State<_RenameBody> createState() => _RenameBodyState();
+}
+
+class _RenameBodyState extends State<_RenameBody> {
+  late final _c = TextEditingController(text: widget.title);
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Column(
+    mainAxisSize: MainAxisSize.min,
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      NovaTextField(label: 'Chat name', controller: _c, autofocus: true, onSubmitted: (_) => widget.onSave(_c.text.trim())),
+      const SizedBox(height: 16),
+      Row(
+        children: [
+          Expanded(
+            child: NovaButton.outlined(label: 'Cancel', expand: true, onPressed: () => Navigator.pop(context)),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: NovaButton.filled(label: 'Save', expand: true, onPressed: () => widget.onSave(_c.text.trim())),
+          ),
+        ],
+      ),
+    ],
+  );
 }
 
 /// "Delete this chat?": Keep it / Delete (danger, no Always allow), then

@@ -293,31 +293,36 @@ class _ChatScreenState extends State<ChatScreen> {
         mainAxisSize: MainAxisSize.min,
         children: [
           if (a != null || state.attaching)
-            LayoutBuilder(
-              builder: (context, c) => Row(
-                children: [
-                  ConstrainedBox(
-                    // Room for Remove (54) and Summarise (~110) after the chip.
-                    constraints: BoxConstraints(maxWidth: (c.maxWidth - 170).clamp(120.0, 360.0)),
-                    child: AttachedFileChip(
-                      attachment: a ?? const ChatAttachment(name: 'Attaching…', kind: 'TEXT'),
-                      loading: a == null,
+            Row(
+              children: [
+                Flexible(
+                  flex: 3,
+                  child: AttachedFileChip(
+                    attachment: a ?? const ChatAttachment(name: 'Attaching…', kind: 'TEXT'),
+                    loading: a == null,
+                  ),
+                ),
+                if (a != null) ...[
+                  const SizedBox(width: 6),
+                  NovaIconButton(
+                    icon: NovaIcons.close,
+                    semanticLabel: 'Remove file',
+                    iconSize: 18,
+                    color: NovaColors.muted,
+                    onPressed: () => host.attachRemove(),
+                  ),
+                  Expanded(
+                    flex: 2,
+                    child: Align(
+                      alignment: Alignment.centerRight,
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: NovaButton.text(label: 'Summarise', onPressed: () => host.attachSummarise()),
+                      ),
                     ),
                   ),
-                  if (a != null) ...[
-                    const SizedBox(width: 6),
-                    NovaIconButton(
-                      icon: NovaIcons.close,
-                      semanticLabel: 'Remove file',
-                      iconSize: 18,
-                      color: NovaColors.muted,
-                      onPressed: () => host.attachRemove(),
-                    ),
-                    const Spacer(),
-                    NovaButton.text(label: 'Summarise', onPressed: () => host.attachSummarise()),
-                  ],
                 ],
-              ),
+              ],
             ),
           if (state.attachError != null)
             Padding(
