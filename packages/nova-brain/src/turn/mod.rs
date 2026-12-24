@@ -4307,6 +4307,63 @@ mod tests {
     }
 
     #[test]
+    fn fake_done_claim_gets_correction() {
+        let brain = TurnBrain::new();
+        let host = FakeHost::new(vec![]);
+        let claim = "No problem \u{2014} I've forgotten your favourite colour too.";
+        let llm = ScriptedLlm::new(vec![Ok(vec![claim.into()]), Ok(vec![claim.into()])]);
+        let listener = Arc::new(CollectListener::default());
+
+        brain.run_turn(
+            1,
+            "forget my favourite colour".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let reqs = llm.requests.lock().unwrap();
+        assert_eq!(
+            reqs[1].user,
+            refusal_retry_hint("forget my favourite colour"),
+            "the claim is retried first"
+        );
+        let events = listener.events.lock().unwrap();
+        let text = text_of(&events);
+        assert!(
+            text.ends_with(claims::NOT_DONE),
+            "expected correction line, got: {text:?}"
+        );
+    }
+
+    #[test]
+    fn remember_reply_gets_no_done_correction() {
+        let brain = TurnBrain::new();
+        let host = FakeHost::new(vec![]);
+        let llm = ScriptedLlm::new(vec![Ok(vec![
+            "I've saved that your favourite colour is teal.".into(),
+        ])]);
+        let listener = Arc::new(CollectListener::default());
+
+        brain.run_turn(
+            1,
+            "remember that my favourite colour is teal".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let text = text_of(&listener.events.lock().unwrap());
+        assert!(!text.contains(claims::NOT_DONE), "{text:?}");
+    }
+
+    #[test]
     fn real_send_gets_no_correction() {
         let brain = TurnBrain::new();
         let host = FakeHost::new(vec![ToolResult {
@@ -4680,7 +4737,10 @@ mod tests {
             "first request should use default temperature"
         );
         assert!(reqs[1].temperature <= TOOL_CALL_MAX_TEMPERATURE);
-        assert_eq!(reqs[1].user, refusal_retry_hint("send a WhatsApp message to Mahendra"));
+        assert_eq!(
+            reqs[1].user,
+            refusal_retry_hint("send a WhatsApp message to Mahendra")
+        );
         assert_eq!(reqs[1].user_tool, None);
         assert_eq!(
             reqs[1].history.last().map(|t| (t.role, t.text.as_str())),
@@ -4781,7 +4841,10 @@ mod tests {
 
         let reqs = llm.requests.lock().unwrap();
         assert_eq!(reqs.len(), 3, "promise -> retry(search_tools) -> final");
-        assert_eq!(reqs[1].user, refusal_retry_hint("send another one saying test 3"));
+        assert_eq!(
+            reqs[1].user,
+            refusal_retry_hint("send another one saying test 3")
+        );
         assert_eq!(reqs[1].user_tool, None);
         assert_eq!(
             reqs[1].history.last().map(|t| (t.role, t.text.as_str())),
