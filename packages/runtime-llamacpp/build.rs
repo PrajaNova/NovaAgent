@@ -268,6 +268,29 @@ fn main() {
         println!("cargo:rustc-link-lib=framework=Metal");
         println!("cargo:rustc-link-lib=framework=Foundation");
         println!("cargo:rustc-link-lib=framework=MetalKit");
+
+        // ggml-metal's `@available` checks call `__isPlatformVersionAtLeast` from clang's runtime, which rustc's
+        // `-nodefaultlibs` link leaves out. Link it for the cdylib; `-bundle` keeps it out of the staticlib, where
+        // Xcode's own link adds it.
+        let rt = if is_ios_sim {
+            "clang_rt.iossim"
+        } else if is_ios {
+            "clang_rt.ios"
+        } else {
+            "clang_rt.osx"
+        };
+        let sdk = if is_ios { ios_sdk } else { "macosx" };
+        let out = std::process::Command::new("xcrun")
+            .args(["--sdk", sdk, "clang", "--print-runtime-dir"])
+            .output()
+            .expect("run xcrun to find clang's runtime");
+        let rt_dir = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+        if rt_dir.join(format!("lib{rt}.a")).is_file() {
+            println!("cargo:rustc-link-search=native={}", rt_dir.display());
+            println!("cargo:rustc-link-lib=static:-bundle={rt}");
+        } else {
+            println!("cargo:warning=lib{rt}.a not found in {}", rt_dir.display());
+        }
     }
 
     let mut bindgen = bindgen::Builder::default()

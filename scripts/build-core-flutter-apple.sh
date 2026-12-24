@@ -67,14 +67,8 @@ build_one() {
         *) echo "error: unknown platform $platform" >&2; exit 1 ;;
     esac
     echo "Building nova-ffi for $target"
-    if [[ "$platform" == macosx ]]; then
-        # The dylib is only for uniffi-bindgen (library mode).
-        run_cargo build --release -p nova-ffi --features runtime-llamacpp --target "$target"
-    else
-        # Static library only: an iOS cdylib wouldn't link (clang_rt's ___isPlatformVersionAtLeast), and Xcode links
-        # the .a with clang_rt itself.
-        run_cargo rustc --release -p nova-ffi --features runtime-llamacpp --target "$target" --crate-type staticlib
-    fi
+    # The macOS dylib is only for uniffi-bindgen (library mode); the apps link the static library.
+    run_cargo build --release -p nova-ffi --features runtime-llamacpp --target "$target"
     mkdir -p "$OUT/lib/$platform"
     local src="$ROOT_DIR/target/$target/release/libnova_ffi.a"
     if ! cmp -s "$src" "$OUT/lib/$platform/libnova_ffi.a"; then
