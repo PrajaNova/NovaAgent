@@ -213,7 +213,7 @@ private fun Pill(
             .background(fill)
             .then(bordered)
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = if (kind == PillKind.Text) 12.dp else 16.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -232,6 +232,7 @@ class BubbleCardActions(
     val onOnce: () -> Unit = {},
     val onAlways: () -> Unit = {},
     val onOpenChat: () -> Unit = {},
+    val onUndo: () -> Unit = {},
 )
 
 /** The card that rises above the bubble, for each [BubbleCard]. */
@@ -329,7 +330,7 @@ private fun ResultCard(card: BubbleCard.Result, actions: BubbleCardActions, modi
         Text(card.text, style = style(16, 24, 400, NovaColors.ink), maxLines = 8, overflow = TextOverflow.Ellipsis)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedLite("Open chat", actions.onOpenChat, Modifier.weight(1f))
-            // TODO(owner): "Undo …" (a text pill, indigoText) once turns carry an undo action (BUBBLE.md, "Not in the app yet").
+            card.undoLabel?.let { Pill(it, PillKind.Text, actions.onUndo, Modifier.weight(1f)) }
         }
     }
 }

@@ -92,7 +92,16 @@ fun BubbleApprovalDeletePreview() = Scene(
 fun BubbleSpeakingPreview() = Scene(BubbleLook.Speaking, BubbleCard.Result("The torch is on and a 5 minute timer is running.", failed = false))
 
 @Composable
-fun BubbleResultPreview() = Scene(BubbleLook.Done, BubbleCard.Result("The torch is on and a 5 minute timer is running.", failed = false))
+fun BubbleResultPreview() = Scene(
+    BubbleLook.Speaking,
+    BubbleCard.Result("Torch is on and your 5 minute timer is running.", failed = false, undoLabel = "Undo torch"),
+)
+
+@Composable
+fun BubbleDonePreview() = Scene(
+    BubbleLook.Done,
+    BubbleCard.Result("The torch is on and a 5 minute timer is running.", failed = false, undoLabel = "Undo torch"),
+)
 
 @Composable
 fun BubbleFailedPreview() = Scene(BubbleLook.Failed, BubbleCard.Result("The phone brain stopped, so I didn't finish.", failed = true))
@@ -128,6 +137,7 @@ val BUBBLE_PREVIEWS: Map<String, @Composable () -> Unit> = mapOf(
     "BubbleDelete" to { BubbleApprovalDeletePreview() },
     "BubbleSpeaking" to { BubbleSpeakingPreview() },
     "BubbleResult" to { BubbleResultPreview() },
+    "BubbleDone" to { BubbleDonePreview() },
     "BubbleFailed" to { BubbleFailedPreview() },
     "BubbleClose" to { BubbleCloseTargetPreview() },
     "TaskRunning" to { TaskRunningPreview() },

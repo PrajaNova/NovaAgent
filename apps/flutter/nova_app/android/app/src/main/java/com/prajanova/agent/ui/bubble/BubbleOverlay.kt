@@ -406,6 +406,7 @@ class BubbleOverlay(
                 },
                 onAlways = controller::approveAlways,
                 onOpenChat = ::openChat,
+                onUndo = { controller.undo() },
             )
         }
         Box(
