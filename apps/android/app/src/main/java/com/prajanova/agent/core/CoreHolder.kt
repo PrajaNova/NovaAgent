@@ -53,6 +53,25 @@ object CoreHolder {
 
     fun taintsTurn(tool: String): Boolean = core.taintsTurn(tool)
 
+    /** True when ✓✓ always allow may be offered for this exact pending call (`nova-policy`). */
+    fun canAlwaysAllow(call: ToolCall): Boolean = core.canAlwaysAllow(call.toFfi())
+
+    /** The entry ✓✓ would save for [call], or null when it can't be saved. */
+    fun allowEntry(call: ToolCall): uniffi.nova_ffi.AllowEntry? = core.allowEntry(call.toFfi())
+
+    /** `decide` for a whole call with the saved ✓✓ keys: a saved call runs only in an untainted turn. */
+    fun decideCall(
+        call: ToolCall,
+        allowList: List<String>,
+        tainted: Boolean,
+        source: TurnSource = TurnSource.BRAIN,
+        targetApp: String? = null,
+    ): Decision = core.decideCall(
+        call.toFfi(),
+        TurnContext(tainted = tainted, holdsAttachment = false, source = source, frontApp = null, targetApp = targetApp),
+        allowList,
+    )
+
     /** A fired rule's tool call: its own saved action and reads run, everything else is refused (`nova-policy`). */
     fun decideRuleStep(toolKey: String, savedActionKey: String?): Decision = core.decideRuleStep(toolKey, savedActionKey)
 

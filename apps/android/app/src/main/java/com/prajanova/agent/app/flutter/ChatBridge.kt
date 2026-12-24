@@ -108,7 +108,7 @@ internal class ChatBridge(
 
     private fun refuse(r: CardGuard.Refusal): HostMap = mapOf("accepted" to false, "reason" to r.name)
 
-    /** A tap on ✓ once or ✓✓ always. "always" saves the call first (when nova-policy allows), then runs it once. */
+    /** A tap on ✓ once or ✓✓ always. "always" saves the exact call first (when nova-policy allows), then runs it once. */
     private fun confirm(a: HostArgs): HostMap {
         val turnId = a.long("turnId")
         val (thread, actionable) = vm().liveThread()
@@ -116,10 +116,8 @@ internal class ChatBridge(
         val card = CardGuard.visibleCard(thread, turnId) as? AgentCard.Confirm
         var saved = false
         if (a.strOrNull("choice") == "always") {
-            val call = card?.call
-            if (call != null && card.alwaysLabel != null && !HostCodec.confirmLabel(call).danger) {
-                saved = allow().add(call)
-            }
+            // nova-policy decides what may be saved (never deletes); a call it refuses just runs once.
+            card?.call?.let { saved = allow().add(it) }
         }
         vm().onConfirm(turnId)
         return mapOf("accepted" to true, "saved" to saved)

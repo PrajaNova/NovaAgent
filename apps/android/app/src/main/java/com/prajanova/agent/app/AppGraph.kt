@@ -181,6 +181,7 @@ object AppGraph {
             frontPackage = { com.prajanova.agent.platform.accessibility.NovaAccessibilityService.Bridge.frontPackage() },
             traces = traces,
             isLocked = { isKeyguardLocked(appContext) },
+            allowListKeys = { alwaysAllow.keys() },
         )
     }
 
@@ -606,6 +607,14 @@ object AppGraph {
                 val startedAt = System.currentTimeMillis()
                 scope.launch(Dispatchers.IO) { store.clearOld(startedAt) }
             }
+        alwaysAllow = try {
+            com.prajanova.agent.app.flutter.RustAlwaysAllow(
+                uniffi.nova_ffi.AllowListStore.open(File(app.filesDir, "allow_list.db").absolutePath),
+            )
+        } catch (e: uniffi.nova_ffi.FfiStoreException) {
+            if (BuildConfig.DEBUG) Log.w("NovaAllowList", "can't open the allow list", e)
+            com.prajanova.agent.app.flutter.NoAlwaysAllow
+        }
         secretStore = KeystoreSecretStore(app).also { store -> scope.launch(Dispatchers.IO) { store.clearRetired() } }
         systemActions = SystemActions(app)
         contactResolver = ContactResolver(app)

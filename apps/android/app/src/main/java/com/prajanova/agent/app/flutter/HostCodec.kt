@@ -188,7 +188,7 @@ internal object HostCodec {
         return ConfirmLabel(verb, target, danger)
     }
 
-    private val TARGET_KEYS = listOf("to", "contact", "name", "app", "button", "number", "destination", "setting", "title", "path", "query")
+    private val TARGET_KEYS = listOf("who", "to", "contact", "name", "app", "button", "number", "destination", "setting", "title", "path", "query")
 
     fun chatEntry(c: ChatEntity): HostMap = mapOf("id" to c.id, "title" to c.title, "updatedAt" to c.updatedAt, "brain" to c.brain)
 
