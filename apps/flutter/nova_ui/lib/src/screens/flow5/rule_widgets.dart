@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:material_ui/material_ui.dart' show showTimePicker, TimeOfDay;
 
+import '../../host/models.dart' show NovaUnsupported;
 import '../../host/scope.dart';
 import '../../icons/nova_icons.dart';
 import '../../theme/tokens.dart';
@@ -357,6 +358,7 @@ class _ContactFieldState extends State<ContactField> {
   late final _c = TextEditingController(text: widget.value);
   List<String> _names = const [];
   bool _needsPermission = false;
+  bool _canRequestPermission = true;
   bool _started = false;
 
   @override
@@ -383,7 +385,20 @@ class _ContactFieldState extends State<ContactField> {
         _needsPermission = false;
       });
     } on PlatformException catch (e) {
-      if (mounted && e.code == 'needsPermission') setState(() => _needsPermission = true);
+      if (mounted && e.code == 'needsPermission') {
+        var canRequest = true;
+        try {
+          canRequest = (await context.host.permStatus()).supported;
+        } on NovaUnsupported {
+          canRequest = false;
+        } catch (_) {}
+        if (mounted) {
+          setState(() {
+            _needsPermission = true;
+            _canRequestPermission = canRequest;
+          });
+        }
+      }
     } catch (_) {
       // Typing a name still works.
     }
@@ -445,9 +460,12 @@ class _ContactFieldState extends State<ContactField> {
           Row(
             children: [
               Expanded(
-                child: Text('Allow contacts to pick from your list.', style: NovaText.caption.copyWith(color: NovaColors.muted)),
+                child: Text(
+                  _canRequestPermission ? 'Allow contacts to pick from your list.' : 'Allow contacts in Settings to pick from your list.',
+                  style: NovaText.caption.copyWith(color: NovaColors.muted),
+                ),
               ),
-              NovaButton.text(label: 'Allow contacts', onPressed: _allow),
+              if (_canRequestPermission) NovaButton.text(label: 'Allow contacts', onPressed: _allow),
             ],
           ),
         ],

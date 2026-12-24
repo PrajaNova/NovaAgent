@@ -31,6 +31,7 @@ final class ChatController {
     struct Turn {
         let id: Int64
         let input: String
+        var attachmentName: String?
         var text = ""
         var status: String?
         var running = false
@@ -50,6 +51,10 @@ final class ChatController {
     private(set) var chatBrain = "phone"
     private(set) var query = ""
     private(set) var turns: [Turn] = []
+    private(set) var attaching = false
+    private(set) var attachError: String?
+    private(set) var attachment: Attachment?
+    private(set) var attachmentIsNew = false
 
     /// Bumped on every change of the thread or header; `chat.state` re-encodes on each.
     let changes = HostSubject(0)
@@ -62,6 +67,9 @@ final class ChatController {
     private var activeTurnId: Int64?
     private var activeHandle: TurnHandle?
     private var activeCancelFlag = CancelFlag()
+    private var activeAttachmentCancel: CancelToken?
+    private var attachTask: Task<Void, Never>?
+    private var attachmentTurns: [Int64: Attachment] = [:]
 
     init(engine: NovaEngine) {
         self.engine = engine
@@ -92,6 +100,68 @@ final class ChatController {
         ["id": c.id, "title": c.title, "updatedAt": c.updatedAt, "brain": c.brain == "hosted" ? "hosted" : "phone"]
     }
 
+    // MARK: Attachments
+
+    func attach(_ item: PickedItem) {
+        attachTask?.cancel()
+        attaching = true
+        attachError = nil
+        changed()
+        let store = engine.attachments
+        attachTask = Task { @MainActor [weak self] in
+            let result: AttachResult = await Task.detached {
+                switch item {
+                case .url(let url, let suggestedName):
+                    return store.importFile(url: url, suggestedName: suggestedName)
+                case .imageData(let data, let name):
+                    return store.importImageData(data, name: name)
+                case .cancelled:
+                    return .failed("")
+                }
+            }.value
+            guard let self, !Task.isCancelled else {
+                if case .ok(let unused) = result { store.delete(unused) }
+                return
+            }
+            switch result {
+            case .ok(let file):
+                self.dropAttachment()
+                self.attachment = file
+                self.attachmentIsNew = true
+                self.attaching = false
+                self.attachError = nil
+            case .failed(let message):
+                self.attaching = false
+                self.attachError = message.nonEmpty
+            }
+            self.changed()
+        }
+    }
+
+    func removeAttachment() {
+        attachTask?.cancel()
+        attachTask = nil
+        dropAttachment()
+        changed()
+    }
+
+    func summariseAttachment() {
+        _ = submit("")
+    }
+
+    private func dropAttachment() {
+        let old = attachment
+        attachment = nil
+        attachmentIsNew = false
+        attaching = false
+        attachError = nil
+        guard let old else { return }
+        if let id = activeTurnId, attachmentTurns[id] == old {
+            cancelActive()
+        }
+        engine.attachments.delete(old)
+    }
+
     // MARK: Methods
 
     func setQuery(_ text: String) {
@@ -102,15 +172,29 @@ final class ChatController {
 
     /// Starts a turn with `text` (or the query). Returns its id, or nil when there's nothing to send or a turn runs.
     func submit(_ text: String?) -> Int64? {
-        let input = (text ?? query).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !input.isEmpty, !isRunning else { return nil }
+        guard !isRunning else { return nil }
+        let raw = (text ?? query).trimmingCharacters(in: .whitespacesAndNewlines)
+        let isNew = attachment != nil && attachmentIsNew
+        let input = raw.isEmpty ? (isNew ? engine.core.promptsAttachmentDefaultAsk() : "") : raw
+        guard !input.isEmpty else { return nil }
+        let attached = attachment
         query = ""
+        attachmentIsNew = false
+        attachError = nil
         inputResets.send(inputResets.value + 1)
-        return startTurn(input: input, history: historyTurns(before: turns.count))
+        let history = attached != nil ? historyAbout(attached!, before: turns.count) : historyTurns(before: turns.count)
+        return startTurn(
+            input: input,
+            history: history,
+            attachment: attached,
+            attachmentName: isNew ? attached?.name : nil
+        )
     }
 
     func newChat() {
         cancelActive()
+        removeAttachment()
+        attachmentTurns.removeAll()
         chatId = nil
         chatBrain = "phone"
         turns = []
@@ -120,27 +204,29 @@ final class ChatController {
     func open(_ id: String) {
         guard id != chatId else { return }
         cancelActive()
+        removeAttachment()
+        attachmentTurns.removeAll()
         chatId = id
         turns = []
         let records = (try? engine.chatsStore?.messages(chatId: id)) ?? []
         chatBrain = ((try? engine.chatsStore?.allChats()) ?? []).first { $0.id == id }?.brain == "hosted" ? "hosted" : "phone"
-        var pendingUser: String?
+        var pendingUser: (text: String, attachment: String?)?
         for record in records {
             if record.fromUser {
-                if let user = pendingUser { appendLoaded(input: user, reply: nil) }
-                pendingUser = record.text
+                if let user = pendingUser { appendLoaded(input: user.text, attachmentName: user.attachment, reply: nil) }
+                pendingUser = (record.text, record.attachment)
             } else {
-                appendLoaded(input: pendingUser ?? "", reply: record)
+                appendLoaded(input: pendingUser?.text ?? "", attachmentName: pendingUser?.attachment, reply: record)
                 pendingUser = nil
             }
         }
-        if let user = pendingUser { appendLoaded(input: user, reply: nil) }
+        if let user = pendingUser { appendLoaded(input: user.text, attachmentName: user.attachment, reply: nil) }
         changed()
     }
 
-    private func appendLoaded(input: String, reply: MessageRecord?) {
+    private func appendLoaded(input: String, attachmentName: String?, reply: MessageRecord?) {
         turnCounter += 1
-        var turn = Turn(id: turnCounter, input: input)
+        var turn = Turn(id: turnCounter, input: input, attachmentName: attachmentName)
         turn.text = reply?.text ?? ""
         turn.tainted = reply?.tainted ?? false
         turn.fromFile = reply?.fromFile ?? false
@@ -152,6 +238,8 @@ final class ChatController {
         let target = id ?? chatId
         if target == nil || target == chatId {
             cancelActive()
+            removeAttachment()
+            attachmentTurns.removeAll()
             chatId = nil
             turns = []
             changed()
@@ -213,9 +301,11 @@ final class ChatController {
     func retry(turnId: Int64) {
         guard !isRunning, let idx = turns.firstIndex(where: { $0.id == turnId }), turns[idx].failed != nil else { return }
         let input = turns[idx].input
-        let history = historyTurns(before: idx)
+        let attached = attachmentTurns[turnId]
+        let attachmentName = turns[idx].attachmentName
+        let history = attached != nil ? historyAbout(attached!, before: idx) : historyTurns(before: idx)
         turns.remove(at: idx)
-        _ = startTurn(input: input, history: history, at: idx)
+        _ = startTurn(input: input, history: history, at: idx, attachment: attached, attachmentName: attachmentName)
     }
 
     func failureAction(_ action: String) throws {
@@ -227,6 +317,18 @@ final class ChatController {
     }
 
     // MARK: Turns
+
+    private func historyAbout(_ attachment: Attachment, before index: Int) -> [ChatTurn] {
+        var out: [ChatTurn] = []
+        for turn in turns.prefix(index) where turn.failed == nil && attachmentTurns[turn.id] == attachment {
+            out.append(ChatTurn(fromUser: true, text: turn.input, tainted: false, fromFile: false))
+            let reply = turn.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !reply.isEmpty {
+                out.append(ChatTurn(fromUser: false, text: turn.text, tainted: turn.tainted, fromFile: turn.fromFile))
+            }
+        }
+        return out
+    }
 
     private func historyTurns(before index: Int) -> [ChatTurn] {
         var out: [ChatTurn] = []
@@ -240,18 +342,66 @@ final class ChatController {
         return out
     }
 
-    private func startTurn(input: String, history: [ChatTurn], at index: Int? = nil) -> Int64 {
+    private func startTurn(
+        input: String,
+        history: [ChatTurn],
+        at index: Int? = nil,
+        attachment attached: Attachment? = nil,
+        attachmentName: String? = nil
+    ) -> Int64 {
         if chatId == nil { chatId = UUID().uuidString }
         turnCounter += 1
         let turnId = turnCounter
-        var turn = Turn(id: turnId, input: input)
+        var turn = Turn(id: turnId, input: input, attachmentName: attachmentName)
         turn.running = true
+        turn.fromFile = attached != nil
+        if let attached { attachmentTurns[turnId] = attached }
         if let index { turns.insert(turn, at: min(index, turns.count)) } else { turns.append(turn) }
         activeTurnId = turnId
         changed()
 
         let cancelFlag = CancelFlag()
         activeCancelFlag = cancelFlag
+
+        if let attached {
+            let cancelToken = CancelToken()
+            activeAttachmentCancel = cancelToken
+            activeHandle = nil
+            let models = engine.models
+            let llmOptions = models.loadOptions(for: models.activeModel)
+            engine.modelSlot.setLoadOptions(opts: llmOptions)
+            let isReady: Bool
+            if case .ready = models.slotState { isReady = true } else { isReady = false }
+            let coreRef = engine.core
+            let storeRef = engine.attachments
+            let slotRef = engine.modelSlot
+            let turnRunner = engine.attachmentTurn
+            let window = Int(llmOptions.contextTokens)
+            let thread = Thread { [weak self] in
+                turnRunner.run(
+                    attachment: attached,
+                    input: input,
+                    history: history,
+                    window: window,
+                    core: coreRef,
+                    store: storeRef,
+                    slot: slotRef,
+                    isReady: isReady,
+                    cancelToken: cancelToken,
+                    isCancelled: { cancelFlag.isCancelled },
+                    emit: { [weak self] event in
+                        Task { @MainActor in self?.handle(event, turnId: turnId, cancelFlag: cancelFlag) }
+                    }
+                )
+                Task { @MainActor [weak self] in self?.finish(turnId, failed: nil, cancelFlag: cancelFlag) }
+            }
+            thread.name = "nova-attach-\(turnId)"
+            thread.stackSize = 8 << 20
+            thread.start()
+            return turnId
+        }
+
+        activeAttachmentCancel = nil
         let handle = TurnHandle(slot: engine.modelSlot)
         activeHandle = handle
 
@@ -413,6 +563,7 @@ final class ChatController {
         if activeTurnId == turnId {
             activeTurnId = nil
             activeHandle = nil
+            activeAttachmentCancel = nil
         }
         if wasRunning {
             changed()
@@ -425,6 +576,7 @@ final class ChatController {
         guard let turnId = activeTurnId else { return }
         activeCancelFlag.cancel()
         activeHandle?.cancel()
+        activeAttachmentCancel?.cancel()
         if let idx = turns.firstIndex(where: { $0.id == turnId }) {
             turns[idx].toolCard?.request.resolve(.decline)
             turns[idx].toolCard = nil
@@ -441,6 +593,7 @@ final class ChatController {
         turns[idx].running = false
         turns[idx].status = nil
         activeHandle = nil
+        activeAttachmentCancel = nil
         changed()
         persist()
     }
@@ -451,7 +604,7 @@ final class ChatController {
         for turn in turns where !turn.running && turn.failed == nil {
             records.append(MessageRecord(
                 chatId: chatId, position: Int32(records.count), fromUser: true, text: turn.input,
-                attachment: nil, fromFile: false, tainted: false, thinking: nil, stats: nil
+                attachment: turn.attachmentName, fromFile: false, tainted: false, thinking: nil, stats: nil
             ))
             if !turn.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 records.append(MessageRecord(
@@ -480,10 +633,10 @@ final class ChatController {
             "toolCardPending": turns.contains { $0.toolCard != nil },
             "phoneBrainNudge": false,
             "query": query,
-            "attaching": false,
-            "attachError": NSNull(),
-            "attachment": NSNull(),
-            "attachmentIsNew": false,
+            "attaching": attaching,
+            "attachError": attachError as Any? ?? NSNull(),
+            "attachment": attachment?.toMap() as Any? ?? NSNull(),
+            "attachmentIsNew": attachmentIsNew,
         ]
     }
 
@@ -492,7 +645,7 @@ final class ChatController {
         var out: [(String, [String: Any])] = []
         for turn in turns {
             let userKey = "user:\(turn.id)"
-            out.append((userKey, ["type": "user", "key": userKey, "turnId": turn.id, "text": turn.input, "attachment": NSNull()]))
+            out.append((userKey, ["type": "user", "key": userKey, "turnId": turn.id, "text": turn.input, "attachment": turn.attachmentName as Any? ?? NSNull()]))
             let agentKey = "agent:\(turn.id)"
             out.append((agentKey, ["type": "agent", "key": agentKey, "turnId": turn.id, "card": streamCard(turn)]))
         }

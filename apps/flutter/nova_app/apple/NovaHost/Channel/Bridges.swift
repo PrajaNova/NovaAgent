@@ -50,6 +50,9 @@ final class AppBridge: HostBridge {
             "skills.list": sync { _ in
                 e.chat.skills.map { ["id": $0.id, "name": $0.name, "description": $0.description, "tools": $0.tools] }
             },
+            "contacts.names": async { _ in
+                try await AppleContacts.names()
+            },
             "hosted.get": sync { _ in
                 ["url": e.settings.hostedUrl, "model": e.settings.hostedModel, "hasKey": Keychain.get(Keychain.hostedApiKey) != nil]
             },
@@ -87,12 +90,11 @@ final class AppBridge: HostBridge {
                 ["ok": PlatformSupport.open(URL(fileURLWithPath: try a.str("path")))]
             },
             "files.share": sync { a in
-                #if os(macOS)
-                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: try a.str("path"))])
-                return ["ok": true]
-                #else
-                return unsupported
-                #endif
+                ["ok": AppleShare.shareFile(path: try a.str("path"))]
+            },
+            "text.share": sync { a in
+                AppleShare.shareText(try a.str("text"))
+                return nil
             },
             "files.thumbnail": async { a in
                 let path = try a.str("path")
@@ -209,6 +211,29 @@ final class ChatBridge: HostBridge {
                 _ = try? e.allowListStore?.allowListRemove(key: try a.str("key"))
                 return nil
             },
+            "attach.pick": async { a in
+                let source = try a.str("source")
+                let picked: PickedItem
+                switch source {
+                case "photo":
+                    picked = await ApplePicker.pickPhoto()
+                case "file":
+                    picked = await ApplePicker.pickFile()
+                case "camera":
+                    #if os(iOS)
+                    picked = await ApplePicker.takePhoto()
+                    #else
+                    return unsupported
+                    #endif
+                default:
+                    throw HostError.badArgs("Unknown source")
+                }
+                if case .cancelled = picked { return ["picked": false] }
+                chat.attach(picked)
+                return ["picked": true]
+            },
+            "attach.remove": sync { _ in chat.removeAttachment(); return nil },
+            "attach.summarise": sync { _ in chat.summariseAttachment(); return nil },
             // No contact or permission cards on Apple: the tools that need them aren't there.
             "chat.pickContact": sync { _ in throw HostError(code: "refused", message: "NOT_ACTIONABLE") },
             "chat.requestPermission": sync { _ in throw HostError(code: "refused", message: "NOT_ACTIONABLE") },

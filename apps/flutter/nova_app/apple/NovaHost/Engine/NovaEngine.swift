@@ -18,6 +18,8 @@ final class NovaEngine {
     let modelSlot: ModelSlot
     let models: ModelsController
     let settings: SettingsStore
+    let attachments: AttachmentStore
+    let attachmentTurn: AttachmentTurn
     private(set) var chat: ChatController!
     private(set) var rules: RulesScheduler!
 
@@ -49,6 +51,11 @@ final class NovaEngine {
         let net = NetClient(braveEndpoint: nil)
         self.net = net
         self.settings = SettingsStore()
+        let attachmentTurn = AttachmentTurn()
+        self.attachmentTurn = attachmentTurn
+        let attachments = AttachmentStore(onDelete: { attachmentTurn.forget() })
+        attachments.clearOld()
+        self.attachments = attachments
 
         // Never delete a database file on open/migration failure (rust-core.md section 7).
         func openStore<T>(_ name: String, _ opener: (String) throws -> T) -> T? {

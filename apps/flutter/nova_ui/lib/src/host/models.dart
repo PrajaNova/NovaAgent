@@ -293,7 +293,11 @@ sealed class ChatItem {
       ? UserItem(
           turnId: str(m, 'turnId'),
           text: str(m, 'text'),
-          attachment: m['attachment'] == null ? null : ChatAttachment.fromMap(asMap(m['attachment'])),
+          attachment: m['attachment'] == null
+              ? null
+              : m['attachment'] is String
+                  ? ChatAttachment(name: m['attachment'] as String, kind: 'TEXT')
+                  : ChatAttachment.fromMap(asMap(m['attachment'])),
           key: strOrNull(m, 'key'),
         )
       : AgentItem(turnId: str(m, 'turnId'), card: ChatCard.fromMap(asMap(m['card'])), key: strOrNull(m, 'key'));

@@ -31,6 +31,8 @@
 		B24731EF284DB169DE9999EA /* Bridges.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86C398A44CB380EB759828D9 /* Bridges.swift */; };
 		1552571A818E068C2126F226 /* NovaHostChannel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 87273EFF9EA514D553FA9E49 /* NovaHostChannel.swift */; };
 		3584B50DDDC0DE1D9D4951B6 /* BuiltInModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8AAC79DEC7D0BAF1A838670 /* BuiltInModels.swift */; };
+		A70000012F00000000000001 /* Attachments.swift in Sources */ = {isa = PBXBuildFile; fileRef = A70000012F00000000000002 /* Attachments.swift */; };
+		A70000012F00000000000003 /* ApplePlatformUI.swift in Sources */ = {isa = PBXBuildFile; fileRef = A70000012F00000000000004 /* ApplePlatformUI.swift */; };
 		98C872EBA90DAC860546791E /* ChatController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9F453B0802E0A0BEA68EE6A0 /* ChatController.swift */; };
 		F69F4446AB1BF830AC0384C5 /* HfCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2CB172E24C7411D9AA25A96C /* HfCatalog.swift */; };
 		F216069903F079CE17392AC4 /* Keychain.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F2EB482199BAB121FCDFB87 /* Keychain.swift */; };
@@ -116,6 +118,8 @@
 		86C398A44CB380EB759828D9 /* Bridges.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NovaHost/Channel/Bridges.swift; sourceTree = "<group>"; };
 		87273EFF9EA514D553FA9E49 /* NovaHostChannel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NovaHost/Channel/NovaHostChannel.swift; sourceTree = "<group>"; };
 		B8AAC79DEC7D0BAF1A838670 /* BuiltInModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NovaHost/Engine/BuiltInModels.swift; sourceTree = "<group>"; };
+		A70000012F00000000000002 /* Attachments.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NovaHost/Engine/Attachments.swift; sourceTree = "<group>"; };
+		A70000012F00000000000004 /* ApplePlatformUI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NovaHost/Engine/ApplePlatformUI.swift; sourceTree = "<group>"; };
 		9F453B0802E0A0BEA68EE6A0 /* ChatController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NovaHost/Engine/ChatController.swift; sourceTree = "<group>"; };
 		2CB172E24C7411D9AA25A96C /* HfCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NovaHost/Engine/HfCatalog.swift; sourceTree = "<group>"; };
 		0F2EB482199BAB121FCDFB87 /* Keychain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NovaHost/Engine/Keychain.swift; sourceTree = "<group>"; };
@@ -256,6 +260,8 @@
 				86C398A44CB380EB759828D9 /* Bridges.swift */,
 				87273EFF9EA514D553FA9E49 /* NovaHostChannel.swift */,
 				B8AAC79DEC7D0BAF1A838670 /* BuiltInModels.swift */,
+				A70000012F00000000000002 /* Attachments.swift */,
+				A70000012F00000000000004 /* ApplePlatformUI.swift */,
 				9F453B0802E0A0BEA68EE6A0 /* ChatController.swift */,
 				2CB172E24C7411D9AA25A96C /* HfCatalog.swift */,
 				0F2EB482199BAB121FCDFB87 /* Keychain.swift */,
@@ -482,6 +488,8 @@
 				B24731EF284DB169DE9999EA /* Bridges.swift in Sources */,
 				1552571A818E068C2126F226 /* NovaHostChannel.swift in Sources */,
 				3584B50DDDC0DE1D9D4951B6 /* BuiltInModels.swift in Sources */,
+				A70000012F00000000000001 /* Attachments.swift in Sources */,
+				A70000012F00000000000003 /* ApplePlatformUI.swift in Sources */,
 				98C872EBA90DAC860546791E /* ChatController.swift in Sources */,
 				F69F4446AB1BF830AC0384C5 /* HfCatalog.swift in Sources */,
 				F216069903F079CE17392AC4 /* Keychain.swift in Sources */,
