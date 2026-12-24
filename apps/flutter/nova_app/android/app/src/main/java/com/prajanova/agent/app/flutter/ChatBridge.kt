@@ -45,6 +45,10 @@ internal class ChatBridge(
         "chat.pickContact" to { a -> pickContact(a); null },
         "chat.requestPermission" to { a -> requestPermission(a); null },
         "chat.retry" to { a -> vm().onRetry(a.long("turnId")); null },
+        "chat.undo" to { a ->
+            if (!vm().undo(a.long("turnId"))) throw HostException("refused", "Nothing to undo")
+            null
+        },
         "chat.failureAction" to { a ->
             val action = runCatching { TurnAction.valueOf(a.str("action")) }.getOrNull()
                 ?: throw HostException("badArgs", "Unknown action")

@@ -24,6 +24,8 @@ import com.prajanova.agent.voice.ListenSensitivity
 import com.prajanova.agent.voice.VoicePacing
 import com.prajanova.agent.voice.models.VoiceModels
 import java.io.ByteArrayOutputStream
+import uniffi.nova_ffi.FfiHostedConfig
+import uniffi.nova_ffi.hostedTestConnection
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -109,6 +111,17 @@ internal class AppBridge(private val env: HostEnv) : HostBridge {
             null
         },
         "hosted.remove" to { _ -> AppGraph.removeHostedConnection(); null },
+        // A cheap real request (the server's model list, or Claude's model info); no chat prompt is sent.
+        "hosted.test" to { a ->
+            val url = a.str("url").trim()
+            val model = a.str("model").trim()
+            if (url.isEmpty()) throw HostException("badArgs", "Enter a server URL")
+            val key = withContext(Dispatchers.IO) {
+                if (a.containsKey("apiKey")) a.strOrNull("apiKey")?.trim()?.ifEmpty { null }
+                else AppGraph.secretStore.get(PhoneBrain.HOSTED_KEY_SECRET)
+            }
+            HostCodec.hostedTest(withContext(Dispatchers.IO) { hostedTestConnection(FfiHostedConfig(url, model, key)) })
+        },
         "activity.list" to { a -> activityList(a.longOrNull("limit")?.toInt() ?: 50, a.longOrNull("before")) },
         "files.open" to { a ->
             val ctx = env.activity?.activity ?: env.app

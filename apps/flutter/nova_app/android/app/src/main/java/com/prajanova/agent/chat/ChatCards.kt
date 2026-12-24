@@ -80,8 +80,12 @@ sealed interface AgentCard {
         val tainted: Boolean = false,
         val fromFile: Boolean = false,
         val stats: ReplyStats? = null,
+        /** The Undo button for the turn's last action that has a safe inverse (nova-policy `undo_for`). */
+        val undo: Undo? = null,
     ) : AgentCard {
         data class Failure(val message: String, val retryable: Boolean, val action: TurnAction? = null)
+
+        data class Undo(val label: String, val call: ToolCall)
 
         /** A running turn waits on the owner. */
         val awaitingAnswer: Boolean

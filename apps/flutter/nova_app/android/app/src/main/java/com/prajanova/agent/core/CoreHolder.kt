@@ -56,6 +56,9 @@ object CoreHolder {
     /** True when ✓✓ always allow may be offered for this exact pending call (`nova-policy`). */
     fun canAlwaysAllow(call: ToolCall): Boolean = core.canAlwaysAllow(call.toFfi())
 
+    /** nova-policy's Undo for a finished [call]: the button's words and the inverse call, or null. */
+    fun undoFor(call: ToolCall): Pair<String, ToolCall>? = core.undoFor(call.toFfi())?.let { it.label to it.call.toKt() }
+
     /** The entry ✓✓ would save for [call], or null when it can't be saved. */
     fun allowEntry(call: ToolCall): uniffi.nova_ffi.AllowEntry? = core.allowEntry(call.toFfi())
 

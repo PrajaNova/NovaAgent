@@ -157,6 +157,7 @@ internal object HostCodec {
                 }
             },
             "stats" to if (showStats) c.stats?.let(::stats) else null,
+            "undo" to if (c.running) null else c.undo?.let { mapOf("label" to it.label) },
         )
     }
 
@@ -230,6 +231,12 @@ internal object HostCodec {
         "replyStats" to s.replyStats,
         "hostedTypedChats" to s.hostedTypedChats,
     )
+
+    /** `hosted.test`: `{ok:true}` or `{ok:false, error}`. */
+    fun hostedTest(r: uniffi.nova_ffi.FfiHostedTest): HostMap = when (r) {
+        is uniffi.nova_ffi.FfiHostedTest.Ok -> mapOf("ok" to true)
+        is uniffi.nova_ffi.FfiHostedTest.Failed -> mapOf("ok" to false, "error" to r.message)
+    }
 
     // ---- Models ----
 

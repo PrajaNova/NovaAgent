@@ -551,6 +551,14 @@ impl Core {
         nova_policy::decide_call(&call.into(), ctx.into(), &allow_list).into()
     }
 
+    /// The Undo button for a finished call: its label and the inverse call, or `None` (nova-policy decides).
+    pub fn undo_for(&self, call: ToolCall) -> Option<UndoAction> {
+        nova_policy::undo_for(&call.into()).map(|u| UndoAction {
+            label: u.label,
+            call: u.call.into(),
+        })
+    }
+
     pub fn taints_turn(&self, tool: String) -> bool {
         nova_policy::taints_turn(&tool)
     }
@@ -1807,6 +1815,13 @@ impl NotesStore {
     pub fn delete(&self, id: i64) -> Result<u64, FfiStoreError> {
         self.inner.delete(id).map_err(Into::into)
     }
+}
+
+/// An Undo button: its words and the call that undoes the action.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct UndoAction {
+    pub label: String,
+    pub call: ToolCall,
 }
 
 /// One ✓✓ "always allow" entry.
