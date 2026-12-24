@@ -55,6 +55,7 @@ bool ruleSends(String action, String deliver) => action != 'agent' || deliver !=
 
 /// What the rule does, as its name in the list.
 String ruleName(NovaTask t) {
+  if (t.name.trim().isNotEmpty) return t.name.trim();
   if (t.action == 'send_text' && !t.isTimed) return 'Reply to ${t.contact}: “${t.text}”';
   if (t.action == 'send_text') return 'Message ${t.contact}: “${t.text}”';
   if (t.action == 'write_reply') return 'Reply to ${t.contact}';
@@ -124,6 +125,7 @@ enum RuleWhat { sendText, writeReply, task, brief }
 /// takes.
 class RuleFormData {
   RuleFormData({
+    this.name = '',
     this.trigger = 'time',
     this.time = '07:00',
     this.days = 'daily',
@@ -138,6 +140,8 @@ class RuleFormData {
     this.askMe = false,
   });
 
+  /// Optional; empty sends no `name` and the list derives one.
+  String name;
   String trigger, time, days, contact, windowFrom, windowTo;
   RuleWhat what;
   String text, note, request;
@@ -179,6 +183,7 @@ class RuleFormData {
   }
 
   factory RuleFormData.fromTask(NovaTask t) => RuleFormData(
+    name: t.name,
     trigger: t.trigger,
     time: t.time.isEmpty ? '07:00' : t.time,
     days: t.days.isEmpty ? 'daily' : t.days,
@@ -199,6 +204,7 @@ class RuleFormData {
 
   /// The `rules.check` args (the fields native's RulesBridge reads).
   JsonMap toArgs() => {
+    if (name.trim().isNotEmpty) 'name': name.trim(),
     'trigger': trigger,
     'time': isTimed ? time : '',
     'days': isTimed ? days : '',

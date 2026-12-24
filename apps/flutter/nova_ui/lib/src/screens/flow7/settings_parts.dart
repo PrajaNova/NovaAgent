@@ -65,7 +65,7 @@ class SettingsPage extends StatelessWidget {
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: NovaSpace.columnNarrow),
                 child: Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 4, 20, 32),
+                  padding: EdgeInsets.fromLTRB(20, 4, 20, 32 + MediaQuery.viewPaddingOf(context).bottom),
                   child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
                     Semantics(header: true, child: Text(title, style: NovaText.headline)),
                     const SizedBox(height: 6),

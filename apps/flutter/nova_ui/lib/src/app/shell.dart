@@ -69,6 +69,8 @@ class _NovaShellState extends State<NovaShell> {
         context.novaGo(NovaRoutes.memory);
       case NovaDestination.activity:
         context.novaGo(NovaRoutes.activity);
+      case NovaDestination.searchChats:
+        context.novaGo(NovaRoutes.searchChats);
       case NovaDestination.settings:
         context.novaGo(NovaRoutes.settings);
     }

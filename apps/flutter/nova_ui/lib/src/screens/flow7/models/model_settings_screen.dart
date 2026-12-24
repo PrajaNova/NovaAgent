@@ -343,7 +343,7 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
     }
     if (_notice != null) out.add(ModelNote(text: _notice!, top: 4));
     if (searching) out.addAll(_hfSection());
-    out.add(const ModelFootnote('Only one model is loaded at a time.', padding: EdgeInsets.fromLTRB(4, 4, 4, 72)));
+    out.add(const ModelFootnote('Only one model is loaded at a time.', padding: EdgeInsets.fromLTRB(4, 4, 4, 0)));
     return out;
   }
 

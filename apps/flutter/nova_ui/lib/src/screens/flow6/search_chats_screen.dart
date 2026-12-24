@@ -150,7 +150,7 @@ class _SearchChatsScreenState extends State<SearchChatsScreen> {
             child: NovaColumn(
               maxWidth: NovaSpace.columnNarrow,
               // Rows run 16px past the text column (the canvas's margin: 0 -16px).
-              padding: const EdgeInsets.fromLTRB(4, 4, 4, 32),
+              padding: EdgeInsets.fromLTRB(4, 4, 4, 32 + MediaQuery.viewPaddingOf(context).bottom),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [

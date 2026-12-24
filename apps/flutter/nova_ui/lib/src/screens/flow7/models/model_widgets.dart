@@ -59,7 +59,9 @@ class ModelsPage extends StatelessWidget {
               child: SingleChildScrollView(
                 child: NovaColumn(
                   maxWidth: NovaSpace.columnNarrow,
-                  padding: EdgeInsets.fromLTRB(20, 4, 20, 32 + bottom),
+                  // With a floating button, room for it (24 + 48) and a gap,
+                  // so it never covers the last card.
+                  padding: EdgeInsets.fromLTRB(20, 4, 20, (floating == null ? 32 : 112) + bottom),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
@@ -360,15 +362,17 @@ Future<bool?> showModelDialog(
     opacity: CurvedAnimation(parent: anim, curve: NovaMotion.curve),
     child: child,
   ),
-  pageBuilder: (ctx, _, _) => ModelDialog(
-    title: title,
-    message: message,
-    confirmLabel: confirmLabel,
-    cancelLabel: cancelLabel,
-    icon: icon ?? (danger ? NovaIcons.trash : NovaIcons.warning),
-    danger: danger,
-    onConfirm: () => Navigator.of(ctx).pop(true),
-    onCancel: () => Navigator.of(ctx).pop(false),
+  pageBuilder: (ctx, _, _) => NovaOverlayContent(
+    child: ModelDialog(
+      title: title,
+      message: message,
+      confirmLabel: confirmLabel,
+      cancelLabel: cancelLabel,
+      icon: icon ?? (danger ? NovaIcons.trash : NovaIcons.warning),
+      danger: danger,
+      onConfirm: () => Navigator.of(ctx).pop(true),
+      onCancel: () => Navigator.of(ctx).pop(false),
+    ),
   ),
 );
 
