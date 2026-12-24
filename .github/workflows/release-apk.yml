@@ -23,6 +23,10 @@ jobs:
       # The runner already has the Android SDK (ANDROID_HOME); Gradle fetches any missing platform.
       - uses: gradle/actions/setup-gradle@v4
 
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android
@@ -36,15 +40,20 @@ jobs:
           fi
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
 
+      # Writes android/local.properties (flutter.sdk) and fetches the Dart packages.
+      - name: Flutter packages
+        working-directory: apps/flutter/nova_app
+        run: flutter pub get
+
       - name: Test
-        working-directory: apps/android
+        working-directory: apps/flutter/nova_app/android
         run: ./gradlew :app:testDebugUnitTest
 
       # ponytail: debug-signed APK (CI's throwaway key), so each release needs an uninstall before installing. Add a release keystore secret when updates must install over the old app.
       # No .env in CI, so web search is off in this APK: never put a personal brave_token into a public build.
       - name: Build APK
-        working-directory: apps/android
-        run: ./gradlew :app:assembleDebug
+        working-directory: apps/flutter/nova_app
+        run: flutter build apk --debug
 
       - name: Publish release
         env:
@@ -55,5 +64,5 @@ jobs:
           else
             TAG="build-$GITHUB_RUN_NUMBER"; FLAGS="--prerelease --generate-notes --target $GITHUB_SHA"
           fi
-          cp apps/android/app/build/outputs/apk/debug/app-debug.apk "NovaAgent-$TAG.apk"
+          cp apps/flutter/nova_app/build/app/outputs/flutter-apk/app-debug.apk "NovaAgent-$TAG.apk"
           gh release create "$TAG" "NovaAgent-$TAG.apk" --title "NovaAgent $TAG" $FLAGS
