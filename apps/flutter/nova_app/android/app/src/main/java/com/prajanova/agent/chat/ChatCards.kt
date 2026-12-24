@@ -82,6 +82,8 @@ sealed interface AgentCard {
         val stats: ReplyStats? = null,
         /** The Undo button for the turn's last action that has a safe inverse (nova-policy `undo_for`). */
         val undo: Undo? = null,
+        /** "What did I miss": the notifications the turn read, grouped ([com.prajanova.agent.host.apptools.notifications.Digest]). */
+        val digest: List<com.prajanova.agent.host.apptools.notifications.DigestSection> = emptyList(),
     ) : AgentCard {
         data class Failure(val message: String, val retryable: Boolean, val action: TurnAction? = null)
 

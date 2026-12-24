@@ -700,6 +700,10 @@ object AppGraph {
                 attachments = attachments,
                 chatStore = chats,
                 alwaysLabelFor = { call -> alwaysAllow.labelFor(call) },
+                digestFor = { _ ->
+                    if (!notices.enabled()) emptyList()
+                    else com.prajanova.agent.host.apptools.notifications.Digest.build(notices.recent(null, 50))
+                },
             )
         }
         bubbleControllerFactory?.takeIf { it.isInitialized() }?.value?.detach()

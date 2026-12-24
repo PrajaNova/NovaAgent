@@ -158,8 +158,21 @@ internal object HostCodec {
             },
             "stats" to if (showStats) c.stats?.let(::stats) else null,
             "undo" to if (c.running) null else c.undo?.let { mapOf("label" to it.label) },
+            "digest" to c.digest.map(::digestSection),
         )
     }
+
+    fun digestSection(d: com.prajanova.agent.host.apptools.notifications.DigestSection): HostMap = mapOf(
+        "kind" to d.kind,
+        "title" to d.title,
+        "items" to d.items.map { i ->
+            buildMap {
+                put("title", i.title)
+                put("text", i.text)
+                i.replyTo?.let { put("replyTo", it) }
+            }
+        },
+    )
 
     fun stats(s: ReplyStats): HostMap = mapOf(
         "rounds" to s.rounds.toLong(),

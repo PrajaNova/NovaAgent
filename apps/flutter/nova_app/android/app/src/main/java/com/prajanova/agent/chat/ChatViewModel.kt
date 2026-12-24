@@ -69,6 +69,8 @@ class ChatViewModel(
     private val chatStore: ChatStore? = null,
     /** The always-allow label for a call nova-policy lets the user save with ✓✓, else null. */
     private val alwaysLabelFor: (com.prajanova.agent.core.ToolCall) -> String? = { null },
+    /** The digest for a finished catch-up notifications call ("what did I miss"), else empty. Runs on [io]. */
+    private val digestFor: (com.prajanova.agent.core.ToolCall) -> List<com.prajanova.agent.host.apptools.notifications.DigestSection> = { emptyList() },
 ) : ViewModel(), VoiceChatHost {
 
     /** What a turn answers from; kept so a retry reads the same file. */
@@ -456,8 +458,16 @@ class ChatViewModel(
                 ev.reply.invokeOnCompletion { e ->
                     if (e != null) return@invokeOnCompletion
                     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-                    val undo = UndoRule.after(ev.call, ev.reply.getCompleted()) ?: return@invokeOnCompletion
-                    viewModelScope.launch { chat.updateStream(turnId) { it.copy(undo = undo) } }
+                    val result = ev.reply.getCompleted()
+                    UndoRule.after(ev.call, result)?.let { undo ->
+                        viewModelScope.launch { chat.updateStream(turnId) { it.copy(undo = undo) } }
+                    }
+                    if (!result.isError && com.prajanova.agent.host.apptools.notifications.Digest.isCatchUp(ev.call)) {
+                        viewModelScope.launch {
+                            val digest = withContext(io) { runCatching { digestFor(ev.call) }.getOrDefault(emptyList()) }
+                            if (digest.isNotEmpty()) chat.updateStream(turnId) { it.copy(digest = digest) }
+                        }
+                    }
                 }
                 cards.onToolRequest(turnId, input, ev)
             }
