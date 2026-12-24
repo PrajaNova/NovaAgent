@@ -2,9 +2,9 @@ package com.prajanova.agent.platform.bubble
 
 import android.util.Log
 import com.prajanova.agent.BuildConfig
-import com.prajanova.agent.ui.chat.AgentCard
-import com.prajanova.agent.ui.chat.ChatViewModel
-import com.prajanova.agent.ui.chat.ThreadItem
+import com.prajanova.agent.chat.AgentCard
+import com.prajanova.agent.chat.ChatViewModel
+import com.prajanova.agent.chat.ThreadItem
 import com.prajanova.agent.voice.VoiceController
 import com.prajanova.agent.voice.VoicePhase
 import kotlinx.coroutines.CoroutineScope

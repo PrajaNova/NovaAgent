@@ -63,6 +63,8 @@ class PhoneBrain(
     private val frontPackage: () -> String? = { null },
     private val traces: TracesStore? = null,
     private val isLocked: () -> Boolean = { false },
+    /** The saved ✓✓ always-allow keys, read once per turn (`TurnConfig.allowList`) and for screen taps. */
+    private val allowListKeys: () -> List<String> = { emptyList() },
 ) : PhoneTurns {
     private val rustBrain = RustTurnBrain()
 
@@ -82,6 +84,9 @@ class PhoneBrain(
         lateinit var handle: RustTurnHandle
         val cancelled = AtomicBoolean(false)
         val activeJobs = ConcurrentHashMap.newKeySet<Job>()
+        // The turn's taint as the core reported it: a saved ✓✓ screen tap skips its card only while this is false.
+        val turnTainted = AtomicBoolean(false)
+        val allowKeys = allowListKeys()
 
         fun <T> runOnCaller(onCancel: () -> T, block: suspend () -> T): T =
             RustSync.runOnScope(
@@ -150,6 +155,16 @@ class PhoneBrain(
                         goal = goal,
                         status = { events.trySend(TurnEvent.Status(it)) },
                         approve = { !runTool(events, turnId, ToolCall("screen_confirm", mapOf("what" to it)), true).isError },
+                        allowed = { tapApp, button ->
+                            val call = ToolCall("screen_confirm", mapOf("app" to tapApp, "button" to button))
+                            allowKeys.isNotEmpty() &&
+                                CoreHolder.decideCall(call, allowKeys, turnTainted.get(), effectiveSource, tapApp) ==
+                                uniffi.nova_ffi.Decision.RUN
+                        },
+                        approveTap = { card, tapApp, button ->
+                            val call = ToolCall("screen_confirm", mapOf("what" to card, "app" to tapApp, "button" to button))
+                            !runTool(events, turnId, call, true).isError
+                        },
                     )
                     FfiToolResult(text, !task.lastOk, FfiToolOutcome.COMPLETED, null)
                 }
@@ -163,7 +178,9 @@ class PhoneBrain(
 
         val listener = object : FfiTurnListener {
             override fun onEvent(event: FfiTurnEvent) {
-                if (!cancelled.get()) events.trySend(event.toKt())
+                val ev = event.toKt()
+                if (ev is TurnEvent.ReplyTainted) turnTainted.set(true)
+                if (!cancelled.get()) events.trySend(ev)
             }
         }
 
@@ -175,6 +192,7 @@ class PhoneBrain(
             skills = skills.skills.map { it.toFfi() },
             learns = learns,
             frontApp = frontLabel,
+            allowList = allowKeys,
         )
         val ffiHistory = history.map { it.toFfi() }
 

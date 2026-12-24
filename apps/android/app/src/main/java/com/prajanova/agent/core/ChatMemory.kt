@@ -52,6 +52,23 @@ class ChatMemory(
         version.update { it + 1 }
     }
 
+    /**
+     * Saves a fact the user typed (Memory → Add). Kept under one of its subject words, so a newer fact on the same
+     * subject replaces the old one just as a learned fact would; an exact repeat is skipped.
+     */
+    suspend fun add(text: String) {
+        val fact = text.trim().replace('\n', ' ').take(MAX_ADDED_CHARS)
+        if (fact.isEmpty()) return
+        updating.withLock {
+            val saved = memories.first()
+            if (saved.any { it.text.equals(fact, ignoreCase = true) }) return
+            val key = (topicWords(fact) - FEELINGS).minOrNull() ?: "fact"
+            val slotKey = slot(key, fact, saved.associateBy { it.key })
+            withContext(Dispatchers.IO) { store.save(slotKey, fact, clock()) }
+            version.update { it + 1 }
+        }
+    }
+
     /** The memory that best matches [what], or null when none shares a word with it. */
     suspend fun find(what: String): Memory? {
         val asked = topicWords(what)
@@ -174,6 +191,7 @@ class ChatMemory(
         const val SUMMARY_TOKENS = 64
         const val MAX_NOTE_CHARS = 220
         const val MAX_NOTES = 4
+        const val MAX_ADDED_CHARS = 300
         val HEALTH = Regex("\\b(allerg|intoleran|diabet|asthma|coeliac|celiac|epilep|pregnan|medic|vegan|vegetarian|halal|kosher)", RegexOption.IGNORE_CASE)
         val RELATIVE = Regex("\\b(today|tonight|tomorrow|yesterday|now|next|this|last|ago|soon|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\\b", RegexOption.IGNORE_CASE)
         val DAY: DateTimeFormatter = DateTimeFormatter.ofPattern("EEE d MMM yyyy", Locale.ENGLISH)

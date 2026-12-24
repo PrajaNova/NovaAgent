@@ -19,9 +19,9 @@ data class LauncherSettings(
     val voiceHandsFree: Boolean = false,
     val voiceSpeakerId: Int = 0,
     val voiceSpeed: Float = 1.0f,
-    /** [com.prajanova.agent.ui.settings.VoicePacing] name: silence between spoken sentences. Unknown -> NATURAL. */
+    /** [com.prajanova.agent.voice.VoicePacing] name: silence between spoken sentences. Unknown -> NATURAL. */
     val voicePacing: String = "NATURAL",
-    /** [com.prajanova.agent.ui.settings.ListenSensitivity] name: how long a pause ends the turn. Unknown -> NORMAL. */
+    /** [com.prajanova.agent.voice.ListenSensitivity] name: how long a pause ends the turn. Unknown -> NORMAL. */
     val voiceListenSensitivity: String = "NORMAL",
     /** Apply NoiseSuppressor + AutomaticGainControl to the mic while listening. */
     val voiceNoiseReduction: Boolean = true,

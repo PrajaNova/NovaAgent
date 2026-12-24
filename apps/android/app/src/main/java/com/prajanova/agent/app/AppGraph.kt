@@ -85,7 +85,7 @@ import kotlinx.coroutines.launch
 import com.prajanova.agent.BuildConfig
 import com.prajanova.agent.DebugAgent
 import com.prajanova.agent.core.BuiltInModels
-import com.prajanova.agent.ui.chat.ChatViewModel
+import com.prajanova.agent.chat.ChatViewModel
 
 private val Application.settingsDataStore by preferencesDataStore(name = "launcher_settings")
 private val Application.phoneBrainModelsDataStore by preferencesDataStore(name = "phone_brain_models")
@@ -181,6 +181,7 @@ object AppGraph {
             frontPackage = { com.prajanova.agent.platform.accessibility.NovaAccessibilityService.Bridge.frontPackage() },
             traces = traces,
             isLocked = { isKeyguardLocked(appContext) },
+            allowListKeys = { alwaysAllow.keys() },
         )
     }
 
@@ -322,6 +323,10 @@ object AppGraph {
     val bubbleController: BubbleController
         get() = bubbleControllerFactory!!.value
 
+    /** The saved ✓✓ always-allow list. */
+    var alwaysAllow: com.prajanova.agent.app.flutter.AlwaysAllowStore = com.prajanova.agent.app.flutter.NoAlwaysAllow
+        private set
+
     private var chatViewModelFactory: Lazy<ChatViewModel>? = null
 
     /** The single chat ViewModel shared by [MainActivity] and [bubbleController]. */
@@ -343,6 +348,26 @@ object AppGraph {
 
     fun voiceControllerIfCreated(): VoiceController? =
         voiceControllerFactory?.takeIf { it.isInitialized() }?.value
+
+    private val _voiceCreated = MutableStateFlow<VoiceController?>(null)
+    /** The voice controller once something created it; null until then. Watching this never creates it. */
+    val voiceCreated: kotlinx.coroutines.flow.StateFlow<VoiceController?> = _voiceCreated
+
+    private val _slotCreated = MutableStateFlow<ModelSlot?>(null)
+    /** The model slot once something created it; null until then. Watching this never creates it. */
+    val slotCreated: kotlinx.coroutines.flow.StateFlow<ModelSlot?> = _slotCreated
+
+    fun modelSlotIfCreated(): ModelSlot? = synchronized(slotLock) { slot }
+
+    fun modelManagerIfCreated(): ModelManager? =
+        modelManagerFactory?.takeIf { it.isInitialized() }?.value
+
+    private val _modelManagerCreated = MutableStateFlow<ModelManager?>(null)
+    /** The voice-model manager once something created it; null until then. */
+    val modelManagerCreated: kotlinx.coroutines.flow.StateFlow<ModelManager?> = _modelManagerCreated
+
+    private var phoneBrainSettingsCreated = false
+    fun phoneBrainSettingsIfCreated(): PhoneBrainSettings? = if (phoneBrainSettingsCreated) phoneBrainSettings else null
     // Guarded by [slotLock] so the slot's initial foreground/bubble flags and later hooks can't interleave.
     private val slotLock = Any()
     private var appForeground = false
@@ -379,7 +404,7 @@ object AppGraph {
      */
     val modelSlot: ModelSlot
         get() = synchronized(slotLock) {
-            slot ?: slotFactory!!().also { slot = it }
+            slot ?: slotFactory!!().also { slot = it; _slotCreated.value = it }
         }
 
     /** Active model's download state, after the on-disk check (so the UI doesn't flash "Not downloaded"). */
@@ -424,6 +449,7 @@ object AppGraph {
             metered = { appContext.getSystemService(ConnectivityManager::class.java)?.isActiveNetworkMetered ?: true },
             scope = agentScope,
         ).also { settings ->
+            phoneBrainSettingsCreated = true
             agentScope.launch {
                 migrationNotice.filterNotNull().first().let(settings::showNotice)
             }
@@ -581,6 +607,14 @@ object AppGraph {
                 val startedAt = System.currentTimeMillis()
                 scope.launch(Dispatchers.IO) { store.clearOld(startedAt) }
             }
+        alwaysAllow = try {
+            com.prajanova.agent.app.flutter.RustAlwaysAllow(
+                uniffi.nova_ffi.AllowListStore.open(File(app.filesDir, "allow_list.db").absolutePath),
+            )
+        } catch (e: uniffi.nova_ffi.FfiStoreException) {
+            if (BuildConfig.DEBUG) Log.w("NovaAllowList", "can't open the allow list", e)
+            com.prajanova.agent.app.flutter.NoAlwaysAllow
+        }
         secretStore = KeystoreSecretStore(app).also { store -> scope.launch(Dispatchers.IO) { store.clearRetired() } }
         systemActions = SystemActions(app)
         contactResolver = ContactResolver(app)
@@ -611,7 +645,9 @@ object AppGraph {
             clock = { LocalDateTime.now() },
         )
         schedulerFactory = lazy { ReminderScheduler(app, WorkManager.getInstance(app)) }
-        modelManagerFactory = lazy { ModelManager(app, Dispatchers.IO, requireHttps = true) }
+        modelManagerFactory = lazy {
+            ModelManager(app, Dispatchers.IO, requireHttps = true).also { _modelManagerCreated.value = it }
+        }
         scope.launch(Dispatchers.IO) {
             ModelManager.deleteLegacy(app.filesDir)
             // Start voice pack initialization early so the state is ready before the first bubble tap.
@@ -637,6 +673,7 @@ object AppGraph {
         voiceControllerFactory?.takeIf { it.isInitialized() }?.value?.shutdown()
         voiceControllerFactory = lazy {
             VoiceController(app, modelManager, scope, onListeningStarted = ::warmPhoneBrain).also { vc ->
+                _voiceCreated.value = vc
                 voiceBubbleConvJob?.cancel()
                 voiceBubbleConvJob = scope.launch {
                     vc.bubbleConversation.collect(::onBubbleConversationChanged)
@@ -652,6 +689,7 @@ object AppGraph {
                 useDefaultModel = { useModel(BuiltInModels.DEFAULT.id) },
                 attachments = attachments,
                 chatStore = chats,
+                alwaysLabelFor = { call -> alwaysAllow.labelFor(call) },
             )
         }
         bubbleControllerFactory?.takeIf { it.isInitialized() }?.value?.detach()
@@ -675,6 +713,7 @@ object AppGraph {
         }
         synchronized(slotLock) {
             slot = null
+            _slotCreated.value = null
             slotFactory = {
                 ModelSlot(
                     modelFile = { llmModels.readyFile(modelRegistry.active.first().id) },
