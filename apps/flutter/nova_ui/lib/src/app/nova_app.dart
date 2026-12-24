@@ -20,9 +20,12 @@ abstract final class NovaClock {
 /// The whole UI. Give it a [NovaHost]: `ChannelNovaHost()` on a device,
 /// `FakeHost()` for previews.
 class NovaApp extends StatefulWidget {
-  const NovaApp({super.key, required this.host, this.initialRoute});
+  const NovaApp({super.key, required this.host, this.initialRoute, this.navigatorObservers = const []});
 
   final NovaHost host;
+
+  /// Watches navigation (tests).
+  final List<NavigatorObserver> navigatorObservers;
 
   /// A route name from [NovaRoutes]. Null: Welcome until onboarding is done,
   /// then Main (asks `app.bootstrap`).
@@ -59,6 +62,7 @@ class _NovaAppState extends State<NovaApp> {
           debugShowCheckedModeBanner: false,
           theme: novaTheme(),
           navigatorKey: _navigator,
+          navigatorObservers: widget.navigatorObservers,
           initialRoute: widget.initialRoute ?? '/',
           onGenerateRoute: (settings) {
             final name = settings.name ?? '/';
