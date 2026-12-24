@@ -50,6 +50,35 @@ void main() {
     expect(find.text('Let NovaAgent use other apps'), findsOneWidget);
   });
 
+  testWidgets('boot onto Main opens the screen control prompt once', (tester) async {
+    tester.view.physicalSize = const Size(390, 844) * 2;
+    tester.view.devicePixelRatio = 2;
+    addTearDown(tester.view.reset);
+    final host = FakeHost(live: false)..showScreenControlPrompt = true;
+    addTearDown(host.dispose);
+    await tester.pumpWidget(NovaApp(host: host));
+    for (var i = 0; i < 5; i++) {
+      await tester.pump(const Duration(milliseconds: 300));
+    }
+    expect(host.calls.where((c) => c.$1 == 'app.startupCheck').length, 1);
+    expect(find.text('Let NovaAgent use other apps'), findsOneWidget);
+  });
+
+  testWidgets('boot onto Welcome does not ask for screen control', (tester) async {
+    tester.view.physicalSize = const Size(390, 844) * 2;
+    tester.view.devicePixelRatio = 2;
+    addTearDown(tester.view.reset);
+    final host = FakeHost(live: false)
+      ..showScreenControlPrompt = true
+      ..startFirstRun();
+    addTearDown(host.dispose);
+    await tester.pumpWidget(NovaApp(host: host));
+    for (var i = 0; i < 5; i++) {
+      await tester.pump(const Duration(milliseconds: 300));
+    }
+    expect(_called(host, 'app.startupCheck'), isFalse);
+  });
+
   testWidgets('TaskRunning Stop calls screen.stop', (tester) async {
     final host = await _open(tester, 'TaskRunning');
     expect(find.text('Picking the 8 pm table…'), findsOneWidget);

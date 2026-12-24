@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../host/nova_host.dart';
 import '../host/scope.dart';
+import '../screens/flow4/screen_control_screen.dart' show showScreenControlPromptIfNeeded;
 import '../theme/theme.dart';
 import '../widgets/surfaces.dart';
 import 'route.dart';
@@ -128,7 +129,15 @@ class _BootState extends State<_Boot> {
     final host = NovaHostScope.of(context);
     host.appBootstrap().then((b) {
       if (!mounted) return;
-      Navigator.of(context).pushReplacementNamed(b.onboardingDone ? NovaRoutes.main : NovaRoutes.welcome);
+      final nav = Navigator.of(context);
+      nav.pushReplacementNamed(b.onboardingDone ? NovaRoutes.main : NovaRoutes.welcome);
+      // Once per start, on Main: the screen control prompt when the startup
+      // check asks for it. iOS and macOS have no screen control.
+      if (b.onboardingDone && b.platform != 'ios' && b.platform != 'macos') {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (nav.mounted) showScreenControlPromptIfNeeded(nav.context);
+        });
+      }
     }, onError: (Object _) {
       if (mounted) Navigator.of(context).pushReplacementNamed(NovaRoutes.main);
     });
