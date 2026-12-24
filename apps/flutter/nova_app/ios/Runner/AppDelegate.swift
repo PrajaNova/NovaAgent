@@ -12,5 +12,9 @@ import UIKit
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
+    // NovaHost: the nova/host channels on the Rust core (apple/NovaHost).
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "NovaHost") {
+      NovaHostPlugin.attach(messenger: registrar.messenger())
+    }
   }
 }

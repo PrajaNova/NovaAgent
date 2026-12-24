@@ -28,6 +28,38 @@
 		33CC10F62044A3C60003C045 /* MainMenu.xib in Resources */ = {isa = PBXBuildFile; fileRef = 33CC10F42044A3C60003C045 /* MainMenu.xib */; };
 		33CC11132044BFA00003C045 /* MainFlutterWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33CC11122044BFA00003C045 /* MainFlutterWindow.swift */; };
 		78A318202AECB46A00862997 /* FlutterGeneratedPluginSwiftPackage in Frameworks */ = {isa = PBXBuildFile; productRef = 78A3181F2AECB46A00862997 /* FlutterGeneratedPluginSwiftPackage */; };
+		B24731EF284DB169DE9999EA /* Bridges.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86C398A44CB380EB759828D9 /* Bridges.swift */; };
+		1552571A818E068C2126F226 /* NovaHostChannel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 87273EFF9EA514D553FA9E49 /* NovaHostChannel.swift */; };
+		3584B50DDDC0DE1D9D4951B6 /* BuiltInModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8AAC79DEC7D0BAF1A838670 /* BuiltInModels.swift */; };
+		98C872EBA90DAC860546791E /* ChatController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9F453B0802E0A0BEA68EE6A0 /* ChatController.swift */; };
+		F69F4446AB1BF830AC0384C5 /* HfCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2CB172E24C7411D9AA25A96C /* HfCatalog.swift */; };
+		F216069903F079CE17392AC4 /* Keychain.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F2EB482199BAB121FCDFB87 /* Keychain.swift */; };
+		21D61A8B8FBA7A954C1B2677 /* MacHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = A4318636AECBBE25E05C8EC3 /* MacHost.swift */; };
+		3319A15F366164F420376EED /* MacSlotHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = 334B4586D6A882D0FC14A3CC /* MacSlotHost.swift */; };
+		90A3271F76B81E180BF9ABE8 /* ModelsController.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0C7A8EC678FE8FFEB249791 /* ModelsController.swift */; };
+		DF773CB919497C4916C4D489 /* NovaEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9207796F6690B809542110F7 /* NovaEngine.swift */; };
+		3065D98BE653292F41D3EFE1 /* PlatformSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A8AF6105F6D542E59BFE4C6 /* PlatformSupport.swift */; };
+		B73A0C0C983B3764DA612278 /* NovaHostPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C9FFE69007D64D75C19B186 /* NovaHostPlugin.swift */; };
+		D1233F69768BE6D7E81BC6A1 /* CreateFileTool.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B1609F2A854B0729E5F9BF3 /* CreateFileTool.swift */; };
+		A6689B2F4984C6CC1BBFB701 /* DeleteNoteTool.swift in Sources */ = {isa = PBXBuildFile; fileRef = DDFE48A33879F3D6A84568FB /* DeleteNoteTool.swift */; };
+		9BD1AA3117E9A5E26103E89C /* DeviceInfoTool.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B2CEA1E7B382ADF72BE9600 /* DeviceInfoTool.swift */; };
+		0B045DFE636BE3D08C9F358F /* FetchPageTool.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1DDD13270BC504F20834150D /* FetchPageTool.swift */; };
+		772878758A53F29FCFBFB921 /* FindFilesTool.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2698A76DE90629642D09904B /* FindFilesTool.swift */; };
+		2504C40DA874C154C3936726 /* ForgetTool.swift in Sources */ = {isa = PBXBuildFile; fileRef = 80CD33CEE2C8A4A7D8277408 /* ForgetTool.swift */; };
+		FCB96C12EF4AA4A3E151BC5D /* ListNotesTool.swift in Sources */ = {isa = PBXBuildFile; fileRef = 178541BD3D19270B64A19EC7 /* ListNotesTool.swift */; };
+		EB203F3A970BBF5FBAC66ECF /* MacTool.swift in Sources */ = {isa = PBXBuildFile; fileRef = 927AE283501723441F2BF93C /* MacTool.swift */; };
+		164B74A2CCB7899BC8E29E0A /* NoteTool.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5836B81444CAFCFD778E7F05 /* NoteTool.swift */; };
+		7F9D341BBF81EDBDF15EB514 /* OpenAppTool.swift in Sources */ = {isa = PBXBuildFile; fileRef = 84255CDA96F459D6F7BF78C7 /* OpenAppTool.swift */; };
+		D03C3ECAC172CC3FF9E68AE4 /* OpenFileTool.swift in Sources */ = {isa = PBXBuildFile; fileRef = 677B995E6B81E0A8BF8593A3 /* OpenFileTool.swift */; };
+		45FE79B0D40C3E0AE35B41F2 /* OpenLinkTool.swift in Sources */ = {isa = PBXBuildFile; fileRef = 97025844DDBE03E5C275E297 /* OpenLinkTool.swift */; };
+		8FC728978822F2F13C9E9FCD /* ReadFileTool.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8BDAF37F73DB7C8E2BDC6140 /* ReadFileTool.swift */; };
+		424F5EDD326E0CB66DC3C196 /* RemindTool.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0E644159F52596602CB5834 /* RemindTool.swift */; };
+		8EC5DC7687236598444CB8C5 /* ScheduleTaskTool.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2287F78E2A1A222CB70382EB /* ScheduleTaskTool.swift */; };
+		E38EB1B77E8E9AB09A6610D0 /* SendEmailTool.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2411C0161F40A42911D93EA7 /* SendEmailTool.swift */; };
+		4AE96FEC720B39A9EDE4B81A /* SetTimerTool.swift in Sources */ = {isa = PBXBuildFile; fileRef = B4275296DB8573CD591ADDA4 /* SetTimerTool.swift */; };
+		290D30DEB9798B4A0B06E828 /* SkillReadTool.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4801DEF45B917C2A30B141D /* SkillReadTool.swift */; };
+		F01188A2750D4A8F2DAD9560 /* WebSearchTool.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF740B8054F9BDC47935492C /* WebSearchTool.swift */; };
+		ABB48E6DB0E69D10CE718139 /* nova_ffi.swift in Sources */ = {isa = PBXBuildFile; fileRef = 65388822E529E38E8DC5BC3C /* nova_ffi.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -80,6 +112,38 @@
 		78E0A7A72DC9AD7400C4905E /* FlutterGeneratedPluginSwiftPackage */ = {isa = PBXFileReference; lastKnownFileType = wrapper; name = FlutterGeneratedPluginSwiftPackage; path = ephemeral/Packages/FlutterGeneratedPluginSwiftPackage; sourceTree = "<group>"; };
 		7AFA3C8E1D35360C0083082E /* Release.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Release.xcconfig; sourceTree = "<group>"; };
 		9740EEB21CF90195004384FC /* Debug.xcconfig */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.xcconfig; path = Debug.xcconfig; sourceTree = "<group>"; };
+		86C398A44CB380EB759828D9 /* Bridges.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NovaHost/Channel/Bridges.swift; sourceTree = "<group>"; };
+		87273EFF9EA514D553FA9E49 /* NovaHostChannel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NovaHost/Channel/NovaHostChannel.swift; sourceTree = "<group>"; };
+		B8AAC79DEC7D0BAF1A838670 /* BuiltInModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NovaHost/Engine/BuiltInModels.swift; sourceTree = "<group>"; };
+		9F453B0802E0A0BEA68EE6A0 /* ChatController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NovaHost/Engine/ChatController.swift; sourceTree = "<group>"; };
+		2CB172E24C7411D9AA25A96C /* HfCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NovaHost/Engine/HfCatalog.swift; sourceTree = "<group>"; };
+		0F2EB482199BAB121FCDFB87 /* Keychain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NovaHost/Engine/Keychain.swift; sourceTree = "<group>"; };
+		A4318636AECBBE25E05C8EC3 /* MacHost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NovaHost/Engine/MacHost.swift; sourceTree = "<group>"; };
+		334B4586D6A882D0FC14A3CC /* MacSlotHost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NovaHost/Engine/MacSlotHost.swift; sourceTree = "<group>"; };
+		F0C7A8EC678FE8FFEB249791 /* ModelsController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NovaHost/Engine/ModelsController.swift; sourceTree = "<group>"; };
+		9207796F6690B809542110F7 /* NovaEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NovaHost/Engine/NovaEngine.swift; sourceTree = "<group>"; };
+		3A8AF6105F6D542E59BFE4C6 /* PlatformSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NovaHost/Engine/PlatformSupport.swift; sourceTree = "<group>"; };
+		9C9FFE69007D64D75C19B186 /* NovaHostPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NovaHost/NovaHostPlugin.swift; sourceTree = "<group>"; };
+		7B1609F2A854B0729E5F9BF3 /* CreateFileTool.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NovaHost/Tools/CreateFileTool.swift; sourceTree = "<group>"; };
+		DDFE48A33879F3D6A84568FB /* DeleteNoteTool.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NovaHost/Tools/DeleteNoteTool.swift; sourceTree = "<group>"; };
+		6B2CEA1E7B382ADF72BE9600 /* DeviceInfoTool.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NovaHost/Tools/DeviceInfoTool.swift; sourceTree = "<group>"; };
+		1DDD13270BC504F20834150D /* FetchPageTool.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NovaHost/Tools/FetchPageTool.swift; sourceTree = "<group>"; };
+		2698A76DE90629642D09904B /* FindFilesTool.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NovaHost/Tools/FindFilesTool.swift; sourceTree = "<group>"; };
+		80CD33CEE2C8A4A7D8277408 /* ForgetTool.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NovaHost/Tools/ForgetTool.swift; sourceTree = "<group>"; };
+		178541BD3D19270B64A19EC7 /* ListNotesTool.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NovaHost/Tools/ListNotesTool.swift; sourceTree = "<group>"; };
+		927AE283501723441F2BF93C /* MacTool.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NovaHost/Tools/MacTool.swift; sourceTree = "<group>"; };
+		5836B81444CAFCFD778E7F05 /* NoteTool.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NovaHost/Tools/NoteTool.swift; sourceTree = "<group>"; };
+		84255CDA96F459D6F7BF78C7 /* OpenAppTool.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NovaHost/Tools/OpenAppTool.swift; sourceTree = "<group>"; };
+		677B995E6B81E0A8BF8593A3 /* OpenFileTool.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NovaHost/Tools/OpenFileTool.swift; sourceTree = "<group>"; };
+		97025844DDBE03E5C275E297 /* OpenLinkTool.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NovaHost/Tools/OpenLinkTool.swift; sourceTree = "<group>"; };
+		8BDAF37F73DB7C8E2BDC6140 /* ReadFileTool.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NovaHost/Tools/ReadFileTool.swift; sourceTree = "<group>"; };
+		C0E644159F52596602CB5834 /* RemindTool.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NovaHost/Tools/RemindTool.swift; sourceTree = "<group>"; };
+		2287F78E2A1A222CB70382EB /* ScheduleTaskTool.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NovaHost/Tools/ScheduleTaskTool.swift; sourceTree = "<group>"; };
+		2411C0161F40A42911D93EA7 /* SendEmailTool.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NovaHost/Tools/SendEmailTool.swift; sourceTree = "<group>"; };
+		B4275296DB8573CD591ADDA4 /* SetTimerTool.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NovaHost/Tools/SetTimerTool.swift; sourceTree = "<group>"; };
+		D4801DEF45B917C2A30B141D /* SkillReadTool.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NovaHost/Tools/SkillReadTool.swift; sourceTree = "<group>"; };
+		AF740B8054F9BDC47935492C /* WebSearchTool.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NovaHost/Tools/WebSearchTool.swift; sourceTree = "<group>"; };
+		65388822E529E38E8DC5BC3C /* nova_ffi.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NovaCore/nova_ffi.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -123,6 +187,7 @@
 		33CC10E42044A3C60003C045 = {
 			isa = PBXGroup;
 			children = (
+				5A602AEF0E8FD6AEA7B9C301 /* NovaHost */,
 				33FAB671232836740065AC1E /* Runner */,
 				33CEB47122A05771004F2AC0 /* Flutter */,
 				331C80D6294CF71000263BE5 /* RunnerTests */,
@@ -183,6 +248,46 @@
 			name = Frameworks;
 			sourceTree = "<group>";
 		};
+		5A602AEF0E8FD6AEA7B9C301 /* NovaHost */ = {
+			isa = PBXGroup;
+			children = (
+				86C398A44CB380EB759828D9 /* Bridges.swift */,
+				87273EFF9EA514D553FA9E49 /* NovaHostChannel.swift */,
+				B8AAC79DEC7D0BAF1A838670 /* BuiltInModels.swift */,
+				9F453B0802E0A0BEA68EE6A0 /* ChatController.swift */,
+				2CB172E24C7411D9AA25A96C /* HfCatalog.swift */,
+				0F2EB482199BAB121FCDFB87 /* Keychain.swift */,
+				A4318636AECBBE25E05C8EC3 /* MacHost.swift */,
+				334B4586D6A882D0FC14A3CC /* MacSlotHost.swift */,
+				F0C7A8EC678FE8FFEB249791 /* ModelsController.swift */,
+				9207796F6690B809542110F7 /* NovaEngine.swift */,
+				3A8AF6105F6D542E59BFE4C6 /* PlatformSupport.swift */,
+				9C9FFE69007D64D75C19B186 /* NovaHostPlugin.swift */,
+				7B1609F2A854B0729E5F9BF3 /* CreateFileTool.swift */,
+				DDFE48A33879F3D6A84568FB /* DeleteNoteTool.swift */,
+				6B2CEA1E7B382ADF72BE9600 /* DeviceInfoTool.swift */,
+				1DDD13270BC504F20834150D /* FetchPageTool.swift */,
+				2698A76DE90629642D09904B /* FindFilesTool.swift */,
+				80CD33CEE2C8A4A7D8277408 /* ForgetTool.swift */,
+				178541BD3D19270B64A19EC7 /* ListNotesTool.swift */,
+				927AE283501723441F2BF93C /* MacTool.swift */,
+				5836B81444CAFCFD778E7F05 /* NoteTool.swift */,
+				84255CDA96F459D6F7BF78C7 /* OpenAppTool.swift */,
+				677B995E6B81E0A8BF8593A3 /* OpenFileTool.swift */,
+				97025844DDBE03E5C275E297 /* OpenLinkTool.swift */,
+				8BDAF37F73DB7C8E2BDC6140 /* ReadFileTool.swift */,
+				C0E644159F52596602CB5834 /* RemindTool.swift */,
+				2287F78E2A1A222CB70382EB /* ScheduleTaskTool.swift */,
+				2411C0161F40A42911D93EA7 /* SendEmailTool.swift */,
+				B4275296DB8573CD591ADDA4 /* SetTimerTool.swift */,
+				D4801DEF45B917C2A30B141D /* SkillReadTool.swift */,
+				AF740B8054F9BDC47935492C /* WebSearchTool.swift */,
+				65388822E529E38E8DC5BC3C /* nova_ffi.swift */,
+			);
+			name = NovaHost;
+			path = ../apple;
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -208,6 +313,7 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = 33CC10FB2044A3C60003C045 /* Build configuration list for PBXNativeTarget "Runner" */;
 			buildPhases = (
+				BB699C3C807AE3C2635C2E95 /* Build Rust core */,
 				33CC10E92044A3C60003C045 /* Sources */,
 				33CC10EA2044A3C60003C045 /* Frameworks */,
 				33CC10EB2044A3C60003C045 /* Resources */,
@@ -339,6 +445,22 @@
 			shellPath = /bin/sh;
 			shellScript = "\"$FLUTTER_ROOT\"/packages/flutter_tools/bin/macos_assemble.sh && touch Flutter/ephemeral/tripwire";
 		};
+		BB699C3C807AE3C2635C2E95 /* Build Rust core */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+			);
+			name = "Build Rust core";
+			outputPaths = (
+				"$(SRCROOT)/../apple/NovaCore/nova_ffi.swift",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "\"$SRCROOT/../../../../scripts/build-core-flutter-apple.sh\"\n";
+		};
 /* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
@@ -354,6 +476,38 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				B24731EF284DB169DE9999EA /* Bridges.swift in Sources */,
+				1552571A818E068C2126F226 /* NovaHostChannel.swift in Sources */,
+				3584B50DDDC0DE1D9D4951B6 /* BuiltInModels.swift in Sources */,
+				98C872EBA90DAC860546791E /* ChatController.swift in Sources */,
+				F69F4446AB1BF830AC0384C5 /* HfCatalog.swift in Sources */,
+				F216069903F079CE17392AC4 /* Keychain.swift in Sources */,
+				21D61A8B8FBA7A954C1B2677 /* MacHost.swift in Sources */,
+				3319A15F366164F420376EED /* MacSlotHost.swift in Sources */,
+				90A3271F76B81E180BF9ABE8 /* ModelsController.swift in Sources */,
+				DF773CB919497C4916C4D489 /* NovaEngine.swift in Sources */,
+				3065D98BE653292F41D3EFE1 /* PlatformSupport.swift in Sources */,
+				B73A0C0C983B3764DA612278 /* NovaHostPlugin.swift in Sources */,
+				D1233F69768BE6D7E81BC6A1 /* CreateFileTool.swift in Sources */,
+				A6689B2F4984C6CC1BBFB701 /* DeleteNoteTool.swift in Sources */,
+				9BD1AA3117E9A5E26103E89C /* DeviceInfoTool.swift in Sources */,
+				0B045DFE636BE3D08C9F358F /* FetchPageTool.swift in Sources */,
+				772878758A53F29FCFBFB921 /* FindFilesTool.swift in Sources */,
+				2504C40DA874C154C3936726 /* ForgetTool.swift in Sources */,
+				FCB96C12EF4AA4A3E151BC5D /* ListNotesTool.swift in Sources */,
+				EB203F3A970BBF5FBAC66ECF /* MacTool.swift in Sources */,
+				164B74A2CCB7899BC8E29E0A /* NoteTool.swift in Sources */,
+				7F9D341BBF81EDBDF15EB514 /* OpenAppTool.swift in Sources */,
+				D03C3ECAC172CC3FF9E68AE4 /* OpenFileTool.swift in Sources */,
+				45FE79B0D40C3E0AE35B41F2 /* OpenLinkTool.swift in Sources */,
+				8FC728978822F2F13C9E9FCD /* ReadFileTool.swift in Sources */,
+				424F5EDD326E0CB66DC3C196 /* RemindTool.swift in Sources */,
+				8EC5DC7687236598444CB8C5 /* ScheduleTaskTool.swift in Sources */,
+				E38EB1B77E8E9AB09A6610D0 /* SendEmailTool.swift in Sources */,
+				4AE96FEC720B39A9EDE4B81A /* SetTimerTool.swift in Sources */,
+				290D30DEB9798B4A0B06E828 /* SkillReadTool.swift in Sources */,
+				F01188A2750D4A8F2DAD9560 /* WebSearchTool.swift in Sources */,
+				ABB48E6DB0E69D10CE718139 /* nova_ffi.swift in Sources */,
 				33CC11132044BFA00003C045 /* MainFlutterWindow.swift in Sources */,
 				33CC10F12044A3C60003C045 /* AppDelegate.swift in Sources */,
 				335BBD1B22A9A15E00E9071D /* GeneratedPluginRegistrant.swift in Sources */,
@@ -395,7 +549,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.prajanova.novaApp.RunnerTests;
+				PRODUCT_BUNDLE_IDENTIFIER = com.prajanova.agent.RunnerTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_VERSION = 5.0;
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/nova_app.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/nova_app";
@@ -409,7 +563,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.prajanova.novaApp.RunnerTests;
+				PRODUCT_BUNDLE_IDENTIFIER = com.prajanova.agent.RunnerTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_VERSION = 5.0;
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/nova_app.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/nova_app";
@@ -423,7 +577,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.prajanova.novaApp.RunnerTests;
+				PRODUCT_BUNDLE_IDENTIFIER = com.prajanova.agent.RunnerTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_VERSION = 5.0;
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/nova_app.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/nova_app";
@@ -471,7 +625,7 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
-				MACOSX_DEPLOYMENT_TARGET = 12.0;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				SDKROOT = macosx;
 				SWIFT_COMPILATION_MODE = wholemodule;
@@ -553,7 +707,7 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
-				MACOSX_DEPLOYMENT_TARGET = 12.0;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
 				MTL_ENABLE_DEBUG_INFO = YES;
 				ONLY_ACTIVE_ARCH = YES;
 				SDKROOT = macosx;
@@ -603,7 +757,7 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
-				MACOSX_DEPLOYMENT_TARGET = 12.0;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				SDKROOT = macosx;
 				SWIFT_COMPILATION_MODE = wholemodule;

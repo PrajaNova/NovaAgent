@@ -8,7 +8,7 @@
 PRODUCT_NAME = nova_app
 
 // The application's bundle identifier
-PRODUCT_BUNDLE_IDENTIFIER = com.prajanova.novaApp
+PRODUCT_BUNDLE_IDENTIFIER = com.prajanova.agent
 
 // The copyright displayed in application information
 PRODUCT_COPYRIGHT = Copyright © 2026 com.prajanova. All rights reserved.
