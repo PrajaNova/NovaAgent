@@ -1,8 +1,7 @@
 # NovaAgent Flutter UI
 
 - `nova_ui/`: the whole UI as a package: tokens and theme (`src/theme`), components (`src/widgets`), line icons and logo (`src/icons`), Markdown (`src/markdown`), the `NovaHost` client (`src/host`), the shell and route table (`src/app`) and the screens (`src/screens/flowN`). Everything is exported from `package:nova_ui/nova_ui.dart`.
-- `nova_module/`: the Flutter module the Android app embeds. Runs `NovaApp` on `ChannelNovaHost`.
-- `nova_app/`: a standalone app (macOS, iOS). `--dart-define=FAKE_HOST=true` runs it on `FakeHost`'s example data; `--dart-define=ROUTE=Chat` opens one route.
+- `nova_app/`: the app for Android, iOS and macOS. Runs `NovaApp` on `ChannelNovaHost`; `--dart-define=FAKE_HOST=true` runs it on `FakeHost`'s example data; `--dart-define=ROUTE=Chat` opens one route. `nova_app/android/` is the whole Android build: the Kotlin host (`AppGraph`, services, accessibility, voice, the Compose bubble, the `nova/host` channel in `app/flutter/`), the Rust/UniFFI tasks and the unit tests.
 - `SPEC.md`: the `nova/host` channel API (methods and topics).
 
 No Dart packages beyond the Flutter SDK and its Material library (`material_ui`).
@@ -12,6 +11,8 @@ No Dart packages beyond the Flutter SDK and its Material library (`material_ui`)
 ```sh
 cd apps/flutter/nova_ui && flutter analyze && flutter test
 cd apps/flutter/nova_app && flutter build macos --dart-define=FAKE_HOST=true
+cd apps/flutter/nova_app && flutter build apk --debug          # Android APK: build/app/outputs/flutter-apk/app-debug.apk
+cd apps/flutter/nova_app/android && ./gradlew :app:testDebugUnitTest   # Kotlin host unit tests
 ```
 
 ## Screenshots

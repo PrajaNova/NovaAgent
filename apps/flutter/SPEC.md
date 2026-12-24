@@ -10,7 +10,7 @@ Owner decision 2026-12-24: one Flutter UI (Dart) for Android, iOS and macOS, bui
 - **Errors:** `PlatformException(code, message)`. A topic or method that a platform doesn't have returns `{supported:false}` (iOS/macOS: `perm.*`, `screen.*`, Shizuku, bubble, wake word).
 - **Secrets never reach Dart:** the hosted API key and the HF token are only ever sent *to* native; native returns `hasKey` / `isSet`.
 - **The voice bubble stays native Compose** (`ui/bubble`, `ui/design` kept for it, restyled to the new design).
-- **Android:** `MainActivity` becomes a `FlutterFragmentActivity` (keep the class name; services start it). The Flutter module `apps/flutter/nova_module` is included in `apps/android` by source. The FlutterEngine is created lazily on the first `MainActivity` and kept in `FlutterEngineCache`; never pre-warmed in `Application.onCreate`. Lifecycle hooks stay in `MainActivity` (`onResume`: hide bubble, `vm.onResumed()`, voice foreground; `onStop`: show bubble, `AppGraph.onAppBackground()`; `onStart`: foreground, wake service).
+- **Android:** `MainActivity` becomes a `FlutterFragmentActivity` (keep the class name; services start it). It is the Flutter app's own activity: `apps/flutter/nova_app/android` is the Android build (no add-to-app module). The FlutterEngine is created lazily on the first `MainActivity` and kept in `FlutterEngineCache`; never pre-warmed in `Application.onCreate`. Lifecycle hooks stay in `MainActivity` (`onResume`: hide bubble, `vm.onResumed()`, voice foreground; `onStop`: show bubble, `AppGraph.onAppBackground()`; `onStart`: foreground, wake service).
 - **iOS / macOS:** `apps/flutter/nova_app` (iOS + macOS runners) uses the same `nova_ui` package. Its Swift `NovaHost` sits on the UniFFI Swift bindings and returns the same shapes.
 - **Dart code layout:** `apps/flutter/nova_ui` holds everything: `lib/src/theme` (tokens from DESIGN.md), `lib/src/widgets` (components), `lib/src/icons` (1.8px line icons drawn with `CustomPainter`/`Path`), `lib/src/host` (`NovaHost` client, models, `FakeHost` with "Example" data), `lib/src/screens/<flow>/`, `lib/src/app` (shell, routes, sidebar/drawer at 860px).
 
@@ -21,7 +21,7 @@ Owner decision 2026-12-24: one Flutter UI (Dart) for Android, iOS and macOS, bui
 
 ## Methods (`nova/host`)
 
-Paths are under `apps/android/app/src/main/java/com/prajanova/agent/`.
+Paths are under `apps/flutter/nova_app/android/app/src/main/java/com/prajanova/agent/`.
 
 ### App and first run
 | Method | Args | Returns | Kotlin today |
