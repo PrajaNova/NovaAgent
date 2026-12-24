@@ -99,6 +99,7 @@ internal fun ModelsHeader(
     navigationIcon: ImageVector = GlassIcons.ArrowBack,
     navigationDescription: String = "Back",
     trailing: (@Composable RowScope.() -> Unit)? = null,
+    titleMaxLines: Int = Int.MAX_VALUE,
 ) {
     Row(
         Modifier
@@ -126,6 +127,8 @@ internal fun ModelsHeader(
                 text = title,
                 style = NovaType.titleLg,
                 color = NovaColors.onSurface,
+                maxLines = titleMaxLines,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                 modifier = Modifier.semantics { heading() },
             )
             if (subtitle != null) {

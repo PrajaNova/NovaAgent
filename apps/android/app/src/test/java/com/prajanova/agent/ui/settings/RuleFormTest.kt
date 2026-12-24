@@ -9,6 +9,13 @@ import org.robolectric.RobolectricTestRunner
 
 @RunWith(RobolectricTestRunner::class)
 class RuleFormTest {
+    @Test
+    fun aTaskThatOnlyNotifiesSendsNothing() {
+        org.junit.Assert.assertFalse(RuleForm(action = "agent", deliver = "notify").sends)
+        org.junit.Assert.assertTrue(RuleForm(action = "agent", deliver = "Boss").sends)
+        org.junit.Assert.assertTrue(RuleForm(action = "send_text", contact = "Mom").sends)
+    }
+
     private val reply = ScheduledTask(
         id = 4, request = "", time = "", days = "", trigger = "message", contact = "Mom", app = "whatsapp",
         action = "write_reply", note = "tell her I'm asleep", windowFrom = "22:00", windowTo = "08:00",

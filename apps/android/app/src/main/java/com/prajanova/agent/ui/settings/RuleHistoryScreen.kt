@@ -93,6 +93,7 @@ internal fun RuleHistoryScreen(
                 title = RuleText.title(task),
                 subtitle = RuleText.subtitle(task),
                 onBack = onBack,
+                titleMaxLines = 1,
                 trailing = {
                     HeaderIconButton(icon = GlassIcons.Tune, contentDescription = "Edit rule", onClick = { onEdit(task.id) })
                 },
@@ -109,7 +110,7 @@ internal fun RuleHistoryScreen(
                 if (runs != null && entries.isEmpty()) {
                     item(key = "empty") {
                         Text(
-                            text = if (task.isTimed) "No runs yet. It first runs ${task.copy(enabled = true).whenText.replaceFirstChar { it.lowercase() }}." else "No runs yet. It runs when ${task.contact} messages.",
+                            text = if (task.isTimed) "No runs yet. It runs ${task.copy(enabled = true).whenText.replaceFirstChar { it.lowercase() }}." else "No runs yet. It runs when ${task.contact} messages.",
                             style = NovaType.bodyMd,
                             color = NovaColors.onSurfaceVariant,
                             modifier = Modifier.padding(top = 16.dp),
@@ -163,7 +164,7 @@ private fun RunCard(entry: HistoryEntry, fromNotification: Boolean, sending: Boo
                     style = NovaType.labelLg.copy(fontFeatureSettings = "tnum"),
                     color = NovaColors.onSurface,
                 )
-                RunStatusLine(entry.status, entry.status.label)
+                RunStatusLine(entry.status, entry.label)
             }
             if (!waiting && entry.text.isNotEmpty()) {
                 HeaderIconButton(icon = GlassIcons.Copy, contentDescription = "Copy", onClick = onCopy)

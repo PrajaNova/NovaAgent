@@ -201,7 +201,7 @@ internal fun ScheduledScreen(
                 .fillMaxWidth()
                 .padding(start = 24.dp, end = 24.dp, top = 8.dp, bottom = 16.dp),
         ) {
-            AskNovaBarButton(text = "Say what to schedule, e.g. every night at 10 send Mom goodnight", onClick = onAskNova)
+            AskNovaBarButton(text = "Say what to schedule", onClick = onAskNova)
         }
     }
 }

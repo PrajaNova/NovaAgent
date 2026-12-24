@@ -6,7 +6,8 @@ import uniffi.nova_ffi.RunRecord
 private const val SEND_WITHIN_MS = 12 * 60 * 60 * 1000L
 
 /** One row of a rule's history (Stitch 70). [canSend]: a waiting run that the Send button here may still send. */
-data class HistoryEntry(val atMs: Long, val status: RunStatus, val text: String, val canSend: Boolean)
+/** [label]: "Completed" for a run that only showed its answer, else the status ("Sent", "Failed", …). */
+data class HistoryEntry(val atMs: Long, val status: RunStatus, val text: String, val canSend: Boolean, val label: String = status.label)
 
 /**
  * [runs] (oldest first) as history rows. A run sent after the user's tap is stored at the time of the waiting run, so
@@ -22,6 +23,7 @@ fun historyEntries(runs: List<RunRecord>, task: ScheduledTask, nowMs: Long): Lis
             task.isTimed &&
             task.mode == "ask_me" &&
             nowMs - r.atMs <= SEND_WITHIN_MS
-        HistoryEntry(r.atMs, status, r.text, canSend)
+        val label = if (r.result == "notified") "Completed" else status.label
+        HistoryEntry(r.atMs, status, r.text.replaceFirstChar(Char::uppercaseChar), canSend, label)
     }
 }

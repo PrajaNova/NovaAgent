@@ -2,6 +2,7 @@ package com.prajanova.agent.platform.schedule
 
 import com.prajanova.agent.core.CoreHolder
 import com.prajanova.agent.core.PhoneTurns
+import com.prajanova.agent.core.PhoneBrain
 import com.prajanova.agent.core.ScheduledTask
 import com.prajanova.agent.core.ToolCall
 import com.prajanova.agent.core.TurnEvent
@@ -76,9 +77,15 @@ class RuleRunner(
             "send_text" -> rule.text
             "write_reply" -> {
                 val incoming = noticeId?.let(notices::find) ?: return fail(rule, "the message is gone")
-                writeReply(rule.note, incoming.text).ifEmpty { return fail(rule, "no reply written") }
+                val (reply, brainError) = writeReply(rule.note, incoming.text)
+                brainError?.let { return fail(rule, brainWhy(it)) }
+                reply.ifEmpty { return fail(rule, "no reply written") }
             }
-            else -> agent(rule.request).trim().ifEmpty { return fail(rule, "no answer") }
+            else -> {
+                val answer = agent(rule.request).trim()
+                answer.lines().firstOrNull { it.trim() in BRAIN_FAILURES }?.let { return fail(rule, brainWhy(it.trim())) }
+                answer.ifEmpty { return fail(rule, "no answer") }
+            }
         }
         val key = rule.actionKey ?: run {
             post.answer(rule, text)
@@ -118,13 +125,19 @@ class RuleRunner(
 
     private fun recipient(rule: ScheduledTask) = if (rule.action == "agent") rule.deliver else rule.contact
 
-    private suspend fun writeReply(note: String, incoming: String): String {
+    /** The reply, and the phone brain's failure message if it could not write one. */
+    private suspend fun writeReply(note: String, incoming: String): Pair<String, String?> {
         val reply = StringBuilder()
+        var error: String? = null
         brain.run(0, CoreHolder.promptsRuleReply(note, sanitizeMarkup(incoming)), emptyList()).collect { event ->
             if (event is TurnEvent.TextDelta) reply.append(event.text)
+            if (event is TurnEvent.Failed) error = event.message
         }
-        return reply.toString().trim().trim('"').trim().take(MAX_REPLY_CHARS)
+        return reply.toString().trim().trim('"').trim().take(MAX_REPLY_CHARS) to error
     }
+
+    private fun brainWhy(message: String) =
+        if (message == PhoneBrain.DOWNLOAD_MESSAGE) "the phone brain isn't downloaded" else "the phone brain couldn't answer"
 
     private fun fail(rule: ScheduledTask, why: String): RunResult {
         post.failed(rule, why)
@@ -133,5 +146,15 @@ class RuleRunner(
 
     companion object {
         const val MAX_REPLY_CHARS = 300
+
+        /** What the phone brain says instead of an answer when it can't run: never sent or shown as the answer. */
+        private val BRAIN_FAILURES = setOf(
+            PhoneBrain.DOWNLOAD_MESSAGE,
+            PhoneBrain.LOAD_FAILED,
+            PhoneBrain.OUT_OF_MEMORY,
+            PhoneBrain.GENERATION_FAILED,
+            PhoneBrain.TOO_LONG,
+            TaskWorker.FAILED,
+        )
     }
 }

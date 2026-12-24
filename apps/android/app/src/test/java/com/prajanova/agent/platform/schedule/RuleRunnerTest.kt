@@ -55,13 +55,14 @@ class RuleRunnerTest {
         locked: Boolean = false,
         reply: String = "I'm asleep, I'll call you in the morning",
         agentText: String = "Today: standup at 10.",
+        brainFails: String? = null,
         decide: (String, String?) -> Decision = { _, _ -> Decision.RUN },
     ) {
         var brainInput = ""
         val runner = RuleRunner(
             tools = tools,
             notices = notices,
-            brain = PhoneTurns { _, input, _ -> brainInput = input; flow { emit(TurnEvent.TextDelta(reply)); emit(TurnEvent.Done) } },
+            brain = PhoneTurns { _, input, _ -> brainInput = input; flow { if (brainFails != null) emit(TurnEvent.Failed(brainFails, retryable = false)) else { emit(TurnEvent.TextDelta(reply)); emit(TurnEvent.Done) } } },
             isLocked = { locked },
             post = poster,
             nowMs = { 1_000L },
@@ -120,6 +121,19 @@ class RuleRunnerTest {
         val brief = ScheduledTask(request = "give me work news", time = "07:00", days = "weekdays")
         assertEquals(RunResult.Notified("Today: standup at 10."), s.runner.run(brief, null, now))
         assertEquals(listOf("answer Today: standup at 10."), s.poster.log)
+    }
+
+    @Test fun agentWithoutPhoneBrainFails() = runBlocking {
+        val s = Setup(agentText = "Download the phone brain")
+        val brief = ScheduledTask(request = "give me work news", time = "07:00", days = "weekdays")
+        assertEquals(RunResult.Failed("the phone brain isn't downloaded"), s.runner.run(brief, null, now))
+        assertEquals(listOf("failed the phone brain isn't downloaded"), s.poster.log)
+    }
+
+    @Test fun writeReplyWithoutPhoneBrainFails() = runBlocking {
+        val s = Setup(brainFails = "Download the phone brain")
+        assertEquals(RunResult.Failed("the phone brain isn't downloaded"), s.runner.run(momReply, 3, now))
+        assertTrue(s.notices.replies.isEmpty())
     }
 
     @Test fun agentToContactSends() = runBlocking {

@@ -207,7 +207,7 @@ internal fun ScheduledTaskScreen(
                     }
                 }
 
-                RuleSection("How") {
+                if (f.sends) RuleSection("How") {
                     RuleRadio(
                         "Do it by itself",
                         helper = "Sends without asking. You get a quiet 'Sent' notification.",
@@ -220,7 +220,6 @@ internal fun ScheduledTaskScreen(
                     ) { set(f.copy(mode = "ask_me")) }
                 }
 
-                problem?.let { Text(text = it, style = NovaType.bodyMd, color = NovaColors.destructive) }
             }
 
             Column(
@@ -229,6 +228,7 @@ internal fun ScheduledTaskScreen(
                     .padding(start = 24.dp, end = 24.dp, top = 8.dp, bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                problem?.let { Text(text = it, style = NovaType.bodyMd, color = NovaColors.destructive) }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
                     Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         NovaPillButton(

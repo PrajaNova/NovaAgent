@@ -21,6 +21,15 @@ class RuleHistoryTest {
     }
 
     @Test
+    fun aNotifiedRunReadsCompletedAndAFailureStartsWithACapital() {
+        val brief = ScheduledTask(id = 1, request = "news", time = "08:00", days = "daily")
+        val rows = historyEntries(listOf(run(1, 0, "notified", "Top news"), run(2, hour, "failed: the phone brain isn't downloaded", "the phone brain isn't downloaded")), brief, nowMs = 2 * hour)
+        assertEquals("Completed", rows[0].label)
+        assertEquals("Failed", rows[1].label)
+        assertEquals("The phone brain isn't downloaded", rows[1].text)
+    }
+
+    @Test
     fun theLatestWaitingRunCanBeSentWithin12Hours() {
         val rows = historyEntries(listOf(run(1, 0, "waiting for your tap")), askMe, nowMs = 11 * hour)
         assertTrue(rows.single().canSend)

@@ -20,6 +20,9 @@ data class RuleForm(
     val isTimed get() = trigger == "time"
 
     /** Whether the rule needs a contact: a message starts it, or it sends the same words. */
+    /** Whether the rule sends anything: a task that only shows a notification doesn't, so it never asks first. */
+    val sends get() = action != "agent" || deliver != "notify"
+
     val needsContact get() = !isTimed || action == "send_text"
 
     /** Switches what starts the rule; a written reply only exists for messages, so a timed rule sends words instead. */

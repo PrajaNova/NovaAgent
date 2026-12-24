@@ -37,7 +37,7 @@ class AndroidRulePoster(private val ctx: Context) : RulePoster {
             rule.actionKey != null -> "Couldn't send to ${rule.contact}"
             else -> "Couldn't do: ${rule.request}"
         }
-        show(rule, TaskWorker.CHANNEL_ID, title, "$why. ${rule.describe}")
+        show(rule, TaskWorker.CHANNEL_ID, title, "${why.replaceFirstChar(Char::uppercaseChar)}. ${rule.describe}")
     }
 
     private fun show(rule: ScheduledTask, channel: String, title: String, text: String) =
