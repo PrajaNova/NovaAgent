@@ -52,13 +52,18 @@ abstract class NovaHost {
   Future<void> chatCancelCard(String turnId) => _void('chat.cancelCard', {'turnId': turnId});
 
   /// [choice] is "once" or "always". Native re-checks [cardId] and the card's
-  /// `shownAtMs`, so a stale tap can't approve the wrong card.
-  Future<bool> chatConfirm({required String turnId, required String cardId, required String choice}) async =>
-      boolean(await _map('chat.confirm', {'turnId': turnId, 'cardId': cardId, 'choice': choice}), 'accepted');
-  Future<void> chatPickContact(String turnId, ContactOption option) =>
-      _void('chat.pickContact', {'turnId': turnId, 'option': option.toMap()});
-  Future<void> chatRequestPermission(String turnId, String permission) =>
-      _void('chat.requestPermission', {'turnId': turnId, 'permission': permission});
+  /// `shownAtMs`, so a stale tap can't approve the wrong card; then
+  /// `accepted` is false with a `reason`.
+  Future<ConfirmResult> chatConfirm({required String turnId, required String cardId, required String choice}) async =>
+      ConfirmResult.fromMap(await _map('chat.confirm', {'turnId': turnId, 'cardId': cardId, 'choice': choice}));
+
+  /// A refused tap throws `PlatformException('refused', reason)`.
+  Future<void> chatPickContact(String turnId, ContactOption option, {String? cardId}) =>
+      _void('chat.pickContact', {'turnId': turnId, 'option': option.toMap(), 'cardId': ?cardId});
+
+  /// A refused tap throws `PlatformException('refused', reason)`.
+  Future<void> chatRequestPermission(String turnId, String permission, {String? cardId}) =>
+      _void('chat.requestPermission', {'turnId': turnId, 'permission': permission, 'cardId': ?cardId});
   Future<void> chatRetry(String turnId) => _void('chat.retry', {'turnId': turnId});
 
   /// "OPEN_PHONE_BRAIN_SETTINGS" or "USE_DEFAULT_MODEL".
@@ -196,6 +201,8 @@ abstract class NovaHost {
   Future<List<SuggestedRule>> rulesSuggested() async => listOf(await invoke('rules.suggested'), SuggestedRule.fromMap);
 
   Future<PermStatus> permStatus() async => PermStatus.fromMap(await _map('perm.status'));
+  /// [permission] is a `perm.status` key (contacts, calendar, microphone,
+  /// showNotifications, files, screenControl, readNotifications).
   Future<PermRequestResult> permRequest(String permission) async =>
       PermRequestResult.fromMap(await _map('perm.request', {'permission': permission}));
 
@@ -208,9 +215,10 @@ abstract class NovaHost {
   Future<void> screenStop() => _void('screen.stop');
 
   // ------------------------------------------------------------ topics
-  /// `chat.state`: the first event has full `items`; later events may send
-  /// `{order:[key], upserts:[Item]}` (key = `user:<turnId>` / `agent:<turnId>`)
-  /// and are merged here, so listeners always get a whole [ChatState].
+  /// `chat.state`: the first event has full `items`; later events send
+  /// `order` (every key, in order) and `upserts` (changed items only; key =
+  /// `user:<turnId>` / `agent:<turnId>`). The list is kept and the diff
+  /// applied here, so listeners always get a whole [ChatState].
   Stream<ChatState> get chatState {
     var items = <String, ChatItem>{};
     var order = <String>[];
@@ -223,15 +231,21 @@ abstract class NovaHost {
       } else {
         final ups = m['upserts'];
         final upList = ups is Map ? ups.values.toList() : asList(ups);
+        final upKeys = <String>[];
         for (final u in upList) {
           final it = ChatItem.fromMap(asMap(u));
           items[it.key] = it;
+          upKeys.add(it.key);
         }
-        if (m['order'] != null) order = strings(m, 'order');
-        for (final k in items.keys) {
-          if (!order.contains(k)) order.add(k);
+        if (m['order'] != null) {
+          // `order` lists every key: anything not in it is gone.
+          order = strings(m, 'order');
+          final keep = order.toSet();
+          items.removeWhere((k, _) => !keep.contains(k));
+        } else {
+          final known = order.toSet();
+          order = [...order, for (final k in upKeys) if (!known.contains(k)) k];
         }
-        items.removeWhere((k, _) => !order.contains(k));
       }
       return ChatState.fromMap(m, items: [for (final k in order) ?items[k]]);
     });

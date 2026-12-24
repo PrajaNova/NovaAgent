@@ -79,7 +79,7 @@ class FakeHost extends NovaHost {
         'steps': const <JsonMap>[],
         'toolCard': {
           'type': 'confirm',
-          'id': 'card-t2',
+          'id': 'stream-confirm:t2:0',
           'title': 'Send text to Mom',
           'lines': ["I'm on my way, see you soon."],
           'verb': 'Send',
@@ -128,7 +128,7 @@ class FakeHost extends NovaHost {
         'running': true,
         'toolCard': {
           'type': 'confirm',
-          'id': 'card-t5',
+          'id': 'stream-confirm:t5:0',
           'title': 'Delete note',
           'lines': ['“Grocery list”'],
           'verb': 'Delete',
@@ -243,7 +243,7 @@ class FakeHost extends NovaHost {
         'rules.runs' => [
             {'atMs': _now - 11 * 3600000, 'status': 'Done', 'label': 'Ran at 07:30', 'text': 'Example: 12 degrees and dry all day.', 'canSend': false},
             {'atMs': _now - 35 * 3600000, 'status': 'Waiting', 'label': 'Needs you', 'text': "Example: I'm driving, I'll call you back.", 'canSend': true},
-            {'atMs': _now - 59 * 3600000, 'status': 'Stopped', 'label': 'Stopped', 'text': 'Example: the model was not loaded.', 'canSend': false},
+            {'atMs': _now - 59 * 3600000, 'status': 'Failed', 'label': 'Failed', 'text': 'Example: the model was not loaded.', 'canSend': false},
           ],
         'perm.status' => _perm,
         'screen.state' => const {'enabled': false, 'connected': false},
@@ -272,15 +272,19 @@ class FakeHost extends NovaHost {
       'query': '',
       'attaching': false,
       'attachmentIsNew': false,
-      'items': items,
+      'items': _keyed(items),
     };
     _set('chat.state', _chat);
   }
 
   void _pushChat() {
-    _chat = {..._chat, 'items': _chatItems[_chat['chatId']] ?? const []};
+    _chat = {..._chat, 'items': _keyed(_chatItems[_chat['chatId']] ?? const [])};
     _set('chat.state', _chat);
   }
+
+  /// Items as native sends them: each with `key` = `user:<turnId>` / `agent:<turnId>`.
+  static List<JsonMap> _keyed(List<JsonMap> items) =>
+      [for (final it in items) {...it, 'key': '${it['type']}:${it['turnId']}'}];
 
   /// Replaces the open chat's items (for previews of one state).
   void showChat(String id) => _openChat(id);
@@ -384,12 +388,14 @@ class FakeHost extends NovaHost {
       case 'chat.confirm':
         final turnId = str(args, 'turnId');
         final card = _toolCard(turnId);
-        if (card == null || card['id'] != args['cardId']) return {'accepted': false};
-        if (args['choice'] == 'always' && card['alwaysLabel'] != null) {
+        if (card == null) return {'accepted': false, 'reason': 'NOT_ACTIONABLE'};
+        if (card['id'] != args['cardId']) return {'accepted': false, 'reason': 'STALE_CARD'};
+        final saved = args['choice'] == 'always' && card['alwaysLabel'] != null;
+        if (saved) {
           _allow.add({'key': 'k${_seq++}', 'tool': 'example', 'target': str(card, 'target'), 'label': str(card, 'alwaysLabel')});
         }
         _finishTurn(turnId, text: card['danger'] == true ? 'Deleted.' : 'Sent.', doneStep: str(card, 'title'));
-        return {'accepted': true};
+        return {'accepted': true, if (saved) 'saved': true};
       case 'chat.new':
         clearChat();
         return null;
@@ -530,8 +536,8 @@ class FakeHost extends NovaHost {
         return {'result': 'sent'};
       case 'rules.suggested':
         return [
-          {'title': 'Morning weather', 'request': 'Tell me the weather', 'time': '07:30', 'days': 'Mon,Tue,Wed,Thu,Fri'},
-          {'title': 'Evening summary', 'request': 'What did I miss today?', 'time': '19:00', 'days': 'Mon,Tue,Wed,Thu,Fri,Sat,Sun'},
+          {'title': 'Morning weather', 'description': 'Example: the weather every weekday at 07:30', 'request': 'Tell me the weather', 'time': '07:30', 'days': 'Mon,Tue,Wed,Thu,Fri'},
+          {'title': 'Evening summary', 'description': 'Example: what you missed, every evening at 19:00', 'request': 'What did I miss today?', 'time': '19:00', 'days': 'Mon,Tue,Wed,Thu,Fri,Sat,Sun'},
         ];
       case 'perm.status':
         return _perm;
@@ -539,9 +545,9 @@ class FakeHost extends NovaHost {
         return {'granted': false, 'openedSettings': true};
       case 'activity.list':
         return [
-          {'atMs': _now - 60000, 'kind': 'tool', 'title': 'Set a timer · 10:00', 'result': 'Done'},
-          {'atMs': _now - 3600000, 'kind': 'turn', 'title': 'Rent PDF for Sam', 'result': 'Waiting'},
-          {'atMs': _now - 11 * 3600000, 'kind': 'rule', 'title': 'Example: tell me the weather', 'result': 'Done'},
+          {'atMs': _now - 60000, 'kind': 'tool', 'title': 'Set a timer · 10:00', 'result': 'Done', 'chatId': 'c1'},
+          {'atMs': _now - 3600000, 'kind': 'turn', 'title': 'Rent PDF for Sam', 'result': 'Waiting', 'chatId': 'c2'},
+          {'atMs': _now - 11 * 3600000, 'kind': 'rule', 'title': 'Example: tell me the weather', 'result': 'Done', 'ruleId': 1, 'text': 'Example: 12 degrees and dry all day.'},
           {'atMs': _now - 30 * 3600000, 'kind': 'tool', 'title': 'Tap Sign in in Example Bank', 'result': 'Stopped'},
         ];
       case 'screen.state':

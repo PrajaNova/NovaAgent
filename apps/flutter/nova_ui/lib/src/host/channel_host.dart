@@ -28,7 +28,7 @@ class ChannelNovaHost extends NovaHost {
   void _ensureEvents() {
     _eventSub ??= _events.receiveBroadcastStream().listen((event) {
       final m = asMap(event);
-      final sub = str(m, 'sub');
+      final sub = '${m['sub']}';
       final data = m['data'];
       final c = _subs[sub];
       if (c == null) {
@@ -63,6 +63,7 @@ class ChannelNovaHost extends NovaHost {
   @override
   Stream<Object?> watchTopic(String topic, [JsonMap args = const {}]) {
     String? subId;
+    Object? rawId; // native's id as sent (a number on Android), echoed to unwatch
     var cancelled = false;
     late final StreamController<Object?> controller;
     controller = StreamController<Object?>(
@@ -74,9 +75,10 @@ class ChannelNovaHost extends NovaHost {
             controller.addError(NovaUnsupported(topic));
             return;
           }
+          rawId = id;
           subId = '$id';
           if (cancelled) {
-            await _methods.invokeMethod<void>('unwatch', {'subId': subId});
+            await _methods.invokeMethod<void>('unwatch', {'subId': rawId});
             return;
           }
           _subs[subId!] = controller;
@@ -93,7 +95,7 @@ class ChannelNovaHost extends NovaHost {
         if (id == null) return;
         _subs.remove(id);
         try {
-          await _methods.invokeMethod<void>('unwatch', {'subId': id});
+          await _methods.invokeMethod<void>('unwatch', {'subId': rawId});
         } catch (_) {
           // The engine may already be gone.
         }

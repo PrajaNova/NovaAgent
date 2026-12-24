@@ -281,10 +281,12 @@ class ChatState {
 }
 
 sealed class ChatItem {
-  const ChatItem(this.turnId);
+  const ChatItem(this.turnId, this._key);
   final String turnId;
+  final String? _key;
 
-  /// Identity in `chat.state` diffs: `user:<turnId>` or `agent:<turnId>`.
+  /// Identity in `chat.state` diffs: `user:<turnId>` or `agent:<turnId>`
+  /// (sent by native as `key`; computed when missing).
   String get key;
 
   static ChatItem fromMap(JsonMap m) => str(m, 'type') == 'user'
@@ -292,23 +294,24 @@ sealed class ChatItem {
           turnId: str(m, 'turnId'),
           text: str(m, 'text'),
           attachment: m['attachment'] == null ? null : ChatAttachment.fromMap(asMap(m['attachment'])),
+          key: strOrNull(m, 'key'),
         )
-      : AgentItem(turnId: str(m, 'turnId'), card: ChatCard.fromMap(asMap(m['card'])));
+      : AgentItem(turnId: str(m, 'turnId'), card: ChatCard.fromMap(asMap(m['card'])), key: strOrNull(m, 'key'));
 }
 
 class UserItem extends ChatItem {
-  const UserItem({required String turnId, required this.text, this.attachment}) : super(turnId);
+  const UserItem({required String turnId, required this.text, this.attachment, String? key}) : super(turnId, key);
   final String text;
   final ChatAttachment? attachment;
   @override
-  String get key => 'user:$turnId';
+  String get key => _key ?? 'user:$turnId';
 }
 
 class AgentItem extends ChatItem {
-  const AgentItem({required String turnId, required this.card}) : super(turnId);
+  const AgentItem({required String turnId, required this.card, String? key}) : super(turnId, key);
   final ChatCard card;
   @override
-  String get key => 'agent:$turnId';
+  String get key => _key ?? 'agent:$turnId';
 }
 
 class TurnStep {
@@ -392,12 +395,14 @@ sealed class ChatCard {
         return ConfirmCardData.fromMap(m);
       case 'chooseContact':
         return ChooseContactCard(
+          id: str(m, 'id'),
           options: listOf(m['options'], ContactOption.fromMap),
           shownAtMs: integer(m, 'shownAtMs'),
           cancelPrimary: boolean(m, 'cancelPrimary'),
         );
       case 'needsPermission':
         return NeedsPermissionCard(
+          id: str(m, 'id'),
           permission: str(m, 'permission'),
           message: str(m, 'message'),
           requestSeq: integer(m, 'requestSeq'),
@@ -450,6 +455,7 @@ class ConfirmCardData extends ChatCard {
     this.shownAtMs = 0,
   });
 
+  /// The cardId (`confirm:<turn>:<n>`, `stream-` prefixed inside a stream).
   final String id;
 
   /// "Send text to Mom": the action and its target.
@@ -458,11 +464,13 @@ class ConfirmCardData extends ChatCard {
   /// Exactly what will be sent or done.
   final List<String> lines;
 
-  /// "Send" -> the button reads "Send once".
+  /// "Send" -> the button reads "Send once". "Allow" when the card has no
+  /// single tool call.
   final String verb;
   final String target;
 
-  /// "Always allow texts to Mom"; null hides the button. Never on delete.
+  /// "Always allow texts to Mom". Present only when the action can be
+  /// always-allowed; null means no Always allow button. Never on delete.
   final String? alwaysLabel;
   final bool danger, cancelPrimary, voiceConfirmable;
   final int shownAtMs;
@@ -481,15 +489,35 @@ class ConfirmCardData extends ChatCard {
       );
 }
 
+/// Result of `chat.confirm`.
+class ConfirmResult {
+  const ConfirmResult({required this.accepted, this.saved = false, this.reason});
+  final bool accepted;
+
+  /// True when "always" saved an allow-list entry.
+  final bool saved;
+
+  /// When refused: NOT_ACTIONABLE, STALE_CARD, WRONG_KIND or NOT_ARMED.
+  final String? reason;
+  factory ConfirmResult.fromMap(JsonMap m) =>
+      ConfirmResult(accepted: boolean(m, 'accepted'), saved: boolean(m, 'saved'), reason: strOrNull(m, 'reason'));
+}
+
 class ChooseContactCard extends ChatCard {
-  const ChooseContactCard({required this.options, this.shownAtMs = 0, this.cancelPrimary = false});
+  const ChooseContactCard({this.id = '', required this.options, this.shownAtMs = 0, this.cancelPrimary = false});
+
+  /// The cardId (`contact:<turn>:<n>`, `stream-` prefixed inside a stream).
+  final String id;
   final List<ContactOption> options;
   final int shownAtMs;
   final bool cancelPrimary;
 }
 
 class NeedsPermissionCard extends ChatCard {
-  const NeedsPermissionCard({required this.permission, required this.message, this.requestSeq = 0, this.shownAtMs = 0});
+  const NeedsPermissionCard({this.id = '', required this.permission, required this.message, this.requestSeq = 0, this.shownAtMs = 0});
+
+  /// The cardId (`perm-req:<turn>:<seq>`, `stream-` prefixed inside a stream).
+  final String id;
   final String permission, message;
   final int requestSeq, shownAtMs;
 }
@@ -620,18 +648,34 @@ class VoiceLevels {
 }
 
 class DownloadState {
-  const DownloadState({required this.state, this.bytes, this.total, this.error});
+  const DownloadState({required this.state, this.bytes, this.total, this.error, this.message});
 
   /// voice.pack: "Missing", "UpdateAvailable", "Downloading", "Ready", "Failed".
   final String state;
   final int? bytes, total;
-  final String? error;
+
+  /// On "Failed": a code ([error]) and words for the user ([message]).
+  final String? error, message;
   double? get fraction => (bytes != null && total != null && total! > 0) ? bytes! / total! : null;
   factory DownloadState.fromMap(JsonMap m) => DownloadState(
-      state: str(m, 'state', 'Missing'), bytes: intOrNull(m, 'bytes'), total: intOrNull(m, 'total'), error: strOrNull(m, 'error'));
+      state: str(m, 'state', 'Missing'),
+      bytes: intOrNull(m, 'bytes'),
+      total: intOrNull(m, 'total'),
+      error: strOrNull(m, 'error'),
+      message: strOrNull(m, 'message'));
+}
+
+/// `voice.model` ids.
+abstract final class VoiceModelIds {
+  static const vad = 'VAD';
+  static const asr = 'ASR_MOONSHINE_BASE_EN';
+  static const tts = 'TTS_SUPERTONIC_EN';
+  static const kws = 'KWS_EN';
+  static const all = [vad, asr, tts, kws];
 }
 
 class VoiceModelState {
+  /// [state] includes "Extracting" besides the voice.pack states.
   const VoiceModelState({required this.id, required this.state, this.bytes, this.total, this.reason, this.retryable = false});
   final String id, state;
   final int? bytes, total;
@@ -1004,15 +1048,20 @@ class RuleCheck {
 }
 
 class SuggestedRule {
-  const SuggestedRule({required this.title, this.request, this.time = '', this.days = ''});
-  final String title;
+  const SuggestedRule({required this.title, this.description = '', this.request, this.time = '', this.days = ''});
+  final String title, description;
   final String? request;
   final String time, days;
-  factory SuggestedRule.fromMap(JsonMap m) =>
-      SuggestedRule(title: str(m, 'title'), request: strOrNull(m, 'request'), time: str(m, 'time'), days: str(m, 'days'));
+  factory SuggestedRule.fromMap(JsonMap m) => SuggestedRule(
+      title: str(m, 'title'),
+      description: str(m, 'description'),
+      request: strOrNull(m, 'request'),
+      time: str(m, 'time'),
+      days: str(m, 'days'));
 }
 
 class RuleRun {
+  /// [status]: "Done", "Waiting" or "Failed".
   const RuleRun({required this.atMs, required this.status, this.label = '', this.text = '', this.canSend = false});
   final int atMs;
   final String status, label, text;
@@ -1063,15 +1112,27 @@ class PermRequestResult {
 }
 
 class ActivityEntry {
-  const ActivityEntry({required this.atMs, required this.kind, required this.title, this.result = ''});
+  const ActivityEntry({required this.atMs, required this.kind, required this.title, this.result = '', this.chatId, this.ruleId, this.text});
   final int atMs;
 
   /// "turn", "rule" or "tool".
   final String kind;
   final String title, result;
-  factory ActivityEntry.fromMap(JsonMap m) =>
-      ActivityEntry(atMs: integer(m, 'atMs'), kind: str(m, 'kind', 'turn'), title: str(m, 'title'), result: str(m, 'result'));
-  JsonMap toMap() => {'atMs': atMs, 'kind': kind, 'title': title, 'result': result};
+
+  /// A turn's chat, or a rule run's rule and text.
+  final String? chatId;
+  final int? ruleId;
+  final String? text;
+  factory ActivityEntry.fromMap(JsonMap m) => ActivityEntry(
+        atMs: integer(m, 'atMs'),
+        kind: str(m, 'kind', 'turn'),
+        title: str(m, 'title'),
+        result: str(m, 'result'),
+        chatId: strOrNull(m, 'chatId'),
+        ruleId: intOrNull(m, 'ruleId'),
+        text: strOrNull(m, 'text'),
+      );
+  JsonMap toMap() => {'atMs': atMs, 'kind': kind, 'title': title, 'result': result, 'chatId': ?chatId, 'ruleId': ?ruleId, 'text': ?text};
 }
 
 class ScreenState {

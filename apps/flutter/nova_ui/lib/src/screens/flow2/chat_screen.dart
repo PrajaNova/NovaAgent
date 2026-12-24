@@ -259,7 +259,7 @@ class ChatItemView extends StatelessWidget {
               NovaButton.outlined(
                 label: o.label.isEmpty ? '${o.name} · ${o.number}' : '${o.name} · ${o.label}',
                 expand: true,
-                onPressed: () => host.chatPickContact(turnId, o),
+                onPressed: () => host.chatPickContact(turnId, o, cardId: card.id),
               ),
             ],
             const SizedBox(height: 8),
@@ -278,7 +278,7 @@ class ChatItemView extends StatelessWidget {
                 child: NovaButton.filled(
                   label: 'Allow access',
                   expand: true,
-                  onPressed: () => host.chatRequestPermission(turnId, card.permission),
+                  onPressed: () => host.chatRequestPermission(turnId, card.permission, cardId: card.id),
                 ),
               ),
             ]),
