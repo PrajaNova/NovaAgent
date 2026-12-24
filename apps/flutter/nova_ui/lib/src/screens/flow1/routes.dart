@@ -20,17 +20,17 @@ const _gib = 1024 * 1024 * 1024;
 
 /// Example built-in models as the canvas shows them (sizes and notes).
 List<JsonMap> _exampleModels(FakeHost h, {bool lfmDownloading = false}) => [
-      h.exampleModelRow(
+      FakeHost.exampleModelRow(
         {'id': 'lfm3_1_7b', 'name': 'LFM3 1.7B', 'url': 'https://example.invalid/lfm3-1.7b-q4_0.gguf', 'sizeBytes': _gib, 'builtIn': true, 'minTotalRamGb': 4.0, 'summary': 'The default. Quick and good with tools.'},
         lfmDownloading ? {'state': 'Downloading', 'percent': 39} : {'state': 'NotDownloaded'},
         active: true,
         downloaded: lfmDownloading ? 432013312 : 0,
       ),
-      h.exampleModelRow(
+      FakeHost.exampleModelRow(
         {'id': 'qwen3_5_2b', 'name': 'Qwen3.5 2B', 'url': 'https://example.invalid/qwen3.5-2b-q4_0.gguf', 'sizeBytes': (1.2 * _gib).round(), 'builtIn': true, 'minTotalRamGb': 4.0, 'summary': 'Another small, quick option.'},
         {'state': 'NotDownloaded'},
       ),
-      h.exampleModelRow(
+      FakeHost.exampleModelRow(
         {'id': 'qwen3_5_4b', 'name': 'Qwen3.5 4B', 'url': 'https://example.invalid/qwen3.5-4b-q4_0.gguf', 'sizeBytes': (2.6 * _gib).round(), 'builtIn': true, 'minTotalRamGb': 8.0, 'summary': 'Bigger and slower. Needs more memory.'},
         {'state': 'NotDownloaded'},
       ),

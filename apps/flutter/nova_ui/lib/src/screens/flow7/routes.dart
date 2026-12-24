@@ -4,7 +4,6 @@
 // flow here; boards that are states of one real screen share `screen` and
 // the same widget, with `preview` putting the FakeHost into that state.
 import '../../app/route.dart';
-import '../placeholder.dart';
 import 'always_allowed_screen.dart';
 import 'phone_controls_screen.dart';
 import 'settings_screen.dart';

@@ -540,19 +540,8 @@ class FakeHost extends NovaHost {
   /// What `models.memoryCheck` returns, when set (LowMemory preview).
   JsonMap? memoryCheckResult;
 
-  /// Replaces the `models.rows` list.
-  void setModelRows(List<JsonMap> rows) {
-    _models = rows;
-    _set('models.rows', _models);
-  }
-
-  /// A `models.rows` row built from a model map (sizes, progress, active).
-  JsonMap exampleModelRow(JsonMap model, JsonMap row, {bool active = false, int downloaded = 0}) =>
-      _modelRow(model, row, active: active, downloaded: downloaded);
-
   void setVoicePack(JsonMap state) => _set('voice.pack', state);
   void setVoiceModel(String id, JsonMap state) => _set('voice.model', state, {'id': id});
-  void setModelPrompt(JsonMap? prompt) => _set('models.prompt', prompt);
 
   /// First run not finished: `app.bootstrap` says `onboardingDone: false`.
   void startFirstRun() {
