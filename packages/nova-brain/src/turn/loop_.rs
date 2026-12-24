@@ -193,6 +193,7 @@ impl TurnBrain {
             fallback_text: None,
             active_skills,
             skill_reads: 0,
+            repeats: 0,
             offered,
             callable: Vec::new(),
             searched_tools: Vec::new(),
