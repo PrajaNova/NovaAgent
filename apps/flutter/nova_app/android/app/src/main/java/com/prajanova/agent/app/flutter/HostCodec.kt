@@ -62,11 +62,11 @@ internal object HostCodec {
         "attachmentIsNew" to s.attachmentIsNew,
     )
 
-    /** The whole state, items included. [steps] gives each running turn's steps. */
-    fun chatState(s: HomeUiState, steps: (Long) -> List<StepUi> = { emptyList() }): HostMap =
-        chatHeader(s).apply { put("items", s.thread.map { item(it, steps) }) }
+    /** The whole state, items included. [steps] gives each running turn's steps; [showStats] is Settings "reply stats". */
+    fun chatState(s: HomeUiState, steps: (Long) -> List<StepUi> = { emptyList() }, showStats: Boolean = true): HostMap =
+        chatHeader(s).apply { put("items", s.thread.map { item(it, steps, showStats) }) }
 
-    fun item(item: ThreadItem, steps: (Long) -> List<StepUi> = { emptyList() }): HostMap = when (item) {
+    fun item(item: ThreadItem, steps: (Long) -> List<StepUi> = { emptyList() }, showStats: Boolean = true): HostMap = when (item) {
         is ThreadItem.UserMsg -> mapOf(
             "type" to "user",
             "key" to itemKey(item),
@@ -78,7 +78,7 @@ internal object HostCodec {
             "type" to "agent",
             "key" to itemKey(item),
             "turnId" to item.turnId,
-            "card" to card(item.turnId, item.card, steps(item.turnId)),
+            "card" to card(item.turnId, item.card, steps(item.turnId), showStats = showStats),
         )
     }
 
@@ -86,7 +86,14 @@ internal object HostCodec {
      * One card. A stream's tool card gets the stream's [AgentCard.Stream.toolCardShownAtMs] as its own shownAtMs, and
      * every actionable card gets the `id` that [CardGuard] checks.
      */
-    fun card(turnId: Long, c: AgentCard, steps: List<StepUi> = emptyList(), inStream: Boolean = false, streamShownAt: Long = 0L): HostMap = when (c) {
+    fun card(
+        turnId: Long,
+        c: AgentCard,
+        steps: List<StepUi> = emptyList(),
+        inStream: Boolean = false,
+        streamShownAt: Long = 0L,
+        showStats: Boolean = true,
+    ): HostMap = when (c) {
         is AgentCard.Working -> mapOf("type" to "working", "label" to c.label, "canStop" to c.canStop)
         is AgentCard.Answer -> mapOf("type" to "answer", "text" to c.text, "input" to c.input, "moreOnScreen" to c.moreOnScreen)
         is AgentCard.Done -> mapOf("type" to "done", "text" to c.text, "collapsed" to c.collapsed)
@@ -149,9 +156,23 @@ internal object HostCodec {
                     )
                 }
             },
-            "stats" to c.stats?.let(::stats),
+            "stats" to if (showStats) c.stats?.let(::stats) else null,
+            "undo" to if (c.running) null else c.undo?.let { mapOf("label" to it.label) },
+            "digest" to c.digest.map(::digestSection),
         )
     }
+
+    fun digestSection(d: com.prajanova.agent.host.apptools.notifications.DigestSection): HostMap = mapOf(
+        "kind" to d.kind,
+        "title" to d.title,
+        "items" to d.items.map { i ->
+            buildMap {
+                put("title", i.title)
+                put("text", i.text)
+                i.replyTo?.let { put("replyTo", it) }
+            }
+        },
+    )
 
     fun stats(s: ReplyStats): HostMap = mapOf(
         "rounds" to s.rounds.toLong(),
@@ -190,7 +211,14 @@ internal object HostCodec {
 
     private val TARGET_KEYS = listOf("who", "to", "contact", "name", "app", "button", "number", "destination", "setting", "title", "path", "query")
 
-    fun chatEntry(c: ChatEntity): HostMap = mapOf("id" to c.id, "title" to c.title, "updatedAt" to c.updatedAt, "brain" to c.brain)
+    /** `snippet` only on search results that matched a message. */
+    fun chatEntry(c: ChatEntity): HostMap = buildMap {
+        put("id", c.id)
+        put("title", c.title)
+        put("updatedAt", c.updatedAt)
+        put("brain", c.brain)
+        c.snippet?.let { put("snippet", it) }
+    }
 
     // ---- Settings ----
 
@@ -211,7 +239,17 @@ internal object HostCodec {
         "onboardingDone" to s.onboardingDone,
         "hostedUrl" to s.hostedUrl,
         "hostedModel" to s.hostedModel,
+        "voiceBubble" to s.voiceBubble,
+        "keepModelLoaded" to s.keepModelLoaded,
+        "replyStats" to s.replyStats,
+        "hostedTypedChats" to s.hostedTypedChats,
     )
+
+    /** `hosted.test`: `{ok:true}` or `{ok:false, error}`. */
+    fun hostedTest(r: uniffi.nova_ffi.FfiHostedTest): HostMap = when (r) {
+        is uniffi.nova_ffi.FfiHostedTest.Ok -> mapOf("ok" to true)
+        is uniffi.nova_ffi.FfiHostedTest.Failed -> mapOf("ok" to false, "error" to r.message)
+    }
 
     // ---- Models ----
 
@@ -325,8 +363,9 @@ internal object HostCodec {
         )
     }
 
-    fun voiceModel(id: String, s: ModelState?): HostMap = when (s) {
-        null, ModelState.Missing -> mapOf("id" to id, "state" to "Missing")
+    /** [knownTotal]: the catalog's download size, sent as `total` while the model is Missing. */
+    fun voiceModel(id: String, s: ModelState?, knownTotal: Long? = null): HostMap = when (s) {
+        null, ModelState.Missing -> mapOf("id" to id, "state" to "Missing", "total" to knownTotal)
         is ModelState.Downloading -> mapOf("id" to id, "state" to "Downloading", "bytes" to s.bytes, "total" to s.total)
         ModelState.Extracting -> mapOf("id" to id, "state" to "Extracting")
         is ModelState.Ready -> mapOf("id" to id, "state" to "Ready")
@@ -360,6 +399,7 @@ internal object HostCodec {
         "mode" to t.mode,
         "lastRunMs" to t.lastRunMs,
         "lastResult" to t.lastResult,
+        "name" to t.name,
         "describe" to describe,
         "whenText" to t.whenText,
         "actionKey" to actionKey,
@@ -385,5 +425,6 @@ internal object HostCodec {
         mode = m["mode"] as? String ?: "auto",
         lastRunMs = (m["lastRunMs"] as? Number)?.toLong() ?: 0L,
         lastResult = m["lastResult"] as? String ?: "",
+        name = (m["name"] as? String)?.trim().orEmpty(),
     )
 }

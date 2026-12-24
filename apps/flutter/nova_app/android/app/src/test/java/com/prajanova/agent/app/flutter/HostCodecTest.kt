@@ -175,4 +175,108 @@ class HostCodecTest {
         assertTrue(m.containsKey("actionKey"))
         assertEquals(t, HostCodec.taskFrom(m))
     }
+
+    @Test
+    fun searchEntryCarriesSnippetOnlyWhenMatched() {
+        val hit = HostCodec.chatEntry(com.prajanova.agent.core.ChatEntity("c1", "Pasta", 5L, snippet = "Your timer is running"))
+        assertEquals("Your timer is running", hit["snippet"])
+        assertFalse(HostCodec.chatEntry(com.prajanova.agent.core.ChatEntity("c1", "Pasta", 5L)).containsKey("snippet"))
+    }
+
+    @Test
+    fun settingsCarryTheNewKeysWithTheirDefaults() {
+        val m = HostCodec.settings(com.prajanova.agent.core.LauncherSettings())
+        assertEquals(true, m["voiceBubble"])
+        assertEquals(true, m["keepModelLoaded"])
+        assertEquals(true, m["replyStats"])
+        assertEquals(false, m["hostedTypedChats"])
+        val off = HostCodec.settings(
+            com.prajanova.agent.core.LauncherSettings(voiceBubble = false, keepModelLoaded = false, replyStats = false, hostedTypedChats = true),
+        )
+        assertEquals(listOf(false, false, false, true), listOf(off["voiceBubble"], off["keepModelLoaded"], off["replyStats"], off["hostedTypedChats"]))
+    }
+
+    @Test
+    fun replyStatsOffDropsStreamStats() {
+        val stream = AgentCard.Stream(input = "hi", text = "Hello", running = false, stats = ReplyStats(1u, 10u, 0u, 5u, 1uL, 2uL))
+        assertTrue(HostCodec.card(1L, stream)["stats"] is Map<*, *>)
+        assertNull(HostCodec.card(1L, stream, showStats = false)["stats"])
+        val s = HomeUiState(thread = listOf(ThreadItem.AgentItem(1L, stream)))
+        val item = (HostCodec.chatState(s, showStats = false)["items"] as List<*>).single() as Map<*, *>
+        assertNull((item["card"] as Map<*, *>)["stats"])
+    }
+
+    @Test
+    fun streamCardCarriesUndoWhenFinishedAndDigest() {
+        val undo = AgentCard.Stream.Undo("Undo torch", ToolCall("flashlight", mapOf("state" to "off")))
+        val digest = listOf(
+            com.prajanova.agent.host.apptools.notifications.DigestSection(
+                "messages",
+                "Messages",
+                listOf(
+                    com.prajanova.agent.host.apptools.notifications.DigestItem("Sam", "Still on for 6?", replyTo = "Sam"),
+                    com.prajanova.agent.host.apptools.notifications.DigestItem("Bank", "Statement ready"),
+                ),
+            ),
+        )
+        val done = HostCodec.card(1L, AgentCard.Stream(input = "torch", text = "On", running = false, undo = undo, digest = digest))
+        assertEquals(mapOf("label" to "Undo torch"), done["undo"])
+        assertEquals(
+            listOf(
+                mapOf(
+                    "kind" to "messages",
+                    "title" to "Messages",
+                    "items" to listOf(
+                        mapOf("title" to "Sam", "text" to "Still on for 6?", "replyTo" to "Sam"),
+                        mapOf("title" to "Bank", "text" to "Statement ready"),
+                    ),
+                ),
+            ),
+            done["digest"],
+        )
+        assertNull(HostCodec.card(1L, AgentCard.Stream(input = "torch", running = true, undo = undo))["undo"])
+        assertEquals(emptyList<Any>(), HostCodec.card(1L, AgentCard.Stream(input = "x"))["digest"])
+    }
+
+    @Test
+    fun voiceModelSendsTheKnownTotalWhileMissing() {
+        assertEquals(mapOf("id" to "KWS_EN", "state" to "Missing", "total" to 17_626_723L), HostCodec.voiceModel("KWS_EN", null, 17_626_723L))
+        assertEquals(
+            mapOf("id" to "VAD", "state" to "Downloading", "bytes" to 5L, "total" to 10L),
+            HostCodec.voiceModel("VAD", com.prajanova.agent.voice.models.ModelState.Downloading(5L, 10L), 99L),
+        )
+    }
+
+    @Test
+    fun taskNameRoundTripsAndIsOptional() {
+        val t = ScheduledTask(id = 4, request = "news", time = "08:00", days = "daily", name = "Morning news")
+        val m = HostCodec.task(t, describe = "d", actionKey = null)
+        assertEquals("Morning news", m["name"])
+        assertEquals(t, HostCodec.taskFrom(m))
+        assertEquals("", HostCodec.taskFrom(m - "name").name)
+    }
+
+    @Test
+    fun hostedTestEncodes() {
+        assertEquals(mapOf("ok" to true), HostCodec.hostedTest(uniffi.nova_ffi.FfiHostedTest.Ok("m")))
+        assertEquals(
+            mapOf("ok" to false, "error" to "Hosted model: server not reachable"),
+            HostCodec.hostedTest(uniffi.nova_ffi.FfiHostedTest.Failed("Hosted model: server not reachable")),
+        )
+    }
+
+    @Test
+    fun screenStateCarriesTaskAndFrontLabel() {
+        val idle = PermBridge.encodeScreen(true, true, "com.x", "X", null)
+        assertEquals(mapOf("enabled" to true, "connected" to true, "frontPackage" to "com.x", "frontLabel" to "X", "task" to null), idle)
+        val running = PermBridge.encodeScreen(
+            true, true, "com.x", "X",
+            com.prajanova.agent.platform.accessibility.ScreenTask.Live(app = "X", goal = "book", step = 2, label = "X: tapped 8 pm"),
+        )
+        assertEquals(mapOf("label" to "X: tapped 8 pm", "step" to 2L, "app" to "X", "goal" to "book"), running["task"])
+        val starting = PermBridge.encodeScreen(true, true, null, null, com.prajanova.agent.platform.accessibility.ScreenTask.Live("X", "book", 0, "Looking at X"))
+        assertNull((starting["task"] as Map<*, *>)["step"])
+        val waiting = PermBridge.encodeScreen(true, true, null, null, com.prajanova.agent.platform.accessibility.ScreenTask.Live("X", "book", 3, "X: typed", waitingForYou = true))
+        assertEquals("Waiting for your OK in NovaAgent", (waiting["task"] as Map<*, *>)["label"])
+    }
 }

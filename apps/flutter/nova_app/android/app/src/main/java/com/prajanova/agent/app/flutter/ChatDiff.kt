@@ -10,9 +10,10 @@ import com.prajanova.agent.chat.HomeUiState
 internal class ChatDiff(private val steps: (Long) -> List<StepUi>) {
     private var last: Map<String, HostMap>? = null
 
-    fun next(s: HomeUiState): HostMap {
+    /** [showStats]: Settings "reply stats"; turning it over re-sends every item whose card changes. */
+    fun next(s: HomeUiState, showStats: Boolean = true): HostMap {
         val encoded = LinkedHashMap<String, HostMap>()
-        for (item in s.thread) encoded[HostCodec.itemKey(item)] = HostCodec.item(item, steps)
+        for (item in s.thread) encoded[HostCodec.itemKey(item)] = HostCodec.item(item, steps, showStats)
         val prev = last
         last = encoded
         val out = HostCodec.chatHeader(s)

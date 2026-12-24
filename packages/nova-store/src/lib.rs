@@ -7,7 +7,7 @@ mod tasks;
 mod traces;
 
 pub use allow_list::{AllowListStore, AllowRecord};
-pub use chats::{ChatRecord, ChatsStore, MessageRecord};
+pub use chats::{ChatHit, ChatRecord, ChatsStore, MessageRecord};
 pub use memory::{MemoryRecord, MemoryStore};
 pub use notes::{NoteRecord, NotesStore};
 pub use sqlite::StoreError;

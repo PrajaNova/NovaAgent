@@ -164,6 +164,7 @@ internal class ModelsBridge : HostBridge {
             "needBytes" to gate.need(adjusted, size, context),
             "likelyTooBig" to gate.likelyTooBig(model, size),
             "belowMinRam" to gate.belowMinRam(model),
+            "freeBytes" to gate.freeBytes(),
         )
     }
 }

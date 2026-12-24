@@ -1619,6 +1619,38 @@ class VoiceControllerTest {
     }
 
     @Test
+    fun mutedTalkModeStaysOnWithoutListeningUntilUnmuted() = runTest(dispatcher) {
+        val host = FakeChatHost(LauncherSettings(voiceReply = false, voiceHandsFree = false))
+        val mic = FakeMic()
+        val tts = FakeTtsEngine()
+        val vc = controller(host = host, mic = mic, tts = tts)
+
+        vc.setMuted(true) // outside a loop: nothing
+        assertFalse(vc.muted.value)
+
+        vc.startTalkMode(); runCurrent()
+        vc.setMuted(true); runCurrent()
+        assertTrue(vc.muted.value)
+        assertTrue(vc.talkMode.value)
+        assertEquals(VoicePhase.Idle, vc.phase.value)
+        assertEquals(0, mic.activeOpenCount)
+
+        // Longer than the 20 s Talk silence timeout: still in Talk mode, still not listening.
+        advanceTimeBy(30_000); runCurrent()
+        assertTrue(vc.talkMode.value)
+        assertEquals(VoicePhase.Idle, vc.phase.value)
+
+        vc.setMuted(false); runCurrent()
+        assertEquals(VoicePhase.Listening, vc.phase.value)
+        mic.emitSpeechAndSilence(); runCurrent()
+        assertEquals(listOf("hello"), host.submitted)
+
+        vc.setMuted(true); runCurrent()
+        vc.endTalkMode(); runCurrent()
+        assertFalse(vc.muted.value)
+    }
+
+    @Test
     fun talkModeEndsAfter20SecondsOfSilence() = runTest(dispatcher) {
         val host = FakeChatHost()
         val mic = FakeMic()

@@ -14,6 +14,7 @@ import com.prajanova.agent.chat.decodeImageFile
 import com.prajanova.agent.core.FontScale
 import com.prajanova.agent.core.PhoneBrain
 import com.prajanova.agent.core.Theme
+import com.prajanova.agent.platform.accessibility.NovaAccessibilityService
 import com.prajanova.agent.platform.attach.openFileIntent
 import com.prajanova.agent.platform.attach.shareFileIntent
 import com.prajanova.agent.settings.VoiceSettings
@@ -23,6 +24,8 @@ import com.prajanova.agent.voice.ListenSensitivity
 import com.prajanova.agent.voice.VoicePacing
 import com.prajanova.agent.voice.models.VoiceModels
 import java.io.ByteArrayOutputStream
+import uniffi.nova_ffi.FfiHostedConfig
+import uniffi.nova_ffi.hostedTestConnection
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -108,6 +111,17 @@ internal class AppBridge(private val env: HostEnv) : HostBridge {
             null
         },
         "hosted.remove" to { _ -> AppGraph.removeHostedConnection(); null },
+        // A cheap real request (the server's model list, or Claude's model info); no chat prompt is sent.
+        "hosted.test" to { a ->
+            val url = a.str("url").trim()
+            val model = a.str("model").trim()
+            if (url.isEmpty()) throw HostException("badArgs", "Enter a server URL")
+            val key = withContext(Dispatchers.IO) {
+                if (a.containsKey("apiKey")) a.strOrNull("apiKey")?.trim()?.ifEmpty { null }
+                else AppGraph.secretStore.get(PhoneBrain.HOSTED_KEY_SECRET)
+            }
+            HostCodec.hostedTest(withContext(Dispatchers.IO) { hostedTestConnection(FfiHostedConfig(url, model, key)) })
+        },
         "activity.list" to { a -> activityList(a.longOrNull("limit")?.toInt() ?: 50, a.longOrNull("before")) },
         "files.open" to { a ->
             val ctx = env.activity?.activity ?: env.app
@@ -153,29 +167,29 @@ internal class AppBridge(private val env: HostEnv) : HostBridge {
             "voiceNoiseReduction" -> repo.setVoiceNoiseReduction(bool())
             "wakeScreenOff" -> repo.setWakeScreenOff(bool())
             "talkHintShown" -> repo.setTalkHintShown(bool())
+            "voiceBubble" -> {
+                repo.setVoiceBubble(bool())
+                if (!bool()) NovaAccessibilityService.Bridge.bubbleTurnedOff()
+            }
+            "keepModelLoaded" -> repo.setKeepModelLoaded(bool())
+            "replyStats" -> repo.setReplyStats(bool())
+            "hostedTypedChats" -> repo.setHostedTypedChats(bool())
             else -> throw HostException("badArgs", "Unknown setting $key")
         }
     }
 
     /**
-     * What ran lately, newest first: each chat's last turn and each rule run. Turn traces aren't readable from Kotlin
-     * (the Rust `TracesStore` only records), so chats stand in for turns.
+     * What ran lately, newest first: each recorded turn (the Rust `TracesStore`, last 7 days / 200 turns) and each
+     * rule run. See [ActivityRows].
      */
     private suspend fun activityList(limit: Int, before: Long?): List<HostMap> {
-        val rows = ArrayList<HostMap>()
-        for (c in AppGraph.chats.chats.first()) {
-            rows += mapOf("atMs" to c.updatedAt, "kind" to "turn", "title" to c.title, "result" to c.brain, "chatId" to c.id)
+        val turns = withContext(Dispatchers.IO) {
+            runCatching { AppGraph.traces.recentTurns(ActivityRows.MAX_TURNS.toUInt()) }.getOrDefault(emptyList())
         }
-        for (t in AppGraph.taskScheduler.tasks.first()) {
-            val title = runCatching { t.describe }.getOrDefault(t.request)
-            for (r in AppGraph.taskScheduler.runs(t.id).first()) {
-                rows += mapOf("atMs" to r.atMs, "kind" to "rule", "title" to title, "result" to r.result, "text" to r.text, "ruleId" to t.id)
-            }
+        val rules = AppGraph.taskScheduler.tasks.first().map { t ->
+            ActivityRows.Rule(t.id, t.name.ifBlank { runCatching { t.describe }.getOrDefault(t.request) }, AppGraph.taskScheduler.runs(t.id).first())
         }
-        return rows
-            .filter { before == null || (it["atMs"] as Long) < before }
-            .sortedByDescending { it["atMs"] as Long }
-            .take(limit.coerceIn(1, 500))
+        return ActivityRows.build(turns, AppGraph.chats.chats.first(), rules, limit, before)
     }
 
     private suspend fun thumbnail(path: String, maxPx: Int): HostMap = withContext(Dispatchers.IO) {

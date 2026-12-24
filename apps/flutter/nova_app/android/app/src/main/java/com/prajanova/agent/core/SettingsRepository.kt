@@ -58,6 +58,10 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
         val brainThinking = intPreferencesKey("brain_thinking_tokens")
         val hostedUrl = stringPreferencesKey("hosted_llm_url")
         val hostedModel = stringPreferencesKey("hosted_llm_model")
+        val voiceBubble = booleanPreferencesKey("voice_bubble")
+        val keepModelLoaded = booleanPreferencesKey("keep_model_loaded")
+        val replyStats = booleanPreferencesKey("reply_stats")
+        val hostedTypedChats = booleanPreferencesKey("hosted_typed_chats")
     }
 
     private fun brainContextKey(id: String) = intPreferencesKey("brain_context_tokens:$id")
@@ -87,6 +91,10 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
             onboardingDone = p[Keys.onboardingDone] ?: false,
             hostedUrl = p[Keys.hostedUrl].orEmpty(),
             hostedModel = p[Keys.hostedModel].orEmpty(),
+            voiceBubble = p[Keys.voiceBubble] ?: true,
+            keepModelLoaded = p[Keys.keepModelLoaded] ?: true,
+            replyStats = p[Keys.replyStats] ?: true,
+            hostedTypedChats = p[Keys.hostedTypedChats] ?: false,
         )
     }
 
@@ -144,6 +152,10 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
             it.remove(brainThinkingKey(id))
         }
     }
+    suspend fun setVoiceBubble(enabled: Boolean) { edit { it[Keys.voiceBubble] = enabled } }
+    suspend fun setKeepModelLoaded(enabled: Boolean) { edit { it[Keys.keepModelLoaded] = enabled } }
+    suspend fun setReplyStats(enabled: Boolean) { edit { it[Keys.replyStats] = enabled } }
+    suspend fun setHostedTypedChats(enabled: Boolean) { edit { it[Keys.hostedTypedChats] = enabled } }
     suspend fun setTalkHintShown(shown: Boolean) { edit { it[Keys.talkHintShown] = shown } }
     suspend fun setOnboardingDone(done: Boolean) { edit { it[Keys.onboardingDone] = done } }
 

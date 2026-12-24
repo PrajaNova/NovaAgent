@@ -66,6 +66,9 @@ class MemoryGate(
         fileNames = files,
     )
 
+    /** Memory a model may use right now: what is available less the reserve the gate keeps. */
+    fun freeBytes(): Long = (availBytes() - reserveBytes).coerceAtLeast(0L)
+
     /** True when [model] at [contextTokens] fits in currently available memory and meets minimum RAM. */
     fun fits(model: LlmModel, contextTokens: Int, sizeBytes: Long = model.sizeBytes ?: 0L): Boolean {
         if (belowMinRam(model)) return false

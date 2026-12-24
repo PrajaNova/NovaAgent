@@ -69,6 +69,8 @@ class ChatViewModel(
     private val chatStore: ChatStore? = null,
     /** The always-allow label for a call nova-policy lets the user save with ✓✓, else null. */
     private val alwaysLabelFor: (com.prajanova.agent.core.ToolCall) -> String? = { null },
+    /** The digest for a finished catch-up notifications call ("what did I miss"), else empty. Runs on [io]. */
+    private val digestFor: (com.prajanova.agent.core.ToolCall) -> List<com.prajanova.agent.host.apptools.notifications.DigestSection> = { emptyList() },
 ) : ViewModel(), VoiceChatHost {
 
     /** What a turn answers from; kept so a retry reads the same file. */
@@ -452,7 +454,23 @@ class ChatViewModel(
                     chat.updateStream(turnId, input) { it }
                 }
             }
-            is TurnEvent.ToolRequest -> cards.onToolRequest(turnId, input, ev)
+            is TurnEvent.ToolRequest -> {
+                ev.reply.invokeOnCompletion { e ->
+                    if (e != null) return@invokeOnCompletion
+                    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+                    val result = ev.reply.getCompleted()
+                    UndoRule.after(ev.call, result)?.let { undo ->
+                        viewModelScope.launch { chat.updateStream(turnId) { it.copy(undo = undo) } }
+                    }
+                    if (!result.isError && com.prajanova.agent.host.apptools.notifications.Digest.isCatchUp(ev.call)) {
+                        viewModelScope.launch {
+                            val digest = withContext(io) { runCatching { digestFor(ev.call) }.getOrDefault(emptyList()) }
+                            if (digest.isNotEmpty()) chat.updateStream(turnId) { it.copy(digest = digest) }
+                        }
+                    }
+                }
+                cards.onToolRequest(turnId, input, ev)
+            }
             is TurnEvent.ReplyTainted -> {
                 taintedTurns += turnId
             }
@@ -533,6 +551,40 @@ class ChatViewModel(
                 chat.clearActionable(turnId)
             }
         }
+    }
+
+    /**
+     * The Undo button under finished turn [turnId]: runs the inverse call through the normal tool path (a toggle's
+     * undo still shows its confirm card), then adds what happened to the reply. False if there is nothing to undo.
+     */
+    fun undo(turnId: Long): Boolean {
+        val stream = chat.streamCard(turnId) ?: return false
+        val undo = stream.undo ?: return false
+        if (stream.running) return false
+        val input = stream.input
+        chat.updateStream(turnId) { it.copy(undo = null, running = true, status = UNDOING_TEXT, failed = null) }
+        val reply = kotlinx.coroutines.CompletableDeferred<com.prajanova.agent.core.ToolResult>()
+        cards.onToolRequest(turnId, input, TurnEvent.ToolRequest(turnId, undo.call, reply))
+        launchTurnJob(turnId) {
+            val result = try {
+                reply.await()
+            } finally {
+                cards.cancelTurnTools(turnId)
+            }
+            val line = when {
+                result.text == USER_CANCELLED -> "Not undone."
+                result.isError -> "Couldn't undo: ${result.text}"
+                else -> "Undone: ${result.text}"
+            }
+            val text = (stream.text.trimEnd() + "\n\n" + line).trim()
+            val blocks = withContext(compute) { com.prajanova.agent.voice.MdBlockList(parseMarkdown(text)) }
+            chat.updateStream(turnId) { s ->
+                if (!s.running) return@updateStream s
+                s.copy(text = text, blocks = blocks, running = false, status = null, toolCard = null, queuedTools = 0)
+            }
+            chat.clearActionable(turnId)
+        }
+        return true
     }
 
     /** Marks a running card stopped: Working shows "Stopped"; a stream keeps its text with status "Stopped". */
@@ -662,6 +714,7 @@ class ChatViewModel(
         internal const val STOPPED_TEXT = "Stopped"
         internal const val CANCELLED_TEXT = "Cancelled"
         internal const val USER_CANCELLED = "User cancelled"
+        internal const val UNDOING_TEXT = "Undoing"
         internal const val TOOL_FAILED_TEXT = "Something went wrong"
         internal const val NO_REPLY_TEXT = "No reply"
 

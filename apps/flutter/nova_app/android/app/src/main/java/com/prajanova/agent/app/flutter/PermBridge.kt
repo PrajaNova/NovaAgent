@@ -42,6 +42,8 @@ internal class PermBridge(private val env: HostEnv) : HostBridge {
         "screen.state" to { _ -> screenState() },
         // A screen task runs inside a chat turn: stopping the running turns stops it.
         "screen.stop" to { _ -> AppGraph.chatViewModel.supersedeInFlight(); null },
+        // ScreenTask never pauses for the user (a password or code ends the task), so there is nothing to resume.
+        "screen.resume" to { _ -> throw HostException("unsupported", "A screen task can't be resumed: ask again") },
     )
 
     override val topics: Map<String, HostTopic> = mapOf(
@@ -86,6 +88,7 @@ internal class PermBridge(private val env: HostEnv) : HostBridge {
                 openNotificationListenerSettings(ctx)
                 return mapOf("granted" to false, "openedSettings" to true)
             }
+            "shizuku", com.prajanova.agent.host.phone.SHIZUKU_PERMISSION -> return mapOf("granted" to requestShizuku(), "openedSettings" to false)
         }
         val runtime = RUNTIME[permission] ?: permission
         if (hasPermission(env.app, runtime)) {
@@ -107,15 +110,31 @@ internal class PermBridge(private val env: HostEnv) : HostBridge {
         return mapOf("granted" to false, "openedSettings" to false)
     }
 
+    /** Shizuku's own dialog (from the user's tap on the Phone controls row). False when Shizuku isn't running. */
+    private suspend fun requestShizuku(): Boolean = when (runCatching { AppGraph.shizuku.state() }.getOrNull()) {
+        com.prajanova.agent.host.phone.ShizukuState.READY -> true
+        com.prajanova.agent.host.phone.ShizukuState.NOT_GRANTED -> kotlinx.coroutines.suspendCancellableCoroutine { cont ->
+            AppGraph.shizuku.requestPermission { granted -> if (cont.isActive) cont.resumeWith(Result.success(granted)) }
+        }
+        else -> false
+    }
+
     private fun screenState(): HostMap {
         val bridge = NovaAccessibilityService.Bridge
-        return mapOf(
-            "enabled" to isAccessibilityServiceEnabled(env.app),
-            "connected" to bridge.enabled(),
-            "frontPackage" to runCatching { bridge.frontPackage() }.getOrNull(),
-            "task" to null,
+        val front = runCatching { bridge.frontPackage() }.getOrNull()
+        return encodeScreen(
+            enabled = isAccessibilityServiceEnabled(env.app),
+            connected = bridge.enabled(),
+            frontPackage = front,
+            frontLabel = front?.let(::appLabel),
+            task = com.prajanova.agent.platform.accessibility.ScreenTask.live.value,
         )
     }
+
+    /** The launcher label of [pkg], from the app list (no PackageManager call); null if it isn't a launchable app. */
+    private fun appLabel(pkg: String): String? = runCatching {
+        AppGraph.appRepository.apps.value.firstOrNull { it.packageName == pkg }?.label
+    }.getOrNull()
 
     companion object {
         private const val SCREEN_POLL_MS = 1_000L
@@ -126,6 +145,31 @@ internal class PermBridge(private val env: HostEnv) : HostBridge {
             "calendar" to Manifest.permission.READ_CALENDAR,
             "microphone" to Manifest.permission.RECORD_AUDIO,
             "showNotifications" to Manifest.permission.POST_NOTIFICATIONS,
+        )
+
+        /**
+         * `screen.state`. `task` is `{label, step}` while a screen task runs, else null; `handBack` is never sent
+         * because ScreenTask doesn't pause for the user.
+         */
+        fun encodeScreen(
+            enabled: Boolean,
+            connected: Boolean,
+            frontPackage: String?,
+            frontLabel: String?,
+            task: com.prajanova.agent.platform.accessibility.ScreenTask.Live?,
+        ): HostMap = mapOf(
+            "enabled" to enabled,
+            "connected" to connected,
+            "frontPackage" to frontPackage,
+            "frontLabel" to frontLabel,
+            "task" to task?.let {
+                mapOf(
+                    "label" to if (it.waitingForYou) "Waiting for your OK in NovaAgent" else it.label,
+                    "step" to it.step.takeIf { s -> s > 0 }?.toLong(),
+                    "app" to it.app,
+                    "goal" to it.goal,
+                )
+            },
         )
 
         fun encodeStatus(s: PhoneControlsStatus, shizuku: Boolean?): HostMap = mapOf(

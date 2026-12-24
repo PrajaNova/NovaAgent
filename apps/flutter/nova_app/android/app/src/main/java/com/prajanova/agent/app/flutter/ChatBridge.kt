@@ -20,6 +20,8 @@ import com.prajanova.agent.settings.openNotificationListenerSettings
 import com.prajanova.agent.settings.openWriteSettings
 import com.prajanova.agent.voice.permissionClockMs
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 
@@ -43,6 +45,10 @@ internal class ChatBridge(
         "chat.pickContact" to { a -> pickContact(a); null },
         "chat.requestPermission" to { a -> requestPermission(a); null },
         "chat.retry" to { a -> vm().onRetry(a.long("turnId")); null },
+        "chat.undo" to { a ->
+            if (!vm().undo(a.long("turnId"))) throw HostException("refused", "Nothing to undo")
+            null
+        },
         "chat.failureAction" to { a ->
             val action = runCatching { TurnAction.valueOf(a.str("action")) }.getOrNull()
                 ?: throw HostException("badArgs", "Unknown action")
@@ -70,6 +76,13 @@ internal class ChatBridge(
             null
         },
         "chat.search" to { a -> vm().searchChats(a.strOrNull("q").orEmpty()).map(HostCodec::chatEntry) },
+        "chat.rename" to { a ->
+            val id = a.strOrNull("chatId") ?: vm().liveChatId() ?: throw HostException("badArgs", "No chat to rename")
+            val title = a.str("title").replace(Regex("\\s+"), " ").trim().take(80)
+            if (title.isEmpty()) throw HostException("badArgs", "Enter a name")
+            if (!AppGraph.chats.rename(id, title)) throw HostException("notFound", "That chat isn't saved yet")
+            null
+        },
         "settings.dismissTalkHint" to { _ -> vm().dismissTalkHint(); null },
         "allowList.list" to { _ ->
             allow().list().map { mapOf("key" to it.key, "tool" to it.tool, "target" to it.target, "label" to it.label) }
@@ -100,9 +113,10 @@ internal class ChatBridge(
     private fun chatState(): Flow<Any?> = flow {
         val tracker = StepTracker()
         val diff = ChatDiff(tracker::steps)
-        vm().state.collect { s ->
+        val showStats = AppGraph.settingsRepository.settings.map { it.replyStats }.distinctUntilChanged()
+        combine(vm().state, showStats, ::Pair).collect { (s, stats) ->
             tracker.observe(s)
-            emit(diff.next(s))
+            emit(diff.next(s, stats))
         }
     }.offMain()
 

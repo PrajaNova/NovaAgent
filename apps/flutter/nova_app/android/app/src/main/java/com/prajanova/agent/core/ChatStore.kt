@@ -20,6 +20,8 @@ data class ChatEntity(
     val title: String,
     val updatedAt: Long,
     val brain: String = ChatStore.BRAIN_PHONE,
+    /** Search results only: the newest message that matches, or null when only the title matched. */
+    val snippet: String? = null,
 )
 
 data class MessageEntity(
@@ -81,7 +83,7 @@ class ChatStore(
 
     suspend fun search(q: String): List<ChatEntity> = try {
         withContext(Dispatchers.IO) {
-            store.search(q).map { it.toEntity() }
+            store.searchHits(q).map { it.chat.toEntity().copy(snippet = it.snippet) }
         }
     } catch (e: CancellationException) {
         throw e
@@ -136,6 +138,20 @@ class ChatStore(
             } catch (e: Exception) {
                 log("save chat failed: $e")
             }
+        }
+    }
+
+    /** Gives chat [id] the user's own [title]; later saves keep it. False if there is no such chat or it failed. */
+    suspend fun rename(id: String, title: String): Boolean = writeLock.withLock {
+        try {
+            val ok = withContext(Dispatchers.IO) { store.renameChat(id, title) }
+            changes.update { it + 1 }
+            ok
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            log("rename chat failed: $e")
+            false
         }
     }
 
