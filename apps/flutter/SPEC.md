@@ -152,3 +152,20 @@ Paths are under `apps/android/app/src/main/java/com/prajanova/agent/`.
 - **Task:** `ScheduledTask` fields plus `describe`, `whenText`, `actionKey`, `nextRunMs`.
 - **ChatEntry:** `{id, title, updatedAt, brain}`.
 - Reply text arrives as Markdown text; Dart renders it (a port of `voice/Markdown.kt`), so every platform renders the same.
+
+## As built on Android (these override the tables above)
+
+1. Watch methods are `watch` / `unwatch` (`host.watch` / `host.unwatch` also accepted).
+2. Every item has `key` (`user:<turnId>` or `agent:<turnId>`). After the first full `items`, a `chat.state` event carries `order` (all keys, in order) and `upserts` (changed items only) instead of `items`.
+3. `confirm`, `chooseContact` and `needsPermission` cards have a string `id` (the `cardId`): `confirm:<turn>:<n>`, `contact:<turn>:<n>`, `perm-req:<turn>:<seq>`; inside a stream the same with a `stream-` prefix. A stream's `toolCard.shownAtMs` equals its `toolCardShownAtMs`.
+4. `chat.confirm` returns `{accepted, saved?, reason?}`, `reason` one of `NOT_ACTIONABLE`, `STALE_CARD`, `WRONG_KIND`, `NOT_ARMED`.
+5. `chat.pickContact` and `chat.requestPermission` take an optional `cardId`; a refused tap is `PlatformException("refused", reason)`.
+6. `voice.levels` is `{in, out}` doubles. `voice.model` ids: `VAD`, `ASR_MOONSHINE_BASE_EN`, `TTS_SUPERTONIC_EN`, `KWS_EN`; states include `Extracting`.
+7. `voice.pack` failure: `{state:"Failed", error, message}`.
+8. `rules.runs` items: `{atMs, status:"Done"|"Waiting"|"Failed", label, text, canSend}`.
+9. `rules.suggested` items also have `description`.
+10. `perm.request` takes the `perm.status` keys (`contacts`, `calendar`, `microphone`, `showNotifications`, `files`, `screenControl`, `readNotifications`) or raw Android permission names.
+11. `activity.list` rows also carry `chatId`, or `ruleId` and `text`.
+12. `chat.submit` without `text` sends the current query.
+13. `confirm.verb` is "Allow" when the card has no single tool call.
+14. `confirm.alwaysLabel` is set only when the action can be always-allowed (from `Core.canAlwaysAllow`); absent means show no Always allow button.
