@@ -11,6 +11,7 @@ import 'settings_screen.dart';
 import 'skills_screen.dart';
 import 'voice_settings_screen.dart';
 import '../../widgets/nav_panel.dart';
+import 'routes_models.dart';
 
 List<NovaRoute> flow7Routes() => [
       NovaRoute(
@@ -19,34 +20,6 @@ List<NovaRoute> flow7Routes() => [
         flow: 7,
         nav: NovaDestination.settings,
         builder: (_) => const SettingsScreen(),
-      ),
-      NovaRoute(
-        name: 'ModelSettings',
-        title: 'Models (search)',
-        flow: 7,
-        nav: NovaDestination.settings,
-        builder: (_) => const PlaceholderScreen(title: 'Models (search)', flow: 7, note: 'models.rows, hf.state, hf.search. Warn that on some phones the GPU gives worse answers.'),
-      ),
-      NovaRoute(
-        name: 'ModelDetail',
-        title: 'Model details',
-        flow: 7,
-        nav: NovaDestination.settings,
-        builder: (_) => const PlaceholderScreen(title: 'Model details', flow: 7, note: 'models.options.get/set, models.memoryCheck.'),
-      ),
-      NovaRoute(
-        name: 'AddModelLink',
-        title: 'Add a model by link',
-        flow: 7,
-        nav: NovaDestination.settings,
-        builder: (_) => const PlaceholderScreen(title: 'Add a model by link', flow: 7, note: 'models.add -> {added} or {invalid}.'),
-      ),
-      NovaRoute(
-        name: 'HostedModel',
-        title: 'Hosted model',
-        flow: 7,
-        nav: NovaDestination.settings,
-        builder: (_) => const PlaceholderScreen(title: 'Hosted model', flow: 7, note: 'hosted.get/save/remove. The key goes to native only.'),
       ),
       NovaRoute(
         name: 'VoiceSettings',
@@ -76,4 +49,5 @@ List<NovaRoute> flow7Routes() => [
         nav: NovaDestination.settings,
         builder: (_) => const SkillsScreen(),
       ),
+      ...flow7ModelRoutes(),
     ];
