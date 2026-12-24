@@ -25,7 +25,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /**
- * The one activity: hosts the Flutter UI (apps/flutter/nova_module) on the cached engine from [NovaFlutter], and
+ * The one activity: hosts the Flutter UI (apps/flutter/nova_app) on the cached engine from [NovaFlutter], and
  * keeps the lifecycle hooks the services rely on (bubble hide/show, voice foreground, model unload, wake service).
  * Activity-result launchers are registered here; their callbacks act even after process death (a picked file is
  * attached, a turn's permission answer goes to the chat), and also complete the NovaHost call that asked, if any.

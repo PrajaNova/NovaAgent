@@ -50,6 +50,9 @@
         <uses-native-library android:name="libOpenCL.so" android:required="false" />
         <uses-native-library android:name="libvndksupport.so" android:required="false" />
 
+        <!-- Flutter: the tool refuses to build without this (v2 embedding). -->
+        <meta-data android:name="flutterEmbedding" android:value="2" />
+
         <activity
             android:name=".app.MainActivity"
             android:exported="true"

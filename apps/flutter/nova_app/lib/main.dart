@@ -1,4 +1,4 @@
-// NovaAgent as a standalone Flutter app (macOS, iOS). With
+// NovaAgent: one Flutter app for Android, iOS and macOS. With
 // `--dart-define=FAKE_HOST=true` it runs on FakeHost's example data;
 // otherwise it talks to the native host over the `nova/host` channels.
 import 'package:flutter/widgets.dart';

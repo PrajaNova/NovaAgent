@@ -8,7 +8,7 @@ import io.flutter.embedding.engine.FlutterEngineCache
 import io.flutter.embedding.engine.dart.DartExecutor
 
 /**
- * Owns the one FlutterEngine (apps/flutter/nova_module) and its NovaHost channel. The engine is created lazily by
+ * Owns the one FlutterEngine (apps/flutter/nova_app) and its NovaHost channel. The engine is created lazily by
  * the first [com.prajanova.agent.app.MainActivity] (never pre-warmed in Application.onCreate) and kept in
  * [FlutterEngineCache], so later activities reuse it and the UI keeps its state.
  */
