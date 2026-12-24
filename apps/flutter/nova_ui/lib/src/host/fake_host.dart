@@ -311,6 +311,31 @@ class FakeHost extends NovaHost {
     _set('memory.list', _memories);
   }
 
+  // ------------------------------------------------------------ first run (flow 1) previews
+
+  /// What `models.memoryCheck` returns, when set (LowMemory preview).
+  JsonMap? memoryCheckResult;
+
+  /// Replaces the `models.rows` list.
+  void setModelRows(List<JsonMap> rows) {
+    _models = rows;
+    _set('models.rows', _models);
+  }
+
+  /// A `models.rows` row built from a model map (sizes, progress, active).
+  JsonMap exampleModelRow(JsonMap model, JsonMap row, {bool active = false, int downloaded = 0}) =>
+      _modelRow(model, row, active: active, downloaded: downloaded);
+
+  void setVoicePack(JsonMap state) => _set('voice.pack', state);
+  void setVoiceModel(String id, JsonMap state) => _set('voice.model', state, {'id': id});
+  void setModelPrompt(JsonMap? prompt) => _set('models.prompt', prompt);
+
+  /// First run not finished: `app.bootstrap` says `onboardingDone: false`.
+  void startFirstRun() {
+    _settings = NovaSettings.fromMap({..._settings.toMap(), 'onboardingDone': false});
+    _set('settings', _settings.toMap());
+  }
+
   void _tickDownloads() {
     var changed = false;
     _models = [
@@ -433,6 +458,13 @@ class FakeHost extends NovaHost {
         return {'ok': true};
       case 'files.thumbnail':
         return {'status': 'invalid'};
+      case 'models.confirmPrompt':
+      case 'models.dismissPrompt':
+        _set('models.prompt', null);
+        return null;
+      case 'voice.pack.download':
+        _set('voice.pack', {'state': 'Downloading', 'bytes': 0, 'total': 157286400});
+        return null;
       case 'voice.tapMic':
         return {'needsSetup': false};
       case 'voice.startTalkMode':
@@ -479,6 +511,7 @@ class FakeHost extends NovaHost {
       case 'models.options.get':
         return {'contextTokens': 4096, 'cpu': true, 'temperature': 0.7, 'thinkingTokens': 0, 'min': 1024, 'max': 32768};
       case 'models.memoryCheck':
+        if (memoryCheckResult != null) return memoryCheckResult;
         final ctx = integer(args, 'contextTokens');
         return {'fits': ctx <= 16384, 'needBytes': 1400000000 + ctx * 60000, 'likelyTooBig': ctx > 16384, 'belowMinRam': false};
       case 'hf.lookupRepo':
