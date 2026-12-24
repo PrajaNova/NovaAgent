@@ -68,6 +68,14 @@ internal class Listener(
     private var downloadHintShown = false
 
     fun launchListen(mode: ListenMode, timeoutMs: Long?, clearMessage: Boolean = true) {
+        // A muted Talk / bubble loop waits idle; VoiceController.setMuted(false) starts listening again.
+        if (c.muted.value && (mode == ListenMode.TALK || mode == ListenMode.BUBBLE)) {
+            c.speaker.stopSpeakingNow()
+            c._partial.value = ""
+            c._level.value = 0f
+            c._phase.value = VoicePhase.Idle
+            return
+        }
         c.thinkingTimeoutJob?.cancel()
         c.thinkingTimeoutJob = null
         c.speaker.stopSpeakingNow()

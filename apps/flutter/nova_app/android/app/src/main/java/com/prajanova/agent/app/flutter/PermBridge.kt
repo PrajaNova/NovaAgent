@@ -86,6 +86,7 @@ internal class PermBridge(private val env: HostEnv) : HostBridge {
                 openNotificationListenerSettings(ctx)
                 return mapOf("granted" to false, "openedSettings" to true)
             }
+            "shizuku", com.prajanova.agent.host.phone.SHIZUKU_PERMISSION -> return mapOf("granted" to requestShizuku(), "openedSettings" to false)
         }
         val runtime = RUNTIME[permission] ?: permission
         if (hasPermission(env.app, runtime)) {
@@ -105,6 +106,15 @@ internal class PermBridge(private val env: HostEnv) : HostBridge {
             return mapOf("granted" to false, "openedSettings" to true)
         }
         return mapOf("granted" to false, "openedSettings" to false)
+    }
+
+    /** Shizuku's own dialog (from the user's tap on the Phone controls row). False when Shizuku isn't running. */
+    private suspend fun requestShizuku(): Boolean = when (runCatching { AppGraph.shizuku.state() }.getOrNull()) {
+        com.prajanova.agent.host.phone.ShizukuState.READY -> true
+        com.prajanova.agent.host.phone.ShizukuState.NOT_GRANTED -> kotlinx.coroutines.suspendCancellableCoroutine { cont ->
+            AppGraph.shizuku.requestPermission { granted -> if (cont.isActive) cont.resumeWith(Result.success(granted)) }
+        }
+        else -> false
     }
 
     private fun screenState(): HostMap {

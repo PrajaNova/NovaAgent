@@ -343,8 +343,9 @@ internal object HostCodec {
         )
     }
 
-    fun voiceModel(id: String, s: ModelState?): HostMap = when (s) {
-        null, ModelState.Missing -> mapOf("id" to id, "state" to "Missing")
+    /** [knownTotal]: the catalog's download size, sent as `total` while the model is Missing. */
+    fun voiceModel(id: String, s: ModelState?, knownTotal: Long? = null): HostMap = when (s) {
+        null, ModelState.Missing -> mapOf("id" to id, "state" to "Missing", "total" to knownTotal)
         is ModelState.Downloading -> mapOf("id" to id, "state" to "Downloading", "bytes" to s.bytes, "total" to s.total)
         ModelState.Extracting -> mapOf("id" to id, "state" to "Extracting")
         is ModelState.Ready -> mapOf("id" to id, "state" to "Ready")

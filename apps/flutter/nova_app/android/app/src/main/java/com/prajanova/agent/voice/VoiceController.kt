@@ -119,6 +119,10 @@ class VoiceController internal constructor(
     internal val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
 
+    /** Talk / bubble conversation mic muted: the loop stays on but doesn't listen until unmuted. Cleared when it ends. */
+    internal val _muted = MutableStateFlow(false)
+    val muted: StateFlow<Boolean> = _muted.asStateFlow()
+
     internal var host: VoiceChatHost? = initialHost
     private var hostTurnsJob: Job? = null
     private var permissionRequester: (() -> Unit)? = null
@@ -263,6 +267,23 @@ class VoiceController internal constructor(
     /** Exits Talk mode and stops any active microphone capture or speech playback. */
     fun endTalkMode() {
         stopAll(clearPendingTurn = true, clearPendingPerm = true)
+    }
+
+    /**
+     * Mutes or unmutes the mic of the running Talk or bubble conversation. Muting stops listening now (a reply still
+     * plays); unmuting listens again if the loop is idle. Outside a loop it does nothing.
+     */
+    fun setMuted(muted: Boolean) {
+        if (muted && !isLooping()) return
+        if (_muted.value == muted) return
+        _muted.value = muted
+        if (muted) {
+            if (_phase.value == VoicePhase.Listening && listener.activeListenMode.let { it == ListenMode.TALK || it == ListenMode.BUBBLE }) {
+                listener.stopListeningNow()
+            }
+        } else if (isLooping() && _phase.value == VoicePhase.Idle && canRunVoice()) {
+            startWithPermissionCheck(activeLoopMode())
+        }
     }
 
     fun holdStart() {
@@ -605,7 +626,10 @@ class VoiceController internal constructor(
         consecutiveEmptyTranscripts = 0
         thinkingTimeoutJob?.cancel()
         thinkingTimeoutJob = null
-        if (clearTalkMode) clearLoopModes()
+        if (clearTalkMode) {
+            clearLoopModes()
+            _muted.value = false
+        }
         if (clearPendingTurn) speaker.clearPendingVoiceTurn()
         if (clearPendingPerm) {
             pendingPermMode = null

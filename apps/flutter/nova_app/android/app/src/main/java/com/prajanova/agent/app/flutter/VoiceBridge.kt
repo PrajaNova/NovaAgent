@@ -43,6 +43,7 @@ internal class VoiceBridge(private val env: HostEnv, private val attachVoice: ()
         "voice.holdEnd" to { _ -> AppGraph.voiceControllerIfCreated()?.holdEnd(); null },
         "voice.bargeIn" to { _ -> AppGraph.voiceControllerIfCreated()?.bargeIn(); null },
         "voice.stop" to { _ -> AppGraph.voiceControllerIfCreated()?.stop(); null },
+        "voice.setMuted" to { a -> AppGraph.voiceControllerIfCreated()?.setMuted(a.bool("muted")); null },
         "voice.clearMessage" to { _ -> AppGraph.voiceControllerIfCreated()?.clearMessage(); null },
         "voice.previewVoice" to { _ -> attachVoice().previewVoice(AppGraph.settingsRepository.settings.first()); null },
         "voice.readAloud" to { a -> attachVoice().readAloud(a.str("text")); null },
@@ -66,7 +67,8 @@ internal class VoiceBridge(private val env: HostEnv, private val attachVoice: ()
         "voice.pack" to { _ -> AppGraph.modelManagerCreated.flatMapLatest { m -> m?.pack ?: flowOf(null) }.map(HostCodec::pack) },
         "voice.model" to { a ->
             val id = modelId(a)
-            AppGraph.modelManagerCreated.flatMapLatest { m -> m?.state(id) ?: flowOf(null) }.map { HostCodec.voiceModel(id.name, it) }
+            val total = com.prajanova.agent.voice.models.VoiceModels.all.firstOrNull { it.id == id }?.approxBytes
+            AppGraph.modelManagerCreated.flatMapLatest { m -> m?.state(id) ?: flowOf(null) }.map { HostCodec.voiceModel(id.name, it, total) }
         },
     )
 
@@ -74,8 +76,8 @@ internal class VoiceBridge(private val env: HostEnv, private val attachVoice: ()
         combine(vc.phase, vc.partial, vc.talkMode) { p, partial, talk -> Triple(p, partial, talk) },
         vc.message,
         vc.readingAloud,
-        vc.bubbleConversation,
-    ) { (phase, partial, talk), message, reading, bubble ->
+        combine(vc.bubbleConversation, vc.muted, ::Pair),
+    ) { (phase, partial, talk), message, reading, (bubble, muted) ->
         mapOf(
             "phase" to phase.name,
             "partial" to partial,
@@ -83,6 +85,7 @@ internal class VoiceBridge(private val env: HostEnv, private val attachVoice: ()
             "message" to message,
             "readingAloud" to reading,
             "bubbleConversation" to bubble,
+            "muted" to muted,
         )
     }
 
@@ -121,6 +124,7 @@ internal class VoiceBridge(private val env: HostEnv, private val attachVoice: ()
             "message" to null,
             "readingAloud" to false,
             "bubbleConversation" to false,
+            "muted" to false,
         )
     }
 }
