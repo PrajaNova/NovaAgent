@@ -174,10 +174,12 @@ class FakeHost extends NovaHost {
       {'id': 2, 'request': 'Example: reply to Sam that I am driving', 'trigger': 'message', 'contact': 'Sam', 'app': 'WhatsApp', 'action': 'reply', 'text': "I'm driving, I'll call you back.", 'enabled': true, 'describe': 'Example: when Sam messages on WhatsApp, reply that I am driving', 'whenText': 'When Sam messages', 'actionKey': 'whatsapp.reply'},
       {'id': 3, 'request': 'Example: remind me to water the plants', 'time': '18:00', 'days': 'Sun', 'enabled': false, 'trigger': 'time', 'action': 'agent', 'describe': 'Example: every Sunday at 18:00, remind me to water the plants', 'whenText': 'Sundays at 18:00'},
     ];
+    // Example memories (the Memory board's sample list).
     _memories = [
-      {'key': 'm1', 'text': 'Example: prefers short replies', 'updatedAt': h - 86400000},
-      {'key': 'm2', 'text': 'Example: Sam is my flatmate', 'updatedAt': h - 3 * 86400000},
-      {'key': 'm3', 'text': 'Example: works from home on Fridays', 'updatedAt': h - 9 * 86400000},
+      {'key': 'm1', 'text': 'Prefers short replies', 'updatedAt': h - 86400000},
+      {'key': 'm2', 'text': 'Calls their mother “Mom”', 'updatedAt': h - 3 * 86400000},
+      {'key': 'm3', 'text': 'Wakes up at 7 on weekdays', 'updatedAt': h - 5 * 86400000},
+      {'key': 'm4', 'text': 'Uses metric units', 'updatedAt': h - 9 * 86400000},
     ];
     _allow = [
       {'key': 'sms:Mom', 'tool': 'sms.send', 'target': 'Mom', 'label': 'Texts to Mom'},
@@ -305,6 +307,35 @@ class FakeHost extends NovaHost {
     _set('chat.state', _chat);
   }
 
+  /// Example older chats that only search finds (they are past Recent).
+  late final List<JsonMap> _olderChats = [
+    {'id': 'c6', 'title': 'Pasta night', 'updatedAt': _now - 3 * 86400000, 'brain': 'phone', 'text': 'Set a timer for 12 minutes'},
+  ];
+
+  /// `chat.search`: chats whose title or messages contain [q], each with a
+  /// `snippet` (the first message that matches, else the last reply).
+  List<JsonMap> _search(String q) {
+    final needle = q.trim().toLowerCase();
+    String? textOf(JsonMap item) {
+      if (item['type'] == 'user') return strOrNull(item, 'text');
+      return strOrNull(asMap(item['card']), 'text');
+    }
+
+    final out = <JsonMap>[];
+    for (final c in [..._chats, ..._olderChats]) {
+      final id = str(c, 'id');
+      final texts = [
+        for (final i in _chatItems[id] ?? const <JsonMap>[]) ?textOf(i),
+        if (c['text'] != null) str(c, 'text'),
+      ];
+      final hit = texts.where((t) => t.toLowerCase().contains(needle)).toList();
+      if (needle.isNotEmpty && hit.isEmpty && !str(c, 'title').toLowerCase().contains(needle)) continue;
+      final snippet = hit.isNotEmpty ? hit.last : (texts.isEmpty ? null : texts.last);
+      out.add({for (final e in c.entries) if (e.key != 'text') e.key: e.value, 'snippet': ?snippet});
+    }
+    return out;
+  }
+
   void setVoice(JsonMap state) => _set('voice.state', state);
   void setMemories(List<JsonMap> list) {
     _memories = list;
@@ -410,8 +441,7 @@ class FakeHost extends NovaHost {
         if (_chat['chatId'] == id) clearChat();
         return null;
       case 'chat.search':
-        final q = str(args, 'q').toLowerCase();
-        return [for (final c in _chats) if (str(c, 'title').toLowerCase().contains(q)) c];
+        return _search(str(args, 'q'));
       case 'chat.setBrain':
         _chat = {..._chat, 'chatBrain': str(args, 'brain', 'phone')};
         _set('chat.state', _chat);
