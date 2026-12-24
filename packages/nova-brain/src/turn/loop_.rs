@@ -22,9 +22,9 @@ use super::recall::{
 use super::taint::{is_history_tainted, sanitize_markup};
 use super::tools::{fallback_tools, handle_tool_call, join_tool_names, parse_and_trace_call};
 use super::{
-    found_tool_retry_hint, GenOutput, Known, TurnBrain, TurnConfig, TurnCtx, TurnState, COULDNT,
+    found_tool_retry_hint, refusal_retry_hint, GenOutput, Known, TurnBrain, TurnConfig, TurnCtx, TurnState, COULDNT,
     CUT_SHORT, DOWNLOAD_MESSAGE, GENERATION_FAILED, HISTORY_TURNS, LOADING, LOAD_FAILED,
-    MAX_FACTS_CHARS, NOT_MODEL_OUTPUT, NO_ANSWER, OUT_OF_MEMORY, QWEN_MODEL_ID, REFUSAL_RETRY_HINT,
+    MAX_FACTS_CHARS, NOT_MODEL_OUTPUT, NO_ANSWER, OUT_OF_MEMORY, QWEN_MODEL_ID,
     SMALL_CONTEXT, TOOL_CALL_MAX_TEMPERATURE, TOOL_PARSE_REPAIR_HINT, TOO_LONG, TOO_LONG_CHAT,
 };
 
@@ -670,9 +670,9 @@ fn finish_no_call(
             state.repair_retry = true;
             // Only a tool found this turn is named; otherwise the model searches first.
             let hint = if let Some(tool) = search_retry_tool(ctx, state) {
-                found_tool_retry_hint(tool)
+                found_tool_retry_hint(tool, ctx.input)
             } else {
-                REFUSAL_RETRY_HINT.to_string()
+                refusal_retry_hint(ctx.input)
             };
             state.exchange.push(LlmTurn {
                 role: LlmRole::Model,

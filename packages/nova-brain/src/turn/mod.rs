@@ -53,8 +53,28 @@ pub(super) const TOOL_PARSE_REPAIR_HINT: &str =
     "Your previous tool call was malformed. Emit one valid tool call with exact parameter names, or reply in plain text.";
 pub(super) const REFUSAL_RETRY_HINT: &str =
     "You can do this with your tools. Call search_tools with 1 to 3 keywords now.";
-pub(super) fn found_tool_retry_hint(tool: &str) -> String {
-    format!("Use your tools. Call {tool} now with the user's request.")
+const RETRY_REQUEST_MAX_CHARS: usize = 200;
+
+/// The current request, quoted for a retry hint. Without it the model picks an older request
+/// from history and runs it again (S22, 2026-12-24: "open the calculator" re-set a timer and an alarm).
+fn quoted_request(input: &str) -> String {
+    let flat = input.split_whitespace().collect::<Vec<_>>().join(" ");
+    let cut: String = flat.chars().take(RETRY_REQUEST_MAX_CHARS).collect();
+    format!("\"{}\"", cut.replace('"', "'"))
+}
+
+pub(super) fn refusal_retry_hint(input: &str) -> String {
+    format!(
+        "{REFUSAL_RETRY_HINT} Only for this request: {}",
+        quoted_request(input)
+    )
+}
+
+pub(super) fn found_tool_retry_hint(tool: &str, input: &str) -> String {
+    format!(
+        "Use your tools. Call {tool} now, only for this request: {}",
+        quoted_request(input)
+    )
 }
 pub(super) const SCREEN_CUT: &str = "(more items not shown)";
 pub(super) const QWEN_MODEL_ID: &str = "qwen3_1_7b";
@@ -269,6 +289,22 @@ mod tests {
     use nova_types::{ChatTurn, LlmRequest, LlmRole, ToolCall, ToolOutcome};
     use std::collections::VecDeque;
     use std::sync::atomic::Ordering;
+
+    #[test]
+    fn retry_hints_quote_the_current_request() {
+        let hint = refusal_retry_hint("  open the   calculator\napp ");
+        assert!(hint.starts_with(REFUSAL_RETRY_HINT));
+        assert!(hint.ends_with("\"open the calculator app\""), "{hint}");
+        assert_eq!(
+            found_tool_retry_hint("open_app", "say \"hi\""),
+            "Use your tools. Call open_app now, only for this request: \"say 'hi'\""
+        );
+        let long = "a".repeat(500);
+        assert_eq!(
+            refusal_retry_hint(&long).matches('a').count(),
+            RETRY_REQUEST_MAX_CHARS + REFUSAL_RETRY_HINT.matches('a').count()
+        );
+    }
 
     struct ScriptedLlm {
         replies: Mutex<VecDeque<Result<Vec<String>, LlmError>>>,
@@ -1921,7 +1957,7 @@ mod tests {
             3,
             "no-tool reply -> retry(search) -> youtube back -> done"
         );
-        assert_eq!(reqs[1].user, REFUSAL_RETRY_HINT);
+        assert_eq!(reqs[1].user, refusal_retry_hint("go back"));
         assert!(
             reqs[2].user.starts_with("Call youtube("),
             "the recalled tool leads the search results: {}",
@@ -4612,7 +4648,7 @@ mod tests {
             "first request should use default temperature"
         );
         assert!(reqs[1].temperature <= TOOL_CALL_MAX_TEMPERATURE);
-        assert_eq!(reqs[1].user, REFUSAL_RETRY_HINT);
+        assert_eq!(reqs[1].user, refusal_retry_hint("send a WhatsApp message to Mahendra"));
         assert_eq!(reqs[1].user_tool, None);
         assert_eq!(
             reqs[1].history.last().map(|t| (t.role, t.text.as_str())),
@@ -4713,7 +4749,7 @@ mod tests {
 
         let reqs = llm.requests.lock().unwrap();
         assert_eq!(reqs.len(), 3, "promise -> retry(search_tools) -> final");
-        assert_eq!(reqs[1].user, REFUSAL_RETRY_HINT);
+        assert_eq!(reqs[1].user, refusal_retry_hint("send another one saying test 3"));
         assert_eq!(reqs[1].user_tool, None);
         assert_eq!(
             reqs[1].history.last().map(|t| (t.role, t.text.as_str())),
@@ -4805,7 +4841,7 @@ mod tests {
             3,
             "refusal -> retry(search) -> whatsapp read -> done"
         );
-        assert_eq!(reqs[1].user, REFUSAL_RETRY_HINT);
+        assert_eq!(reqs[1].user, refusal_retry_hint("what did he say"));
         assert!(
             reqs[2].user.starts_with("Call whatsapp("),
             "{}",
@@ -5076,7 +5112,7 @@ mod tests {
             4,
             "plain summary -> retry -> search -> clean summarize"
         );
-        assert_eq!(reqs[1].user, REFUSAL_RETRY_HINT);
+        assert_eq!(reqs[1].user, refusal_retry_hint("summarize that chat"));
         assert!(
             reqs[2].user.starts_with("Call whatsapp("),
             "{}",
@@ -5650,7 +5686,7 @@ mod tests {
         );
         assert_eq!(
             reqs[2].user,
-            "Use your tools. Call youtube now with the user's request."
+            found_tool_retry_hint("youtube", "search for rain sounds on youtube")
         );
         assert_eq!(reqs[2].user_tool, None);
         assert!(reqs[2].temperature <= TOOL_CALL_MAX_TEMPERATURE);
