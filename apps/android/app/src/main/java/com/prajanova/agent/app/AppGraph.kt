@@ -126,7 +126,15 @@ object AppGraph {
     val notices: NoticeStore by lazy {
         NoticeStore(enabled = {
             androidx.core.app.NotificationManagerCompat.getEnabledListenerPackages(appContext).contains(appContext.packageName)
-        })
+        }).apply { onReplied = { ruleMatcher.markOwnReply(it) } }
+    }
+
+    /** Fires message rules ("when Mom messages me") from new notifications. */
+    val ruleMatcher: com.prajanova.agent.platform.schedule.RuleMatcher by lazy {
+        com.prajanova.agent.platform.schedule.RuleMatcher(
+            rules = { taskScheduler.messageRules },
+            enqueue = { id, notice -> taskScheduler.runForMessage(id, notice) },
+        )
     }
 
     val toolRegistry = ToolRegistry()
@@ -175,10 +183,7 @@ object AppGraph {
         )
     }
 
-    /**
-     * The same model for scheduled tasks, with no tools or skills and no local parser, so it can only write text:
-     * [com.prajanova.agent.platform.schedule.runUnattended] reads what it needs.
-     */
+    /** The same model for written rule replies: no tools or skills, so it can only write words. */
     val unattendedBrain: PhoneBrain by lazy {
         PhoneBrain(
             slot = modelSlot,
@@ -192,6 +197,26 @@ object AppGraph {
             learns = false,
             source = uniffi.nova_ffi.TurnSource.TASK,
             traces = traces,
+        )
+    }
+
+    /** The same model for `agent` rules: chat's tools and skills, `TurnSource.TASK`, no learning. */
+    val taskBrain: PhoneBrain by lazy {
+        PhoneBrain(
+            slot = modelSlot,
+            clock = { LocalDateTime.now() },
+            apps = { appRepository.apps.value },
+            registry = toolRegistry,
+            trace = { if (BuildConfig.DEBUG) Log.d("NovaBrain", it) },
+            modelId = { modelRegistry.active.first().id },
+            skills = skills,
+            memory = memory,
+            options = ::brainOptions,
+            maxContextTokens = { modelRegistry.active.first().maxContextTokens },
+            learns = false,
+            source = uniffi.nova_ffi.TurnSource.TASK,
+            traces = traces,
+            isLocked = { isKeyguardLocked(appContext) },
         )
     }
 
@@ -328,7 +353,7 @@ object AppGraph {
     /** True when the "Hey Nova" wake-word setting is turned on. */
     fun wakeEnabled(): Boolean = latestSettings.value.wakeWord
 
-    private fun isKeyguardLocked(context: android.content.Context): Boolean =
+    fun isKeyguardLocked(context: android.content.Context): Boolean =
         context.getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked == true
 
     /** True when NovaAgent is visibly in front and the keyguard is not locked. */

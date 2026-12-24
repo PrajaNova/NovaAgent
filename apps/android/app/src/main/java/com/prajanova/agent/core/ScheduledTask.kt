@@ -3,15 +3,47 @@ package com.prajanova.agent.core
 import java.time.DayOfWeek
 import java.time.LocalDateTime
 import java.time.LocalTime
+import uniffi.nova_ffi.TaskRecord
 
-/** Something NovaAgent does by itself at [time] ("HH:mm") on [days] (one of [DAYS], or comma-joined day names): it answers [request] in a notification. */
+/**
+ * A rule NovaAgent runs by itself (`docs/superpowers/specs/2026-12-23-scheduled-rules-design.md`): at [time] ("HH:mm")
+ * on [days] (one of [DAYS], or comma-joined day names), or when [contact] messages on [app] ([trigger] "message").
+ * [action] is "agent" (answer [request]), "send_text" (send [text]) or "write_reply" (reply from [note]); [mode]
+ * "ask_me" posts a notification with a Send button instead of acting. Empty strings mean "not set".
+ */
 data class ScheduledTask(
     val id: Long = 0,
     val request: String,
     val time: String,
     val days: String,
     val enabled: Boolean = true,
+    val trigger: String = "time",
+    val contact: String = "",
+    val app: String = "",
+    val windowFrom: String = "",
+    val windowTo: String = "",
+    val action: String = "agent",
+    val text: String = "",
+    val note: String = "",
+    val deliver: String = "notify",
+    val mode: String = "auto",
+    val lastRunMs: Long = 0,
+    val lastResult: String = "",
 ) {
+    val isTimed: Boolean get() = trigger == "time"
+
+    /** The rule in plain words, as the confirm card and the list show it. */
+    val describe: String get() = CoreHolder.describeRule(toRecord())
+
+    /** The policy key of the one outward action this rule may run, or null when it only notifies the user. */
+    val actionKey: String? get() = CoreHolder.ruleActionKey(toRecord())
+
+    fun toRecord() = TaskRecord(
+        id = id, request = request, time = time, days = days, enabled = enabled, trigger = trigger, contact = contact,
+        app = app, windowFrom = windowFrom, windowTo = windowTo, action = action, text = text, note = note,
+        deliver = deliver, mode = mode, lastRunMs = lastRunMs, lastResult = lastResult,
+    )
+
     /** The first run strictly after [now]. */
     fun nextRun(now: LocalDateTime): LocalDateTime {
         val at = LocalTime.parse(time)
@@ -45,6 +77,13 @@ data class ScheduledTask(
         }
 
     companion object {
+        fun from(r: TaskRecord) = ScheduledTask(
+            id = r.id, request = r.request, time = r.time, days = r.days, enabled = r.enabled, trigger = r.trigger,
+            contact = r.contact, app = r.app, windowFrom = r.windowFrom, windowTo = r.windowTo, action = r.action,
+            text = r.text, note = r.note, deliver = r.deliver, mode = r.mode, lastRunMs = r.lastRunMs,
+            lastResult = r.lastResult,
+        )
+
         val DAYS = listOf("daily", "weekdays", "weekends") + DayOfWeek.entries.map { it.name.lowercase() }
         private val WEEKDAYS = setOf(
             DayOfWeek.MONDAY,

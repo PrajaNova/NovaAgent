@@ -184,6 +184,8 @@ pub(super) struct TurnState {
     pub(super) fallback_text: Option<String>,
     pub(super) active_skills: Vec<Skill>,
     pub(super) skill_reads: usize,
+    /// Repeated identical calls skipped this turn; the first one gives its round back.
+    pub(super) repeats: usize,
     pub(super) offered: Vec<ToolSpec>,
     pub(super) callable: Vec<ToolSpec>,
     pub(super) searched_tools: Vec<String>,
@@ -760,6 +762,7 @@ mod tests {
             Ok(vec![call.into()]),
             Ok(vec![call.into()]),
             Ok(vec![call.into()]),
+            Ok(vec![call.into()]),
         ]);
         let host = FakeHost::new(vec![]);
         let listener = Arc::new(CollectListener::default());
@@ -776,7 +779,9 @@ mod tests {
             Arc::clone(&cancel),
         );
 
-        assert_eq!(host.step_calls.lock().unwrap().len(), MAX_TOOL_ROUNDS);
+        assert_eq!(host.step_calls.lock().unwrap().len(), 1);
+        // The first skipped repeat gives its round back, so one more request before the limit.
+        assert_eq!(llm.requests.lock().unwrap().len(), MAX_TOOL_ROUNDS + 2);
         let events = listener.events.lock().unwrap();
         assert_eq!(text_of(&events), TOO_MANY_STEPS);
         assert_eq!(events.last(), Some(&TurnEvent::Done));
@@ -2199,7 +2204,7 @@ mod tests {
         let listener = Arc::new(CollectListener::default());
         let mut cfg = test_config();
         cfg.skills = all_shipped_skills();
-        assert_eq!(cfg.skills.len(), 20);
+        assert_eq!(cfg.skills.len(), 21);
 
         brain.run_turn(
             1,
@@ -3279,6 +3284,7 @@ mod tests {
             fallback_text: None,
             active_skills: Vec::new(),
             skill_reads: 0,
+            repeats: 0,
             offered: vec![search_spec],
             callable: Vec::new(),
             searched_tools: Vec::new(),
@@ -6102,7 +6108,164 @@ mod tests {
         assert!(line.starts_with(expected_prefix), "{line}");
         assert_eq!(
             line,
-            "turn=5 search_tools=\"screen brightness\" tools=search_tools,get_time callable=phone_settings rule=best_match ranked=phone_settings:4.29,read_screen:2.96,youtube:1.81,files:1.54 ratio=1.45"
+            "turn=5 search_tools=\"screen brightness\" tools=search_tools,get_time callable=phone_settings rule=best_match ranked=phone_settings:4.29,read_screen:2.96,youtube:1.84,files:1.57 ratio=1.45"
         );
+    }
+
+    #[test]
+    fn repeated_identical_call_runs_once_and_skips_rerun() {
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc("phone_settings", r#"{"action":"info"}"#)]),
+            Ok(vec![tc("phone_settings", r#"{"action":"INFO"}"#)]),
+            Ok(vec!["Battery is 80%.".into()]),
+        ]);
+        let host = FakeHost::new(vec![ToolResult {
+            text: "Battery 80%".into(),
+            is_error: false,
+            ..Default::default()
+        }]);
+        let listener = Arc::new(CollectListener::default());
+        let cancel = Arc::new(AtomicBool::new(false));
+
+        brain.run_turn(
+            1,
+            "battery?".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            cancel,
+        );
+
+        assert_eq!(host.step_calls.lock().unwrap().len(), 1);
+        let reqs = llm.requests.lock().unwrap();
+        assert_eq!(reqs.len(), 3);
+        assert_eq!(reqs[1].user, "Battery 80%");
+        assert!(reqs[2].user.starts_with("Already done"), "{}", reqs[2].user);
+        assert!(reqs[2].user.contains("Battery 80%"), "{}", reqs[2].user);
+        assert!(host
+            .traces
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|t| t.starts_with("turn=1 result=Already done")));
+        assert_eq!(text_of(&listener.events.lock().unwrap()), "Battery is 80%.");
+    }
+
+    #[test]
+    fn repeated_call_then_other_tool_finishes() {
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc("get_time", r#"{}"#)]),
+            Ok(vec![tc("get_time", r#"{}"#)]),
+            Ok(vec![tc("search_tools", r#"{"query":"battery level"}"#)]),
+            Ok(vec!["It is 09:30 and battery info is ready.".into()]),
+        ]);
+        let host = FakeHost::new(vec![]);
+        let listener = Arc::new(CollectListener::default());
+        let cancel = Arc::new(AtomicBool::new(false));
+
+        brain.run_turn(
+            2,
+            "What time is it and what is my battery level".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            cancel,
+        );
+
+        let reqs = llm.requests.lock().unwrap();
+        assert_eq!(reqs.len(), 4);
+        assert!(reqs[1].user.starts_with("It is "), "{}", reqs[1].user);
+        assert!(reqs[2].user.starts_with("Already done"), "{}", reqs[2].user);
+        assert!(reqs[2].user.contains(&reqs[1].user), "{}", reqs[2].user);
+        assert_eq!(reqs[3].user_tool.as_deref(), Some("search_tools"));
+        assert!(
+            !reqs[3].user.starts_with("Already done"),
+            "{}",
+            reqs[3].user
+        );
+        let events = listener.events.lock().unwrap();
+        assert_eq!(text_of(&events), "It is 09:30 and battery info is ready.");
+        assert_eq!(events.last(), Some(&TurnEvent::Done));
+    }
+
+    /// Phone, 2026-12-24: get_time, get_time, search_tools, phone_settings must still fit in
+    /// MAX_TOOL_ROUNDS, because the first skipped repeat gives its round back.
+    #[test]
+    fn first_repeat_gives_its_round_back() {
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc("get_time", r#"{}"#)]),
+            Ok(vec![tc("get_time", r#"{}"#)]),
+            Ok(vec![tc("phone_settings", r#"{"action":"info"}"#)]),
+            Ok(vec![tc("search_tools", r#"{"query":"battery level"}"#)]),
+            Ok(vec!["It is 09:30 and the battery is 79%.".into()]),
+        ]);
+        let host = FakeHost::new(vec![]);
+        let listener = Arc::new(CollectListener::default());
+        let cancel = Arc::new(AtomicBool::new(false));
+
+        brain.run_turn(
+            2,
+            "What time is it and what is my battery level".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            cancel,
+        );
+
+        let events = listener.events.lock().unwrap();
+        assert_eq!(text_of(&events), "It is 09:30 and the battery is 79%.");
+        assert_eq!(events.last(), Some(&TurnEvent::Done));
+    }
+
+    #[test]
+    fn non_consecutive_identical_call_runs_twice() {
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc("phone_settings", r#"{"action":"info"}"#)]),
+            Ok(vec![tc("get_time", r#"{}"#)]),
+            Ok(vec![tc("phone_settings", r#"{"action":"info"}"#)]),
+            Ok(vec!["Battery is 79%.".into()]),
+        ]);
+        let host = FakeHost::new(vec![
+            ToolResult {
+                text: "Battery 80%".into(),
+                is_error: false,
+                ..Default::default()
+            },
+            ToolResult {
+                text: "Battery 79%".into(),
+                is_error: false,
+                ..Default::default()
+            },
+        ]);
+        let listener = Arc::new(CollectListener::default());
+        let cancel = Arc::new(AtomicBool::new(false));
+
+        brain.run_turn(
+            3,
+            "check battery, time, and battery again".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            cancel,
+        );
+
+        assert_eq!(host.step_calls.lock().unwrap().len(), 2);
+        let reqs = llm.requests.lock().unwrap();
+        assert_eq!(reqs.len(), 4);
+        assert_eq!(reqs[1].user, "Battery 80%");
+        assert!(reqs[2].user.starts_with("It is "), "{}", reqs[2].user);
+        assert_eq!(reqs[3].user, "Battery 79%");
     }
 }

@@ -496,6 +496,40 @@ impl Core {
         nova_policy::decide(&tool, ctx.into()).into()
     }
 
+    pub fn decide_rule_step(&self, tool_key: String, saved_action_key: Option<String>) -> Decision {
+        nova_policy::decide_rule_step(&tool_key, saved_action_key.as_deref()).into()
+    }
+
+    pub fn decide_ask_me_tap(&self, tool_key: String, saved_action_key: String) -> Decision {
+        nova_policy::decide_ask_me_tap(&tool_key, &saved_action_key).into()
+    }
+
+    /// Checks the `schedule_task` tool's arguments; `error` is one short question for the user.
+    pub fn rule_from_args(&self, args: HashMap<String, String>) -> RuleCheck {
+        match nova_brain::rules::rule_from_args(&args.into_iter().collect()) {
+            Ok(d) => RuleCheck {
+                record: Some(draft_to_record(d)),
+                error: None,
+            },
+            Err(e) => RuleCheck {
+                record: None,
+                error: Some(e),
+            },
+        }
+    }
+
+    pub fn describe_rule(&self, record: TaskRecord) -> String {
+        nova_brain::rules::describe_rule(&record_to_draft(&record))
+    }
+
+    pub fn rule_in_window(&self, from: String, to: String, hhmm: String) -> bool {
+        nova_brain::rules::in_window(&from, &to, &hhmm)
+    }
+
+    pub fn rule_action_key(&self, record: TaskRecord) -> Option<String> {
+        nova_brain::rules::saved_action_key(&record_to_draft(&record))
+    }
+
     pub fn taints_turn(&self, tool: String) -> bool {
         nova_policy::taints_turn(&tool)
     }
@@ -627,6 +661,10 @@ impl Core {
         more: String,
     ) -> String {
         nova_brain::prompts::screen_task_user(&app, &task, &already_done, &note, &outline, &more)
+    }
+
+    pub fn prompts_rule_reply(&self, note: String, messages: Vec<String>) -> String {
+        nova_brain::prompts::rule_reply(&note, &messages)
     }
 
     pub fn prompts_task_input_plain(&self, request: String) -> String {
@@ -1779,17 +1817,102 @@ pub struct TaskRecord {
     pub time: String,
     pub days: String,
     pub enabled: bool,
+    pub trigger: String,
+    pub contact: String,
+    pub app: String,
+    pub window_from: String,
+    pub window_to: String,
+    pub action: String,
+    pub text: String,
+    pub note: String,
+    pub deliver: String,
+    pub mode: String,
+    pub last_run_ms: i64,
+    pub last_result: String,
 }
 
-impl From<nova_store::TaskRecord> for TaskRecord {
-    fn from(v: nova_store::TaskRecord) -> Self {
-        Self {
-            id: v.id,
-            request: v.request,
-            time: v.time,
-            days: v.days,
-            enabled: v.enabled,
+macro_rules! task_record_conv {
+    ($from:ty => $to:ty) => {
+        impl From<$from> for $to {
+            fn from(v: $from) -> Self {
+                Self {
+                    id: v.id,
+                    request: v.request,
+                    time: v.time,
+                    days: v.days,
+                    enabled: v.enabled,
+                    trigger: v.trigger,
+                    contact: v.contact,
+                    app: v.app,
+                    window_from: v.window_from,
+                    window_to: v.window_to,
+                    action: v.action,
+                    text: v.text,
+                    note: v.note,
+                    deliver: v.deliver,
+                    mode: v.mode,
+                    last_run_ms: v.last_run_ms,
+                    last_result: v.last_result,
+                }
+            }
         }
+    };
+}
+task_record_conv!(nova_store::TaskRecord => TaskRecord);
+task_record_conv!(TaskRecord => nova_store::TaskRecord);
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct RunRecord {
+    pub id: i64,
+    pub task_id: i64,
+    pub at_ms: i64,
+    pub result: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct RuleCheck {
+    pub record: Option<TaskRecord>,
+    pub error: Option<String>,
+}
+
+fn draft_to_record(d: nova_brain::rules::RuleDraft) -> TaskRecord {
+    TaskRecord {
+        id: 0,
+        enabled: true,
+        request: d.request,
+        time: d.time,
+        days: d.days,
+        trigger: d.trigger,
+        contact: d.contact,
+        app: d.app,
+        window_from: d.window_from,
+        window_to: d.window_to,
+        action: d.action,
+        text: d.text,
+        note: d.note,
+        deliver: d.deliver,
+        mode: d.mode,
+        last_run_ms: 0,
+        last_result: String::new(),
+    }
+}
+
+fn record_to_draft(r: &TaskRecord) -> nova_brain::rules::RuleDraft {
+    nova_brain::rules::RuleDraft {
+        request: r.request.clone(),
+        time: r.time.clone(),
+        days: r.days.clone(),
+        trigger: r.trigger.clone(),
+        contact: r.contact.clone(),
+        app: r.app.clone(),
+        window_from: r.window_from.clone(),
+        window_to: r.window_to.clone(),
+        action: r.action.clone(),
+        text: r.text.clone(),
+        note: r.note.clone(),
+        deliver: r.deliver.clone(),
+        mode: r.mode.clone(),
     }
 }
 
@@ -1814,29 +1937,40 @@ impl TasksStore {
         }))
     }
 
-    pub fn insert(
+    pub fn insert(&self, record: TaskRecord) -> Result<i64, FfiStoreError> {
+        self.inner.insert(&record.into()).map_err(Into::into)
+    }
+
+    pub fn update(&self, record: TaskRecord) -> Result<(), FfiStoreError> {
+        self.inner.update(&record.into()).map_err(Into::into)
+    }
+
+    pub fn record_run(
         &self,
-        request: String,
-        time: String,
-        days: String,
-        enabled: bool,
-    ) -> Result<i64, FfiStoreError> {
+        id: i64,
+        at_ms: i64,
+        result: String,
+        text: String,
+    ) -> Result<(), FfiStoreError> {
         self.inner
-            .insert(&request, &time, &days, enabled)
+            .record_run(id, at_ms, &result, &text)
             .map_err(Into::into)
     }
 
-    pub fn update(
-        &self,
-        id: i64,
-        request: String,
-        time: String,
-        days: String,
-        enabled: bool,
-    ) -> Result<(), FfiStoreError> {
-        self.inner
-            .update(id, &request, &time, &days, enabled)
-            .map_err(Into::into)
+    /// The rule's past runs, oldest first (the last 30).
+    pub fn runs(&self, task_id: i64) -> Result<Vec<RunRecord>, FfiStoreError> {
+        Ok(self
+            .inner
+            .runs(task_id)?
+            .into_iter()
+            .map(|r| RunRecord {
+                id: r.id,
+                task_id: r.task_id,
+                at_ms: r.at_ms,
+                result: r.result,
+                text: r.text,
+            })
+            .collect())
     }
 
     pub fn all(&self) -> Result<Vec<TaskRecord>, FfiStoreError> {

@@ -35,7 +35,7 @@ What the app does today, what is only a screen so far, and what comes next. Plan
 | People | Open the dialler; prepare a text message or an email | Yes |
 | People | Reply to a notification | Yes |
 | Time | Alarms, timers, reminders, the time; add and read calendar events | |
-| Time | Scheduled tasks at set times, answered as a notification | Yes, to add |
+| Time | Rules that run by themselves: at a set time or when someone messages on WhatsApp; a brief as a notification, the same words, or a written reply, sent without asking or behind a one-tap Send notification | Yes, to add |
 | Notes | Save and list notes | |
 | Notes | Delete a note; forget a remembered fact | Yes |
 | Files | Find, open, read and create files (txt, md, pdf) | |

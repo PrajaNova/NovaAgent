@@ -348,6 +348,10 @@ object GlassIcons {
     val Smartphone: ImageVector = strokeIcon(
         "M7,3 H17 A2,2 0 0,1 19,5 V19 A2,2 0 0,1 17,21 H7 A2,2 0 0,1 5,19 V5 A2,2 0 0,1 7,3 Z M11,18 H13",
     )
+    /** Waiting for the user (an "ask me first" run). */
+    val Hourglass: ImageVector = strokeIcon(
+        "M7,3 H17 M7,21 H17 M8,3 C8,9 12,10 12,12 C12,14 8,15 8,21 M16,3 C16,9 12,10 12,12 C12,14 16,15 16,21",
+    )
     val History: ImageVector = strokeIcon(
         "M4,12 A8,8 0 1,0 6.3,6.3 L4,8.5 M4,4 V8.5 H8.5 M12,8 V12 L15,14",
     )

@@ -211,7 +211,7 @@ mod tests {
             .filter(|p| p.is_dir())
             .collect();
         folders.sort();
-        assert_eq!(folders.len(), 20);
+        assert_eq!(folders.len(), 21);
 
         let names: HashSet<String> = all_specs().into_iter().map(|s| s.name).collect();
         let tools_re = Regex::new(r"(?m)^tools:\s*(.*)$").unwrap();

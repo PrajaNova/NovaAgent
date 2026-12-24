@@ -253,12 +253,16 @@ fn fresh_databases_match_room_fixture_schemas_byte_for_byte() {
     let fresh_tasks = dir.path("tasks.db");
     let tasks_store = TasksStore::open(&fresh_tasks).expect("create fresh tasks");
     tasks_store
-        .insert("first", "07:00", "daily", true)
+        .insert(&timed(0, "first", "07:00", "daily", true))
         .expect("insert task");
     drop(tasks_store);
+    // Schema v3 (rules) is newer than the Room fixture: a fresh table must read the same as a migrated fixture.
+    let migrated_tasks = dir.path("tasks_migrated.db");
+    copy_db_with_sidecars(&fixture_path("tasks.db"), &migrated_tasks);
+    drop(TasksStore::open(&migrated_tasks).expect("migrate fixture"));
     assert_eq!(
         schema_sql_rows(&fresh_tasks),
-        schema_sql_rows(&fixture_path("tasks.db"))
+        schema_sql_rows(&migrated_tasks)
     );
 
     let fresh_chats = dir.path("chats.db");
@@ -364,31 +368,19 @@ fn tasks_fixture_reads_writes_and_preserves_room_metadata() {
     assert_eq!(
         rows,
         vec![
-            TaskRecord {
-                id: 1,
-                request: "Morning briefing".to_string(),
-                time: "07:00".to_string(),
-                days: "daily".to_string(),
-                enabled: true,
-            },
-            TaskRecord {
-                id: 2,
-                request: "Evening news".to_string(),
-                time: "20:00".to_string(),
-                days: "weekdays".to_string(),
-                enabled: false,
-            },
+            timed(1, "Morning briefing", "07:00", "daily", true),
+            timed(2, "Evening news", "20:00", "weekdays", false),
         ]
     );
 
     let id3 = store
-        .insert("Afternoon stretch", "15:00", "daily", true)
+        .insert(&timed(0, "Afternoon stretch", "15:00", "daily", true))
         .expect("insert");
     assert_eq!(id3, 3);
     store.set_enabled(2, true).expect("set_enabled");
     assert!(store.get(2).expect("get").expect("exists").enabled);
     store
-        .update(1, "Updated briefing", "06:30", "daily", false)
+        .update(&timed(1, "Updated briefing", "06:30", "daily", false))
         .expect("update");
     assert_eq!(store.delete(3).expect("delete"), 1);
     assert_eq!(store.delete(999).expect("delete missing"), 0);
@@ -397,20 +389,8 @@ fn tasks_fixture_reads_writes_and_preserves_room_metadata() {
     assert_eq!(
         after,
         vec![
-            TaskRecord {
-                id: 1,
-                request: "Updated briefing".to_string(),
-                time: "06:30".to_string(),
-                days: "daily".to_string(),
-                enabled: false,
-            },
-            TaskRecord {
-                id: 2,
-                request: "Evening news".to_string(),
-                time: "20:00".to_string(),
-                days: "weekdays".to_string(),
-                enabled: true,
-            },
+            timed(1, "Updated briefing", "06:30", "daily", false),
+            timed(2, "Evening news", "20:00", "weekdays", true),
         ]
     );
 
@@ -427,11 +407,11 @@ fn tasks_fixture_reads_writes_and_preserves_room_metadata() {
     let user_version: i32 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .expect("user_version");
-    assert_eq!(user_version, 2);
+    assert_eq!(user_version, 4);
 }
 
 #[test]
-fn tasks_v1_fixture_upgrades_to_v2_and_preserves_rows() {
+fn tasks_v1_fixture_upgrades_to_v3_and_preserves_rows() {
     let dir = TempDir::new("tasks_v1_fixture");
     let db_path = dir.path("tasks_v1.db");
     copy_db_with_sidecars(&fixture_path("tasks_v1.db"), &db_path);
@@ -441,20 +421,8 @@ fn tasks_v1_fixture_upgrades_to_v2_and_preserves_rows() {
     assert_eq!(
         rows,
         vec![
-            TaskRecord {
-                id: 1,
-                request: "Take vitamins".to_string(),
-                time: "08:30".to_string(),
-                days: "daily".to_string(),
-                enabled: true,
-            },
-            TaskRecord {
-                id: 2,
-                request: "Weekly review".to_string(),
-                time: "18:00".to_string(),
-                days: "friday".to_string(),
-                enabled: true,
-            },
+            timed(1, "Take vitamins", "08:30", "daily", true),
+            timed(2, "Weekly review", "18:00", "friday", true),
         ]
     );
 
@@ -466,7 +434,7 @@ fn tasks_v1_fixture_upgrades_to_v2_and_preserves_rows() {
     let user_version: i32 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .expect("user_version");
-    assert_eq!(user_version, 2);
+    assert_eq!(user_version, 4);
     let hash: String = conn
         .query_row(
             "SELECT identity_hash FROM room_master_table WHERE id = 42",
@@ -1036,4 +1004,103 @@ fn bad_stats_json_reads_as_none() {
     let msgs = reopened.messages("c1").expect("read");
     assert_eq!(msgs.len(), 1);
     assert_eq!(msgs[0].stats, None);
+}
+
+fn timed(id: i64, request: &str, time: &str, days: &str, enabled: bool) -> TaskRecord {
+    TaskRecord {
+        id,
+        request: request.to_string(),
+        time: time.to_string(),
+        days: days.to_string(),
+        enabled,
+        ..TaskRecord::default()
+    }
+}
+
+#[test]
+fn v2_rows_migrate_to_time_agent_notify() {
+    let dir = TempDir::new("tasks_v2_to_v3");
+    let db_path = dir.path("tasks.db");
+    copy_db_with_sidecars(&fixture_path("tasks.db"), &db_path);
+    let store = TasksStore::open(&db_path).expect("migrate v2");
+    let rows = store.all().expect("rows");
+    assert_eq!(rows.len(), 2);
+    for r in &rows {
+        assert_eq!(r.trigger, "time");
+        assert_eq!(r.action, "agent");
+        assert_eq!(r.deliver, "notify");
+        assert_eq!(r.mode, "auto");
+        assert_eq!(r.last_run_ms, 0);
+        assert_eq!(r.last_result, "");
+    }
+    drop(store);
+    let conn = Connection::open(&db_path).expect("reopen");
+    let v: i32 = conn
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .expect("user_version");
+    assert_eq!(v, 4);
+}
+
+#[test]
+fn insert_and_get_message_rule_roundtrip() {
+    let store = TasksStore::open_in_memory().expect("open");
+    let rule = TaskRecord {
+        id: 0,
+        enabled: true,
+        trigger: "message".into(),
+        contact: "Mom".into(),
+        app: "whatsapp".into(),
+        window_from: "22:00".into(),
+        window_to: "08:00".into(),
+        action: "write_reply".into(),
+        note: "tell her I'm asleep".into(),
+        deliver: "notify".into(),
+        mode: "auto".into(),
+        ..TaskRecord::default()
+    };
+    let id = store.insert(&rule).expect("insert");
+    let got = store.get(id).expect("get").expect("exists");
+    assert_eq!(got, TaskRecord { id, ..rule });
+}
+
+#[test]
+fn record_run_updates_last_run() {
+    let store = TasksStore::open_in_memory().expect("open");
+    let id = store
+        .insert(&timed(0, "brief", "07:00", "daily", true))
+        .expect("insert");
+    store
+        .record_run(id, 1234, "sent", "Sent to Mom")
+        .expect("record");
+    let got = store.get(id).expect("get").expect("exists");
+    assert_eq!(got.last_run_ms, 1234);
+    assert_eq!(got.last_result, "sent");
+}
+
+#[test]
+fn runs_keep_the_last_30_newest_last() {
+    let store = TasksStore::open_in_memory().expect("open");
+    let id = store
+        .insert(&timed(0, "brief", "07:00", "daily", true))
+        .expect("insert");
+    let other = store
+        .insert(&timed(0, "news", "08:00", "daily", true))
+        .expect("insert");
+    for i in 0..35 {
+        store
+            .record_run(id, i, "sent", &format!("run {i}"))
+            .expect("record");
+    }
+    store
+        .record_run(other, 99, "failed: x", "why")
+        .expect("record");
+    let runs = store.runs(id).expect("runs");
+    assert_eq!(runs.len(), 30);
+    assert_eq!(runs.first().unwrap().text, "run 5");
+    assert_eq!(runs.last().unwrap().text, "run 34");
+    assert_eq!(runs.last().unwrap().at_ms, 34);
+    assert_eq!(runs.last().unwrap().result, "sent");
+    assert_eq!(store.runs(other).expect("runs").len(), 1);
+    store.delete(id).expect("delete");
+    assert!(store.runs(id).expect("runs").is_empty());
 }

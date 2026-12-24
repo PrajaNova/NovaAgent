@@ -64,7 +64,12 @@ const KEYWORDS: &[(&str, &[&str])] = &[
         &["note", "memo", "jot", "saved", "scratchpad", "list"],
     ),
     ("forget", &["erase", "memory", "unremember", "drop"]),
-    ("schedule_task", &["repeat", "routine", "daily", "automate"]),
+    (
+        "schedule_task",
+        &[
+            "repeat", "routine", "daily", "automate", "every", "whenever",
+        ],
+    ),
     (
         "files",
         &[
@@ -1896,5 +1901,23 @@ mod tests {
             calc.why.format_trace(),
             "rule=open_app ranked= ratio=- app=Calculator"
         );
+    }
+    #[test]
+    fn scheduling_requests_offer_schedule() {
+        let specs = model_specs();
+        let skills = shipped_skills();
+        for q in [
+            "every night at 10 send mom goodnight on whatsapp",
+            "whenever mom messages me reply that i'm asleep",
+            "every morning give me work news",
+            "remind me every night to send mom goodnight",
+        ] {
+            let res = search(q, &specs, &skills, &[]);
+            let names: Vec<&str> = res.hits.iter().map(|h| h.name.as_str()).collect();
+            assert!(
+                names.contains(&"schedule_task") || names.contains(&"schedule"),
+                "{q:?}: {names:?}"
+            );
+        }
     }
 }

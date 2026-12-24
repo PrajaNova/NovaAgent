@@ -7,7 +7,7 @@ One doc per area. Each says what is built, what is left (small, in order), and w
 | Operate other apps | [operate-apps.md](operate-apps.md) | hand back for logins, codes and payments |
 | Safety | [safety.md](safety.md) | send safety for WhatsApp |
 | Notifications | [notifications.md](notifications.md) | hide OTPs and banking, then a grouped summary |
-| Scheduled tasks | [scheduled-tasks.md](scheduled-tasks.md) | named routines, if really repeated |
+| Scheduled tasks and rules | [scheduled-tasks.md](scheduled-tasks.md) | Stitch Schedule section; named routines, if really repeated |
 | Skills | [skills.md](skills.md) | user skills |
 | Memory | [memory.md](memory.md) | keep prompt reuse when facts don't fit |
 | Tools and the turn loop | [tools.md](tools.md) | end with an answer at the round limit |

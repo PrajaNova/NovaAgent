@@ -111,6 +111,10 @@ pub(super) fn parse_and_trace_call(
     parsed_call
 }
 
+const REPEAT_PREFIX: &str = "Already done, same result: ";
+const REPEAT_SUFFIX: &str =
+    ". Don't call it again. Do the next part of the request now, or answer if every part is done.";
+
 pub(super) fn handle_tool_call(
     ctx: &TurnCtx<'_>,
     state: &mut TurnState,
@@ -155,63 +159,89 @@ pub(super) fn handle_tool_call(
     let exec = tool_registry::normalize(ctx.host_specs, &merged_tools::to_exec(&call));
     // How to call the tools a skill_read made callable; added after the capped result, never cut.
     let mut call_lines: Vec<String> = Vec::new();
-    let rejection = if let Some(inv) = tool_registry::validate(&ctx.config.specs, &call) {
-        Some(format!("Error: {inv}"))
-    } else if let Some(inv) = merged_tools::unused_key_error(&call) {
-        Some(format!("Error: {inv}"))
-    } else if let Some(inv) = (exec.tool != call.tool)
-        .then(|| tool_registry::validate(ctx.host_specs, &exec))
-        .flatten()
-    {
-        Some(format!(
-            "Error: {}",
-            merged_tools::explain_error(&call, &inv)
-        ))
-    } else if !state.active_skills.is_empty()
-        && call.tool != "skill_read"
-        && call.tool != "use_app"
-        && call.tool != "open_app"
-        && !state.offered.iter().any(|s| s.name == call.tool)
-        && !state.callable.iter().any(|s| s.name == call.tool)
-        && !state
-            .active_skills
-            .iter()
-            .any(|s| s.tools.iter().any(|t| t == &call.tool))
-    {
-        if state.active_skills.len() == 1 {
-            Some(format!(
-                "Error: {} is not part of skill {}",
-                call.tool, state.active_skills[0].id
-            ))
-        } else {
-            Some(format!(
-                "Error: {} is not part of the active skills",
-                call.tool
-            ))
-        }
-    } else {
-        None
-    };
+    let repeated = state
+        .completed
+        .last()
+        .filter(|(prev, _)| prev == &exec)
+        .map(|(_, prev_text)| {
+            let cap_len = result_limit(&exec.tool, ctx.opts.context_tokens)
+                .saturating_sub(REPEAT_PREFIX.len() + REPEAT_SUFFIX.len() + 1);
+            let prev = if exec.tool == "read_screen" {
+                cap_lines(prev_text, cap_len)
+            } else {
+                cap(prev_text, cap_len)
+            };
+            format!("{REPEAT_PREFIX}{prev}{REPEAT_SUFFIX}")
+        });
 
-    let result = if let Some(err_msg) = rejection {
-        if state.refused {
-            if ctx.cancel.load(Ordering::Acquire) {
+    let result = if let Some(msg) = repeated {
+        // The first repeat in a turn gives its round back, so a 3-step request still fits;
+        // later repeats count, so a model stuck repeating still stops at the round limit.
+        if state.repeats == 0 && call.tool != "skill_read" {
+            state.rounds = state.rounds.saturating_sub(1);
+        }
+        state.repeats += 1;
+        msg
+    } else {
+        let rejection = if let Some(inv) = tool_registry::validate(&ctx.config.specs, &call) {
+            Some(format!("Error: {inv}"))
+        } else if let Some(inv) = merged_tools::unused_key_error(&call) {
+            Some(format!("Error: {inv}"))
+        } else if let Some(inv) = (exec.tool != call.tool)
+            .then(|| tool_registry::validate(ctx.host_specs, &exec))
+            .flatten()
+        {
+            Some(format!(
+                "Error: {}",
+                merged_tools::explain_error(&call, &inv)
+            ))
+        } else if !state.active_skills.is_empty()
+            && call.tool != "skill_read"
+            && call.tool != "use_app"
+            && call.tool != "open_app"
+            && !state.offered.iter().any(|s| s.name == call.tool)
+            && !state.callable.iter().any(|s| s.name == call.tool)
+            && !state
+                .active_skills
+                .iter()
+                .any(|s| s.tools.iter().any(|t| t == &call.tool))
+        {
+            if state.active_skills.len() == 1 {
+                Some(format!(
+                    "Error: {} is not part of skill {}",
+                    call.tool, state.active_skills[0].id
+                ))
+            } else {
+                Some(format!(
+                    "Error: {} is not part of the active skills",
+                    call.tool
+                ))
+            }
+        } else {
+            None
+        };
+
+        if let Some(err_msg) = rejection {
+            if state.refused {
+                if ctx.cancel.load(Ordering::Acquire) {
+                    return false;
+                }
+                if !state.emitted {
+                    state.say(ctx, COULDNT);
+                }
+                state.final_event = Some(TurnEvent::Done);
                 return false;
             }
-            if !state.emitted {
-                state.say(ctx, COULDNT);
-            }
-            state.final_event = Some(TurnEvent::Done);
-            return false;
+            state.refused = true;
+            state.fallback_text = Some(COULDNT.to_string());
+            err_msg
+        } else {
+            let Some(out) = execute_validated_call(ctx, state, &call, &exec, &mut call_lines)
+            else {
+                return false;
+            };
+            out
         }
-        state.refused = true;
-        state.fallback_text = Some(COULDNT.to_string());
-        err_msg
-    } else {
-        let Some(out) = execute_validated_call(ctx, state, &call, &exec, &mut call_lines) else {
-            return false;
-        };
-        out
     };
 
     if ctx.cancel.load(Ordering::Acquire) {
@@ -728,10 +758,23 @@ fn normalize_model_call(mut call: ToolCall, input: &str, config: &TurnConfig) ->
         }
     }
     if call.tool == "schedule_task" {
-        if let Some(req) = schedule_without_when(input) {
-            call.args.insert("request".to_string(), req);
-            return call;
+        // A contact the user never said (taken from memory or made up) is dropped, so the rule asks.
+        if let Some(contact) = call.args.get("contact") {
+            if !contact.trim().is_empty() && !contact_in_input(contact, input) {
+                call.args.remove("contact");
+            }
         }
+        let timed_request = call
+            .args
+            .get("request")
+            .is_some_and(|r| !r.trim().is_empty())
+            && call.args.get("trigger").is_none_or(|t| t == "time");
+        if timed_request {
+            if let Some(req) = schedule_without_when(input) {
+                call.args.insert("request".to_string(), req);
+            }
+        }
+        return call;
     }
     call
 }
