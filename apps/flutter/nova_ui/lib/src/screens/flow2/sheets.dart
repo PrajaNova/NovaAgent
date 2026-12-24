@@ -263,7 +263,7 @@ class ModelForChatPanel extends StatelessWidget {
                   NovaRow(
                     title: 'Manage models',
                     description: 'Settings, downloads, remove',
-                    leading: NovaIcon(NovaIcons.settings, size: 20, color: NovaColors.ink2),
+                    leading: NovaIcon(NovaIcons.gear, size: 20, color: NovaColors.ink2),
                     onTap: () {
                       Navigator.pop(context);
                       context.novaPush(NovaRoutes.modelSettings);

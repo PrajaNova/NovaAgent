@@ -3,6 +3,7 @@
 // Boards that are states of one real screen share `screen` and the same
 // widget, with `preview` putting the FakeHost into that state.
 import '../../app/route.dart';
+import '../../host/fake_host.dart';
 import 'chat_screen.dart';
 
 List<NovaRoute> flow2Routes() => [
@@ -48,7 +49,41 @@ List<NovaRoute> flow2Routes() => [
     title: 'Model for this chat',
     flow: 2,
     screen: 'Chat',
-    preview: (h) => h.showChat('c1'),
+    preview: (h) {
+      h.showChat('c1');
+      h.setModelRows([
+        FakeHost.exampleModelRow(
+          {
+            'id': 'lfm3_1_7b',
+            'name': 'LFM3 1.7B',
+            'url': 'https://example.invalid/lfm3-1.7b-q4_0.gguf',
+            'sizeBytes': 1073741824,
+            'builtIn': true,
+            'minTotalRamGb': 4.0,
+            'maxContextTokens': 32768,
+            'summary': 'Example: the default. Fast and good with tools.',
+            'tools': true,
+          },
+          {'state': 'Ready'},
+          active: true,
+          downloaded: 1073741824,
+        ),
+        FakeHost.exampleModelRow(
+          {
+            'id': 'qwen3_5_2b',
+            'name': 'Qwen3.5 2B',
+            'url': 'https://example.invalid/qwen3.5-2b-q4_0.gguf',
+            'sizeBytes': 1073741824,
+            'builtIn': true,
+            'minTotalRamGb': 4.0,
+            'maxContextTokens': 32768,
+            'summary': 'Example: a little slower, careful answers.',
+            'tools': true,
+          },
+          {'state': 'NotDownloaded'},
+        ),
+      ]);
+    },
     note: 'The model sheet over the chat: chat.setBrain, models.rows.',
     builder: (_) => const ChatScreen(openSheet: ChatSheet.model),
   ),

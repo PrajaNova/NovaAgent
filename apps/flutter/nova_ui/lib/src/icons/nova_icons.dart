@@ -83,6 +83,10 @@ abstract final class NovaIcons {
     _circle(17, 17, 3),
     _circle(7, 7, 3),
   ]);
+  static final gear = NovaIconData('gear', const [
+    'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z',
+    'M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 0 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 0 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 0 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 0 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z',
+  ]);
   static final memory = NovaIconData('memory', const [
     'M12 5a3 3 0 1 0-5.9.8A4 4 0 0 0 4 12a4 4 0 0 0 2 6.5A3 3 0 0 0 12 19z',
     'M12 5a3 3 0 1 1 5.9.8A4 4 0 0 1 20 12a4 4 0 0 1-2 6.5A3 3 0 0 1 12 19z',
@@ -196,7 +200,7 @@ abstract final class NovaIcons {
   /// Every icon, for the gallery.
   static List<NovaIconData> get all => [
         menu, plus, tools, mic, micOff, talk, send, stop, check, close, //
-        chevronRight, chevronLeft, chevronDown, back, search, settings,
+        chevronRight, chevronLeft, chevronDown, back, search, settings, gear,
         memory, calendar, activity, file, image, camera, trash, copy, share,
         download, model, lock, shield, eye, phone, bell, globe, skills, more,
         edit, info, warning, clock, link, speaker, retry, person, cloud,
