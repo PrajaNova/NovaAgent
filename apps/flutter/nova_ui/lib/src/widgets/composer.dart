@@ -132,7 +132,7 @@ class _ComposerState extends State<Composer> {
 
   Widget _talkOrSend() {
     if (_c.text.trim().isNotEmpty) {
-      return NovaIconButton(icon: NovaIcons.send, semanticLabel: 'Send', accent: true, onPressed: _submit);
+      return NovaIconButton(icon: NovaIcons.arrowUp, semanticLabel: 'Send', accent: true, onPressed: _submit);
     }
     return NovaIconButton(icon: NovaIcons.talk, semanticLabel: 'Talk', accent: true, onPressed: widget.onTalk);
   }

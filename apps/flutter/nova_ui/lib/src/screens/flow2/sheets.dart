@@ -347,7 +347,7 @@ class AddMenuPanel extends StatelessWidget {
             Container(height: 1, margin: const EdgeInsets.symmetric(vertical: 6), color: const Color(0xFFDBE3F8)),
             _header('Tools'),
             _item(NovaIcons.settings, 'Phone tools', onPhoneTools),
-            _item(NovaIcons.skills, 'Skills', onSkills),
+            _item(NovaIcons.star, 'Skills', onSkills),
           ],
         ),
       ),
