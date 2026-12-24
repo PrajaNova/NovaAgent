@@ -31,3 +31,9 @@ apps/flutter/nova_app/android/app/src/main/jniLibs/**/*.so
 
 # Apple sherpa-onnx xcframeworks (scripts/fetch-sherpa-apple.sh)
 /apps/flutter/nova_app/apple/Sherpa/
+
+# LoRA experiment: weights, adapters, venv and generated data (tools/lora/README.md)
+/tools/lora/base/
+/tools/lora/out/
+/tools/lora/venv/
+/tools/lora/data/
