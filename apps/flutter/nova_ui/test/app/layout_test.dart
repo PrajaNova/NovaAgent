@@ -42,6 +42,35 @@ void main() {
     });
   }
 
+  for (final route in ['Main', 'Chat']) {
+    testWidgets('$route: the composer keeps focus while the keyboard opens', (tester) async {
+      await _open(tester, route);
+      await tester.tap(find.descendant(of: find.byType(Composer), matching: find.byType(EditableText)));
+      await tester.pump();
+      final field = find.descendant(of: find.byType(Composer), matching: find.byType(EditableText));
+      final state = tester.state<EditableTextState>(field);
+      expect(state.widget.focusNode.hasFocus, isTrue);
+      expect(tester.testTextInput.isVisible, isTrue);
+      // The keyboard rises in steps, as on a phone.
+      for (final h in [80.0, 200.0, 300.0]) {
+        tester.view.viewInsets = FakeViewPadding(bottom: h);
+        await tester.pump();
+      }
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(tester.state<EditableTextState>(field), same(state), reason: 'the field was rebuilt from scratch');
+      expect(state.widget.focusNode.hasFocus, isTrue);
+      expect(tester.testTextInput.isVisible, isTrue);
+      expect(tester.testTextInput.hasAnyClients, isTrue);
+      await tester.enterText(field, 'hi');
+      expect(find.text('hi'), findsOneWidget);
+      // And closing it keeps the field too.
+      tester.view.viewInsets = FakeViewPadding.zero;
+      await tester.pump();
+      expect(tester.state<EditableTextState>(field), same(state));
+      await tester.pumpWidget(const SizedBox());
+    });
+  }
+
   testWidgets('a sheet sits above the keyboard', (tester) async {
     await _open(tester, 'ModelSettings');
     final ctx = tester.element(find.byType(NovaTopBar).first);

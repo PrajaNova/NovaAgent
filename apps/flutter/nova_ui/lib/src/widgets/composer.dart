@@ -67,6 +67,11 @@ class _ComposerState extends State<Composer> {
   TextEditingController? _own;
   TextEditingController get _c => widget.controller ?? (_own ??= TextEditingController());
 
+  // Kept here so focus survives rebuilds: the keyboard opening, an
+  // attachment chip appearing, Talk turning into Send.
+  final _focus = FocusNode(debugLabel: 'Composer');
+  final _fieldKey = GlobalKey(debugLabel: 'Composer field');
+
   @override
   void initState() {
     super.initState();
@@ -86,6 +91,7 @@ class _ComposerState extends State<Composer> {
   void dispose() {
     _c.removeListener(_changed);
     _own?.dispose();
+    _focus.dispose();
     super.dispose();
   }
 
@@ -102,7 +108,9 @@ class _ComposerState extends State<Composer> {
         child: Actions(
           actions: {_SubmitIntent: CallbackAction<_SubmitIntent>(onInvoke: (_) => _submit())},
           child: TextField(
+            key: _fieldKey,
             controller: _c,
+            focusNode: _focus,
             autofocus: widget.autofocus,
             minLines: 1,
             maxLines: 6,
