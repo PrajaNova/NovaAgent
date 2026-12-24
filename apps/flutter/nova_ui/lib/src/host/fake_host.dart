@@ -182,8 +182,9 @@ class FakeHost extends NovaHost {
       {'key': 'm4', 'text': 'Uses metric units', 'updatedAt': h - 9 * 86400000},
     ];
     _allow = [
-      {'key': 'sms:Mom', 'tool': 'sms.send', 'target': 'Mom', 'label': 'Texts to Mom'},
-      {'key': 'tap:com.spotify:Play', 'tool': 'screen.tap', 'target': 'Spotify · Play', 'label': 'Tap Play in Spotify'},
+      {'key': 'sms:Mom', 'tool': 'sms.send', 'target': 'Mom', 'label': 'Text to Mom'},
+      {'key': 'whatsapp.reply:Sam', 'tool': 'whatsapp.reply', 'target': 'Sam', 'label': 'Reply on WhatsApp'},
+      {'key': 'tap:social:Post', 'tool': 'screen.tap', 'target': 'a social app', 'label': 'Tap Post'},
     ];
     _perm = {
       'contacts': true,
@@ -191,7 +192,7 @@ class FakeHost extends NovaHost {
       'microphone': true,
       'files': true,
       'showNotifications': true,
-      'readNotifications': false,
+      'readNotifications': true,
       'screenControl': false,
       'shizuku': false,
     };
@@ -224,7 +225,8 @@ class FakeHost extends NovaHost {
         'voice.state' => const {'phase': 'Idle', 'partial': '', 'talkMode': false, 'readingAloud': false, 'bubbleConversation': false},
         'voice.levels' => const {'in': 0.0, 'out': 0.0},
         'voice.pack' => const {'state': 'Ready'},
-        'voice.model' => {'id': args['id'], 'state': 'Ready'},
+        // The wake word model is optional and not downloaded in the example.
+        'voice.model' => {'id': args['id'], 'state': args['id'] == 'KWS_EN' ? 'Missing' : 'Ready'},
         'models.rows' => _models,
         'models.slot' => const {'state': 'Ready', 'backend': 'CPU', 'status': 'LFM3 1.7B on the CPU'},
         'models.loadingIds' => const <String>[],
@@ -554,7 +556,31 @@ class FakeHost extends NovaHost {
       case 'voice.voices':
         return {'count': 10};
       case 'voice.setWakeWord':
-        return {'ok': false, 'needs': 'download'};
+        final on = args['enabled'] == true;
+        if (on && asMap(_get('voice.model', const {'id': 'KWS_EN'}))['state'] != 'Ready') {
+          _set('voice.model', const {'id': 'KWS_EN', 'state': 'Downloading', 'bytes': 1048576, 'total': 3145728}, const {'id': 'KWS_EN'});
+          return {'ok': false, 'needs': 'download'};
+        }
+        _settings = NovaSettings.fromMap({..._settings.toMap(), 'wakeWord': on});
+        _set('settings', _settings.toMap());
+        return {'ok': true};
+      case 'voice.pack.download':
+        _set('voice.pack', const {'state': 'Downloading', 'bytes': 52428800, 'total': 209715200});
+        return null;
+      case 'voice.pack.delete':
+        _set('voice.pack', const {'state': 'Missing'});
+        for (final id in const ['VAD', 'ASR_MOONSHINE_BASE_EN', 'TTS_SUPERTONIC_EN', 'KWS_EN']) {
+          _set('voice.model', {'id': id, 'state': 'Missing'}, {'id': id});
+        }
+        return null;
+      case 'voice.model.download':
+        final id = str(args, 'id');
+        _set('voice.model', {'id': id, 'state': 'Downloading', 'bytes': 0, 'total': 3145728}, {'id': id});
+        return null;
+      case 'voice.model.delete':
+        final id = str(args, 'id');
+        _set('voice.model', {'id': id, 'state': 'Missing'}, {'id': id});
+        return null;
       case 'models.use':
         _models = [for (final r in _models) {...r, 'active': asMap(r['model'])['id'] == args['id']}];
         _set('models.rows', _models);
@@ -614,10 +640,28 @@ class FakeHost extends NovaHost {
         _set('memory.list', _memories);
         return null;
       case 'skills.list':
-        return [
-          {'id': 'messages', 'name': 'Messages', 'description': 'Example: read, draft and send texts and WhatsApp messages.', 'tools': ['sms.send', 'whatsapp.send', 'whatsapp.reply']},
-          {'id': 'clock', 'name': 'Clock', 'description': 'Example: alarms and timers.', 'tools': ['alarm.set', 'timer.set']},
-          {'id': 'files', 'name': 'Files', 'description': 'Example: find, read and share files on this device.', 'tools': ['files.search', 'files.read']},
+        // Example skills; the first five follow the canvas.
+        return const [
+          {'id': 'morning', 'name': 'Morning briefing', 'description': 'Weather, calendar and what you missed', 'tools': ['weather.get', 'calendar.read', 'notifications.read']},
+          {'id': 'bedtime', 'name': 'Bedtime', 'description': 'Alarm, quiet volume and a goodnight message', 'tools': ['alarm.set', 'volume.set', 'sms.send']},
+          {'id': 'find_file', 'name': 'Find my file', 'description': "Search files by what's in them", 'tools': ['files.search', 'files.read']},
+          {'id': 'summarize', 'name': 'Summarize content', 'description': 'Pages, files and long messages', 'tools': ['files.read', 'web.fetch']},
+          {'id': 'whatsapp', 'name': 'WhatsApp', 'description': 'Read, summarize and reply', 'tools': ['whatsapp.read', 'whatsapp.reply']},
+          {'id': 'timer', 'name': 'Timers', 'description': 'Example: start, check and stop timers', 'tools': ['timer.set', 'timer.cancel']},
+          {'id': 'alarms', 'name': 'Alarms', 'description': 'Example: set and list alarms', 'tools': ['alarm.set', 'alarm.list']},
+          {'id': 'reminders', 'name': 'Reminders', 'description': 'Example: remind me later today', 'tools': ['reminder.add', 'calendar.add']},
+          {'id': 'calendar', 'name': 'My day', 'description': "Example: what's on my calendar", 'tools': ['calendar.read']},
+          {'id': 'texts', 'name': 'Texts', 'description': 'Example: read and send SMS', 'tools': ['sms.read', 'sms.send']},
+          {'id': 'contacts', 'name': 'Call someone', 'description': 'Example: find a contact and call', 'tools': ['contacts.find', 'call.start']},
+          {'id': 'missed', 'name': 'What did I miss', 'description': 'Example: recent notifications in one list', 'tools': ['notifications.read']},
+          {'id': 'notes', 'name': 'Notes', 'description': 'Example: save, find and delete notes', 'tools': ['notes.add', 'notes.search', 'notes.delete']},
+          {'id': 'pdf', 'name': 'Make a PDF', 'description': 'Example: turn text into a PDF file', 'tools': ['files.write', 'pdf.make']},
+          {'id': 'torch', 'name': 'Torch', 'description': 'Example: turn the torch on or off', 'tools': ['torch.set']},
+          {'id': 'brightness', 'name': 'Brightness', 'description': 'Example: brighter or dimmer screen', 'tools': ['brightness.set']},
+          {'id': 'volume', 'name': 'Volume', 'description': 'Example: media and alarm volume', 'tools': ['volume.set']},
+          {'id': 'dnd', 'name': 'Do not disturb', 'description': 'Example: quiet the phone for a while', 'tools': ['dnd.set']},
+          {'id': 'open_app', 'name': 'Open an app', 'description': 'Example: open any installed app', 'tools': ['app.open']},
+          {'id': 'screen', 'name': 'Use another app', 'description': 'Example: tap and type in the app in front', 'tools': ['screen.read', 'screen.tap', 'screen.type']},
         ];
       case 'contacts.names':
         return ['Mom', 'Sam', 'Priya', 'Alex'];
