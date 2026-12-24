@@ -460,7 +460,7 @@ class ChatViewModel(
                     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
                     val result = ev.reply.getCompleted()
                     UndoRule.after(ev.call, result)?.let { undo ->
-                        viewModelScope.launch { chat.updateStream(turnId) { it.copy(undo = undo) } }
+                        viewModelScope.launch { chat.updateStream(turnId, input) { it.copy(undo = undo) } }
                     }
                     if (!result.isError && com.prajanova.agent.host.apptools.notifications.Digest.isCatchUp(ev.call)) {
                         viewModelScope.launch {
