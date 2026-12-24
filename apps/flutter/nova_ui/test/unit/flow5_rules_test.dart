@@ -37,7 +37,7 @@ void main() {
     await _tap(tester, find.bySemanticsLabel('Morning briefing'));
     expect(_args(h, 'rules.setEnabled'), {'id': 1, 'enabled': false});
 
-    await _tap(tester, find.textContaining('Goodnight Mom'));
+    await _tap(tester, find.text('Goodnight text to Mom'));
     expect(find.text('Total runs'), findsOneWidget);
     expect(find.text('Sent'), findsNWidgets(2));
   });
