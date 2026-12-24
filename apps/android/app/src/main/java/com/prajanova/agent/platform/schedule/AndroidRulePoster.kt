@@ -16,7 +16,7 @@ class AndroidRulePoster(private val ctx: Context) : RulePoster {
 
     init {
         nm.createNotificationChannel(NotificationChannel(TaskWorker.CHANNEL_ID, "Scheduled tasks", NotificationManager.IMPORTANCE_DEFAULT))
-        nm.createNotificationChannel(NotificationChannel(SENDS_CHANNEL_ID, "Sent by your rules", NotificationManager.IMPORTANCE_LOW))
+        nm.createNotificationChannel(NotificationChannel(SENDS_CHANNEL_ID, "Rules: sent and waiting for you", NotificationManager.IMPORTANCE_LOW))
     }
 
     override fun sent(rule: ScheduledTask, contact: String, text: String) =
@@ -26,7 +26,7 @@ class AndroidRulePoster(private val ctx: Context) : RulePoster {
         show(rule, TaskWorker.CHANNEL_ID, rule.request.ifEmpty { rule.describe }, text)
 
     override fun askMe(rule: ScheduledTask, actionText: String, payload: AskMePayload) {
-        val builder = builder(TaskWorker.CHANNEL_ID, "NovaAgent", actionText)
+        val builder = builder(SENDS_CHANNEL_ID, "NovaAgent", actionText)
         AskMeReceiver.addSendAction(ctx, builder, payload)
         nm.notify(TAG, rule.id.toInt(), builder.build())
     }
