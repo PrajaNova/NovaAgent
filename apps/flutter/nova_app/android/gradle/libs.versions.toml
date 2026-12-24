@@ -1,6 +1,5 @@
 [versions]
-agp = "9.5.3"
-kotlin = "2.5.0"
+# AGP 9.5.3 and Kotlin 2.5.0: their plugin versions are in settings.gradle.kts.
 composeBom = "2026.06.01"
 activityCompose = "1.13.0"
 coreKtx = "1.18.0"
@@ -47,8 +46,3 @@ jna = { module = "net.java.dev.jna:jna", version.ref = "jna" }
 androidx-test-runner = { module = "androidx.test:runner", version.ref = "androidxTestRunner" }
 androidx-test-ext-junit = { module = "androidx.test.ext:junit", version.ref = "androidxTestExtJunit" }
 
-[plugins]
-android-application = { id = "com.android.application", version.ref = "agp" }
-android-library = { id = "com.android.library", version.ref = "agp" }
-kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
-kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }

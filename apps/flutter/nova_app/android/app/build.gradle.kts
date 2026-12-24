@@ -5,10 +5,15 @@ import java.security.MessageDigest
 import java.util.Properties
 
 plugins {
-    alias(libs.plugins.android.application)
-    alias(libs.plugins.kotlin.compose)
-    alias(libs.plugins.kotlin.serialization)
+    id("com.android.application")
+    id("org.jetbrains.kotlin.plugin.compose")
+    id("org.jetbrains.kotlin.plugin.serialization")
+    // The Flutter Gradle plugin must come after the Android and Kotlin plugins.
+    id("dev.flutter.flutter-gradle-plugin")
 }
+
+/** The repo root (Cargo workspace, packages/, scripts/, .env): this project is apps/flutter/nova_app/android. */
+val repoRoot: File = rootProject.file("../../../..")
 
 /**
  * Reads `key` from the git-ignored root `.env` (lines of `key=value`, `#` comments and blanks skipped).
@@ -16,7 +21,7 @@ plugins {
  * literal via buildConfigField.
  */
 fun envValue(key: String): String {
-    val env = rootProject.file("../../.env")
+    val env = File(repoRoot, ".env")
     if (!env.isFile) return ""
     val raw = env.readLines()
         .map { it.trim() }
@@ -82,19 +87,21 @@ android {
             useLegacyPackaging = true
             // JNA ships copies for ABIs the NDK has no strip tool for; the APK is arm64-only anyway.
             excludes += setOf("lib/armeabi/**", "lib/mips/**", "lib/mips64/**")
+            // `flutter build apk` asks for every Flutter ABI in debug; keep the APK arm64-only like the Rust core.
+            excludes += setOf("lib/armeabi-v7a/**", "lib/x86/**", "lib/x86_64/**")
         }
     }
 
     testOptions {
         unitTests.isIncludeAndroidResources = true
         unitTests.all {
-            it.systemProperty("jna.library.path", rootProject.file("../../target/debug").absolutePath)
+            it.systemProperty("jna.library.path", File(repoRoot, "target/debug").absolutePath)
         }
     }
 
     sourceSets {
         getByName("main") {
-            kotlin.srcDir(file("build/generated/uniffi"))
+            kotlin.srcDir(layout.buildDirectory.dir("generated/uniffi").get().asFile)
             assets.srcDir(files(layout.buildDirectory.dir("generated/skillAssets")).builtBy("syncSkillsAssets"))
         }
     }
@@ -122,7 +129,7 @@ tasks.named("preBuild") { dependsOn(fetchSherpaAar) }
 
 val buildRustCoreHost = tasks.register<Exec>("buildRustCoreHost") {
     description = "Builds the Rust core for the host and generates UniFFI Kotlin bindings."
-    val coreDir = rootProject.file("../..")
+    val coreDir = repoRoot
     val osName = System.getProperty("os.name").lowercase()
     val libName = when {
         osName.contains("mac") -> "libnova_ffi.dylib"
@@ -148,14 +155,14 @@ tasks.matching { it.name == "testDebugUnitTest" }.configureEach {
 
 val syncSkillsAssets = tasks.register<Sync>("syncSkillsAssets") {
     description = "Copies shared skills from packages/skills into APK assets/skills."
-    from(rootProject.file("../../packages/skills"))
+    from(File(repoRoot, "packages/skills"))
     into(layout.buildDirectory.dir("generated/skillAssets/skills"))
 }
 tasks.named("preBuild") { dependsOn(syncSkillsAssets) }
 
 val buildRustCore = tasks.register<Exec>("buildRustCore") {
     description = "Builds the Rust core for arm64-v8a."
-    workingDir = rootProject.file("../..")
+    workingDir = repoRoot
     commandLine("bash", "scripts/build-core-android.sh")
     outputs.file(file("src/main/jniLibs/arm64-v8a/libnova_ffi.so"))
     outputs.upToDateWhen { false }
@@ -183,8 +190,6 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
 
     implementation(libs.kotlinx.serialization.json)
-    // The Flutter UI module (owner-approved, 2026-12-24).
-    implementation(project(":flutter"))
     implementation(libs.shizuku.api)
     implementation(libs.shizuku.provider)
     // BouncyCastle is only for encrypted PDFs (~8 MB); without it those fail and read_file says it can't read them.
@@ -252,4 +257,9 @@ abstract class FetchVerifiedFile : DefaultTask() {
         val sha = digest.digest().joinToString("") { "%02x".format(it) }
         return if (sha == expectedSha256.get()) null else "SHA-256 $sha, expected ${expectedSha256.get()}"
     }
+}
+
+flutter {
+    // The Dart app: apps/flutter/nova_app (lib/main.dart).
+    source = "../.."
 }
