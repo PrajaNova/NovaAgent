@@ -1401,6 +1401,13 @@ impl ModelSlot {
         self.inner.await_switch();
     }
 
+    /// The user's model settings (context length, CPU or GPU) for the next load. Call it before
+    /// `warm_up` and `generate`: without it the slot loads with the defaults (GPU, 8192).
+    pub fn set_load_options(&self, opts: LlmOptions) {
+        self.inner
+            .set_load_options(nova_brain::llm::load_options(&opts.into()));
+    }
+
     pub fn warm_up(&self) -> Result<(), FfiLlmError> {
         self.inner.warm_up().map_err(Into::into)
     }

@@ -72,6 +72,7 @@ import kotlinx.coroutines.flow.toList
 import com.prajanova.agent.core.MemoryGate
 import com.prajanova.agent.core.HfCatalogRepository
 import com.prajanova.agent.core.ModelSlot
+import com.prajanova.agent.core.toFfiOptions
 import java.io.File
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -691,6 +692,7 @@ object AppGraph {
                         logLoadMemory(model.id, false, brainOptions().contextTokens)
                     },
                     afterFirstReply = { file, _ -> recordPssPeak(file, false) },
+                    loadOptions = { toFfiOptions(brainOptions(), modelRegistry.active.first().maxContextTokens) },
                 ).also { if (effectiveBubbleOnLocked()) it.setBubbleOn(true) }
             }
         }

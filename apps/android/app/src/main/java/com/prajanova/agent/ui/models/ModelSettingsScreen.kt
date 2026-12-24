@@ -385,7 +385,8 @@ private fun ProcessorRow(
         Column {
             Text("Run on GPU or CPU", style = NovaType.bodyMd, color = NovaColors.onSurface)
             Text(
-                "GPU is faster; CPU works on more phones.",
+                "GPU can be faster on newer phones. On some phones, such as the Galaxy S22, " +
+                    "it gives worse answers: if replies look wrong, choose CPU.",
                 style = NovaType.labelSm,
                 color = NovaColors.onSurfaceVariant,
             )

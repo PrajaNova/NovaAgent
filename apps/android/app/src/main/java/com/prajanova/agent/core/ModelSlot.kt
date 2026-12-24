@@ -21,6 +21,7 @@ import kotlinx.coroutines.launch
 import uniffi.nova_ffi.CancelToken as FfiCancelToken
 import uniffi.nova_ffi.EvictReason as FfiEvictReason
 import uniffi.nova_ffi.FfiLlmException
+import uniffi.nova_ffi.LlmOptions as FfiLlmOptions
 import uniffi.nova_ffi.LlmRequest as FfiLlmRequest
 import uniffi.nova_ffi.LlmRole as FfiLlmRole
 import uniffi.nova_ffi.LlmTurn as FfiLlmTurn
@@ -51,6 +52,8 @@ class ModelSlot(
     private val gate: suspend (File, Boolean) -> LlmError? = { _, _ -> null },
     private val onLoaded: suspend (File, Boolean) -> Unit = { _, _ -> },
     private val afterFirstReply: suspend (File, Boolean) -> Unit = { _, _ -> },
+    /** The user's model settings (context length, CPU or GPU); null loads with the core's defaults. */
+    private val loadOptions: (suspend () -> FfiLlmOptions)? = null,
 ) {
     private val jobs = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
     private val timerLock = Any()
@@ -182,6 +185,7 @@ class ModelSlot(
      */
     fun generate(request: LlmRequest): Flow<String> = channelFlow {
         registerCallbacks()
+        applyLoadOptions()
         val cancelToken = FfiCancelToken()
         val sync = RustSync()
         var closedBySlot = false
@@ -252,12 +256,18 @@ class ModelSlot(
         }
     }
 
+    /** Hands the user's model settings to the core, so a load (also the warm-up at launch) follows them. */
+    private suspend fun applyLoadOptions() {
+        loadOptions?.let { rustSlot.setLoadOptions(it()) }
+    }
+
     /** Unloads and reloads the model before its next use (as soon as no generation holds it). */
     fun requestReload() = rustSlot.requestReload()
 
     /** Loads the model now (e.g. while showing "Loading the phone brain…"). Throws [LlmError]. */
     suspend fun warmUp() {
         registerCallbacks()
+        applyLoadOptions()
         runWorker("nova-slot-warmup") {
             try {
                 lastLoadError.set(null)

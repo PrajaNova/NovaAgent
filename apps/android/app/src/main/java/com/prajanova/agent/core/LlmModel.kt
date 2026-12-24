@@ -36,7 +36,7 @@ val LlmModel.folder: String
 internal fun llmFolder(id: String): String = "llm_$id"
 
 object BuiltInModels {
-    /** The default (owner, 2026-12-23). Not a delta-net model, so the backend rule in `runtime-llamacpp` leaves it on the GPU. */
+    /** The default (owner, 2026-12-23). Runs on the CPU unless the user picks the GPU in Model settings. */
     val LFM3_1_7B = LlmModel(
         id = "lfm3_1_7b",
         name = "LFM3 1.7B",
@@ -53,7 +53,7 @@ object BuiltInModels {
         tools = true,
     )
 
-    /** The old default: on the S22 it runs on the CPU (Qwen3.5 can't use the GPU there) at ~19 tok/s decode. */
+    /** The old default: ~19 tok/s decode on the S22 CPU. On the S22 GPU it is correct but slow (~1 tok/s: one op runs on the CPU). */
     val QWEN35_2B = LlmModel(
         id = "qwen3_5_2b",
         name = "Qwen3.5 2B",
