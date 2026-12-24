@@ -54,7 +54,14 @@ pub(super) fn asks_to_send(input: &str) -> bool {
 pub(super) fn asks_for_action(input: &str) -> bool {
     static RE: OnceLock<Regex> = OnceLock::new();
     let re = RE.get_or_init(|| {
-        Regex::new(r"(?i)\b(open|set|start|turn|call|read|show|find|play|check|summarize|summarise|remind|search)\b").unwrap()
+        // Verbs that ask the phone to act, plus "my <thing the phone holds>" (S22, 2026-12-24:
+        // "what is on my calendar today", "email …", "give me directions …" got a refusal and no retry).
+        Regex::new(concat!(
+            r"(?i)\b(open|set|start|turn|call|read|show|find|play|check|summarize|summarise|remind|search",
+            r"|save|note down|email|e-mail|text|delete|remove|forget|navigate|directions)\b",
+            r"|\bmy (calendar|schedule|notes?|files?|battery|notifications|messages|alarms?|timers?|photos|downloads)\b",
+        ))
+        .unwrap()
     });
     asks_to_send(input) || re.is_match(input)
 }
@@ -138,5 +145,21 @@ mod tests {
         assert!(asks_for_action("search for coffee"));
         assert!(!asks_for_action("can you fly?"));
         assert!(!asks_for_action("hello"));
+    }
+
+    #[test]
+    fn asks_for_action_covers_requests_refused_on_the_s22() {
+        for input in [
+            "what is on my calendar today",
+            "save a note that says Example test note buy milk",
+            "email test@example.com saying Example test",
+            "give me directions to the airport",
+            "what is my battery level",
+            "forget my favourite colour",
+        ] {
+            assert!(asks_for_action(input), "{input}");
+        }
+        assert!(!asks_for_action("what is a calendar"));
+        assert!(!asks_for_action("what is 15% of 240"));
     }
 }

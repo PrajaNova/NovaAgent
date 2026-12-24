@@ -4619,6 +4619,38 @@ mod tests {
     }
 
     #[test]
+    fn a_tool_call_after_a_stray_close_tag_runs() {
+        let brain = TurnBrain::new();
+        let host = FakeHost::new(vec![]);
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![
+                "I don't have access to your WhatsApp.</think>".into(),
+                tc("search_tools", r#"{"query":"whatsapp"}"#),
+            ]),
+            Ok(vec!["Found WhatsApp tools.".into()]),
+        ]);
+
+        brain.run_turn(
+            1,
+            "send a WhatsApp message to Mahendra".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::new(CollectListener::default()),
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let reqs = llm.requests.lock().unwrap();
+        assert_eq!(reqs.len(), 2, "the search ran: no refusal retry");
+        assert!(
+            reqs[1].user.starts_with("Call whatsapp("),
+            "search results follow the call: {}",
+            reqs[1].user
+        );
+    }
+
+    #[test]
     fn refusal_is_retried_once_with_low_temperature() {
         let brain = TurnBrain::new();
         let host = FakeHost::new(vec![]);
