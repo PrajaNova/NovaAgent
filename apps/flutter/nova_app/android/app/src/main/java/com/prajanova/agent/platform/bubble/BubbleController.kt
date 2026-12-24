@@ -375,7 +375,9 @@ class BubbleController(
             }
             BubbleLook.Working -> BubbleCard.Working(
                 input,
-                if (item == null) emptyList() else steps.steps(item.turnId).map { s ->
+                if (card is AgentCard.Working) {
+                    listOf(BubbleStep(card.label, BubbleStepState.Running))
+                } else if (item == null) emptyList() else steps.steps(item.turnId).map { s ->
                     BubbleStep(
                         s.label,
                         when (s.state) {

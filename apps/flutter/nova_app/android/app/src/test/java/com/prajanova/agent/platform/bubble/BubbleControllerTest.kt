@@ -1051,4 +1051,121 @@ class BubbleControllerTest {
         b.detach(); runCurrent()
         assertEquals(1, ends)
     }
+
+    private class RecordingAllow : com.prajanova.agent.app.flutter.AlwaysAllowStore {
+        val added = ArrayList<ToolCall>()
+        override fun labelFor(call: ToolCall): String? = null
+        override fun add(call: ToolCall): Boolean = added.add(call)
+        override fun list(): List<com.prajanova.agent.app.flutter.AllowItem> = emptyList()
+        override fun remove(key: String) = Unit
+        override fun keys(): List<String> = emptyList()
+    }
+
+    private fun confirmTurn(call: ToolCall): CompletableDeferred<ToolResult> {
+        val reply = CompletableDeferred<ToolResult>()
+        engineFlow = { turnId, _ ->
+            flow {
+                emit(TurnEvent.ToolRequest(turnId = turnId, call = call, reply = reply, requireConfirm = true, decidedByCore = true))
+                reply.await()
+                emit(TurnEvent.TextDelta("Done."))
+                emit(TurnEvent.Done)
+            }
+        }
+        return reply
+    }
+
+    @Test fun approveAlwaysSavesTheCallThenRunsIt() = runTest(main) {
+        val chat = ChatViewModel(
+            settingsRepository = SettingsRepository(MemoryPrefs()),
+            toolExecutor = tools,
+            engine = engine,
+            compute = main,
+            io = main,
+            uptimeMs = { now },
+            parseMarkdown = { emptyList() },
+            alwaysLabelFor = { "Always allow Switch wifi" },
+        )
+        val store = RecordingAllow()
+        val b = BubbleController(chat = chat, voiceProvider = { error("no voice") }, scope = backgroundScope, trace = {}, allow = { store }, uptimeMs = { now })
+        runCurrent()
+        val call = ToolCall("toggle", mapOf("setting" to "wifi", "state" to "off"))
+        val reply = confirmTurn(call)
+        chat.setBubbleActive(true)
+        chat.submitFromVoice("turn off wifi")
+        runCurrent()
+
+        val card = b.card.value as BubbleCard.Confirm
+        assertEquals("Switch", card.verb)
+        assertEquals("turn off wifi", card.input)
+        assertEquals("Always allow Switch wifi", card.alwaysLabel)
+        assertFalse(card.danger)
+
+        // Not armed yet: nothing saved, nothing run.
+        b.approveAlways()
+        runCurrent()
+        assertTrue(store.added.isEmpty())
+        assertFalse(reply.isCompleted)
+
+        now = 10_000L
+        b.approveAlways()
+        runCurrent()
+        assertEquals(listOf(call), store.added)
+        assertEquals(listOf("tool:toggle"), log)
+        assertTrue(b.card.value is BubbleCard.Result)
+    }
+
+    @Test fun deletesNeverOfferAlwaysAllow() = runTest(main) {
+        val chat = ChatViewModel(
+            settingsRepository = SettingsRepository(MemoryPrefs()),
+            toolExecutor = tools,
+            engine = engine,
+            compute = main,
+            io = main,
+            uptimeMs = { now },
+            parseMarkdown = { emptyList() },
+            alwaysLabelFor = { "Always allow it" },
+        )
+        val store = RecordingAllow()
+        val b = BubbleController(chat = chat, voiceProvider = { error("no voice") }, scope = backgroundScope, trace = {}, allow = { store }, uptimeMs = { now })
+        runCurrent()
+        confirmTurn(ToolCall("notes", mapOf("action" to "delete", "title" to "Shopping")))
+        chat.setBubbleActive(true)
+        chat.submitFromVoice("delete my shopping note")
+        runCurrent()
+
+        val card = b.card.value as BubbleCard.Confirm
+        assertTrue(card.danger)
+        assertEquals("Delete", card.verb)
+        assertNull(card.alwaysLabel)
+        now = 10_000L
+        b.approveAlways()
+        runCurrent()
+        assertTrue(store.added.isEmpty())
+        assertTrue(log.isEmpty())
+    }
+
+    @Test fun workingCardShowsTheTurnsStatus() = runTest(main) {
+        val chat = vm()
+        val b = bubble(chat)
+        runCurrent()
+        val gate = CompletableDeferred<Unit>()
+        engineFlow = { _, _ ->
+            flow {
+                emit(TurnEvent.Status("Torch on"))
+                emit(TurnEvent.Status("Setting a timer"))
+                gate.await()
+                emit(TurnEvent.Done)
+            }
+        }
+        chat.setBubbleActive(true)
+        chat.submitFromVoice("torch and timer")
+        runCurrent()
+        assertEquals(BubbleLook.Working, b.look.value)
+        val card = b.card.value as BubbleCard.Working
+        assertEquals("torch and timer", card.input)
+        // Before the reply streams, the turn's latest status is its one running step.
+        assertEquals(listOf(BubbleStep("Setting a timer", BubbleStepState.Running)), card.steps)
+        gate.complete(Unit)
+        runCurrent()
+    }
 }
