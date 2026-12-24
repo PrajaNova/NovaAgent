@@ -104,10 +104,10 @@ if [[ -z "$which" ]]; then
     which="${PLATFORM_NAME:-macosx}"
 fi
 case "$which" in
-    macos | macosx) build_one macosx ;;
-    ios | iphoneos) build_one iphoneos ;;
-    ios-sim | iphonesimulator) build_one iphonesimulator ;;
-    all) build_one macosx; build_one iphoneos; build_one iphonesimulator ;;
+    macos | macosx) build_one macosx; "$ROOT_DIR/scripts/fetch-sherpa-apple.sh" macos ;;
+    ios | iphoneos) build_one iphoneos; "$ROOT_DIR/scripts/fetch-sherpa-apple.sh" ios ;;
+    ios-sim | iphonesimulator) build_one iphonesimulator; "$ROOT_DIR/scripts/fetch-sherpa-apple.sh" ios ;;
+    all) build_one macosx; build_one iphoneos; build_one iphonesimulator; "$ROOT_DIR/scripts/fetch-sherpa-apple.sh" all ;;
     *) echo "usage: $0 [macos|ios|ios-sim|all]" >&2; exit 2 ;;
 esac
 generate_bindings
@@ -117,4 +117,43 @@ if [[ -n "${TARGET_BUILD_DIR:-}" && -n "${UNLOCALIZED_RESOURCES_FOLDER_PATH:-}" 
     dest="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/skills"
     mkdir -p "$dest"
     rsync -a --delete "$ROOT_DIR/packages/skills/" "$dest/"
+fi
+
+# In Xcode: embed and sign sherpa-onnx into the app bundle's Frameworks folder.
+if [[ -n "${TARGET_BUILD_DIR:-}" && -n "${FRAMEWORKS_FOLDER_PATH:-}" ]]; then
+    fw_dest="$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH"
+    mkdir -p "$fw_dest"
+    SHERPA_DIR="$ROOT_DIR/apps/flutter/nova_app/apple/Sherpa"
+    case "${PLATFORM_NAME:-macosx}" in
+        macosx)
+            src="$SHERPA_DIR/macos/sherpa-onnx.xcframework/macos-arm64_x86_64/libsherpa-onnx-c-api.dylib"
+            dst="$fw_dest/libsherpa-onnx-c-api.dylib"
+            if [[ -f "$src" ]] && ! cmp -s "$src" "$dst"; then
+                cp "$src" "$dst"
+                if [[ "${CODE_SIGNING_ALLOWED:-YES}" == "YES" ]]; then
+                    codesign --force --sign "${EXPANDED_CODE_SIGN_IDENTITY:--}" --timestamp=none "$dst"
+                fi
+            fi
+            ;;
+        iphoneos)
+            src="$SHERPA_DIR/ios/sherpa-onnx.xcframework/ios-arm64/SherpaOnnxC.framework"
+            dst="$fw_dest/SherpaOnnxC.framework"
+            if [[ -d "$src" ]]; then
+                rsync -a --delete "$src/" "$dst/"
+                if [[ "${CODE_SIGNING_ALLOWED:-YES}" == "YES" ]]; then
+                    codesign --force --sign "${EXPANDED_CODE_SIGN_IDENTITY:--}" --timestamp=none "$dst"
+                fi
+            fi
+            ;;
+        iphonesimulator)
+            src="$SHERPA_DIR/ios/sherpa-onnx.xcframework/ios-arm64_x86_64-simulator/SherpaOnnxC.framework"
+            dst="$fw_dest/SherpaOnnxC.framework"
+            if [[ -d "$src" ]]; then
+                rsync -a --delete "$src/" "$dst/"
+                if [[ "${CODE_SIGNING_ALLOWED:-YES}" == "YES" ]]; then
+                    codesign --force --sign "${EXPANDED_CODE_SIGN_IDENTITY:--}" --timestamp=none "$dst"
+                fi
+            fi
+            ;;
+    esac
 fi

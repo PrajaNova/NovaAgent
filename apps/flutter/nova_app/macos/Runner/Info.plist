@@ -26,6 +26,8 @@
 	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
 	<key>NSContactsUsageDescription</key>
 	<string>NovaAgent reads your contacts list so you can pick a contact by name.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>NovaAgent uses the microphone for on-device voice input when you talk to it.</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>$(PRODUCT_COPYRIGHT)</string>
 	<key>NSMainNibFile</key>

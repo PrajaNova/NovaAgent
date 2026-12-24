@@ -28,3 +28,6 @@ apps/flutter/nova_app/android/app/src/main/jniLibs/**/*.so
 
 # Apple Rust core and bindings (scripts/build-core-flutter-apple.sh)
 /apps/flutter/nova_app/apple/NovaCore/
+
+# Apple sherpa-onnx xcframeworks (scripts/fetch-sherpa-apple.sh)
+/apps/flutter/nova_app/apple/Sherpa/
