@@ -3,7 +3,10 @@ package com.prajanova.agent.app.flutter
 import android.Manifest
 import com.prajanova.agent.app.AppGraph
 import com.prajanova.agent.chat.openManageAllFiles
+import com.prajanova.agent.platform.accessibility.HandBack
 import com.prajanova.agent.platform.accessibility.NovaAccessibilityService
+import com.prajanova.agent.platform.accessibility.ScreenTask
+import com.prajanova.agent.platform.accessibility.ScreenTaskState
 import com.prajanova.agent.settings.PhoneControlsStatus
 import com.prajanova.agent.settings.hasPermission
 import com.prajanova.agent.settings.isAccessibilityServiceEnabled
@@ -16,11 +19,16 @@ import com.prajanova.agent.settings.openWriteSettings
 import com.prajanova.agent.settings.readPhoneControlsStatus
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 
 /** `perm.*` (Phone controls) and `screen.*` (screen control through the accessibility service). */
-internal class PermBridge(private val env: HostEnv) : HostBridge {
+internal class PermBridge(
+    private val env: HostEnv,
+    private val answerHandBack: (Boolean) -> Boolean = ScreenTaskState::answer,
+) : HostBridge {
 
     override val methods: Map<String, HostMethod> = mapOf(
         "perm.status" to { _ -> status() },
@@ -42,21 +50,25 @@ internal class PermBridge(private val env: HostEnv) : HostBridge {
         "screen.state" to { _ -> screenState() },
         // A screen task runs inside a chat turn: stopping the running turns stops it.
         "screen.stop" to { _ -> AppGraph.chatViewModel.supersedeInFlight(); null },
-        // ScreenTask never pauses for the user (a password or code ends the task), so there is nothing to resume.
-        "screen.resume" to { _ -> throw HostException("unsupported", "A screen task can't be resumed: ask again") },
+        "screen.resume" to { a -> resumeScreen(a.bool("continue")) },
     )
 
     override val topics: Map<String, HostTopic> = mapOf(
         // Re-read on every resume: the user may have changed access in Settings.
         "perm.status" to { _ -> env.resumes.map { status() }.distinctUntilChanged() },
-        // The accessibility bridge has no Flow: polled once a second while watched.
+        // The accessibility bridge has no Flow: polled once a second while watched, and pushed right away when a
+        // task starts, pauses, resumes or ends.
         "screen.state" to { _ ->
-            flow {
-                while (true) {
-                    emit(screenState())
-                    delay(SCREEN_POLL_MS)
-                }
-            }.distinctUntilChanged()
+            merge(
+                flow {
+                    while (true) {
+                        emit(Unit)
+                        delay(SCREEN_POLL_MS)
+                    }
+                },
+                ScreenTaskState.ui.drop(1).map { },
+                ScreenTask.live.drop(1).map { },
+            ).map { screenState() }.distinctUntilChanged()
         },
     )
 
@@ -119,6 +131,11 @@ internal class PermBridge(private val env: HostEnv) : HostBridge {
         else -> false
     }
 
+    private fun resumeScreen(go: Boolean): HostMap {
+        if (!answerHandBack(go)) throw HostException("notPaused", "No screen task is paused")
+        return mapOf("resumed" to go)
+    }
+
     private fun screenState(): HostMap {
         val bridge = NovaAccessibilityService.Bridge
         val front = runCatching { bridge.frontPackage() }.getOrNull()
@@ -127,7 +144,8 @@ internal class PermBridge(private val env: HostEnv) : HostBridge {
             connected = bridge.enabled(),
             frontPackage = front,
             frontLabel = front?.let(::appLabel),
-            task = com.prajanova.agent.platform.accessibility.ScreenTask.live.value,
+            task = ScreenTask.live.value,
+            handBack = ScreenTaskState.ui.value?.handBack,
         )
     }
 
@@ -148,15 +166,16 @@ internal class PermBridge(private val env: HostEnv) : HostBridge {
         )
 
         /**
-         * `screen.state`. `task` is `{label, step}` while a screen task runs, else null; `handBack` is never sent
-         * because ScreenTask doesn't pause for the user.
+         * `screen.state`. `task` is `{label, step?, app, goal, handBack?}` while a screen task runs, else null;
+         * `handBack` is `{reason, title, message}` while the task waits for the user, else null.
          */
         fun encodeScreen(
             enabled: Boolean,
             connected: Boolean,
             frontPackage: String?,
             frontLabel: String?,
-            task: com.prajanova.agent.platform.accessibility.ScreenTask.Live?,
+            task: ScreenTask.Live?,
+            handBack: HandBack? = null,
         ): HostMap = mapOf(
             "enabled" to enabled,
             "connected" to connected,
@@ -168,6 +187,13 @@ internal class PermBridge(private val env: HostEnv) : HostBridge {
                     "step" to it.step.takeIf { s -> s > 0 }?.toLong(),
                     "app" to it.app,
                     "goal" to it.goal,
+                    "handBack" to handBack?.let { hb ->
+                        mapOf(
+                            "reason" to hb.name,
+                            "title" to hb.title,
+                            "message" to hb.text,
+                        )
+                    },
                 )
             },
         )
