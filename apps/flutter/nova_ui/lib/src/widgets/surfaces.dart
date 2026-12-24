@@ -234,18 +234,23 @@ class NovaKeyboardLift extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final keyboard = MediaQuery.viewInsetsOf(context).bottom;
-    if (keyboard <= 0) return child;
+    // Always the same widgets, only the values change: switching shape when
+    // the keyboard opens would remount the focused text field, which loses
+    // focus and closes the keyboard again.
+    final mq = MediaQuery.of(context);
+    final keyboard = mq.viewInsets.bottom;
+    final open = keyboard > 0;
     return Padding(
       padding: EdgeInsets.only(bottom: keyboard),
-      child: MediaQuery.removeViewPadding(
-        context: context,
-        removeBottom: true,
-        child: MediaQuery.removeViewInsets(
-          context: context,
-          removeBottom: true,
-          child: child,
-        ),
+      child: MediaQuery(
+        data: open
+            ? mq.copyWith(
+                viewInsets: mq.viewInsets.copyWith(bottom: 0),
+                viewPadding: mq.viewPadding.copyWith(bottom: 0),
+                padding: mq.padding.copyWith(bottom: 0),
+              )
+            : mq,
+        child: child,
       ),
     );
   }
