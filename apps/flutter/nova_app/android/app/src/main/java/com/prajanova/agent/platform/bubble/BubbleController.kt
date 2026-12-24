@@ -2,11 +2,18 @@ package com.prajanova.agent.platform.bubble
 
 import android.util.Log
 import com.prajanova.agent.BuildConfig
+import com.prajanova.agent.app.flutter.AlwaysAllowStore
+import com.prajanova.agent.app.flutter.HostCodec
+import com.prajanova.agent.app.flutter.NoAlwaysAllow
+import com.prajanova.agent.app.flutter.StepTracker
 import com.prajanova.agent.chat.AgentCard
 import com.prajanova.agent.chat.ChatViewModel
 import com.prajanova.agent.chat.ThreadItem
+import com.prajanova.agent.voice.Markdown
+import com.prajanova.agent.voice.PERMISSION_ARM_MS
 import com.prajanova.agent.voice.VoiceController
 import com.prajanova.agent.voice.VoicePhase
+import com.prajanova.agent.voice.permissionClockMs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -20,6 +27,35 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 enum class BubbleLook { Idle, Listening, Working, Speaking, Approval, Done, Failed }
+
+enum class BubbleStepState { Done, Running, Todo }
+
+data class BubbleStep(val label: String, val state: BubbleStepState)
+
+/** The card that rises above the bubble (apps/flutter/BUBBLE.md, "Looks"). */
+sealed interface BubbleCard {
+    /** [transcript] is what the recogniser heard so far; empty before the first word. */
+    data class Listening(val transcript: String) : BubbleCard
+
+    data class Working(val input: String, val steps: List<BubbleStep>) : BubbleCard
+
+    /**
+     * [verb] comes from [HostCodec.confirmLabel]; [danger] (deletes) shows Keep it / [verb] and never Always allow.
+     * [alwaysLabel] is set only when nova-policy lets this exact call be saved. Taps count from [PERMISSION_ARM_MS]
+     * after [shownAtMs].
+     */
+    data class Confirm(
+        val input: String,
+        val title: String,
+        val lines: List<String>,
+        val verb: String,
+        val danger: Boolean,
+        val alwaysLabel: String?,
+        val shownAtMs: Long,
+    ) : BubbleCard
+
+    data class Result(val text: String, val failed: Boolean) : BubbleCard
+}
 
 /** Keeps the microphone foreground service running while a bubble conversation is active. */
 interface VoiceSession {
@@ -45,12 +81,18 @@ class BubbleController(
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
     private val trace: (String) -> Unit = { if (BuildConfig.DEBUG) Log.d("NovaBubble", it) },
     private val voiceSession: VoiceSession = NoVoiceSession,
+    /** The ✓✓ always-allow list the chat's `chat.confirm` "always" saves to (`AppGraph.alwaysAllow`). */
+    private val allow: () -> AlwaysAllowStore = { NoAlwaysAllow },
+    private val uptimeMs: () -> Long = ::permissionClockMs,
 ) {
     private val voicePhase = MutableStateFlow(VoicePhase.Idle)
+    private val voicePartial = MutableStateFlow("")
+    private val steps = StepTracker()
     private val _outcome = MutableStateFlow<BubbleLook?>(null)
     private var attachedVoice: VoiceController? = null
     private var voicePhaseJob: Job? = null
     private var voiceConversationJob: Job? = null
+    private var voicePartialJob: Job? = null
     private var startJob: Job? = null
     private var outcomeJob: Job? = null
     private var activeTurnId: Long? = null
@@ -126,6 +168,13 @@ class BubbleController(
         }
     }.stateIn(scope, SharingStarted.Eagerly, BubbleLook.Idle)
 
+    /** The card above the bubble for [look], from the same chat state and voice flows. */
+    val card: StateFlow<BubbleCard?> = combine(chat.state, look, voicePartial) { state, look, partial ->
+        steps.observe(state)
+        val item = state.thread.lastOrNull() as? ThreadItem.AgentItem
+        cardFor(look, item, state.thread, partial)
+    }.stateIn(scope, SharingStarted.Eagerly, null)
+
     val inUse: Boolean
         get() = attachedVoice != null || isCardActive(chat.state.value.card)
 
@@ -187,6 +236,20 @@ class BubbleController(
         chat.onConfirm(item.turnId)
     }
 
+    /**
+     * ✓✓ Always allow, the way the chat's `chat.confirm` with choice "always" does it: save the card's exact call in
+     * the always-allow list (nova-policy refuses what may not be saved, such as deletes; then it just runs once),
+     * then run it. Ignored while the card isn't armed yet or offers no Always allow.
+     */
+    fun approveAlways() {
+        val item = chat.state.value.thread.lastOrNull() as? ThreadItem.AgentItem ?: return
+        val confirm = confirmOf(item.card) ?: return
+        if (confirm.alwaysLabel == null || HostCodec.confirmLabel(confirm.call).danger) return
+        if (uptimeMs() - confirmShownAt(item.card) < PERMISSION_ARM_MS) return
+        confirm.call?.let { allow().add(it) }
+        chat.onConfirm(item.turnId)
+    }
+
     fun cancel() {
         val item = chat.state.value.thread.lastOrNull() as? ThreadItem.AgentItem ?: return
         if (!isConfirmCard(item.card)) return
@@ -220,6 +283,9 @@ class BubbleController(
         voicePhaseJob = null
         voiceConversationJob?.cancel()
         voiceConversationJob = null
+        voicePartialJob?.cancel()
+        voicePartialJob = null
+        voicePartial.value = ""
         endVoiceSession()
         voicePhase.value = VoicePhase.Idle
         v.detach(chat)
@@ -249,6 +315,10 @@ class BubbleController(
             voicePhaseJob = scope.launch {
                 v.phase.collect { voicePhase.value = it }
             }
+            voicePartialJob?.cancel()
+            voicePartialJob = scope.launch {
+                v.partial.collect { voicePartial.value = it }
+            }
             voiceConversationJob?.cancel()
             voiceConversationJob = scope.launch {
                 var wasActive = v.bubbleConversation.value
@@ -269,6 +339,69 @@ class BubbleController(
             _outcome.value = null
             outcomeJob = null
         }
+    }
+
+    private fun confirmOf(card: AgentCard?): AgentCard.Confirm? = when {
+        card is AgentCard.Confirm -> card
+        card is AgentCard.Stream && card.running -> card.toolCard as? AgentCard.Confirm
+        else -> null
+    }
+
+    private fun confirmShownAt(card: AgentCard?): Long =
+        if (card is AgentCard.Stream) card.toolCardShownAtMs else (card as? AgentCard.Confirm)?.shownAtMs ?: 0L
+
+    private fun cardFor(look: BubbleLook, item: ThreadItem.AgentItem?, thread: List<ThreadItem>, partial: String): BubbleCard? {
+        val card = item?.card
+        val input = when {
+            card is AgentCard.Stream -> card.input
+            item != null -> (thread.lastOrNull { it.turnId == item.turnId && it is ThreadItem.UserMsg } as? ThreadItem.UserMsg)?.text.orEmpty()
+            else -> ""
+        }
+        return when (look) {
+            BubbleLook.Listening -> BubbleCard.Listening(partial)
+            BubbleLook.Approval -> {
+                val confirm = confirmOf(card) ?: return null
+                val label = HostCodec.confirmLabel(confirm.call)
+                BubbleCard.Confirm(
+                    input = input,
+                    title = confirm.title.takeIf { it.isNotBlank() && it != DEFAULT_CONFIRM_TITLE }
+                        ?: (label.verb + (label.target?.let { " $it" } ?: "") + "?"),
+                    lines = confirm.lines,
+                    verb = label.verb,
+                    danger = label.danger,
+                    alwaysLabel = confirm.alwaysLabel?.takeIf { !label.danger },
+                    shownAtMs = confirmShownAt(card),
+                )
+            }
+            BubbleLook.Working -> BubbleCard.Working(
+                input,
+                if (item == null) emptyList() else steps.steps(item.turnId).map { s ->
+                    BubbleStep(
+                        s.label,
+                        when (s.state) {
+                            "done" -> BubbleStepState.Done
+                            "todo" -> BubbleStepState.Todo
+                            else -> BubbleStepState.Running
+                        },
+                    )
+                },
+            )
+            BubbleLook.Done, BubbleLook.Failed, BubbleLook.Speaking -> resultOf(card)
+            BubbleLook.Idle -> null
+        }
+    }
+
+    /** The finished turn's reply as plain text, or its failure; null while it still runs. */
+    private fun resultOf(card: AgentCard?): BubbleCard.Result? = when (card) {
+        is AgentCard.Stream -> when {
+            card.running -> null
+            card.failed != null -> BubbleCard.Result(card.failed.message, failed = true)
+            else -> BubbleCard.Result(Markdown.speakable(card.text).ifBlank { card.text }, failed = false)
+        }
+        is AgentCard.Fallback -> BubbleCard.Result(card.message, failed = true)
+        is AgentCard.Answer -> BubbleCard.Result(Markdown.speakable(card.text).ifBlank { card.text }, failed = false)
+        is AgentCard.Done -> BubbleCard.Result(Markdown.speakable(card.text).ifBlank { card.text }, failed = false)
+        else -> null
     }
 
     private fun confirmCardKey(turnId: Long, card: AgentCard?): String? {
@@ -296,7 +429,16 @@ class BubbleController(
         isConfirmCard(card) || isWorkingCard(card) || needsChatPicker(card)
 
     companion object {
-        const val OUTCOME_HOLD_MS = 1_500L
+        /**
+         * How long the Done/Failed look (and its result card) stays. BUBBLE.md proposes [PROPOSED_RESULT_HOLD_MS]
+         * (4 s, long enough to read and tap Open chat).
+         * TODO(owner): approve the longer hold, then set [USE_PROPOSED_RESULT_HOLD] to true.
+         */
+        val OUTCOME_HOLD_MS: Long get() = if (USE_PROPOSED_RESULT_HOLD) PROPOSED_RESULT_HOLD_MS else CURRENT_RESULT_HOLD_MS
+        const val USE_PROPOSED_RESULT_HOLD = false
+        const val CURRENT_RESULT_HOLD_MS = 1_500L
+        const val PROPOSED_RESULT_HOLD_MS = 4_000L
+        private const val DEFAULT_CONFIRM_TITLE = "Confirm"
         const val MIC_PERMISSION_SPEECH = "Open NovaAgent and allow the microphone first."
         const val PICK_IN_APP_SPEECH = "Open NovaAgent to pick one."
         const val PACK_MISSING_SPEECH = "Voice needs a download. Open NovaAgent to set it up."

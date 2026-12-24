@@ -41,6 +41,8 @@ class ScreenTask(
     private val launch: (AppEntry) -> Unit,
     private val options: suspend () -> LlmOptions,
     private val trace: (String) -> Unit = {},
+    /** The screen-control bar and hand-back card over the app; without one a password or code ends the task. */
+    private val progress: ScreenTaskProgress = NoScreenTaskProgress,
 ) {
     /**
      * True when the last [run] finished its goal.
@@ -80,6 +82,7 @@ class ScreenTask(
     ): String {
         lastOk = false
         val done = ArrayList<String>()
+        progress.started(target.label)
         val result = try {
             steps(target, goal, done, status, inPlace, allowed, approveTap)
         } catch (e: LlmError) {
@@ -92,6 +95,8 @@ class ScreenTask(
                 else -> "The phone brain stopped, so I didn't finish."
             }
             End(msg)
+        } finally {
+            progress.ended()
         }
         lastOk = result.ok
         // NovaAgent is the home screen: Home shows the answer. Someone who left the app themselves isn't pulled back.
@@ -120,7 +125,17 @@ class ScreenTask(
         repeat(MAX_STEPS) { step ->
             val now = reading as? ScreenReading.Outline ?: return blocked(target, reading)
             if (now.pkg != target.packageName) return left(target)
-            if (asksForSecret(now)) return End("${target.label} needs your password or code. Open it, enter that yourself, then ask me again.")
+            val handBack = handBackReason(now)
+            if (handBack != null) {
+                if (progress === NoScreenTaskProgress) return End(secretEnd(target))
+                trace("task step=${step + 1} hand_back=$handBack")
+                if (!progress.handBack(handBack, HAND_BACK_TIMEOUT_MS)) {
+                    return End("You took over in ${target.label}, so I stopped.", goHome = false)
+                }
+                reading = screen.read(MAX_LINES)
+                note = "The user did a step on this screen themselves (password, code or card). Go on with the task."
+                return@repeat
+            }
 
             trace("task step=${step + 1} screen=${now.text.take(1_500).replace("\n", " | ")}")
             val call = ask(target, goal, done, note, now, canScroll = !scrollEnded)
@@ -165,6 +180,15 @@ class ScreenTask(
                 return@repeat
             }
             line = line?.let { sameItem(it, fresh) }
+            progress.step(
+                step + 1,
+                when (call.tool) {
+                    "screen_tap" -> "Tapping ${line?.let(::nameOf) ?: "an item"}…"
+                    "screen_type" -> "Typing \u201c${call.args["text"].orEmpty().take(ScreenReader.MAX_SHOWN)}\u201d…"
+                    "screen_scroll" -> if (call.args["direction"].equals("down", ignoreCase = true)) "Scrolling down…" else "Scrolling up…"
+                    else -> "Going back…"
+                },
+            )
             var before: ScreenReading.Outline = fresh
             val what: String
             val ok: Boolean
@@ -315,6 +339,8 @@ class ScreenTask(
         const val MAX_SAME = 3
         const val REPEATED = "I kept repeating the same tap, so I stopped."
         const val STUCK = "I got stuck: the last $MAX_STILL tries changed nothing I could see."
+        /** How long a hand-back waits for Continue before the task ends. */
+        const val HAND_BACK_TIMEOUT_MS = 5 * 60_000L
         const val CHANGED = "The screen changed while I waited for you, so I stopped without tapping."
         private const val MAX_LINES = 80
         private const val MAX_SHOWN_STEPS = 6
@@ -355,6 +381,27 @@ class ScreenTask(
         internal fun asksForSecret(r: ScreenReading.Outline) = r.lines.any { l ->
             l.node.password || (l.node.editable && SECRET.containsMatchIn("${l.name} ${l.node.hint.orEmpty()}"))
         } || (r.lines.any { it.node.editable } && r.lines.any { ASKS_FOR_CODE.containsMatchIn(it.label) })
+
+        private fun secretEnd(target: AppEntry) =
+            "${target.label} needs your password or code. Open it, enter that yourself, then ask me again."
+
+        private val CARD = Regex("\\b(cvv|cvc|card number|expiry|expiration)\\b", RegexOption.IGNORE_CASE)
+
+        /**
+         * The step this screen hands back to the user, or null: [asksForSecret] screens only, as a password (sign in),
+         * card details (payment) or a code. Pausing never runs an action, so this rule stays here, not in nova-policy;
+         * risky taps (pay, send) still go through `CoreHolder.tapRisk`.
+         */
+        internal fun handBackReason(r: ScreenReading.Outline): HandBack? {
+            if (!asksForSecret(r)) return null
+            val inputs = r.lines.filter { it.node.editable || it.node.password }
+            return when {
+                inputs.any { CARD.containsMatchIn("${it.name} ${it.node.hint.orEmpty()}") } -> HandBack.Payment
+                inputs.any { it.node.password && !ASKS_FOR_CODE.containsMatchIn("${it.name} ${it.node.hint.orEmpty()}") } &&
+                    r.lines.none { ASKS_FOR_CODE.containsMatchIn(it.label) } -> HandBack.SignIn
+                else -> HandBack.Code
+            }
+        }
 
         private fun nameOf(line: OutlineLine) =
             if (line.name.isEmpty()) "a button with no label (item ${line.id})" else "\"${line.name.take(ScreenReader.MAX_SHOWN)}\""

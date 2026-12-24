@@ -159,6 +159,7 @@ object AppGraph {
             launch = appLauncher::launch,
             options = ::brainOptions,
             trace = { if (BuildConfig.DEBUG) Log.d("NovaBrain", it) },
+            progress = com.prajanova.agent.platform.accessibility.ScreenTaskState,
         )
     }
 
@@ -709,6 +710,7 @@ object AppGraph {
                         if (!wakeEnabled()) VoiceService.stop(appContext)
                     }
                 },
+                allow = { alwaysAllow },
             )
         }
         synchronized(slotLock) {
