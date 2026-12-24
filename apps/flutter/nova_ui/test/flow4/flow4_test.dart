@@ -50,7 +50,8 @@ void main() {
     expect(find.text('Let NovaAgent use other apps'), findsOneWidget);
   });
 
-  testWidgets('boot onto Main opens the screen control prompt once', (tester) async {
+  testWidgets('boot onto Main opens the screen control prompt once, at full strength', (tester) async {
+    resetStartupPrompt();
     tester.view.physicalSize = const Size(390, 844) * 2;
     tester.view.devicePixelRatio = 2;
     addTearDown(tester.view.reset);
@@ -62,9 +63,26 @@ void main() {
     }
     expect(host.calls.where((c) => c.$1 == 'app.startupCheck').length, 1);
     expect(find.text('Let NovaAgent use other apps'), findsOneWidget);
+    // Nothing left mid-fade: the prompt's route is done and fully opaque,
+    // and Home under it is no longer painted.
+    final title = tester.element(find.text('Let NovaAgent use other apps'));
+    expect(ModalRoute.of(title)!.animation!.status, AnimationStatus.completed);
+    for (final e in find.ancestor(of: find.text('Let NovaAgent use other apps'), matching: find.byType(FadeTransition)).evaluate()) {
+      expect((e.widget as FadeTransition).opacity.value, 1.0);
+    }
+    expect(find.byType(HomeScreen), findsNothing);
+    expect(find.byType(HomeScreen, skipOffstage: false), findsOneWidget);
+    // A second boot in the same process doesn't ask again.
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpWidget(NovaApp(host: host));
+    for (var i = 0; i < 5; i++) {
+      await tester.pump(const Duration(milliseconds: 300));
+    }
+    expect(host.calls.where((c) => c.$1 == 'app.startupCheck').length, 1);
   });
 
   testWidgets('boot onto Welcome does not ask for screen control', (tester) async {
+    resetStartupPrompt();
     tester.view.physicalSize = const Size(390, 844) * 2;
     tester.view.devicePixelRatio = 2;
     addTearDown(tester.view.reset);

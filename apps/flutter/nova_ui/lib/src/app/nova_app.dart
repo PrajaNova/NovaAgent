@@ -77,10 +77,11 @@ class _NovaAppState extends State<NovaApp> {
 }
 
 /// The page for a [NovaRoute]: the Morning Ground, the shell when the route
-/// has one, and a 200 ms fade.
-PageRoute<T> novaPageRoute<T>(NovaRoute route, [RouteSettings? settings]) => PageRouteBuilder<T>(
+/// has one, and a 200 ms fade ([animate] false: none, the page is there at
+/// full strength on its first frame).
+PageRoute<T> novaPageRoute<T>(NovaRoute route, [RouteSettings? settings, bool animate = true]) => PageRouteBuilder<T>(
       settings: settings ?? RouteSettings(name: route.name),
-      transitionDuration: const Duration(milliseconds: 200),
+      transitionDuration: animate ? const Duration(milliseconds: 200) : Duration.zero,
       reverseTransitionDuration: const Duration(milliseconds: 150),
       pageBuilder: (context, _, _) => NovaRoutePage(route: route),
       transitionsBuilder: (context, anim, _, child) => FadeTransition(
@@ -138,9 +139,7 @@ class _BootState extends State<_Boot> {
       // Once per start, on Main: the screen control prompt when the startup
       // check asks for it. iOS and macOS have no screen control.
       if (b.onboardingDone && b.platform != 'ios' && b.platform != 'macos') {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (nav.mounted) showScreenControlPromptIfNeeded(nav.context);
-        });
+        showScreenControlPromptIfNeeded(nav.context, startup: true);
       }
     }, onError: (Object _) {
       if (mounted) Navigator.of(context).pushReplacementNamed(NovaRoutes.main);

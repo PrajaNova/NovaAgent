@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/widgets.dart';
 
+import '../../app/nova_app.dart' show novaPageRoute;
 import '../../app/routes.dart';
 import '../../app/shell.dart';
 import '../../host/models.dart';
@@ -24,17 +25,38 @@ const screenControlRoute = 'ScreenControlOn';
 
 /// Opens the screen control prompt when `app.startupCheck` asks for it.
 /// Call once after start (from Main); does nothing on iOS / macOS.
-Future<void> showScreenControlPromptIfNeeded(BuildContext context) async {
+///
+/// With [startup] it runs at most once per process, and the prompt opens
+/// without a fade once Main's own fade has finished: two fades at once at
+/// start-up left the screen looking washed out on the phone.
+Future<void> showScreenControlPromptIfNeeded(BuildContext context, {bool startup = false}) async {
+  if (startup) {
+    if (_startupPromptAsked) return;
+    _startupPromptAsked = true;
+  }
   final host = context.host;
+  final nav = Navigator.of(context);
   try {
     final check = await host.appStartupCheck();
-    if (check.showScreenControlPrompt && context.mounted) {
-      await context.novaPush<void>(screenControlRoute);
+    if (!check.showScreenControlPrompt || !nav.mounted) return;
+    final route = NovaRoutes.byName(screenControlRoute)!;
+    if (startup) {
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      if (!nav.mounted) return;
+      await nav.push<void>(novaPageRoute<void>(route, const RouteSettings(name: screenControlRoute), false));
+    } else {
+      await nav.pushNamed<void>(screenControlRoute);
     }
   } catch (_) {
     // No startup check on this platform: nothing to show.
   }
 }
+
+bool _startupPromptAsked = false;
+
+/// Lets tests boot the app more than once in a process.
+@visibleForTesting
+void resetStartupPrompt() => _startupPromptAsked = false;
 
 /// "Let NovaAgent use other apps" (canvas board ScreenControlOn): what screen
 /// control does, then Android's accessibility settings. Also the startup
