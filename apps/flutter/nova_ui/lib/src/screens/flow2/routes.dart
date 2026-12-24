@@ -92,7 +92,10 @@ List<NovaRoute> flow2Routes() => [
     title: 'Delete confirm',
     flow: 2,
     screen: 'Chat',
-    preview: (h) => h.showChat('c4'),
+    preview: (h) {
+      h.showChat('c4');
+      h.setChatTitle('c4', 'Notes'); // Example title matching DeleteConfirm board.
+    },
     note: 'Danger confirm card: Keep it / Delete, never Always allow.',
     builder: (_) => const ChatScreen(),
   ),
