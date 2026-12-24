@@ -188,6 +188,56 @@ class ScreenTaskTest {
         assertFalse(run(FakeApp(listOf(input("Search"), button("Passwords and accounts"))), finish("ok")).contains("password or code"))
     }
 
+    private class FakeProgress(val onHandBack: (HandBack) -> Boolean) : ScreenTaskProgress {
+        val events = mutableListOf<String>()
+        override fun started(app: String) { events += "start $app" }
+        override fun step(step: Int, label: String) { events += "step $step $label" }
+        override suspend fun handBack(reason: HandBack, timeoutMs: Long): Boolean { events += "hand back $reason"; return onHandBack(reason) }
+        override fun ended() { events += "end" }
+    }
+
+    private suspend fun runWith(progress: ScreenTaskProgress, app: FakeApp, vararg replies: String): String {
+        var i = 0
+        return ScreenTask(
+            generate = { flow { emit(replies[minOf(i++, replies.size - 1)]) } },
+            screen = app,
+            apps = { listOf(AppEntry("$PKG/Main#0", "Calculator", PKG, "Main", 0, false)) },
+            launch = { app.pkg = PKG },
+            options = { com.prajanova.agent.core.LlmOptions(contextTokens = 2048) },
+            progress = progress,
+        ).run("Calculator", "do it", {}, { true })
+    }
+
+    @Test fun aPasswordScreenHandsBackAndContinuesAfterTheUserSignsIn() = runTest {
+        val app = FakeApp(listOf(ScreenNode(password = true, editable = true)))
+        val progress = FakeProgress { app.nodes = listOf(button("Book")); true }
+        val reply = runWith(progress, app, finish("Booked"))
+        assertEquals("From Calculator's screen: Booked", reply.lines().first())
+        assertEquals(listOf("start Calculator", "hand back SignIn", "end"), progress.events)
+    }
+
+    @Test fun stopTaskOnTheHandBackEndsTheTask() = runTest {
+        val app = FakeApp(listOf(input("Enter OTP")))
+        val progress = FakeProgress { false }
+        assertTrue(runWith(progress, app, tap(1)).startsWith("You took over in Calculator"))
+        assertEquals(listOf("start Calculator", "hand back Code", "end"), progress.events)
+    }
+
+    @Test fun theBarShowsEachStep() = runTest {
+        val app = FakeApp(listOf(button("7"))) { nodes = listOf(button("8")) }
+        val progress = FakeProgress { true }
+        runWith(progress, app, tap(1), finish("ok"))
+        assertEquals(listOf("start Calculator", "step 1 Tapping \"7\"…", "end"), progress.events)
+    }
+
+    @Test fun handBackReasons() {
+        fun reason(vararg nodes: ScreenNode) = ScreenTask.handBackReason(ScreenReader.build(PKG, ScreenNode(children = nodes.toList()), 80) as ScreenReading.Outline)
+        assertEquals(HandBack.SignIn, reason(input("Email"), ScreenNode(password = true, editable = true)))
+        assertEquals(HandBack.Code, reason(ScreenNode(text = "Enter the 6-digit code"), input("123")))
+        assertEquals(HandBack.Payment, reason(input("Card number"), input("CVV")))
+        assertEquals(null, reason(input("Search"), button("Passwords and accounts")))
+    }
+
     @Test fun leavingTheAppStopsWithoutPullingTheUserBack() = runTest {
         val app = FakeApp(listOf(button("Next"))) { pkg = "com.other"; nodes = listOf(button("Other")) }
         assertTrue(run(app, tap(1)).contains("no longer in front"))
