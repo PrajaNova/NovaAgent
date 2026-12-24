@@ -29,6 +29,8 @@ data class ScheduledTask(
     val mode: String = "auto",
     val lastRunMs: Long = 0,
     val lastResult: String = "",
+    /** The user's own name for the rule; empty shows [describe] instead. */
+    val name: String = "",
 ) {
     val isTimed: Boolean get() = trigger == "time"
 
@@ -41,7 +43,7 @@ data class ScheduledTask(
     fun toRecord() = TaskRecord(
         id = id, request = request, time = time, days = days, enabled = enabled, trigger = trigger, contact = contact,
         app = app, windowFrom = windowFrom, windowTo = windowTo, action = action, text = text, note = note,
-        deliver = deliver, mode = mode, lastRunMs = lastRunMs, lastResult = lastResult,
+        deliver = deliver, mode = mode, lastRunMs = lastRunMs, lastResult = lastResult, name = name,
     )
 
     /** The first run strictly after [now]. */
@@ -81,7 +83,7 @@ data class ScheduledTask(
             id = r.id, request = r.request, time = r.time, days = r.days, enabled = r.enabled, trigger = r.trigger,
             contact = r.contact, app = r.app, windowFrom = r.windowFrom, windowTo = r.windowTo, action = r.action,
             text = r.text, note = r.note, deliver = r.deliver, mode = r.mode, lastRunMs = r.lastRunMs,
-            lastResult = r.lastResult,
+            lastResult = r.lastResult, name = r.name,
         )
 
         val DAYS = listOf("daily", "weekdays", "weekends") + DayOfWeek.entries.map { it.name.lowercase() }

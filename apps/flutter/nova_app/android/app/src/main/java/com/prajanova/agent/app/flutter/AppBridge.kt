@@ -14,6 +14,7 @@ import com.prajanova.agent.chat.decodeImageFile
 import com.prajanova.agent.core.FontScale
 import com.prajanova.agent.core.PhoneBrain
 import com.prajanova.agent.core.Theme
+import com.prajanova.agent.platform.accessibility.NovaAccessibilityService
 import com.prajanova.agent.platform.attach.openFileIntent
 import com.prajanova.agent.platform.attach.shareFileIntent
 import com.prajanova.agent.settings.VoiceSettings
@@ -153,6 +154,13 @@ internal class AppBridge(private val env: HostEnv) : HostBridge {
             "voiceNoiseReduction" -> repo.setVoiceNoiseReduction(bool())
             "wakeScreenOff" -> repo.setWakeScreenOff(bool())
             "talkHintShown" -> repo.setTalkHintShown(bool())
+            "voiceBubble" -> {
+                repo.setVoiceBubble(bool())
+                if (!bool()) NovaAccessibilityService.Bridge.bubbleTurnedOff()
+            }
+            "keepModelLoaded" -> repo.setKeepModelLoaded(bool())
+            "replyStats" -> repo.setReplyStats(bool())
+            "hostedTypedChats" -> repo.setHostedTypedChats(bool())
             else -> throw HostException("badArgs", "Unknown setting $key")
         }
     }

@@ -23,7 +23,7 @@ internal class RulesBridge(private val env: HostEnv) : HostBridge {
         "rules.get" to { a -> tasks.get(a.long("id"))?.let(::encode) },
         "rules.check" to { a ->
             when (val c = ScheduleTask.check(formFrom(a).toArgs())) {
-                is ScheduleTask.Checked -> mapOf("task" to encode(c.task))
+                is ScheduleTask.Checked -> mapOf("task" to encode(c.task.copy(name = a.strOrNull("name")?.trim().orEmpty())))
                 is ScheduleTask.Ask -> mapOf("ask" to c.question)
             }
         },
@@ -33,7 +33,10 @@ internal class RulesBridge(private val env: HostEnv) : HostBridge {
         },
         "rules.update" to { a ->
             notificationGate()
-            tasks.update(HostCodec.taskFrom(a))
+            val task = HostCodec.taskFrom(a)
+            // An editor that doesn't send `name` keeps the saved one.
+            val name = if (a.containsKey("name")) task.name else tasks.get(task.id)?.name.orEmpty()
+            tasks.update(task.copy(name = name))
             null
         },
         "rules.setEnabled" to { a -> tasks.setEnabled(a.long("id"), a.bool("enabled")); null },

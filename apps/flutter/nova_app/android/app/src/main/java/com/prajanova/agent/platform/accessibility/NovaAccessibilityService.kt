@@ -154,15 +154,30 @@ class NovaAccessibilityService : AccessibilityService() {
         override fun frontPackage(): String? = service?.frontPackage(null)
 
         override fun appOpened() {
+            if (!AppGraph.voiceBubbleEnabled()) return
             mainHandler.post {
                 val s = service ?: return@post
                 s.overlay?.onAppOpened(s.frontPackage(null))
             }
         }
 
+        /** Shows the bubble over the app in front, unless Settings "voice bubble" is off. */
         fun showBubble() {
+            if (!AppGraph.voiceBubbleEnabled()) return
             val show = { service?.overlay?.onAppOpened(null); Unit }
             if (Looper.myLooper() == Looper.getMainLooper()) show() else mainHandler.post(show)
+        }
+
+        /** Settings "voice bubble" turned off: a fresh overlay starts with the bubble off, so it stays hidden. */
+        fun bubbleTurnedOff() {
+            val reset = {
+                service?.let { s ->
+                    s.overlay?.destroy()
+                    s.overlay = AppGraph.attachBubbleOverlay(s, open = false)
+                }
+                Unit
+            }
+            if (Looper.myLooper() == Looper.getMainLooper()) reset() else mainHandler.post(reset)
         }
 
         fun showBubbleForWake() {

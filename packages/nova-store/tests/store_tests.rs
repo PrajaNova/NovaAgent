@@ -275,7 +275,7 @@ fn fresh_databases_match_room_fixture_schemas_byte_for_byte() {
                 (
                     t,
                     n,
-                    "CREATE TABLE `chats` (`id` TEXT NOT NULL, `title` TEXT NOT NULL, `updatedAt` INTEGER NOT NULL, `brain` TEXT NOT NULL DEFAULT 'phone', PRIMARY KEY(`id`))".to_string(),
+                    "CREATE TABLE `chats` (`id` TEXT NOT NULL, `title` TEXT NOT NULL, `updatedAt` INTEGER NOT NULL, `brain` TEXT NOT NULL DEFAULT 'phone', `customTitle` INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(`id`))".to_string(),
                 )
             } else if n == "messages" {
                 (
@@ -407,7 +407,7 @@ fn tasks_fixture_reads_writes_and_preserves_room_metadata() {
     let user_version: i32 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .expect("user_version");
-    assert_eq!(user_version, 4);
+    assert_eq!(user_version, 5);
 }
 
 #[test]
@@ -434,7 +434,7 @@ fn tasks_v1_fixture_upgrades_to_v3_and_preserves_rows() {
     let user_version: i32 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .expect("user_version");
-    assert_eq!(user_version, 4);
+    assert_eq!(user_version, 5);
     let hash: String = conn
         .query_row(
             "SELECT identity_hash FROM room_master_table WHERE id = 42",
@@ -804,7 +804,7 @@ fn chats_v2_to_v3_migration_and_tainted_round_trip() {
     let user_version: i32 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .expect("user_version");
-    assert_eq!(user_version, 5);
+    assert_eq!(user_version, 6);
     let rows: Vec<(i32, i32)> = {
         let mut stmt = conn
             .prepare("SELECT fromUser, tainted FROM messages WHERE chatId = 'c1' ORDER BY position")
@@ -893,7 +893,7 @@ fn migrates_v3_to_v4_keeps_rows() {
     let user_version: i32 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .expect("user_version");
-    assert_eq!(user_version, 5);
+    assert_eq!(user_version, 6);
 }
 
 #[test]
@@ -924,7 +924,7 @@ fn migration_adds_stats_column() {
     let user_version: i32 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .expect("user_version");
-    assert_eq!(user_version, 5);
+    assert_eq!(user_version, 6);
 }
 
 #[test]
@@ -1038,7 +1038,7 @@ fn v2_rows_migrate_to_time_agent_notify() {
     let v: i32 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .expect("user_version");
-    assert_eq!(v, 4);
+    assert_eq!(v, 5);
 }
 
 #[test]
@@ -1056,11 +1056,23 @@ fn insert_and_get_message_rule_roundtrip() {
         note: "tell her I'm asleep".into(),
         deliver: "notify".into(),
         mode: "auto".into(),
+        name: "Night replies".into(),
         ..TaskRecord::default()
     };
     let id = store.insert(&rule).expect("insert");
     let got = store.get(id).expect("get").expect("exists");
-    assert_eq!(got, TaskRecord { id, ..rule });
+    assert_eq!(got, TaskRecord { id, ..rule.clone() });
+    store
+        .update(&TaskRecord {
+            id,
+            name: "Quiet hours".into(),
+            ..rule
+        })
+        .expect("update");
+    assert_eq!(
+        store.get(id).expect("get").expect("exists").name,
+        "Quiet hours"
+    );
 }
 
 #[test]
@@ -1103,4 +1115,101 @@ fn runs_keep_the_last_30_newest_last() {
     assert_eq!(store.runs(other).expect("runs").len(), 1);
     store.delete(id).expect("delete");
     assert!(store.runs(id).expect("runs").is_empty());
+}
+
+fn msg(chat: &str, position: i32, from_user: bool, text: &str) -> MessageRecord {
+    MessageRecord {
+        chat_id: chat.to_string(),
+        position,
+        from_user,
+        text: text.to_string(),
+        attachment: None,
+        from_file: false,
+        tainted: false,
+        thinking: None,
+        stats: None,
+    }
+}
+
+fn chat(id: &str, title: &str, at: i64) -> ChatRecord {
+    ChatRecord {
+        id: id.to_string(),
+        title: title.to_string(),
+        updated_at: at,
+        brain: "phone".to_string(),
+    }
+}
+
+#[test]
+fn renamed_chat_keeps_its_title_when_saved_again() {
+    let store = ChatsStore::open_in_memory().expect("open");
+    store
+        .save_chat(
+            &chat("c1", "set a timer", 1),
+            &[msg("c1", 0, true, "set a timer")],
+        )
+        .expect("save");
+    assert!(store.rename_chat("c1", "Kitchen").expect("rename"));
+    assert!(!store.rename_chat("nope", "x").expect("rename missing"));
+    store
+        .save_chat(
+            &chat("c1", "set a timer", 2),
+            &[
+                msg("c1", 0, true, "set a timer"),
+                msg("c1", 1, false, "Done"),
+            ],
+        )
+        .expect("save again");
+    let all = store.all_chats().expect("all");
+    assert_eq!(all[0].title, "Kitchen");
+    assert_eq!(all[0].updated_at, 2);
+}
+
+#[test]
+fn search_hits_carry_the_newest_matching_message() {
+    let store = ChatsStore::open_in_memory().expect("open");
+    store
+        .save_chat(
+            &chat("c1", "Pasta night", 1),
+            &[
+                msg("c1", 0, true, "Set a TIMER for 12 minutes"),
+                msg("c1", 1, false, "Your timer is running"),
+                msg("c1", 2, true, "thanks"),
+            ],
+        )
+        .expect("save");
+    store
+        .save_chat(&chat("c2", "Timer talk", 2), &[msg("c2", 0, true, "hi")])
+        .expect("save");
+    let hits = store.search_hits("timer").expect("search");
+    assert_eq!(hits.len(), 2);
+    assert_eq!(hits[0].chat.id, "c2");
+    assert_eq!(hits[0].snippet, None);
+    assert_eq!(hits[1].chat.id, "c1");
+    assert_eq!(hits[1].snippet.as_deref(), Some("Your timer is running"));
+}
+
+#[test]
+fn chats_v5_migrates_to_v6_with_custom_title() {
+    let dir = TempDir::new("chats_v5_to_v6");
+    let db_path = dir.path("chats.db");
+    {
+        let conn = Connection::open(&db_path).expect("create");
+        conn.execute_batch(
+            "CREATE TABLE `chats` (`id` TEXT NOT NULL, `title` TEXT NOT NULL, `updatedAt` INTEGER NOT NULL, `brain` TEXT NOT NULL DEFAULT 'phone', PRIMARY KEY(`id`));\
+             CREATE TABLE `messages` (`chatId` TEXT NOT NULL, `position` INTEGER NOT NULL, `fromUser` INTEGER NOT NULL, `text` TEXT NOT NULL, `attachment` TEXT, `fromFile` INTEGER NOT NULL, `tainted` INTEGER NOT NULL DEFAULT 0, `thinking` TEXT, `stats` TEXT, PRIMARY KEY(`chatId`, `position`), FOREIGN KEY(`chatId`) REFERENCES `chats`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE );\
+             INSERT INTO chats VALUES ('c1', 'Old', 5, 'phone');\
+             PRAGMA user_version = 5;",
+        )
+        .expect("v5 schema");
+    }
+    let store = ChatsStore::open(&db_path).expect("migrate");
+    assert_eq!(store.all_chats().expect("all")[0].title, "Old");
+    assert!(store.rename_chat("c1", "New").expect("rename"));
+    drop(store);
+    let conn = Connection::open(&db_path).expect("reopen");
+    let v: i32 = conn
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .expect("user_version");
+    assert_eq!(v, 6);
 }

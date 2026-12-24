@@ -1951,6 +1951,8 @@ pub struct TaskRecord {
     pub mode: String,
     pub last_run_ms: i64,
     pub last_result: String,
+    /// The rule's own name; empty when the user gave none.
+    pub name: String,
 }
 
 macro_rules! task_record_conv {
@@ -1975,6 +1977,7 @@ macro_rules! task_record_conv {
                     mode: v.mode,
                     last_run_ms: v.last_run_ms,
                     last_result: v.last_result,
+                    name: v.name,
                 }
             }
         }
@@ -2017,6 +2020,7 @@ fn draft_to_record(d: nova_brain::rules::RuleDraft) -> TaskRecord {
         mode: d.mode,
         last_run_ms: 0,
         last_result: String::new(),
+        name: String::new(),
     }
 }
 
@@ -2118,6 +2122,22 @@ pub struct ChatRecord {
     pub title: String,
     pub updated_at: i64,
     pub brain: String,
+}
+
+/// A chat that matches a search, with its newest matching message.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ChatHit {
+    pub chat: ChatRecord,
+    pub snippet: Option<String>,
+}
+
+impl From<nova_store::ChatHit> for ChatHit {
+    fn from(v: nova_store::ChatHit) -> Self {
+        Self {
+            chat: v.chat.into(),
+            snippet: v.snippet,
+        }
+    }
 }
 
 impl From<nova_store::ChatRecord> for ChatRecord {
@@ -2252,6 +2272,20 @@ impl ChatsStore {
 
     pub fn search(&self, q: String) -> Result<Vec<ChatRecord>, FfiStoreError> {
         Ok(self.inner.search(&q)?.into_iter().map(Into::into).collect())
+    }
+
+    pub fn search_hits(&self, q: String) -> Result<Vec<ChatHit>, FfiStoreError> {
+        Ok(self
+            .inner
+            .search_hits(&q)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    /// Renames the chat for good (later saves keep the title). False if there is no such chat.
+    pub fn rename_chat(&self, id: String, title: String) -> Result<bool, FfiStoreError> {
+        self.inner.rename_chat(&id, &title).map_err(Into::into)
     }
 }
 

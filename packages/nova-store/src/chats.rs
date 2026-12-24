@@ -16,6 +16,13 @@ pub struct ChatRecord {
     pub brain: String,
 }
 
+/// A chat that matches a search, with the newest message that matches (if any did; else only the title matched).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatHit {
+    pub chat: ChatRecord,
+    pub snippet: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MessageRecord {
     pub chat_id: String,
@@ -39,14 +46,27 @@ const CHATS_V1_TABLE: TableSpec = TableSpec {
     ],
 };
 
-const CHATS_TABLE: TableSpec = TableSpec {
+const CHATS_V5_TABLE: TableSpec = TableSpec {
     name: "chats",
-    create_sql: "CREATE TABLE IF NOT EXISTS `chats` (`id` TEXT NOT NULL, `title` TEXT NOT NULL, `updatedAt` INTEGER NOT NULL, `brain` TEXT NOT NULL DEFAULT 'phone', PRIMARY KEY(`id`))",
+    create_sql: "",
     expected_columns: &[
         ("id", "TEXT", 1, 1),
         ("title", "TEXT", 1, 0),
         ("updatedAt", "INTEGER", 1, 0),
         ("brain", "TEXT", 1, 0),
+    ],
+};
+
+/// v6 adds `customTitle`: 1 once the user renamed the chat, so saving its messages keeps their title.
+const CHATS_TABLE: TableSpec = TableSpec {
+    name: "chats",
+    create_sql: "CREATE TABLE IF NOT EXISTS `chats` (`id` TEXT NOT NULL, `title` TEXT NOT NULL, `updatedAt` INTEGER NOT NULL, `brain` TEXT NOT NULL DEFAULT 'phone', `customTitle` INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(`id`))",
+    expected_columns: &[
+        ("id", "TEXT", 1, 1),
+        ("title", "TEXT", 1, 0),
+        ("updatedAt", "INTEGER", 1, 0),
+        ("brain", "TEXT", 1, 0),
+        ("customTitle", "INTEGER", 1, 0),
     ],
 };
 
@@ -109,27 +129,29 @@ const MESSAGES_TABLE: TableSpec = TableSpec {
 };
 
 const CHATS_SCHEMA: SchemaSpec = SchemaSpec {
-    version: 5,
+    version: 6,
     identity_hash: "7a7bfa0731c666f4b0cda0bbc6447671",
     tables: &[CHATS_TABLE, MESSAGES_TABLE],
     migrate: Some(migrate_chats),
 };
 
 fn migrate_chats(conn: &Connection, from_version: i32) -> Result<bool, StoreError> {
-    if !matches!(from_version, 1..=4) {
+    if !matches!(from_version, 1..=5) {
         return Ok(false);
     }
     if from_version == 1 {
         verify_columns(conn, &CHATS_V1_TABLE)?;
     } else {
-        verify_columns(conn, &CHATS_TABLE)?;
+        verify_columns(conn, &CHATS_V5_TABLE)?;
     }
     if from_version < 3 {
         verify_columns(conn, &MESSAGES_V2_TABLE)?;
     } else if from_version == 3 {
         verify_columns(conn, &MESSAGES_V3_TABLE)?;
-    } else {
+    } else if from_version == 4 {
         verify_columns(conn, &MESSAGES_V4_TABLE)?;
+    } else {
+        verify_columns(conn, &MESSAGES_TABLE)?;
     }
     let tx = conn.unchecked_transaction()?;
     if from_version == 1 {
@@ -147,7 +169,8 @@ fn migrate_chats(conn: &Connection, from_version: i32) -> Result<bool, StoreErro
     if from_version < 5 {
         tx.execute_batch("ALTER TABLE messages ADD COLUMN stats TEXT")?;
     }
-    tx.pragma_update(None, "user_version", 5)?;
+    tx.execute_batch("ALTER TABLE chats ADD COLUMN `customTitle` INTEGER NOT NULL DEFAULT 0")?;
+    tx.pragma_update(None, "user_version", 6)?;
     tx.commit()?;
     Ok(true)
 }
@@ -221,7 +244,9 @@ impl ChatsStore {
         let tx = conn.transaction()?;
         tx.execute(
             "INSERT INTO chats (id, title, updatedAt, brain) VALUES (?1, ?2, ?3, ?4) \
-             ON CONFLICT(id) DO UPDATE SET title = excluded.title, updatedAt = excluded.updatedAt",
+             ON CONFLICT(id) DO UPDATE SET \
+             title = CASE WHEN chats.customTitle = 1 THEN chats.title ELSE excluded.title END, \
+             updatedAt = excluded.updatedAt",
             params![chat.id, chat.title, chat.updated_at, chat.brain],
         )?;
         tx.execute("DELETE FROM messages WHERE chatId = ?1", params![chat.id])?;
@@ -270,6 +295,19 @@ impl ChatsStore {
         Ok(())
     }
 
+    /// Sets the chat's title for good: later saves of its messages keep it. False if there is no such chat.
+    pub fn rename_chat(&self, id: &str, title: &str) -> Result<bool, StoreError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let changed = conn.execute(
+            "UPDATE chats SET title = ?1, customTitle = 1 WHERE id = ?2",
+            params![title, id],
+        )?;
+        Ok(changed > 0)
+    }
+
     pub fn reset_hosted_chats(&self) -> Result<(), StoreError> {
         let conn = self
             .conn
@@ -291,6 +329,31 @@ impl ChatsStore {
              ORDER BY updatedAt DESC, id",
         )?;
         let rows = stmt.query_map(params![q], row_to_chat)?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(StoreError::from)
+    }
+
+    /// [`Self::search`], each chat with the text of its newest message that contains [q].
+    pub fn search_hits(&self, q: &str) -> Result<Vec<ChatHit>, StoreError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let mut stmt = conn.prepare(
+            "SELECT id, title, updatedAt, brain, \
+             (SELECT text FROM messages WHERE messages.chatId = chats.id AND instr(lower(messages.text), lower(?1)) > 0 \
+              ORDER BY position DESC LIMIT 1) AS snippet \
+             FROM chats \
+             WHERE instr(lower(title), lower(?1)) > 0 \
+             OR EXISTS (SELECT 1 FROM messages WHERE messages.chatId = chats.id AND instr(lower(messages.text), lower(?1)) > 0) \
+             ORDER BY updatedAt DESC, id",
+        )?;
+        let rows = stmt.query_map(params![q], |row| {
+            Ok(ChatHit {
+                chat: row_to_chat(row)?,
+                snippet: row.get(4)?,
+            })
+        })?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(StoreError::from)
     }

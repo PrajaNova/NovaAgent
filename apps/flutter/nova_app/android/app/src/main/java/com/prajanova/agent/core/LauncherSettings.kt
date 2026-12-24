@@ -31,4 +31,12 @@ data class LauncherSettings(
     val onboardingDone: Boolean = false,
     val hostedUrl: String = "",
     val hostedModel: String = "",
+    /** Show the voice bubble over other apps. Off: it never shows (the wake word still opens it). */
+    val voiceBubble: Boolean = true,
+    /** Keep the phone brain loaded in the background while the bubble is on. Off: it unloads as if the bubble were off. */
+    val keepModelLoaded: Boolean = true,
+    /** Show reply stats (tokens, speed) under finished replies. */
+    val replyStats: Boolean = true,
+    /** The hosted model may be picked for typed chats. Stored for the UI; the chat menu reads it. */
+    val hostedTypedChats: Boolean = false,
 )

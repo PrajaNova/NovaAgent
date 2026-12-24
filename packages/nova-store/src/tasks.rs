@@ -32,6 +32,8 @@ pub struct TaskRecord {
     pub mode: String,
     pub last_run_ms: i64,
     pub last_result: String,
+    /// The rule's own name, shown instead of its description when set (v5).
+    pub name: String,
 }
 
 impl Default for TaskRecord {
@@ -54,6 +56,7 @@ impl Default for TaskRecord {
             mode: "auto".into(),
             last_run_ms: 0,
             last_result: String::new(),
+            name: String::new(),
         }
     }
 }
@@ -116,10 +119,34 @@ const RUNS_CREATE_SQL: &str = "CREATE TABLE IF NOT EXISTS `rule_runs` (`id` INTE
 const TASKS_V3_TABLE: TableSpec = TableSpec {
     name: "tasks",
     create_sql: "",
-    expected_columns: TASKS_COLUMNS,
+    expected_columns: TASKS_V3_COLUMNS,
 };
 
+/// The column added in v5.
+const V5_COLUMN: &str = "`name` TEXT NOT NULL DEFAULT ''";
+
 const TASKS_COLUMNS: &[(&str, &str, i32, i32)] = &[
+    ("id", "INTEGER", 1, 1),
+    ("request", "TEXT", 1, 0),
+    ("time", "TEXT", 1, 0),
+    ("days", "TEXT", 1, 0),
+    ("enabled", "INTEGER", 1, 0),
+    ("trigger", "TEXT", 1, 0),
+    ("contact", "TEXT", 1, 0),
+    ("app", "TEXT", 1, 0),
+    ("window_from", "TEXT", 1, 0),
+    ("window_to", "TEXT", 1, 0),
+    ("action", "TEXT", 1, 0),
+    ("text", "TEXT", 1, 0),
+    ("note", "TEXT", 1, 0),
+    ("deliver", "TEXT", 1, 0),
+    ("mode", "TEXT", 1, 0),
+    ("last_run_ms", "INTEGER", 1, 0),
+    ("last_result", "TEXT", 1, 0),
+    ("name", "TEXT", 1, 0),
+];
+
+const TASKS_V3_COLUMNS: &[(&str, &str, i32, i32)] = &[
     ("id", "INTEGER", 1, 1),
     ("request", "TEXT", 1, 0),
     ("time", "TEXT", 1, 0),
@@ -140,11 +167,11 @@ const TASKS_COLUMNS: &[(&str, &str, i32, i32)] = &[
 ];
 
 const TASKS_SCHEMA: SchemaSpec = SchemaSpec {
-    version: 4,
+    version: 5,
     identity_hash: "b1c4e9a07d3f4e2a9c6b5d8e1f203a47",
     tables: &[TableSpec {
         name: "tasks",
-        create_sql: "CREATE TABLE IF NOT EXISTS `tasks` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `request` TEXT NOT NULL, `time` TEXT NOT NULL, `days` TEXT NOT NULL, `enabled` INTEGER NOT NULL DEFAULT 1, `trigger` TEXT NOT NULL DEFAULT 'time', `contact` TEXT NOT NULL DEFAULT '', `app` TEXT NOT NULL DEFAULT '', `window_from` TEXT NOT NULL DEFAULT '', `window_to` TEXT NOT NULL DEFAULT '', `action` TEXT NOT NULL DEFAULT 'agent', `text` TEXT NOT NULL DEFAULT '', `note` TEXT NOT NULL DEFAULT '', `deliver` TEXT NOT NULL DEFAULT 'notify', `mode` TEXT NOT NULL DEFAULT 'auto', `last_run_ms` INTEGER NOT NULL DEFAULT 0, `last_result` TEXT NOT NULL DEFAULT '')",
+        create_sql: "CREATE TABLE IF NOT EXISTS `tasks` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `request` TEXT NOT NULL, `time` TEXT NOT NULL, `days` TEXT NOT NULL, `enabled` INTEGER NOT NULL DEFAULT 1, `trigger` TEXT NOT NULL DEFAULT 'time', `contact` TEXT NOT NULL DEFAULT '', `app` TEXT NOT NULL DEFAULT '', `window_from` TEXT NOT NULL DEFAULT '', `window_to` TEXT NOT NULL DEFAULT '', `action` TEXT NOT NULL DEFAULT 'agent', `text` TEXT NOT NULL DEFAULT '', `note` TEXT NOT NULL DEFAULT '', `deliver` TEXT NOT NULL DEFAULT 'notify', `mode` TEXT NOT NULL DEFAULT 'auto', `last_run_ms` INTEGER NOT NULL DEFAULT 0, `last_result` TEXT NOT NULL DEFAULT '', `name` TEXT NOT NULL DEFAULT '')",
         expected_columns: TASKS_COLUMNS,
     },
     TableSpec {
@@ -165,7 +192,7 @@ fn migrate_tasks(conn: &Connection, from_version: i32) -> Result<bool, StoreErro
     match from_version {
         1 => verify_columns(conn, &TASKS_V1_TABLE)?,
         2 => verify_columns(conn, &TASKS_V2_TABLE)?,
-        3 => verify_columns(conn, &TASKS_V3_TABLE)?,
+        3 | 4 => verify_columns(conn, &TASKS_V3_TABLE)?,
         _ => return Ok(false),
     }
     let tx = conn.unchecked_transaction()?;
@@ -178,12 +205,13 @@ fn migrate_tasks(conn: &Connection, from_version: i32) -> Result<bool, StoreErro
         }
     }
     tx.execute_batch(RUNS_CREATE_SQL)?;
-    tx.pragma_update(None, "user_version", 4)?;
+    tx.execute_batch(&format!("ALTER TABLE tasks ADD COLUMN {V5_COLUMN}"))?;
+    tx.pragma_update(None, "user_version", 5)?;
     tx.commit()?;
     Ok(true)
 }
 
-const COLUMNS: &str = "id, request, time, days, enabled, `trigger`, contact, app, window_from, window_to, action, text, note, deliver, mode, last_run_ms, last_result";
+const COLUMNS: &str = "id, request, time, days, enabled, `trigger`, contact, app, window_from, window_to, action, text, note, deliver, mode, last_run_ms, last_result, name";
 
 pub struct TasksStore {
     conn: Mutex<Connection>,
@@ -212,11 +240,11 @@ impl TasksStore {
     pub fn insert(&self, r: &TaskRecord) -> Result<i64, StoreError> {
         let conn = self.lock()?;
         conn.execute(
-            "INSERT INTO tasks (request, time, days, enabled, `trigger`, contact, app, window_from, window_to, action, text, note, deliver, mode) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            "INSERT INTO tasks (request, time, days, enabled, `trigger`, contact, app, window_from, window_to, action, text, note, deliver, mode, name) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
             params![
                 r.request, r.time, r.days, i32::from(r.enabled), r.trigger, r.contact, r.app,
-                r.window_from, r.window_to, r.action, r.text, r.note, r.deliver, r.mode
+                r.window_from, r.window_to, r.action, r.text, r.note, r.deliver, r.mode, r.name
             ],
         )?;
         Ok(conn.last_insert_rowid())
@@ -227,10 +255,10 @@ impl TasksStore {
         let conn = self.lock()?;
         conn.execute(
             "UPDATE tasks SET request = ?1, time = ?2, days = ?3, enabled = ?4, `trigger` = ?5, contact = ?6, app = ?7, \
-             window_from = ?8, window_to = ?9, action = ?10, text = ?11, note = ?12, deliver = ?13, mode = ?14 WHERE id = ?15",
+             window_from = ?8, window_to = ?9, action = ?10, text = ?11, note = ?12, deliver = ?13, mode = ?14, name = ?15 WHERE id = ?16",
             params![
                 r.request, r.time, r.days, i32::from(r.enabled), r.trigger, r.contact, r.app,
-                r.window_from, r.window_to, r.action, r.text, r.note, r.deliver, r.mode, r.id
+                r.window_from, r.window_to, r.action, r.text, r.note, r.deliver, r.mode, r.name, r.id
             ],
         )?;
         Ok(())
@@ -340,5 +368,6 @@ fn row_to_task(row: &rusqlite::Row<'_>) -> rusqlite::Result<TaskRecord> {
         mode: row.get(14)?,
         last_run_ms: row.get(15)?,
         last_result: row.get(16)?,
+        name: row.get(17)?,
     })
 }

@@ -387,8 +387,12 @@ object AppGraph {
         return synchronized(slotLock) { appForeground } && !isKeyguardLocked(context)
     }
 
+    /** With wake word on, or "keep the model loaded" off, only an active bubble conversation keeps the model loaded. */
     private fun effectiveBubbleOnLocked(): Boolean =
-        if (latestSettings.value.wakeWord) bubbleConvOn else bubbleOn
+        if (latestSettings.value.wakeWord || !latestSettings.value.keepModelLoaded) bubbleConvOn else bubbleOn
+
+    /** Settings "voice bubble": false means the bubble never shows over other apps. */
+    fun voiceBubbleEnabled(): Boolean = latestSettings.value.voiceBubble
 
     private fun onBubbleConversationChanged(active: Boolean) {
         _bubbleConversationActive.value = active
@@ -567,9 +571,15 @@ object AppGraph {
         slot?.onForeground()
     }
 
-    fun attachBubbleOverlay(context: android.content.Context): com.prajanova.agent.platform.bubble.BubbleOverlayHandle =
+    /** [open]: start with the bubble on (shown whenever another app is in front). */
+    fun attachBubbleOverlay(
+        context: android.content.Context,
+        open: Boolean = voiceBubbleEnabled(),
+    ): com.prajanova.agent.platform.bubble.BubbleOverlayHandle =
         com.prajanova.agent.ui.bubble.BubbleOverlay(context).apply {
-            onAppOpened((context as? com.prajanova.agent.platform.accessibility.NovaAccessibilityService)?.frontPackage(null))
+            if (open) {
+                onAppOpened((context as? com.prajanova.agent.platform.accessibility.NovaAccessibilityService)?.frontPackage(null))
+            }
         }
 
     /** From [MainActivity.onStop]: the phone brain unloads after 2 min in the background unless the bubble is on. */
