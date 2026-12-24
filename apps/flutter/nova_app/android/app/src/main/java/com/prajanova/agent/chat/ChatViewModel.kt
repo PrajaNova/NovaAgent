@@ -465,7 +465,7 @@ class ChatViewModel(
                     if (!result.isError && com.prajanova.agent.host.apptools.notifications.Digest.isCatchUp(ev.call)) {
                         viewModelScope.launch {
                             val digest = withContext(io) { runCatching { digestFor(ev.call) }.getOrDefault(emptyList()) }
-                            if (digest.isNotEmpty()) chat.updateStream(turnId) { it.copy(digest = digest) }
+                            if (digest.isNotEmpty()) chat.updateStream(turnId, input) { it.copy(digest = digest) }
                         }
                     }
                 }
