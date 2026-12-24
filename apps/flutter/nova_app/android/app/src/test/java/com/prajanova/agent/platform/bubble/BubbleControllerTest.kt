@@ -1168,4 +1168,171 @@ class BubbleControllerTest {
         gate.complete(Unit)
         runCurrent()
     }
+
+    @Test fun resultCardShowsUndoAndRunsInverseAndUpdatesText() = runTest(main) {
+        val chat = vm()
+        val b = bubble(chat)
+        runCurrent()
+        assertFalse(b.undo())
+
+        nextPrepare = { calls ->
+            calls.map { c ->
+                val stateOn = c.args["state"] == "on"
+                PreparedStep.Ready("${c.tool} ${c.args}") {
+                    log += "${c.tool}:${c.args["state"]}"
+                    com.prajanova.agent.host.phone.ToolTexts.torch(stateOn)
+                }
+            }
+        }
+        engineFlow = { turnId, _ ->
+            flow {
+                val reply = CompletableDeferred<ToolResult>()
+                emit(
+                    TurnEvent.ToolRequest(
+                        turnId = turnId,
+                        call = ToolCall("flashlight", mapOf("state" to "on")),
+                        reply = reply,
+                        decidedByCore = true,
+                    ),
+                )
+                reply.await()
+                emit(TurnEvent.TextDelta("Torch is on."))
+                emit(TurnEvent.Done)
+            }
+        }
+
+        chat.setBubbleActive(true)
+        chat.submitFromVoice("turn on the torch")
+        runCurrent()
+
+        assertEquals(BubbleLook.Done, b.look.value)
+        val result = b.card.value as BubbleCard.Result
+        assertEquals("Torch is on.", result.text)
+        assertFalse(result.failed)
+        assertEquals("Undo torch", result.undoLabel)
+
+        assertTrue(b.undo())
+        runCurrent()
+
+        assertEquals(listOf("flashlight:on", "flashlight:off"), log)
+        assertEquals(BubbleLook.Done, b.look.value)
+        val undone = b.card.value as BubbleCard.Result
+        assertEquals("Torch is on.\nUndone: ${com.prajanova.agent.host.phone.ToolTexts.torch(false)}.", undone.text)
+        assertFalse(undone.failed)
+        assertNull(undone.undoLabel)
+        assertFalse(b.undo())
+    }
+
+    @Test fun toggleUndoShowsConfirmCardAndUpdatesResult() = runTest(main) {
+        val chat = vm()
+        val b = bubble(chat)
+        runCurrent()
+
+        nextPrepare = { calls ->
+            calls.map { c ->
+                val on = c.args["on"] == "true"
+                PreparedStep.Ready("${c.tool} ${c.args}") {
+                    log += "${c.tool}:${c.args["setting"]}:$on"
+                    com.prajanova.agent.host.phone.ToolTexts.toggleDone(
+                        com.prajanova.agent.host.phone.toggleLabel(c.args["setting"].orEmpty()),
+                        on,
+                    )
+                }
+            }
+        }
+        engineFlow = { turnId, _ ->
+            flow {
+                val reply = CompletableDeferred<ToolResult>()
+                emit(
+                    TurnEvent.ToolRequest(
+                        turnId = turnId,
+                        call = ToolCall("toggle", mapOf("setting" to "wifi", "on" to "true")),
+                        reply = reply,
+                        requireConfirm = true,
+                        decidedByCore = true,
+                    ),
+                )
+                reply.await()
+                emit(TurnEvent.TextDelta("Wi-Fi is on."))
+                emit(TurnEvent.Done)
+            }
+        }
+
+        chat.setBubbleActive(true)
+        chat.submitFromVoice("turn on wifi")
+        runCurrent()
+        assertEquals(BubbleLook.Approval, b.look.value)
+
+        now = 10_000L
+        b.approve()
+        runCurrent()
+        val result = b.card.value as BubbleCard.Result
+        assertEquals("Undo Wi-Fi", result.undoLabel)
+
+        // Undo of a toggle goes through ToolCardQueue and asks for confirmation.
+        assertTrue(b.undo())
+        runCurrent()
+        assertEquals(BubbleLook.Approval, b.look.value)
+        assertTrue(b.card.value is BubbleCard.Confirm)
+
+        // Cancelling the undo confirm updates the result text with "Not undone.".
+        now += 1_000L
+        b.cancel()
+        runCurrent()
+        assertEquals(listOf("toggle:wifi:true"), log)
+        assertEquals(BubbleLook.Done, b.look.value)
+        val afterCancel = b.card.value as BubbleCard.Result
+        assertEquals("Wi-Fi is on.\nNot undone.", afterCancel.text)
+        assertNull(afterCancel.undoLabel)
+    }
+
+    @Test fun failedResultCardKeepsUndoLabelAndRunsUndo() = runTest(main) {
+        val chat = vm()
+        val b = bubble(chat)
+        runCurrent()
+
+        nextPrepare = { calls ->
+            calls.map { c ->
+                val stateOn = c.args["state"] == "on"
+                PreparedStep.Ready("${c.tool} ${c.args}") {
+                    log += "${c.tool}:${c.args["state"]}"
+                    com.prajanova.agent.host.phone.ToolTexts.torch(stateOn)
+                }
+            }
+        }
+        engineFlow = { turnId, _ ->
+            flow {
+                val reply = CompletableDeferred<ToolResult>()
+                emit(
+                    TurnEvent.ToolRequest(
+                        turnId = turnId,
+                        call = ToolCall("flashlight", mapOf("state" to "on")),
+                        reply = reply,
+                        decidedByCore = true,
+                    ),
+                )
+                reply.await()
+                emit(TurnEvent.TextDelta("Torch is on."))
+                emit(TurnEvent.Failed("Timer failed", retryable = false))
+            }
+        }
+
+        chat.setBubbleActive(true)
+        chat.submitFromVoice("turn on torch and set a timer")
+        runCurrent()
+
+        assertEquals(BubbleLook.Failed, b.look.value)
+        val failed = b.card.value as BubbleCard.Result
+        assertEquals("Timer failed", failed.text)
+        assertTrue(failed.failed)
+        assertEquals("Undo torch", failed.undoLabel)
+
+        assertTrue(b.undo())
+        runCurrent()
+        assertEquals(listOf("flashlight:on", "flashlight:off"), log)
+        val undone = b.card.value as BubbleCard.Result
+        assertFalse(undone.failed)
+        assertNull(undone.undoLabel)
+        assertEquals("Torch is on.\nUndone: ${com.prajanova.agent.host.phone.ToolTexts.torch(false)}.", undone.text)
+    }
 }
