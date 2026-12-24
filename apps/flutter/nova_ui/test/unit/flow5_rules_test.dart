@@ -27,6 +27,16 @@ Future<void> _tap(WidgetTester tester, Finder f) async {
   await tester.pumpAndSettle();
 }
 
+class _NoContactsPermHost extends FakeHost {
+  _NoContactsPermHost() : super(live: false);
+
+  @override
+  Future<Object?> invoke(String method, [JsonMap args = const {}]) async {
+    if (method == 'perm.status') return const {'microphone': true, 'showNotifications': true};
+    return super.invoke(method, args);
+  }
+}
+
 void main() {
   testWidgets('Scheduled lists rules, flips one and opens its history', (tester) async {
     final h = await _pump(tester, 'Scheduled');
@@ -123,6 +133,20 @@ void main() {
     final h = await _pump(tester, 'RuleEditor', setup: (h) => h.contactsNeedPermission = true);
     await _tap(tester, find.text('Allow contacts'));
     expect(_args(h, 'perm.request'), {'permission': 'contacts'});
+  });
+
+  testWidgets('Contact field hides Allow contacts when contacts key is absent', (tester) async {
+    tester.view.physicalSize = const Size(390, 844) * 2;
+    tester.view.devicePixelRatio = 2;
+    addTearDown(tester.view.reset);
+    NovaClock.fixed = DateTime(2026, 12, 24, 18, 30);
+    final h = _NoContactsPermHost()..contactsNeedPermission = true;
+    NovaRoutes.byName('RuleEditor')!.preview?.call(h);
+    addTearDown(h.dispose);
+    await tester.pumpWidget(NovaApp(host: h, initialRoute: 'RuleEditor'));
+    await tester.pumpAndSettle();
+    expect(find.text('Allow contacts'), findsNothing);
+    expect(find.text('Allow contacts in Settings to pick from your list.'), findsOneWidget);
   });
 
   testWidgets('RuleHistory runs now, filters, and sends a waiting run', (tester) async {

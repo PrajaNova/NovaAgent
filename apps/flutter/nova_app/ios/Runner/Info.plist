@@ -30,6 +30,8 @@
 	<string>NovaAgent uses the camera when you attach a photo or scan to a chat.</string>
 	<key>NSContactsUsageDescription</key>
 	<string>NovaAgent reads your contacts list so you can pick a contact by name.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>NovaAgent uses the microphone when you talk to it.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>NovaAgent reads the photo you choose when you attach it to a chat.</string>
 	<key>UIApplicationSceneManifest</key>
