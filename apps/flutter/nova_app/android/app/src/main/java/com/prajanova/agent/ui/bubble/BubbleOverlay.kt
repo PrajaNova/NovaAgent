@@ -1,38 +1,21 @@
 package com.prajanova.agent.ui.bubble
 
 import android.content.Context
+import android.content.Intent
 import android.graphics.PixelFormat
 import android.graphics.Rect
+import android.provider.Settings
 import android.view.GestureDetector
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.View
 import android.view.WindowManager
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -40,25 +23,11 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.input.pointer.pointerInteropFilter
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.ViewCompositionStrategy
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -66,7 +35,6 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
@@ -75,32 +43,33 @@ import androidx.savedstate.SavedStateRegistry
 import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
-import com.prajanova.agent.R
+import com.prajanova.agent.app.AppGraph
+import com.prajanova.agent.app.MainActivity
+import com.prajanova.agent.host.phone.ScreenReader
+import com.prajanova.agent.platform.accessibility.ScreenTaskState
+import com.prajanova.agent.platform.accessibility.ScreenTaskUi
+import com.prajanova.agent.platform.bubble.BubbleCard
 import com.prajanova.agent.platform.bubble.BubbleController
 import com.prajanova.agent.platform.bubble.BubbleLook
-import com.prajanova.agent.host.phone.ScreenReader
-import com.prajanova.agent.ui.design.GlassIcons
-import com.prajanova.agent.ui.design.NovaColors
+import com.prajanova.agent.platform.bubble.BubbleOverlayHandle
+import com.prajanova.agent.voice.PERMISSION_ARM_MS
 import com.prajanova.agent.voice.VoiceController
-import kotlin.math.PI
+import com.prajanova.agent.voice.permissionClockMs
+import kotlin.math.min
 import kotlin.math.roundToInt
-import kotlin.math.sin
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
-import com.prajanova.agent.app.AppGraph
-import com.prajanova.agent.platform.bubble.BubbleOverlayHandle
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
-import com.prajanova.agent.platform.accessibility.NovaAccessibilityService
 
 /**
- * Hosts the draggable voice bubble `TYPE_ACCESSIBILITY_OVERLAY` window inside
- * `NovaAccessibilityService`. Must only be called on the main thread.
+ * Hosts the draggable voice bubble `TYPE_ACCESSIBILITY_OVERLAY` window inside `NovaAccessibilityService`, the card
+ * that rises above it (with a scrim behind confirm cards), the ✕ close target, and the screen-control bar and
+ * hand-back card of a running screen task. Must only be called on the main thread.
  */
 class BubbleOverlay(
     private val context: Context,
@@ -108,6 +77,8 @@ class BubbleOverlay(
     private val bubbleIfCreated: () -> BubbleController?,
     private val voiceIfCreated: () -> VoiceController?,
     private val onBubbleChanged: (Boolean) -> Unit = AppGraph::onBubbleChanged,
+    private val screenTask: StateFlow<ScreenTaskUi?> = ScreenTaskState.ui,
+    private val answerHandBack: (Boolean) -> Unit = ScreenTaskState::answer,
 ) : BubbleOverlayHandle {
     constructor(context: Context) : this(
         context = context,
@@ -126,6 +97,8 @@ class BubbleOverlay(
     private var wakeShowing = false
     private var frontPkg: String? = null
     private var bubbleAdded = false
+    /** Hidden (not removed) while the screen-control bar stands in for it, so its conversation goes on. */
+    private var bubbleSuppressed = false
 
     private var centerX = 0
     private var centerY = 0
@@ -139,6 +112,25 @@ class BubbleOverlay(
     private var closeAdded = false
     private var dragging = false
     private val overClose = MutableStateFlow(false)
+
+    // The card above the bubble, in its own window that follows the bubble.
+    private val cardOwner = OverlayOwner()
+    private var cardView: ComposeView? = null
+    private var cardAdded = false
+    private var cardWindowHeight = 0
+    private val cardFlow = MutableStateFlow<BubbleCard?>(null)
+    private var cardJob: Job? = null
+
+    // Dims the other app behind a confirm card; never takes a touch.
+    private var scrimView: View? = null
+    private var scrimAdded = false
+
+    // The screen-control bar, or the hand-back card, while a screen task drives another app.
+    private val taskOwner = OverlayOwner()
+    private var taskView: ComposeView? = null
+    private var taskAdded = false
+    private var taskUi: ScreenTaskUi? = null
+    private val taskFlow = MutableStateFlow<ScreenTaskUi?>(null)
 
     private val bubbleParams = WindowManager.LayoutParams(
         WindowManager.LayoutParams.WRAP_CONTENT,
@@ -162,6 +154,47 @@ class BubbleOverlay(
         gravity = Gravity.TOP or Gravity.START
     }
 
+    private val cardParams = WindowManager.LayoutParams(
+        WindowManager.LayoutParams.WRAP_CONTENT,
+        WindowManager.LayoutParams.WRAP_CONTENT,
+        WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+        PixelFormat.TRANSLUCENT,
+    ).apply {
+        gravity = Gravity.TOP or Gravity.START
+    }
+
+    private val scrimParams = WindowManager.LayoutParams(
+        WindowManager.LayoutParams.MATCH_PARENT,
+        WindowManager.LayoutParams.MATCH_PARENT,
+        WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+        WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+        PixelFormat.TRANSLUCENT,
+    )
+
+    private val taskParams = WindowManager.LayoutParams(
+        WindowManager.LayoutParams.WRAP_CONTENT,
+        WindowManager.LayoutParams.WRAP_CONTENT,
+        WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+        PixelFormat.TRANSLUCENT,
+    ).apply {
+        gravity = Gravity.BOTTOM or Gravity.END
+    }
+
+    init {
+        scope.launch {
+            screenTask.collect {
+                taskUi = it
+                taskFlow.value = it
+                syncTask()
+            }
+        }
+    }
+
     private fun setBubbleOn(value: Boolean) {
         if (on == value) return
         on = value
@@ -172,18 +205,21 @@ class BubbleOverlay(
         setBubbleOn(true)
         if (currentFrontPackage != null) frontPkg = currentFrontPackage
         syncVisibility()
+        syncTask()
     }
 
     override fun onWindowStateChanged(pkg: String?) {
         if (pkg == null) return
         frontPkg = pkg
         syncVisibility()
+        syncTask()
     }
 
     override fun onHostResumed() {
         wakeShowing = false
         frontPkg = context.packageName
         syncVisibility()
+        syncTask()
     }
 
     @Suppress("DEPRECATION")
@@ -209,19 +245,30 @@ class BubbleOverlay(
         wakeShowing = false
         setBubbleOn(false)
         syncVisibility()
+        removeTask()
         scope.cancel()
         bubbleOwner.destroy()
         closeOwner.destroy()
+        cardOwner.destroy()
+        taskOwner.destroy()
         closeView?.disposeComposition()
         closeView = null
+        cardView?.disposeComposition()
+        cardView = null
+        taskView?.disposeComposition()
+        taskView = null
         bubbleView?.disposeComposition()
         bubbleView = null
     }
 
     private fun shouldShow(): Boolean {
         if (wakeShowing) return on
+        return on && otherAppInFront()
+    }
+
+    private fun otherAppInFront(): Boolean {
         val pkg = frontPkg ?: return false
-        return on && pkg != context.packageName && !ScreenReader.denied(pkg)
+        return pkg != context.packageName && !ScreenReader.denied(pkg)
     }
 
     private fun syncVisibility() {
@@ -240,6 +287,16 @@ class BubbleOverlay(
             } catch (_: WindowManager.BadTokenException) {
             } catch (_: IllegalStateException) {
             }
+            if (bubbleAdded) {
+                applySuppression()
+                cardJob?.cancel()
+                cardJob = scope.launch {
+                    controller.card.collect {
+                        cardFlow.value = it
+                        syncCard()
+                    }
+                }
+            }
         }
     }
 
@@ -248,56 +305,242 @@ class BubbleOverlay(
         endDrag()
         wakeShowing = false
         bubbleParams.flags = bubbleParams.flags and WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED.inv()
+        cardJob?.cancel()
+        cardJob = null
         if (bubbleAdded) {
             bubbleView?.let { runCatching { windowManager.removeViewImmediate(it) } }
             bubbleOwner.pause()
             bubbleAdded = false
         }
+        syncCard()
         bubbleIfCreated()?.detach()
     }
 
-    private fun createBubbleView(controller: BubbleController): ComposeView = ComposeView(context).apply {
+    private fun reduceMotion(): Boolean =
+        Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+
+    private fun overlayView(owner: OverlayOwner, content: @Composable () -> Unit): ComposeView = ComposeView(context).apply {
         setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
-        setViewTreeLifecycleOwner(bubbleOwner)
-        setViewTreeSavedStateRegistryOwner(bubbleOwner)
-        setContent {
-            val look by controller.look.collectAsState()
-            val v = voiceIfCreated()
-            val zeroLevel = remember { MutableStateFlow(0f) }
-            val inputLevel = v?.level ?: zeroLevel
-            val outputLevel = v?.outputLevel ?: zeroLevel
-            Box(
-                Modifier.onSizeChanged { size ->
-                    bubbleWidth = size.width
-                    bubbleHeight = size.height
-                    updateWindowPosition(size.width, size.height)
+        setViewTreeLifecycleOwner(owner)
+        setViewTreeSavedStateRegistryOwner(owner)
+        val reduce = reduceMotion()
+        setContent { CompositionLocalProvider(LocalReduceMotion provides reduce) { content() } }
+    }
+
+    private fun createBubbleView(controller: BubbleController): ComposeView = overlayView(bubbleOwner) {
+        val look by controller.look.collectAsState()
+        val v = voiceIfCreated()
+        val zeroLevel = remember { MutableStateFlow(0f) }
+        val outputLevel = v?.outputLevel ?: zeroLevel
+        Box(
+            Modifier.onSizeChanged { size ->
+                bubbleWidth = size.width
+                bubbleHeight = size.height
+                updateWindowPosition(size.width, size.height)
+            },
+        ) {
+            BubbleContent(
+                look = look,
+                outputLevel = outputLevel,
+                onTap = controller::onBubbleTap,
+                onStop = controller::stop,
+                onDrag = ::onDrag,
+                onDragEnd = ::onDragEnd,
+                onClose = ::hideByUser,
+            )
+        }
+    }
+
+    // ---- The card above the bubble ----
+
+    private fun syncCard() {
+        val card = cardFlow.value
+        val want = card != null && bubbleAdded && !bubbleSuppressed && taskUi == null
+        val wantScrim = want && card is BubbleCard.Confirm
+        if (wantScrim && !scrimAdded) {
+            val scrim = scrimView ?: View(context).apply { setBackgroundColor(SCRIM_ARGB) }.also { scrimView = it }
+            if (runCatching { windowManager.addView(scrim, scrimParams) }.isSuccess) {
+                scrimAdded = true
+                // Windows of one type stack in the order they are added: put the bubble and its card back on top.
+                restack(bubbleView, bubbleParams, bubbleAdded)
+                restack(cardView, cardParams, cardAdded)
+            }
+        } else if (!wantScrim && scrimAdded) {
+            scrimView?.let { runCatching { windowManager.removeViewImmediate(it) } }
+            scrimAdded = false
+        }
+        if (want && !cardAdded) {
+            val view = cardView ?: overlayView(cardOwner) { CardWindow() }.also { cardView = it }
+            positionCard()
+            cardOwner.resume()
+            cardAdded = runCatching { windowManager.addView(view, cardParams) }.isSuccess
+        } else if (!want && cardAdded) {
+            cardView?.let { runCatching { windowManager.removeViewImmediate(it) } }
+            cardOwner.pause()
+            cardAdded = false
+            cardWindowHeight = 0
+        }
+    }
+
+    private fun restack(view: View?, params: WindowManager.LayoutParams, added: Boolean) {
+        if (view == null || !added) return
+        runCatching {
+            windowManager.removeViewImmediate(view)
+            windowManager.addView(view, params)
+        }
+    }
+
+    @Composable
+    private fun CardWindow() {
+        val card by cardFlow.collectAsState()
+        val c = card ?: return
+        val controller = bubbleIfCreated() ?: return
+        val actions = remember(controller) {
+            BubbleCardActions(
+                onNo = controller::cancel,
+                onOnce = {
+                    val shown = (cardFlow.value as? BubbleCard.Confirm)?.shownAtMs ?: 0L
+                    if (permissionClockMs() - shown >= PERMISSION_ARM_MS) controller.approve()
                 },
-            ) {
-                BubbleContent(
-                    look = look,
-                    inputLevel = inputLevel,
-                    outputLevel = outputLevel,
-                    onTap = controller::onBubbleTap,
-                    onDrag = ::onDrag,
-                    onDragEnd = ::onDragEnd,
-                    onClose = ::hideByUser,
-                    onApprove = controller::approve,
-                    onCancel = controller::cancel,
-                )
+                onAlways = controller::approveAlways,
+                onOpenChat = ::openChat,
+            )
+        }
+        Box(
+            Modifier
+                .padding(CARD_SHADOW_PAD)
+                .onSizeChanged {
+                    cardWindowHeight = it.height + 2 * dp(CARD_SHADOW_PAD.value.roundToInt())
+                    positionCard()
+                },
+        ) {
+            BubbleCardView(c, actions, Modifier.fillMaxWidth())
+        }
+    }
+
+    private fun openChat() {
+        runCatching {
+            context.startActivity(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+    }
+
+    /**
+     * The card's right edge is 4 dp right of the bubble's (left edges when the bubble is on the left half), its
+     * bottom 20 dp above the bubble's top, or below the bubble when there is no room; 16 dp from every edge.
+     */
+    private fun positionCard() {
+        val b = screenBounds()
+        val pad = dp(CARD_SHADOW_PAD.value.roundToInt())
+        val margin = dp(16)
+        val half = dp(BUBBLE_SIZE.value.roundToInt()) / 2
+        val cw = min(b.width() - 2 * margin, dp(CARD_MAX_WIDTH_DP))
+        val ch = (cardWindowHeight - 2 * pad).coerceAtLeast(0)
+        val left = if (centerX >= b.width() / 2) centerX + half + dp(4) - cw else centerX - half - dp(4)
+        val x = left.coerceIn(margin, (b.width() - margin - cw).coerceAtLeast(margin))
+        var top = centerY - half - dp(20) - ch
+        if (top < margin) top = centerY + half + dp(20)
+        top = top.coerceIn(margin, (b.height() - margin - ch).coerceAtLeast(margin))
+        cardParams.width = cw + 2 * pad
+        cardParams.x = x - pad
+        cardParams.y = top - pad
+        if (cardAdded) runCatching { windowManager.updateViewLayout(cardView, cardParams) }
+    }
+
+    // ---- Screen-control bar and hand-back card ----
+
+    private fun syncTask() {
+        val ui = taskUi?.takeIf { otherAppInFront() }
+        if (ui != null && !taskAdded) {
+            val view = taskView ?: overlayView(taskOwner) { TaskWindow() }.also { taskView = it }
+            positionTask(ui)
+            taskOwner.resume()
+            taskAdded = runCatching { windowManager.addView(view, taskParams) }.isSuccess
+        } else if (ui != null) {
+            positionTask(ui)
+        } else {
+            removeTask()
+        }
+        // The bar stands in for the bubble; the hand-back card shows with it.
+        val suppress = ui != null && ui.handBack == null
+        if (suppress != bubbleSuppressed) {
+            bubbleSuppressed = suppress
+            applySuppression()
+        }
+        syncCard()
+    }
+
+    private fun removeTask() {
+        if (taskAdded) {
+            taskView?.let { runCatching { windowManager.removeViewImmediate(it) } }
+            taskOwner.pause()
+            taskAdded = false
+        }
+        if (bubbleSuppressed) {
+            bubbleSuppressed = false
+            applySuppression()
+        }
+    }
+
+    private fun applySuppression() {
+        val view = bubbleView ?: return
+        view.visibility = if (bubbleSuppressed) View.INVISIBLE else View.VISIBLE
+        bubbleParams.flags = if (bubbleSuppressed) {
+            bubbleParams.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        } else {
+            bubbleParams.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+        }
+        if (bubbleAdded) runCatching { windowManager.updateViewLayout(view, bubbleParams) }
+    }
+
+    /** Bar: 16 dp from the sides, 24 dp from the bottom. Hand-back card: 16 dp from the right, 116 dp from the bottom. */
+    private fun positionTask(ui: ScreenTaskUi) {
+        val b = screenBounds()
+        val pad = dp(CARD_SHADOW_PAD.value.roundToInt())
+        val margin = dp(16)
+        val maxW = if (ui.handBack != null) CARD_MAX_WIDTH_DP else TASK_BAR_MAX_WIDTH_DP
+        taskParams.width = min(b.width() - 2 * margin, dp(maxW)) + 2 * pad
+        taskParams.x = margin - pad
+        taskParams.y = dp(if (ui.handBack != null) 116 else 24) - pad
+        if (taskAdded) runCatching { windowManager.updateViewLayout(taskView, taskParams) }
+    }
+
+    @Composable
+    private fun TaskWindow() {
+        val task by taskFlow.collectAsState()
+        val ui = task ?: return
+        Box(Modifier.padding(CARD_SHADOW_PAD)) {
+            val reason = ui.handBack
+            if (reason != null) {
+                HandBackView(reason, onStop = ::stopTask, onContinue = { answerHandBack(true) }, modifier = Modifier.fillMaxWidth())
+            } else {
+                TaskBarView(ui, onStop = ::stopTask, modifier = Modifier.fillMaxWidth())
             }
         }
     }
+
+    /** Stop and Stop task: end a hand-back wait, then cancel the turn the way the bubble's Stop does. */
+    private fun stopTask() {
+        answerHandBack(false)
+        bubbleProvider().stop()
+    }
+
+    // ---- Position and drag ----
 
     private fun screenBounds(): Rect = windowManager.currentWindowMetrics.bounds
 
     private fun resetPosition() {
         val bounds = screenBounds()
-        val idleSize = dp(56)
-        val margin = dp(8)
-        centerX = bounds.width() - margin - idleSize / 2
-        centerY = (bounds.height() * 0.62f).roundToInt() + idleSize / 2
-        bubbleParams.x = (centerX - idleSize / 2).coerceAtLeast(0)
-        bubbleParams.y = (centerY - idleSize / 2).coerceAtLeast(0)
+        val half = dp(BUBBLE_SIZE.value.roundToInt()) / 2
+        val window = 2 * half + 2 * dp(BUBBLE_SHADOW_PAD.value.roundToInt())
+        if (USE_PROPOSED_DEFAULT_SPOT) {
+            centerX = bounds.width() - dp(20) - half
+            centerY = bounds.height() - dp(32) - half
+        } else {
+            centerX = bounds.width() - dp(8) - half
+            centerY = (bounds.height() * 0.62f).roundToInt() + half
+        }
+        bubbleParams.x = (centerX - window / 2).coerceAtLeast(0)
+        bubbleParams.y = (centerY - window / 2).coerceAtLeast(0)
         positioned = true
     }
 
@@ -312,6 +555,7 @@ class BubbleOverlay(
             windowManager.updateViewLayout(bubbleView, bubbleParams)
         } catch (_: IllegalArgumentException) {
         }
+        if (cardAdded) positionCard()
     }
 
     private fun onDrag(dx: Float, dy: Float) {
@@ -413,351 +657,43 @@ class BubbleOverlay(
 @Composable
 private fun BubbleContent(
     look: BubbleLook,
-    inputLevel: StateFlow<Float>,
     outputLevel: StateFlow<Float>,
     onTap: () -> Unit,
+    onStop: () -> Unit,
     onDrag: (Float, Float) -> Unit,
     onDragEnd: () -> Unit,
     onClose: () -> Unit,
-    onApprove: () -> Unit,
-    onCancel: () -> Unit,
 ) {
-    if (look == BubbleLook.Approval) {
-        ApprovalCapsule(
-            onApprove = onApprove,
-            onCancel = onCancel,
-        )
-        return
-    }
-
     val description = when (look) {
-        BubbleLook.Idle -> "NovaAgent voice assistant"
+        BubbleLook.Idle, BubbleLook.Done, BubbleLook.Failed -> "NovaAgent voice bubble"
         BubbleLook.Listening -> "Listening, tap to stop"
-        BubbleLook.Working -> "Working, tap to stop"
-        BubbleLook.Speaking -> "NovaAgent speaking, tap to interrupt"
-        BubbleLook.Done -> "Done"
-        BubbleLook.Failed -> "Could not complete"
-        BubbleLook.Approval -> "Confirm action"
+        BubbleLook.Working -> "Working"
+        BubbleLook.Speaking -> "Speaking, tap to stop"
+        BubbleLook.Approval -> "NovaAgent is listening"
     }
-
-    Box(
-        Modifier
-            .semantics {
-                contentDescription = description
-                role = Role.Button
-                onClick {
-                    onTap()
-                    true
-                }
-                // Screen reader users can't drag to the ✕.
-                customActions = listOf(CustomAccessibilityAction("Close bubble") { onClose(); true })
-            }
-            .bubbleGestures(onTap = onTap, onDrag = onDrag, onDragEnd = onDragEnd),
-        contentAlignment = Alignment.Center,
-    ) {
-        when (look) {
-            BubbleLook.Idle -> IdleBubble()
-            BubbleLook.Listening -> ListeningBubble(inputLevel)
-            BubbleLook.Working -> WorkingBubble()
-            BubbleLook.Speaking -> SpeakingBubble(outputLevel)
-            BubbleLook.Done -> DoneBubble()
-            BubbleLook.Failed -> FailedBubble()
-            BubbleLook.Approval -> Unit
-        }
-    }
-}
-
-@Composable
-private fun IdleBubble() {
-    Box(
-        Modifier
-            .size(56.dp)
-            .shadow(6.dp, CircleShape)
-            .clip(CircleShape)
-            .background(NovaColors.surfaceContainer)
-            .padding(6.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Image(
-            painter = painterResource(R.drawable.nova_logo),
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize().clip(CircleShape),
-        )
-    }
-}
-
-private val LISTENING_WEIGHTS = floatArrayOf(0.42f, 0.72f, 1.0f, 0.72f, 0.42f)
-
-@Composable
-private fun ListeningBubble(levelFlow: StateFlow<Float>) {
-    val normAnim = remember { Animatable(0.18f) }
-    LaunchedEffect(levelFlow) {
-        levelFlow.collectLatest { level ->
-            normAnim.animateTo((level * 5f).coerceIn(0.18f, 1f), tween(durationMillis = 80))
-        }
-    }
-    Box(
-        Modifier
-            .size(88.dp)
-            .clip(CircleShape)
-            .background(NovaColors.accent.copy(alpha = 0.25f)),
-        contentAlignment = Alignment.Center,
-    ) {
-        Box(
-            Modifier
-                .size(72.dp)
-                .shadow(8.dp, CircleShape)
-                .clip(CircleShape)
-                .background(NovaColors.primary),
-            contentAlignment = Alignment.Center,
-        ) {
-            val norm = normAnim.value
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                for (w in LISTENING_WEIGHTS) {
-                    val barH = (10f + 22f * norm * w).dp
-                    Box(
-                        Modifier
-                            .width(4.dp)
-                            .height(barH)
-                            .clip(CircleShape)
-                            .background(NovaColors.onPrimary),
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun WorkingBubble() {
-    val transition = rememberInfiniteTransition(label = "bubble-working")
-    val angle by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(tween(durationMillis = 900, easing = LinearEasing)),
-        label = "bubble-spin",
-    )
-    Box(
-        Modifier
-            .size(64.dp)
-            .shadow(8.dp, CircleShape)
-            .clip(CircleShape)
-            .background(NovaColors.surfaceContainer),
-        contentAlignment = Alignment.Center,
-    ) {
-        Canvas(Modifier.fillMaxSize()) {
-            val stroke = 3.dp.toPx()
-            val inset = stroke / 2f + 1.5.dp.toPx()
-            val arcSize = Size(size.width - inset * 2, size.height - inset * 2)
-            drawArc(
-                color = NovaColors.surfaceContainerHigh,
-                startAngle = 0f,
-                sweepAngle = 360f,
-                useCenter = false,
-                topLeft = Offset(inset, inset),
-                size = arcSize,
-                style = Stroke(width = stroke),
-            )
-            rotate(angle) {
-                drawArc(
-                    color = NovaColors.accent,
-                    startAngle = -90f,
-                    sweepAngle = 260f,
-                    useCenter = false,
-                    topLeft = Offset(inset, inset),
-                    size = arcSize,
-                    style = Stroke(width = stroke, cap = StrokeCap.Round),
-                )
-            }
-        }
-        Icon(
-            GlassIcons.Stop,
-            contentDescription = null,
-            tint = NovaColors.onPrimary,
-            modifier = Modifier.size(22.dp),
-        )
-    }
-}
-
-@Composable
-private fun SpeakingBubble(outputLevelFlow: StateFlow<Float>) {
-    val levelAnim = remember { Animatable(0.35f) }
-    LaunchedEffect(outputLevelFlow) {
-        outputLevelFlow.collectLatest { level ->
-            levelAnim.animateTo((0.35f + level * 2.5f).coerceIn(0.35f, 1f), tween(durationMillis = 90))
-        }
-    }
-    val transition = rememberInfiniteTransition(label = "bubble-speaking")
-    val phase by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2f * PI).toFloat(),
-        animationSpec = infiniteRepeatable(tween(durationMillis = 1200, easing = LinearEasing), RepeatMode.Restart),
-        label = "bubble-wave-phase",
-    )
-    Box(
-        Modifier
-            .size(96.dp)
-            .clip(CircleShape)
-            .border(1.dp, NovaColors.accent.copy(alpha = 0.30f), CircleShape),
-        contentAlignment = Alignment.Center,
-    ) {
-        Box(
-            Modifier
-                .size(84.dp)
-                .clip(CircleShape)
-                .border(1.dp, NovaColors.accent.copy(alpha = 0.65f), CircleShape),
-            contentAlignment = Alignment.Center,
-        ) {
-            Box(
-                Modifier
-                    .size(72.dp)
-                    .shadow(8.dp, CircleShape)
-                    .clip(CircleShape)
-                    .background(NovaColors.surfaceContainer),
-                contentAlignment = Alignment.Center,
-            ) {
-                Canvas(Modifier.size(width = 36.dp, height = 24.dp)) {
-                    val midY = size.height / 2f
-                    val amp = (size.height * 0.38f) * levelAnim.value
-                    val path = Path()
-                    val steps = 24
-                    for (i in 0..steps) {
-                        val t = i.toFloat() / steps
-                        val envelope = sin(t * PI).toFloat()
-                        val y = midY + sin(t * 3f * PI.toFloat() - phase) * amp * envelope
-                        val x = t * size.width
-                        if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+    val level by outputLevel.collectAsState()
+    Box(Modifier.padding(BUBBLE_SHADOW_PAD)) {
+        BubbleButton(
+            look = look,
+            outputLevel = if (look == BubbleLook.Speaking) level else 0f,
+            modifier = Modifier
+                .semantics {
+                    contentDescription = description
+                    if (look != BubbleLook.Approval) {
+                        role = Role.Button
+                        onClick {
+                            onTap()
+                            true
+                        }
                     }
-                    drawPath(
-                        path = path,
-                        color = NovaColors.accent,
-                        style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                    // Screen reader users can't drag to the ✕.
+                    customActions = listOfNotNull(
+                        CustomAccessibilityAction("Stop") { onStop(); true }.takeIf { look == BubbleLook.Working },
+                        CustomAccessibilityAction("Close bubble") { onClose(); true },
                     )
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun DoneBubble() {
-    Box(
-        Modifier
-            .size(64.dp)
-            .shadow(6.dp, CircleShape)
-            .clip(CircleShape)
-            .background(NovaColors.surfaceContainer),
-        contentAlignment = Alignment.Center,
-    ) {
-        Canvas(Modifier.fillMaxSize()) {
-            val stroke = 3.dp.toPx()
-            val inset = stroke / 2f + 1.5.dp.toPx()
-            drawArc(
-                color = NovaColors.accent,
-                startAngle = 0f,
-                sweepAngle = 360f,
-                useCenter = false,
-                topLeft = Offset(inset, inset),
-                size = Size(size.width - inset * 2, size.height - inset * 2),
-                style = Stroke(width = stroke),
-            )
-        }
-        Icon(
-            GlassIcons.Check,
-            contentDescription = null,
-            tint = NovaColors.accent,
-            modifier = Modifier.size(26.dp),
+                .bubbleGestures(onTap = onTap, onDrag = onDrag, onDragEnd = onDragEnd),
         )
-    }
-}
-
-@Composable
-private fun FailedBubble() {
-    Box(
-        Modifier
-            .size(64.dp)
-            .shadow(6.dp, CircleShape)
-            .clip(CircleShape)
-            .background(NovaColors.surfaceContainer),
-        contentAlignment = Alignment.Center,
-    ) {
-        Canvas(Modifier.fillMaxSize()) {
-            val stroke = 3.dp.toPx()
-            val inset = stroke / 2f + 1.5.dp.toPx()
-            drawArc(
-                color = NovaColors.outline,
-                startAngle = 0f,
-                sweepAngle = 360f,
-                useCenter = false,
-                topLeft = Offset(inset, inset),
-                size = Size(size.width - inset * 2, size.height - inset * 2),
-                style = Stroke(
-                    width = stroke,
-                    cap = StrokeCap.Round,
-                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(12.dp.toPx(), 7.dp.toPx()), 0f),
-                ),
-            )
-        }
-        Icon(
-            GlassIcons.QuestionMark,
-            contentDescription = null,
-            tint = NovaColors.onPrimary,
-            modifier = Modifier.size(26.dp),
-        )
-    }
-}
-
-@Composable
-private fun ApprovalCapsule(
-    onApprove: () -> Unit,
-    onCancel: () -> Unit,
-) {
-    Column(
-        Modifier
-            .shadow(8.dp, RoundedCornerShape(50))
-            .clip(RoundedCornerShape(50))
-            .background(NovaColors.surfaceContainer)
-            .padding(8.dp)
-            .semantics { contentDescription = "Confirm action" },
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Box(
-            Modifier
-                .size(56.dp)
-                .clip(CircleShape)
-                .background(NovaColors.primary)
-                .clickable(role = Role.Button, onClick = onApprove)
-                .semantics { contentDescription = "Approve" },
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                GlassIcons.Check,
-                contentDescription = null,
-                tint = NovaColors.onPrimary,
-                modifier = Modifier.size(26.dp),
-            )
-        }
-        Box(
-            Modifier
-                .size(56.dp)
-                .clip(CircleShape)
-                .background(NovaColors.surfaceContainerHigh)
-                .clickable(role = Role.Button, onClick = onCancel)
-                .semantics { contentDescription = "Cancel" },
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                GlassIcons.Close,
-                contentDescription = null,
-                tint = NovaColors.onPrimary,
-                modifier = Modifier.size(26.dp),
-            )
-        }
     }
 }
 
@@ -807,7 +743,7 @@ private fun Modifier.bubbleGestures(
     }
 }
 
-private const val CLOSE_WINDOW_DP = 80
+private const val CLOSE_WINDOW_DP = 112
 private const val CLOSE_FROM_BOTTOM_DP = 140
 private const val CLOSE_REACH_DP = 72
 
@@ -815,18 +751,22 @@ private const val CLOSE_REACH_DP = 72
 @Composable
 private fun CloseTarget(over: StateFlow<Boolean>) {
     val isOver by over.collectAsState()
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Box(
-            Modifier
-                .size(if (isOver) 72.dp else 56.dp)
-                .shadow(8.dp, CircleShape)
-                .clip(CircleShape)
-                .background(if (isOver) CLOSE_RED else NovaColors.surfaceContainerHigh),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(GlassIcons.Close, contentDescription = null, tint = NovaColors.onPrimary, modifier = Modifier.size(28.dp))
-        }
-    }
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CloseTargetView(isOver) }
 }
 
-private val CLOSE_RED = androidx.compose.ui.graphics.Color(0xFFD93025)
+/** The confirm-card scrim, `rgba(15,23,42,0.18)`. */
+private val SCRIM_ARGB = android.graphics.Color.argb(46, 15, 23, 42)
+
+/**
+ * Where the bubble first appears. Today: 8 dp from the right edge, its top at 62% of the height. BUBBLE.md proposes
+ * 20 dp from the right and 32 dp from the bottom.
+ * TODO(owner): approve the new spot, then set this to true.
+ */
+const val USE_PROPOSED_DEFAULT_SPOT = false
+
+/**
+ * BUBBLE.md proposes an ink "Tap to talk" tip left of the idle bubble, the first time it shows in a process, hidden
+ * after the first tap or 5 s. Not built: the bubble shows no tip today.
+ * TODO(owner): approve the tip, then build it (BUBBLE.md, "Tap to talk" tip) and set this to true.
+ */
+const val SHOW_TAP_TO_TALK_TIP = false
