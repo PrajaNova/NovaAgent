@@ -376,6 +376,15 @@ class FakeHost extends NovaHost {
   /// Replaces the open chat's items (for previews of one state).
   void showChat(String id) => _openChat(id);
 
+  /// Renames an example chat in memory (for previews whose board uses a
+  /// different title).
+  void setChatTitle(String id, String title) {
+    for (var i = 0; i < _chats.length; i++) {
+      if (_chats[i]['id'] == id) _chats[i] = {..._chats[i], 'title': title};
+    }
+    _set('chat.list', List.of(_chats));
+  }
+
   /// Sets an attachment on the composer (FileAttached preview).
   void attachExample() {
     _chat = {

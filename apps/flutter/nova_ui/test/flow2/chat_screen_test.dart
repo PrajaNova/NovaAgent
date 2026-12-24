@@ -155,9 +155,9 @@ void main() {
   testWidgets('model sheet: Get downloads; a ready model sets the brain', (tester) async {
     final h = await _open(tester, 'ModelPicker');
     expect(find.text('Model for this chat'), findsOneWidget);
-    await tester.tap(find.bySemanticsLabel('Get Qwen3.5 4B'));
+    await tester.tap(find.bySemanticsLabel('Get Qwen3.5 2B'));
     await tester.pump();
-    expect(_args(h, 'models.download').single, {'id': 'qwen3_5_4b'});
+    expect(_args(h, 'models.download').single, {'id': 'qwen3_5_2b'});
     await tester.tap(find.text('LFM3 1.7B'));
     await tester.pump(const Duration(milliseconds: 400));
     expect(_args(h, 'chat.setBrain').single, {'brain': 'phone'});

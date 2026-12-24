@@ -69,6 +69,7 @@ abstract final class NovaIcons {
     'M14.536 21.686a.5.5 0 0 0 .937-.024l6.5-19a.496.496 0 0 0-.635-.635l-19 6.5a.5.5 0 0 0-.024.937l7.93 3.18a2 2 0 0 1 1.112 1.11z',
     'm21.854 2.147-10.94 10.939',
   ]);
+  static final arrowUp = NovaIconData('arrowUp', const ['M12 19V5', 'm5 12 7-7 7 7'], stroke: 2);
   static final stop = NovaIconData('stop', [_rect(5, 5, 14, 14, 3)], filled: true);
   static final check = NovaIconData('check', const ['M20 6 9 17l-5-5']);
   static final close = NovaIconData('close', const ['M18 6 6 18', 'M6 6l12 12']);
@@ -82,6 +83,10 @@ abstract final class NovaIcons {
     'M14 17H5',
     _circle(17, 17, 3),
     _circle(7, 7, 3),
+  ]);
+  static final gear = NovaIconData('gear', const [
+    'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z',
+    'M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 0 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 0 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 0 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 0 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z',
   ]);
   static final memory = NovaIconData('memory', const [
     'M12 5a3 3 0 1 0-5.9.8A4 4 0 0 0 4 12a4 4 0 0 0 2 6.5A3 3 0 0 0 12 19z',
@@ -159,6 +164,9 @@ abstract final class NovaIcons {
     'M12 7v14',
     'M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z',
   ]);
+  static final star = NovaIconData('star', const [
+    'm12 3 2.6 5.6L20 9.3l-4 4.2 1 5.9-5-2.8-5 2.8 1-5.9-4-4.2 5.4-.7z',
+  ]);
   static final more = NovaIconData('more',
       [_circle(12, 5, 1), _circle(12, 12, 1), _circle(12, 19, 1)]);
 
@@ -195,10 +203,10 @@ abstract final class NovaIcons {
 
   /// Every icon, for the gallery.
   static List<NovaIconData> get all => [
-        menu, plus, tools, mic, micOff, talk, send, stop, check, close, //
-        chevronRight, chevronLeft, chevronDown, back, search, settings,
+        menu, plus, tools, mic, micOff, talk, send, arrowUp, stop, check, close, //
+        chevronRight, chevronLeft, chevronDown, back, search, settings, gear,
         memory, calendar, activity, file, image, camera, trash, copy, share,
-        download, model, lock, shield, eye, phone, bell, globe, skills, more,
+        download, model, lock, shield, eye, phone, bell, globe, skills, star, more,
         edit, info, warning, clock, link, speaker, retry, person, cloud,
         message,
       ];

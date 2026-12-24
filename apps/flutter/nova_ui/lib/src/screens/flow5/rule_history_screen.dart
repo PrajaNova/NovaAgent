@@ -311,6 +311,7 @@ class _RuleHistoryScreenState extends State<RuleHistoryScreen> {
                   _RunRow(
                     run: shown[i],
                     time: runTime(shown[i], now),
+                    sends: ruleSends(rule.action, rule.deliver),
                     last: i == shown.length - 1,
                     sending: _sending.contains(shown[i].atMs),
                     onCopy: () => _copy(shown[i]),
@@ -367,17 +368,25 @@ class _TabChip extends StatelessWidget {
 }
 
 class _RunRow extends StatelessWidget {
-  const _RunRow({required this.run, required this.time, required this.last, required this.sending, required this.onCopy, required this.onSend});
+  const _RunRow({
+    required this.run,
+    required this.time,
+    required this.sends,
+    required this.last,
+    required this.sending,
+    required this.onCopy,
+    required this.onSend,
+  });
   final RuleRun run;
   final String time;
-  final bool last, sending;
+  final bool sends, last, sending;
   final VoidCallback onCopy, onSend;
 
   @override
   Widget build(BuildContext context) {
     final tag = switch (run.status) {
       'Waiting' => const NovaTag.waiting(),
-      'Failed' => const NovaTag('Failed', kind: NovaTagKind.stopped),
+      'Failed' => NovaTag(sends || run.canSend || run.label == 'Not sent' ? 'Not sent' : 'Failed', kind: NovaTagKind.stopped),
       _ => NovaTag.done(label: run.label == 'Sent' ? 'Sent' : 'Done'),
     };
     return Container(
