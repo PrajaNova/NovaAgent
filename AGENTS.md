@@ -123,11 +123,11 @@ Run Rust and `pnpm` commands from the repo root, which is the Cargo workspace ro
 - **Multi-part requests** (2026-12-20) run in the normal turn loop; each tool call asks or runs by `nova-policy` as usual.
 
 **Asking first**
-- **Always ask first** before sending a message (except WhatsApp send and reply, for now), deleting a note, switching a system toggle, opening directions or acting in another app.
+- **Always ask first** before sending a message (WhatsApp included), deleting a note, switching a system toggle, opening directions or acting in another app.
   - Once a turn has read files, notes, notifications, the screen, the calendar or the web, every later action in it asks first too.
   - The list is `TOOL_TABLE` in `packages/nova-policy/src/lib.rs`.
   - An action the user saved with ✓✓ always allow skips the question, but only in a turn that has not read any of those.
-- **WhatsApp send and reply run without asking, for now** (2026-12-22): in every build they skip the confirm card, also in a tainted turn. Every other send still asks.
+- **Every send asks first, WhatsApp included** (2026-12-25): this replaces the 2026-12-22 WhatsApp exception. Reading and summarizing (notifications, WhatsApp, files, notes) never ask; sending and deleting always do. ✓✓ for WhatsApp saves the contact. A turn goes on after a read result is shown, so "read my notifications and reply to Rahul" runs both steps, and the reply asks.
 - **Confirm cards** (2026-12-20), in chat and bubble alike: ✓✓ always allow, ✓ allow once, ✗ no.
   - A spoken yes or no counts the same as a tap.
   - ✓✓ saves the tool and its target (message to Mom; a screen tap by app and button). The always-allow list lives in `nova-policy`.
