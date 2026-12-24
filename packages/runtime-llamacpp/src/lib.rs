@@ -4,7 +4,6 @@ use std::time::Instant;
 use nova_ports::{GenOptions, LoadOptions, ModelRuntime, RuntimeInfo, TokenSink};
 use nova_types::{GenStats, LlmError, LlmRequest};
 
-mod arch;
 mod backend;
 #[cfg(feature = "native")]
 mod chat;
@@ -299,11 +298,9 @@ impl ModelRuntime for LlamaRuntime {
     fn load(&self, path: &str, opts: LoadOptions) -> Result<(), LlmError> {
         let mut backend = self.backend.lock().unwrap_or_else(|e| e.into_inner());
         let start = Instant::now();
-        let gpu_unsafe = arch::gpu_unsafe(path);
-        if gpu_unsafe {
-            log::info("load: model uses GATED_DELTA_NET; running on CPU (broken OpenCL kernel)");
-        }
-        let try_gpu = !opts.cpu_only && !gpu_unsafe && backend.gpu_available();
+        // CPU or GPU is the user's choice (the per-model setting): no model or GPU is forced to the
+        // CPU here (owner, 2026-12-24). The app warns that some phones' GPUs give worse answers.
+        let try_gpu = !opts.cpu_only && backend.gpu_available();
         let res = if try_gpu {
             backend
                 .load(path, &opts, true)
