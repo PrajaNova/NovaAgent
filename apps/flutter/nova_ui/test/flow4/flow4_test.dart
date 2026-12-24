@@ -202,7 +202,9 @@ void main() {
     await tester.tap(find.text('Goodnight text to Mom'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
-    expect(find.text('Goodnight text to Mom'), findsNothing);
+    expect(find.text('Set a timer'), findsNothing);
+    expect(find.text('Goodnight text to Mom'), findsOneWidget);
+    expect(find.text('Total runs'), findsOneWidget);
   });
 
   testWidgets('Activity pages with before', (tester) async {

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/widgets.dart';
 import 'package:material_ui/material_ui.dart' show Material, MaterialType;
@@ -150,7 +151,24 @@ class NovaSheetSurface extends StatelessWidget {
               child: content,
             ),
           )
-        : Glass(radius: radius, padding: padding, child: content);
+        : CustomPaint(
+            painter: OuterShadowPainter(radius, NovaShadows.float),
+            child: ClipRRect(
+              borderRadius: radius,
+              child: BackdropFilter(
+                filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
+                child: Container(
+                  padding: padding,
+                  decoration: BoxDecoration(
+                    color: const Color.fromRGBO(255, 255, 255, 0.92),
+                    borderRadius: radius,
+                    border: Border.all(color: NovaColors.liteEdge),
+                  ),
+                  child: content,
+                ),
+              ),
+            ),
+          );
     final framed = Semantics(
       scopesRoute: true,
       namesRoute: true,
