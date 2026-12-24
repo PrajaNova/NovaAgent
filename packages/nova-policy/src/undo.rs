@@ -92,7 +92,10 @@ mod tests {
         assert_eq!(u.call, call("flashlight", &[("state", "off")]));
         let u = undo_for(&call("toggle", &[("setting", "wifi"), ("on", "false")])).unwrap();
         assert_eq!(u.label, "Undo Wi-Fi");
-        assert_eq!(u.call, call("toggle", &[("setting", "wifi"), ("on", "true")]));
+        assert_eq!(
+            u.call,
+            call("toggle", &[("setting", "wifi"), ("on", "true")])
+        );
     }
 
     #[test]
