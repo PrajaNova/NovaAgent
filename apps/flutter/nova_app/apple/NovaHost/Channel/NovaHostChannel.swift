@@ -225,7 +225,7 @@ extension Dictionary where Key == String, Value == Any {
     /// A number, or a string holding one (Dart sends turn ids as strings).
     func int64OrNil(_ key: String) -> Int64? {
         if let n = self[key] as? NSNumber { return n.int64Value }
-        if let s = self[key] as? String { return Int64(s) }
+        if let s = self[key] as? String { return Int64(s.trimmingCharacters(in: .whitespacesAndNewlines)) }
         return nil
     }
 
