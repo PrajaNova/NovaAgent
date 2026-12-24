@@ -452,6 +452,87 @@ class FakeHost extends NovaHost {
         'frontLabel': 'A booking app',
         'task': task,
       });
+
+  /// Sets `voice.levels` (0..1), for the voice bars in previews.
+  void setVoiceLevels(double input, double output) => _set('voice.levels', {'in': input, 'out': output});
+
+  /// Merges [changes] into `perm.status` (e.g. `{'microphone': false}`).
+  void setPerm(JsonMap changes) {
+    _perm = {..._perm, ...changes};
+    _set('perm.status', _perm);
+  }
+
+  /// Opens one of the voice examples (flow 3) as the current chat without
+  /// listing it in Recent: "talk" (Talk speaking), "working", "approval" and
+  /// "result" (the bubble boards).
+  void showVoiceExample(String which) {
+    final h = _now;
+    final id = 'v-$which';
+    final JsonMap card = switch (which) {
+      'talk' => {
+          'type': 'stream',
+          'input': 'Turn on the torch and remind me to call Sam at 8',
+          'text': 'Torch is on. I set a reminder for 8 pm to call Sam.',
+          'running': false,
+          'steps': [
+            {'label': 'Torch on', 'state': 'done'},
+            {'label': 'Reminder · 20:00', 'state': 'done'},
+          ],
+        },
+      'working' => {
+          'type': 'stream',
+          'input': 'turn on the torch and set a timer for 5 minutes',
+          'text': '',
+          'running': true,
+          'steps': [
+            {'label': 'Torch on', 'state': 'done'},
+            {'label': 'Setting a 5 minute timer', 'state': 'running'},
+          ],
+        },
+      'approval' => {
+          'type': 'stream',
+          'input': 'post that comment',
+          'text': '',
+          'running': true,
+          'toolCard': {
+            'type': 'confirm',
+            'id': 'stream-confirm:tv:0',
+            'title': 'Tap Post in this app?',
+            'lines': ['Posting is public, so I check first.'],
+            'verb': 'Post',
+            'target': 'Post',
+            'alwaysLabel': 'Always allow Post in this app',
+            'danger': false,
+            'voiceConfirmable': true,
+            'shownAtMs': h,
+          },
+          'toolCardShownAtMs': h,
+        },
+      _ => {
+          'type': 'stream',
+          'input': 'turn on the torch and set a timer for 5 minutes',
+          'text': 'Torch is on and your 5 minute timer is running.',
+          'running': false,
+          'steps': [
+            {'label': 'Torch on', 'state': 'done'},
+            {'label': 'Timer · 05:00', 'state': 'done'},
+          ],
+          // Not in SPEC yet: an undo for the turn's last action (chat.undo).
+          'undo': {'label': 'Undo torch'},
+        },
+    };
+    _chatItems[id] = [_user('tv', str(card, 'input')), _agent('tv', card)];
+    final pending = card['toolCard'] != null;
+    _chat = {
+      'chatId': id,
+      'chatBrain': 'phone',
+      'actionableTurnId': pending ? 'tv' : null,
+      'toolCardPending': pending,
+      'query': '',
+      'items': _keyed(_chatItems[id]!),
+    };
+    _set('chat.state', _chat);
+  }
   void setMemories(List<JsonMap> list) {
     _memories = list;
     _set('memory.list', _memories);
@@ -621,6 +702,17 @@ class FakeHost extends NovaHost {
       case 'voice.endTalkMode':
       case 'voice.stop':
         _set('voice.state', {'phase': 'Idle', 'partial': '', 'talkMode': false});
+        return null;
+      case 'voice.bargeIn':
+        _set('voice.state', {'phase': 'Listening', 'partial': '', 'talkMode': asMap(_get('voice.state'))['talkMode'] == true});
+        return null;
+      case 'voice.setMuted':
+        // Not in SPEC yet: mute the microphone in talk mode ({muted}).
+        _set('voice.state', {...asMap(_get('voice.state')), 'muted': args['muted'] == true});
+        return null;
+      case 'chat.undo':
+        // Not in SPEC yet: undo the turn's last action ({turnId}).
+        _updateAgent(str(args, 'turnId'), (c) => {...c, 'undo': null, 'text': 'Undone.'});
         return null;
       case 'voice.voices':
         return {'count': 10};
