@@ -66,7 +66,7 @@ class ModelsPage extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       Semantics(header: true, child: Text(title, style: NovaText.headline)),
-                      const SizedBox(height: 6),
+                      const SizedBox(height: 18),
                       Text(subtitle, style: NovaText.label.weight(400).copyWith(color: NovaColors.muted)),
                       for (final c in children) ...[const SizedBox(height: 12), c],
                     ],
