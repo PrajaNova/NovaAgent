@@ -337,3 +337,70 @@ final class ModelsBridge: HostBridge {
         ]
     }
 }
+
+/// `rules.*` over `RulesScheduler` (Rust `TasksStore` + `Core.ruleFromArgs` + `TurnBrain.runTurn`).
+@MainActor
+final class RulesBridge: HostBridge {
+    private let engine: NovaEngine
+
+    init(engine: NovaEngine) { self.engine = engine }
+
+    var methods: [String: HostMethod] {
+        let e = engine
+        let r = e.rules!
+        return [
+            "rules.get": sync { a in
+                guard let task = r.get(try a.int64("id")) else { return nil }
+                return r.encode(task)
+            },
+            "rules.check": sync { a in r.check(args: a) },
+            "rules.add": sync { a in
+                ["id": try r.add(RulesScheduler.taskFrom(a))]
+            },
+            "rules.update": sync { a in
+                try r.update(RulesScheduler.taskFrom(a), keepNameIfMissing: !a.keys.contains("name"))
+                return nil
+            },
+            "rules.setEnabled": sync { a in
+                try r.setEnabled(try a.int64("id"), enabled: try a.bool("enabled"))
+                return nil
+            },
+            "rules.delete": sync { a in
+                try r.delete(try a.int64("id"))
+                return nil
+            },
+            "rules.runNow": sync { a in
+                r.runNow(try a.int64("id"))
+                return nil
+            },
+            "rules.sendWaiting": sync { a in
+                guard let task = r.get(try a.int64("id")) else {
+                    throw HostError(code: "notFound", message: "That rule is gone")
+                }
+                guard e.core.ruleActionKey(record: task) != nil else {
+                    throw HostError(code: "refused", message: "This rule doesn't send anything")
+                }
+                return unsupported
+            },
+            "rules.suggested": sync { _ in RulesScheduler.suggestedRules },
+        ]
+    }
+
+    var topics: [String: HostTopic] {
+        let e = engine
+        let r = e.rules!
+        return [
+            "rules.list": e.tasksVersion.topic { _ in r.all().map { r.encode($0) } },
+            "rules.runs": { a, emit in
+                let id = a.int64OrNil("id") ?? 0
+                return e.tasksVersion.observe { _ in
+                    guard let task = r.get(id) else {
+                        emit([[String: Any]]())
+                        return
+                    }
+                    emit(RulesScheduler.historyEntries(runs: r.runs(id), task: task, nowMs: nowMs()))
+                }
+            },
+        ]
+    }
+}

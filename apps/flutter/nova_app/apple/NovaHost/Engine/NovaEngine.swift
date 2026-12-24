@@ -1,5 +1,4 @@
 import Foundation
-import UserNotifications
 
 /// Owns the Rust core objects (stores, model slot, turn brain) for the app's whole life: the Apple counterpart of
 /// Android's `AppGraph`. NovaHost's bridges read and drive it; it never touches Flutter.
@@ -20,13 +19,13 @@ final class NovaEngine {
     let models: ModelsController
     let settings: SettingsStore
     private(set) var chat: ChatController!
+    private(set) var rules: RulesScheduler!
 
     /// Bumped when a tool changes memory or tasks, so watchers re-read.
     let memoryVersion = HostSubject(0)
     let tasksVersion = HostSubject(0)
 
     var storeErrors: [String] = []
-    private var scheduledTimers: [Int64: Timer] = [:]
 
     static let backgroundUnloadMs: UInt64 = 2 * 60 * 1_000
     static let traceTextCap: UInt32 = 4_000
@@ -87,12 +86,8 @@ final class NovaEngine {
         slot.setLoadOptions(opts: models.loadOptions(for: models.activeModel))
 
         self.chat = ChatController(engine: self)
-
-        if let existingTasks = try? tasksStore?.all() {
-            for task in existingTasks where task.enabled {
-                armTimer(for: task)
-            }
-        }
+        self.rules = RulesScheduler(engine: self)
+        self.rules.armAll()
     }
 
     func dataChanged(_ kind: MacDataKind) {
@@ -103,7 +98,10 @@ final class NovaEngine {
         }
     }
 
-    func onForeground() { modelSlot.onForeground() }
+    func onForeground() {
+        modelSlot.onForeground()
+        rules.checkDueRules()
+    }
     func onBackground() { modelSlot.onBackground() }
 
     /// The hosted connection when one is saved (URL and model; the key stays in the Keychain).
@@ -114,62 +112,8 @@ final class NovaEngine {
         return FfiHostedConfig(baseUrl: baseUrl, model: model, apiKey: Keychain.get(Keychain.hostedApiKey))
     }
 
-    // MARK: Scheduled tasks (a local notification at the rule's time, as the old Mac app did)
-
     func armTimer(for task: TaskRecord) {
-        scheduledTimers[task.id]?.invalidate()
-        guard let nextDate = Self.nextFireDate(time: task.time, days: task.days, after: Date()) else { return }
-        let interval = max(1, nextDate.timeIntervalSinceNow)
-        let timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: false) { [weak self] _ in
-            Task { @MainActor in
-                guard let self else { return }
-                let trigger = UNTimeIntervalNotificationTrigger(timeInterval: 1, repeats: false)
-                let req = task.request
-                Task.detached {
-                    _ = MacNotifications.scheduleLocal(
-                        identifier: "task-\(task.id)-\(Int(Date().timeIntervalSince1970))",
-                        title: "Scheduled task",
-                        body: req,
-                        trigger: trigger
-                    )
-                }
-                self.armTimer(for: task)
-            }
-        }
-        scheduledTimers[task.id] = timer
-    }
-
-    private static func nextFireDate(time: String, days: String, after now: Date) -> Date? {
-        let parts = time.split(separator: ":").compactMap { Int($0) }
-        guard parts.count == 2 else { return nil }
-        let (hour, minute) = (parts[0], parts[1])
-        let cal = Calendar.current
-        for offset in 0...7 {
-            guard let day = cal.date(byAdding: .day, value: offset, to: now),
-                  let candidate = cal.date(bySettingHour: hour, minute: minute, second: 0, of: day),
-                  candidate > now,
-                  matchesDays(days: days, weekday: cal.component(.weekday, from: candidate))
-            else { continue }
-            return candidate
-        }
-        return nil
-    }
-
-    private static func matchesDays(days: String, weekday: Int) -> Bool {
-        // Calendar weekday: 1=Sun, 2=Mon, ..., 7=Sat
-        switch days.lowercased() {
-        case "daily": return true
-        case "weekdays": return (2...6).contains(weekday)
-        case "weekends": return weekday == 1 || weekday == 7
-        case "sunday": return weekday == 1
-        case "monday": return weekday == 2
-        case "tuesday": return weekday == 3
-        case "wednesday": return weekday == 4
-        case "thursday": return weekday == 5
-        case "friday": return weekday == 6
-        case "saturday": return weekday == 7
-        default: return true
-        }
+        rules.scheduleCreated(task)
     }
 }
 
