@@ -1,6 +1,6 @@
 # Rules for agents working on NovaAgent
 
-NovaAgent is a private AI assistant: the language model, listening and speaking run on the device, and it acts on the phone for the user. The app is one Flutter app, `apps/flutter/nova_app` (UI in `apps/flutter/nova_ui`), whose Android folder holds the native Kotlin host (services, accessibility, voice, the Compose bubble); the Mac app (SwiftUI, `apps/apple/`) runs on the same shared Rust core in `packages/`. What the product is for and who uses it: `PRODUCT.md`.
+NovaAgent is a private AI assistant: the language model, listening and speaking run on the device, and it acts on the phone for the user. The app is one Flutter app, `apps/flutter/nova_app` (UI in `apps/flutter/nova_ui`), for Android, iOS and macOS, on one shared Rust core in `packages/`. Its `android/` folder holds the native Kotlin host (services, accessibility, voice, the Compose bubble); `apple/NovaHost/` holds the Swift host that the macOS and iOS runners share. What the product is for and who uses it: `PRODUCT.md`.
 
 The app was called Draco before. Always write "NovaAgent".
 
@@ -38,13 +38,15 @@ Run Rust and `pnpm` commands from the repo root, which is the Cargo workspace ro
 | Android unit tests | `cd apps/flutter/nova_app/android && ./gradlew :app:testDebugUnitTest` |
 | One Android test class | `./gradlew :app:testDebugUnitTest --tests 'com.prajanova.agent.app.WakeRouterTest'` |
 | Android Rust libraries (arm64) | `scripts/build-core-android.sh` (cargo-ndk into `apps/flutter/nova_app/android/app/src/main/jniLibs`) |
-| Mac app | `scripts/build-mac-app.sh`, then `open apps/apple/build/NovaAgent.app` |
+| Mac app | `scripts/build-mac-app.sh` (`flutter build macos` in `apps/flutter/nova_app`), then `open apps/flutter/nova_app/build/macos/Build/Products/Release/nova_app.app` |
+| iOS app (compile check) | `cd apps/flutter/nova_app && flutter build ios --simulator` (or `--no-codesign` for a device build) |
+| Apple Rust core alone | `scripts/build-core-flutter-apple.sh [macos\|ios\|ios-sim\|all]` (Xcode's "Build Rust core" phase runs it on every build) |
 | End-to-end tests (Appium) | `cd e2e && npm run test:android`. One spec: `npm run test:android -- --spec specs/android/smoke.spec.ts`. Setup is in `e2e/README.md` |
 | Trace dashboard | `python3 apps/nova-dash/server.py` (or `pnpm run dash`) |
 
 **Build environment:**
 - **cargo:** Gradle's `buildRustCoreHost` task calls `cargo`, which isn't on the agent shell's PATH. Prefix Gradle with `PATH="$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin:$PATH"`; `rustup which cargo` shows the path.
-- **cmake:** the APK build also needs `cmake` for llama.cpp. The Android SDK's `cmake/3.22.1/bin` works.
+- **cmake:** the APK and Apple builds also need `cmake` for llama.cpp. The Android SDK's `cmake/3.22.1/bin` works; `scripts/build-core-flutter-apple.sh` finds it there.
 - **Android SDK and Flutter:** `apps/flutter/nova_app/android/local.properties` (git-ignored) holds `sdk.dir` and `flutter.sdk`; `flutter build apk` writes `flutter.sdk`, so run it (or `flutter pub get` in `nova_app`) once before calling Gradle directly.
 
 **CI and releases:**
@@ -70,7 +72,14 @@ Run Rust and `pnpm` commands from the repo root, which is the Cargo workspace ro
 - `voice/`: listening and speaking.
 - `ui/`: the screens, with the theme in `ui/design/NovaDesign.kt`.
 
-**Skills** are Markdown routines in `packages/skills/`. They are copied into the APK's `assets/skills/` at build time and shared with the Mac app.
+**Apple host** (`apps/flutter/nova_app/apple/`, shared by the `macos/` and `ios/` runners):
+- `NovaHost/Channel/`: the `nova/host` channels and the bridges (`app.*`, `chat.*`, `models.*`, `hf.*`), with Android's wire shapes.
+- `NovaHost/Engine/`: the engine (`NovaEngine`: stores, model slot, turn brain), `ChatController` (turns, confirm cards), `ModelsController`, `HfCatalog`, Keychain.
+- `NovaHost/Tools/`: the Mac tools the core calls (notes, files, web, timers, email, ...).
+- `NovaCore/` (git-ignored): the built `libnova_ffi.a` per SDK and the UniFFI Swift bindings, from `scripts/build-core-flutter-apple.sh`. `NovaCore.xcconfig` links them. A new Swift file must be added to both Runner targets in Xcode.
+- Phone-only methods and topics (`perm.*`, `screen.*`, `rules.*`, `voice.*`, bubble, wake word, contacts, attachments) return `{supported:false}`.
+
+**Skills** are Markdown routines in `packages/skills/`. They are copied into the APK's `assets/skills/` and the Apple app bundle's `Resources/skills/` at build time.
 
 ## Code
 - Use `NovaColors`, `NovaType` and `NovaGlow` from `ui/design/NovaDesign.kt` (their values come from `DESIGN.md`), and icons from `GlassIcons`.

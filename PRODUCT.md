@@ -6,7 +6,7 @@
 
 adaptive
 
-One product on mobile and desktop: the Android app (Kotlin/Compose) is built now; the Apple apps (SwiftUI, Mac first in `apps/apple/`) follow on the same shared Rust core. Each follows its own OS conventions.
+One product on mobile and desktop: one Flutter app (`apps/flutter/nova_app`) for Android, macOS and iOS, on the same shared Rust core. Each follows its own OS conventions.
 
 ## Users
 

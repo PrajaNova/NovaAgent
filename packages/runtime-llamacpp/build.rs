@@ -41,7 +41,11 @@ fn main() {
     // aarch64-apple-ios-sim: the simulator SDK and target triple.
     let is_ios_sim = is_ios && env::var("TARGET").unwrap_or_default().ends_with("-sim");
     let ios_min = env::var("IPHONEOS_DEPLOYMENT_TARGET").unwrap_or_else(|_| "15.0".to_string());
-    let ios_sdk = if is_ios_sim { "iphonesimulator" } else { "iphoneos" };
+    let ios_sdk = if is_ios_sim {
+        "iphonesimulator"
+    } else {
+        "iphoneos"
+    };
     let ios_sysroot = if is_ios {
         let out = std::process::Command::new("xcrun")
             .args(["--sdk", ios_sdk, "--show-sdk-path"])
