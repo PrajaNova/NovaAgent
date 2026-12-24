@@ -68,7 +68,9 @@ class _TalkScreenState extends State<TalkScreen> {
 
   /// The microphone may be used: on, or a platform without `perm.*`.
   bool get _micOk => _permFailed || (_perm != null && (!_perm!.supported || _perm!.microphone));
-  bool get _micDenied => !_permFailed && _perm != null && _perm!.supported && !_perm!.microphone;
+  bool get _micDenied =>
+      (!_permFailed && _perm != null && _perm!.supported && !_perm!.microphone) ||
+      _voice?.state.message == 'Microphone permission denied';
 
   void _maybeStart() {
     if (_started || _ended || _voice == null || !_micOk) return;

@@ -112,6 +112,12 @@ final class AppBridge: HostBridge {
                 let maxPx = Int(a.int64OrNil("maxPx") ?? 512)
                 return await Task.detached { Self.thumbnail(path: path, maxPx: maxPx) }.value
             },
+            "perm.openSettings": sync { a in
+                let page = try a.str("page")
+                guard page == "appDetails" else { return unsupported }
+                _ = MicPermission.openSystemSettings()
+                return nil
+            },
         ]
     }
 
@@ -343,7 +349,11 @@ final class ChatBridge: HostBridge {
             "chat.retry": sync { a in chat.retry(turnId: try a.int64("turnId")); return nil },
             "chat.failureAction": sync { a in try chat.failureAction(try a.str("action")); return nil },
             "chat.setBrain": sync { a in chat.setBrain(try a.str("brain")); return nil },
-            "chat.new": sync { _ in chat.newChat(); return nil },
+            "chat.new": sync { _ in
+                e.voiceInstance?.stop()
+                chat.newChat()
+                return nil
+            },
             "chat.open": sync { a in chat.open(try a.str("chatId")); return nil },
             "chat.delete": sync { a in chat.delete(a.strOrNil("chatId")); return nil },
             "chat.search": sync { a in chat.search(a.strOrNil("q") ?? "") },
@@ -505,6 +515,154 @@ final class ModelsBridge: HostBridge {
             "hf.state": hf.state.topic { $0 },
             "hfToken.isSet": hf.tokenIsSet.topic { $0 },
         ]
+    }
+}
+
+/// `voice.*` over `VoiceController` and `VoiceModelManager`. Wake word (`KWS_EN`) and bubble stay Android-only.
+/// Watching topics never starts `VoiceController` or loads native sherpa-onnx models.
+@MainActor
+final class VoiceBridge: HostBridge {
+    private let engine: NovaEngine
+
+    init(engine: NovaEngine) { self.engine = engine }
+
+    var methods: [String: HostMethod] {
+        let e = engine
+        return [
+            "voice.tapMic": sync { _ in
+                let models = e.ensureVoiceModels()
+                if !models.isPackReady { return ["needsSetup": true] }
+                return ["needsSetup": e.ensureVoice().tapMic()]
+            },
+            "voice.startTalkMode": sync { _ in
+                let models = e.ensureVoiceModels()
+                if !models.isPackReady { return ["needsSetup": true] }
+                return ["needsSetup": e.ensureVoice().startTalkMode()]
+            },
+            "voice.endTalkMode": sync { _ in e.voiceInstance?.endTalkMode(); return nil },
+            "voice.holdStart": sync { _ in
+                if e.ensureVoiceModels().isPackReady { e.ensureVoice().holdStart() }
+                return nil
+            },
+            "voice.holdEnd": sync { _ in e.voiceInstance?.holdEnd(); return nil },
+            "voice.bargeIn": sync { _ in e.voiceInstance?.bargeIn(); return nil },
+            "voice.stop": sync { _ in e.voiceInstance?.stop(); return nil },
+            "voice.setMuted": sync { a in e.voiceInstance?.setMuted(try a.bool("muted")); return nil },
+            "voice.clearMessage": sync { _ in e.voiceInstance?.clearMessage(); return nil },
+            "voice.previewVoice": sync { _ in e.ensureVoice().previewVoice(); return nil },
+            "voice.readAloud": sync { a in e.ensureVoice().readAloud(text: try a.str("text")); return nil },
+            "voice.voices": sync { _ in ["count": Int64(SupertonicVoices.count)] },
+            "voice.pack.download": sync { _ in e.ensureVoiceModels().downloadPack(); return nil },
+            "voice.pack.delete": sync { _ in e.ensureVoiceModels().deletePack(); return nil },
+            "voice.model.download": sync { a in
+                let id = try Self.modelId(a)
+                if id == .kwsEn { return unsupported }
+                e.ensureVoiceModels().download(id: id)
+                return nil
+            },
+            "voice.model.cancel": sync { a in
+                let id = try Self.modelId(a)
+                if id == .kwsEn { return unsupported }
+                e.voiceModelsInstance?.cancel(id: id)
+                return nil
+            },
+            "voice.model.delete": sync { a in
+                let id = try Self.modelId(a)
+                if id == .kwsEn { return unsupported }
+                e.ensureVoiceModels().delete(id: id)
+                return nil
+            },
+            "voice.setWakeWord": sync { _ in unsupported },
+        ]
+    }
+
+    var topics: [String: HostTopic] {
+        let e = engine
+        return [
+            "voice.state": { _, emit in
+                var inner: HostCancel?
+                let outer = e.voiceCreated.observe { _ in
+                    inner?.cancel()
+                    if let vc = e.voiceInstance {
+                        inner = vc.stateSubject.observe { emit($0) }
+                    } else {
+                        emit(VoiceController.idleState)
+                    }
+                }
+                return HostCancel {
+                    inner?.cancel()
+                    outer.cancel()
+                }
+            },
+            "voice.levels": { _, emit in
+                var inner: HostCancel?
+                let outer = e.voiceCreated.observe { _ in
+                    inner?.cancel()
+                    if let vc = e.voiceInstance {
+                        inner = vc.levelsSubject.observe { emit($0) }
+                    } else {
+                        emit(["in": 0.0, "out": 0.0])
+                    }
+                }
+                return HostCancel {
+                    inner?.cancel()
+                    outer.cancel()
+                }
+            },
+            "voice.pack": { _, emit in
+                var inner: HostCancel?
+                let outer = e.voiceModelsCreated.observe { _ in
+                    inner?.cancel()
+                    if let m = e.voiceModelsInstance {
+                        inner = m.pack.observe { emit($0.encode()) }
+                    } else {
+                        // Safe read-only check of already-installed pack files without creating downloads.
+                        let dir = e.dataDirectory.appendingPathComponent("voice", isDirectory: true)
+                        let ready = VoiceModelId.pack.filter { VoiceModelManager.isReadyDir(id: $0, dir: dir.appendingPathComponent($0.rawValue.lowercased())) }.count
+                        let state: VoicePackState = ready == VoiceModelId.pack.count ? .ready : (ready > 0 ? .updateAvailable : .missing)
+                        emit(state.encode())
+                    }
+                }
+                return HostCancel {
+                    inner?.cancel()
+                    outer.cancel()
+                }
+            },
+            "voice.model": { a, emit in
+                guard let id = try? Self.modelId(a) else {
+                    emit(unsupported)
+                    return HostCancel {}
+                }
+                if id == .kwsEn {
+                    emit(["id": id.rawValue, "state": "Missing", "supported": false])
+                    return HostCancel {}
+                }
+                let total = VoiceModelSpec.byId[id]?.approxBytes
+                var inner: HostCancel?
+                let outer = e.voiceModelsCreated.observe { _ in
+                    inner?.cancel()
+                    if let m = e.voiceModelsInstance {
+                        inner = m.stateSubject(for: id).observe { emit($0.encode(id: id, knownTotal: total)) }
+                    } else {
+                        let dir = e.dataDirectory.appendingPathComponent("voice/\(id.rawValue.lowercased())", isDirectory: true)
+                        let state: VoiceModelState = VoiceModelManager.isReadyDir(id: id, dir: dir) ? .ready(dir: dir) : .missing
+                        emit(state.encode(id: id, knownTotal: total))
+                    }
+                }
+                return HostCancel {
+                    inner?.cancel()
+                    outer.cancel()
+                }
+            },
+        ]
+    }
+
+    private static func modelId(_ a: HostArgs) throws -> VoiceModelId {
+        let raw = try a.str("id")
+        guard let id = VoiceModelId(rawValue: raw) else {
+            throw HostError.badArgs("Unknown voice model \(raw)")
+        }
+        return id
     }
 }
 

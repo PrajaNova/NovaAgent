@@ -22,10 +22,14 @@ final class NovaEngine {
     let attachmentTurn: AttachmentTurn
     private(set) var chat: ChatController!
     private(set) var rules: RulesScheduler!
+    private(set) var voiceModelsInstance: VoiceModelManager?
+    private(set) var voiceInstance: VoiceController?
 
     /// Bumped when a tool changes memory or tasks, so watchers re-read.
     let memoryVersion = HostSubject(0)
     let tasksVersion = HostSubject(0)
+    let voiceModelsCreated = HostSubject(0)
+    let voiceCreated = HostSubject(0)
 
     var storeErrors: [String] = []
 
@@ -105,11 +109,31 @@ final class NovaEngine {
         }
     }
 
+    func ensureVoiceModels() -> VoiceModelManager {
+        if let existing = voiceModelsInstance { return existing }
+        let manager = VoiceModelManager(dataDirectory: dataDirectory, net: net)
+        voiceModelsInstance = manager
+        voiceModelsCreated.send(voiceModelsCreated.value + 1)
+        return manager
+    }
+
+    func ensureVoice() -> VoiceController {
+        if let existing = voiceInstance { return existing }
+        let controller = VoiceController(engine: self, models: ensureVoiceModels())
+        voiceInstance = controller
+        voiceCreated.send(voiceCreated.value + 1)
+        return controller
+    }
+
     func onForeground() {
         modelSlot.onForeground()
         rules.checkDueRules()
+        voiceInstance?.onForeground()
     }
-    func onBackground() { modelSlot.onBackground() }
+    func onBackground() {
+        modelSlot.onBackground()
+        voiceInstance?.onBackground()
+    }
 
     /// The hosted connection when one is saved (URL and model; the key stays in the Keychain).
     func hostedConfig() -> FfiHostedConfig? {
