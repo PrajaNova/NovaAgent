@@ -80,8 +80,19 @@ class ScreenTask(
     ): String {
         lastOk = false
         val done = ArrayList<String>()
+        _live.value = Live(app = target.label, goal = goal, step = 0, label = "Looking at ${target.label}")
         val result = try {
-            steps(target, goal, done, status, inPlace, allowed, approveTap)
+            steps(target, goal, done, { text ->
+                _live.value = _live.value?.let { it.copy(step = it.step + 1, label = text, waitingForYou = false) }
+                status(text)
+            }, inPlace, allowed, { card, tapApp, button ->
+                _live.value = _live.value?.copy(waitingForYou = true)
+                try {
+                    approveTap(card, tapApp, button)
+                } finally {
+                    _live.value = _live.value?.copy(waitingForYou = false)
+                }
+            })
         } catch (e: LlmError) {
             trace("task error=${e.message}")
             val msg = when (e) {
@@ -92,6 +103,8 @@ class ScreenTask(
                 else -> "The phone brain stopped, so I didn't finish."
             }
             End(msg)
+        } finally {
+            _live.value = null
         }
         lastOk = result.ok
         // NovaAgent is the home screen: Home shows the answer. Someone who left the app themselves isn't pulled back.
@@ -308,7 +321,17 @@ class ScreenTask(
         return last
     }
 
+    /**
+     * The screen task running now, for `screen.state`: the app, the goal, how many steps it has taken, the last thing
+     * it did, and whether it waits for the user's tap on a card in NovaAgent. Null when none runs.
+     * ponytail: global, because only one screen task can drive the screen at a time.
+     */
+    data class Live(val app: String, val goal: String, val step: Int, val label: String, val waitingForYou: Boolean = false)
+
     companion object {
+        private val _live = kotlinx.coroutines.flow.MutableStateFlow<Live?>(null)
+        val live: kotlinx.coroutines.flow.StateFlow<Live?> = _live
+
         const val MAX_STEPS = 15
         const val MAX_STILL = 3
         // ponytail: also ends a task that really needs the same button more than 3 times in a row.

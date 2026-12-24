@@ -2324,6 +2324,59 @@ impl TracesStore {
             live_port,
         }))
     }
+
+    /// The newest [limit] recorded turns, newest first, each with the steps it took (for the Activity list).
+    pub fn recent_turns(&self, limit: u32) -> Result<Vec<TurnSummary>, FfiStoreError> {
+        let traces = self.inner.list(i64::from(limit))?;
+        let mut out = Vec::with_capacity(traces.len());
+        for t in traces {
+            let spans = self.inner.spans(t.id)?;
+            out.push(TurnSummary {
+                turn_id: t.turn_id,
+                source: t.source,
+                input: t.input,
+                status: t.status,
+                started_at_ms: t.started_at_ms,
+                duration_ms: t.duration_ms,
+                steps: turn_steps(&spans),
+            });
+        }
+        Ok(out)
+    }
+}
+
+/// One recorded turn as the Activity list shows it.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct TurnSummary {
+    pub turn_id: i64,
+    /// "brain", "local", "voice", "bubble" or "task".
+    pub source: String,
+    pub input: String,
+    /// "ok", "failed" or "cancelled".
+    pub status: String,
+    pub started_at_ms: i64,
+    pub duration_ms: i64,
+    pub steps: Vec<String>,
+}
+
+/// What a turn did, in order: each tool's (or screen task's) own words; read-only lookups like `search_tools` and
+/// tools that gave no words are left out.
+fn turn_steps(spans: &[nova_store::SpanRecord]) -> Vec<String> {
+    spans
+        .iter()
+        .filter(|s| (s.kind == "tool" || s.kind == "screen") && s.name != "search_tools")
+        .filter_map(|s| {
+            let step = s.step.as_deref()?.trim();
+            if step.is_empty() {
+                return None;
+            }
+            Some(if s.is_error {
+                format!("{step} (failed)")
+            } else {
+                step.to_string()
+            })
+        })
+        .collect()
 }
 
 pub mod compose;
@@ -2388,5 +2441,75 @@ mod allow_list_tests {
         );
         assert_eq!(store.allow_list_remove(saved.key).unwrap(), 1);
         assert!(store.allow_list_list().unwrap().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod turn_summary_tests {
+    use super::*;
+
+    fn span(
+        seq: i64,
+        kind: &str,
+        name: &str,
+        step: Option<&str>,
+        is_error: bool,
+    ) -> nova_store::SpanRecord {
+        nova_store::SpanRecord {
+            seq,
+            kind: kind.to_string(),
+            name: name.to_string(),
+            offset_ms: 0,
+            duration_ms: 0,
+            input: String::new(),
+            output: String::new(),
+            is_error,
+            step: step.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn recent_turns_list_tool_steps_newest_first() {
+        let store = TracesStore::open_in_memory(1000, None).expect("open");
+        let trace = |turn_id: i64, at: i64, source: &str| nova_store::TraceRecord {
+            id: 0,
+            turn_id,
+            source: source.to_string(),
+            model: "m".to_string(),
+            input: format!("in {turn_id}"),
+            output: String::new(),
+            status: "ok".to_string(),
+            error: None,
+            tainted: false,
+            started_at_ms: at,
+            duration_ms: 5,
+        };
+        store
+            .inner
+            .insert(
+                &trace(1, 100, "brain"),
+                &[
+                    span(0, "llm", "gen", None, false),
+                    span(1, "tool", "search_tools", Some("Looked up tools"), false),
+                    span(2, "tool", "flashlight", Some("Torch on"), false),
+                    span(3, "tool", "alarm", Some("Alarm 7:00"), true),
+                    span(4, "screen", "Maps", Some("In Maps: find cafes"), false),
+                    span(5, "tool", "get_time", None, false),
+                ],
+            )
+            .expect("insert");
+        store
+            .inner
+            .insert(&trace(2, 200, "bubble"), &[])
+            .expect("insert");
+        let turns = store.recent_turns(10).expect("recent");
+        assert_eq!(turns.len(), 2);
+        assert_eq!(turns[0].turn_id, 2);
+        assert_eq!(turns[0].source, "bubble");
+        assert!(turns[0].steps.is_empty());
+        assert_eq!(
+            turns[1].steps,
+            vec!["Torch on", "Alarm 7:00 (failed)", "In Maps: find cafes"]
+        );
     }
 }

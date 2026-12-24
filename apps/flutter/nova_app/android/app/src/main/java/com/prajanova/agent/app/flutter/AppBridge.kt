@@ -166,24 +166,17 @@ internal class AppBridge(private val env: HostEnv) : HostBridge {
     }
 
     /**
-     * What ran lately, newest first: each chat's last turn and each rule run. Turn traces aren't readable from Kotlin
-     * (the Rust `TracesStore` only records), so chats stand in for turns.
+     * What ran lately, newest first: each recorded turn (the Rust `TracesStore`, last 7 days / 200 turns) and each
+     * rule run. See [ActivityRows].
      */
     private suspend fun activityList(limit: Int, before: Long?): List<HostMap> {
-        val rows = ArrayList<HostMap>()
-        for (c in AppGraph.chats.chats.first()) {
-            rows += mapOf("atMs" to c.updatedAt, "kind" to "turn", "title" to c.title, "result" to c.brain, "chatId" to c.id)
+        val turns = withContext(Dispatchers.IO) {
+            runCatching { AppGraph.traces.recentTurns(ActivityRows.MAX_TURNS.toUInt()) }.getOrDefault(emptyList())
         }
-        for (t in AppGraph.taskScheduler.tasks.first()) {
-            val title = runCatching { t.describe }.getOrDefault(t.request)
-            for (r in AppGraph.taskScheduler.runs(t.id).first()) {
-                rows += mapOf("atMs" to r.atMs, "kind" to "rule", "title" to title, "result" to r.result, "text" to r.text, "ruleId" to t.id)
-            }
+        val rules = AppGraph.taskScheduler.tasks.first().map { t ->
+            ActivityRows.Rule(t.id, t.name.ifBlank { runCatching { t.describe }.getOrDefault(t.request) }, AppGraph.taskScheduler.runs(t.id).first())
         }
-        return rows
-            .filter { before == null || (it["atMs"] as Long) < before }
-            .sortedByDescending { it["atMs"] as Long }
-            .take(limit.coerceIn(1, 500))
+        return ActivityRows.build(turns, AppGraph.chats.chats.first(), rules, limit, before)
     }
 
     private suspend fun thumbnail(path: String, maxPx: Int): HostMap = withContext(Dispatchers.IO) {

@@ -33,10 +33,12 @@ pub struct SpanRecord {
     pub input: String,
     pub output: String,
     pub is_error: bool,
+    /// A tool's own words for what it did ("Torch on"), for the Activity list (v2).
+    pub step: Option<String>,
 }
 
 const TRACES_SCHEMA: SchemaSpec = SchemaSpec {
-    version: 1,
+    version: 2,
     identity_hash: "9f3a1c7e4b2d8056a1e3c5f7b9d20468",
     tables: &[
         TableSpec {
@@ -80,7 +82,8 @@ const TRACES_SCHEMA: SchemaSpec = SchemaSpec {
                 `duration_ms` INTEGER NOT NULL, \
                 `input` TEXT NOT NULL, \
                 `output` TEXT NOT NULL, \
-                `is_error` INTEGER NOT NULL\
+                `is_error` INTEGER NOT NULL, \
+                `step` TEXT\
             );\
             CREATE INDEX IF NOT EXISTS `idx_spans_trace` ON `spans`(`trace_id`, `seq`);",
             expected_columns: &[
@@ -94,11 +97,23 @@ const TRACES_SCHEMA: SchemaSpec = SchemaSpec {
                 ("input", "TEXT", 1, 0),
                 ("output", "TEXT", 1, 0),
                 ("is_error", "INTEGER", 1, 0),
+                ("step", "TEXT", 0, 0),
             ],
         },
     ],
-    migrate: None,
+    migrate: Some(migrate_traces),
 };
+
+fn migrate_traces(conn: &Connection, from_version: i32) -> Result<bool, StoreError> {
+    if from_version != 1 {
+        return Ok(false);
+    }
+    let tx = conn.unchecked_transaction()?;
+    tx.execute_batch("ALTER TABLE spans ADD COLUMN `step` TEXT")?;
+    tx.pragma_update(None, "user_version", 2)?;
+    tx.commit()?;
+    Ok(true)
+}
 
 pub struct TracesStore {
     conn: Mutex<Connection>,
@@ -147,8 +162,8 @@ impl TracesStore {
         let trace_id = tx.last_insert_rowid();
         {
             let mut stmt = tx.prepare(
-                "INSERT INTO spans (trace_id, seq, kind, name, offset_ms, duration_ms, input, output, is_error) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                "INSERT INTO spans (trace_id, seq, kind, name, offset_ms, duration_ms, input, output, is_error, step) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             )?;
             for span in spans {
                 stmt.execute(params![
@@ -161,6 +176,7 @@ impl TracesStore {
                     cap_text(&span.input, cap),
                     cap_text(&span.output, cap),
                     i32::from(span.is_error),
+                    span.step.as_deref().map(|s| cap_text(s, cap)),
                 ])?;
             }
         }
@@ -214,7 +230,7 @@ impl TracesStore {
             .lock()
             .map_err(|e| StoreError::Sqlite(e.to_string()))?;
         let mut stmt = conn.prepare(
-            "SELECT seq, kind, name, offset_ms, duration_ms, input, output, is_error \
+            "SELECT seq, kind, name, offset_ms, duration_ms, input, output, is_error, step \
              FROM spans WHERE trace_id = ?1 ORDER BY seq ASC",
         )?;
         let rows = stmt.query_map(params![trace_id], |row| {
@@ -227,6 +243,7 @@ impl TracesStore {
                 input: row.get(5)?,
                 output: row.get(6)?,
                 is_error: row.get::<_, i32>(7)? != 0,
+                step: row.get(8)?,
             })
         })?;
         rows.collect::<Result<Vec<_>, _>>()
@@ -287,6 +304,7 @@ mod tests {
             input: format!("in {seq}"),
             output: format!("out {seq}"),
             is_error: false,
+            step: Some(format!("step {seq}")),
         }
     }
 
@@ -370,6 +388,7 @@ mod tests {
             input: "abcdefghijklm".to_string(),
             output: "αβγδεζηθικλ".to_string(),
             is_error: false,
+            step: None,
         };
         let id = store.insert(&trace, &[span]).expect("insert");
         let got = &store.list(1).expect("list")[0];
