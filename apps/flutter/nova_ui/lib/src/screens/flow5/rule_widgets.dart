@@ -388,7 +388,8 @@ class _ContactFieldState extends State<ContactField> {
       if (mounted && e.code == 'needsPermission') {
         var canRequest = true;
         try {
-          canRequest = (await context.host.permStatus()).supported;
+          final status = await context.host.permStatus();
+          canRequest = status.supported && status.has('contacts');
         } on NovaUnsupported {
           canRequest = false;
         } catch (_) {}

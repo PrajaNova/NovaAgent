@@ -21,6 +21,24 @@ Finder _byLabel(String label) => find.byWidgetPredicate((w) => w is Pressable &&
 
 List<(String, JsonMap)> _calls(FakeHost h, String method) => [for (final c in h.calls) if (c.$1 == method) c];
 
+/// A [FakeHost] whose `perm.status` returns an exact platform map (omitted keys stay absent).
+class _PermMapHost extends FakeHost {
+  _PermMapHost(this.status) : super(live: false);
+  final JsonMap status;
+
+  @override
+  Future<Object?> invoke(String method, [JsonMap args = const {}]) async {
+    if (method == 'perm.status') return status;
+    return super.invoke(method, args);
+  }
+
+  @override
+  Stream<Object?> watchTopic(String topic, [JsonMap args = const {}]) {
+    if (topic == 'perm.status') return Stream.value(status);
+    return super.watchTopic(topic, args);
+  }
+}
+
 void main() {
   setUpAll(loadNovaFonts);
 
@@ -88,6 +106,29 @@ void main() {
     await tester.tap(_byLabel('Set up Shizuku'));
     await tester.pumpAndSettle();
     expect(_calls(host, 'perm.request').last.$2['permission'], 'shizuku');
+  });
+
+  testWidgets('Phone controls: hides omitted keys (iOS-style status)', (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final host = _PermMapHost({'contacts': true, 'microphone': false, 'showNotifications': false});
+    addTearDown(host.dispose);
+    await tester.pumpWidget(NovaApp(host: host, initialRoute: 'PhoneControls'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Notifications'), findsOneWidget);
+    expect(find.text('Contacts'), findsOneWidget);
+    expect(find.text('Microphone'), findsOneWidget);
+    expect(find.text('Screen control'), findsNothing);
+    expect(find.text('Files'), findsNothing);
+    expect(find.text('Calendar'), findsNothing);
+    expect(find.text('Shizuku'), findsNothing);
+    expect(find.text('System toggles'), findsNothing);
+
+    await tester.tap(_byLabel('Notifications'));
+    await tester.pumpAndSettle();
+    expect(_calls(host, 'perm.request').single.$2['permission'], 'showNotifications');
   });
 
   testWidgets('Skills: chips filter skills.list; a row shows its tools', (tester) async {

@@ -129,8 +129,8 @@ class _PhoneControlsScreenState extends State<PhoneControlsScreen> {
       children = [const SettingsLoading()];
     } else {
       final shizuku = s.shizuku;
-      children = [
-        SettingsSection(title: 'Access', children: [
+      final accessRows = <Widget>[
+        if (s.has('screenControl'))
           SettingsItem(
             title: 'Screen control',
             description: 'Tap and type in other apps when you ask',
@@ -148,41 +148,82 @@ class _PhoneControlsScreenState extends State<PhoneControlsScreen> {
                     onPressed: () => context.novaPush<void>(Flow7Routes.screenControlOn),
                   ),
           ),
+        if (s.has('readNotifications'))
           SettingsItem(
             title: 'Notifications',
             description: 'Read recent notifications for “What did I miss?”',
             trailing: _switch('readNotifications', s.readNotifications, 'Notifications', 'your notifications'),
+          )
+        else if (s.has('showNotifications'))
+          SettingsItem(
+            title: 'Notifications',
+            description: 'Show reminders and rule results',
+            trailing: _switch('showNotifications', s.showNotifications, 'Notifications', 'notifications'),
           ),
+        if (s.has('files'))
           SettingsItem(
             title: 'Files',
             description: 'Find, read and make files',
             trailing: _switch('files', s.files, 'Files', 'your files'),
           ),
+        if (s.has('calendar'))
           SettingsItem(
             title: 'Calendar',
             description: 'Read and add events',
             trailing: _switch('calendar', s.calendar, 'Calendar', 'your calendar'),
           ),
-        ]),
-        SettingsSection(title: 'System toggles', children: [
+        if (s.has('contacts'))
           SettingsItem(
-            title: 'Shizuku',
-            description: 'Needed for some toggles, such as Wi-Fi',
-            trailing: shizuku == true
-                ? const SettingsValue('Ready')
-                : CompactButton(
-                    label: 'Set up',
-                    kind: CompactKind.outlined,
-                    semanticLabel: 'Set up Shizuku',
-                    onPressed: _asking != null ? null : () => _request('shizuku', 'Shizuku'),
-                  ),
+            title: 'Contacts',
+            description: 'Pick a contact by name',
+            trailing: _switch('contacts', s.contacts, 'Contacts', 'your contacts'),
           ),
-        ]),
+        if (s.has('microphone'))
+          SettingsItem(
+            title: 'Microphone',
+            description: 'Listen when you talk to NovaAgent',
+            trailing: _switch('microphone', s.microphone, 'Microphone', 'the microphone'),
+          ),
       ];
+      final hasShizuku = s.has('shizuku');
+      if (accessRows.isEmpty && !hasShizuku) {
+        children = [
+          Padding(
+            padding: const EdgeInsets.only(top: 24),
+            child: NovaEmptyState(
+              icon: NovaIcons.phone,
+              title: 'Not on this device',
+              message: 'No adjustable controls are reported on this device.',
+            ),
+          ),
+        ];
+      } else {
+        children = [
+          if (accessRows.isNotEmpty) SettingsSection(title: 'Access', children: accessRows),
+          if (hasShizuku)
+            SettingsSection(title: 'System toggles', children: [
+              SettingsItem(
+                title: 'Shizuku',
+                description: 'Needed for some toggles, such as Wi-Fi',
+                trailing: shizuku == true
+                    ? const SettingsValue('Ready')
+                    : CompactButton(
+                        label: 'Set up',
+                        kind: CompactKind.outlined,
+                        semanticLabel: 'Set up Shizuku',
+                        onPressed: _asking != null ? null : () => _request('shizuku', 'Shizuku'),
+                      ),
+              ),
+            ]),
+        ];
+      }
     }
+    final subtitle = s != null && !s.has('screenControl')
+        ? 'What NovaAgent may access on this device. Sending, deleting and switching settings always ask first.'
+        : 'What NovaAgent may do on this phone. Sending, deleting and switching settings always ask first.';
     return SettingsPage(
       title: 'Phone controls',
-      subtitle: 'What NovaAgent may do on this phone. Sending, deleting and switching settings always ask first.',
+      subtitle: subtitle,
       children: children,
     );
   }

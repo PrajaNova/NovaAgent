@@ -1122,12 +1122,31 @@ class PermStatus {
     this.screenControl = false,
     this.shizuku,
     this.supported = true,
+    this.present = allKeys,
   });
+
+  static const Set<String> allKeys = {
+    'contacts',
+    'calendar',
+    'microphone',
+    'files',
+    'showNotifications',
+    'readNotifications',
+    'screenControl',
+    'shizuku',
+  };
+
   final bool contacts, calendar, microphone, files, showNotifications, readNotifications, screenControl;
   final bool? shizuku;
 
-  /// False on iOS / macOS.
+  /// False when `perm.*` is unavailable on this platform.
   final bool supported;
+
+  /// Keys present in the native `perm.status` map. Platforms omit keys that
+  /// do not exist there (for example Android-only keys on Apple).
+  final Set<String> present;
+
+  bool has(String key) => present.contains(key);
 
   factory PermStatus.fromMap(JsonMap m) => PermStatus(
         contacts: boolean(m, 'contacts'),
@@ -1139,6 +1158,7 @@ class PermStatus {
         screenControl: boolean(m, 'screenControl'),
         shizuku: m['shizuku'] is bool ? m['shizuku'] as bool : null,
         supported: boolean(m, 'supported', true),
+        present: {for (final k in m.keys) if (allKeys.contains(k)) k},
       );
 }
 
