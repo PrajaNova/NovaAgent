@@ -1,7 +1,14 @@
+mod allow;
+
 use std::sync::LazyLock;
 
 use nova_types::{Decision, TapRisk, TurnContext, TurnSource};
 use regex::Regex;
+
+pub use allow::{
+    allow_entry, allow_key, can_always_allow, decide_call, is_mcp_tool, AllowEntry,
+    NEVER_ALWAYS_ALLOW,
+};
 
 /// Classification of a tool in the single policy table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

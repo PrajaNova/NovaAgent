@@ -136,6 +136,9 @@ pub struct TurnConfig {
     pub initial_tainted: bool,
     pub source: TurnSource,
     pub front_app: Option<String>,
+    /// Saved ✓✓ "always allow" keys (`nova_policy::allow_key`); they skip the confirm card only in an
+    /// untainted turn.
+    pub allow_list: Vec<String>,
 }
 
 impl Default for TurnConfig {
@@ -149,6 +152,7 @@ impl Default for TurnConfig {
             initial_tainted: false,
             source: TurnSource::Brain,
             front_app: None,
+            allow_list: Vec::new(),
         }
     }
 }
@@ -519,6 +523,55 @@ mod tests {
         assert_eq!(reqs.len(), 2);
         assert_eq!(reqs[1].user, "Battery 80%");
         assert_eq!(reqs[1].user_tool.as_deref(), Some("phone_settings"));
+    }
+
+    #[test]
+    fn always_allowed_call_skips_card_only_in_untainted_turn() {
+        let call_chunk =
+            "<tool_call>\n{\"name\":\"send_email\",\"arguments\":{\"to\":\"Mom\",\"body\":\"hi\"}}\n</tool_call>";
+        let saved = nova_policy::allow_key(&ToolCall {
+            tool: "send_email".into(),
+            args: [("to".to_string(), "mom".to_string())]
+                .into_iter()
+                .collect(),
+        })
+        .expect("send_email to Mom is savable");
+        // (saved list, tainted turn, expected require_confirm)
+        for (allow_list, tainted, asks) in [
+            (vec![], false, true),
+            (vec![saved.clone()], false, false),
+            (vec![saved.clone()], true, true),
+            (vec!["send_email|dad".to_string()], false, true),
+        ] {
+            let brain = TurnBrain::new();
+            let llm = ScriptedLlm::new(vec![Ok(vec![call_chunk.into()]), Ok(vec!["Sent.".into()])]);
+            let host = FakeHost::new(vec![ToolResult {
+                text: "Sent".into(),
+                is_error: false,
+                ..Default::default()
+            }]);
+            let listener = Arc::new(CollectListener::default());
+            brain.run_turn(
+                1,
+                "please send an email to Mom saying hi".into(),
+                vec![],
+                TurnConfig {
+                    allow_list: allow_list.clone(),
+                    initial_tainted: tainted,
+                    ..test_config()
+                },
+                &host,
+                &llm,
+                Arc::clone(&listener) as Arc<dyn TurnListener>,
+                Arc::new(AtomicBool::new(false)),
+            );
+            let calls = host.step_calls.lock().unwrap();
+            assert_eq!(calls[0].0.tool, "send_email");
+            assert_eq!(
+                calls[0].1, asks,
+                "allow_list={allow_list:?} tainted={tainted}"
+            );
+        }
     }
 
     #[test]

@@ -530,6 +530,27 @@ impl Core {
         nova_brain::rules::saved_action_key(&record_to_draft(&record))
     }
 
+    /// True when ✓✓ "always allow" may be offered for this (pending card's) tool call.
+    pub fn can_always_allow(&self, call: ToolCall) -> bool {
+        nova_policy::can_always_allow(&call.into())
+    }
+
+    /// The entry ✓✓ would save for this call (key, tool, target, label), or `None` if it can't be saved.
+    pub fn allow_entry(&self, call: ToolCall) -> Option<AllowEntry> {
+        nova_policy::allow_entry(&call.into()).map(Into::into)
+    }
+
+    /// `decide` for a whole call, with the saved ✓✓ keys: a saved call runs only in an untainted turn.
+    /// For host-side cards the turn loop doesn't decide, such as `screen_confirm`.
+    pub fn decide_call(
+        &self,
+        call: ToolCall,
+        ctx: TurnContext,
+        allow_list: Vec<String>,
+    ) -> Decision {
+        nova_policy::decide_call(&call.into(), ctx.into(), &allow_list).into()
+    }
+
     pub fn taints_turn(&self, tool: String) -> bool {
         nova_policy::taints_turn(&tool)
     }
@@ -1165,6 +1186,10 @@ pub struct TurnConfig {
     pub skills: Vec<Skill>,
     pub learns: bool,
     pub front_app: Option<String>,
+    /// Saved ✓✓ keys, from `AllowListStore::allow_list_keys()`; they skip the confirm card only in
+    /// an untainted turn.
+    #[uniffi(default)]
+    pub allow_list: Vec<String>,
 }
 
 impl From<TurnConfig> for nova_brain::turn::TurnConfig {
@@ -1178,6 +1203,7 @@ impl From<TurnConfig> for nova_brain::turn::TurnConfig {
             initial_tainted: false,
             source: nova_types::TurnSource::Brain,
             front_app: v.front_app,
+            allow_list: v.allow_list,
         }
     }
 }
@@ -1783,6 +1809,95 @@ impl NotesStore {
     }
 }
 
+/// One ✓✓ "always allow" entry.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AllowEntry {
+    pub key: String,
+    pub tool: String,
+    pub target: String,
+    pub label: String,
+}
+
+impl From<nova_policy::AllowEntry> for AllowEntry {
+    fn from(v: nova_policy::AllowEntry) -> Self {
+        Self {
+            key: v.key,
+            tool: v.tool,
+            target: v.target,
+            label: v.label,
+        }
+    }
+}
+
+impl From<nova_store::AllowRecord> for AllowEntry {
+    fn from(v: nova_store::AllowRecord) -> Self {
+        Self {
+            key: v.key,
+            tool: v.tool,
+            target: v.target,
+            label: v.label,
+        }
+    }
+}
+
+/// The saved ✓✓ list. What may be saved is decided by `nova_policy::allow_entry`.
+#[derive(uniffi::Object)]
+pub struct AllowListStore {
+    inner: nova_store::AllowListStore,
+}
+
+#[uniffi::export]
+impl AllowListStore {
+    #[uniffi::constructor]
+    pub fn open(path: String) -> Result<Arc<Self>, FfiStoreError> {
+        Ok(Arc::new(Self {
+            inner: nova_store::AllowListStore::open(path)?,
+        }))
+    }
+
+    #[uniffi::constructor]
+    pub fn open_in_memory() -> Result<Arc<Self>, FfiStoreError> {
+        Ok(Arc::new(Self {
+            inner: nova_store::AllowListStore::open_in_memory()?,
+        }))
+    }
+
+    /// All saved entries, newest first.
+    pub fn allow_list_list(&self) -> Result<Vec<AllowEntry>, FfiStoreError> {
+        Ok(self.inner.all()?.into_iter().map(Into::into).collect())
+    }
+
+    /// Just the keys, for `TurnConfig.allow_list`.
+    pub fn allow_list_keys(&self) -> Result<Vec<String>, FfiStoreError> {
+        self.inner.keys().map_err(Into::into)
+    }
+
+    /// Saves ✓✓ for the pending confirm card's tool call (the call `PhoneHost.run_step` got).
+    /// Returns the saved entry, or `None` (nothing saved) when the call can't be always-allowed.
+    pub fn allow_list_add(
+        &self,
+        call: ToolCall,
+        created_at: i64,
+    ) -> Result<Option<AllowEntry>, FfiStoreError> {
+        let Some(entry) = nova_policy::allow_entry(&call.into()) else {
+            return Ok(None);
+        };
+        self.inner.add(&nova_store::AllowRecord {
+            key: entry.key.clone(),
+            tool: entry.tool.clone(),
+            target: entry.target.clone(),
+            label: entry.label.clone(),
+            created_at,
+        })?;
+        Ok(Some(entry.into()))
+    }
+
+    /// Removes a saved entry by key; returns how many rows went (0 or 1).
+    pub fn allow_list_remove(&self, key: String) -> Result<u64, FfiStoreError> {
+        self.inner.remove(&key).map_err(Into::into)
+    }
+}
+
 #[derive(uniffi::Object)]
 pub struct MemoryStore {
     inner: nova_store::MemoryStore,
@@ -2182,3 +2297,62 @@ mod live;
 mod net;
 mod trace;
 pub use net::*;
+
+#[cfg(test)]
+mod allow_list_tests {
+    use super::*;
+
+    fn call(tool: &str, args: &[(&str, &str)]) -> ToolCall {
+        ToolCall {
+            tool: tool.to_string(),
+            args: args
+                .iter()
+                .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn add_saves_only_savable_calls_and_remove_by_key() {
+        let store = AllowListStore::open_in_memory().unwrap();
+        let saved = store
+            .allow_list_add(call("message", &[("who", "Mom"), ("text", "hi")]), 1)
+            .unwrap()
+            .expect("message is savable");
+        assert_eq!(saved.label, "Message to Mom");
+        assert_eq!(
+            store
+                .allow_list_add(call("delete_note", &[("id", "1")]), 2)
+                .unwrap(),
+            None
+        );
+        assert_eq!(store.allow_list_list().unwrap(), vec![saved.clone()]);
+        let core = Core::new();
+        let ctx = TurnContext {
+            tainted: false,
+            holds_attachment: false,
+            source: TurnSource::Brain,
+            front_app: None,
+            target_app: None,
+        };
+        let keys = store.allow_list_keys().unwrap();
+        let mom = call("message", &[("who", "mom"), ("text", "bye")]);
+        assert_eq!(
+            core.decide_call(mom.clone(), ctx.clone(), keys.clone()),
+            Decision::Run
+        );
+        assert_eq!(
+            core.decide_call(
+                mom,
+                TurnContext {
+                    tainted: true,
+                    ..ctx
+                },
+                keys
+            ),
+            Decision::AskFirst
+        );
+        assert_eq!(store.allow_list_remove(saved.key).unwrap(), 1);
+        assert!(store.allow_list_list().unwrap().is_empty());
+    }
+}
