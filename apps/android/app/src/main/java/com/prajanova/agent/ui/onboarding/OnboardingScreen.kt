@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import com.prajanova.agent.R
 import com.prajanova.agent.core.BuiltInModels
 import com.prajanova.agent.core.LlmModel
+import com.prajanova.agent.core.downloadBytes
 import com.prajanova.agent.ui.design.GlassIcons
 import com.prajanova.agent.core.ModelRow
 import com.prajanova.agent.core.ModelRowUi
@@ -82,7 +83,7 @@ internal fun OnboardingScreen(
             val builtInRows = remember(allRows) { allRows.filter { it.model.builtIn } }
             val recommendedId = remember(builtInRows) {
                 builtInRows.firstOrNull { !it.maybeTooBig }?.model?.id
-                    ?: builtInRows.minByOrNull { it.model.sizeBytes ?: Long.MAX_VALUE }?.model?.id
+                    ?: builtInRows.minByOrNull { it.model.downloadBytes ?: Long.MAX_VALUE }?.model?.id
             }
 
             LaunchedEffect(recommendedId, builtInRows) {
@@ -339,7 +340,7 @@ private fun StarterModelCard(
 ) {
     val bg = if (selected) NovaColors.surfaceContainerHigh else NovaColors.surfaceContainer
     val borderMod = if (selected) Modifier.border(1.dp, NovaColors.accent, CardCornerShape) else Modifier
-    val sizeText = rowUi.model.sizeBytes?.let(::formatModelSize)
+    val sizeText = rowUi.model.downloadBytes?.let(::formatModelSize)
 
     Column(
         Modifier
@@ -422,6 +423,7 @@ private fun StarterModelCard(
 
 private fun starterDescription(model: LlmModel): String {
     val lead = when (model.id) {
+        BuiltInModels.LFM3_OMNI_2B.id -> "Talks, listens and reads pictures, all on your phone."
         BuiltInModels.LFM3_1_7B.id, BuiltInModels.QWEN35_2B.id -> "Fast replies for everyday chats and phone actions."
         BuiltInModels.QWEN35_4B.id -> "Balanced speed and quality for everyday chats."
         else -> null

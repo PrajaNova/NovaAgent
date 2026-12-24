@@ -33,7 +33,8 @@ interface VoiceChatHost {
     val speechTurns: Flow<SpeechTurnEvent>
     fun speechFlowFor(turnId: Long): Flow<String>?
     fun visibleVoiceCard(): VisibleVoiceCard?
-    fun submitFromVoice(text: String): Long?
+    /** Starts a turn from [text], transcribed from the recording at [audioPath] (heard by the model too). */
+    fun submitFromVoice(text: String, audioPath: String?): Long?
     fun confirmFromVoice(turnId: Long, expectedCardId: String): Boolean
     fun cancelFromVoice(turnId: Long, expectedCardId: String): Boolean
     fun markMoreOnScreen(turnId: Long)

@@ -71,6 +71,9 @@ interface VoiceModelStore {
     suspend fun ready(id: VoiceModelId): File?
     val pack: StateFlow<PackState> get() = MutableStateFlow(PackState.Missing)
     suspend fun packState(): PackState = pack.value
+    /** The voice pack engine (Moonshine + Supertonic). */
+    val speechPack: StateFlow<PackState> get() = MutableStateFlow(PackState.Missing)
+    suspend fun speechPackState(): PackState = speechPack.value
 }
 
 /** Download/delete controls exposed to Settings UI. */
@@ -80,6 +83,8 @@ interface VoiceModelActions : VoiceModelStore {
     suspend fun delete(id: VoiceModelId)
     suspend fun downloadPack() {}
     suspend fun deletePack() {}
+    suspend fun downloadSpeechPack() {}
+    suspend fun deleteSpeechPack() {}
 }
 
 /**
@@ -101,28 +106,46 @@ class ModelManager(
     private val states: Map<VoiceModelId, MutableStateFlow<ModelState>> =
         VoiceModelId.entries.associateWith { MutableStateFlow<ModelState>(ModelState.Missing) }
 
-    private val _pack = MutableStateFlow<PackState>(PackState.Missing)
+    /** Models downloaded and tracked together, with one combined [PackState]. */
+    private inner class Bundle(val ids: List<VoiceModelId>, val legacyCountsAsUpdate: Boolean) {
+        val state = MutableStateFlow<PackState>(PackState.Missing)
+        val lock = Mutex()
+        @Volatile var inFlight: Deferred<Unit>? = null
+    }
+
+    /** Needed by both voice engines: the VAD. */
+    private val base = Bundle(VoiceModels.pack.filter { it in catalog }, legacyCountsAsUpdate = true)
+
+    /** The voice pack engine: Moonshine and Supertonic, downloaded only when asked. */
+    private val speech = Bundle(VoiceModels.speechPack.filter { it in catalog }, legacyCountsAsUpdate = false)
+
     override val pack: StateFlow<PackState>
         get() {
             ensureInitializedAsync()
-            return _pack.asStateFlow()
+            return base.state.asStateFlow()
         }
 
     override suspend fun packState(): PackState {
         awaitInitialized()
-        return _pack.value
+        return base.state.value
+    }
+
+    override val speechPack: StateFlow<PackState>
+        get() {
+            ensureInitializedAsync()
+            return speech.state.asStateFlow()
+        }
+
+    override suspend fun speechPackState(): PackState {
+        awaitInitialized()
+        return speech.state.value
     }
 
     private val inFlight = ConcurrentHashMap<VoiceModelId, Deferred<Unit>>()
     private val locks = VoiceModelId.entries.associateWith { Mutex() }
-    private val packLock = Mutex()
-    @Volatile private var packInFlight: Deferred<Unit>? = null
     private val initStarted = AtomicBoolean(false)
     private val initDone = CompletableDeferred<Unit>()
 
-    private val packIds: List<VoiceModelId> =
-        listOf(VoiceModelId.VAD, VoiceModelId.ASR_MOONSHINE_BASE_EN, VoiceModelId.TTS_SUPERTONIC_EN)
-            .filter { it in catalog }
 
     init {
         if (requireHttps) {
@@ -168,7 +191,8 @@ class ModelManager(
             val dir = modelDir(id)
             if (withContext(io) { isReadyDir(id, dir) }) {
                 states.getValue(id).value = ModelState.Ready(dir)
-                refreshPackStateIfIdle()
+                refreshPackStateIfIdle(base)
+                refreshPackStateIfIdle(speech)
                 return
             }
             val existing = inFlight[id]
@@ -186,26 +210,35 @@ class ModelManager(
             }
         }
         job.await()
-        refreshPackStateIfIdle()
+        refreshPackStateIfIdle(base)
+        refreshPackStateIfIdle(speech)
     }
 
     override suspend fun downloadDefaults() {
         downloadPack()
     }
 
-    override suspend fun downloadPack() {
+    override suspend fun downloadPack() = downloadBundle(base)
+
+    override suspend fun downloadSpeechPack() = downloadBundle(speech)
+
+    override suspend fun deletePack() = deleteBundle(base)
+
+    override suspend fun deleteSpeechPack() = deleteBundle(speech)
+
+    private suspend fun downloadBundle(b: Bundle) {
         awaitInitialized()
-        val job = packLock.withLock {
-            val existing = packInFlight
+        val job = b.lock.withLock {
+            val existing = b.inFlight
             if (existing != null && existing.isActive) {
                 existing
             } else {
                 val created = scope.async(start = CoroutineStart.LAZY) {
-                    downloadPackInternal()
+                    downloadPackInternal(b)
                 }
-                packInFlight = created
+                b.inFlight = created
                 created.invokeOnCompletion {
-                    if (packInFlight === created) packInFlight = null
+                    if (b.inFlight === created) b.inFlight = null
                 }
                 created.start()
                 created
@@ -214,16 +247,16 @@ class ModelManager(
         job.await()
     }
 
-    override suspend fun deletePack() {
+    private suspend fun deleteBundle(b: Bundle) {
         awaitInitialized()
-        val activePack = packLock.withLock { packInFlight }
+        val activePack = b.lock.withLock { b.inFlight }
         if (activePack != null) {
             activePack.cancelAndJoin()
         }
-        for (id in packIds) {
+        for (id in b.ids) {
             delete(id)
         }
-        _pack.value = PackState.Missing
+        b.state.value = PackState.Missing
     }
 
     /** Removes obsolete Whisper and Pocket TTS directories and temporary files from earlier versions. */
@@ -246,7 +279,8 @@ class ModelManager(
                 states.getValue(id).value = ModelState.Missing
             }
         }
-        refreshPackStateIfIdle()
+        refreshPackStateIfIdle(base)
+        refreshPackStateIfIdle(speech)
     }
 
     private fun ensureInitializedAsync() {
@@ -264,7 +298,8 @@ class ModelManager(
                             }
                         }
                     }
-                    refreshPackStateIfIdle()
+                    refreshPackStateIfIdle(base)
+                    refreshPackStateIfIdle(speech)
                 } finally {
                     initDone.complete(Unit)
                 }
@@ -277,27 +312,27 @@ class ModelManager(
         initDone.await()
     }
 
-    private fun computeIdlePackState(): PackState {
-        if (packIds.isEmpty()) return PackState.Ready
-        val readyCount = packIds.count { isReadyDir(it, modelDir(it)) }
+    private fun computeIdlePackState(b: Bundle): PackState {
+        if (b.ids.isEmpty()) return PackState.Ready
+        val readyCount = b.ids.count { isReadyDir(it, modelDir(it)) }
         return when {
-            readyCount == packIds.size -> PackState.Ready
-            readyCount > 0 || hasLegacyDirs(rootDir) -> PackState.UpdateAvailable
+            readyCount == b.ids.size -> PackState.Ready
+            readyCount > 0 || (b.legacyCountsAsUpdate && hasLegacyDirs(rootDir)) -> PackState.UpdateAvailable
             else -> PackState.Missing
         }
     }
 
-    private fun refreshPackStateIfIdle() {
-        if (packInFlight?.isActive == true) return
-        _pack.value = computeIdlePackState()
+    private fun refreshPackStateIfIdle(b: Bundle) {
+        if (b.inFlight?.isActive == true) return
+        b.state.value = computeIdlePackState(b)
     }
 
-    private suspend fun downloadPackInternal() {
+    private suspend fun downloadPackInternal(b: Bundle) {
         val missing = withContext(io) {
-            packIds.filter { !isReadyDir(it, modelDir(it)) }
+            b.ids.filter { !isReadyDir(it, modelDir(it)) }
         }
         if (missing.isEmpty()) {
-            _pack.value = PackState.Ready
+            b.state.value = PackState.Ready
             return
         }
 
@@ -310,13 +345,13 @@ class ModelManager(
         if (avail < totalNeeded) {
             val deficit = (totalNeeded - avail).coerceAtLeast(1L)
             val neededMb = ceil(deficit / BYTES_PER_MIB).toLong().coerceAtLeast(1L)
-            _pack.value = PackState.Failed(PackError.NoSpace(neededMb))
+            b.state.value = PackState.Failed(PackError.NoSpace(neededMb))
             return
         }
 
-        val packTotalBytes = packIds.sumOf { catalog.getValue(it).approxBytes }
-        var completedBytes = packIds.filter { it !in missing }.sumOf { catalog.getValue(it).approxBytes }
-        _pack.value = PackState.Downloading(completedBytes, packTotalBytes)
+        val packTotalBytes = b.ids.sumOf { catalog.getValue(it).approxBytes }
+        var completedBytes = b.ids.filter { it !in missing }.sumOf { catalog.getValue(it).approxBytes }
+        b.state.value = PackState.Downloading(completedBytes, packTotalBytes)
 
         try {
             for (id in missing) {
@@ -329,7 +364,7 @@ class ModelManager(
                         failedError = downloadInternal(
                             id = id,
                             onProgressBytes = { modelBytes ->
-                                _pack.value = PackState.Downloading(
+                                b.state.value = PackState.Downloading(
                                     bytes = (baseBytes + modelBytes).coerceAtMost(packTotalBytes),
                                     total = packTotalBytes,
                                 )
@@ -340,20 +375,20 @@ class ModelManager(
                     }
                 }
                 if (failedError != null) {
-                    _pack.value = PackState.Failed(failedError!!)
+                    b.state.value = PackState.Failed(failedError!!)
                     return
                 }
                 if (!isReadyDir(id, modelDir(id))) {
-                    _pack.value = PackState.Failed(PackError.DownloadFailed)
+                    b.state.value = PackState.Failed(PackError.DownloadFailed)
                     return
                 }
                 completedBytes += spec.approxBytes
-                _pack.value = PackState.Downloading(completedBytes.coerceAtMost(packTotalBytes), packTotalBytes)
+                b.state.value = PackState.Downloading(completedBytes.coerceAtMost(packTotalBytes), packTotalBytes)
             }
-            val allReady = withContext(io) { packIds.all { isReadyDir(it, modelDir(it)) } }
-            _pack.value = if (allReady) PackState.Ready else PackState.Failed(PackError.DownloadFailed)
+            val allReady = withContext(io) { b.ids.all { isReadyDir(it, modelDir(it)) } }
+            b.state.value = if (allReady) PackState.Ready else PackState.Failed(PackError.DownloadFailed)
         } catch (e: CancellationException) {
-            _pack.value = computeIdlePackState()
+            b.state.value = computeIdlePackState(b)
             throw e
         }
     }

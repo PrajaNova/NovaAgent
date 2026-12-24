@@ -8,6 +8,7 @@ import androidx.core.content.ContextCompat
 import com.prajanova.agent.BuildConfig
 import com.prajanova.agent.core.AgentEngine
 import com.prajanova.agent.core.LauncherSettings
+import com.prajanova.agent.voice.asr.OmniStt
 import com.prajanova.agent.voice.asr.MoonshineStt
 import com.prajanova.agent.voice.asr.SpeechToText
 import com.prajanova.agent.voice.audio.MicCapture
@@ -17,6 +18,7 @@ import com.prajanova.agent.voice.models.VoiceModelId
 import com.prajanova.agent.voice.models.VoiceModelStore
 import com.prajanova.agent.voice.tts.AudioSink
 import com.prajanova.agent.voice.tts.AudioTrackSink
+import com.prajanova.agent.voice.tts.OmniTts
 import com.prajanova.agent.voice.tts.SupertonicTts
 import com.prajanova.agent.voice.tts.TtsEngine
 import com.prajanova.agent.voice.vad.SileroVad
@@ -44,11 +46,18 @@ class VoiceController internal constructor(
     private val scope: CoroutineScope,
     initialHost: VoiceChatHost? = null,
     private val vadFactory: (File) -> VadEngine,
-    private val sttFactory: (File) -> SpeechToText,
-    private val ttsFactory: (File, Int, Float) -> TtsEngine,
+    /** The phone brain's own listening ([VoiceRoute.NATIVE]). */
+    private val sttFactory: () -> SpeechToText,
+    /** The phone brain's own voice; its argument gives the voice name (`female` or `male`) to speak in. */
+    private val ttsFactory: (voice: () -> String) -> TtsEngine,
+    /** The voice pack's listening (Moonshine) from its folder ([VoiceRoute.PACK]). */
+    private val packSttFactory: (File) -> SpeechToText = { MoonshineStt(it) },
+    /** The voice pack's voice (Supertonic) from its folder. */
+    private val packTtsFactory: (File, PackVoice) -> TtsEngine = { dir, v -> SupertonicTts(dir, v.speakerId, v.speed) },
+    /** The active model hears and speaks itself; read once per listen and reply, so it must be cheap. */
+    private val nativeVoice: () -> Boolean = { true },
     private val audioSinkFactory: () -> AudioSink,
     private val micFactory: (echoCancel: Boolean, noiseReduction: Boolean) -> MicStream,
-    private val fallback: VoiceFallback,
     private val hasMicPermission: () -> Boolean,
     private val requestMicPermission: () -> Unit,
     private val uptimeMs: () -> Long = ::permissionClockMs,
@@ -75,24 +84,27 @@ class VoiceController internal constructor(
         context: Context,
         models: VoiceModelStore,
         scope: CoroutineScope,
+        /** The phone brain (LFM3-Omni), which hears and speaks. */
+        slot: MediaSlot,
         hasMicPermission: () -> Boolean = {
             ContextCompat.checkSelfPermission(context.applicationContext, Manifest.permission.RECORD_AUDIO) ==
                 PackageManager.PERMISSION_GRANTED
         },
         requestMicPermission: () -> Unit = {},
         onListeningStarted: () -> Unit = {},
+        nativeVoice: () -> Boolean = { true },
     ) : this(
         models = models,
         scope = scope,
         initialHost = null,
         vadFactory = { dir -> SileroVad(dir) },
-        sttFactory = { dir -> MoonshineStt(dir) },
-        ttsFactory = { dir, speakerId, speed -> SupertonicTts(dir, speakerId = speakerId, speed = speed) },
+        sttFactory = { OmniStt(slot, File(context.applicationContext.cacheDir, "voice")) },
+        ttsFactory = { voice -> OmniTts(slot, voice) },
+        nativeVoice = nativeVoice,
         audioSinkFactory = { AudioTrackSink(context.applicationContext) },
         micFactory = { echoCancel, noiseReduction ->
             MicCapture(context.applicationContext, echoCancel = echoCancel, noiseReduction = noiseReduction)
         },
-        fallback = SystemVoiceFallback(context.applicationContext),
         hasMicPermission = hasMicPermission,
         requestMicPermission = requestMicPermission,
         timingLog = if (BuildConfig.DEBUG) { msg -> Log.d(AgentEngine.TIMING_LOG_TAG, msg) } else null,
@@ -134,17 +146,31 @@ class VoiceController internal constructor(
     private var consecutiveEmptyTranscripts = 0
     private var readAloudOnDone: (() -> Unit)? = null
 
+    /** Set while Settings auditions a voice, since no chat host is attached then. */
+    @Volatile private var previewSettings: LauncherSettings? = null
+
+    private fun voiceSettings(): LauncherSettings? = previewSettings ?: host?.currentSettings()
+
+    /** Which engine hears and speaks now: the setting and the active model, read once per listen or reply. */
+    internal fun currentRoute(): VoiceRoute =
+        voiceRoute(VoiceEngineChoice.fromName(voiceSettings()?.voiceEngine), nativeVoice())
+
+    internal fun packVoice(): PackVoice {
+        val s = voiceSettings() ?: LauncherSettings()
+        return PackVoice(s.voiceSpeakerId, s.voiceSpeed)
+    }
+
     internal val engines: VoiceEngines = VoiceEngines(
-        models, scope, vadFactory, sttFactory, ttsFactory, audioSinkFactory,
-        synthDispatcher, audioDispatcher, vadDispatcher,
-        settings = { host?.currentSettings() },
-        onTtsChanging = { if (_phase.value == VoicePhase.Speaking) speaker.stopSpeakingNow() },
+        models, scope, vadFactory, sttFactory,
+        { ttsFactory { voiceSettings()?.voiceName ?: LauncherSettings.DEFAULT_VOICE } },
+        packSttFactory, packTtsFactory,
+        audioSinkFactory, synthDispatcher, audioDispatcher, vadDispatcher,
     )
     internal val speaker: Speaker = Speaker(
-        this, engines, models, scope, fallback, micFactory, hasMicPermission, uptimeMs, vadDispatcher, clockMs, timingLog, micOwner,
+        this, engines, models, scope, micFactory, hasMicPermission, uptimeMs, vadDispatcher, clockMs, timingLog, micOwner,
     )
     internal val listener: Listener = Listener(
-        this, engines, models, scope, fallback, micFactory, uptimeMs, vadDispatcher, clockMs, timingLog, trace, onListeningStarted, micOwner,
+        this, engines, models, scope, micFactory, uptimeMs, vadDispatcher, clockMs, timingLog, trace, onListeningStarted, micOwner,
     )
 
     val outputLevel: StateFlow<Float> = speaker.outputLevel.asStateFlow()
@@ -276,9 +302,6 @@ class VoiceController internal constructor(
     fun holdEnd() {
         if (_phase.value == VoicePhase.Listening && listener.activeListenMode == ListenMode.HOLD) {
             listener.holdEndSignal?.complete(Unit)
-            if (listener.usingFallback) {
-                fallback.stopListening()
-            }
         }
     }
 
@@ -442,7 +465,8 @@ class VoiceController internal constructor(
         startCard: VisibleVoiceCard?,
         audioStartMs: Long,
         aecActive: Boolean,
-        usedFallback: Boolean,
+        /** The recording the transcript came from; a new turn hears it on its first step. */
+        audioPath: String? = null,
     ) {
         if (sessionId != mySession || !canRunVoice()) return
         val isTalk = isLooping()
@@ -499,7 +523,7 @@ class VoiceController internal constructor(
                     when (endCard) {
                         is VisibleVoiceCard.Confirm -> {
                             if (!endCard.voiceConfirmable) {
-                                speaker.speakNotice(mySession, TAP_REQUIRED_SPEECH, usedFallback)
+                                speaker.speakNotice(mySession, TAP_REQUIRED_SPEECH)
                                 return
                             }
                             if (audioStartMs - endCard.shownAtMs < PERMISSION_ARM_MS) {
@@ -519,7 +543,7 @@ class VoiceController internal constructor(
                                 enterThinking()
                             }
                         }
-                        is VisibleVoiceCard.Other -> speaker.speakNotice(mySession, TAP_REQUIRED_SPEECH, usedFallback)
+                        is VisibleVoiceCard.Other -> speaker.speakNotice(mySession, TAP_REQUIRED_SPEECH)
                     }
                 }
                 SpokenDecision.NO -> {
@@ -536,7 +560,7 @@ class VoiceController internal constructor(
         }
 
         enterThinking()
-        val turnId = chatHost.submitFromVoice(text)
+        val turnId = chatHost.submitFromVoice(text, audioPath)
         if (turnId == null) {
             _message.value = SAY_AGAIN_MESSAGE
             finishNonSpeakingTurn(isTalk)
@@ -550,7 +574,6 @@ class VoiceController internal constructor(
                     turnId = turnId,
                     textFlow = flow,
                     allowHandsFree = chatHost.currentSettings().voiceHandsFree,
-                    preferFallback = usedFallback,
                 )
             }
         } else {
@@ -582,15 +605,24 @@ class VoiceController internal constructor(
     }
 
     /**
-     * Speak a short fixed sample through the voice, speed and pacing in [settings] so Settings can audition a
-     * choice without running a real turn. The caller passes the settings because no chat host is attached while
+     * Speak a short fixed sample in the voice and pacing in [settings] so Settings can audition a choice
+     * without running a real turn. The caller passes the settings because no chat host is attached while
      * Settings is open (HomeScreen detaches it), so reading them through the host would play the defaults.
-     * No-op (returns) when the voice model is not downloaded.
+     * Shows [VOICE_NEEDS_OMNI] when the phone brain can't speak.
      */
     suspend fun previewVoice(settings: LauncherSettings) {
-        val dir = models.ready(VoiceModelId.TTS_SUPERTONIC_EN) ?: return
-        val speechPlayer = engines.ensurePlayer(dir, settings.voiceSpeakerId, settings.voiceSpeed, VoicePacing.fromName(settings.voicePacing).gapMs)
-        speechPlayer.speakStreaming(flowOf(VOICE_PREVIEW_SAMPLE), maxSentences = 4, maxSeconds = 12f)
+        previewSettings = settings
+        try {
+            val speechPlayer = engines.ensurePlayer(currentRoute(), packVoice(), VoicePacing.fromName(settings.voicePacing).gapMs)
+            if (speechPlayer == null) {
+                _message.value = VOICE_PACK_MISSING
+                return
+            }
+            val result = speechPlayer.speakStreaming(flowOf(VOICE_PREVIEW_SAMPLE), maxSentences = 4, maxSeconds = 12f)
+            result.error?.let { _message.value = it.message }
+        } finally {
+            previewSettings = null
+        }
     }
 
     private fun stopAll(
@@ -618,17 +650,12 @@ class VoiceController internal constructor(
         }
         listener.activeListenMode = null
         listener.holdEndSignal = null
-        listener.usingFallback = false
-        listener.fallbackTimeoutJob?.cancel()
-        listener.fallbackTimeoutJob = null
         listener.listenJob?.cancel()
         listener.listenJob = null
         speaker.bargeInMonitorJob?.cancel()
         speaker.bargeInMonitorJob = null
         speaker.speakJob?.cancel()
         speaker.speakJob = null
-        fallback.stopListening()
-        fallback.stopSpeaking()
         engines.player?.stop()
         _partial.value = ""
         _level.value = 0f
@@ -641,7 +668,6 @@ class VoiceController internal constructor(
         engines.shutdown()
         hostTurnsJob?.cancel()
         hostTurnsJob = null
-        fallback.shutdown()
     }
 
     companion object {

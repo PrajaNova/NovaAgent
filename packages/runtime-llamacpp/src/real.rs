@@ -13,9 +13,13 @@ use crate::backend::{Backend, ParsedMsg, SamplerConfig, TokenId, TurnStart};
 use crate::chat::{NativeChat, NativeTurn};
 use crate::disk_cache::{self, DiskWriter, ReadOutcome, WriteJob};
 use crate::log;
+use crate::media::NativeMedia;
 use crate::prompt_cache::{PromptCache, Reuse, Snapshot};
 
 const PROMPT_CACHE_MAX_BYTES: usize = 192 * 1024 * 1024;
+/// Stands in `live` for each position a media chunk filled; no real token equals it, so a later prompt
+/// never reuses past the media (the user snapshot before it still does).
+const MEDIA_TOKEN: TokenId = -1;
 
 static BACKEND_INIT: Once = Once::new();
 
@@ -46,6 +50,7 @@ pub(crate) struct RealBackend {
     ctx: *mut ffi::llama_context,
     vocab: *const ffi::llama_vocab,
     chat: Option<NativeChat>,
+    media: Option<NativeMedia>,
     turn: Option<NativeTurn>,
     fed_text: String,
     chunk_size: usize,
@@ -73,6 +78,7 @@ impl RealBackend {
             ctx: ptr::null_mut(),
             vocab: ptr::null(),
             chat: None,
+            media: None,
             turn: None,
             fed_text: String::new(),
             chunk_size: 0,
@@ -250,6 +256,11 @@ impl Backend for RealBackend {
             ctx_params.n_batch = chunk_size;
             ctx_params.n_threads = threads;
             ctx_params.n_threads_batch = threads;
+            if opts.projector.is_some() {
+                // Speech runs in sequence 1 next to the prompt's sequence 0, in one shared KV buffer.
+                ctx_params.n_seq_max = 2;
+                ctx_params.kv_unified = true;
+            }
             let ctx = ffi::llama_init_from_model(model, ctx_params);
             if ctx.is_null() {
                 ffi::llama_model_free(model);
@@ -269,6 +280,21 @@ impl Backend for RealBackend {
                 }
             };
 
+            let media = match opts.projector.as_deref() {
+                None => None,
+                Some(mmproj) => match NativeMedia::new(model, mmproj, threads) {
+                    Ok(m) => Some(m),
+                    Err(err) => {
+                        drop(chat);
+                        ffi::llama_free(ctx);
+                        ffi::llama_model_free(model);
+                        return Err(LlmError::LoadFailed {
+                            message: format!("{mmproj}: projector: {err}"),
+                        });
+                    }
+                },
+            };
+
             let vocab = ffi::llama_model_get_vocab(model);
             let ctx_size = ffi::llama_n_ctx(ctx);
             let model_bytes = ffi::llama_model_size(model);
@@ -285,6 +311,7 @@ impl Backend for RealBackend {
             self.ctx = ctx;
             self.vocab = vocab;
             self.chat = Some(chat);
+            self.media = media;
             self.turn = None;
             self.fed_text.clear();
             self.chunk_size = chunk_size as usize;
@@ -519,6 +546,49 @@ impl Backend for RealBackend {
         Ok(reused)
     }
 
+    fn has_media(&self) -> bool {
+        self.media.is_some()
+    }
+
+    fn prefill_media(
+        &mut self,
+        prefix: &[TokenId],
+        tail: &str,
+        media: &[String],
+        keep_prompt: bool,
+    ) -> Result<(usize, usize), LlmError> {
+        if self.media.is_none() {
+            return Err(LlmError::NoVision);
+        }
+        let reused = self.prefill(prefix, keep_prompt)?;
+        let start = self.pos;
+        let n_batch = self.chunk_size.max(1) as i32;
+        let eval_start = Instant::now();
+        let end = self
+            .media
+            .as_ref()
+            .expect("checked above")
+            .eval(self.ctx, tail, media, start, n_batch)
+            .map_err(|e| {
+                self.clear_memory();
+                gen_err(e)
+            })?;
+        let filled = (end - start).max(0) as usize;
+        self.live.extend(std::iter::repeat_n(MEDIA_TOKEN, filled));
+        self.pos = end;
+        log::info(&format!(
+            "media clips={} positions={filled} ms={}",
+            media.len(),
+            eval_start.elapsed().as_millis()
+        ));
+        Ok((reused, end as usize))
+    }
+
+    fn speak(&mut self, text: &str, voice: &str) -> Result<nova_types::Speech, LlmError> {
+        let media = self.media.as_ref().ok_or(LlmError::NoVision)?;
+        media.speak(self.ctx, text, voice).map_err(gen_err)
+    }
+
     fn set_prompt_cache(&mut self, enabled: bool) {
         self.cache_enabled = enabled;
     }
@@ -555,6 +625,21 @@ impl Backend for RealBackend {
     #[cfg(test)]
     fn corrupt_prompt_cache(&mut self) {
         self.cache.corrupt_all();
+    }
+
+    #[cfg(test)]
+    fn seq_pos_max(&self, seq: i32) -> i32 {
+        if self.ctx.is_null() {
+            return -1;
+        }
+        unsafe {
+            let mem = ffi::llama_get_memory(self.ctx);
+            if mem.is_null() {
+                -1
+            } else {
+                ffi::llama_memory_seq_pos_max(mem, seq)
+            }
+        }
     }
 
     fn begin_turn(
@@ -666,6 +751,7 @@ impl Backend for RealBackend {
         self.disk_writer.wait_idle();
         self.end_turn();
         self.chat = None;
+        self.media = None;
         if !self.ctx.is_null() {
             unsafe {
                 ffi::llama_free(self.ctx);

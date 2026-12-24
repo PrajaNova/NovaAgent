@@ -42,6 +42,10 @@ import com.prajanova.agent.platform.schedule.ReminderScheduler
 import com.prajanova.agent.platform.schedule.TaskScheduler
 import com.prajanova.agent.core.SettingsRepository
 import com.prajanova.agent.voice.VoiceController
+import com.prajanova.agent.voice.VoiceEngineChoice
+import com.prajanova.agent.voice.VoiceRoute
+import com.prajanova.agent.voice.voiceEngineReady
+import com.prajanova.agent.voice.voiceRoute
 import com.prajanova.agent.voice.models.ModelManager
 import com.prajanova.agent.voice.models.ModelState
 import com.prajanova.agent.voice.models.PackState
@@ -52,6 +56,7 @@ import com.prajanova.agent.core.PhoneBrainSettings
 import android.net.ConnectivityManager
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.filterNotNull
@@ -282,6 +287,13 @@ object AppGraph {
     private var voiceControllerFactory: Lazy<VoiceController>? = null
     private var voiceBubbleConvJob: Job? = null
 
+    /** The active model has its own voice; read on every listen, so it is cached instead of re-read from disk. */
+    @Volatile private var activeNativeVoice = true
+
+    /** The voice route is the model's own voice, so the model loads with its projector even for text turns. */
+    @Volatile private var mediaWanted = true
+    private var activeNativeVoiceJob: Job? = null
+
     /** Created on first use so voice runtime loads lazily on first mic tap. */
     val voiceController: VoiceController
         get() = voiceControllerFactory!!.value
@@ -437,7 +449,16 @@ object AppGraph {
 
     /** Switches the active phone-brain model, unloading any currently loaded or generating model first. */
     suspend fun useModel(id: String) {
+        // Set how the next load treats the projector before the switch, so a Load right after it
+        // doesn't load the wrong way and then reload once the active-model collector catches up.
+        modelRegistry.models.first().firstOrNull { it.id == id }?.let { applyVoiceRoute(it.nativeVoice, latestSettings.value.voiceEngine) }
         modelSlot.evict(ModelSlot.EvictReason.SWITCH) { modelRegistry.setActive(id) }
+    }
+
+    private fun applyVoiceRoute(native: Boolean, engine: String) {
+        activeNativeVoice = native
+        mediaWanted = voiceRoute(VoiceEngineChoice.fromName(engine), native) == VoiceRoute.NATIVE
+        synchronized(slotLock) { slot?.setMediaWanted(mediaWanted) }
     }
 
     suspend fun removeHostedConnection() {
@@ -596,6 +617,12 @@ object AppGraph {
         }
         modelRegistry = ModelRegistry(app.phoneBrainModelsDataStore, secretStore)
         modelRegistry.isInstalled = { id -> llmModels.readyFile(id) != null }
+        activeNativeVoiceJob?.cancel()
+        activeNativeVoiceJob = scope.launch {
+            combine(modelRegistry.active, settingsRepository.settings) { model, settings ->
+                model.nativeVoice to settings.voiceEngine
+            }.distinctUntilChanged().collect { (native, engine) -> applyVoiceRoute(native, engine) }
+        }
         llmModelsFactory = lazy {
             LlmModels(
                 File(app.filesDir, "voice"),
@@ -610,7 +637,10 @@ object AppGraph {
         synchronized(slotLock) { bubbleConvOn = false }
         voiceControllerFactory?.takeIf { it.isInitialized() }?.value?.shutdown()
         voiceControllerFactory = lazy {
-            VoiceController(app, modelManager, scope, onListeningStarted = ::warmPhoneBrain).also { vc ->
+            VoiceController(
+                app, modelManager, scope, slot = modelSlot, onListeningStarted = ::warmPhoneBrain,
+                nativeVoice = { activeNativeVoice },
+            ).also { vc ->
                 voiceBubbleConvJob?.cancel()
                 voiceBubbleConvJob = scope.launch {
                     vc.bubbleConversation.collect(::onBubbleConversationChanged)
@@ -623,7 +653,9 @@ object AppGraph {
                 toolExecutor = toolExecutor,
                 engine = turnEngine,
                 phoneBrainMissing = phoneBrainMissing,
-                useDefaultModel = { useModel(BuiltInModels.DEFAULT.id) },
+                activeModel = modelRegistry.active,
+                speechPackReady = modelManager.speechPack.map { it is PackState.Ready },
+                useDefaultModel = { useModel(BuiltInModels.LIGHTEST.id) },
                 attachments = attachments,
                 chatStore = chats,
             )
@@ -638,6 +670,13 @@ object AppGraph {
                         PackageManager.PERMISSION_GRANTED
                 },
                 isVoicePackReady = { modelManager.packState() is PackState.Ready },
+                voiceEngineReady = {
+                    voiceEngineReady(
+                        VoiceEngineChoice.fromName(latestSettings.value.voiceEngine),
+                        activeNativeVoice,
+                        modelManager.speechPackState() is PackState.Ready,
+                    )
+                },
                 scope = scope,
                 voiceSession = object : com.prajanova.agent.platform.bubble.VoiceSession {
                     override fun begin() = VoiceService.start(appContext)
@@ -666,7 +705,10 @@ object AppGraph {
                         logLoadMemory(model.id, false, brainOptions().contextTokens)
                     },
                     afterFirstReply = { file, _ -> recordPssPeak(file, false) },
-                ).also { if (effectiveBubbleOnLocked()) it.setBubbleOn(true) }
+                ).also {
+                    if (effectiveBubbleOnLocked()) it.setBubbleOn(true)
+                    it.setMediaWanted(mediaWanted)
+                }
             }
         }
         toolExecutor = ToolExecutor(
@@ -685,7 +727,9 @@ object AppGraph {
             notes = notesRepository,
             reminders = { reminderScheduler },
             isLocked = { isKeyguardLocked(appContext) },
-            lookAtImage = { path, question ->
+            lookAtImage = lookAtImage@{ path, question ->
+                // A text-only load (voice pack engine) would reload mid-turn to look: skip instead.
+                if (!mediaWanted) return@lookAtImage null
                 try {
                     modelSlot.generate(LlmRequest(user = question, images = listOf(path), maxTokens = 16, temperature = 0.0))
                         .toList().joinToString("")

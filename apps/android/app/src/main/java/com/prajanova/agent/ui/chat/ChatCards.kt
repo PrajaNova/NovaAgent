@@ -115,6 +115,10 @@ data class HomeUiState(
     val settingsLoaded: Boolean = false,
     /** The phone brain's model isn't downloaded: the "Download the phone brain" chip. */
     val phoneBrainNudge: Boolean = false,
+    /** The main model hears and speaks, so the agent bar shows the mic. */
+    val micVisible: Boolean = true,
+    /** Why the mic is hidden, shown as a chip that opens Model settings. */
+    val voiceNote: String? = null,
     /** The file questions are answered from, until it's removed or the chat ends. */
     val attachment: Attachment? = null,
     /** [attachment] hasn't been sent with a message yet. */

@@ -27,6 +27,8 @@ class LiveTranscriber(
     private val scope: CoroutineScope,
     private val minIntervalMs: Long = 700,
     private val clockMs: () -> Long = { System.nanoTime() / 1_000_000 },
+    /** False: no passes while the user talks, only the final one in [finish]. */
+    private val partials: Boolean = true,
 ) {
     private val _partial = MutableStateFlow("")
     val partial: StateFlow<String> = _partial.asStateFlow()
@@ -84,7 +86,7 @@ class LiveTranscriber(
 
     /** True when [onAudio] would immediately schedule a new partial decode. */
     fun canSchedulePartial(): Boolean {
-        if (finished || ending) return false
+        if (!partials || finished || ending) return false
         if (job?.isActive == true) return false
         val next = nextAllowedMs
         return next == Long.MIN_VALUE || clockMs() >= next

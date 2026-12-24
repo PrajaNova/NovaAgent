@@ -80,6 +80,11 @@ class AttachmentTurnTest {
         assertEquals(TurnAction.OPEN_PHONE_BRAIN_SETTINGS, failed.action)
     }
 
+    @Test fun pictureWithoutOmniSaysSwitch() = runTest {
+        val failed = turn { "BLIND" }.ask(photo, "what is this").last() as TurnEvent.Failed
+        assertEquals("To look at pictures and scans I need LFM3 Omni. You can switch in Model settings.", failed.message)
+    }
+
     @Test fun aCrashReloadsTheModelAndCanBeRetried() = runTest {
         val events = turn { "CRASH" }.ask(photo, "what is this")
         assertEquals(TurnEvent.Failed("failed", retryable = true), events.last())

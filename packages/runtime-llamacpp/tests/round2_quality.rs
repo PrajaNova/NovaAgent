@@ -186,6 +186,7 @@ fn round2_quality_gate() {
                 .unwrap_or(2048),
             cpu_only: std::env::var("NOVA_ROUND2_GPU").map_or(true, |v| v != "1"),
             threads: 4,
+            projector: None,
         },
     )
     .expect("load model");

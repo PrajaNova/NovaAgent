@@ -49,6 +49,9 @@ interface ModelDownloadNotifier {
  * Downloads registry models to `<root>/<folder>/<file name from the link>` (partial: `<root>/<folder>.part`)
  * via Rust `nova-net`. `<folder>/.verified` marks a finished install: the SHA-256 for built-ins (checked),
  * `size:<bytes>` for added models (Ready once the file is the size the server announced).
+ * A model with a [LlmModel.projector] also needs `<folder>/mmproj.gguf` with `<folder>/mmproj.verified`
+ * (its SHA-256); it downloads after the model through `<root>/<folder>.mmproj/` (partial:
+ * `<root>/<folder>.mmproj.part`), and the model is Ready only when both files are verified.
  */
 class LlmModels internal constructor(
     private val rootDir: File,
@@ -58,6 +61,10 @@ class LlmModels internal constructor(
     private val builtIns: List<LlmModel> = BuiltInModels.all,
     private val net: NetClient = NetClient(null),
     private val notifier: ModelDownloadNotifier = ModelDownloadNotifier.NoOp,
+    private val newCancelToken: () -> CancelToken = ::CancelToken,
+    /** Downloads and verifies one file (Rust `nova-net`); blocking. */
+    private val installFile: (LlmInstallArgs, CancelToken, DownloadListener) -> ULong? =
+        { args, token, listener -> net.installLlmModel(args, token, listener) },
 ) {
     private val scope = CoroutineScope(SupervisorJob() + io)
     private val states = ConcurrentHashMap<String, MutableStateFlow<ModelState>>()
@@ -67,15 +74,15 @@ class LlmModels internal constructor(
     /** Starts as Missing and turns Ready after an on-disk check, so a fresh caller sees existing installs. */
     fun state(id: String): StateFlow<ModelState> = flow(id).asStateFlow()
 
-    /** The installed model file, or null when it isn't fully downloaded (and verified, for built-ins). */
+    /**
+     * The installed model file, or null when it isn't fully downloaded (and verified, for built-ins), or its
+     * projector isn't.
+     */
     suspend fun readyFile(id: String): File? {
         val model = model(id) ?: return null
         return withContext(io) {
             val file = File(File(rootDir, model.folder), fileName(model))
-            val length = file.length()
-            val sizeOk = model.sizeBytes == null || length == model.sizeBytes
-            val ready = file.isFile && sizeOk && runCatching { marker(file.parentFile!!).readText().trim() }.getOrNull()
-                ?.let { it == expectedMarker(model, length) } == true
+            val ready = modelFileReady(model) && projectorReady(model)
             val state = flow(id)
             if (ready && state.value !is ModelState.Ready) state.value = ModelState.Ready(file.parentFile!!)
             if (!ready && state.value is ModelState.Ready) state.value = ModelState.Missing
@@ -83,11 +90,42 @@ class LlmModels internal constructor(
         }
     }
 
-    /** Room for the file plus 10%; true when the size isn't known yet (the server will tell). */
+    /** Room for the files still missing plus 10%; true when a size isn't known yet (the server will tell). */
     suspend fun freeSpaceOk(id: String): Boolean = withContext(io) {
-        val size = model(id)?.sizeBytes ?: return@withContext true
+        val model = model(id) ?: return@withContext true
+        if (model.sizeBytes == null) return@withContext true
+        val size = missingFiles(model).sumOf { it.sizeBytes }
         val probe = rootDir.takeIf { it.exists() } ?: rootDir.parentFile ?: rootDir
         availableBytes(probe) >= requiredBytes(size)
+    }
+
+    /** The files of [id] still to download, in download order (the model, then its projector). */
+    internal suspend fun missingFiles(id: String): List<ModelFile> {
+        val model = model(id) ?: return emptyList()
+        return withContext(io) { missingFiles(model) }
+    }
+
+    private fun missingFiles(model: LlmModel): List<ModelFile> = buildList {
+        if (!modelFileReady(model)) add(ModelFile(model.url, model.sha256.orEmpty(), model.sizeBytes ?: 0L))
+        val projector = model.projector
+        if (projector != null && !projectorReady(model)) add(projector)
+    }
+
+    private fun modelFileReady(model: LlmModel): Boolean {
+        val file = File(File(rootDir, model.folder), fileName(model))
+        val length = file.length()
+        val sizeOk = model.sizeBytes == null || length == model.sizeBytes
+        return file.isFile && sizeOk && runCatching { marker(file.parentFile!!).readText().trim() }.getOrNull()
+            ?.let { it == expectedMarker(model, length) } == true
+    }
+
+    private fun projectorReady(model: LlmModel): Boolean {
+        val projector = model.projector ?: return true
+        val dir = File(rootDir, model.folder)
+        val file = File(dir, PROJECTOR_FILE)
+        return file.isFile && file.length() == projector.sizeBytes &&
+            runCatching { File(dir, PROJECTOR_MARKER).readText().trim() }.getOrNull()
+                ?.equals(projector.sha256, ignoreCase = true) == true
     }
 
     /** Downloads (resuming a `.part`) unless already Ready; a second call while running waits for the first. */
@@ -126,8 +164,11 @@ class LlmModels internal constructor(
             withContext(io) {
                 File(rootDir, folder).deleteRecursively()
                 netDeletePart(File(rootDir, "$folder.part").path)
+                File(rootDir, "$folder$PROJECTOR_STAGING").deleteRecursively()
+                netDeletePart(File(rootDir, "$folder$PROJECTOR_STAGING.part").path)
             }
             flow(id).value = ModelState.Missing
+            registry.installsChanged()
             notifier.onCancel(id)
         }
     }
@@ -141,14 +182,17 @@ class LlmModels internal constructor(
             notifier.onFailed(model.id, model.name, reason)
             return
         }
-        val part = partFile(model)
         val dest = File(rootDir, model.folder)
-        val cancelToken = CancelToken()
+        val modelMissing = withContext(io) { !modelFileReady(model) }
+        val projector = model.projector?.takeIf { withContext(io) { !projectorReady(model) } }
+        val knownTotal = (if (modelMissing) model.sizeBytes ?: 0L else 0L) + (projector?.sizeBytes ?: 0L)
+        // Bytes of files already finished in this download, so progress runs once from 0 to the sum.
+        var done = 0L
         var lastPct = -1
         val listener = object : DownloadListener {
             override fun onProgress(bytes: ULong, total: ULong?) {
-                val downloaded = bytes.toLong()
-                val totalBytes = total?.toLong() ?: model.sizeBytes ?: 0L
+                val downloaded = done + bytes.toLong()
+                val totalBytes = if (knownTotal > 0L) knownTotal else total?.toLong() ?: 0L
                 state.value = ModelState.Downloading(downloaded, totalBytes)
                 if (totalBytes > 0L) {
                     val pct = ((downloaded * 100L) / totalBytes).toInt().coerceIn(0, 100)
@@ -165,33 +209,63 @@ class LlmModels internal constructor(
             override fun onExtracting() = Unit
         }
 
-        try {
-            val args = LlmInstallArgs(
-                url = model.url,
-                sha256 = model.sha256,
-                fileName = fileName(model),
-                hfToken = hfToken(model),
-                partPath = part.path,
-                destDir = dest.path,
-            )
-            val total = coroutineScope {
-                val guard = launch(start = CoroutineStart.UNDISPATCHED) {
-                    try {
-                        awaitCancellation()
-                    } finally {
-                        cancelToken.cancel()
-                    }
-                }
+        // One token per file: the guard cancels its token when the install ends, so a shared one would stop the next file.
+        suspend fun install(args: LlmInstallArgs): ULong? = coroutineScope {
+            val cancelToken = newCancelToken()
+            val guard = launch(start = CoroutineStart.UNDISPATCHED) {
                 try {
-                    withContext(io) { net.installLlmModel(args, cancelToken, listener) }
+                    awaitCancellation()
                 } finally {
-                    guard.cancel()
+                    cancelToken.cancel()
                 }
             }
-            if (model.sha256 == null && total != null) {
-                registry.recordSize(model.id, total.toLong())
+            try {
+                withContext(io) { installFile(args, cancelToken, listener) }
+            } finally {
+                guard.cancel()
+            }
+        }
+
+        try {
+            if (modelMissing) {
+                // Installing the model replaces its folder, so it goes first and the projector joins it after.
+                val total = install(
+                    LlmInstallArgs(
+                        url = model.url,
+                        sha256 = model.sha256,
+                        fileName = fileName(model),
+                        hfToken = hfToken(model),
+                        partPath = partFile(model).path,
+                        destDir = dest.path,
+                    ),
+                )
+                if (model.sha256 == null && total != null) {
+                    registry.recordSize(model.id, total.toLong())
+                }
+                done += model.sizeBytes ?: total?.toLong() ?: 0L
+            }
+            if (projector != null) {
+                val staging = File(rootDir, "${model.folder}$PROJECTOR_STAGING")
+                install(
+                    LlmInstallArgs(
+                        url = projector.url,
+                        sha256 = projector.sha256,
+                        fileName = PROJECTOR_FILE,
+                        hfToken = hfToken(model),
+                        partPath = File(rootDir, "${model.folder}$PROJECTOR_STAGING.part").path,
+                        destDir = staging.path,
+                    ),
+                )
+                withContext(io) {
+                    val target = File(dest, PROJECTOR_FILE)
+                    target.delete()
+                    if (!File(staging, PROJECTOR_FILE).renameTo(target)) error("Couldn't move the projector")
+                    File(dest, PROJECTOR_MARKER).writeText(projector.sha256.lowercase())
+                    staging.deleteRecursively()
+                }
             }
             state.value = ModelState.Ready(dest)
+            registry.installsChanged()
             notifier.onReady(model.id, model.name)
         } catch (e: CancellationException) {
             if (state.value !is ModelState.Ready) state.value = ModelState.Missing
@@ -263,6 +337,10 @@ class LlmModels internal constructor(
         private const val HF_HOST = "huggingface.co"
         private val SAFE_ID = Regex("[A-Za-z0-9_-]+")
         private const val VERIFIED_MARKER = ".verified"
+        /** The projector's name in the model folder: `nova-brain` loads `mmproj.gguf` next to the model. */
+        const val PROJECTOR_FILE = "mmproj.gguf"
+        private const val PROJECTOR_MARKER = "mmproj.verified"
+        private const val PROJECTOR_STAGING = ".mmproj"
         private const val SPACE_MULTIPLIER = 1.1
         private const val BYTES_PER_MIB = 1024.0 * 1024.0
 

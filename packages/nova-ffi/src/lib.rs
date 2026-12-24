@@ -267,6 +267,8 @@ pub struct LlmRequest {
     pub keep_prompt: bool,
     pub user_tool: Option<String>,
     pub images: Vec<String>,
+    #[uniffi(default = [])]
+    pub audio: Vec<String>,
     pub thinking_tokens: i32,
 }
 
@@ -286,6 +288,7 @@ impl From<nova_types::LlmRequest> for LlmRequest {
             keep_prompt: v.keep_prompt,
             user_tool: v.user_tool,
             images: v.images,
+            audio: v.audio,
             thinking_tokens: v.thinking_tokens,
         }
     }
@@ -307,6 +310,7 @@ impl From<LlmRequest> for nova_types::LlmRequest {
             keep_prompt: v.keep_prompt,
             user_tool: v.user_tool,
             images: v.images,
+            audio: v.audio,
             thinking_tokens: v.thinking_tokens,
         }
     }
@@ -1127,6 +1131,9 @@ pub struct TurnConfig {
     pub skills: Vec<Skill>,
     pub learns: bool,
     pub front_app: Option<String>,
+    /// The recording of a voice turn (WAV path); only the first model step hears it.
+    #[uniffi(default = None)]
+    pub audio_path: Option<String>,
 }
 
 impl From<TurnConfig> for nova_brain::turn::TurnConfig {
@@ -1140,6 +1147,7 @@ impl From<TurnConfig> for nova_brain::turn::TurnConfig {
             initial_tainted: false,
             source: nova_types::TurnSource::Brain,
             front_app: v.front_app,
+            audio: v.audio_path,
         }
     }
 }
@@ -1355,6 +1363,11 @@ impl ModelSlot {
         self.inner.set_bubble_on(on);
     }
 
+    /// `false`: text turns load the model text-only (the voice pack is the voice engine).
+    pub fn set_media_wanted(&self, wanted: bool) {
+        self.inner.set_media_wanted(wanted);
+    }
+
     pub fn available(&self) -> bool {
         self.inner.available()
     }
@@ -1397,6 +1410,34 @@ impl ModelSlot {
     pub fn on_unload_timer(&self, token: u64) {
         self.inner.on_unload_timer(token);
     }
+
+    /// `true` when the loaded model has a projector (hears, sees, speaks).
+    pub fn has_media(&self) -> bool {
+        self.inner.has_media()
+    }
+
+    /// Writes down what is said in the WAV at `wav_path` (English).
+    pub fn transcribe(&self, wav_path: String) -> Result<String, FfiLlmError> {
+        self.inner.transcribe(&wav_path).map_err(Into::into)
+    }
+
+    /// Speaks `text` in `voice` ("female" or "male"): mono float samples at `sample_rate`.
+    pub fn speak(&self, text: String, voice: String) -> Result<FfiSpeech, FfiLlmError> {
+        self.inner
+            .speak(&text, &voice)
+            .map(|s| FfiSpeech {
+                sample_rate: s.sample_rate,
+                samples: s.samples,
+            })
+            .map_err(Into::into)
+    }
+}
+
+/// Speech from the model: mono float samples in -1..1.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiSpeech {
+    pub sample_rate: u32,
+    pub samples: Vec<f32>,
 }
 
 #[derive(uniffi::Object)]

@@ -121,11 +121,11 @@ class ModelManagerTest {
             ),
         )
         val spec = VoiceModelSpec(
-            id = VoiceModelId.ASR_MOONSHINE_BASE_EN,
+            id = VoiceModelId.KWS_EN,
             url = server.url("/moonshine-base-en.tar.bz2").toString(),
             sha256 = sha256Hex(archive),
             archive = true,
-            keep = VoiceModels[VoiceModelId.ASR_MOONSHINE_BASE_EN].keep,
+            keep = ARCHIVE_KEEP,
             approxBytes = archive.size.toLong(),
             license = "MIT",
         )
@@ -149,12 +149,12 @@ class ModelManagerTest {
             }
         }
 
-        val mgr = ModelManager(context, Dispatchers.IO, catalog = mapOf(VoiceModelId.ASR_MOONSHINE_BASE_EN to spec))
-        mgr.download(VoiceModelId.ASR_MOONSHINE_BASE_EN)
-        assertTrue("First attempt should fail", mgr.state(VoiceModelId.ASR_MOONSHINE_BASE_EN).value is ModelState.Failed)
+        val mgr = ModelManager(context, Dispatchers.IO, catalog = mapOf(VoiceModelId.KWS_EN to spec))
+        mgr.download(VoiceModelId.KWS_EN)
+        assertTrue("First attempt should fail", mgr.state(VoiceModelId.KWS_EN).value is ModelState.Failed)
 
-        mgr.download(VoiceModelId.ASR_MOONSHINE_BASE_EN)
-        val state = mgr.state(VoiceModelId.ASR_MOONSHINE_BASE_EN).value
+        mgr.download(VoiceModelId.KWS_EN)
+        val state = mgr.state(VoiceModelId.KWS_EN).value
         assertTrue("Resumed download should be Ready, got $state", state is ModelState.Ready)
 
         assertEquals(2, server.requestCount)
@@ -166,17 +166,16 @@ class ModelManagerTest {
 
     @Test
     fun notEnoughSpaceGivesFailedNeedsXMbFree() = runBlocking {
-        val spec = VoiceModels[VoiceModelId.ASR_MOONSHINE_BASE_EN]
         val mgr = ModelManager(
             context = context,
             io = Dispatchers.IO,
-            availableBytes = { 50L * 1024L * 1024L },
+            availableBytes = { 1L * 1024L * 1024L }, // the wake-word model is ~17 MB
         )
 
-        assertFalse(mgr.freeSpaceOk(VoiceModelId.ASR_MOONSHINE_BASE_EN))
-        mgr.download(VoiceModelId.ASR_MOONSHINE_BASE_EN)
+        assertFalse(mgr.freeSpaceOk(VoiceModelId.KWS_EN))
+        mgr.download(VoiceModelId.KWS_EN)
 
-        val state = mgr.state(VoiceModelId.ASR_MOONSHINE_BASE_EN).value
+        val state = mgr.state(VoiceModelId.KWS_EN).value
         assertTrue("Expected Failed, got $state", state is ModelState.Failed)
         val reason = (state as ModelState.Failed).reason
         assertTrue(
@@ -200,7 +199,7 @@ class ModelManagerTest {
                 "bundle/README.md" to "readme-should-skip".toByteArray(),
             ),
         )
-        val spec = VoiceModels[VoiceModelId.ASR_MOONSHINE_BASE_EN].copy(
+        val spec = ARCHIVE_SPEC.copy(
             url = server.url("/bundle.tar.bz2").toString(),
             sha256 = sha256Hex(archive),
             approxBytes = archive.size.toLong(),
@@ -208,10 +207,10 @@ class ModelManagerTest {
         )
         server.enqueue(MockResponse().setBody(Buffer().write(archive)))
 
-        val mgr = ModelManager(context, Dispatchers.IO, catalog = mapOf(VoiceModelId.ASR_MOONSHINE_BASE_EN to spec))
-        mgr.download(VoiceModelId.ASR_MOONSHINE_BASE_EN)
+        val mgr = ModelManager(context, Dispatchers.IO, catalog = mapOf(VoiceModelId.KWS_EN to spec))
+        mgr.download(VoiceModelId.KWS_EN)
 
-        val dir = mgr.ready(VoiceModelId.ASR_MOONSHINE_BASE_EN)
+        val dir = mgr.ready(VoiceModelId.KWS_EN)
         assertNotNull(dir)
         assertTrue(File(dir!!, "model.int8.onnx").exists())
         assertTrue(File(dir, "voices.bin").exists())
@@ -275,30 +274,9 @@ class ModelManagerTest {
     }
 
     @Test
-    fun downloadPackDownloadsAllThreePackModelsAndReachesReady() = runBlocking {
+    fun downloadPackDownloadsThePackAndReachesReady() = runBlocking {
         val files = mapOf(
             VoiceModelId.VAD to Pair("vad".toByteArray(), false),
-            VoiceModelId.ASR_MOONSHINE_BASE_EN to Pair(
-                buildTarBz2(
-                    mapOf(
-                        "base/encoder_model.ort" to "e".toByteArray(),
-                        "base/decoder_model_merged.ort" to "d".toByteArray(),
-                        "base/tokens.txt" to "t".toByteArray(),
-                    ),
-                ),
-                true,
-            ),
-            VoiceModelId.TTS_SUPERTONIC_EN to Pair(
-                buildTarBz2(
-                    mapOf(
-                        "sup/vocoder.int8.onnx" to "v".toByteArray(),
-                        "sup/tts.json" to "{}".toByteArray(),
-                        "sup/unicode_indexer.bin" to "u".toByteArray(),
-                        "sup/voice.bin" to "vb".toByteArray(),
-                    ),
-                ),
-                true,
-            ),
         )
         val catalog = VoiceModels.byId.mapValues { (id, spec) ->
             val payload = files[id]?.first ?: ByteArray(0)
@@ -319,7 +297,7 @@ class ModelManagerTest {
         val mgr = ModelManager(context, Dispatchers.IO, catalog = catalog)
         mgr.downloadPack()
 
-        assertEquals(3, server.requestCount)
+        assertEquals(VoiceModels.pack.size, server.requestCount)
         assertEquals(PackState.Ready, mgr.pack.value)
         for (id in VoiceModels.pack) {
             assertNotNull("Expected $id to be Ready", mgr.ready(id))
@@ -330,21 +308,6 @@ class ModelManagerTest {
     fun downloadPackInterruptedIsNeverReadyAndResumesOnNextCall() = runBlocking {
         val files = mapOf(
             VoiceModelId.VAD to "vad".toByteArray(),
-            VoiceModelId.ASR_MOONSHINE_BASE_EN to buildTarBz2(
-                mapOf(
-                    "base/encoder_model.ort" to "e".toByteArray(),
-                    "base/decoder_model_merged.ort" to "d".toByteArray(),
-                    "base/tokens.txt" to "t".toByteArray(),
-                ),
-            ),
-            VoiceModelId.TTS_SUPERTONIC_EN to buildTarBz2(
-                mapOf(
-                    "sup/vocoder.int8.onnx" to "v".toByteArray(),
-                    "sup/tts.json" to "{}".toByteArray(),
-                    "sup/unicode_indexer.bin" to "u".toByteArray(),
-                    "sup/voice.bin" to "vb".toByteArray(),
-                ),
-            ),
         )
         val catalog = VoiceModels.byId.mapValues { (id, spec) ->
             val payload = files[id] ?: ByteArray(0)
@@ -354,12 +317,12 @@ class ModelManagerTest {
                 approxBytes = payload.size.toLong(),
             )
         }
-        var failAsrOnce = true
+        var failVadOnce = true
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val id = VoiceModelId.valueOf(request.path!!.removePrefix("/"))
-                if (id == VoiceModelId.ASR_MOONSHINE_BASE_EN && failAsrOnce) {
-                    failAsrOnce = false
+                if (id == VoiceModelId.VAD && failVadOnce) {
+                    failVadOnce = false
                     return MockResponse().setResponseCode(500)
                 }
                 return MockResponse().setBody(Buffer().write(files.getValue(id)))
@@ -384,7 +347,7 @@ class ModelManagerTest {
         val mgr = ModelManager(
             context = context,
             io = Dispatchers.IO,
-            availableBytes = { 10L * 1024L * 1024L },
+            availableBytes = { 100L * 1024L }, // the pack (Silero VAD) is ~210 KB
         )
         mgr.downloadPack()
 
@@ -528,18 +491,18 @@ class ModelManagerTest {
                 "../escaped.onnx" to "evil".toByteArray(),
             ),
         )
-        val spec = VoiceModels[VoiceModelId.ASR_MOONSHINE_BASE_EN].copy(
+        val spec = ARCHIVE_SPEC.copy(
             url = server.url("/evil-parent.tar.bz2").toString(),
             sha256 = sha256Hex(archive),
             approxBytes = archive.size.toLong(),
         )
         server.enqueue(MockResponse().setBody(Buffer().write(archive)))
 
-        val mgr = ModelManager(context, Dispatchers.IO, catalog = mapOf(VoiceModelId.ASR_MOONSHINE_BASE_EN to spec))
-        mgr.download(VoiceModelId.ASR_MOONSHINE_BASE_EN)
+        val mgr = ModelManager(context, Dispatchers.IO, catalog = mapOf(VoiceModelId.KWS_EN to spec))
+        mgr.download(VoiceModelId.KWS_EN)
 
-        assertTrue(mgr.state(VoiceModelId.ASR_MOONSHINE_BASE_EN).value is ModelState.Failed)
-        assertNull(mgr.ready(VoiceModelId.ASR_MOONSHINE_BASE_EN))
+        assertTrue(mgr.state(VoiceModelId.KWS_EN).value is ModelState.Failed)
+        assertNull(mgr.ready(VoiceModelId.KWS_EN))
         assertFalse(File(context.filesDir, "escaped.onnx").exists())
         assertFalse(File(context.filesDir, "voice/escaped.onnx").exists())
     }
@@ -552,18 +515,18 @@ class ModelManagerTest {
                 "/abs/decoder_model_merged.ort" to "evil".toByteArray(),
             ),
         )
-        val spec = VoiceModels[VoiceModelId.ASR_MOONSHINE_BASE_EN].copy(
+        val spec = ARCHIVE_SPEC.copy(
             url = server.url("/evil-abs.tar.bz2").toString(),
             sha256 = sha256Hex(archive),
             approxBytes = archive.size.toLong(),
         )
         server.enqueue(MockResponse().setBody(Buffer().write(archive)))
 
-        val mgr = ModelManager(context, Dispatchers.IO, catalog = mapOf(VoiceModelId.ASR_MOONSHINE_BASE_EN to spec))
-        mgr.download(VoiceModelId.ASR_MOONSHINE_BASE_EN)
+        val mgr = ModelManager(context, Dispatchers.IO, catalog = mapOf(VoiceModelId.KWS_EN to spec))
+        mgr.download(VoiceModelId.KWS_EN)
 
-        assertTrue(mgr.state(VoiceModelId.ASR_MOONSHINE_BASE_EN).value is ModelState.Failed)
-        assertNull(mgr.ready(VoiceModelId.ASR_MOONSHINE_BASE_EN))
+        assertTrue(mgr.state(VoiceModelId.KWS_EN).value is ModelState.Failed)
+        assertNull(mgr.ready(VoiceModelId.KWS_EN))
     }
 
     @Test
@@ -574,18 +537,18 @@ class ModelManagerTest {
                 """\abs\decoder_model_merged.ort""" to "evil".toByteArray(),
             ),
         )
-        val spec = VoiceModels[VoiceModelId.ASR_MOONSHINE_BASE_EN].copy(
+        val spec = ARCHIVE_SPEC.copy(
             url = server.url("/evil-win-abs.tar.bz2").toString(),
             sha256 = sha256Hex(archive),
             approxBytes = archive.size.toLong(),
         )
         server.enqueue(MockResponse().setBody(Buffer().write(archive)))
 
-        val mgr = ModelManager(context, Dispatchers.IO, catalog = mapOf(VoiceModelId.ASR_MOONSHINE_BASE_EN to spec))
-        mgr.download(VoiceModelId.ASR_MOONSHINE_BASE_EN)
+        val mgr = ModelManager(context, Dispatchers.IO, catalog = mapOf(VoiceModelId.KWS_EN to spec))
+        mgr.download(VoiceModelId.KWS_EN)
 
-        assertTrue(mgr.state(VoiceModelId.ASR_MOONSHINE_BASE_EN).value is ModelState.Failed)
-        assertNull(mgr.ready(VoiceModelId.ASR_MOONSHINE_BASE_EN))
+        assertTrue(mgr.state(VoiceModelId.KWS_EN).value is ModelState.Failed)
+        assertNull(mgr.ready(VoiceModelId.KWS_EN))
     }
 
     @Test
@@ -616,18 +579,18 @@ class ModelManagerTest {
             }
         }
         val archive = baos.toByteArray()
-        val spec = VoiceModels[VoiceModelId.ASR_MOONSHINE_BASE_EN].copy(
+        val spec = ARCHIVE_SPEC.copy(
             url = server.url("/symlink.tar.bz2").toString(),
             sha256 = sha256Hex(archive),
             approxBytes = archive.size.toLong(),
         )
         server.enqueue(MockResponse().setBody(Buffer().write(archive)))
 
-        val mgr = ModelManager(context, Dispatchers.IO, catalog = mapOf(VoiceModelId.ASR_MOONSHINE_BASE_EN to spec))
-        mgr.download(VoiceModelId.ASR_MOONSHINE_BASE_EN)
+        val mgr = ModelManager(context, Dispatchers.IO, catalog = mapOf(VoiceModelId.KWS_EN to spec))
+        mgr.download(VoiceModelId.KWS_EN)
 
-        assertTrue(mgr.state(VoiceModelId.ASR_MOONSHINE_BASE_EN).value is ModelState.Failed)
-        assertNull(mgr.ready(VoiceModelId.ASR_MOONSHINE_BASE_EN))
+        assertTrue(mgr.state(VoiceModelId.KWS_EN).value is ModelState.Failed)
+        assertNull(mgr.ready(VoiceModelId.KWS_EN))
         assertFalse(File(context.filesDir, "voice/asr_moonshine_base_en/decoder_model_merged.ort").exists())
     }
 
@@ -635,24 +598,24 @@ class ModelManagerTest {
     fun tarSizeBombFailsInstall() = runBlocking {
         val hugeZeroPayload = ByteArray(128 * 1024)
         val archive = buildTarBz2(mapOf("base/encoder_model.ort" to hugeZeroPayload))
-        val spec = VoiceModels[VoiceModelId.ASR_MOONSHINE_BASE_EN].copy(
+        val spec = ARCHIVE_SPEC.copy(
             url = server.url("/bomb.tar.bz2").toString(),
             sha256 = sha256Hex(archive),
             approxBytes = archive.size.toLong(),
         )
         server.enqueue(MockResponse().setBody(Buffer().write(archive)))
 
-        val mgr = ModelManager(context, Dispatchers.IO, catalog = mapOf(VoiceModelId.ASR_MOONSHINE_BASE_EN to spec))
-        mgr.download(VoiceModelId.ASR_MOONSHINE_BASE_EN)
+        val mgr = ModelManager(context, Dispatchers.IO, catalog = mapOf(VoiceModelId.KWS_EN to spec))
+        mgr.download(VoiceModelId.KWS_EN)
 
-        assertTrue(mgr.state(VoiceModelId.ASR_MOONSHINE_BASE_EN).value is ModelState.Failed)
-        assertNull(mgr.ready(VoiceModelId.ASR_MOONSHINE_BASE_EN))
+        assertTrue(mgr.state(VoiceModelId.KWS_EN).value is ModelState.Failed)
+        assertNull(mgr.ready(VoiceModelId.KWS_EN))
     }
 
     @Test
     fun tarWithEmptyKeepFailsInstall() = runBlocking {
         val archive = buildTarBz2(mapOf("base/encoder_model.ort" to "ok".toByteArray()))
-        val spec = VoiceModels[VoiceModelId.ASR_MOONSHINE_BASE_EN].copy(
+        val spec = ARCHIVE_SPEC.copy(
             url = server.url("/empty-keep.tar.bz2").toString(),
             sha256 = sha256Hex(archive),
             keep = emptyList(),
@@ -660,11 +623,11 @@ class ModelManagerTest {
         )
         server.enqueue(MockResponse().setBody(Buffer().write(archive)))
 
-        val mgr = ModelManager(context, Dispatchers.IO, catalog = mapOf(VoiceModelId.ASR_MOONSHINE_BASE_EN to spec))
-        mgr.download(VoiceModelId.ASR_MOONSHINE_BASE_EN)
+        val mgr = ModelManager(context, Dispatchers.IO, catalog = mapOf(VoiceModelId.KWS_EN to spec))
+        mgr.download(VoiceModelId.KWS_EN)
 
-        assertTrue(mgr.state(VoiceModelId.ASR_MOONSHINE_BASE_EN).value is ModelState.Failed)
-        assertNull(mgr.ready(VoiceModelId.ASR_MOONSHINE_BASE_EN))
+        assertTrue(mgr.state(VoiceModelId.KWS_EN).value is ModelState.Failed)
+        assertNull(mgr.ready(VoiceModelId.KWS_EN))
     }
 
     @Test
@@ -783,8 +746,6 @@ class ModelManagerTest {
     fun packStateAwaitsInitialization() = runBlocking {
         val packFiles = mapOf(
             VoiceModelId.VAD to listOf("silero_vad.int8.onnx"),
-            VoiceModelId.ASR_MOONSHINE_BASE_EN to listOf("encoder_model.ort", "decoder_model_merged.ort", "tokens.txt"),
-            VoiceModelId.TTS_SUPERTONIC_EN to listOf("vocoder.int8.onnx", "tts.json", "unicode_indexer.bin", "voice.bin"),
         )
         for (id in VoiceModels.pack) {
             val spec = VoiceModels[id]
@@ -813,18 +774,18 @@ class ModelManagerTest {
             }
         }
         val archive = baos.toByteArray()
-        val spec = VoiceModels[VoiceModelId.ASR_MOONSHINE_BASE_EN].copy(
+        val spec = ARCHIVE_SPEC.copy(
             url = server.url("/entries-bomb.tar.bz2").toString(),
             sha256 = sha256Hex(archive),
             approxBytes = archive.size.toLong().coerceAtLeast(1024L),
         )
         server.enqueue(MockResponse().setBody(Buffer().write(archive)))
 
-        val mgr = ModelManager(context, Dispatchers.IO, catalog = mapOf(VoiceModelId.ASR_MOONSHINE_BASE_EN to spec))
-        mgr.download(VoiceModelId.ASR_MOONSHINE_BASE_EN)
+        val mgr = ModelManager(context, Dispatchers.IO, catalog = mapOf(VoiceModelId.KWS_EN to spec))
+        mgr.download(VoiceModelId.KWS_EN)
 
-        assertTrue(mgr.state(VoiceModelId.ASR_MOONSHINE_BASE_EN).value is ModelState.Failed)
-        assertNull(mgr.ready(VoiceModelId.ASR_MOONSHINE_BASE_EN))
+        assertTrue(mgr.state(VoiceModelId.KWS_EN).value is ModelState.Failed)
+        assertNull(mgr.ready(VoiceModelId.KWS_EN))
     }
 
     @Test
@@ -884,3 +845,21 @@ class ModelManagerTest {
     private fun sha256Hex(bytes: ByteArray): String =
         MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 }
+
+/** Keep rules of a three-file archive model (shaped like the old Moonshine pack) for the archive tests. */
+private val ARCHIVE_KEEP = listOf(
+    Regex("""(?:^|/)encoder_model\.ort$"""),
+    Regex("""(?:^|/)decoder_model_merged\.ort$"""),
+    Regex("""(?:^|/)tokens\.txt$"""),
+)
+
+/** An archive model for the download and install tests (the KWS slot, with [ARCHIVE_KEEP] files). */
+private val ARCHIVE_SPEC = VoiceModelSpec(
+    id = VoiceModelId.KWS_EN,
+    url = "https://example.com/archive-model.tar.bz2",
+    sha256 = "0".repeat(64),
+    archive = true,
+    keep = ARCHIVE_KEEP,
+    approxBytes = 111_266_225L,
+    license = "MIT",
+)

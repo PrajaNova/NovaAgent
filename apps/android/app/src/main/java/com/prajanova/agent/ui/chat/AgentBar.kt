@@ -110,6 +110,8 @@ fun AgentBar(
     attachmentIsNew: Boolean = false,
     attaching: Boolean = false,
     onRemoveAttachment: () -> Unit = {},
+    /** False when the main model can't hear: the mic is hidden. */
+    micAvailable: Boolean = true,
 ) {
     val textStyle = NovaType.bodyLg.copy(color = NovaColors.onSurface)
     val isListening = voicePhase == VoicePhase.Listening
@@ -139,7 +141,8 @@ fun AgentBar(
     val hasText = input.text.isNotBlank()
     val showAttachments = attaching || (attachment != null && attachmentIsNew)
     val expanded = hasText || showAttachments
-    val showMic = !replyRunning || isListening || isSpeaking
+    val buttons = agentBarButtons(micAvailable, hasText, replyRunning, isListening, isSpeaking)
+    val showMic = buttons.mic
     val shape = if (expanded) RoundedCornerShape(28.dp) else CircleShape
 
     Box(
@@ -187,7 +190,7 @@ fun AgentBar(
                         .align(if (expanded) Alignment.TopStart else Alignment.CenterStart)
                         .padding(
                             start = if (expanded) 0.dp else 52.dp,
-                            end = if (expanded) 0.dp else if (showMic) 104.dp else 52.dp,
+                            end = if (expanded) 0.dp else if (showMic) 104.dp else if (buttons.primary) 52.dp else 0.dp,
                             bottom = if (expanded) 64.dp else 0.dp,
                         ),
                     contentAlignment = Alignment.CenterStart,
@@ -364,7 +367,7 @@ fun AgentBar(
                         showStop -> "Stop generating"
                         else -> "Start voice conversation"
                     }
-                    Box(
+                    if (buttons.primary) Box(
                         Modifier
                             .size(48.dp)
                             .clip(CircleShape)
@@ -401,6 +404,21 @@ fun AgentBar(
         }
     }
 }
+
+/** Which of the agent bar's round buttons show: the mic, and send / stop / talk mode. */
+internal data class AgentBarButtons(val mic: Boolean, val primary: Boolean)
+
+/** Without a model that hears ([micAvailable] false) the mic and talk mode go; send and stop stay. */
+internal fun agentBarButtons(
+    micAvailable: Boolean,
+    hasText: Boolean,
+    replyRunning: Boolean,
+    isListening: Boolean,
+    isSpeaking: Boolean,
+) = AgentBarButtons(
+    mic = micAvailable && (!replyRunning || isListening || isSpeaking),
+    primary = hasText || replyRunning || micAvailable,
+)
 
 private val AttachmentTileShape = RoundedCornerShape(24.dp)
 

@@ -38,6 +38,25 @@ char *      nova_turn_message_starts(const nova_turn * turn, const llama_token *
 void        nova_turn_free(nova_turn * turn);
 void        nova_free_string(char * s);
 
+// Media (images, audio in, speech out) through llama.cpp's mtmd and a projector (mmproj) file.
+typedef struct nova_media nova_media;
+
+nova_media * nova_media_init(const struct llama_model * model, const char * mmproj_path, int32_t n_threads,
+                             int32_t image_max_tokens, char ** err);
+void         nova_media_free(nova_media * media);
+// The marker that stands for one image or audio clip in a prompt.
+const char * nova_media_marker(void);
+// Evaluates prompt_tail (text from the first marker on, one marker per path in order) on seq 0 from n_past,
+// with logits for the last token. Image and audio files are told apart by their contents. Returns 0, or -1 with *err.
+int32_t      nova_media_eval(nova_media * media, struct llama_context * ctx, const char * prompt_tail,
+                             const char * const * media_paths, size_t n_media, int32_t n_past, int32_t n_batch,
+                             int32_t * new_n_past, char ** err);
+// Speaks text in voice ("female"/"male", NULL or "" for the model default) on seq 1, which is emptied afterwards;
+// seq 0 is not touched. *pcm (mono float samples) is freed with nova_free_pcm. Returns 0, or -1 with *err.
+int32_t      nova_media_speak(nova_media * media, struct llama_context * ctx, const char * text, const char * voice,
+                              float ** pcm, size_t * n_samples, int32_t * sample_rate, char ** err);
+void         nova_free_pcm(float * pcm);
+
 #ifdef __cplusplus
 }
 #endif

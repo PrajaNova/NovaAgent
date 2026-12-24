@@ -57,7 +57,11 @@ pub(super) fn found_tool_retry_hint(tool: &str) -> String {
     format!("Use your tools. Call {tool} now with the user's request.")
 }
 pub(super) const SCREEN_CUT: &str = "(more items not shown)";
+#[cfg(test)]
 pub(super) const QWEN_MODEL_ID: &str = "qwen3_1_7b";
+/// The built-in model that needs the least memory: a memory refusal on any other model offers it
+/// ([TurnAction::UseDefaultModel], kept by name across the FFI).
+pub(super) const LIGHTEST_MODEL_ID: &str = "lfm3_1_7b";
 pub(super) const LATIN_MAX_CODE_POINT: u32 = 0x024F;
 pub(super) const TEMPLATE_TOKENS_PER_MESSAGE: i32 = 4;
 pub(super) const TOKENS_PER_IMAGE: i32 = 280;
@@ -136,6 +140,9 @@ pub struct TurnConfig {
     pub initial_tainted: bool,
     pub source: TurnSource,
     pub front_app: Option<String>,
+    /// The recording of a voice turn (a WAV path). Only the first model step hears it; later
+    /// steps carry `input`, its transcript.
+    pub audio: Option<String>,
 }
 
 impl Default for TurnConfig {
@@ -149,6 +156,7 @@ impl Default for TurnConfig {
             initial_tainted: false,
             source: TurnSource::Brain,
             front_app: None,
+            audio: None,
         }
     }
 }
@@ -574,6 +582,77 @@ mod tests {
             "I didn't email Mom: hi: you didn't approve it."
         );
         assert_eq!(events2.last(), Some(&TurnEvent::Done));
+    }
+
+    fn audio_of_requests(llm: &ScriptedLlm) -> Vec<Vec<String>> {
+        llm.requests
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|r| r.audio.clone())
+            .collect()
+    }
+
+    #[test]
+    fn first_step_carries_audio_later_steps_text() {
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc("search_tools", "{\"query\":\"timer\"}")]),
+            Ok(vec![tc(
+                "clock",
+                "{\"action\":\"timer\",\"duration\":\"10m\"}",
+            )]),
+            Ok(vec!["Timer set for ten minutes.".into()]),
+        ]);
+        let host = FakeHost::new(vec![]);
+        let listener = Arc::new(CollectListener::default());
+        let config = TurnConfig {
+            audio: Some("v.wav".into()),
+            ..test_config()
+        };
+
+        brain.run_turn(
+            1,
+            "set a timer for ten minutes".into(),
+            vec![],
+            config,
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        assert_eq!(
+            audio_of_requests(&llm),
+            vec![vec!["v.wav".to_string()], vec![], vec![]]
+        );
+        let reqs = llm.requests.lock().unwrap();
+        assert_eq!(reqs[0].user, "set a timer for ten minutes");
+        assert!(reqs[1]
+            .history
+            .iter()
+            .any(|t| t.text == "set a timer for ten minutes"));
+    }
+
+    #[test]
+    fn typed_turn_has_no_audio() {
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![Ok(vec!["Hello!".into()])]);
+        let host = FakeHost::new(vec![]);
+        let listener = Arc::new(CollectListener::default());
+
+        brain.run_turn(
+            1,
+            "hi".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        assert_eq!(audio_of_requests(&llm), vec![Vec::<String>::new()]);
     }
 
     #[test]
@@ -1258,6 +1337,29 @@ mod tests {
             &[unavailable(LlmError::NotDownloaded, QWEN_MODEL_ID)]
         );
         assert!(host.step_calls.lock().unwrap().is_empty());
+    }
+
+    fn memory_action(model_id: &str) -> Option<nova_types::TurnAction> {
+        match unavailable(LlmError::NotEnoughMemory { message: None }, model_id) {
+            TurnEvent::Failed { action, .. } => action,
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn memory_refusal_offers_the_lightest_model() {
+        // Omni (3.2 GB) and Qwen 2B need more than LFM3 1.7B (2.0 GB): offer the switch.
+        use nova_types::TurnAction;
+        assert_eq!(
+            memory_action("lfm3_omni_2b"),
+            Some(TurnAction::UseDefaultModel)
+        );
+        assert_eq!(
+            memory_action("qwen3_5_2b"),
+            Some(TurnAction::UseDefaultModel)
+        );
+        // Already on the lightest model: nothing lighter to offer.
+        assert_eq!(memory_action("lfm3_1_7b"), None);
     }
 
     #[test]
@@ -2151,6 +2253,7 @@ mod tests {
             keep_prompt: false,
             user_tool: None,
             images: Vec::new(),
+            audio: Vec::new(),
             thinking_tokens: 0,
         });
         let tight_window = small_only_tokens + cfg.max_tokens + cfg.min_free_tokens + 10;
@@ -3234,6 +3337,7 @@ mod tests {
             keep_prompt: false,
             user_tool: None,
             images: Vec::new(),
+            audio: Vec::new(),
             thinking_tokens: 0,
         });
         let tight_window = base_tokens + cfg.max_tokens + cfg.min_free_tokens + 40;
@@ -5814,6 +5918,7 @@ mod tests {
             keep_prompt: false,
             user_tool: None,
             images: Vec::new(),
+            audio: Vec::new(),
             thinking_tokens: 0,
         };
         // Fits everything after the first user message: its reply must not lead the history.

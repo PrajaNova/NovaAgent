@@ -67,6 +67,8 @@ fun interface PhoneTurns {
         history: List<ChatTurn>,
         hosted: Boolean,
         source: uniffi.nova_ffi.TurnSource?,
+        /** A voice turn's recording; the model hears it on the turn's first step. */
+        audioPath: String? = null,
     ): Flow<TurnEvent> = run(turnId, input, history)
 }
 
@@ -81,6 +83,8 @@ interface TurnEngine {
         history: List<ChatTurn>,
         hosted: Boolean = false,
         source: uniffi.nova_ffi.TurnSource? = null,
+        /** A voice turn's recording; the model hears it on the turn's first step. */
+        audioPath: String? = null,
     ): Flow<TurnEvent> = run(turnId, input, history)
 
     /** Like [run], but answers from [attachment]. */
@@ -139,8 +143,9 @@ class AgentEngine(
         history: List<ChatTurn>,
         hosted: Boolean,
         source: uniffi.nova_ffi.TurnSource?,
+        audioPath: String?,
     ): Flow<TurnEvent> =
-        timed(turnId, runUntimed(turnId, input, history, phoneBrain, hosted = hosted, source = source))
+        timed(turnId, runUntimed(turnId, input, history, phoneBrain, hosted = hosted, source = source, audioPath = audioPath))
 
     override fun runAttachment(
         turnId: Long, input: String, history: List<ChatTurn>, attachment: Attachment, isNew: Boolean,
@@ -176,11 +181,12 @@ class AgentEngine(
         brain: PhoneTurns,
         hosted: Boolean = false,
         source: uniffi.nova_ffi.TurnSource? = null,
+        audioPath: String? = null,
     ): Flow<TurnEvent> = channelFlow {
         val ctx = TurnCtx(turnId)
         register(turnId, ctx)
         try {
-            val work = launch { runPhone(this@channelFlow, ctx, input, history, brain, hosted, source) }
+            val work = launch { runPhone(this@channelFlow, ctx, input, history, brain, hosted, source, audioPath) }
             ctx.work = work
             if (ctx.cancelled.get()) work.cancel()
             work.join()
@@ -219,9 +225,10 @@ class AgentEngine(
         brain: PhoneTurns,
         hosted: Boolean,
         source: uniffi.nova_ffi.TurnSource?,
+        audioPath: String?,
     ) {
         try {
-            brain.run(ctx.turnId, input, history, hosted, source).collect { ev ->
+            brain.run(ctx.turnId, input, history, hosted, source, audioPath).collect { ev ->
                 when (ev) {
                     is TurnEvent.Done, is TurnEvent.Failed -> sendTerminal(out, ctx, ev)
                     else -> if (!ctx.terminalSent.get()) out.send(ev)

@@ -85,10 +85,34 @@ pub(crate) trait Backend: Send {
     fn info(&self) -> Option<RuntimeInfo>;
     fn tokenize(&self, text: &str) -> Result<Vec<TokenId>, LlmError>;
     fn prefill(&mut self, tokens: &[TokenId], keep_prompt: bool) -> Result<usize, LlmError>;
+    /// `true` when a projector is loaded (images, audio in, speech out).
+    fn has_media(&self) -> bool {
+        false
+    }
+    /// Prefills `prefix` (text before the first media marker, prompt cache as [`Backend::prefill`]),
+    /// then `tail` with `media` in marker order. Returns (reused tokens, position after the prompt).
+    fn prefill_media(
+        &mut self,
+        _prefix: &[TokenId],
+        _tail: &str,
+        _media: &[String],
+        _keep_prompt: bool,
+    ) -> Result<(usize, usize), LlmError> {
+        Err(LlmError::NoVision)
+    }
+    /// Speaks `text` in `voice` in a second sequence, leaving the prompt's sequence as it was.
+    fn speak(&mut self, _text: &str, _voice: &str) -> Result<nova_types::Speech, LlmError> {
+        Err(LlmError::NoVision)
+    }
     fn set_prompt_cache(&mut self, _enabled: bool) {}
     fn save_disk_cache(&mut self) {}
     #[cfg(test)]
     fn corrupt_prompt_cache(&mut self) {}
+    /// The last position held in sequence `seq` of the model's memory, or -1 when it is empty.
+    #[cfg(test)]
+    fn seq_pos_max(&self, _seq: i32) -> i32 {
+        -1
+    }
     fn begin_turn(
         &mut self,
         request_json: &str,

@@ -4,8 +4,12 @@
 #include "common.h"
 #include "json.h"
 #include "sampling.h"
+#include "mtmd.h"
+#include "mtmd-helper.h"
 
+#include <algorithm>
 #include <cstdlib>
+#include <functional>
 #include <cstring>
 #include <exception>
 #include <memory>
@@ -395,6 +399,299 @@ void nova_turn_free(nova_turn * turn) {
 
 void nova_free_string(char * s) {
     std::free(s);
+}
+
+
+struct nova_media {
+    const llama_model *  model = nullptr;
+    mtmd::context_ptr    mctx;
+    common_chat_templates_ptr tmpls;
+};
+
+nova_media * nova_media_init(const struct llama_model * model, const char * mmproj_path, int32_t n_threads,
+                             int32_t image_max_tokens, char ** err) {
+    try {
+        if (!model || !mmproj_path) {
+            set_err(err, "nova_media_init: model and mmproj path are required");
+            return nullptr;
+        }
+        mtmd_context_params p = mtmd_context_params_default();
+        p.use_gpu       = false;
+        p.print_timings = false;
+        p.n_threads     = n_threads > 0 ? n_threads : 4;
+        p.warmup        = false;
+        if (image_max_tokens > 0) {
+            p.image_max_tokens = image_max_tokens;
+        }
+        auto media   = std::make_unique<nova_media>();
+        media->model = model;
+        media->mctx.reset(mtmd_init_from_file(mmproj_path, model, p));
+        if (!media->mctx) {
+            set_err(err, std::string("failed to load projector ") + mmproj_path);
+            return nullptr;
+        }
+        media->tmpls = common_chat_templates_init(model, "");
+        return media.release();
+    } catch (const std::exception & e) {
+        set_err(err, e.what());
+        return nullptr;
+    } catch (...) {
+        set_err(err, "unknown C++ exception in nova_media_init");
+        return nullptr;
+    }
+}
+
+void nova_media_free(nova_media * media) {
+    try {
+        delete media;
+    } catch (...) {
+    }
+}
+
+const char * nova_media_marker(void) {
+    return mtmd_default_marker();
+}
+
+int32_t nova_media_eval(nova_media * media, struct llama_context * ctx, const char * prompt_tail,
+                        const char * const * media_paths, size_t n_media, int32_t n_past, int32_t n_batch,
+                        int32_t * new_n_past, char ** err) {
+    try {
+        if (!media || !ctx || !prompt_tail || (n_media > 0 && !media_paths)) {
+            set_err(err, "nova_media_eval: bad arguments");
+            return -1;
+        }
+        std::vector<mtmd::bitmap_ptr> owned;
+        std::vector<const mtmd_bitmap *> bitmaps;
+        for (size_t i = 0; i < n_media; i++) {
+            auto w = mtmd_helper_bitmap_init_from_file(media->mctx.get(), media_paths[i], false,
+                                                       mtmd_helper_init_opt_default());
+            if (w.video_ctx) {
+                mtmd_helper_video_free(w.video_ctx);
+            }
+            if (!w.bitmap) {
+                set_err(err, std::string("cannot read media file ") + media_paths[i]);
+                return -1;
+            }
+            owned.emplace_back(w.bitmap);
+            bitmaps.push_back(w.bitmap);
+        }
+        mtmd_input_text text;
+        text.text          = prompt_tail;
+        text.text_len      = std::strlen(prompt_tail);
+        text.add_special   = false;
+        text.parse_special = true;
+        mtmd::input_chunks_ptr chunks(mtmd_input_chunks_init());
+        const int32_t rc = mtmd_tokenize(media->mctx.get(), chunks.get(), &text, bitmaps.data(), bitmaps.size());
+        if (rc != 0) {
+            set_err(err, "mtmd_tokenize failed (" + std::to_string(rc) + "): markers and media files must match");
+            return -1;
+        }
+        llama_pos out = n_past;
+        if (mtmd_helper_eval_chunks(media->mctx.get(), ctx, chunks.get(), n_past, 0, n_batch, true, &out) != 0) {
+            set_err(err, "evaluating the media prompt failed");
+            return -1;
+        }
+        *new_n_past = out;
+        return 0;
+    } catch (const std::exception & e) {
+        set_err(err, e.what());
+        return -1;
+    } catch (...) {
+        set_err(err, "unknown C++ exception in nova_media_eval");
+        return -1;
+    }
+}
+
+// Mono float samples from a RIFF/WAVE buffer (16-bit PCM or 32-bit float).
+static bool wav_to_pcm(const char * data, size_t len, std::vector<float> & out) {
+    auto u32 = [&](size_t at) {
+        uint32_t v;
+        std::memcpy(&v, data + at, 4);
+        return v;
+    };
+    auto u16 = [&](size_t at) {
+        uint16_t v;
+        std::memcpy(&v, data + at, 2);
+        return v;
+    };
+    if (len < 12 || std::memcmp(data, "RIFF", 4) != 0 || std::memcmp(data + 8, "WAVE", 4) != 0) {
+        return false;
+    }
+    uint16_t fmt = 0, channels = 1, bits = 0;
+    size_t pos = 12;
+    while (pos + 8 <= len) {
+        const uint32_t size = u32(pos + 4);
+        const size_t body = pos + 8;
+        if (std::memcmp(data + pos, "fmt ", 4) == 0 && body + 16 <= len) {
+            fmt      = u16(body);
+            channels = u16(body + 2);
+            bits     = u16(body + 14);
+        } else if (std::memcmp(data + pos, "data", 4) == 0) {
+            const size_t n_bytes = std::min<size_t>(size, len - body);
+            if (channels == 0) {
+                return false;
+            }
+            if (fmt == 1 && bits == 16) {
+                const size_t n = n_bytes / 2 / channels;
+                out.resize(n);
+                for (size_t i = 0; i < n; i++) {
+                    int16_t s;
+                    std::memcpy(&s, data + body + i * 2 * channels, 2);
+                    out[i] = s / 32768.0f;
+                }
+                return true;
+            }
+            if (fmt == 3 && bits == 32) {
+                const size_t n = n_bytes / 4 / channels;
+                out.resize(n);
+                for (size_t i = 0; i < n; i++) {
+                    std::memcpy(&out[i], data + body + i * 4 * channels, 4);
+                }
+                return true;
+            }
+            return false;
+        }
+        pos = body + size + (size & 1);
+    }
+    return false;
+}
+
+int32_t nova_media_speak(nova_media * media, struct llama_context * ctx, const char * text, const char * voice,
+                         float ** pcm, size_t * n_samples, int32_t * sample_rate, char ** err) {
+    constexpr llama_seq_id SPEECH_SEQ = 1;
+    llama_memory_t mem = ctx ? llama_get_memory(ctx) : nullptr;
+    struct cleanup {
+        llama_context * ctx;
+        llama_memory_t  mem;
+        ~cleanup() {
+            if (ctx) {
+                llama_set_embeddings(ctx, false);
+            }
+            if (mem) {
+                llama_memory_seq_rm(mem, SPEECH_SEQ, -1, -1);
+            }
+        }
+    } guard{ ctx, mem };
+    try {
+        if (!media || !ctx || !text || !pcm || !n_samples || !sample_rate) {
+            set_err(err, "nova_media_speak: bad arguments");
+            return -1;
+        }
+        mtmd_context * mctx = media->mctx.get();
+        if (mtmd_gen_audio_get_info(mctx).type == MTMD_GEN_AUDIO_TYPE_NONE) {
+            set_err(err, "this projector cannot speak");
+            return -1;
+        }
+        std::string voice_name = voice ? voice : "";
+        mtmd::bitmap_ptr speaker;
+        if (mtmd_gen_audio_get_info(mctx).n_voices > 0) {
+            if (voice_name.empty()) {
+                voice_name = mtmd_gen_audio_voice_name(mctx, 0);
+            }
+            speaker.reset(mtmd_gen_audio_get_voice(mctx, voice_name.c_str()));
+            if (!speaker) {
+                set_err(err, "unknown voice " + voice_name);
+                return -1;
+            }
+        }
+        const std::string lang = "en";
+        std::string prompt = common_chat_get_tts_prompt(media->tmpls.get(), text, lang, voice_name,
+                                                        [&](const std::string & word) {
+            char buf[512];
+            return mtmd_gen_audio_g2p(mctx, word.c_str(), buf, sizeof(buf)) > 0 ? std::string(buf) : std::string();
+        });
+        if (prompt.empty()) {
+            prompt = text;
+        }
+        llama_memory_seq_rm(mem, SPEECH_SEQ, -1, -1);
+        llama_set_embeddings(ctx, true);
+
+        mtmd_helper::gen_audio gen;
+        gen.init(ctx, mctx);
+        if (!gen.valid()) {
+            set_err(err, "this context cannot generate audio");
+            return -1;
+        }
+        mtmd_helper_gen_audio_inp inp = mtmd_helper_gen_audio_inp_default();
+        inp.seq_id      = SPEECH_SEQ;
+        inp.prompt      = prompt.c_str();
+        inp.prompt_len  = prompt.size();
+        inp.speaker_ref = speaker.get();
+        inp.lang        = lang.c_str();
+        if (gen.set_input(&inp) != 0) {
+            set_err(err, "speech input failed");
+            return -1;
+        }
+        for (;;) {
+            const int32_t ret = gen.step_prompt(llama_n_batch(ctx));
+            if (ret < 0) {
+                set_err(err, "speech prompt failed");
+                return -1;
+            }
+            if (ret == 0) {
+                break;
+            }
+        }
+        common_params_sampling sp;
+        common_sampler_ptr smpl(common_sampler_init(media->model, sp));
+        if (!smpl) {
+            set_err(err, "speech sampler failed");
+            return -1;
+        }
+        auto sample = [&]() {
+            llama_token t = common_sampler_sample(smpl.get(), ctx, -1);
+            common_sampler_accept(smpl.get(), t, true);
+            return t;
+        };
+        const int max_frames = gen.max_frames(0);
+        llama_token sampled = sample();
+        const float * h = llama_get_embeddings_ith(ctx, -1);
+        bool stop = false;
+        for (int n = 0; !stop && n < max_frames; n++) {
+            const float * h_next = nullptr;
+            if (gen.step_gen(sampled, h, &h_next, &stop) != 0) {
+                set_err(err, "speech generation failed");
+                return -1;
+            }
+            if (!h_next) {
+                break;
+            }
+            h       = h_next;
+            sampled = sample();
+        }
+        int32_t      rate = 0;
+        const char * data = nullptr;
+        size_t       len  = 0;
+        if (gen.get_output(&rate, &data, &len) != 0 || !data) {
+            set_err(err, "speech output failed");
+            return -1;
+        }
+        std::vector<float> samples;
+        if (!wav_to_pcm(data, len, samples)) {
+            set_err(err, "speech output is not a WAV this shim reads");
+            return -1;
+        }
+        float * buf = static_cast<float *>(std::malloc(std::max<size_t>(samples.size(), 1) * sizeof(float)));
+        if (!buf) {
+            set_err(err, "out of memory");
+            return -1;
+        }
+        std::memcpy(buf, samples.data(), samples.size() * sizeof(float));
+        *pcm         = buf;
+        *n_samples   = samples.size();
+        *sample_rate = rate;
+        return 0;
+    } catch (const std::exception & e) {
+        set_err(err, e.what());
+        return -1;
+    } catch (...) {
+        set_err(err, "unknown C++ exception in nova_media_speak");
+        return -1;
+    }
+}
+
+void nova_free_pcm(float * pcm) {
+    std::free(pcm);
 }
 
 } // extern "C"

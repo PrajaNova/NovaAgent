@@ -11,6 +11,9 @@ import java.util.UUID
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -45,18 +48,35 @@ class ModelRegistry(
     /** Whether a model is downloaded and verified; set by the app (LlmModels needs this registry). Default: yes. */
     @Volatile var isInstalled: suspend (String) -> Boolean = { true }
 
+    private val installs = MutableStateFlow(0)
+
+    /** A model finished installing or was deleted: [active] reads [isInstalled] again. */
+    fun installsChanged() {
+        installs.update { it + 1 }
+    }
+
     val models: Flow<List<LlmModel>> = store.data.map { builtIns(it) + added(it) }
 
     /**
-     * A missing or unknown stored id reads as [BuiltInModels.DEFAULT]. A stored [OLD_DEFAULT_ID] reads as the
-     * default too until the user picks a model again ([setActive] writes [DEFAULT_REV]): the old default
-     * was stored like a choice, so users still on it move to LFM3 (2026-12-23), but only once LFM3 is
-     * installed ([isInstalled]); until then they keep Qwen 2B.
+     * A missing or unknown stored id reads as [BuiltInModels.DEFAULT]. Users still on an old default move to
+     * it only once it is installed ([isInstalled]), so nobody is left without a model after an update:
+     * - nothing stored (on LFM3 by default since 2026-12-23): LFM3 while it is installed and Omni isn't;
+     * - a stored [QWEN_DEFAULT_ID] never picked again ([setActive] writes [DEFAULT_REV]; the 2026-12-22
+     *   default was stored like a choice): Omni once installed, else LFM3 once installed, else Qwen 2B.
+     * A model the user picked is kept.
      */
-    val active: Flow<LlmModel> = store.data.map { prefs ->
+    val active: Flow<LlmModel> = combine(store.data, installs) { prefs, _ ->
         val stored = prefs[ACTIVE]
-        val id = stored?.takeUnless {
-            it == OLD_DEFAULT_ID && prefs[DEFAULT_REV] != DEFAULT_REV_NOW && isInstalled(BuiltInModels.DEFAULT.id)
+        val rev = prefs[DEFAULT_REV]
+        val id = when {
+            stored == null ->
+                if (!isInstalled(BuiltInModels.DEFAULT.id) && isInstalled(LFM3_DEFAULT_ID)) LFM3_DEFAULT_ID else null
+            stored == QWEN_DEFAULT_ID && rev == null -> when {
+                isInstalled(BuiltInModels.DEFAULT.id) -> BuiltInModels.DEFAULT.id
+                isInstalled(LFM3_DEFAULT_ID) -> LFM3_DEFAULT_ID
+                else -> stored
+            }
+            else -> stored
         }
         val all = builtIns(prefs) + added(prefs)
         all.firstOrNull { it.id == id } ?: all.first { it.id == BuiltInModels.DEFAULT.id }
@@ -274,8 +294,9 @@ class ModelRegistry(
         private val MODELS = stringPreferencesKey("models")
         private val ACTIVE = stringPreferencesKey("active_id")
         private val DEFAULT_REV = stringPreferencesKey("default_rev")
-        private const val DEFAULT_REV_NOW = "lfm3"
-        private const val OLD_DEFAULT_ID = "qwen3_5_2b"
+        private const val DEFAULT_REV_NOW = "omni"
+        private const val QWEN_DEFAULT_ID = "qwen3_5_2b"
+        private const val LFM3_DEFAULT_ID = "lfm3_1_7b"
         // Peaks measured under LiteRT-LM (key "peaks") are wrong for llama.cpp, which uses far less memory,
         // and one of them could flag the built-in model as too big. A new key makes the old values ignored.
         private val PEAKS = stringPreferencesKey("peaks_llamacpp")

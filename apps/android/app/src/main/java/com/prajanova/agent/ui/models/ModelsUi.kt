@@ -57,6 +57,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.prajanova.agent.ui.design.GlassIcons
 import com.prajanova.agent.core.PhoneBrainPrompt
+import com.prajanova.agent.core.downloadBytes
 import com.prajanova.agent.core.PhoneBrainSettings
 import com.prajanova.agent.core.formatModelSize
 import com.prajanova.agent.ui.design.NovaColors
@@ -621,7 +622,7 @@ internal fun PhoneBrainPromptDialog(phoneBrain: PhoneBrainSettings) {
             onConfirm = phoneBrain::onConfirmDownload,
         )
         is PhoneBrainPrompt.MeteredWarning -> {
-            val size = model?.sizeBytes?.let(::formatModelSize)
+            val size = model?.downloadBytes?.let(::formatModelSize)
             NovaDialog(
                 title = "Download on mobile data?",
                 message = if (size != null) {

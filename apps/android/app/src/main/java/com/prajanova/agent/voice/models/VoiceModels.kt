@@ -29,12 +29,14 @@ data class VoiceModelSpec(
 
 /** Pinned catalog: voice models from k2-fsa/sherpa-onnx releases and Hugging Face (SHA-256 verified after download). */
 object VoiceModels {
-    /** The three models that make up NovaAgent's voice pack. */
-    val pack: Set<VoiceModelId> = setOf(
-        VoiceModelId.VAD,
-        VoiceModelId.ASR_MOONSHINE_BASE_EN,
-        VoiceModelId.TTS_SUPERTONIC_EN,
-    )
+    /**
+     * Needed by every voice engine: Silero VAD, which finds where speech starts and ends. A model with its
+     * own voice (LFM3-Omni) listens and speaks itself.
+     */
+    val pack: Set<VoiceModelId> = setOf(VoiceModelId.VAD)
+
+    /** The voice pack engine, for models without their own voice or when chosen: Moonshine listens, Supertonic speaks. */
+    val speechPack: Set<VoiceModelId> = setOf(VoiceModelId.ASR_MOONSHINE_BASE_EN, VoiceModelId.TTS_SUPERTONIC_EN)
 
     val defaults: Set<VoiceModelId> = pack
 

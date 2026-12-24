@@ -67,18 +67,27 @@ class PhoneBrainTest {
     }
 
     @Test
-    fun qwenShortOfMemoryHasNoUseQwenButton() = runTest {
-        val refusal = LlmError.NotEnoughMemory("Qwen3 1.7B", 3_800_000_000L, 2_100_000_000L)
-        val events = brain(gate = { _, _ -> refusal }, modelId = { "qwen3_1_7b" }).run(1L, "hello", emptyList()).toList()
+    fun lightestModelShortOfMemoryHasNoSwitchButton() = runTest {
+        val refusal = LlmError.NotEnoughMemory("LFM3 1.7B", 2_000_000_000L, 1_500_000_000L)
+        val events = brain(gate = { _, _ -> refusal }, modelId = { "lfm3_1_7b" }).run(1L, "hello", emptyList()).toList()
 
         assertEquals(
             TurnEvent.Failed(
-                "Not enough free memory for Qwen3 1.7B (needs about 3.8 GB, 2.1 GB free)",
+                "Not enough free memory for LFM3 1.7B (needs about 2.0 GB, 1.5 GB free)",
                 retryable = true,
                 action = null,
             ),
             events.last(),
         )
+    }
+
+    @Test
+    fun omniShortOfMemoryOffersTheLightestModel() = runTest {
+        val refusal = LlmError.NotEnoughMemory("LFM3 Omni 2B", 3_200_000_000L, 2_500_000_000L)
+        val events = brain(gate = { _, _ -> refusal }, modelId = { "lfm3_omni_2b" }).run(1L, "hello", emptyList()).toList()
+
+        assertEquals(TurnAction.USE_DEFAULT_MODEL, (events.last() as TurnEvent.Failed).action)
+        assertEquals("LFM3 1.7B", BuiltInModels.LIGHTEST.name)
     }
 
     @Test

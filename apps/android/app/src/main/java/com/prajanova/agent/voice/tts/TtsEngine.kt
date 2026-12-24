@@ -30,6 +30,9 @@ interface TtsEngine {
     /** Output rate in Hz. Exact once the model has loaded (after the first [synth]); a default before that. */
     val sampleRate: Int
 
+    /** True when the engine speaks a whole reply best in one call (LFM3-Omni): the player then waits for the capped reply and makes one call. */
+    val wholeReply: Boolean get() = false
+
     /** Synthesizes [text], calling [onChunk] per audio chunk; return false from it to stop generation early. */
     suspend fun synth(text: String, onChunk: (FloatArray) -> Boolean)
 }

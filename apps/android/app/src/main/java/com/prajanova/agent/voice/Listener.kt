@@ -2,6 +2,7 @@ package com.prajanova.agent.voice
 
 import com.prajanova.agent.core.LauncherSettings
 import com.prajanova.agent.voice.asr.LiveTranscriber
+import com.prajanova.agent.voice.asr.OmniStt
 import com.prajanova.agent.voice.asr.SpeechToText
 import com.prajanova.agent.voice.audio.MicException
 import com.prajanova.agent.voice.audio.MicOwner
@@ -33,15 +34,14 @@ internal enum class ListenMode { TAP, HOLD, TALK, BUBBLE }
 internal class StopCapture : CancellationException("stop capture")
 
 /**
- * Listens for one utterance for [VoiceController]: the mic through Silero VAD and live Whisper partials, or the
- * system recognizer when the models are missing, then hands the final text to [VoiceController.handleTranscript].
+ * Listens for one utterance for [VoiceController]: the mic through Silero VAD, then one pass of LFM3-Omni
+ * ([OmniStt]) writes it down, and the text and the recording go to [VoiceController.handleTranscript].
  */
 internal class Listener(
     private val c: VoiceController,
     private val engines: VoiceEngines,
     private val models: VoiceModelStore,
     private val scope: CoroutineScope,
-    private val fallback: VoiceFallback,
     private val micFactory: (echoCancel: Boolean, noiseReduction: Boolean) -> MicStream,
     private val uptimeMs: () -> Long,
     private val vadDispatcher: CoroutineDispatcher,
@@ -62,10 +62,7 @@ internal class Listener(
 
     var activeListenMode: ListenMode? = null
     var holdEndSignal: CompletableDeferred<Unit>? = null
-    var usingFallback = false
     var listenJob: Job? = null
-    var fallbackTimeoutJob: Job? = null
-    private var downloadHintShown = false
 
     fun launchListen(mode: ListenMode, timeoutMs: Long?, clearMessage: Boolean = true) {
         c.thinkingTimeoutJob?.cancel()
@@ -75,14 +72,12 @@ internal class Listener(
         val prevBarge = c.speaker.bargeInMonitorJob
         val mySession = ++c.sessionId
         activeListenMode = mode
-        usingFallback = false
         val holdSignal = if (mode == ListenMode.HOLD) CompletableDeferred<Unit>() else null
         holdEndSignal = holdSignal
         c._partial.value = ""
         c._level.value = 0f
         if (clearMessage) c._message.value = null
         c._phase.value = VoicePhase.Listening
-        engines.prewarmSpeech()
         onListeningStarted()
 
         listenJob = scope.launch {
@@ -91,9 +86,14 @@ internal class Listener(
                 prevListen?.cancelAndJoin()
                 engines.ensureModelObserver()
                 val vadDir = models.ready(VoiceModelId.VAD)
-                val currentStt = engines.ensureStt()
-                if (vadDir == null || currentStt == null) {
-                    runFallbackListen(mySession, holdSignal, timeoutMs)
+                if (vadDir == null) {
+                    voiceUnavailable(mySession, VOICE_PACK_MISSING)
+                    return@launch
+                }
+                val route = c.currentRoute()
+                engines.prewarmSpeech(route, c.packVoice())
+                val currentStt = engines.ensureStt(route) ?: run {
+                    voiceUnavailable(mySession, VOICE_PACK_MISSING)
                     return@launch
                 }
                 val vad = try {
@@ -101,7 +101,7 @@ internal class Listener(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Throwable) {
-                    runFallbackListen(mySession, holdSignal, timeoutMs)
+                    voiceUnavailable(mySession, VOICE_PACK_MISSING)
                     return@launch
                 }
                 runOnDeviceListen(mySession, mode, vad, currentStt, holdSignal, timeoutMs)
@@ -119,75 +119,14 @@ internal class Listener(
         }
     }
 
-    private fun runFallbackListen(
-        mySession: Long,
-        holdSignal: CompletableDeferred<Unit>?,
-        timeoutMs: Long?,
-    ) {
-        if (c.sessionId != mySession || !c.canRunVoice()) return
-        if (holdSignal?.isCompleted == true) {
-            c._partial.value = ""
-            c._phase.value = VoicePhase.Idle
-            return
-        }
-        usingFallback = true
-        val micTapMs = uptimeMs()
-        if (!downloadHintShown) {
-            downloadHintShown = true
-            c._message.value = "Download better voice in Settings"
-        }
-        val startCard = c.host?.visibleVoiceCard()
-        if (timeoutMs != null) {
-            fallbackTimeoutJob?.cancel()
-            fallbackTimeoutJob = scope.launch {
-                delay(timeoutMs)
-                if (c.sessionId == mySession && c._phase.value == VoicePhase.Listening && usingFallback) {
-                    c.sessionId++
-                    usingFallback = false
-                    fallback.stopListening()
-                    c.clearLoopMode(activeListenMode)
-                    c._partial.value = ""
-                    c._level.value = 0f
-                    c._phase.value = VoicePhase.Idle
-                }
-            }
-        }
-        fallback.startListening(
-            onPartial = { text ->
-                if (c.sessionId == mySession) {
-                    if (text.isNotEmpty()) c.speaker.clearPendingVoiceTurn()
-                    fallbackTimeoutJob?.cancel()
-                    c._partial.value = text
-                }
-            },
-            onResult = { text ->
-                fallbackTimeoutJob?.cancel()
-                scope.launch {
-                    if (c.sessionId != mySession) return@launch
-                    usingFallback = false
-                    c._partial.value = ""
-                    c.handleTranscript(
-                        mySession = mySession,
-                        rawText = text,
-                        startCard = startCard,
-                        audioStartMs = micTapMs,
-                        aecActive = false,
-                        usedFallback = true,
-                    )
-                }
-            },
-            onError = { err ->
-                fallbackTimeoutJob?.cancel()
-                if (c.sessionId == mySession) {
-                    usingFallback = false
-                    c.clearLoopModes()
-                    c._partial.value = ""
-                    c._level.value = 0f
-                    c._phase.value = VoicePhase.Idle
-                    if (err.isNotBlank()) c._message.value = err
-                }
-            },
-        )
+    /** Listening can't start (the voice pack isn't downloaded): say so and go idle. */
+    private fun voiceUnavailable(mySession: Long, message: String) {
+        if (c.sessionId != mySession) return
+        c.clearLoopModes()
+        c._partial.value = ""
+        c._level.value = 0f
+        c._phase.value = VoicePhase.Idle
+        c._message.value = message
     }
 
     private suspend fun runOnDeviceListen(
@@ -201,7 +140,8 @@ internal class Listener(
         val echoCancel = c.speaker.shouldUseEchoCancel()
         val captureSettings = c.host?.currentSettings() ?: LauncherSettings()
         val endSilenceMs = ListenSensitivity.fromName(captureSettings.voiceListenSensitivity).endSilenceMs
-        val transcriber = LiveTranscriber(currentStt, scope, clockMs = clockMs)
+        // One pass of the model when speech ends: a partial pass would hold the model the turn needs next.
+        val transcriber = LiveTranscriber(currentStt, scope, clockMs = clockMs, partials = currentStt !is OmniStt)
         val captureStartMs = clockMs()
         var mic: MicStream? = null
         var speechStarted = false
@@ -482,7 +422,6 @@ internal class Listener(
             throw e
         } catch (e: Exception) {
             logEnd("stt_error")
-            if (!engines.isSttUsable(currentStt)) engines.releaseStt()
             if (c.sessionId == mySession) {
                 c.clearLoopModes()
                 c._partial.value = ""
@@ -504,7 +443,7 @@ internal class Listener(
             startCard = if (speechStarted) startCard else fallbackStartCard,
             audioStartMs = if (speechStarted) audioStartMs else audioStartMsRef.get(),
             aecActive = if (speechStarted) sessionAecActive else sessionAecRef.get(),
-            usedFallback = false,
+            audioPath = (currentStt as? OmniStt)?.lastWav?.path,
         )
     }
 
@@ -512,14 +451,13 @@ internal class Listener(
         c.sessionId++
         activeListenMode = null
         holdEndSignal = null
-        usingFallback = false
-        fallbackTimeoutJob?.cancel()
-        fallbackTimeoutJob = null
         listenJob?.cancel()
         listenJob = null
-        fallback.stopListening()
         c._partial.value = ""
         c._level.value = 0f
         if (c._phase.value == VoicePhase.Listening) c._phase.value = VoicePhase.Idle
     }
 }
+
+/** Shown when the voice pack (Silero VAD) isn't downloaded yet. */
+internal const val VOICE_PACK_MISSING = "Download the voice pack in Settings"

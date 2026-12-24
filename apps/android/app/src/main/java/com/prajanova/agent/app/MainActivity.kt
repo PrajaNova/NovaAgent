@@ -220,6 +220,8 @@ class MainActivity : ComponentActivity() {
                             )
                             AppRoute.VoiceSettings -> {
                                 val packState by AppGraph.modelManager.pack.collectAsState()
+                                val speechPackState by AppGraph.modelManager.speechPack.collectAsState()
+                                val activeModel by AppGraph.modelRegistry.active.collectAsState(initial = null)
                                 val kwsState by remember {
                                     AppGraph.modelManager.state(VoiceModelId.KWS_EN)
                                 }.collectAsState()
@@ -227,10 +229,18 @@ class MainActivity : ComponentActivity() {
                                     settings = state.settings,
                                     repo = AppGraph.settingsRepository,
                                     packState = packState,
+                                    speechPackState = speechPackState,
+                                    nativeVoice = activeModel?.nativeVoice ?: true,
                                     kwsState = kwsState,
                                     isKwsReady = { AppGraph.modelManager.ready(VoiceModelId.KWS_EN) != null },
                                     onDownloadPack = { lifecycleScope.launch { AppGraph.modelManager.downloadPack() } },
                                     onDeletePack = { lifecycleScope.launch { AppGraph.modelManager.deletePack() } },
+                                    onDownloadSpeechPack = {
+                                        lifecycleScope.launch { AppGraph.modelManager.downloadSpeechPack() }
+                                    },
+                                    onDeleteSpeechPack = {
+                                        lifecycleScope.launch { AppGraph.modelManager.deleteSpeechPack() }
+                                    },
                                     onDownloadKws = {
                                         AppGraph.modelManager.download(VoiceModelId.KWS_EN)
                                         AppGraph.modelManager.state(VoiceModelId.KWS_EN).value
@@ -305,6 +315,7 @@ class MainActivity : ComponentActivity() {
                                 voiceIfCreated = AppGraph::voiceControllerIfCreated,
                                 isVoicePackReady = { voiceSetupDismissed || AppGraph.modelManager.pack.value is PackState.Ready },
                                 onNeedVoiceSetup = { push(AppRoute.VoiceSetup) },
+                                onOpenVoiceSettings = { push(AppRoute.VoiceSettings) },
                                 onOpenSettings = { push(AppRoute.Settings) },
                                 onOpenModelSettings = { id -> push(AppRoute.ModelSettings(id)) },
                                 onOpenLibrary = { push(AppRoute.Library) },

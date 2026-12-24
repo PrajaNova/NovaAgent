@@ -18,6 +18,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import com.prajanova.agent.voice.MediaSlot
+import com.prajanova.agent.voice.ModelSpeech
 import uniffi.nova_ffi.CancelToken as FfiCancelToken
 import uniffi.nova_ffi.EvictReason as FfiEvictReason
 import uniffi.nova_ffi.FfiLlmException
@@ -51,7 +53,7 @@ class ModelSlot(
     private val gate: suspend (File, Boolean) -> LlmError? = { _, _ -> null },
     private val onLoaded: suspend (File, Boolean) -> Unit = { _, _ -> },
     private val afterFirstReply: suspend (File, Boolean) -> Unit = { _, _ -> },
-) {
+) : MediaSlot {
     private val jobs = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
     private val timerLock = Any()
     private var unloadTimer: Job? = null
@@ -268,12 +270,42 @@ class ModelSlot(
         }
     }
 
+    /** Writes down what is said in the WAV at [wavPath] (loads the model if needed). Throws [LlmError]. */
+    override suspend fun transcribe(wavPath: String): String {
+        registerCallbacks()
+        return runWorker("nova-slot-asr") {
+            try {
+                lastLoadError.set(null)
+                rustSlot.transcribe(wavPath)
+            } catch (e: FfiLlmException) {
+                throw e.toKt(lastLoadError.get(), null)
+            }
+        }
+    }
+
+    /** Speaks [text] in [voice] with the model's own voice (loads the model if needed). Throws [LlmError]. */
+    override suspend fun speak(text: String, voice: String): ModelSpeech {
+        registerCallbacks()
+        return runWorker("nova-slot-tts") {
+            try {
+                lastLoadError.set(null)
+                val speech = rustSlot.speak(text, voice)
+                ModelSpeech(speech.sampleRate.toInt(), speech.samples.toFloatArray())
+            } catch (e: FfiLlmException) {
+                throw e.toKt(lastLoadError.get(), null)
+            }
+        }
+    }
+
     fun onForeground() = rustSlot.onForeground()
 
     fun onBackground() = rustSlot.onBackground()
 
     /** Keeps the model loaded while the floating voice bubble is on (feature 42, faster turns). */
     fun setBubbleOn(on: Boolean) = rustSlot.setBubbleOn(on)
+
+    /** `false` when the voice pack is the voice engine: text turns load the model text-only; a photo still loads the projector. */
+    fun setMediaWanted(wanted: Boolean) = rustSlot.setMediaWanted(wanted)
 
     private suspend fun <T> runWorker(name: String, block: () -> T): T {
         val sync = RustSync()

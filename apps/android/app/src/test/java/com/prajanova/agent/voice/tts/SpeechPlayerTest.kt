@@ -73,6 +73,15 @@ class SpeechPlayerTest {
     private fun text(s: String): Flow<String> = flowOf(s)
 
     @Test
+    fun wholeReplyEngineSpeaksTheCappedReplyInOneCall() {
+        val en = object : FakeEngine(chunks = 1) { override val wholeReply = true }
+        run { make(en, maxSentences = 2, gapMs = 200).speakStreaming(flowOf("Timer set ", "for ten minutes. ", "I'll tell you. ", "Third.")) }
+        assertEquals(listOf("Timer set for ten minutes. I'll tell you."), en.spoken.toList())
+        // One chunk, no silent gaps.
+        assertEquals(listOf(1f), sink.writes.map { it.first })
+    }
+
+    @Test
     fun insertsSilenceBetweenSentences() {
         val en = FakeEngine(sampleRate = 1000, chunks = 1, chunkSize = 100)
         run { make(en, gapMs = 200).speakStreaming(text("One. Two.")) }

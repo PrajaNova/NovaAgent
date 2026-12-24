@@ -35,6 +35,7 @@ class AgentEngineTest {
             history: List<ChatTurn>,
             hosted: Boolean,
             source: uniffi.nova_ffi.TurnSource?,
+            audioPath: String?,
         ): Flow<TurnEvent> = flow {
             routeCalls += input to history
             failWith?.let { throw it }

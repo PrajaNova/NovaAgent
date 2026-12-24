@@ -5,7 +5,7 @@ What the app does today, what is only a screen so far, and what comes next. Plan
 ## Done
 
 ### Chat and models
-- Chat with a model that runs on the phone through llama.cpp in the Rust core. Default: LFM3-1.7B (QAD Q4_0); Qwen3.5 2B and 4B are also built in. Nothing downloads until you tap Download; other `.gguf` models can be added by link. Replies are in English.
+- Chat with a model that runs on the phone through llama.cpp in the Rust core. Default: LFM3-Omni-2B (Q4_0, with its projector), which also hears, speaks and sees; LFM3-1.7B and Qwen3.5 2B and 4B are built in as text-only options. Nothing downloads until you tap Download; other `.gguf` models can be added by link. Replies are in English.
 - Native tool calling: llama.cpp renders the prompt from the model's own template and parses its tool calls.
 - Faster turns: a stable system prompt (today's date; the exact time comes from `get_time`), the prompt cache kept on disk, the model kept loaded while the bubble is on, and a short round after `search_tools`.
 - Reply stats under each on-device reply: tokens, tok/s and llama.cpp time.
@@ -13,10 +13,10 @@ What the app does today, what is only a screen so far, and what comes next. Plan
 - Model settings, a model picker, and a memory check before a model loads. First-run setup.
 - Chats are saved on the phone: reopen, continue, search, share or delete them.
 - Memory of facts you tell it, which you can view and delete.
-- Attach files and ask about them. Photos and scans wait for vision, which is paused.
+- Attach files and ask about them. Photos and scans are read by LFM3-Omni; other models say to switch in Model settings.
 
 ### Voice
-- Listening with Moonshine and speaking with Supertonic 3, from one voice pack. English only.
+- LFM3-Omni hears your words and speaks the reply itself (female or male voice). Any other model, or Voice engine set to Voice pack, uses the voice pack (≈ 240 MB: Moonshine listens, Supertonic speaks, 10 voices and a speed setting); the model then loads text-only. English only. Voice detection and "Hey Nova" serve both.
 - Short spoken replies; the rest stays on screen.
 - Talk mode for a hands-free conversation.
 - The voice bubble shows over every other app whenever NovaAgent is not in front, with the same assistant and history as the chat.

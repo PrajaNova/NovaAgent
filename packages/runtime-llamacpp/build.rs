@@ -81,7 +81,8 @@ fn main() {
         .define("LLAMA_BUILD_EXAMPLES", "OFF")
         .define("LLAMA_BUILD_TESTS", "OFF")
         .define("LLAMA_BUILD_SERVER", "OFF")
-        .define("LLAMA_BUILD_MTMD", "OFF");
+        .define("LLAMA_BUILD_MTMD", "ON")
+        .define("MTMD_VIDEO", "OFF");
 
     let ocl_include = env_path("OPENCL_INCLUDE_DIR", "bench-llamacpp/ocl-prefix/include");
     let ocl_library = env_path(
@@ -143,6 +144,9 @@ fn main() {
 
     let mut static_libs = vec![
         "nova_chat",
+        "mtmd",
+        "vendor-wuffs",
+        "vendor-hash",
         "llama-common",
         "llama-common-base",
         "cpp-httplib",
@@ -248,6 +252,7 @@ fn main() {
         .clang_arg(format!("-I{}", shim_dir.display()))
         .clang_arg(format!("-I{}", llama_dir.join("include").display()))
         .clang_arg(format!("-I{}", llama_dir.join("ggml/include").display()))
+        .clang_arg(format!("-I{}", llama_dir.join("tools/mtmd").display()))
         .allowlist_function("llama_.*")
         .allowlist_type("llama_.*")
         .allowlist_var("LLAMA_.*")

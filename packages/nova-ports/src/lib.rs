@@ -66,6 +66,8 @@ pub struct LoadOptions {
     pub context_tokens: u32,
     pub cpu_only: bool,
     pub threads: u32,
+    /// Projector (mmproj) file for images, audio in and speech out; `None` for text only.
+    pub projector: Option<String>,
 }
 
 /// Sampling and stop-sequence options for a single [`ModelRuntime::generate`] call.
@@ -107,6 +109,14 @@ pub trait ModelRuntime: Send + Sync {
     fn cancel(&self, gen_id: u64);
     /// Unloads the current model and frees its buffers.
     fn unload(&self);
+    /// `true` when the loaded model has a projector, so requests may carry images and audio.
+    fn has_media(&self) -> bool {
+        false
+    }
+    /// Speaks `text` in `voice` with the loaded model's projector.
+    fn speak(&self, _text: &str, _voice: &str) -> Result<nova_types::Speech, LlmError> {
+        Err(LlmError::NoVision)
+    }
 }
 
 /// Source for probing and installing LLM model files.

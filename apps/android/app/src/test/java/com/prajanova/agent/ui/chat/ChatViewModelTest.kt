@@ -1,5 +1,7 @@
 package com.prajanova.agent.ui.chat
 
+import com.prajanova.agent.voice.VOICE_PACK_NEEDED
+import com.prajanova.agent.core.BuiltInModels
 import com.prajanova.agent.core.PhoneBrainSettings
 
 import androidx.datastore.core.DataStore
@@ -105,6 +107,8 @@ class ChatViewModelTest {
     @After fun tearDown() { Dispatchers.resetMain() }
 
     private val phoneBrainMissing = MutableStateFlow(false)
+    private val activeModel = MutableStateFlow(BuiltInModels.DEFAULT)
+    private val speechPackReady = MutableStateFlow(true)
     private val engine by lazy { StubEngine(router) }
 
     private var defaultModelUses = 0
@@ -117,6 +121,8 @@ class ChatViewModelTest {
             engine = engine,
             compute = dispatcher,
             phoneBrainMissing = phoneBrainMissing,
+            activeModel = activeModel,
+            speechPackReady = speechPackReady,
             useDefaultModel = { useDefaultModelImpl() },
         )
         runCurrent()
@@ -257,6 +263,42 @@ class ChatViewModelTest {
         val after = (vm.state.value.thread.last() as ThreadItem.AgentItem).card as AgentCard.Stream
         assertNull(after.failed?.action)
         assertTrue(after.failed!!.retryable)
+    }
+
+    @Test fun micShownOnPackRouteWithPack() = runTest(dispatcher) {
+        activeModel.value = BuiltInModels.QWEN35_2B
+        speechPackReady.value = true
+        val vm = vm()
+        assertTrue(vm.state.value.micVisible)
+        assertNull(vm.state.value.voiceNote)
+    }
+
+    @Test fun micHiddenOnPackRouteWithoutPack() = runTest(dispatcher) {
+        activeModel.value = BuiltInModels.QWEN35_2B
+        speechPackReady.value = false
+        val vm = vm()
+        assertFalse(vm.state.value.micVisible)
+        assertEquals(VOICE_PACK_NEEDED, vm.state.value.voiceNote)
+        speechPackReady.value = true; runCurrent()
+        assertTrue(vm.state.value.micVisible)
+    }
+
+    @Test fun micShownWithOmniWithoutPack() = runTest(dispatcher) {
+        activeModel.value = BuiltInModels.QWEN35_2B
+        speechPackReady.value = false
+        val vm = vm()
+        activeModel.value = BuiltInModels.LFM3_OMNI_2B; runCurrent()
+        assertTrue(vm.state.value.micVisible)
+        assertNull(vm.state.value.voiceNote)
+    }
+
+    @Test fun voicePackChoiceNeedsThePackEvenWithOmni() = runTest(dispatcher) {
+        activeModel.value = BuiltInModels.LFM3_OMNI_2B
+        speechPackReady.value = false
+        settings.setVoiceEngine(com.prajanova.agent.voice.VoiceEngineChoice.PACK)
+        val vm = vm()
+        assertFalse(vm.state.value.micVisible)
+        assertEquals(VOICE_PACK_NEEDED, vm.state.value.voiceNote)
     }
 
     @Test fun nudgeShowsWhenTheModelIsMissing() = runTest(dispatcher) {

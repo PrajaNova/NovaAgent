@@ -23,8 +23,8 @@ use super::taint::{is_history_tainted, sanitize_markup};
 use super::tools::{fallback_tools, handle_tool_call, join_tool_names, parse_and_trace_call};
 use super::{
     found_tool_retry_hint, GenOutput, Known, TurnBrain, TurnConfig, TurnCtx, TurnState, COULDNT,
-    CUT_SHORT, DOWNLOAD_MESSAGE, GENERATION_FAILED, HISTORY_TURNS, LOADING, LOAD_FAILED,
-    MAX_FACTS_CHARS, NOT_MODEL_OUTPUT, NO_ANSWER, OUT_OF_MEMORY, QWEN_MODEL_ID, REFUSAL_RETRY_HINT,
+    CUT_SHORT, DOWNLOAD_MESSAGE, GENERATION_FAILED, HISTORY_TURNS, LIGHTEST_MODEL_ID, LOADING,
+    LOAD_FAILED, MAX_FACTS_CHARS, NOT_MODEL_OUTPUT, NO_ANSWER, OUT_OF_MEMORY, REFUSAL_RETRY_HINT,
     SMALL_CONTEXT, TOOL_CALL_MAX_TEMPERATURE, TOOL_PARSE_REPAIR_HINT, TOO_LONG, TOO_LONG_CHAT,
 };
 
@@ -154,6 +154,7 @@ impl TurnBrain {
             keep_prompt: false,
             user_tool: None,
             images: Vec::new(),
+            audio: Vec::new(),
             thinking_tokens: 0,
         });
         if input_only_tokens + config.max_tokens > window {
@@ -440,6 +441,7 @@ pub(super) fn build_request(
             keep_prompt: true,
             user_tool: None,
             images: Vec::new(),
+            audio: ctx.config.audio.iter().cloned().collect(),
             thinking_tokens: ctx.opts.thinking_tokens,
         }
     } else {
@@ -466,6 +468,7 @@ pub(super) fn build_request(
             keep_prompt: false,
             user_tool: last.tool.clone(),
             images: Vec::new(),
+            audio: Vec::new(),
             thinking_tokens: ctx.opts.thinking_tokens,
         }
     }
@@ -903,7 +906,7 @@ pub(super) fn unavailable(error: LlmError, model_id: &str) -> TurnEvent {
         LlmError::NotEnoughMemory { message } => TurnEvent::Failed {
             message: message.unwrap_or_else(|| OUT_OF_MEMORY.to_string()),
             retryable: true,
-            action: if model_id != QWEN_MODEL_ID {
+            action: if model_id != LIGHTEST_MODEL_ID {
                 Some(TurnAction::UseDefaultModel)
             } else {
                 None
