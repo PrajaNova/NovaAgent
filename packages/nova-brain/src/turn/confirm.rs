@@ -1,4 +1,4 @@
-use nova_policy::{decide, policy_key};
+use nova_policy::decide_call;
 use nova_types::{Decision, ToolCall, ToolOutcome, TurnContext, TurnEvent};
 
 use super::{TurnCtx, TurnState};
@@ -9,9 +9,9 @@ pub(super) fn check_permission(
     state: &mut TurnState,
     call: &ToolCall,
 ) -> Option<bool> {
-    let key = policy_key(&call.tool, call.args.get("action").map(String::as_str));
-    let decision = decide(
-        &key,
+    // A saved ✓✓ entry skips the card only in an untainted turn (`nova_policy::decide_call`).
+    let decision = decide_call(
+        call,
         TurnContext {
             tainted: state.tainted,
             holds_attachment: ctx.holds_attachment,
@@ -19,6 +19,7 @@ pub(super) fn check_permission(
             front_app: ctx.config.front_app.clone(),
             target_app: call.args.get("app").cloned(),
         },
+        &ctx.config.allow_list,
     );
     if decision == Decision::Refuse {
         let reply = cancelled_tool_reply(ToolOutcome::Refused, None, Some(&call.tool));
