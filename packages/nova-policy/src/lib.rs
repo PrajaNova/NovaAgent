@@ -1,7 +1,16 @@
+mod allow;
+mod undo;
+
 use std::sync::LazyLock;
 
 use nova_types::{Decision, TapRisk, TurnContext, TurnSource};
 use regex::Regex;
+
+pub use allow::{
+    allow_entry, allow_key, can_always_allow, decide_call, is_mcp_tool, AllowEntry,
+    NEVER_ALWAYS_ALLOW,
+};
+pub use undo::{undo_for, Undo};
 
 /// Classification of a tool in the single policy table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -6,7 +6,7 @@
 
 adaptive
 
-One product on mobile and desktop: the Android app (Kotlin/Compose) is built now; the Apple apps (SwiftUI, Mac first in `apps/apple/`) follow on the same shared Rust core. Each follows its own OS conventions.
+One product on mobile and desktop: one Flutter app (`apps/flutter/nova_app`) for Android, macOS and iOS, on the same shared Rust core. Each follows its own OS conventions.
 
 ## Users
 
@@ -47,7 +47,7 @@ The language model, speech recognition and speech all run on the device (llama.c
 ## Evidence on Hand
 
 - 98 existing screen designs and a design system (from Stitch, local only in `designs/`, labelled with the old name Draco).
-- About 25 screens already built in `apps/android`.
+- About 25 screens already built in the old Kotlin/Compose app, now replaced by the Flutter UI in `apps/flutter`.
 - No testimonials, user numbers, benchmarks or press: don't make any up.
 
 ## Product Principles

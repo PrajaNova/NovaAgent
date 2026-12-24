@@ -9,11 +9,10 @@ build/
 *.apk
 .kotlin/
 __pycache__/
-apps/android/app/libs/*.aar
-apps/android/app/src/main/jniLibs/**/*.so
-/apps/android/app/build/generated/uniffi/
+apps/flutter/nova_app/android/app/libs/*.aar
+apps/flutter/nova_app/android/app/src/main/jniLibs/**/*.so
 /designs/
-/apps/android/app/reports/
+/apps/flutter/nova_app/android/app/reports/
 .avm.json
 .avm.json.lock
 
@@ -27,11 +26,8 @@ apps/android/app/src/main/jniLibs/**/*.so
 /e2e/models/
 /e2e/node_modules/
 
-# Apple generated bindings & build output
-/apps/apple/Sources/NovaCoreFFI/*.h
-/apps/apple/Sources/NovaCoreFFI/module.modulemap
-/apps/apple/Sources/NovaCoreFFI/include/*.h
-/apps/apple/Sources/NovaCoreFFI/include/module.modulemap
-/apps/apple/Sources/NovaCore/nova_ffi.swift
-/apps/apple/build/
-/apps/apple/.build/
+# Apple Rust core and bindings (scripts/build-core-flutter-apple.sh)
+/apps/flutter/nova_app/apple/NovaCore/
+
+# Apple sherpa-onnx xcframeworks (scripts/fetch-sherpa-apple.sh)
+/apps/flutter/nova_app/apple/Sherpa/

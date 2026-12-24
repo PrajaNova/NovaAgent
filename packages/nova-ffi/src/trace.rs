@@ -383,6 +383,7 @@ impl LlmEngine for TracingLlm<'_> {
             input,
             output,
             is_error,
+            step: None,
         });
         res
     }
@@ -442,6 +443,7 @@ impl PhoneHost for TracingHost<'_> {
             input,
             output: result.text.clone(),
             is_error: result.is_error,
+            step: result.description.clone(),
         });
         result
     }
@@ -460,6 +462,7 @@ impl PhoneHost for TracingHost<'_> {
             Some(r) => (r.text.clone(), r.is_error),
             None => ("(none)".to_string(), true),
         };
+        let step = Some(format!("In {name}: {input}"));
         self.rec.push_span(SpanRecord {
             seq,
             kind: "screen".to_string(),
@@ -469,6 +472,7 @@ impl PhoneHost for TracingHost<'_> {
             input,
             output,
             is_error,
+            step,
         });
         result
     }
@@ -490,6 +494,7 @@ impl PhoneHost for TracingHost<'_> {
             input: String::new(),
             output: msg,
             is_error: false,
+            step: None,
         });
     }
 }

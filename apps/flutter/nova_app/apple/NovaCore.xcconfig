@@ -1,0 +1,19 @@
+// The Rust core, sherpa-onnx, and NovaHost for the Runner targets (macOS and iOS). Included from the runners' xcconfigs.
+// scripts/build-core-flutter-apple.sh writes apple/NovaCore and fetches apple/Sherpa (git ignores both);
+// Xcode's "Build Rust core" phase runs it.
+NOVA_APPLE_DIR = $(SRCROOT)/../apple
+NOVA_SHERPA_MACOS = $(NOVA_APPLE_DIR)/Sherpa/macos/sherpa-onnx.xcframework/macos-arm64_x86_64
+NOVA_SHERPA_IOS_DEV = $(NOVA_APPLE_DIR)/Sherpa/ios/sherpa-onnx.xcframework/ios-arm64
+NOVA_SHERPA_IOS_SIM = $(NOVA_APPLE_DIR)/Sherpa/ios/sherpa-onnx.xcframework/ios-arm64_x86_64-simulator
+SWIFT_INCLUDE_PATHS = $(inherited) $(NOVA_APPLE_DIR)/NovaCore/include
+SWIFT_INCLUDE_PATHS[sdk=macosx*] = $(inherited) $(NOVA_APPLE_DIR)/NovaCore/include $(NOVA_SHERPA_MACOS)/Headers
+LIBRARY_SEARCH_PATHS = $(inherited) $(NOVA_APPLE_DIR)/NovaCore/lib/$(PLATFORM_NAME)
+LIBRARY_SEARCH_PATHS[sdk=macosx*] = $(inherited) $(NOVA_APPLE_DIR)/NovaCore/lib/$(PLATFORM_NAME) $(NOVA_SHERPA_MACOS)
+FRAMEWORK_SEARCH_PATHS[sdk=iphoneos*] = $(inherited) $(NOVA_SHERPA_IOS_DEV)
+FRAMEWORK_SEARCH_PATHS[sdk=iphonesimulator*] = $(inherited) $(NOVA_SHERPA_IOS_SIM)
+OTHER_LDFLAGS[sdk=macosx*] = $(inherited) -lnova_ffi -lsherpa-onnx-c-api -lc++ -framework Metal -framework MetalKit -framework Accelerate -framework Security -framework SystemConfiguration -framework AVFoundation
+OTHER_LDFLAGS[sdk=iphoneos*] = $(inherited) -lnova_ffi -lc++ -framework SherpaOnnxC -framework Metal -framework MetalKit -framework Accelerate -framework Security -framework SystemConfiguration -framework AVFoundation -framework CoreML
+OTHER_LDFLAGS[sdk=iphonesimulator*] = $(inherited) -lnova_ffi -lc++ -framework SherpaOnnxC -framework Metal -framework MetalKit -framework Accelerate -framework Security -framework SystemConfiguration -framework AVFoundation -framework CoreML
+// The core is built for Apple silicon only (arm64 Macs, iPhones and the arm64 simulator).
+ARCHS[sdk=macosx*] = arm64
+EXCLUDED_ARCHS[sdk=iphonesimulator*] = x86_64

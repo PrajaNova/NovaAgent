@@ -1,6 +1,6 @@
 # Rules for agents working on NovaAgent
 
-NovaAgent is a private AI assistant: the language model, listening and speaking run on the device, and it acts on the phone for the user. The Android app (Kotlin/Compose, `apps/android/`) is built now; the Mac app (SwiftUI, `apps/apple/`) runs on the same shared Rust core in `packages/`. What the product is for and who uses it: `PRODUCT.md`.
+NovaAgent is a private AI assistant: the language model, listening and speaking run on the device, and it acts on the phone for the user. The app is one Flutter app, `apps/flutter/nova_app` (UI in `apps/flutter/nova_ui`), for Android, iOS and macOS, on one shared Rust core in `packages/`. Its `android/` folder holds the native Kotlin host (services, accessibility, voice, the Compose bubble); `apple/NovaHost/` holds the Swift host that the macOS and iOS runners share. What the product is for and who uses it: `PRODUCT.md`.
 
 The app was called Draco before. Always write "NovaAgent".
 
@@ -34,18 +34,20 @@ Run Rust and `pnpm` commands from the repo root, which is the Cargo workspace ro
 | Rust format check / lint / tests | `pnpm run core:fmt` / `core:lint` / `core:test`, which run `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` |
 | One crate, one test | `cargo test -p nova-policy <test_name>` |
 | Crate layering check | `cargo test -p nova-layers` |
-| Android debug APK | `cd apps/android && ./gradlew :app:assembleDebug`, then `adb install -r app/build/outputs/apk/debug/app-debug.apk` |
-| Android unit tests | `cd apps/android && ./gradlew :app:testDebugUnitTest` |
+| Android debug APK | `cd apps/flutter/nova_app && flutter build apk --debug`, then `adb install -r build/app/outputs/flutter-apk/app-debug.apk` |
+| Android unit tests | `cd apps/flutter/nova_app/android && ./gradlew :app:testDebugUnitTest` |
 | One Android test class | `./gradlew :app:testDebugUnitTest --tests 'com.prajanova.agent.app.WakeRouterTest'` |
-| Android Rust libraries (arm64) | `scripts/build-core-android.sh` (cargo-ndk into `app/src/main/jniLibs`) |
-| Mac app | `scripts/build-mac-app.sh`, then `open apps/apple/build/NovaAgent.app` |
+| Android Rust libraries (arm64) | `scripts/build-core-android.sh` (cargo-ndk into `apps/flutter/nova_app/android/app/src/main/jniLibs`) |
+| Mac app | `scripts/build-mac-app.sh` (`flutter build macos` in `apps/flutter/nova_app`), then `open apps/flutter/nova_app/build/macos/Build/Products/Release/NovaAgent.app` |
+| iOS app (compile check) | `cd apps/flutter/nova_app && flutter build ios --simulator` (or `--no-codesign` for a device build) |
+| Apple Rust core alone | `scripts/build-core-flutter-apple.sh [macos\|ios\|ios-sim\|all]` (Xcode's "Build Rust core" phase runs it on every build) |
 | End-to-end tests (Appium) | `cd e2e && npm run test:android`. One spec: `npm run test:android -- --spec specs/android/smoke.spec.ts`. Setup is in `e2e/README.md` |
 | Trace dashboard | `python3 apps/nova-dash/server.py` (or `pnpm run dash`) |
 
 **Build environment:**
 - **cargo:** Gradle's `buildRustCoreHost` task calls `cargo`, which isn't on the agent shell's PATH. Prefix Gradle with `PATH="$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin:$PATH"`; `rustup which cargo` shows the path.
-- **cmake:** `assembleDebug` also needs `cmake` for llama.cpp. The Android SDK's `cmake/3.22.1/bin` works.
-- **Android SDK:** if Gradle can't find it, set `sdk.dir` in `apps/android/local.properties`.
+- **cmake:** the APK and Apple builds also need `cmake` for llama.cpp. The Android SDK's `cmake/3.22.1/bin` works; `scripts/build-core-flutter-apple.sh` finds it there.
+- **Android SDK and Flutter:** `apps/flutter/nova_app/android/local.properties` (git-ignored) holds `sdk.dir` and `flutter.sdk`; `flutter build apk` writes `flutter.sdk`, so run it (or `flutter pub get` in `nova_app`) once before calling Gradle directly.
 
 **CI and releases:**
 - Pushing a tag such as `v0.1.1` runs `.github/workflows/release-apk.yml`: tests, APK, GitHub release.
@@ -55,22 +57,29 @@ Run Rust and `pnpm` commands from the repo root, which is the Cargo workspace ro
 **Rust core** (`packages/`, one Cargo workspace):
 - **Core crates:** `nova-types` (shared types), `nova-ports` (the traits adapters implement), `nova-policy` (the safety rules) and `nova-brain` (prompts, skills, `search_tools`, and the turn loop in `src/turn/`: tools, confirm, taint, history, recall).
 - **Adapters:** `runtime-llamacpp` (llama.cpp, with the C wrapper `nova_chat` in `shim/`), `runtime-hosted` (the optional hosted model), `runtime-fake` (for tests), `source-hf` (Hugging Face models), `nova-store` and `nova-net`.
-- **`nova-ffi`** is the only crate that wires the adapters together. It exposes the core to Kotlin and Swift through UniFFI, and the Android build generates the Kotlin bindings into `app/build/generated/uniffi`.
+- **`nova-ffi`** is the only crate that wires the adapters together. It exposes the core to Kotlin and Swift through UniFFI, and the Android build generates the Kotlin bindings into `apps/flutter/nova_app/build/app/generated/uniffi`.
 - **`nova-layers`** is a test that enforces the layering:
   - `nova-brain` depends only on `nova-types`, `nova-policy` and `nova-ports`;
   - `nova-ports` depends only on `nova-types`;
   - no adapter depends on `nova-brain` or on another adapter;
   - only `nova-ffi` depends on adapters.
 
-**Android app** (`apps/android/app/src/main/java/com/prajanova/agent/`):
-- `app/`: the activity, the services, and the wiring in `AppGraph.kt`.
+**Android host** (`apps/flutter/nova_app/android/app/src/main/java/com/prajanova/agent/`):
+- `app/`: the activity (a `FlutterFragmentActivity`), the services, the wiring in `AppGraph.kt`, and the `nova/host` channel to the Flutter UI in `app/flutter/`.
 - `core/`: the Kotlin side of the engine, models, stores and settings.
 - `host/`: the phone tools the core calls.
 - `platform/`: accessibility, apps and attachments.
 - `voice/`: listening and speaking.
 - `ui/`: the screens, with the theme in `ui/design/NovaDesign.kt`.
 
-**Skills** are Markdown routines in `packages/skills/`. They are copied into the APK's `assets/skills/` at build time and shared with the Mac app.
+**Apple host** (`apps/flutter/nova_app/apple/`, shared by the `macos/` and `ios/` runners):
+- `NovaHost/Channel/`: the `nova/host` channels and the bridges (`app.*`, `chat.*`, `models.*`, `hf.*`), with Android's wire shapes.
+- `NovaHost/Engine/`: the engine (`NovaEngine`: stores, model slot, turn brain), `ChatController` (turns, confirm cards), `ModelsController`, `HfCatalog`, Keychain.
+- `NovaHost/Tools/`: the Mac tools the core calls (notes, files, web, timers, email, ...).
+- `NovaCore/` (git-ignored): the built `libnova_ffi.a` per SDK and the UniFFI Swift bindings, from `scripts/build-core-flutter-apple.sh`. `NovaCore.xcconfig` links them. A new Swift file must be added to both Runner targets in Xcode.
+- Phone-only methods and topics (`perm.*`, `screen.*`, `rules.*`, `voice.*`, bubble, wake word, contacts, attachments) return `{supported:false}`.
+
+**Skills** are Markdown routines in `packages/skills/`. They are copied into the APK's `assets/skills/` and the Apple app bundle's `Resources/skills/` at build time.
 
 ## Code
 - Use `NovaColors`, `NovaType` and `NovaGlow` from `ui/design/NovaDesign.kt` (their values come from `DESIGN.md`), and icons from `GlassIcons`.

@@ -1,14 +1,16 @@
 {
   "name": "novaagent",
   "private": true,
-  "description": "NovaAgent monorepo: apps/ (android, nova-dash), packages/ (Rust core crates, skills), e2e/.",
+  "description": "NovaAgent monorepo: apps/ (flutter, nova-dash), packages/ (Rust core crates, skills), e2e/.",
   "scripts": {
     "core:fmt": "cargo fmt --check",
     "core:lint": "cargo clippy --workspace --all-targets -- -D warnings",
     "core:test": "cargo test --workspace",
     "core:layers": "cargo test -p nova-layers",
-    "android:test": "cd apps/android && ./gradlew :app:testDebugUnitTest --offline -q",
-    "android:build": "cd apps/android && ./gradlew :app:assembleDebug --offline -q",
+    "android:test": "cd apps/flutter/nova_app/android && ./gradlew :app:testDebugUnitTest --offline -q",
+    "android:build": "cd apps/flutter/nova_app && flutter build apk --debug",
+    "mac:build": "scripts/build-mac-app.sh",
+    "ios:build": "cd apps/flutter/nova_app && flutter build ios --simulator",
     "dash": "pnpm --filter nova-dash start"
   }
 }

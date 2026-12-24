@@ -530,6 +530,35 @@ impl Core {
         nova_brain::rules::saved_action_key(&record_to_draft(&record))
     }
 
+    /// True when ✓✓ "always allow" may be offered for this (pending card's) tool call.
+    pub fn can_always_allow(&self, call: ToolCall) -> bool {
+        nova_policy::can_always_allow(&call.into())
+    }
+
+    /// The entry ✓✓ would save for this call (key, tool, target, label), or `None` if it can't be saved.
+    pub fn allow_entry(&self, call: ToolCall) -> Option<AllowEntry> {
+        nova_policy::allow_entry(&call.into()).map(Into::into)
+    }
+
+    /// `decide` for a whole call, with the saved ✓✓ keys: a saved call runs only in an untainted turn.
+    /// For host-side cards the turn loop doesn't decide, such as `screen_confirm`.
+    pub fn decide_call(
+        &self,
+        call: ToolCall,
+        ctx: TurnContext,
+        allow_list: Vec<String>,
+    ) -> Decision {
+        nova_policy::decide_call(&call.into(), ctx.into(), &allow_list).into()
+    }
+
+    /// The Undo button for a finished call: its label and the inverse call, or `None` (nova-policy decides).
+    pub fn undo_for(&self, call: ToolCall) -> Option<UndoAction> {
+        nova_policy::undo_for(&call.into()).map(|u| UndoAction {
+            label: u.label,
+            call: u.call.into(),
+        })
+    }
+
     pub fn taints_turn(&self, tool: String) -> bool {
         nova_policy::taints_turn(&tool)
     }
@@ -1165,6 +1194,10 @@ pub struct TurnConfig {
     pub skills: Vec<Skill>,
     pub learns: bool,
     pub front_app: Option<String>,
+    /// Saved ✓✓ keys, from `AllowListStore::allow_list_keys()`; they skip the confirm card only in
+    /// an untainted turn.
+    #[uniffi(default)]
+    pub allow_list: Vec<String>,
 }
 
 impl From<TurnConfig> for nova_brain::turn::TurnConfig {
@@ -1178,6 +1211,7 @@ impl From<TurnConfig> for nova_brain::turn::TurnConfig {
             initial_tainted: false,
             source: nova_types::TurnSource::Brain,
             front_app: v.front_app,
+            allow_list: v.allow_list,
         }
     }
 }
@@ -1783,6 +1817,102 @@ impl NotesStore {
     }
 }
 
+/// An Undo button: its words and the call that undoes the action.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct UndoAction {
+    pub label: String,
+    pub call: ToolCall,
+}
+
+/// One ✓✓ "always allow" entry.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AllowEntry {
+    pub key: String,
+    pub tool: String,
+    pub target: String,
+    pub label: String,
+}
+
+impl From<nova_policy::AllowEntry> for AllowEntry {
+    fn from(v: nova_policy::AllowEntry) -> Self {
+        Self {
+            key: v.key,
+            tool: v.tool,
+            target: v.target,
+            label: v.label,
+        }
+    }
+}
+
+impl From<nova_store::AllowRecord> for AllowEntry {
+    fn from(v: nova_store::AllowRecord) -> Self {
+        Self {
+            key: v.key,
+            tool: v.tool,
+            target: v.target,
+            label: v.label,
+        }
+    }
+}
+
+/// The saved ✓✓ list. What may be saved is decided by `nova_policy::allow_entry`.
+#[derive(uniffi::Object)]
+pub struct AllowListStore {
+    inner: nova_store::AllowListStore,
+}
+
+#[uniffi::export]
+impl AllowListStore {
+    #[uniffi::constructor]
+    pub fn open(path: String) -> Result<Arc<Self>, FfiStoreError> {
+        Ok(Arc::new(Self {
+            inner: nova_store::AllowListStore::open(path)?,
+        }))
+    }
+
+    #[uniffi::constructor]
+    pub fn open_in_memory() -> Result<Arc<Self>, FfiStoreError> {
+        Ok(Arc::new(Self {
+            inner: nova_store::AllowListStore::open_in_memory()?,
+        }))
+    }
+
+    /// All saved entries, newest first.
+    pub fn allow_list_list(&self) -> Result<Vec<AllowEntry>, FfiStoreError> {
+        Ok(self.inner.all()?.into_iter().map(Into::into).collect())
+    }
+
+    /// Just the keys, for `TurnConfig.allow_list`.
+    pub fn allow_list_keys(&self) -> Result<Vec<String>, FfiStoreError> {
+        self.inner.keys().map_err(Into::into)
+    }
+
+    /// Saves ✓✓ for the pending confirm card's tool call (the call `PhoneHost.run_step` got).
+    /// Returns the saved entry, or `None` (nothing saved) when the call can't be always-allowed.
+    pub fn allow_list_add(
+        &self,
+        call: ToolCall,
+        created_at: i64,
+    ) -> Result<Option<AllowEntry>, FfiStoreError> {
+        let Some(entry) = nova_policy::allow_entry(&call.into()) else {
+            return Ok(None);
+        };
+        self.inner.add(&nova_store::AllowRecord {
+            key: entry.key.clone(),
+            tool: entry.tool.clone(),
+            target: entry.target.clone(),
+            label: entry.label.clone(),
+            created_at,
+        })?;
+        Ok(Some(entry.into()))
+    }
+
+    /// Removes a saved entry by key; returns how many rows went (0 or 1).
+    pub fn allow_list_remove(&self, key: String) -> Result<u64, FfiStoreError> {
+        self.inner.remove(&key).map_err(Into::into)
+    }
+}
+
 #[derive(uniffi::Object)]
 pub struct MemoryStore {
     inner: nova_store::MemoryStore,
@@ -1836,6 +1966,8 @@ pub struct TaskRecord {
     pub mode: String,
     pub last_run_ms: i64,
     pub last_result: String,
+    /// The rule's own name; empty when the user gave none.
+    pub name: String,
 }
 
 macro_rules! task_record_conv {
@@ -1860,6 +1992,7 @@ macro_rules! task_record_conv {
                     mode: v.mode,
                     last_run_ms: v.last_run_ms,
                     last_result: v.last_result,
+                    name: v.name,
                 }
             }
         }
@@ -1902,6 +2035,7 @@ fn draft_to_record(d: nova_brain::rules::RuleDraft) -> TaskRecord {
         mode: d.mode,
         last_run_ms: 0,
         last_result: String::new(),
+        name: String::new(),
     }
 }
 
@@ -2003,6 +2137,22 @@ pub struct ChatRecord {
     pub title: String,
     pub updated_at: i64,
     pub brain: String,
+}
+
+/// A chat that matches a search, with its newest matching message.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ChatHit {
+    pub chat: ChatRecord,
+    pub snippet: Option<String>,
+}
+
+impl From<nova_store::ChatHit> for ChatHit {
+    fn from(v: nova_store::ChatHit) -> Self {
+        Self {
+            chat: v.chat.into(),
+            snippet: v.snippet,
+        }
+    }
 }
 
 impl From<nova_store::ChatRecord> for ChatRecord {
@@ -2138,6 +2288,20 @@ impl ChatsStore {
     pub fn search(&self, q: String) -> Result<Vec<ChatRecord>, FfiStoreError> {
         Ok(self.inner.search(&q)?.into_iter().map(Into::into).collect())
     }
+
+    pub fn search_hits(&self, q: String) -> Result<Vec<ChatHit>, FfiStoreError> {
+        Ok(self
+            .inner
+            .search_hits(&q)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    /// Renames the chat for good (later saves keep the title). False if there is no such chat.
+    pub fn rename_chat(&self, id: String, title: String) -> Result<bool, FfiStoreError> {
+        self.inner.rename_chat(&id, &title).map_err(Into::into)
+    }
 }
 
 #[derive(uniffi::Object)]
@@ -2175,6 +2339,59 @@ impl TracesStore {
             live_port,
         }))
     }
+
+    /// The newest [limit] recorded turns, newest first, each with the steps it took (for the Activity list).
+    pub fn recent_turns(&self, limit: u32) -> Result<Vec<TurnSummary>, FfiStoreError> {
+        let traces = self.inner.list(i64::from(limit))?;
+        let mut out = Vec::with_capacity(traces.len());
+        for t in traces {
+            let spans = self.inner.spans(t.id)?;
+            out.push(TurnSummary {
+                turn_id: t.turn_id,
+                source: t.source,
+                input: t.input,
+                status: t.status,
+                started_at_ms: t.started_at_ms,
+                duration_ms: t.duration_ms,
+                steps: turn_steps(&spans),
+            });
+        }
+        Ok(out)
+    }
+}
+
+/// One recorded turn as the Activity list shows it.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct TurnSummary {
+    pub turn_id: i64,
+    /// "brain", "local", "voice", "bubble" or "task".
+    pub source: String,
+    pub input: String,
+    /// "ok", "failed" or "cancelled".
+    pub status: String,
+    pub started_at_ms: i64,
+    pub duration_ms: i64,
+    pub steps: Vec<String>,
+}
+
+/// What a turn did, in order: each tool's (or screen task's) own words; read-only lookups like `search_tools` and
+/// tools that gave no words are left out.
+fn turn_steps(spans: &[nova_store::SpanRecord]) -> Vec<String> {
+    spans
+        .iter()
+        .filter(|s| (s.kind == "tool" || s.kind == "screen") && s.name != "search_tools")
+        .filter_map(|s| {
+            let step = s.step.as_deref()?.trim();
+            if step.is_empty() {
+                return None;
+            }
+            Some(if s.is_error {
+                format!("{step} (failed)")
+            } else {
+                step.to_string()
+            })
+        })
+        .collect()
 }
 
 pub mod compose;
@@ -2182,3 +2399,132 @@ mod live;
 mod net;
 mod trace;
 pub use net::*;
+
+#[cfg(test)]
+mod allow_list_tests {
+    use super::*;
+
+    fn call(tool: &str, args: &[(&str, &str)]) -> ToolCall {
+        ToolCall {
+            tool: tool.to_string(),
+            args: args
+                .iter()
+                .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn add_saves_only_savable_calls_and_remove_by_key() {
+        let store = AllowListStore::open_in_memory().unwrap();
+        let saved = store
+            .allow_list_add(call("message", &[("who", "Mom"), ("text", "hi")]), 1)
+            .unwrap()
+            .expect("message is savable");
+        assert_eq!(saved.label, "Message to Mom");
+        assert_eq!(
+            store
+                .allow_list_add(call("delete_note", &[("id", "1")]), 2)
+                .unwrap(),
+            None
+        );
+        assert_eq!(store.allow_list_list().unwrap(), vec![saved.clone()]);
+        let core = Core::new();
+        let ctx = TurnContext {
+            tainted: false,
+            holds_attachment: false,
+            source: TurnSource::Brain,
+            front_app: None,
+            target_app: None,
+        };
+        let keys = store.allow_list_keys().unwrap();
+        let mom = call("message", &[("who", "mom"), ("text", "bye")]);
+        assert_eq!(
+            core.decide_call(mom.clone(), ctx.clone(), keys.clone()),
+            Decision::Run
+        );
+        assert_eq!(
+            core.decide_call(
+                mom,
+                TurnContext {
+                    tainted: true,
+                    ..ctx
+                },
+                keys
+            ),
+            Decision::AskFirst
+        );
+        assert_eq!(store.allow_list_remove(saved.key).unwrap(), 1);
+        assert!(store.allow_list_list().unwrap().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod turn_summary_tests {
+    use super::*;
+
+    fn span(
+        seq: i64,
+        kind: &str,
+        name: &str,
+        step: Option<&str>,
+        is_error: bool,
+    ) -> nova_store::SpanRecord {
+        nova_store::SpanRecord {
+            seq,
+            kind: kind.to_string(),
+            name: name.to_string(),
+            offset_ms: 0,
+            duration_ms: 0,
+            input: String::new(),
+            output: String::new(),
+            is_error,
+            step: step.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn recent_turns_list_tool_steps_newest_first() {
+        let store = TracesStore::open_in_memory(1000, None).expect("open");
+        let trace = |turn_id: i64, at: i64, source: &str| nova_store::TraceRecord {
+            id: 0,
+            turn_id,
+            source: source.to_string(),
+            model: "m".to_string(),
+            input: format!("in {turn_id}"),
+            output: String::new(),
+            status: "ok".to_string(),
+            error: None,
+            tainted: false,
+            started_at_ms: at,
+            duration_ms: 5,
+        };
+        store
+            .inner
+            .insert(
+                &trace(1, 100, "brain"),
+                &[
+                    span(0, "llm", "gen", None, false),
+                    span(1, "tool", "search_tools", Some("Looked up tools"), false),
+                    span(2, "tool", "flashlight", Some("Torch on"), false),
+                    span(3, "tool", "alarm", Some("Alarm 7:00"), true),
+                    span(4, "screen", "Maps", Some("In Maps: find cafes"), false),
+                    span(5, "tool", "get_time", None, false),
+                ],
+            )
+            .expect("insert");
+        store
+            .inner
+            .insert(&trace(2, 200, "bubble"), &[])
+            .expect("insert");
+        let turns = store.recent_turns(10).expect("recent");
+        assert_eq!(turns.len(), 2);
+        assert_eq!(turns[0].turn_id, 2);
+        assert_eq!(turns[0].source, "bubble");
+        assert!(turns[0].steps.is_empty());
+        assert_eq!(
+            turns[1].steps,
+            vec!["Torch on", "Alarm 7:00 (failed)", "In Maps: find cafes"]
+        );
+    }
+}

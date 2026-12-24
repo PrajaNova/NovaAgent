@@ -6,7 +6,7 @@ E2E_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 REPO_DIR="$(cd "$E2E_DIR/.." && pwd)"
 
 APP_ID="com.prajanova.agent"
-APK_PATH="$REPO_DIR/apps/android/app/build/outputs/apk/debug/app-debug.apk"
+APK_PATH="$REPO_DIR/apps/flutter/nova_app/build/app/outputs/flutter-apk/app-debug.apk"
 FILE_NAME="gemma-4-E2B-it-gpu.litertlm"
 MODEL_PATH="$E2E_DIR/models/$FILE_NAME"
 EXPECTED_SHA="3128b3d7ac7f261fce24d69fb25f1c6138be9abda54f54d6693c759564121396"
@@ -25,7 +25,7 @@ if [[ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]]; then
 fi
 
 if [[ ! -f "$APK_PATH" ]]; then
-  echo "Debug APK missing: $APK_PATH. Build with: ./gradlew :app:assembleDebug" >&2
+  echo "Debug APK missing: $APK_PATH. Build with: cd apps/flutter/nova_app && flutter build apk --debug" >&2
   exit 1
 fi
 

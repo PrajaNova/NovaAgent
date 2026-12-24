@@ -39,18 +39,18 @@ Get the latest APK from [Releases](https://github.com/PrajaNova/NovaAgent/releas
 ## What you need
 
 - An arm64 phone with Android 12 or later. The default model, LFM3 1.7B, is a 1.0 GB download and needs 6 GB of RAM; Qwen3.5 2B (1.2 GB) also suits 6 GB, and Qwen3.5 4B (2.6 GB) needs 8 GB.
-- JDK 17, the Android SDK (API 36), a Rust toolchain (`cargo` on PATH) and `cmake` to build.
+- Flutter, JDK 17, the Android SDK (API 36), a Rust toolchain (`cargo` on PATH) and `cmake` to build.
 
 ## Build and install
 
 ```sh
-cd apps/android && ./gradlew :app:assembleDebug
-adb install -r apps/android/app/build/outputs/apk/debug/app-debug.apk
+cd apps/flutter/nova_app && flutter build apk --debug
+adb install -r apps/flutter/nova_app/build/app/outputs/flutter-apk/app-debug.apk
 ```
 
 To publish a release, push a tag such as `v0.1.1`: the [Release APK](.github/workflows/release-apk.yml) workflow runs the tests, builds the APK and attaches it to a GitHub release. Running the workflow by hand makes a pre-release of the current commit.
 
-The first build downloads the sherpa-onnx speech library and checks its SHA-256. If Gradle can't find the Android SDK, set `sdk.dir` in `local.properties`.
+The first build downloads the sherpa-onnx speech library and checks its SHA-256. If Gradle can't find the Android SDK, set `sdk.dir` in `apps/flutter/nova_app/android/local.properties`.
 
 On first use, download a model from the Models screen. Voice models are separate downloads in the voice settings.
 
@@ -67,7 +67,7 @@ Create a `.env` file in the project root. Git ignores it; never commit it.
 ## Tests
 
 ```sh
-cd apps/android && ./gradlew :app:testDebugUnitTest
+cd apps/flutter/nova_app/android && ./gradlew :app:testDebugUnitTest
 ```
 
 ## Privacy
@@ -81,7 +81,9 @@ cd apps/android && ./gradlew :app:testDebugUnitTest
 
 ```
 apps/
-  android/          Android Gradle root (Kotlin/Compose app)
+  flutter/nova_app/ The app (Flutter) for Android, iOS and macOS; android/ is its Gradle root with the Kotlin host,
+                    apple/ the Swift host for the macos/ and ios/ runners
+  flutter/nova_ui/  The Flutter UI package (screens, components, NovaHost client)
   nova-dash/        Local Python live trace dashboard
 packages/
   nova-types/  nova-policy/  nova-ports/  nova-brain/  nova-store/  nova-net/
@@ -100,27 +102,33 @@ The Cargo workspace root is the repo root (`Cargo.toml`, `Cargo.lock`, `rust-too
 | `pnpm run core:lint` | `cargo clippy --workspace --all-targets -- -D warnings` |
 | `pnpm run core:test` | `cargo test --workspace` |
 | `pnpm run core:layers` | `cargo test -p nova-layers` |
-| `pnpm run android:test` | `cd apps/android && ./gradlew :app:testDebugUnitTest --offline -q` |
-| `pnpm run android:build` | `cd apps/android && ./gradlew :app:assembleDebug --offline -q` |
+| `pnpm run android:test` | `cd apps/flutter/nova_app/android && ./gradlew :app:testDebugUnitTest --offline -q` |
+| `pnpm run android:build` | `cd apps/flutter/nova_app && flutter build apk --debug` |
+| `pnpm run mac:build` | `scripts/build-mac-app.sh` (`flutter build macos`) |
+| `pnpm run ios:build` | `cd apps/flutter/nova_app && flutter build ios --simulator` |
 | `pnpm run dash` | `pnpm --filter nova-dash start` |
 
-### Android app layout (`apps/android/`)
+### Android app layout (`apps/flutter/nova_app/`)
 
 | Path | Contents |
 |---|---|
-| `apps/android/app/src/main/java/com/prajanova/agent/` | Kotlin/Compose app (`app/`, `core/`, `host/`, `platform/`, `voice/`, `ui/`) |
+| `apps/flutter/nova_app/lib/main.dart` | Dart entry: `NovaApp` (from `nova_ui`) on `ChannelNovaHost` |
+| `apps/flutter/nova_app/android/app/src/main/java/com/prajanova/agent/` | Kotlin host (`app/`, `core/`, `host/`, `platform/`, `voice/`, `ui/` for the Compose bubble) |
 | `packages/skills/` | Shared skills, copied into APK `assets/skills/` at build time |
 
 Built with Kotlin, Jetpack Compose, llama.cpp (Rust core), sherpa-onnx and Room.
 
 ## Mac app
 
-A native macOS SwiftUI app lives in `apps/apple/` (Swift package, no Xcode project) and shares the same Rust core, policy rules, and stores. It runs Qwen3.5 on Metal via `runtime-llamacpp`.
+The same Flutter app runs on macOS (and iOS): its Swift host in `apps/flutter/nova_app/apple/NovaHost` sits on the same Rust core, policy rules and stores, and runs llama.cpp on Metal. It keeps its data in `~/Library/Application Support/NovaAgent`.
 
 ```sh
-./scripts/build-mac-app.sh
-open apps/apple/build/NovaAgent.app
+./scripts/build-mac-app.sh            # flutter build macos; Xcode builds the Rust core first
+open apps/flutter/nova_app/build/macos/Build/Products/Release/NovaAgent.app
+cd apps/flutter/nova_app && flutter build ios --simulator   # iOS compile check
 ```
+
+Needs Xcode, Flutter, rustup (`rustup target add aarch64-apple-ios aarch64-apple-ios-sim` for iOS), cmake and a llama.cpp checkout at `LLAMA_CPP_DIR` (default `~/bench-llamacpp/llama.cpp`).
 
 ## Contributing
 

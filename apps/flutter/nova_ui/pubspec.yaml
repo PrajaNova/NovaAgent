@@ -1,0 +1,30 @@
+name: nova_ui
+description: "NovaAgent's Flutter UI: theme, components, icons, the NovaHost client and every screen."
+version: 0.1.0
+publish_to: 'none'
+
+environment:
+  sdk: ^3.14.0
+  flutter: ">=3.50.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  # Flutter's own Material library (moved out of the SDK in 3.47). Already
+  # used by the nova_app and nova_module scaffolds; it is not a third-party
+  # package.
+  material_ui: ^1.14.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  fonts:
+    - family: PlusJakartaSans
+      fonts:
+        - asset: assets/fonts/PlusJakartaSans-Variable.ttf
+    - family: GeistMono
+      fonts:
+        - asset: assets/fonts/GeistMono-Variable.ttf
