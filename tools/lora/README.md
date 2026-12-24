@@ -4,18 +4,26 @@ An experiment, not part of the app. It trains a small LoRA adapter on NovaAgent'
 so the default model (LFM3-1.7B QAD Q4_0) picks and chains tools better. Nothing here is built
 into the APK, and the app loads no adapter.
 
-## Results so far (2026-12-25, Mac, CPU, `multistep_eval`, 16 cases × 2 runs)
+## Results so far (2026-12-25, Mac, 16 multi-step cases × 2 runs, 45 single-step cases)
 
-| Setup | Full passes | Steps right |
-|---|---|---|
-| Base, 3 tool rounds | 2/32 | 30/68 |
-| Base, 6 tool rounds | 14/32 | 45/68 |
-| LoRA r16, 3 rounds | 16/32 | 48/68 |
-| LoRA r16, 6 rounds | 22/32 | 56/68 |
+| Setup | Multi-step full passes | Steps right | Single-step tool + args |
+|---|---|---|---|
+| Base, old loop, 3 tool rounds | 2/32 | 30/68 | 38/45 (CPU) |
+| Base, current loop | 15/32 | 46/68 | 38/45 |
+| LoRA r16 v1, old loop, 6 rounds | 22/32 | 56/68 | 37/45 (CPU) |
+| **LoRA r16 v2, current loop** | **30/32** | **64/68** | **40/45** |
 
-On the single-step `tool_eval` the LoRA scored 37/45 against the base model's 38/45. It got worse
-at tools that are missing from the training data (call, YouTube, Wi-Fi settings, long
-`create_file` content). Add those cases before trying it again.
+v2 is trained on 1100 cases (seed 7, 4645 rows) from the current generator. It has no round-limit
+hits and no extra calls, and it fixed what v1 lost (call, YouTube, Wi-Fi settings page,
+`create_file`). Some training templates share the shape of eval requests, so part of the
+multi-step jump comes from that; the single-step eval is the more independent check.
+
+v2 misses:
+- "Set an alarm for 6:30 am tomorrow": it writes `time="tomorrow"`, because no training alarm says
+  "tomorrow" (only reminders do). Add such alarm cases, with `time` still `HH:MM`.
+- navigate, forget, scheduled rules and `use_app` taps are not in the training data yet.
+
+The adapter is not in git (it is a model file). Rebuild it with the pipeline below.
 
 ## Pipeline
 
