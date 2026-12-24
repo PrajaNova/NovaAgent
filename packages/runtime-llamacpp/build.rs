@@ -37,6 +37,24 @@ fn main() {
 
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let is_android = target_os == "android";
+    let is_ios = target_os == "ios";
+    // aarch64-apple-ios-sim: the simulator SDK and target triple.
+    let is_ios_sim = is_ios && env::var("TARGET").unwrap_or_default().ends_with("-sim");
+    let ios_min = env::var("IPHONEOS_DEPLOYMENT_TARGET").unwrap_or_else(|_| "15.0".to_string());
+    let ios_sdk = if is_ios_sim {
+        "iphonesimulator"
+    } else {
+        "iphoneos"
+    };
+    let ios_sysroot = if is_ios {
+        let out = std::process::Command::new("xcrun")
+            .args(["--sdk", ios_sdk, "--show-sdk-path"])
+            .output()
+            .expect("run xcrun to find the iOS SDK");
+        Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    } else {
+        None
+    };
 
     let manifest_dir =
         PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR unset"));
@@ -59,6 +77,7 @@ fn main() {
     println!("cargo:rerun-if-env-changed=OPENCL_INCLUDE_DIR");
     println!("cargo:rerun-if-env-changed=OPENCL_LIBRARY");
     println!("cargo:rerun-if-env-changed=ANDROID_NDK_HOME");
+    println!("cargo:rerun-if-env-changed=IPHONEOS_DEPLOYMENT_TARGET");
     println!("cargo:rerun-if-changed={}", header.display());
     println!("cargo:rerun-if-changed={}", shim_header.display());
     println!("cargo:rerun-if-changed={}", shim_cpp.display());
@@ -112,6 +131,14 @@ fn main() {
                 );
             }
         }
+    }
+
+    if let Some(sysroot) = &ios_sysroot {
+        config
+            .define("CMAKE_OSX_SYSROOT", sysroot)
+            .define("CMAKE_OSX_DEPLOYMENT_TARGET", &ios_min)
+            .define("GGML_METAL", "ON")
+            .define("GGML_METAL_EMBED_LIBRARY", "ON");
     }
 
     let dst = config.build();
@@ -226,7 +253,7 @@ fn main() {
         println!("cargo:rustc-link-lib=dylib=dl");
         println!("cargo:rustc-link-lib=dylib=m");
         println!("cargo:rustc-link-lib=dylib=log");
-    } else if target_os == "macos" {
+    } else if target_os == "macos" || is_ios {
         for extra in ["ggml-metal", "ggml-blas"] {
             let archive = format!("lib{extra}.a");
             if lib_dir.join(&archive).is_file() {
@@ -262,6 +289,18 @@ fn main() {
         if let Some(sysroot) = &ndk_sysroot {
             bindgen = bindgen.clang_arg(format!("--sysroot={}", sysroot.display()));
         }
+    }
+
+    if let Some(sysroot) = &ios_sysroot {
+        let triple = if is_ios_sim {
+            format!("arm64-apple-ios{ios_min}-simulator")
+        } else {
+            format!("arm64-apple-ios{ios_min}")
+        };
+        bindgen = bindgen
+            .clang_arg("-target")
+            .clang_arg(triple)
+            .clang_arg(format!("-isysroot{sysroot}"));
     }
 
     bindgen

@@ -81,9 +81,9 @@ cd apps/flutter/nova_app/android && ./gradlew :app:testDebugUnitTest
 
 ```
 apps/
-  flutter/nova_app/ The app (Flutter); android/ is its Gradle root with the Kotlin host
+  flutter/nova_app/ The app (Flutter) for Android, iOS and macOS; android/ is its Gradle root with the Kotlin host,
+                    apple/ the Swift host for the macos/ and ios/ runners
   flutter/nova_ui/  The Flutter UI package (screens, components, NovaHost client)
-  apple/            Mac app (SwiftUI)
   nova-dash/        Local Python live trace dashboard
 packages/
   nova-types/  nova-policy/  nova-ports/  nova-brain/  nova-store/  nova-net/
@@ -104,6 +104,8 @@ The Cargo workspace root is the repo root (`Cargo.toml`, `Cargo.lock`, `rust-too
 | `pnpm run core:layers` | `cargo test -p nova-layers` |
 | `pnpm run android:test` | `cd apps/flutter/nova_app/android && ./gradlew :app:testDebugUnitTest --offline -q` |
 | `pnpm run android:build` | `cd apps/flutter/nova_app && flutter build apk --debug` |
+| `pnpm run mac:build` | `scripts/build-mac-app.sh` (`flutter build macos`) |
+| `pnpm run ios:build` | `cd apps/flutter/nova_app && flutter build ios --simulator` |
 | `pnpm run dash` | `pnpm --filter nova-dash start` |
 
 ### Android app layout (`apps/flutter/nova_app/`)
@@ -118,12 +120,15 @@ Built with Kotlin, Jetpack Compose, llama.cpp (Rust core), sherpa-onnx and Room.
 
 ## Mac app
 
-A native macOS SwiftUI app lives in `apps/apple/` (Swift package, no Xcode project) and shares the same Rust core, policy rules, and stores. It runs Qwen3.5 on Metal via `runtime-llamacpp`.
+The same Flutter app runs on macOS (and iOS): its Swift host in `apps/flutter/nova_app/apple/NovaHost` sits on the same Rust core, policy rules and stores, and runs llama.cpp on Metal. It keeps its data in `~/Library/Application Support/NovaAgent`.
 
 ```sh
-./scripts/build-mac-app.sh
-open apps/apple/build/NovaAgent.app
+./scripts/build-mac-app.sh            # flutter build macos; Xcode builds the Rust core first
+open apps/flutter/nova_app/build/macos/Build/Products/Release/nova_app.app
+cd apps/flutter/nova_app && flutter build ios --simulator   # iOS compile check
 ```
+
+Needs Xcode, Flutter, rustup (`rustup target add aarch64-apple-ios aarch64-apple-ios-sim` for iOS), cmake and a llama.cpp checkout at `LLAMA_CPP_DIR` (default `~/bench-llamacpp/llama.cpp`).
 
 ## Contributing
 
