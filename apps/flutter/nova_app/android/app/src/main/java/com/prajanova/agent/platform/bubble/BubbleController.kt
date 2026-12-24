@@ -54,7 +54,7 @@ sealed interface BubbleCard {
         val shownAtMs: Long,
     ) : BubbleCard
 
-    data class Result(val text: String, val failed: Boolean) : BubbleCard
+    data class Result(val text: String, val failed: Boolean, val undoLabel: String? = null) : BubbleCard
 }
 
 /** Keeps the microphone foreground service running while a bubble conversation is active. */
@@ -256,6 +256,12 @@ class BubbleController(
         chat.onCancelCard(item.turnId)
     }
 
+    /** Runs the last turn's undo through [ChatViewModel.undo], the same path `chat.undo` uses. */
+    fun undo(): Boolean {
+        val item = chat.state.value.thread.lastOrNull() as? ThreadItem.AgentItem ?: return false
+        return chat.undo(item.turnId)
+    }
+
     fun stop() {
         startJob?.cancel()
         startJob = null
@@ -397,8 +403,8 @@ class BubbleController(
     private fun resultOf(card: AgentCard?): BubbleCard.Result? = when (card) {
         is AgentCard.Stream -> when {
             card.running -> null
-            card.failed != null -> BubbleCard.Result(card.failed.message, failed = true)
-            else -> BubbleCard.Result(Markdown.speakable(card.text).ifBlank { card.text }, failed = false)
+            card.failed != null -> BubbleCard.Result(card.failed.message, failed = true, undoLabel = card.undo?.label)
+            else -> BubbleCard.Result(Markdown.speakable(card.text).ifBlank { card.text }, failed = false, undoLabel = card.undo?.label)
         }
         is AgentCard.Fallback -> BubbleCard.Result(card.message, failed = true)
         is AgentCard.Answer -> BubbleCard.Result(Markdown.speakable(card.text).ifBlank { card.text }, failed = false)
