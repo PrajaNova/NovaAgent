@@ -19,9 +19,9 @@ use super::history::{cap, cap_lines, estimated_prompt_tokens, refit_turns, repla
 use super::loop_::build_request;
 use super::taint::sanitize_markup;
 use super::{
-    Known, TurnConfig, TurnCtx, TurnState, COULDNT, MAX_READ_CHARS, MAX_RESULT_CHARS,
-    MAX_RESULT_SCALE, MAX_SKILL_READS, MAX_SKILL_ROUNDS, MAX_TOOL_ROUNDS, OLD_SCREEN,
-    SMALL_CONTEXT, TOO_MANY_STEPS,
+    Known, TurnConfig, TurnCtx, TurnState, COULDNT, MAX_FREE_SEARCHES, MAX_READ_CHARS,
+    MAX_RESULT_CHARS, MAX_RESULT_SCALE, MAX_SKILL_READS, MAX_SKILL_ROUNDS, MAX_TOOL_ROUNDS,
+    OLD_SCREEN, SMALL_CONTEXT, TOO_MANY_STEPS,
 };
 
 /// How tools found by `search_tools` or `skill_read` are presented on later rounds.
@@ -145,7 +145,12 @@ pub(super) fn handle_tool_call(
         state.final_event = Some(TurnEvent::Done);
         return false;
     }
-    if call.tool != "skill_read" {
+    if call.tool == "search_tools" {
+        state.searches += 1;
+        if state.searches > MAX_FREE_SEARCHES {
+            state.rounds += 1;
+        }
+    } else if call.tool != "skill_read" {
         state.rounds += 1;
     } else {
         state.skill_reads += 1;
@@ -177,7 +182,12 @@ pub(super) fn handle_tool_call(
     let result = if let Some(msg) = repeated {
         // The first repeat in a turn gives its round back, so a 3-step request still fits;
         // later repeats count, so a model stuck repeating still stops at the round limit.
-        if state.repeats == 0 && call.tool != "skill_read" {
+        let took_round = match call.tool.as_str() {
+            "skill_read" => false,
+            "search_tools" => state.searches > MAX_FREE_SEARCHES,
+            _ => true,
+        };
+        if state.repeats == 0 && took_round {
             state.rounds = state.rounds.saturating_sub(1);
         }
         state.repeats += 1;
@@ -501,24 +511,12 @@ fn execute_validated_call(
             .map(|a| a.trim().to_ascii_lowercase())
             .unwrap_or_default();
         if matches!(action.as_str(), "send" | "read" | "reply" | "summarize") {
-            state.exchange.push(LlmTurn {
-                role: LlmRole::Model,
-                text: replay_call(call),
-                tool: None,
-            });
-            state.exchange.push(LlmTurn {
-                role: LlmRole::User,
-                text: cap(&r.text, result_limit(&call.tool, ctx.opts.context_tokens)),
-                tool: Some(sanitize_markup(&call.tool)),
-            });
             let reply = if action == "summarize" {
                 summarize_whatsapp(ctx, state, &r.text)?
             } else {
                 r.text
             };
-            state.say(ctx, &reply);
-            state.final_event = Some(TurnEvent::Done);
-            return None;
+            return Some(show_result(ctx, state, reply));
         }
     }
     if call.tool == "notifications" {
@@ -528,19 +526,7 @@ fn execute_validated_call(
             .map(|a| a.trim().to_ascii_lowercase())
             .unwrap_or_default();
         if matches!(action.as_str(), "summary" | "read" | "reply") {
-            state.exchange.push(LlmTurn {
-                role: LlmRole::Model,
-                text: replay_call(call),
-                tool: None,
-            });
-            state.exchange.push(LlmTurn {
-                role: LlmRole::User,
-                text: cap(&r.text, result_limit(&call.tool, ctx.opts.context_tokens)),
-                tool: Some(sanitize_markup(&call.tool)),
-            });
-            state.say(ctx, &r.text);
-            state.final_event = Some(TurnEvent::Done);
-            return None;
+            return Some(show_result(ctx, state, r.text));
         }
     }
     if call.tool == "youtube" {
@@ -602,7 +588,11 @@ fn execute_validated_call(
             Some(t.to_string())
         }
     } else if !r.is_error && spec.is_some_and(|s| s.direct_reply) && r.text.contains('\n') {
-        r.text.lines().next().map(str::to_string)
+        // Shown as the reply, and the model may still act on the full result (e.g. delete them).
+        let first = r.text.lines().next().unwrap_or_default().to_string();
+        state.say(ctx, &first);
+        state.result_shown = true;
+        return Some(r.text);
     } else {
         None
     };
@@ -1002,4 +992,13 @@ pub(super) fn join_tool_names(specs: &[ToolSpec]) -> String {
         .map(|s| s.name.as_str())
         .collect::<Vec<_>>()
         .join(",")
+}
+
+/// Shows a read or send result word for word, then hands it to the model so a request with more
+/// to do can go on (later actions ask first by `nova-policy`: the turn is tainted). If the model
+/// starts plain text instead, the loop stops it and ends the turn (`finish_no_call`).
+fn show_result(ctx: &TurnCtx<'_>, state: &mut TurnState, text: String) -> String {
+    state.say(ctx, &text);
+    state.result_shown = true;
+    text
 }

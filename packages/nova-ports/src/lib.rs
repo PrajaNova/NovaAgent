@@ -11,6 +11,11 @@ use nova_types::{
 pub trait TokenSink: Send + Sync {
     fn on_chunk(&self, chunk: String);
     fn on_stats(&self, _stats: GenStats) {}
+    /// True when the receiver needs no more output; the runtime then ends generation cleanly,
+    /// as at a stop string.
+    fn wants_stop(&self) -> bool {
+        false
+    }
 }
 
 /// Host callbacks for file lookup, memory gate, lifecycle hooks, and timer scheduling.

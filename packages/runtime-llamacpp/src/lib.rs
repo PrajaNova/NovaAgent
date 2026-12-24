@@ -479,7 +479,7 @@ impl ModelRuntime for LlamaRuntime {
                 }
                 let (emit, stopped) = stop_filter.push(&decoded);
                 feed_and_emit(&emit, &mut backend, &mut reply_stream)?;
-                if stopped {
+                if stopped || sink.wants_stop() {
                     hit_stop = true;
                     break;
                 }

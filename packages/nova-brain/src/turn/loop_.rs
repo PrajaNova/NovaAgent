@@ -196,6 +196,8 @@ impl TurnBrain {
             fallback_text: None,
             active_skills,
             skill_reads: 0,
+            searches: 0,
+            result_shown: false,
             repeats: 0,
             offered,
             callable: Vec::new(),
@@ -258,8 +260,13 @@ impl TurnBrain {
             if let Some(call) =
                 parse_and_trace_call(&ctx, gen.parsed_call, gen.call_body.as_deref())
             {
-                flush_held(&ctx, &mut state, &mut gen.held);
-                if !handle_tool_call(&ctx, &mut state, call, gen.shown) {
+                let after_shown = state.result_shown;
+                if after_shown {
+                    gen.held.clear();
+                } else {
+                    flush_held(&ctx, &mut state, &mut gen.held);
+                }
+                if !handle_tool_call(&ctx, &mut state, call, gen.shown && !after_shown) {
                     break;
                 }
             } else {
@@ -567,7 +574,7 @@ fn run_generation(ctx: &TurnCtx<'_>, state: &mut TurnState) -> Option<GenOutput>
         });
     }
 
-    let hold = can_retry_reply(ctx, state);
+    let hold = can_retry_reply(ctx, state) || state.result_shown;
     let stream_state = Arc::new(Mutex::new(StreamState {
         think: ThinkFilter::new("<think>", "</think>", true),
         fake_results: ThinkFilter::tool_responses(),
@@ -575,6 +582,8 @@ fn run_generation(ctx: &TurnCtx<'_>, state: &mut TurnState) -> Option<GenOutput>
         shown: false,
         emitted: state.emitted,
         hold,
+        stop_on_text: state.result_shown,
+        text_started: false,
         raw: String::new(),
         reply: String::new(),
         listener: Arc::clone(ctx.listener),
@@ -663,6 +672,12 @@ fn finish_no_call(
     malformed_call: bool,
 ) -> bool {
     if ctx.cancel.load(Ordering::Acquire) {
+        return false;
+    }
+    // A read result is already on screen and the model chose not to act: that is the answer.
+    if state.result_shown && !malformed_call {
+        held.clear();
+        state.final_event = Some(TurnEvent::Done);
         return false;
     }
     if shown {
@@ -851,6 +866,10 @@ struct StreamState {
     shown: bool,
     emitted: bool,
     hold: bool,
+    /// Set after a read result was shown word for word: the model may still call a tool, but
+    /// any plain text it starts writing would repeat that result, so generation stops there.
+    stop_on_text: bool,
+    text_started: bool,
     raw: String,
     reply: String,
     listener: Arc<dyn TurnListener>,
@@ -866,6 +885,9 @@ impl StreamState {
         } else {
             text.to_string()
         };
+        if self.stop_on_text && !text.trim().is_empty() {
+            self.text_started = true;
+        }
         self.reply.push_str(&delta);
         if !self.hold {
             self.listener.on_event(TurnEvent::TextDelta { text: delta });
@@ -895,6 +917,13 @@ impl TokenSink for StreamSink {
         let f = st.fake_results.feed(&t);
         let c = st.calls.feed(&f);
         st.show(&c);
+    }
+
+    fn wants_stop(&self) -> bool {
+        match self.state.lock() {
+            Ok(g) => g.text_started,
+            Err(e) => e.into_inner().text_started,
+        }
     }
 
     fn on_stats(&self, stats: GenStats) {
