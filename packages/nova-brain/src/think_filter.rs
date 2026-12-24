@@ -1,5 +1,7 @@
 /// Hides `<think>…</think>` (or dialect-specific reasoning / fake-result) blocks from a
 /// streamed reply, with state across chunk boundaries.
+const TOOL_CALL_OPEN: &str = "<tool_call>";
+
 #[derive(Debug, Clone)]
 pub struct ThinkFilter {
     open_tag: String,
@@ -15,6 +17,9 @@ pub struct ThinkFilter {
     /// again; its chat template keeps only the part after the tag. We already showed the first
     /// copy, so everything after such a tag is hidden (2026-12-23, doubled replies on the phone).
     done: bool,
+    /// What came after that tag. A tool call in it is the model's real move (S22, 2026-12-24:
+    /// "I don't have access…</think><tool_call>search_tools…"), so `flush` releases the call.
+    tail: String,
 }
 
 impl Default for ThinkFilter {
@@ -39,6 +44,7 @@ impl ThinkFilter {
             trim_leading: false,
             shown: false,
             done: false,
+            tail: String::new(),
         }
     }
 
@@ -48,6 +54,7 @@ impl ThinkFilter {
 
     pub fn feed(&mut self, chunk: &str) -> String {
         if self.done {
+            self.tail.push_str(chunk);
             return String::new();
         }
         self.buf.push_str(chunk);
@@ -75,7 +82,7 @@ impl ThinkFilter {
                         self.buf.drain(..s + self.close_tag.len());
                         if self.close_tag == "</think>" && self.shown {
                             self.done = true;
-                            self.buf.clear();
+                            self.tail = std::mem::take(&mut self.buf);
                             break;
                         }
                     }
@@ -104,7 +111,11 @@ impl ThinkFilter {
     pub fn flush(&mut self) -> String {
         if self.done {
             self.buf.clear();
-            return String::new();
+            let tail = std::mem::take(&mut self.tail);
+            return match tail.find(TOOL_CALL_OPEN) {
+                Some(i) => tail[i..].to_string(),
+                None => String::new(),
+            };
         }
         let mut out = String::new();
         let buf = std::mem::take(&mut self.buf);
@@ -215,6 +226,23 @@ mod tests {
             ])
             .concat()
         );
+    }
+
+    #[test]
+    fn a_tool_call_after_a_stray_close_tag_is_kept() {
+        let call = "<tool_call>\n{\"name\":\"search_tools\",\"arguments\":{\"query\":\"battery level\"}}\n</tool_call>";
+        let out = run(&[
+            "I don't have access to your battery level.</th",
+            "ink><tool_",
+            &call["<tool_".len()..],
+        ]);
+        assert_eq!(
+            vec!["I don't have access to your battery level.", call],
+            out
+        );
+        let out = run(&["Opening it now.</think>Opening it.", call]);
+        assert_eq!(out.last().map(String::as_str), Some(call));
+        assert!(!out.concat().contains("Opening it.<"));
     }
 
     #[test]

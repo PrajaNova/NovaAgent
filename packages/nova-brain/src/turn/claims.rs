@@ -25,6 +25,30 @@ pub(super) fn claims_sent(reply: &str) -> bool {
     claim.is_match(&unquoted)
 }
 
+pub(super) const NOT_DONE: &str = "I haven't done that yet. Ask me again and I'll do it.";
+
+/// "I've forgotten / deleted / saved / set / turned on …": a reply that says an action happened.
+/// On the S22 (2026-12-24) "forget my favourite colour" got "I've forgotten your favourite colour"
+/// with no tool call, and the fact stayed.
+pub(super) fn claims_done(reply: &str) -> bool {
+    static CLAIM: OnceLock<Regex> = OnceLock::new();
+    let claim = CLAIM.get_or_init(|| {
+        Regex::new(concat!(
+            r"(?i)\b(I['\u{2019}]ve|I\s+have|has\s+been|have\s+been|is\s+now|are\s+now)\s+",
+            r"(forgotten|deleted|removed|erased|cleared|saved|set|turned\s+(on|off)|switched\s+(on|off)|opened|added|created|cancelled|canceled|on|off)\b",
+        ))
+        .unwrap()
+    });
+    claim.is_match(&strip_quotes(reply))
+}
+
+/// Memory saves run outside the tool loop, so "I've saved that" is true for these.
+pub(super) fn asks_to_remember(input: &str) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)\bremember\b").unwrap())
+        .is_match(input)
+}
+
 pub(super) fn is_refusal(reply: &str) -> bool {
     static REFUSAL: OnceLock<Regex> = OnceLock::new();
     let refusal = REFUSAL.get_or_init(|| {
@@ -54,7 +78,14 @@ pub(super) fn asks_to_send(input: &str) -> bool {
 pub(super) fn asks_for_action(input: &str) -> bool {
     static RE: OnceLock<Regex> = OnceLock::new();
     let re = RE.get_or_init(|| {
-        Regex::new(r"(?i)\b(open|set|start|turn|call|read|show|find|play|check|summarize|summarise|remind|search)\b").unwrap()
+        // Verbs that ask the phone to act, plus "my <thing the phone holds>" (S22, 2026-12-24:
+        // "what is on my calendar today", "email …", "give me directions …" got a refusal and no retry).
+        Regex::new(concat!(
+            r"(?i)\b(open|set|start|turn|call|read|show|find|play|check|summarize|summarise|remind|search",
+            r"|save|note down|email|e-mail|text|delete|remove|forget|navigate|directions)\b",
+            r"|\bmy (calendar|schedule|notes?|files?|battery|notifications|messages|alarms?|timers?|photos|downloads)\b",
+        ))
+        .unwrap()
     });
     asks_to_send(input) || re.is_match(input)
 }
@@ -138,5 +169,38 @@ mod tests {
         assert!(asks_for_action("search for coffee"));
         assert!(!asks_for_action("can you fly?"));
         assert!(!asks_for_action("hello"));
+    }
+
+    #[test]
+    fn done_claims_found() {
+        assert!(claims_done(
+            "No problem \u{2014} I've forgotten your favourite colour too."
+        ));
+        assert!(claims_done("Your note has been deleted."));
+        assert!(claims_done("Torch is now on."));
+        assert!(claims_done("I have set an alarm for 7am."));
+        assert!(!claims_done("Your favourite colour is teal."));
+        assert!(!claims_done(r#"He said "I've deleted it""#));
+        assert!(!claims_done("Which note should I delete?"));
+        assert!(asks_to_remember(
+            "remember that my favourite colour is teal"
+        ));
+        assert!(!asks_to_remember("forget my favourite colour"));
+    }
+
+    #[test]
+    fn asks_for_action_covers_requests_refused_on_the_s22() {
+        for input in [
+            "what is on my calendar today",
+            "save a note that says Example test note buy milk",
+            "email test@example.com saying Example test",
+            "give me directions to the airport",
+            "what is my battery level",
+            "forget my favourite colour",
+        ] {
+            assert!(asks_for_action(input), "{input}");
+        }
+        assert!(!asks_for_action("what is a calendar"));
+        assert!(!asks_for_action("what is 15% of 240"));
     }
 }

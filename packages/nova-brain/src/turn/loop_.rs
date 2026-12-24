@@ -12,7 +12,10 @@ use crate::prompts;
 use crate::think_filter::ThinkFilter;
 use crate::tool_call_parser::ToolCallFilter;
 
-use super::claims::{asks_for_action, asks_to_send, claims_sent, is_refusal, NOT_SENT};
+use super::claims::{
+    asks_for_action, asks_to_remember, asks_to_send, claims_done, claims_sent, is_refusal,
+    NOT_DONE, NOT_SENT,
+};
 use super::history::{drop_oldest, estimated_prompt_tokens, fit, recent, refit_turns};
 use super::recall::{
     has_pair, is_fresh, is_notifications_call, is_recall_follow_up, is_whatsapp_call,
@@ -22,9 +25,9 @@ use super::recall::{
 use super::taint::{is_history_tainted, sanitize_markup};
 use super::tools::{fallback_tools, handle_tool_call, join_tool_names, parse_and_trace_call};
 use super::{
-    found_tool_retry_hint, GenOutput, Known, TurnBrain, TurnConfig, TurnCtx, TurnState, COULDNT,
-    CUT_SHORT, DOWNLOAD_MESSAGE, GENERATION_FAILED, HISTORY_TURNS, LOADING, LOAD_FAILED,
-    MAX_FACTS_CHARS, NOT_MODEL_OUTPUT, NO_ANSWER, OUT_OF_MEMORY, QWEN_MODEL_ID, REFUSAL_RETRY_HINT,
+    found_tool_retry_hint, refusal_retry_hint, GenOutput, Known, TurnBrain, TurnConfig, TurnCtx,
+    TurnState, COULDNT, CUT_SHORT, DOWNLOAD_MESSAGE, GENERATION_FAILED, HISTORY_TURNS, LOADING,
+    LOAD_FAILED, MAX_FACTS_CHARS, NOT_MODEL_OUTPUT, NO_ANSWER, OUT_OF_MEMORY, QWEN_MODEL_ID,
     SMALL_CONTEXT, TOOL_CALL_MAX_TEMPERATURE, TOOL_PARSE_REPAIR_HINT, TOO_LONG, TOO_LONG_CHAT,
 };
 
@@ -286,6 +289,18 @@ impl TurnBrain {
                     !sent_something && asks_to_send(&input) && claims_sent(&state.reply);
                 if fake_claim {
                     state.say(&ctx, NOT_SENT);
+                }
+                let acted = state
+                    .completed
+                    .iter()
+                    .any(|(c, _)| c.tool != "search_tools");
+                let fake_done = !fake_claim
+                    && !acted
+                    && asks_for_action(&input)
+                    && !asks_to_remember(&input)
+                    && claims_done(&state.reply);
+                if fake_done {
+                    state.say(&ctx, NOT_DONE);
                 }
                 if !state.emitted || state.reply.trim().is_empty() {
                     let msg = state
@@ -670,9 +685,9 @@ fn finish_no_call(
             state.repair_retry = true;
             // Only a tool found this turn is named; otherwise the model searches first.
             let hint = if let Some(tool) = search_retry_tool(ctx, state) {
-                found_tool_retry_hint(tool)
+                found_tool_retry_hint(tool, ctx.input)
             } else {
-                REFUSAL_RETRY_HINT.to_string()
+                refusal_retry_hint(ctx.input)
             };
             state.exchange.push(LlmTurn {
                 role: LlmRole::Model,
