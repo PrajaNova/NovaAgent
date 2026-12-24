@@ -40,6 +40,7 @@ void main() {
     await _tap(tester, find.text('Goodnight text to Mom'));
     expect(find.text('Total runs'), findsOneWidget);
     expect(find.text('Sent'), findsNWidgets(2));
+    expect(find.text('Not sent'), findsOneWidget);
   });
 
   testWidgets('Scheduled shows suggestions when there are no rules', (tester) async {
@@ -159,5 +160,17 @@ void main() {
   testWidgets('RuleHistory without a rule id offers the list', (tester) async {
     await _pump(tester, 'RuleHistory', setup: (h) => h.previewArguments = null);
     expect(find.text('Pick a rule'), findsOneWidget);
+  });
+
+  testWidgets('RuleHistory keeps Failed for a non-send rule', (tester) async {
+    final at = DateTime(2026, 12, 24, 7).millisecondsSinceEpoch;
+    await _pump(tester, 'RuleHistory', setup: (h) {
+      h.previewArguments = 1;
+      h.setRuleRuns(1, [
+        {'atMs': at, 'status': 'Failed', 'label': 'Failed', 'text': 'No network', 'canSend': false},
+      ]);
+    });
+    expect(find.text('Failed'), findsNWidgets(2)); // stat label + row tag
+    expect(find.text('Not sent'), findsNothing);
   });
 }
