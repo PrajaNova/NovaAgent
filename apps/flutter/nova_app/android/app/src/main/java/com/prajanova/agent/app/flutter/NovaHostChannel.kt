@@ -165,9 +165,13 @@ internal fun HostArgs.str(key: String): String =
 internal fun HostArgs.strOrNull(key: String): String? = this[key] as? String
 
 internal fun HostArgs.long(key: String): Long =
-    (this[key] as? Number)?.toLong() ?: throw HostException("badArgs", "Missing $key")
+    longOrNull(key) ?: throw HostException("badArgs", "Missing $key")
 
-internal fun HostArgs.longOrNull(key: String): Long? = (this[key] as? Number)?.toLong()
+internal fun HostArgs.longOrNull(key: String): Long? = when (val v = this[key]) {
+    is Number -> v.toLong()
+    is String -> v.trim().toLongOrNull()
+    else -> null
+}
 
 internal fun HostArgs.bool(key: String): Boolean =
     this[key] as? Boolean ?: throw HostException("badArgs", "Missing $key")
