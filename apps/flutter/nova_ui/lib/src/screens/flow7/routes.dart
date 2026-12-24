@@ -9,45 +9,40 @@ import '../../widgets/nav_panel.dart';
 import 'routes_models.dart';
 
 List<NovaRoute> flow7Routes() => [
-  NovaRoute(
-    name: 'Settings',
-    title: 'Settings',
-    flow: 7,
-    nav: NovaDestination.settings,
-    builder: (_) => const PlaceholderScreen(title: 'Settings', flow: 7, note: 'Desktop: 200px section list + detail pane, 40px apart.'),
-  ),
-  NovaRoute(
-    name: 'VoiceSettings',
-    title: 'Voice settings',
-    flow: 7,
-    nav: NovaDestination.settings,
-    builder: (_) =>
-        const PlaceholderScreen(title: 'Voice settings', flow: 7, note: 'settings.set voice*; voice.voices; voice.previewVoice.'),
-  ),
-  NovaRoute(
-    name: 'AlwaysAllowed',
-    title: 'Always allowed',
-    flow: 7,
-    nav: NovaDestination.settings,
-    builder: (_) => const PlaceholderScreen(title: 'Always allowed', flow: 7, note: 'allowList.list / allowList.remove.'),
-  ),
-  NovaRoute(
-    name: 'PhoneControls',
-    title: 'Phone controls',
-    flow: 7,
-    nav: NovaDestination.settings,
-    builder: (_) => const PlaceholderScreen(
-      title: 'Phone controls',
-      flow: 7,
-      note: 'perm.status topic, perm.request, perm.openSettings. Android only.',
-    ),
-  ),
-  NovaRoute(
-    name: 'Skills',
-    title: 'Skills',
-    flow: 7,
-    nav: NovaDestination.settings,
-    builder: (_) => const PlaceholderScreen(title: 'Skills', flow: 7, note: 'skills.list.'),
-  ),
-  ...flow7ModelRoutes(),
-];
+      NovaRoute(
+        name: 'Settings',
+        title: 'Settings',
+        flow: 7,
+        nav: NovaDestination.settings,
+        builder: (_) => const PlaceholderScreen(title: 'Settings', flow: 7, note: 'Desktop: 200px section list + detail pane, 40px apart.'),
+      ),
+      NovaRoute(
+        name: 'VoiceSettings',
+        title: 'Voice settings',
+        flow: 7,
+        nav: NovaDestination.settings,
+        builder: (_) => const PlaceholderScreen(title: 'Voice settings', flow: 7, note: 'settings.set voice*; voice.voices; voice.previewVoice.'),
+      ),
+      NovaRoute(
+        name: 'AlwaysAllowed',
+        title: 'Always allowed',
+        flow: 7,
+        nav: NovaDestination.settings,
+        builder: (_) => const PlaceholderScreen(title: 'Always allowed', flow: 7, note: 'allowList.list / allowList.remove.'),
+      ),
+      NovaRoute(
+        name: 'PhoneControls',
+        title: 'Phone controls',
+        flow: 7,
+        nav: NovaDestination.settings,
+        builder: (_) => const PlaceholderScreen(title: 'Phone controls', flow: 7, note: 'perm.status topic, perm.request, perm.openSettings. Android only.'),
+      ),
+      NovaRoute(
+        name: 'Skills',
+        title: 'Skills',
+        flow: 7,
+        nav: NovaDestination.settings,
+        builder: (_) => const PlaceholderScreen(title: 'Skills', flow: 7, note: 'skills.list.'),
+      ),
+      ...flow7ModelRoutes(),
+    ];
