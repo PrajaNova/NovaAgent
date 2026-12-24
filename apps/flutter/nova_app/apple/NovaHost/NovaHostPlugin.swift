@@ -30,7 +30,13 @@ final class NovaHostPlugin {
         self.app = app
         channel = NovaHostChannel(
             messenger: messenger,
-            bridges: [app, ChatBridge(engine: engine), ModelsBridge(engine: engine), RulesBridge(engine: engine)]
+            bridges: [
+                app,
+                ChatBridge(engine: engine),
+                ModelsBridge(engine: engine),
+                VoiceBridge(engine: engine),
+                RulesBridge(engine: engine),
+            ]
         )
         let center = NotificationCenter.default
         #if os(macOS)

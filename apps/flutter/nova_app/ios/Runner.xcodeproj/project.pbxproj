@@ -30,6 +30,10 @@
 		2B5A75BACEE23070A22E78BD /* NovaEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A69BDE2848F35F3BC11819B /* NovaEngine.swift */; };
 		A634D7EA94C2D9A61CF97149 /* PlatformSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 070489DD8E47942B0212A6E5 /* PlatformSupport.swift */; };
 		A71E00030000000000000001 /* RulesScheduler.swift in Sources */ = {isa = PBXBuildFile; fileRef = A71E00040000000000000001 /* RulesScheduler.swift */; };
+		A72F00030000000000000001 /* VoiceModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = A72F00040000000000000001 /* VoiceModels.swift */; };
+		A72F00030000000000000002 /* SherpaEngines.swift in Sources */ = {isa = PBXBuildFile; fileRef = A72F00040000000000000002 /* SherpaEngines.swift */; };
+		A72F00030000000000000003 /* VoiceAudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = A72F00040000000000000003 /* VoiceAudio.swift */; };
+		A72F00030000000000000004 /* VoiceController.swift in Sources */ = {isa = PBXBuildFile; fileRef = A72F00040000000000000004 /* VoiceController.swift */; };
 		B76B4EA454938CA9D2DC5502 /* NovaHostPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD69B128FB39F170071CBD86 /* NovaHostPlugin.swift */; };
 		B572B3B557348E2848B0CA19 /* CreateFileTool.swift in Sources */ = {isa = PBXBuildFile; fileRef = E73EE0617FFFD97BF90A35F1 /* CreateFileTool.swift */; };
 		86D586EDFFB71D4BD1CA0E67 /* DeleteNoteTool.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7D05A19A82A1ACAB4EB43570 /* DeleteNoteTool.swift */; };
@@ -108,6 +112,10 @@
 		7A69BDE2848F35F3BC11819B /* NovaEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NovaHost/Engine/NovaEngine.swift; sourceTree = "<group>"; };
 		070489DD8E47942B0212A6E5 /* PlatformSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NovaHost/Engine/PlatformSupport.swift; sourceTree = "<group>"; };
 		A71E00040000000000000001 /* RulesScheduler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NovaHost/Engine/RulesScheduler.swift; sourceTree = "<group>"; };
+		A72F00040000000000000001 /* VoiceModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NovaHost/Voice/VoiceModels.swift; sourceTree = "<group>"; };
+		A72F00040000000000000002 /* SherpaEngines.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NovaHost/Voice/SherpaEngines.swift; sourceTree = "<group>"; };
+		A72F00040000000000000003 /* VoiceAudio.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NovaHost/Voice/VoiceAudio.swift; sourceTree = "<group>"; };
+		A72F00040000000000000004 /* VoiceController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NovaHost/Voice/VoiceController.swift; sourceTree = "<group>"; };
 		FD69B128FB39F170071CBD86 /* NovaHostPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NovaHost/NovaHostPlugin.swift; sourceTree = "<group>"; };
 		E73EE0617FFFD97BF90A35F1 /* CreateFileTool.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NovaHost/Tools/CreateFileTool.swift; sourceTree = "<group>"; };
 		7D05A19A82A1ACAB4EB43570 /* DeleteNoteTool.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NovaHost/Tools/DeleteNoteTool.swift; sourceTree = "<group>"; };
@@ -216,6 +224,10 @@
 				7A69BDE2848F35F3BC11819B /* NovaEngine.swift */,
 				070489DD8E47942B0212A6E5 /* PlatformSupport.swift */,
 				A71E00040000000000000001 /* RulesScheduler.swift */,
+				A72F00040000000000000001 /* VoiceModels.swift */,
+				A72F00040000000000000002 /* SherpaEngines.swift */,
+				A72F00040000000000000003 /* VoiceAudio.swift */,
+				A72F00040000000000000004 /* VoiceController.swift */,
 				FD69B128FB39F170071CBD86 /* NovaHostPlugin.swift */,
 				E73EE0617FFFD97BF90A35F1 /* CreateFileTool.swift */,
 				7D05A19A82A1ACAB4EB43570 /* DeleteNoteTool.swift */,
@@ -426,6 +438,10 @@
 				2B5A75BACEE23070A22E78BD /* NovaEngine.swift in Sources */,
 				A634D7EA94C2D9A61CF97149 /* PlatformSupport.swift in Sources */,
 				A71E00030000000000000001 /* RulesScheduler.swift in Sources */,
+				A72F00030000000000000001 /* VoiceModels.swift in Sources */,
+				A72F00030000000000000002 /* SherpaEngines.swift in Sources */,
+				A72F00030000000000000003 /* VoiceAudio.swift in Sources */,
+				A72F00030000000000000004 /* VoiceController.swift in Sources */,
 				B76B4EA454938CA9D2DC5502 /* NovaHostPlugin.swift in Sources */,
 				B572B3B557348E2848B0CA19 /* CreateFileTool.swift in Sources */,
 				86D586EDFFB71D4BD1CA0E67 /* DeleteNoteTool.swift in Sources */,
