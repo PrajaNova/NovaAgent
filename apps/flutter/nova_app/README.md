@@ -9,7 +9,7 @@ NovaAgent for Android, iOS and macOS: `NovaApp` from `../nova_ui` on `ChannelNov
   `apple/NovaCore.xcconfig` links the result.
 
 ```sh
-flutter build macos                 # then open build/macos/Build/Products/Release/nova_app.app
+flutter build macos                 # then open build/macos/Build/Products/Release/NovaAgent.app
 flutter build ios --simulator       # or --no-codesign
 flutter build apk --debug
 ```

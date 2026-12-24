@@ -11,7 +11,7 @@ No Dart packages beyond the Flutter SDK and its Material library (`material_ui`)
 ```sh
 cd apps/flutter/nova_ui && flutter analyze && flutter test
 cd apps/flutter/nova_app && flutter build macos --dart-define=FAKE_HOST=true
-cd apps/flutter/nova_app && flutter build macos                # Mac app on the real host: build/macos/Build/Products/Release/nova_app.app
+cd apps/flutter/nova_app && flutter build macos                # Mac app on the real host: build/macos/Build/Products/Release/NovaAgent.app
 cd apps/flutter/nova_app && flutter build ios --simulator       # iOS compile check (or --no-codesign)
 cd apps/flutter/nova_app && flutter build apk --debug          # Android APK: build/app/outputs/flutter-apk/app-debug.apk
 cd apps/flutter/nova_app/android && ./gradlew :app:testDebugUnitTest   # Kotlin host unit tests
