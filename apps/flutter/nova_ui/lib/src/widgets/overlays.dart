@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/widgets.dart';
+import 'package:material_ui/material_ui.dart' show Material, MaterialType;
 
 import '../theme/tokens.dart';
 import 'buttons.dart';
@@ -50,6 +51,25 @@ Future<T?> showNovaSheet<T>(
   );
 }
 
+/// What a dialog route's page needs and doesn't get from the app: a
+/// transparent Material (text fields need one) and the body text style
+/// (else text shows the yellow debug underline), lifted above the keyboard
+/// ([NovaKeyboardLift]). Wrap every
+/// `showGeneralDialog` page in it; [showNovaSheet] already does.
+class NovaOverlayContent extends StatelessWidget {
+  const NovaOverlayContent({super.key, required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => Material(
+        type: MaterialType.transparency,
+        child: DefaultTextStyle(
+          style: NovaText.body.copyWith(color: NovaColors.ink),
+          child: NovaKeyboardLift(child: child),
+        ),
+      );
+}
+
 class _SheetFrame extends StatelessWidget {
   const _SheetFrame({required this.child, this.title, this.alert = false, this.semanticLabel});
 
@@ -61,12 +81,14 @@ class _SheetFrame extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final phone = isPhoneWidth(context);
-    return NovaSheetSurface(
-      phone: phone,
-      alert: alert,
-      title: title,
-      semanticLabel: semanticLabel,
-      child: child,
+    return NovaOverlayContent(
+      child: NovaSheetSurface(
+        phone: phone,
+        alert: alert,
+        title: title,
+        semanticLabel: semanticLabel,
+        child: child,
+      ),
     );
   }
 }

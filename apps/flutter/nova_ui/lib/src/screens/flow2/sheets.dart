@@ -1,6 +1,5 @@
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
-import 'package:material_ui/material_ui.dart' show Material, MaterialType;
 
 import '../../app/routes.dart';
 import '../../app/shell.dart';
@@ -18,40 +17,12 @@ import '../flow1/home_screen.dart';
 import 'chat_items.dart' show CompactButton;
 import 'host_ext.dart';
 
-/// [showNovaSheet] with the title drawn inside a Material and a
-/// DefaultTextStyle (the shared frame has neither, so text fields fail and
-/// text shows the debug underline).
-Future<void> _sheet(BuildContext context, {String? title, bool alert = false, String? semanticLabel, required WidgetBuilder builder}) =>
-    showNovaSheet<void>(
-      context,
-      alert: alert,
-      semanticLabel: semanticLabel ?? title,
-      builder: (ctx) => Material(
-        type: MaterialType.transparency,
-        child: DefaultTextStyle(
-          style: NovaText.body.copyWith(color: NovaColors.ink),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (title != null)
-                Padding(
-                  padding: alert ? const EdgeInsets.only(bottom: 16) : const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                  child: Semantics(header: true, child: Text(title, style: NovaText.titleLg)),
-                ),
-              Flexible(child: builder(ctx)),
-            ],
-          ),
-        ),
-      ),
-    );
-
 // ---------------------------------------------------------------- reply actions
 
 /// Copy, share or read a finished reply aloud (long-press on the reply).
 Future<void> showReplyActions(BuildContext context, {required String turnId, required String text}) {
   final host = context.host;
-  return _sheet(
+  return showNovaSheet<void>(
     context,
     semanticLabel: 'Reply actions',
     builder: (ctx) => Column(
@@ -93,7 +64,7 @@ Future<void> showReplyActions(BuildContext context, {required String turnId, req
 /// "Rename chat": the name field, Cancel and Save (`chat.rename`).
 Future<void> showRenameChat(BuildContext context, {required String? chatId, required String title}) {
   final host = context.host;
-  return _sheet(
+  return showNovaSheet<void>(
     context,
     alert: true,
     title: 'Rename chat',
@@ -154,7 +125,7 @@ class _RenameBodyState extends State<_RenameBody> {
 Future<void> showDeleteChat(BuildContext context, {required String? chatId, required String title}) {
   final host = context.host;
   final nav = Navigator.of(context);
-  return _sheet(
+  return showNovaSheet<void>(
     context,
     alert: true,
     title: 'Delete this chat?',
@@ -193,7 +164,7 @@ Future<void> showDeleteChat(BuildContext context, {required String? chatId, requ
 /// "Model for this chat": the phone models (from `models.rows`), the hosted
 /// model and Manage models. Picking sets `chat.setBrain` (and `models.use`).
 Future<void> showModelForChat(BuildContext context) =>
-    _sheet(context, title: 'Model for this chat', builder: (ctx) => const ModelForChatPanel());
+    showNovaSheet<void>(context, title: 'Model for this chat', builder: (ctx) => const ModelForChatPanel());
 
 class ModelForChatPanel extends StatelessWidget {
   const ModelForChatPanel({super.key});

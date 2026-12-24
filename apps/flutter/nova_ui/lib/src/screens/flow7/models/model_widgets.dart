@@ -360,15 +360,17 @@ Future<bool?> showModelDialog(
     opacity: CurvedAnimation(parent: anim, curve: NovaMotion.curve),
     child: child,
   ),
-  pageBuilder: (ctx, _, _) => ModelDialog(
-    title: title,
-    message: message,
-    confirmLabel: confirmLabel,
-    cancelLabel: cancelLabel,
-    icon: icon ?? (danger ? NovaIcons.trash : NovaIcons.warning),
-    danger: danger,
-    onConfirm: () => Navigator.of(ctx).pop(true),
-    onCancel: () => Navigator.of(ctx).pop(false),
+  pageBuilder: (ctx, _, _) => NovaOverlayContent(
+    child: ModelDialog(
+      title: title,
+      message: message,
+      confirmLabel: confirmLabel,
+      cancelLabel: cancelLabel,
+      icon: icon ?? (danger ? NovaIcons.trash : NovaIcons.warning),
+      danger: danger,
+      onConfirm: () => Navigator.of(ctx).pop(true),
+      onCancel: () => Navigator.of(ctx).pop(false),
+    ),
   ),
 );
 

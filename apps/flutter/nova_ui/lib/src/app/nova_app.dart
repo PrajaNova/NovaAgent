@@ -95,14 +95,17 @@ class NovaRoutePage extends StatelessWidget {
     return Material(
       type: MaterialType.transparency,
       child: MorningGround(
-        child: route.shell
-            ? NovaShell(
-                current: route.nav,
-                drawerOpen: route.drawerOpen,
-                highlightChat: route.screen == NovaRoutes.chat,
-                child: body,
-              )
-            : body,
+        // The ground stays full-screen; the page sits above the keyboard.
+        child: NovaKeyboardLift(
+          child: route.shell
+              ? NovaShell(
+                  current: route.nav,
+                  drawerOpen: route.drawerOpen,
+                  highlightChat: route.screen == NovaRoutes.chat,
+                  child: body,
+                )
+              : body,
+        ),
       ),
     );
   }

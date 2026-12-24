@@ -218,3 +218,35 @@ class NovaColumn extends StatelessWidget {
         ),
       );
 }
+
+/// Lifts [child] above the on-screen keyboard, as a Scaffold would: the
+/// child is laid out in the space above `viewInsets.bottom`, so a bottom
+/// composer sits on the keyboard and scroll views shrink (the focused field
+/// scrolls into view). Inside, the bottom inset and the bottom system
+/// padding are removed: the keyboard covers the navigation bar, and
+/// `ComposerDock` and page paddings would otherwise add it again.
+///
+/// Every route page (`NovaRoutePage`) and every sheet or dialog
+/// (`NovaOverlayContent`) is wrapped in one; screens don't need their own.
+class NovaKeyboardLift extends StatelessWidget {
+  const NovaKeyboardLift({super.key, required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final keyboard = MediaQuery.viewInsetsOf(context).bottom;
+    if (keyboard <= 0) return child;
+    return Padding(
+      padding: EdgeInsets.only(bottom: keyboard),
+      child: MediaQuery.removeViewPadding(
+        context: context,
+        removeBottom: true,
+        child: MediaQuery.removeViewInsets(
+          context: context,
+          removeBottom: true,
+          child: child,
+        ),
+      ),
+    );
+  }
+}
