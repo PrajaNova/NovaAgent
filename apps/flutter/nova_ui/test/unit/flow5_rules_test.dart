@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nova_ui/nova_ui.dart';
+import 'package:nova_ui/src/screens/flow5/rule_text.dart' show ruleName;
 
 List<String> _methods(FakeHost h) => [for (final (m, _) in h.calls) m];
 JsonMap _args(FakeHost h, String method) => h.calls.lastWhere((c) => c.$1 == method).$2;
@@ -48,6 +49,24 @@ void main() {
     await _tap(tester, find.text('News digest'));
     expect(find.text('New rule'), findsWidgets);
     expect(find.text('Search the web for the top world news'), findsOneWidget);
+  });
+
+  testWidgets('RuleEditor sends the optional name; the list shows it', (tester) async {
+    final h = await _pump(tester, 'RuleEditor');
+    await tester.enterText(find.byType(EditableText).first, 'Night text');
+    FocusManager.instance.primaryFocus?.unfocus();
+    await tester.pumpAndSettle();
+    await _tap(tester, find.text('Save rule'));
+    expect(_args(h, 'rules.check')['name'], 'Night text');
+    expect(_args(h, 'rules.add')['name'], 'Night text');
+    expect(ruleName(const NovaTask(name: 'Night text', request: '', action: 'send_text', contact: 'Mom', text: 'Hi')), 'Night text');
+    expect(ruleName(const NovaTask(request: '', action: 'send_text', contact: 'Mom', text: 'Hi')), 'Message Mom: “Hi”');
+  });
+
+  testWidgets('RuleEditor without a name sends none', (tester) async {
+    final h = await _pump(tester, 'RuleEditor');
+    await _tap(tester, find.text('Save rule'));
+    expect(_args(h, 'rules.check').containsKey('name'), isFalse);
   });
 
   testWidgets('RuleEditor checks, then adds the rule', (tester) async {

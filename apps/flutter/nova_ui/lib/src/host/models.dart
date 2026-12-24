@@ -979,6 +979,7 @@ class Skill {
 class NovaTask {
   const NovaTask({
     this.id = 0,
+    this.name = '',
     required this.request,
     this.time = '',
     this.days = '',
@@ -1002,6 +1003,10 @@ class NovaTask {
   });
 
   final int id;
+
+  /// The name the person gave the rule; empty: the list derives one
+  /// ([ruleName] in flow 5).
+  final String name;
   final String request, time, days;
   final bool enabled;
   final String trigger, contact, app, windowFrom, windowTo, action, text, note, deliver, mode;
@@ -1014,6 +1019,7 @@ class NovaTask {
 
   factory NovaTask.fromMap(JsonMap m) => NovaTask(
         id: integer(m, 'id'),
+        name: str(m, 'name'),
         request: str(m, 'request'),
         time: str(m, 'time'),
         days: str(m, 'days'),
@@ -1038,6 +1044,7 @@ class NovaTask {
 
   JsonMap toMap() => {
         'id': id,
+        'name': name,
         'request': request,
         'time': time,
         'days': days,

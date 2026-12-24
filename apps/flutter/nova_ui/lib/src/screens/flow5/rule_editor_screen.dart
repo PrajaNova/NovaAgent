@@ -34,7 +34,7 @@ class _RuleEditorScreenState extends State<RuleEditorScreen> {
   bool _started = false;
   NovaTask? _editing;
   late RuleFormData _f;
-  late final TextEditingController _words, _note, _request;
+  late final TextEditingController _name, _words, _note, _request;
   String? _ask;
   bool _saving = false;
 
@@ -54,6 +54,7 @@ class _RuleEditorScreenState extends State<RuleEditorScreen> {
     } else {
       _f = RuleFormData();
     }
+    _name = TextEditingController(text: _f.name);
     _words = TextEditingController(text: _f.text);
     _note = TextEditingController(text: _f.note);
     _request = TextEditingController(text: _f.request);
@@ -69,6 +70,7 @@ class _RuleEditorScreenState extends State<RuleEditorScreen> {
 
   @override
   void dispose() {
+    _name.dispose();
     _words.dispose();
     _note.dispose();
     _request.dispose();
@@ -89,6 +91,7 @@ class _RuleEditorScreenState extends State<RuleEditorScreen> {
 
   Future<void> _save() async {
     _f
+      ..name = _name.text
       ..text = _words.text
       ..note = _note.text
       ..request = _request.text;
@@ -104,10 +107,12 @@ class _RuleEditorScreenState extends State<RuleEditorScreen> {
         return;
       }
       final e = _editing;
+      // The name is the person's own words: keep it as typed (or empty).
+      final name = _f.name.trim();
       if (e != null) {
-        await host.rulesUpdate(taskWith(check.task!, {'id': e.id, 'enabled': e.enabled, 'lastRunMs': e.lastRunMs, 'lastResult': e.lastResult}));
+        await host.rulesUpdate(taskWith(check.task!, {'id': e.id, 'name': name, 'enabled': e.enabled, 'lastRunMs': e.lastRunMs, 'lastResult': e.lastResult}));
       } else {
-        await host.rulesAdd(taskWith(check.task!, {'id': 0, 'enabled': true}));
+        await host.rulesAdd(taskWith(check.task!, {'id': 0, 'name': name, 'enabled': true}));
       }
       if (mounted) await _leave();
     } on PlatformException catch (e) {
@@ -176,6 +181,13 @@ class _RuleEditorScreenState extends State<RuleEditorScreen> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Semantics(header: true, child: Text(_editing == null ? 'New rule' : 'Edit rule', style: NovaText.headline)),
+                  const SizedBox(height: 24),
+                  NovaTextField(
+                    label: 'Name',
+                    controller: _name,
+                    placeholder: 'Goodnight to Mom',
+                    hint: 'Optional. Shown in your rules list.',
+                  ),
                   const SizedBox(height: 24),
                   const RuleSectionTitle('When'),
                   const SizedBox(height: 8),
