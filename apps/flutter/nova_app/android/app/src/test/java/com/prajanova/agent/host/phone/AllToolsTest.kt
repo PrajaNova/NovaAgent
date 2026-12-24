@@ -14,6 +14,7 @@ import com.prajanova.agent.platform.apps.AppRepository
 import com.prajanova.agent.platform.apps.FakeAppSource
 import com.prajanova.agent.platform.apps.appEntryOf
 import java.time.LocalDateTime
+import java.time.ZoneId
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.runTest
@@ -171,5 +172,18 @@ class AllToolsTest {
         assertEquals(2, out.size)
         assertTrue(out[0], out[0].startsWith("1 hr 17 min (11:23\u201312:39)") && "Bus 145" in out[0] && "in 6 min (live) from Bef Balestier Plaza" in out[0])
         assertTrue(out[1], "Bus 130" in out[1])
+    }
+
+    @Test
+    fun getTimeFormatsLocalTimeWithZone() {
+        val t = LocalDateTime.of(2026, 12, 24, 18, 0)
+        assertEquals(
+            "It is 18:00 on Thursday 24 December 2026 (UTC+08:00).",
+            GetTime.formatTime(t, ZoneId.of("Asia/Singapore")),
+        )
+        assertEquals(
+            "It is 18:00 on Thursday 24 December 2026 (UTC).",
+            GetTime.formatTime(t, ZoneId.of("UTC")),
+        )
     }
 }

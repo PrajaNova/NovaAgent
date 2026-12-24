@@ -135,12 +135,45 @@ fn format_date(now_iso: &str) -> String {
     format_date_parts(y, m, d)
 }
 
-/// Formats an ISO local datetime (`yyyy-MM-ddTHH:mm...`) as `"HH:mm on EEEE d MMMM yyyy"` in English.
+/// Formats an ISO datetime (`yyyy-MM-ddTHH:mm...` with optional offset or `Z`) as
+/// `"HH:mm on EEEE d MMMM yyyy"` (plus `" (UTC...)"` when an offset/zone is present) in English.
 pub fn format_time(now_iso: &str) -> String {
     let Some((y, m, d, hh, mm)) = parse_iso_local_datetime(now_iso) else {
         return now_iso.to_string();
     };
-    format!("{:02}:{:02} on {}", hh, mm, format_date_parts(y, m, d))
+    match parse_iso_zone(now_iso) {
+        Some(zone) => format!(
+            "{:02}:{:02} on {} ({zone})",
+            hh,
+            mm,
+            format_date_parts(y, m, d)
+        ),
+        None => format!("{:02}:{:02} on {}", hh, mm, format_date_parts(y, m, d)),
+    }
+}
+
+fn parse_iso_zone(s: &str) -> Option<String> {
+    let (_, time_part) = s.trim().split_once('T')?;
+    let time_part = time_part.split('[').next()?;
+    if time_part.ends_with('Z') || time_part.ends_with('z') {
+        return Some("UTC".to_string());
+    }
+    let idx = time_part.rfind(['+', '-'])?;
+    let offset = &time_part[idx..];
+    if offset == "+00:00" || offset == "-00:00" {
+        return Some("UTC".to_string());
+    }
+    let sign = offset.as_bytes()[0] as char;
+    let (hh, mm) = offset[1..].split_once(':')?;
+    if hh.len() == 2
+        && mm.len() == 2
+        && hh.bytes().all(|b| b.is_ascii_digit())
+        && mm.bytes().all(|b| b.is_ascii_digit())
+    {
+        Some(format!("UTC{sign}{hh}:{mm}"))
+    } else {
+        None
+    }
 }
 
 pub(crate) fn parse_iso_local_datetime(s: &str) -> Option<(i32, u32, u32, u32, u32)> {
@@ -402,6 +435,34 @@ mod tests {
     fn bad_now_gives_no_date_line() {
         let p = system("garbage", &[], &[], &[], "", "", false);
         assert!(!p.contains("Today is"), "{p}");
+    }
+
+    #[test]
+    fn format_time_preserves_zone_when_present() {
+        assert_eq!(
+            format_time("2026-12-24T18:00:00+08:00"),
+            "18:00 on Thursday 24 December 2026 (UTC+08:00)"
+        );
+        assert_eq!(
+            format_time("2026-12-24T18:00:12.345+08:00[Asia/Singapore]"),
+            "18:00 on Thursday 24 December 2026 (UTC+08:00)"
+        );
+        assert_eq!(
+            format_time("2026-12-24T10:00:00Z"),
+            "10:00 on Thursday 24 December 2026 (UTC)"
+        );
+        assert_eq!(
+            format_time("2026-12-24T10:00:00+00:00"),
+            "10:00 on Thursday 24 December 2026 (UTC)"
+        );
+        assert_eq!(
+            format_time("2026-12-24T05:00-05:00"),
+            "05:00 on Thursday 24 December 2026 (UTC-05:00)"
+        );
+        assert_eq!(
+            format_time("2026-12-15T09:30"),
+            "09:30 on Tuesday 15 December 2026"
+        );
     }
 
     #[test]

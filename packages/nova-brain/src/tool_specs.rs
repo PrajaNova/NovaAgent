@@ -561,7 +561,7 @@ pub fn all_specs() -> Vec<ToolSpec> {
         ),
         spec(
             "get_time",
-            "Get the current time and date.",
+            "Get the current local time and date. Call this when asked for the time.",
             vec![],
             false,
             false,

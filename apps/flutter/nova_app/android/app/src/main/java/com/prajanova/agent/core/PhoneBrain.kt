@@ -1,6 +1,8 @@
 package com.prajanova.agent.core
 
 import java.time.LocalDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -65,6 +67,7 @@ class PhoneBrain(
     private val isLocked: () -> Boolean = { false },
     /** The saved ✓✓ always-allow keys, read once per turn (`TurnConfig.allowList`) and for screen taps. */
     private val allowListKeys: () -> List<String> = { emptyList() },
+    private val zone: () -> ZoneId = { ZoneId.systemDefault() },
 ) : PhoneTurns {
     private val rustBrain = RustTurnBrain()
 
@@ -112,7 +115,7 @@ class PhoneBrain(
         }
 
         val host = object : FfiPhoneHost {
-            override fun nowLocal(): String = clock().toString()
+            override fun nowLocal(): String = formatNowLocal(clock(), zone())
             override fun apps(): List<FfiAppSearchItem> =
                 this@PhoneBrain.apps().map { FfiAppSearchItem(it.id, it.label, it.searchKey, it.isWork) }
             override fun options(): FfiLlmOptions = if (activeHosted != null) {
@@ -348,3 +351,7 @@ internal fun capLines(text: String, max: Int): String {
     if (safe.length <= max) return safe
     return safe.take(max - SCREEN_CUT.length).substringBeforeLast('\n') + "\n" + SCREEN_CUT
 }
+
+/** ISO local datetime with the phone's UTC offset (e.g. `2026-12-24T18:00:00+08:00` or `...Z`). */
+internal fun formatNowLocal(now: LocalDateTime, zone: ZoneId = ZoneId.systemDefault()): String =
+    now.atZone(zone).format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
