@@ -493,3 +493,45 @@ fn multistep_eval() {
         std::fs::write(p, out).unwrap();
     }
 }
+
+#[test]
+fn router_eval_report() {
+    let mut full = 0usize;
+    let mut step_hits = 0usize;
+    let mut step_total = 0usize;
+    println!("=== multistep_eval router report ===");
+    for case in CASES {
+        let picks = nova_brain::router::predict(case.req);
+        let gold_groups: Vec<Vec<&str>> = case
+            .steps
+            .iter()
+            .map(|s| {
+                s.tools
+                    .iter()
+                    .map(|t| nova_brain::merged_tools::merged_name_of(t).unwrap_or(t))
+                    .collect()
+            })
+            .collect();
+        let hits = gold_groups
+            .iter()
+            .filter(|g| g.iter().any(|t| picks.contains(t)))
+            .count();
+        let ok = hits == gold_groups.len();
+        if ok {
+            full += 1;
+        }
+        step_hits += hits;
+        step_total += gold_groups.len();
+        println!(
+            "[{}] ({hits}/{}) {} | gold={gold_groups:?} | picks={picks:?}",
+            if ok { "OK  " } else { "MISS" },
+            gold_groups.len(),
+            case.req
+        );
+    }
+    println!(
+        "multistep_eval: full={full}/{}, steps={step_hits}/{step_total} ({:.1}%)",
+        CASES.len(),
+        step_hits as f64 * 100.0 / step_total.max(1) as f64
+    );
+}

@@ -539,7 +539,7 @@ mod tests {
         let brain = TurnBrain::new();
         let llm = ScriptedLlm::new(vec![
             Ok(vec![
-                "<tool_call>\n{\"name\":\"phone_settings\",\"arguments\":{\"action\":\"info\"}}\n</tool_call>".into(),
+                "<tool_call>\n{\"name\":\"device_info\",\"arguments\":{}}\n</tool_call>".into(),
             ]),
             Ok(vec!["Battery is 80%.".into()]),
         ]);
@@ -572,7 +572,7 @@ mod tests {
         let reqs = llm.requests.lock().unwrap();
         assert_eq!(reqs.len(), 2);
         assert_eq!(reqs[1].user, "Battery 80%");
-        assert_eq!(reqs[1].user_tool.as_deref(), Some("phone_settings"));
+        assert_eq!(reqs[1].user_tool.as_deref(), Some("device_info"));
     }
 
     #[test]
@@ -859,7 +859,7 @@ mod tests {
     #[test]
     fn round_limit_stops_at_max_tool_rounds() {
         let brain = TurnBrain::new();
-        let call = "<tool_call>\n{\"name\":\"phone_settings\",\"arguments\":{\"action\":\"info\"}}\n</tool_call>";
+        let call = "<tool_call>\n{\"name\":\"device_info\",\"arguments\":{}}\n</tool_call>";
         let llm = ScriptedLlm::new(vec![
             Ok(vec![call.into()]),
             Ok(vec![call.into()]),
@@ -895,14 +895,11 @@ mod tests {
         let brain = TurnBrain::new();
         let llm = ScriptedLlm::new(vec![
             Ok(vec![tc("search_tools", r#"{"query":"battery"}"#)]),
-            Ok(vec![tc("phone_settings", r#"{"action":"info"}"#)]),
+            Ok(vec![tc("device_info", r#"{}"#)]),
             Ok(vec![tc("search_tools", r#"{"query":"flashlight"}"#)]),
-            Ok(vec![tc("phone_settings", r#"{"action":"flashlight_on"}"#)]),
+            Ok(vec![tc("flashlight", r#"{"state":"on"}"#)]),
             Ok(vec![tc("search_tools", r#"{"query":"brightness"}"#)]),
-            Ok(vec![tc(
-                "phone_settings",
-                r#"{"action":"brightness_down"}"#,
-            )]),
+            Ok(vec![tc("display_sound", r#"{"action":"brightness_down"}"#)]),
             Ok(vec!["All done.".into()]),
         ]);
         let host = FakeHost::new(vec![]);
@@ -973,7 +970,7 @@ mod tests {
         ]);
         let llm = ScriptedLlm::new(vec![
             Ok(vec![tc("search_tools", r#"{"query":"whatsapp"}"#)]),
-            Ok(vec![tc("phone_settings", r#"{"action":"info"}"#)]),
+            Ok(vec![tc("device_info", r#"{}"#)]),
             Ok(vec![tc("whatsapp", r#"{"action":"summarize"}"#)]),
             Ok(vec!["Test Friend replied okay.".into()]),
         ]);
@@ -1044,30 +1041,6 @@ mod tests {
     #[test]
     fn merged_calls_reach_the_host_as_old_calls_with_old_decisions() {
         let cases: Vec<(&str, String, ToolCall, bool)> = vec![
-            (
-                "turn on wifi",
-                tc("phone_settings", r#"{"action":"turn_on","setting":"wifi"}"#),
-                call_of("toggle", &[("setting", "wifi"), ("on", "true")]),
-                true,
-            ),
-            (
-                "turn on the torch",
-                tc("phone_settings", r#"{"action":"flashlight_on"}"#),
-                call_of("flashlight", &[("state", "on")]),
-                false,
-            ),
-            (
-                "set brightness to 40",
-                tc(
-                    "phone_settings",
-                    r#"{"action":"brightness_set","level":40}"#,
-                ),
-                call_of(
-                    "display_sound",
-                    &[("action", "brightness_set"), ("level", "40")],
-                ),
-                false,
-            ),
             (
                 "set a timer for 5 minutes",
                 tc("clock", r#"{"action":"timer","seconds":300}"#),
@@ -1158,39 +1131,6 @@ mod tests {
     fn small_model_call_shapes_reach_the_host_as_their_old_calls() {
         let cases: Vec<(&str, String, ToolCall, bool)> = vec![
             (
-                "turn on the torch",
-                tc(
-                    "phone_settings",
-                    r#"{"action":"turn_on","setting":"flashlight"}"#,
-                ),
-                call_of("flashlight", &[("state", "on")]),
-                false,
-            ),
-            (
-                "turn off the flashlight",
-                tc(
-                    "phone_settings",
-                    r#"{"action":"turn_off","setting":"flashlight"}"#,
-                ),
-                call_of("flashlight", &[("state", "off")]),
-                false,
-            ),
-            (
-                "turn off the torch",
-                tc(
-                    "phone_settings",
-                    r#"{"action":"turn_off","setting":"torch"}"#,
-                ),
-                call_of("flashlight", &[("state", "off")]),
-                false,
-            ),
-            (
-                "turn on wifi",
-                tc("phone_settings", r#"{"action":"turn_on","setting":"wifi"}"#),
-                call_of("toggle", &[("setting", "wifi"), ("on", "true")]),
-                true,
-            ),
-            (
                 "set a timer for 10 minutes",
                 tc("clock", r#"{"action":"timer","time":"10"}"#),
                 call_of("set_timer", &[("seconds", "600")]),
@@ -1238,7 +1178,7 @@ mod tests {
             "find my resume and turn on the torch",
             &[
                 tc("files", r#"{"action":"find","query":"resume"}"#),
-                tc("phone_settings", r#"{"action":"flashlight_on"}"#),
+                tc("flashlight", r#"{"state":"on"}"#),
             ],
         );
         assert_eq!(
@@ -1436,7 +1376,7 @@ mod tests {
     fn tainted_history_taints_turn_and_emits_reply_tainted_before_done() {
         let brain = TurnBrain::new();
         let llm = ScriptedLlm::new(vec![
-            Ok(vec![tc("phone_settings", r#"{"action":"flashlight_on"}"#)]),
+            Ok(vec![tc("flashlight", r#"{"state":"on"}"#)]),
             Ok(vec!["Flashlight on.".into()]),
         ]);
         let host = FakeHost::new(vec![ToolResult {
@@ -1504,7 +1444,7 @@ mod tests {
     fn untainted_reopened_history_runs_flashlight_without_asking() {
         let brain = TurnBrain::new();
         let llm = ScriptedLlm::new(vec![
-            Ok(vec![tc("phone_settings", r#"{"action":"flashlight_on"}"#)]),
+            Ok(vec![tc("flashlight", r#"{"state":"on"}"#)]),
             Ok(vec!["Flashlight on.".into()]),
         ]);
         let host = FakeHost::new(vec![ToolResult {
@@ -1706,10 +1646,7 @@ mod tests {
     fn timed_out_tool_ends_turn_with_code_reply_and_blocks_model_reply() {
         let brain = TurnBrain::new();
         let llm = ScriptedLlm::new(vec![
-            Ok(vec![tc(
-                "phone_settings",
-                r#"{"action":"turn_off","setting":"wifi"}"#,
-            )]),
+            Ok(vec![tc("toggle", r#"{"setting":"wifi","on":"false"}"#)]),
             Ok(vec!["I have turned off Wi-Fi.".into()]),
         ]);
         let host = FakeHost::new(vec![ToolResult {
@@ -1859,6 +1796,7 @@ mod tests {
 
     #[test]
     fn youtube_follow_up_searches_with_youtube_first() {
+        let _no_router = RouterModeGuard::set(super::loop_::RouterMode::Off);
         let brain = TurnBrain::new();
         let list =
             "Top two: Rain 1, and Rain 2. Which one should I play?\n1. Rain 1 | Ch\n2. Rain 2 | Ch";
@@ -1907,10 +1845,11 @@ mod tests {
 
         let reqs = llm_2.requests.lock().unwrap();
         assert_eq!(usable(&reqs[0]), vec!["search_tools", "get_time"]);
-        // The user said "youtube"; no tool turn or call markup is there.
-        assert_plain_history(&reqs[0], &[]);
+        assert_eq!(reqs[0].history.len(), 4, "{:#?}", reqs[0].history);
+        assert!(reqs[0].history[1].text.contains("\"youtube\""));
+        assert_eq!(reqs[0].history[2].tool.as_deref(), Some("youtube"));
         // The numbered list reaches the model as the assistant's own reply text.
-        assert_eq!(reqs[0].history[1].text, list);
+        assert_eq!(reqs[0].history[3].text, list);
         assert!(
             reqs[1].user.starts_with("Call youtube("),
             "{}",
@@ -1921,6 +1860,7 @@ mod tests {
 
     #[test]
     fn youtube_follow_up_expires_after_recall_minutes() {
+        let _no_router = RouterModeGuard::set(super::loop_::RouterMode::Off);
         let brain = TurnBrain::new();
         let list =
             "Top two: Rain 1, and Rain 2. Which one should I play?\n1. Rain 1 | Ch\n2. Rain 2 | Ch";
@@ -2052,10 +1992,7 @@ mod tests {
     fn refused_tool_ends_turn_with_code_reply_and_blocks_model_reply() {
         let brain = TurnBrain::new();
         let llm = ScriptedLlm::new(vec![
-            Ok(vec![tc(
-                "phone_settings",
-                r#"{"action":"turn_off","setting":"wifi"}"#,
-            )]),
+            Ok(vec![tc("toggle", r#"{"setting":"wifi","on":"false"}"#)]),
             Ok(vec!["I have turned off Wi-Fi.".into()]),
         ]);
         let host = FakeHost::new(vec![ToolResult {
@@ -2089,6 +2026,7 @@ mod tests {
 
     #[test]
     fn bubble_turn_starts_with_search_tools_only_and_prioritizes_use_app_for_skills() {
+        let _no_router = RouterModeGuard::set(super::loop_::RouterMode::Off);
         let brain = TurnBrain::new();
         let llm = ScriptedLlm::new(vec![
             Ok(vec![tc("search_tools", r#"{"query":"notes"}"#)]),
@@ -2365,6 +2303,7 @@ mod tests {
 
     #[test]
     fn first_round_offers_search_and_get_time() {
+        let _no_router = RouterModeGuard::set(super::loop_::RouterMode::Off);
         let brain = TurnBrain::new();
         let llm = ScriptedLlm::new(vec![Ok(vec!["Should I set it?".into()])]);
         let host = FakeHost::new(vec![]);
@@ -2462,6 +2401,7 @@ mod tests {
 
     #[test]
     fn request_user_message_carries_context() {
+        let _no_router = RouterModeGuard::set(super::loop_::RouterMode::Off);
         let brain = TurnBrain::new();
         let llm = ScriptedLlm::new(vec![
             Ok(vec![tc("search_tools", r#"{"query":"timer"}"#)]),
@@ -2546,6 +2486,7 @@ mod tests {
 
     #[test]
     fn tool_turn_searches_then_calls() {
+        let _no_router = RouterModeGuard::set(super::loop_::RouterMode::Off);
         let brain = TurnBrain::new();
         let llm = ScriptedLlm::new(vec![
             Ok(vec![tc("search_tools", r#"{"query":"timer"}"#)]),
@@ -2616,6 +2557,7 @@ mod tests {
 
     #[test]
     fn rounds_share_prompt_start() {
+        let _no_router = RouterModeGuard::set(super::loop_::RouterMode::Off);
         let _flag = CallableFlagGuard::set(true);
         let brain = TurnBrain::new();
         let llm = ScriptedLlm::new(vec![
@@ -2945,17 +2887,15 @@ mod tests {
         }
         let _reset = Reset;
         super::tools::set_found_tools_call_mode_for_test(Some(super::tools::FoundToolsMode::Shown));
-        let phone_settings = Skill {
-            id: "phone_settings".into(),
-            name: "Phone settings".into(),
-            description:
-                "Flashlight, brightness, volume, and settings toggles on or off, or open a settings page."
-                    .into(),
-            tools: vec!["phone_settings".into(), "clock".into(), "notes".into()],
-            body: "1. Call phone_settings.".into(),
+        let flashlight_skill = Skill {
+            id: "flashlight_skill".into(),
+            name: "Flashlight helper".into(),
+            description: "Flashlight, torch, lamp helper.".into(),
+            tools: vec!["flashlight".into(), "clock".into(), "notes".into()],
+            body: "1. Call flashlight.".into(),
         };
         let mut cfg = test_config();
-        cfg.skills = vec![phone_settings];
+        cfg.skills = vec![flashlight_skill];
         let brain = TurnBrain::new();
         let llm = ScriptedLlm::new(vec![
             Ok(vec![tc("search_tools", r#"{"query":"flashlight"}"#)]),
@@ -2979,8 +2919,8 @@ mod tests {
         assert_eq!(reqs.len(), 2);
         let tool_names: Vec<&str> = reqs[1].tools.iter().map(|t| t.name.as_str()).collect();
         assert!(
-            tool_names.contains(&"phone_settings"),
-            "tool hit phone_settings must be offered: {tool_names:?}"
+            tool_names.contains(&"flashlight"),
+            "tool hit flashlight must be offered: {tool_names:?}"
         );
         assert!(
             !tool_names.contains(&"skill_read"),
@@ -3004,15 +2944,15 @@ mod tests {
         }
         let _reset = Reset;
         super::tools::set_found_tools_call_mode_for_test(Some(super::tools::FoundToolsMode::Shown));
-        let phone_settings = Skill {
+        let zebra_skill = Skill {
             id: "zebra_guide".into(),
             name: "Zebra guide".into(),
             description: "Zebra steps.".into(),
-            tools: vec!["phone_settings".into(), "clock".into(), "notes".into()],
-            body: "1. Call phone_settings or clock.".into(),
+            tools: vec!["device_info".into(), "clock".into(), "notes".into()],
+            body: "1. Call device_info or clock.".into(),
         };
         let mut cfg = test_config();
-        cfg.skills = vec![phone_settings];
+        cfg.skills = vec![zebra_skill];
         let brain = TurnBrain::new();
         let llm = ScriptedLlm::new(vec![
             Ok(vec![tc("search_tools", r#"{"query":"zebra"}"#)]),
@@ -3020,7 +2960,7 @@ mod tests {
             Ok(vec!["Done.".into()]),
         ]);
         let host = FakeHost::new(vec![ToolResult {
-            text: "1. Call phone_settings or clock.".into(),
+            text: "1. Call device_info or clock.".into(),
             is_error: false,
             ..Default::default()
         }]);
@@ -3043,7 +2983,7 @@ mod tests {
         assert!(!r2_tools.contains(&"clock"), "r2={r2_tools:?}");
         assert!(r2_tools.contains(&"skill_read"), "r2={r2_tools:?}");
         let r3_tools: Vec<&str> = reqs[2].tools.iter().map(|t| t.name.as_str()).collect();
-        for expected in ["phone_settings", "clock", "notes"] {
+        for expected in ["device_info", "clock", "notes"] {
             assert!(
                 r3_tools.contains(&expected),
                 "skill tool {expected} must be offered after skill_read: {r3_tools:?}"
@@ -3053,6 +2993,7 @@ mod tests {
 
     #[test]
     fn skill_hit_does_not_leak_its_tools() {
+        let _no_router = RouterModeGuard::set(super::loop_::RouterMode::Off);
         struct Reset;
         impl Drop for Reset {
             fn drop(&mut self) {
@@ -3067,8 +3008,8 @@ mod tests {
             id: "sound_guide".into(),
             name: "Volume guide".into(),
             description: "Handle volume steps.".into(),
-            tools: vec!["clock".into(), "phone_settings".into()],
-            body: "1. Use clock or phone_settings.".into(),
+            tools: vec!["clock".into(), "display_sound".into()],
+            body: "1. Use clock or display_sound.".into(),
         };
         let mut cfg = test_config();
         cfg.skills = vec![skill];
@@ -3108,8 +3049,8 @@ mod tests {
         );
         assert_eq!(
             callable_names,
-            vec!["phone_settings"],
-            "expected only phone_settings: {callable_names:?}"
+            vec!["display_sound"],
+            "expected only display_sound: {callable_names:?}"
         );
     }
 
@@ -3291,6 +3232,7 @@ mod tests {
 
     #[test]
     fn first_request_only_sets_keep_prompt() {
+        let _no_router = RouterModeGuard::set(super::loop_::RouterMode::Off);
         let brain = TurnBrain::new();
         let llm = ScriptedLlm::new(vec![
             Ok(vec![tc("search_tools", r#"{"query":"timer"}"#)]),
@@ -3623,22 +3565,35 @@ mod tests {
         );
 
         let reqs_b = llm_b.requests.lock().unwrap();
+        assert_eq!(reqs_b[0].history.len(), 4, "{:#?}", reqs_b[0].history);
         assert_eq!(
-            reqs_b[0].history,
-            vec![
-                lt(
-                    nova_types::LlmRole::User,
-                    "send a WhatsApp to Mahendra saying test 1",
-                    None
-                ),
-                lt(nova_types::LlmRole::Model, "Sent to MAHENDRA", None),
-            ]
+            reqs_b[0].history[0],
+            lt(
+                nova_types::LlmRole::User,
+                "send a WhatsApp to Mahendra saying test 1",
+                None
+            )
+        );
+        assert_eq!(reqs_b[0].history[1].role, nova_types::LlmRole::Model);
+        assert!(reqs_b[0].history[1].text.contains("whatsapp"));
+        assert_eq!(
+            reqs_b[0].history[2],
+            lt(
+                nova_types::LlmRole::User,
+                "Sent to MAHENDRA",
+                Some("whatsapp")
+            )
+        );
+        assert_eq!(
+            reqs_b[0].history[3],
+            lt(nova_types::LlmRole::Model, "Sent to MAHENDRA", None)
         );
         assert_eq!(usable(&reqs_b[0]), vec!["search_tools", "get_time"]);
     }
 
     #[test]
     fn recall_follow_up_search_lists_recalled_tool_first() {
+        let _no_router = RouterModeGuard::set(super::loop_::RouterMode::Off);
         // 1. After a WhatsApp turn, a follow-up's search puts whatsapp first, described.
         let brain = TurnBrain::new();
         let host = FakeHost::new(vec![ToolResult {
@@ -3771,7 +3726,8 @@ mod tests {
             Arc::new(AtomicBool::new(false)),
         );
         let reqs = llm2.requests.lock().unwrap();
-        assert_plain_history(&reqs[0], &["notifications"]);
+        assert_eq!(reqs[0].history.len(), 4, "{:#?}", reqs[0].history);
+        assert_eq!(reqs[0].history[2].tool.as_deref(), Some("notifications"));
         assert_eq!(usable(&reqs[0]), vec!["search_tools", "get_time"]);
         assert!(
             reqs[1].user.starts_with("Call notifications("),
@@ -4127,8 +4083,8 @@ mod tests {
         assert_eq!(reqs_b[0].user, "hello");
         let sys_b = reqs_b[0].system.as_deref().unwrap_or("");
         assert!(!sys_b.contains("hello"), "{sys_b}");
-        assert_eq!(reqs_b[0].history.len(), 2);
-        assert_plain_history(&reqs_b[0], &["whatsapp"]);
+        assert_eq!(reqs_b[0].history.len(), 4, "{:#?}", reqs_b[0].history);
+        assert_eq!(reqs_b[0].history[2].tool.as_deref(), Some("whatsapp"));
         assert_eq!(usable(&reqs_b[0]), vec!["search_tools", "get_time"]);
     }
 
@@ -4219,10 +4175,11 @@ mod tests {
             Arc::new(AtomicBool::new(false)),
         );
 
-        // Recall is cleared; the history is the four plain turns.
+        // Recall is cleared; both fresh tool turns keep their call/result pairs.
         let reqs_c = llm_c.requests.lock().unwrap();
-        assert_eq!(reqs_c[0].history.len(), 4);
-        assert_plain_history(&reqs_c[0], &["whatsapp", "clock"]);
+        assert_eq!(reqs_c[0].history.len(), 8, "{:#?}", reqs_c[0].history);
+        assert_eq!(reqs_c[0].history[2].tool.as_deref(), Some("whatsapp"));
+        assert_eq!(reqs_c[0].history[6].tool.as_deref(), Some("clock"));
         assert_eq!(usable(&reqs_c[0]), vec!["search_tools", "get_time"]);
         assert!(brain.recall.lock().unwrap().is_none());
     }
@@ -4273,6 +4230,7 @@ mod tests {
 
     #[test]
     fn plain_history_after_phone_settings_turn() {
+        let _no_router = RouterModeGuard::set(super::loop_::RouterMode::Off);
         let brain = TurnBrain::new();
         let host = FakeHost::new(vec![ToolResult {
             text: "Wi-Fi on".into(),
@@ -4281,10 +4239,7 @@ mod tests {
         }]);
         let llm_a = ScriptedLlm::new(vec![
             Ok(vec![tc("search_tools", r#"{"query":"wifi"}"#)]),
-            Ok(vec![tc(
-                "phone_settings",
-                r#"{"action":"turn_on","setting":"wifi"}"#,
-            )]),
+            Ok(vec![tc("toggle", r#"{"setting":"wifi","on":"true"}"#)]),
             Ok(vec!["Wi-Fi is on.".into()]),
         ]);
         let listener_a = Arc::new(CollectListener::default());
@@ -4313,16 +4268,22 @@ mod tests {
             Arc::new(AtomicBool::new(false)),
         );
         let reqs = llm_b.requests.lock().unwrap();
+        assert_eq!(reqs[0].history.len(), 4, "{:#?}", reqs[0].history);
+        assert_eq!(reqs[0].history[0], lt(LlmRole::User, "turn on wifi", None));
+        assert_eq!(reqs[0].history[1].role, LlmRole::Model);
+        assert!(reqs[0].history[1].text.contains("\"toggle\""));
         assert_eq!(
-            reqs[0].history,
-            vec![
-                lt(LlmRole::User, "turn on wifi", None),
-                lt(LlmRole::Model, &reply_a, None),
-            ]
+            reqs[0].history[2],
+            lt(LlmRole::User, "Wi-Fi on", Some("toggle"))
         );
-        assert_plain_history(
-            &reqs[0],
-            &["phone_settings", "search_tools", "toggle", "Call "],
+        assert_eq!(reqs[0].history[3], lt(LlmRole::Model, &reply_a, None));
+        // search_tools must never be spliced into history.
+        assert!(
+            reqs[0]
+                .history
+                .iter()
+                .all(|t| t.tool.as_deref() != Some("search_tools")
+                    && !t.text.contains("search_tools"))
         );
         assert_eq!(usable(&reqs[0]), vec!["search_tools", "get_time"]);
     }
@@ -4369,7 +4330,16 @@ mod tests {
                 .lock()
                 .unwrap()
                 .contains(&TurnEvent::ReplyTainted);
-            assert_plain_history(&llm_b.requests.lock().unwrap()[0], &["notifications"]);
+            let req = llm_b.requests.lock().unwrap()[0].clone();
+            if tainted {
+                assert!(req
+                    .history
+                    .iter()
+                    .any(|t| t.tool.as_deref() == Some("notifications")));
+            } else {
+                // Past the recall window: no tool output reaches an untainted turn.
+                assert_plain_history(&req, &["notifications"]);
+            }
             tainted
         };
         assert!(read("2026-12-15T09:35"), "not a follow-up, still tainted");
@@ -4593,6 +4563,7 @@ mod tests {
 
     #[test]
     fn memory_survives_hello() {
+        let _no_router = RouterModeGuard::set(super::loop_::RouterMode::Off);
         let brain = TurnBrain::new();
         let host = FakeHost::new(vec![ToolResult {
             text: "Sent to MAHENDRA".into(),
@@ -4637,7 +4608,10 @@ mod tests {
 
         // The recalled WhatsApp exchange is core state: the follow-up's search lists it first.
         let reqs_c = llm_c.requests.lock().unwrap();
-        assert_plain_history(&reqs_c[0], &["whatsapp"]);
+        assert!(reqs_c[0]
+            .history
+            .iter()
+            .any(|t| t.tool.as_deref() == Some("whatsapp")));
         assert_eq!(usable(&reqs_c[0]), vec!["search_tools", "get_time"]);
         assert!(
             reqs_c[1].user.starts_with("Call whatsapp("),
@@ -4648,6 +4622,7 @@ mod tests {
 
     #[test]
     fn read_screen_keeps_memory() {
+        let _no_router = RouterModeGuard::set(super::loop_::RouterMode::Off);
         let brain = TurnBrain::new();
         let host = FakeHost::new(vec![
             ToolResult {
@@ -4702,7 +4677,12 @@ mod tests {
         );
 
         let reqs_c = llm_c.requests.lock().unwrap();
-        assert_plain_history(&reqs_c[0], &["whatsapp", "read_screen"]);
+        let tools: Vec<&str> = reqs_c[0]
+            .history
+            .iter()
+            .filter_map(|t| t.tool.as_deref())
+            .collect();
+        assert_eq!(tools, vec!["whatsapp", "read_screen"]);
         assert!(
             reqs_c[1].user.starts_with("Call whatsapp("),
             "{}",
@@ -5294,7 +5274,10 @@ mod tests {
         );
 
         let reqs_c = llm_c.requests.lock().unwrap();
-        assert_plain_history(&reqs_c[0], &["whatsapp"]);
+        assert!(reqs_c[0]
+            .history
+            .iter()
+            .any(|t| t.tool.as_deref() == Some("whatsapp")));
         assert!(
             reqs_c[1].user.starts_with("Call whatsapp("),
             "{}",
@@ -5828,7 +5811,7 @@ mod tests {
         use nova_types::GenStats;
         let brain = TurnBrain::new();
         let llm = ScriptedLlm::new(vec![
-            Ok(vec![tc("phone_settings", r#"{"action":"info"}"#)]),
+            Ok(vec![tc("device_info", r#"{}"#)]),
             Err(LlmError::OutOfMemory),
         ])
         .with_stats(vec![
@@ -6082,44 +6065,56 @@ mod tests {
     #[test]
     fn past_tool_turns_reach_the_model_as_plain_chat() {
         let (_, _, r3) = three_tool_turns();
-        assert_eq!(
-            r3[0].history,
-            vec![
-                lt(LlmRole::User, "what did I miss", None),
-                lt(LlmRole::Model, MISSED, None),
-                lt(LlmRole::User, "set a timer for 5 minutes", None),
-                lt(LlmRole::Model, "Timer set for 5 minutes.", None),
-            ]
-        );
-        assert_plain_history(
-            &r3[0],
-            &["notifications", "search_tools", "clock", "set_timer"],
+        let h = &r3[0].history;
+        assert_eq!(h.len(), 8, "{h:#?}");
+        assert_eq!(h[0], lt(LlmRole::User, "what did I miss", None));
+        assert_eq!(h[1].role, LlmRole::Model);
+        assert!(h[1].text.contains("\"notifications\""));
+        assert_eq!(h[2], lt(LlmRole::User, MISSED, Some("notifications")));
+        assert_eq!(h[3], lt(LlmRole::Model, MISSED, None));
+        assert_eq!(h[4], lt(LlmRole::User, "set a timer for 5 minutes", None));
+        assert_eq!(h[5].role, LlmRole::Model);
+        assert!(h[5].text.contains("\"clock\""));
+        assert_eq!(h[6], lt(LlmRole::User, "Timer set", Some("clock")));
+        assert_eq!(h[7], lt(LlmRole::Model, "Timer set for 5 minutes.", None));
+        assert!(
+            h.iter()
+                .all(|t| t.tool.as_deref() != Some("search_tools")
+                    && !t.text.contains("search_tools"))
         );
     }
 
     #[test]
     fn prompt_keeps_its_prefix() {
+        let _no_router = RouterModeGuard::set(super::loop_::RouterMode::Off);
         let (_, r2, r3) = three_tool_turns();
         // Within a turn each round only adds to the prompt.
         for pair in r2.windows(2) {
             assert!(pair[1].history.starts_with(&pair[0].history));
             assert_eq!(pair[1].system, pair[0].system);
         }
-        // The next turn keeps the system prompt and the plain history before the last turn.
+        // The next turn keeps the system prompt and the history before the last turn.
         let h3 = &r3[0].history;
         assert!(h3.starts_with(&r2[0].history), "{h3:#?}");
+        let tail = &h3[r2[0].history.len()..];
+        assert_eq!(tail.len(), 4, "{tail:#?}");
         assert_eq!(
-            &h3[r2[0].history.len()..],
-            &[
-                lt(LlmRole::User, "set a timer for 5 minutes", None),
-                lt(LlmRole::Model, "Timer set for 5 minutes.", None),
-            ]
+            tail[0],
+            lt(LlmRole::User, "set a timer for 5 minutes", None)
+        );
+        assert_eq!(tail[1].role, LlmRole::Model);
+        assert!(tail[1].text.contains("\"clock\""));
+        assert_eq!(tail[2], lt(LlmRole::User, "Timer set", Some("clock")));
+        assert_eq!(
+            tail[3],
+            lt(LlmRole::Model, "Timer set for 5 minutes.", None)
         );
         assert_eq!(r3[0].system, r2[0].system);
     }
 
     #[test]
     fn earlier_tools_are_not_callable_next_turn() {
+        let _no_router = RouterModeGuard::set(super::loop_::RouterMode::Off);
         let _flag = CallableFlagGuard::set(true);
         let (_, r2, _) = three_tool_turns();
         assert_eq!(tool_names(&r2[0]), vec!["search_tools", "get_time"]);
@@ -6226,6 +6221,7 @@ mod tests {
 
     #[test]
     fn found_tool_is_callable_not_listed() {
+        let _no_router = RouterModeGuard::set(super::loop_::RouterMode::Off);
         let brain = TurnBrain::new();
         let llm = ScriptedLlm::new(vec![
             Ok(vec![tc("search_tools", r#"{"query":"timer"}"#)]),
@@ -6276,12 +6272,13 @@ mod tests {
 
     #[test]
     fn tool_list_is_the_same_every_round_and_turn() {
+        let _no_router = RouterModeGuard::set(super::loop_::RouterMode::Off);
         let zebra = Skill {
             id: "zebra_guide".into(),
             name: "Zebra guide".into(),
             description: "Zebra steps.".into(),
-            tools: vec!["phone_settings".into(), "clock".into()],
-            body: "1. Call phone_settings with action info.".into(),
+            tools: vec!["device_info".into(), "clock".into()],
+            body: "1. Call device_info.".into(),
         };
         let mut cfg = test_config();
         cfg.skills = vec![alarms_timers_skill(), zebra];
@@ -6298,7 +6295,7 @@ mod tests {
                 ..Default::default()
             },
             ToolResult {
-                text: "1. Call phone_settings with action info.".into(),
+                text: "1. Call device_info.".into(),
                 is_error: false,
                 ..Default::default()
             },
@@ -6342,7 +6339,7 @@ mod tests {
         let llm3 = ScriptedLlm::new(vec![
             Ok(vec![tc("search_tools", r#"{"query":"zebra"}"#)]),
             Ok(vec![tc("skill_read", r#"{"id":"zebra_guide"}"#)]),
-            Ok(vec![tc("phone_settings", r#"{"action":"info"}"#)]),
+            Ok(vec![tc("device_info", r#"{}"#)]),
             Ok(vec!["Wi-Fi is on.".into()]),
         ]);
         h.push(chat_turn(true, "another for 2 minutes"));
@@ -6388,7 +6385,7 @@ mod tests {
             callable_names(&reqs[4])
         );
         assert!(
-            callable_names(&reqs[8]).contains(&"phone_settings"),
+            callable_names(&reqs[8]).contains(&"device_info"),
             "{:?}",
             callable_names(&reqs[8])
         );
@@ -6454,6 +6451,7 @@ mod tests {
 
     #[test]
     fn search_tools_trace_includes_why_after_existing_prefix() {
+        let _no_router = RouterModeGuard::set(super::loop_::RouterMode::Off);
         let brain = TurnBrain::new();
         let llm = ScriptedLlm::new(vec![
             Ok(vec![tc("search_tools", r#"{"query":"screen brightness"}"#)]),
@@ -6479,11 +6477,11 @@ mod tests {
             .find(|t| t.contains("search_tools="))
             .expect("search_tools trace line");
         let expected_prefix =
-            "turn=5 search_tools=\"screen brightness\" tools=search_tools,get_time callable=phone_settings";
+            "turn=5 search_tools=\"screen brightness\" tools=search_tools,get_time callable=display_sound";
         assert!(line.starts_with(expected_prefix), "{line}");
         assert_eq!(
             line,
-            "turn=5 search_tools=\"screen brightness\" tools=search_tools,get_time callable=phone_settings rule=best_match ranked=phone_settings:4.29,read_screen:2.96,youtube:1.85,files:1.58 ratio=1.45"
+            "turn=5 search_tools=\"screen brightness\" tools=search_tools,get_time callable=display_sound rule=best_match ranked=display_sound:6.62,read_screen:2.82,youtube:1.71,files:1.46 ratio=2.35"
         );
     }
 
@@ -6491,8 +6489,8 @@ mod tests {
     fn repeated_identical_call_runs_once_and_skips_rerun() {
         let brain = TurnBrain::new();
         let llm = ScriptedLlm::new(vec![
-            Ok(vec![tc("phone_settings", r#"{"action":"info"}"#)]),
-            Ok(vec![tc("phone_settings", r#"{"action":"INFO"}"#)]),
+            Ok(vec![tc("device_info", r#"{}"#)]),
+            Ok(vec![tc("device_info", r#"{}"#)]),
             Ok(vec!["Battery is 80%.".into()]),
         ]);
         let host = FakeHost::new(vec![ToolResult {
@@ -6577,7 +6575,7 @@ mod tests {
         let llm = ScriptedLlm::new(vec![
             Ok(vec![tc("get_time", r#"{}"#)]),
             Ok(vec![tc("get_time", r#"{}"#)]),
-            Ok(vec![tc("phone_settings", r#"{"action":"info"}"#)]),
+            Ok(vec![tc("device_info", r#"{}"#)]),
             Ok(vec![tc("search_tools", r#"{"query":"battery level"}"#)]),
             Ok(vec!["It is 09:30 and the battery is 79%.".into()]),
         ]);
@@ -6605,9 +6603,9 @@ mod tests {
     fn non_consecutive_identical_call_runs_twice() {
         let brain = TurnBrain::new();
         let llm = ScriptedLlm::new(vec![
-            Ok(vec![tc("phone_settings", r#"{"action":"info"}"#)]),
+            Ok(vec![tc("device_info", r#"{}"#)]),
             Ok(vec![tc("get_time", r#"{}"#)]),
-            Ok(vec![tc("phone_settings", r#"{"action":"info"}"#)]),
+            Ok(vec![tc("device_info", r#"{}"#)]),
             Ok(vec!["Battery is 79%.".into()]),
         ]);
         let host = FakeHost::new(vec![
@@ -6642,5 +6640,236 @@ mod tests {
         assert_eq!(reqs[1].user, "Battery 80%");
         assert!(reqs[2].user.starts_with("It is "), "{}", reqs[2].user);
         assert_eq!(reqs[3].user, "Battery 79%");
+    }
+
+    struct RouterModeGuard;
+    impl RouterModeGuard {
+        fn set(mode: super::loop_::RouterMode) -> Self {
+            super::loop_::set_router_mode_for_test(Some(mode));
+            Self
+        }
+    }
+    impl Drop for RouterModeGuard {
+        fn drop(&mut self) {
+            super::loop_::set_router_mode_for_test(None);
+        }
+    }
+
+    #[test]
+    fn router_injects_exchange_traces_and_preserves_system_and_policy() {
+        let brain = TurnBrain::new();
+        let input = "turn off bluetooth";
+        let host_off = FakeHost::new(vec![]);
+        let llm_off = ScriptedLlm::new(vec![Ok(vec!["Done.".into()])]);
+        {
+            let _off = RouterModeGuard::set(super::loop_::RouterMode::Off);
+            brain.run_turn(
+                1,
+                input.into(),
+                vec![],
+                test_config(),
+                &host_off,
+                &llm_off,
+                Arc::new(CollectListener::default()),
+                Arc::new(AtomicBool::new(false)),
+            );
+        }
+        let off_req = llm_off.requests.lock().unwrap()[0].clone();
+        assert!(off_req.callable_tools.is_empty());
+        assert_eq!(off_req.user, input);
+        assert_eq!(off_req.user_tool, None);
+
+        // Default Exchange mode injects search_tools call/result, makes toggle callable, keeps
+        // system prompt identical, traces router picks, and still asks policy confirmation.
+        let host_ex = FakeHost::new(vec![]);
+        let llm_ex = ScriptedLlm::new(vec![
+            Ok(vec![tc(
+                "toggle",
+                r#"{"setting":"bluetooth","on":"false"}"#,
+            )]),
+            Ok(vec!["Bluetooth is off.".into()]),
+        ]);
+        {
+            let _ex = RouterModeGuard::set(super::loop_::RouterMode::Exchange);
+            brain.run_turn(
+                7,
+                input.into(),
+                vec![],
+                test_config(),
+                &host_ex,
+                &llm_ex,
+                Arc::new(CollectListener::default()),
+                Arc::new(AtomicBool::new(false)),
+            );
+        }
+        let ex_reqs = llm_ex.requests.lock().unwrap().clone();
+        assert_eq!(ex_reqs[0].system, off_req.system);
+        assert_eq!(tool_names(&ex_reqs[0]), vec!["search_tools", "get_time"]);
+        assert!(callable_names(&ex_reqs[0]).contains(&"toggle"));
+        assert_eq!(ex_reqs[0].user_tool.as_deref(), Some("search_tools"));
+        assert!(
+            ex_reqs[0].user.contains("Call toggle("),
+            "{}",
+            ex_reqs[0].user
+        );
+        assert_eq!(ex_reqs[0].history.len(), 2);
+        assert_eq!(ex_reqs[0].history[0].text, input);
+        assert!(ex_reqs[0].history[1].text.contains("\"search_tools\""));
+        assert!(ex_reqs[0].history[1].text.contains(input));
+        assert!(
+            host_ex
+                .traces
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|t| t.starts_with("turn=7 router=") && t.contains("toggle")),
+            "traces: {:?}",
+            host_ex.traces.lock().unwrap()
+        );
+        let steps = host_ex.step_calls.lock().unwrap().clone();
+        assert_eq!(steps.len(), 1);
+        assert_eq!(steps[0].0.tool, "toggle");
+        assert!(steps[0].1, "toggle must still require policy confirmation");
+    }
+
+    #[test]
+    fn router_does_not_count_as_round_search_or_completed() {
+        let _ex = RouterModeGuard::set(super::loop_::RouterMode::Exchange);
+        let brain = TurnBrain::new();
+        // A full MAX_TOOL_ROUNDS (3) of real actions + a real search_tools with the SAME query
+        // must all run (no repeat hit, no round lost to the router).
+        let input = "turn on the torch";
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc(
+                "search_tools",
+                &format!(r#"{{"query":"{input}"}}"#),
+            )]),
+            Ok(vec![tc("flashlight", r#"{"state":"on"}"#)]),
+            Ok(vec![tc("notes", r#"{"action":"list"}"#)]),
+            Ok(vec![tc("device_info", r#"{}"#)]),
+            Ok(vec!["All three done.".into()]),
+        ]);
+        let host = FakeHost::new(vec![]);
+        let listener = Arc::new(CollectListener::default());
+        brain.run_turn(
+            2,
+            input.into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+        assert_eq!(host.step_calls.lock().unwrap().len(), MAX_TOOL_ROUNDS);
+        let reqs = llm.requests.lock().unwrap();
+        assert!(
+            !reqs[1].user.starts_with("Already done"),
+            "router search must not count as completed: {}",
+            reqs[1].user
+        );
+        let events = listener.events.lock().unwrap();
+        assert_eq!(text_of(&events), "All three done.");
+    }
+
+    #[test]
+    fn router_prompt_mode_adds_tools_to_offered_without_exchange() {
+        let _prompt = RouterModeGuard::set(super::loop_::RouterMode::Prompt);
+        let brain = TurnBrain::new();
+        let host = FakeHost::new(vec![]);
+        let llm = ScriptedLlm::new(vec![Ok(vec!["Done.".into()])]);
+        brain.run_turn(
+            3,
+            "turn off bluetooth".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::new(CollectListener::default()),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let reqs = llm.requests.lock().unwrap();
+        assert!(tool_names(&reqs[0]).contains(&"toggle"));
+        assert!(reqs[0].callable_tools.is_empty());
+        assert_eq!(reqs[0].user_tool, None);
+        assert_eq!(reqs[0].user, "turn off bluetooth");
+    }
+
+    #[test]
+    fn router_skips_chit_chat() {
+        let _ex = RouterModeGuard::set(super::loop_::RouterMode::Exchange);
+        let brain = TurnBrain::new();
+        let host = FakeHost::new(vec![]);
+        let llm = ScriptedLlm::new(vec![Ok(vec!["Hi!".into()])]);
+        brain.run_turn(
+            4,
+            "hi".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm,
+            Arc::new(CollectListener::default()),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let reqs = llm.requests.lock().unwrap();
+        assert!(reqs[0].callable_tools.is_empty());
+        assert_eq!(reqs[0].user_tool, None);
+        assert_eq!(reqs[0].user, "hi");
+    }
+
+    #[test]
+    fn router_synthetic_search_not_spliced_into_next_turn_history() {
+        let _ex = RouterModeGuard::set(super::loop_::RouterMode::Exchange);
+        let brain = TurnBrain::new();
+        let host = FakeHost::new(vec![ToolResult {
+            text: "Flashlight turned on.".into(),
+            is_error: false,
+            ..Default::default()
+        }]);
+        let llm1 = ScriptedLlm::new(vec![
+            Ok(vec![tc("flashlight", r#"{"state":"on"}"#)]),
+            Ok(vec!["The flashlight is on.".into()]),
+        ]);
+        brain.run_turn(
+            1,
+            "turn on the torch".into(),
+            vec![],
+            test_config(),
+            &host,
+            &llm1,
+            Arc::new(CollectListener::default()),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let llm2 = ScriptedLlm::new(vec![
+            Ok(vec![tc("flashlight", r#"{"state":"off"}"#)]),
+            Ok(vec!["The flashlight is off.".into()]),
+        ]);
+        brain.run_turn(
+            2,
+            "turn off the torch".into(),
+            vec![
+                chat_turn(true, "turn on the torch"),
+                chat_turn(false, "The flashlight is on."),
+            ],
+            test_config(),
+            &host,
+            &llm2,
+            Arc::new(CollectListener::default()),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let reqs2 = llm2.requests.lock().unwrap();
+        // Turn 2's own input + synthetic router call sit at the tail of reqs2[0].history;
+        // check only turn 1's spliced history slice.
+        let past = &reqs2[0].history[..4];
+        assert!(
+            past.iter()
+                .all(|t| t.tool.as_deref() != Some("search_tools")
+                    && !t.text.contains("search_tools")),
+            "turn 1 router search_tools must not appear in history: {past:#?}"
+        );
+        assert!(past.iter().any(|t| t.tool.as_deref() == Some("flashlight")));
+        assert!(past.iter().any(|t| t.text.contains("\"flashlight\"")));
+        assert_eq!(reqs2[0].history[4].text, "turn off the torch");
+        assert_eq!(reqs2[0].user_tool.as_deref(), Some("search_tools"));
     }
 }

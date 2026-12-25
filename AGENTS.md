@@ -116,9 +116,9 @@ Run Rust and `pnpm` commands from the repo root, which is the Cargo workspace ro
 - **No location permission,** so no Wi-Fi name either.
 
 **Prompt and tools**
-- **No router** (2026-12-22): the model finds tools with `search_tools` (read-only, runs without asking); there is no routing step. `search_tools` lives in `nova-policy` like every other tool.
+- **Tool router** (2026-12-25): a small classifier in `nova-brain` finds the right tools before the main model answers, and adds them to the tools in the system prompt. This replaces the 2026-12-22 "No router" decision. The router only suggests tools, `search_tools` stays as the fallback, and every rule about running or asking stays in `nova-policy`. Training is in `tools/router/`.
 - **Native tool calling** (2026-12-22): llama.cpp's own chat code renders the prompt from the model's GGUF template, constrains tool calls with its grammar and parses them, through `nova_chat` in `packages/runtime-llamacpp/shim/`. There is no hand-written chat format.
-- **Stable system prompt** (2026-12-22): the system prompt holds today's date, not the time, so the model's memory can be reused between turns. The exact time comes from the read-only `get_time` tool. Nothing is added to the user's message.
+- **System prompt** (2026-12-25, replaces "Stable system prompt" of 2026-12-22): the router's tools are part of the system prompt, so it changes when they change and the model reads the prompt again (on the S22 CPU, about 9–12 s to a reply instead of 2–3 s). The owner accepted this for the accuracy; making it faster is open work. The prompt still holds today's date, not the time: the exact time comes from the read-only `get_time` tool. Nothing is added to the user's message.
 - **MCP server tools** (2026-12-19) always ask first and taint the turn.
 - **Multi-part requests** (2026-12-20) run in the normal turn loop; each tool call asks or runs by `nova-policy` as usual.
 

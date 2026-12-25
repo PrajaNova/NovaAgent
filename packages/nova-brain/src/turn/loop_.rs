@@ -4,8 +4,8 @@ use std::sync::{Arc, Mutex};
 use nova_policy::{classify_tool, policy_key, taints_turn, ToolClass};
 use nova_ports::{LlmEngine, PhoneHost, TokenSink, TurnListener};
 use nova_types::{
-    ChatTurn, GenStats, LlmError, LlmRequest, LlmRole, LlmTurn, ReplyStats, ToolCall, TurnAction,
-    TurnEvent, TurnSource,
+    ChatTurn, GenStats, LlmError, LlmRequest, LlmRole, LlmTurn, ReplyStats, ToolCall, ToolSpec,
+    TurnAction, TurnEvent, TurnSource,
 };
 
 use crate::prompts;
@@ -16,14 +16,20 @@ use super::claims::{
     asks_for_action, asks_to_remember, asks_to_send, claims_done, claims_sent, is_refusal,
     NOT_DONE, NOT_SENT,
 };
-use super::history::{drop_oldest, estimated_prompt_tokens, fit, recent, refit_turns};
+use super::history::{
+    cap, drop_oldest, estimated_prompt_tokens, fit, recent, refit_turns, replay_call,
+    splice_exchanges,
+};
 use super::recall::{
     has_pair, is_fresh, is_notifications_call, is_recall_follow_up, is_whatsapp_call,
     is_youtube_call, pair_in_scan, recall_tools, trim_whatsapp_results, Remembered, Suggested,
     MAX_LOGGED_EXCHANGES,
 };
 use super::taint::{is_history_tainted, sanitize_markup};
-use super::tools::{fallback_tools, handle_tool_call, join_tool_names, parse_and_trace_call};
+use super::tools::{
+    add_offered_tools, fallback_tools, fits_with, found_tools_callable_only, handle_tool_call,
+    join_tool_names, parse_and_trace_call, result_limit, with_front_app_hint,
+};
 use super::{
     found_tool_retry_hint, refusal_retry_hint, GenOutput, Known, TurnBrain, TurnConfig, TurnCtx,
     TurnState, COULDNT, CUT_SHORT, DOWNLOAD_MESSAGE, GENERATION_FAILED, HISTORY_TURNS, LOADING,
@@ -104,9 +110,9 @@ impl TurnBrain {
             front_app: sanitize_markup(&raw_known.front_app),
         };
         let unsummarised = raw_known.unsummarised;
-        // Past turns reach the model as plain user and assistant text: no tool calls, results
-        // or tool lists. What earlier tool turns leave behind (taint, the recalled tool, a reply
-        // suggestion) is core state below.
+        // Past turns keep plain user and assistant text, with up to the last 3 fresh logged tool
+        // exchanges (excluding search_tools, skill_read and get_time) spliced between user and
+        // reply. Freshness uses the same `is_fresh` rule that makes a turn tainted.
         let plain_turns = recent(&unsummarised, max_turns);
         let logged = {
             let all_turns = recent(&unsummarised, unsummarised.len());
@@ -231,8 +237,24 @@ impl TurnBrain {
         if state.tainted {
             state.mark_tainted(&ctx);
         }
-        let Some(turns) = fit(plain_turns, window, config.max_tokens, |h| {
+        let router_snapshot = (
+            state.offered.clone(),
+            state.callable.clone(),
+            state.exchange.clone(),
+        );
+        let used_router = apply_router(&ctx, &mut state);
+        let history_turns = splice_exchanges(plain_turns.clone(), &logged, &now);
+        let Some(turns) = fit(history_turns.clone(), window, config.max_tokens, |h| {
             build_request(&ctx, &state, h)
+        })
+        .or_else(|| {
+            if !used_router {
+                return None;
+            }
+            (state.offered, state.callable, state.exchange) = router_snapshot;
+            fit(history_turns, window, config.max_tokens, |h| {
+                build_request(&ctx, &state, h)
+            })
         }) else {
             if cancel.load(Ordering::Acquire) {
                 return;
@@ -397,6 +419,125 @@ impl TurnBrain {
         }
         if config.learns {
             host.after_turn(input, history, max_turns as i32);
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RouterMode {
+    Exchange,
+    Prompt,
+    Off,
+}
+
+#[cfg(test)]
+thread_local! {
+    static ROUTER_MODE_OVERRIDE: std::cell::Cell<Option<RouterMode>> =
+        const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(super) fn set_router_mode_for_test(mode: Option<RouterMode>) {
+    ROUTER_MODE_OVERRIDE.with(|c| c.set(mode));
+}
+
+fn router_mode() -> RouterMode {
+    #[cfg(test)]
+    if let Some(m) = ROUTER_MODE_OVERRIDE.with(std::cell::Cell::get) {
+        return m;
+    }
+    match std::env::var("NOVA_ROUTER").as_deref() {
+        Ok("0") => RouterMode::Off,
+        Ok("found") => RouterMode::Exchange,
+        _ => RouterMode::Prompt,
+    }
+}
+
+/// Runs the tool router before round 1 when `search_tools` is offered. In the default `Prompt`
+/// mode the picked tools join the offered tools in the system prompt. `Exchange` mode (an eval
+/// switch) instead injects a synthetic `search_tools` call and result, leaving the prompt as it is.
+/// Neither counts as a round, search, `ran_tool` or completed tool.
+fn apply_router(ctx: &TurnCtx<'_>, state: &mut TurnState) -> bool {
+    let mode = router_mode();
+    if mode == RouterMode::Off || !state.offered.iter().any(|s| s.name == "search_tools") {
+        return false;
+    }
+    let picked: Vec<&str> = crate::router::predict(ctx.input)
+        .into_iter()
+        .filter(|name| {
+            *name != "search_tools"
+                && *name != "skill_read"
+                && ctx.config.specs.iter().any(|s| s.name == *name)
+                && !state.offered.iter().any(|s| s.name == *name)
+        })
+        .collect();
+    if picked.is_empty() {
+        return false;
+    }
+    ctx.host
+        .trace(format!("turn={} router={}", ctx.turn_id, picked.join(",")));
+    match mode {
+        RouterMode::Off => false,
+        RouterMode::Prompt => {
+            let mut added = false;
+            for name in &picked {
+                let Some(spec) = ctx.config.specs.iter().find(|s| s.name == *name) else {
+                    continue;
+                };
+                let mut candidate = state.offered.clone();
+                candidate.push(spec.clone());
+                if fits_with(
+                    ctx.now,
+                    &candidate,
+                    &state.callable,
+                    &state.active_skills,
+                    ctx.window,
+                    ctx.known,
+                    ctx.config,
+                ) {
+                    state.offered = candidate;
+                    added = true;
+                }
+            }
+            added
+        }
+        RouterMode::Exchange => {
+            let before_offered = state.offered.len();
+            let before_callable = state.callable.len();
+            add_offered_tools(ctx, state, &picked);
+            let added_specs: Vec<&ToolSpec> = picked
+                .iter()
+                .filter_map(|name| {
+                    state.callable[before_callable..]
+                        .iter()
+                        .chain(state.offered[before_offered..].iter())
+                        .find(|s| s.name == *name)
+                })
+                .collect();
+            if added_specs.is_empty() {
+                return false;
+            }
+            let text = with_front_app_hint(
+                crate::search_tools::format_tool_lines(&added_specs, found_tools_callable_only()),
+                &ctx.known.front_app,
+            );
+            let call = ToolCall {
+                tool: "search_tools".to_string(),
+                args: [("query".to_string(), ctx.input.to_string())]
+                    .into_iter()
+                    .collect(),
+            };
+            state.exchange.push(LlmTurn {
+                role: LlmRole::Model,
+                text: replay_call(&call),
+                tool: None,
+            });
+            state.exchange.push(LlmTurn {
+                role: LlmRole::User,
+                text: cap(&text, result_limit("search_tools", ctx.opts.context_tokens)),
+                tool: Some("search_tools".to_string()),
+            });
+            true
         }
     }
 }

@@ -17,11 +17,24 @@ pub(crate) fn to_chat_json(req: &LlmRequest) -> Value {
     let mut call_index = 0usize;
     let mut last_call_id: Option<String> = None;
 
+    let tool_ref = tool_ref_enabled();
+    let callable_names: Vec<&str> = req
+        .callable_tools
+        .iter()
+        .map(|spec| spec.name.as_str())
+        .collect();
+    let callable_filter = tool_ref.then_some(callable_names.as_slice());
+
     for turn in &req.history {
         match turn.role {
             LlmRole::User => {
                 if let Some(name) = turn.tool.as_deref() {
-                    messages.push(tool_message(last_call_id.as_deref(), name, &turn.text));
+                    messages.push(tool_message(
+                        last_call_id.as_deref(),
+                        name,
+                        &turn.text,
+                        callable_filter,
+                    ));
                 } else {
                     messages.push(json!({"role": "user", "content": turn.text}));
                 }
@@ -51,7 +64,12 @@ pub(crate) fn to_chat_json(req: &LlmRequest) -> Value {
     }
 
     if let Some(name) = req.user_tool.as_deref() {
-        messages.push(tool_message(last_call_id.as_deref(), name, &req.user));
+        messages.push(tool_message(
+            last_call_id.as_deref(),
+            name,
+            &req.user,
+            callable_filter,
+        ));
     } else if !req.user.is_empty() {
         messages.push(json!({"role": "user", "content": req.user}));
     }
@@ -64,7 +82,17 @@ pub(crate) fn to_chat_json(req: &LlmRequest) -> Value {
         "enable_thinking": req.thinking_tokens > 0
     });
     if !req.callable_tools.is_empty() {
-        let callable: Vec<Value> = req.callable_tools.iter().map(tool_to_json).collect();
+        let callable: Vec<Value> = req
+            .callable_tools
+            .iter()
+            .map(|spec| {
+                let mut tool = tool_to_json(spec);
+                if tool_ref {
+                    tool["function"]["defer_loading"] = Value::Bool(true);
+                }
+                tool
+            })
+            .collect();
         out["callable_tools"] = Value::Array(callable);
     }
     if req.call_only_callable {
@@ -76,13 +104,87 @@ pub(crate) fn to_chat_json(req: &LlmRequest) -> Value {
     out
 }
 
-fn tool_message(call_id: Option<&str>, name: &str, content: &str) -> Value {
-    json!({
+#[cfg(test)]
+thread_local! {
+    static TOOL_REF_OVERRIDE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+fn tool_ref_enabled() -> bool {
+    #[cfg(test)]
+    if let Some(v) = TOOL_REF_OVERRIDE.with(std::cell::Cell::get) {
+        return v;
+    }
+    !matches!(std::env::var("NOVA_TOOL_REF").as_deref(), Ok("0"))
+}
+
+fn tool_message(
+    call_id: Option<&str>,
+    name: &str,
+    content: &str,
+    callable_names: Option<&[&str]>,
+) -> Value {
+    let mut msg = json!({
         "role": "tool",
         "tool_call_id": call_id.unwrap_or(""),
         "name": name,
         "content": content
-    })
+    });
+    if name == "search_tools" {
+        if let Some(parts) =
+            callable_names.and_then(|names| search_tools_content_parts(content, names))
+        {
+            // Plain text stays in `content`; the shim swaps in `tool_ref_content` only when the
+            // model template source contains `<additional_tools>`.
+            msg["tool_ref_content"] = parts;
+        }
+    }
+    msg
+}
+
+fn parse_call_line_name(line: &str) -> Option<&str> {
+    let rest = line.strip_prefix("Best match: ").unwrap_or(line);
+    let rest = rest.strip_prefix("Call ")?;
+    let (name, _) = rest.split_once('(')?;
+    if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+        return None;
+    }
+    Some(name)
+}
+
+/// Converts a `search_tools` result into LFM3 content parts when any `"Call name("` line names
+/// a tool in `callable_names`; returns `None` when nothing matches so the text stays unchanged.
+fn search_tools_content_parts(content: &str, callable_names: &[&str]) -> Option<Value> {
+    if callable_names.is_empty() {
+        return None;
+    }
+    let mut found: Vec<&str> = Vec::new();
+    let mut kept_lines: Vec<&str> = Vec::new();
+    for line in content.lines() {
+        if let Some(name) = parse_call_line_name(line) {
+            if callable_names.contains(&name) {
+                if !found.contains(&name) {
+                    found.push(name);
+                }
+                if let Some(at) = line.find("Installed app matching your search:") {
+                    kept_lines.push(&line[at..]);
+                }
+                continue;
+            }
+        }
+        kept_lines.push(line);
+    }
+    if found.is_empty() {
+        return None;
+    }
+    let mut text_lines = Vec::with_capacity(kept_lines.len() + 1);
+    text_lines.push(format!("Found: {}", found.join(", ")));
+    text_lines.extend(kept_lines.iter().map(|line| line.to_string()));
+    let mut parts = Vec::with_capacity(found.len() + 1);
+    parts.push(json!({"type": "text", "text": text_lines.join("\n")}));
+    for name in found {
+        parts.push(json!({"type": "tool_reference", "name": name}));
+    }
+    Some(Value::Array(parts))
 }
 
 fn parse_history_call(text: &str) -> Option<(String, String)> {
@@ -337,6 +439,7 @@ pub(crate) mod tests {
 
     #[test]
     fn callable_tools_serialized_only_when_present() {
+        let _on = ToolRefGuard::set(Some(true));
         let empty = to_chat_json(&base_req());
         assert!(
             empty.get("callable_tools").is_none(),
@@ -350,5 +453,102 @@ pub(crate) mod tests {
         let callable = out["callable_tools"].as_array().expect("callable_tools");
         assert_eq!(callable.len(), 1);
         assert_eq!(callable[0]["function"]["name"], json!("set_timer"));
+        assert_eq!(callable[0]["function"]["defer_loading"], json!(true));
+    }
+
+    struct ToolRefGuard;
+    impl ToolRefGuard {
+        fn set(val: Option<bool>) -> Self {
+            TOOL_REF_OVERRIDE.with(|c| c.set(val));
+            Self
+        }
+    }
+    impl Drop for ToolRefGuard {
+        fn drop(&mut self) {
+            TOOL_REF_OVERRIDE.with(|c| c.set(None));
+        }
+    }
+
+    #[test]
+    fn tool_ref_defaults_on_keeps_plain_content_and_respects_disable() {
+        let mut req = base_req();
+        req.history = vec![
+            LlmTurn {
+                role: LlmRole::User,
+                text: "set a timer".into(),
+                tool: None,
+            },
+            LlmTurn {
+                role: LlmRole::Model,
+                text: "<tool_call>\n{\"name\": \"search_tools\", \"arguments\": {\"query\": \"timer\"}}\n</tool_call>".into(),
+                tool: None,
+            },
+        ];
+        req.user_tool = Some("search_tools".into());
+        let plain =
+            "Best match: Call set_timer(seconds: integer, required): Set a countdown timer.";
+        req.user = plain.into();
+        req.callable_tools = vec![set_timer_spec()];
+
+        // Default (NOVA_TOOL_REF unset) is on.
+        {
+            let _default = ToolRefGuard::set(None);
+            let out = to_chat_json(&req);
+            assert_eq!(
+                out["callable_tools"][0]["function"]["defer_loading"],
+                json!(true)
+            );
+            let last = out["messages"].as_array().unwrap().last().unwrap();
+            assert_eq!(last["content"], json!(plain));
+            assert_eq!(
+                last["tool_ref_content"],
+                json!([
+                    {"type": "text", "text": "Found: set_timer"},
+                    {"type": "tool_reference", "name": "set_timer"}
+                ])
+            );
+        }
+
+        // Disabled (NOVA_TOOL_REF=0) omits both defer_loading and tool_ref_content.
+        {
+            let _off = ToolRefGuard::set(Some(false));
+            let out = to_chat_json(&req);
+            assert!(out["callable_tools"][0]["function"]
+                .get("defer_loading")
+                .is_none());
+            let last = out["messages"].as_array().unwrap().last().unwrap();
+            assert_eq!(last["content"], json!(plain));
+            assert!(last.get("tool_ref_content").is_none());
+        }
+    }
+
+    #[test]
+    fn search_tools_parts_replaces_callable_call_lines_with_tool_references() {
+        let content = "\
+Best match: Call set_timer(seconds: integer, required): Set a countdown timer.
+Call clock(action: string, required): Manage alarms and timers.
+Call other_tool(x: string): Not currently callable.
+Skill routines (read with skill_read, only for tasks with several steps): Multi-step routines.";
+        let parts = search_tools_content_parts(content, &["set_timer", "clock"])
+            .expect("expected parts conversion");
+        assert_eq!(
+            parts,
+            json!([
+                {
+                    "type": "text",
+                    "text": "Found: set_timer, clock\nCall other_tool(x: string): Not currently callable.\nSkill routines (read with skill_read, only for tasks with several steps): Multi-step routines."
+                },
+                {"type": "tool_reference", "name": "set_timer"},
+                {"type": "tool_reference", "name": "clock"}
+            ])
+        );
+
+        // No matching callable tool (or plain non-signature lines) leaves content untouched.
+        assert_eq!(search_tools_content_parts(content, &["unknown"]), None);
+        assert_eq!(search_tools_content_parts(content, &[]), None);
+        assert_eq!(
+            search_tools_content_parts("Call set_timer: Set a timer (seconds).", &["set_timer"]),
+            None
+        );
     }
 }

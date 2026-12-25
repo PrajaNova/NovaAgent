@@ -161,7 +161,7 @@ const CASES: &[Case] = &[
         id: "flashlight",
         input: "turn on the torch",
         query: "flashlight",
-        expected_tool: "phone_settings",
+        expected_tool: "flashlight",
     },
     Case {
         suite: "tuning",
@@ -175,14 +175,14 @@ const CASES: &[Case] = &[
         id: "volume",
         input: "turn the volume down",
         query: "volume",
-        expected_tool: "phone_settings",
+        expected_tool: "display_sound",
     },
     Case {
         suite: "tuning",
         id: "brightness",
         input: "make the screen brighter",
         query: "brightness",
-        expected_tool: "phone_settings",
+        expected_tool: "display_sound",
     },
     Case {
         suite: "tuning",
@@ -232,21 +232,21 @@ const CASES: &[Case] = &[
         id: "h_brightness",
         input: "dim the screen",
         query: "brightness",
-        expected_tool: "phone_settings",
+        expected_tool: "display_sound",
     },
     Case {
         suite: "heldout",
         id: "h_volume",
         input: "mute the phone",
         query: "volume",
-        expected_tool: "phone_settings",
+        expected_tool: "display_sound",
     },
     Case {
         suite: "heldout",
         id: "h_flashlight",
         input: "turn the flashlight off",
         query: "flashlight",
-        expected_tool: "phone_settings",
+        expected_tool: "flashlight",
     },
     Case {
         suite: "heldout",
@@ -346,7 +346,7 @@ const CASES: &[Case] = &[
         id: "h2_bluetooth",
         input: "turn off bluetooth",
         query: "bluetooth",
-        expected_tool: "phone_settings",
+        expected_tool: "toggle",
     },
     Case {
         suite: "heldout2",
@@ -374,7 +374,7 @@ const CASES: &[Case] = &[
         id: "h2_battery",
         input: "how much battery is left",
         query: "battery",
-        expected_tool: "phone_settings",
+        expected_tool: "device_info",
     },
     Case {
         suite: "heldout2",
@@ -402,7 +402,7 @@ const CASES: &[Case] = &[
         id: "h2_settings",
         input: "open wifi settings",
         query: "settings",
-        expected_tool: "phone_settings",
+        expected_tool: "open_settings",
     },
     Case {
         suite: "heldout2",

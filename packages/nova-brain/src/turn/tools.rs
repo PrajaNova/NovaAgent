@@ -449,14 +449,7 @@ fn execute_validated_call(
             join_tool_names(&state.callable),
             res.why.format_trace(),
         ));
-        let text = if ctx.known.front_app.is_empty() {
-            res.text
-        } else {
-            format!(
-                "{}\nThe app in front is {}. To tap, type, scroll or search in it, call use_app with app={} and task=<what the user asked>.",
-                res.text, ctx.known.front_app, ctx.known.front_app
-            )
-        };
+        let text = with_front_app_hint(res.text, &ctx.known.front_app);
         state.fallback_text = Some(text.clone());
         state.completed.push((call.clone(), text.clone()));
         return Some(text);
@@ -848,7 +841,7 @@ pub(super) fn fallback_tools(
     specs
 }
 
-fn fits_with(
+pub(super) fn fits_with(
     now: &str,
     offered: &[ToolSpec],
     callable: &[ToolSpec],
@@ -992,6 +985,16 @@ pub(super) fn join_tool_names(specs: &[ToolSpec]) -> String {
         .map(|s| s.name.as_str())
         .collect::<Vec<_>>()
         .join(",")
+}
+
+pub(super) fn with_front_app_hint(text: String, front_app: &str) -> String {
+    if front_app.is_empty() {
+        text
+    } else {
+        format!(
+            "{text}\nThe app in front is {front_app}. To tap, type, scroll or search in it, call use_app with app={front_app} and task=<what the user asked>."
+        )
+    }
 }
 
 /// Shows a read or send result word for word, then hands it to the model so a request with more

@@ -2395,6 +2395,8 @@ fn turn_steps(spans: &[nova_store::SpanRecord]) -> Vec<String> {
 }
 
 pub mod compose;
+#[cfg(test)]
+mod conversation_eval;
 mod live;
 #[cfg(all(test, feature = "runtime-llamacpp"))]
 mod lora_data;

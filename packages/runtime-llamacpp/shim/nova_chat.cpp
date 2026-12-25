@@ -124,8 +124,34 @@ nova_turn * nova_turn_begin(const nova_chat * chat, const struct llama_model * m
             return nullptr;
         }
 
+        const bool supports_tool_ref =
+            common_chat_templates_source(chat->tmpls.get(), "").find("<additional_tools>") !=
+            std::string::npos;
+
+        common_json messages = common_json::array();
+        for (const auto & orig : j.at("messages")) {
+            if (orig.is_object() && orig.contains("tool_ref_content")) {
+                common_json m = common_json::object();
+                m["role"] = orig.at("role");
+                if (orig.contains("tool_call_id")) {
+                    m["tool_call_id"] = orig.at("tool_call_id");
+                }
+                if (orig.contains("name")) {
+                    m["name"] = orig.at("name");
+                }
+                if (supports_tool_ref) {
+                    m["content"] = orig.at("tool_ref_content");
+                } else {
+                    m["content"] = orig.at("content");
+                }
+                messages.push_back(std::move(m));
+            } else {
+                messages.push_back(orig);
+            }
+        }
+
         common_chat_templates_inputs inputs;
-        inputs.messages = common_chat_msgs_parse_oaicompat(j.at("messages"));
+        inputs.messages = common_chat_msgs_parse_oaicompat(messages);
         std::vector<common_chat_tool> visible_tools;
         if (j.contains("tools")) {
             visible_tools = common_chat_tools_parse_oaicompat(j.at("tools"));
@@ -133,6 +159,11 @@ nova_turn * nova_turn_begin(const nova_chat * chat, const struct llama_model * m
         std::vector<common_chat_tool> callable_tools;
         if (j.contains("callable_tools") && j.at("callable_tools").is_array()) {
             callable_tools = common_chat_tools_parse_oaicompat(j.at("callable_tools"));
+            if (!supports_tool_ref) {
+                for (auto & tool : callable_tools) {
+                    tool.defer_loading = false;
+                }
+            }
         }
         bool call_only_callable = j.value("call_only_callable", false);
         std::string tool_choice_str = j.value("tool_choice", "auto");
@@ -161,8 +192,30 @@ nova_turn * nova_turn_begin(const nova_chat * chat, const struct llama_model * m
 
         auto turn = std::make_unique<nova_turn>(chat->tmpls.get(), vocab, inputs);
         if (!callable_tools.empty()) {
+            bool has_deferred_callable = false;
+            for (const auto & tool : callable_tools) {
+                if (tool.defer_loading) {
+                    has_deferred_callable = true;
+                    break;
+                }
+            }
             common_chat_templates_inputs prompt_inputs = inputs;
             prompt_inputs.tools       = std::move(visible_tools);
+            if (has_deferred_callable) {
+                for (auto tool : callable_tools) {
+                    bool in_visible = false;
+                    for (const auto & vt : prompt_inputs.tools) {
+                        if (vt.name == tool.name) {
+                            in_visible = true;
+                            break;
+                        }
+                    }
+                    if (!in_visible) {
+                        tool.defer_loading = true;
+                        prompt_inputs.tools.push_back(std::move(tool));
+                    }
+                }
+            }
             prompt_inputs.tool_choice = COMMON_CHAT_TOOL_CHOICE_AUTO;
             auto applied_prompt = common_chat_templates_apply(chat->tmpls.get(), prompt_inputs);
             turn->prompt_text         = applied_prompt.prompt.str();

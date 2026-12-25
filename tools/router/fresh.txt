@@ -1,0 +1,45 @@
+can you light up the torch for me|flashlight
+it's too dark in here|flashlight
+kill the flashlight|flashlight
+screen is blinding me, tone it down|display_sound
+louder please|display_sound
+silence my phone|display_sound
+switch off the wireless internet|toggle
+i don't want any interruptions for a while|toggle
+enable bluetooth so my earbuds connect|toggle
+how much juice is left|device_info
+am i running out of space on this thing|device_info
+take me to the display settings|open_settings
+wake me at quarter to six|clock
+give me a three minute countdown for the eggs|clock
+ping me in an hour to stretch|clock
+anything on my schedule this friday|calendar
+block out saturday 11am for the dentist|calendar
+jot down that the car needs servicing|notes
+what did i write down earlier|notes
+dig up that resume pdf|files
+how do i get to the central station from here|maps
+who won the match last night|web
+put on the next track|media
+fire up the calculator|open_app
+ring my sister|phone_call
+drop a text to Farah saying I've left|message
+mail the landlord about the leaking tap|send_email
+whatsapp Nikhil that the meeting moved|whatsapp
+did anyone message me while i was away|notifications
+what am i looking at on this page|read_screen
+you can drop what i said about my old job|forget
+each sunday evening remind me to plan meals|schedule_task
+find me some guitar lessons on youtube|youtube
+got the time|get_time
+turn the lamp on and put a 15 minute timer|flashlight,clock
+check what's on tomorrow and let Farah know over whatsapp|calendar,whatsapp
+look up the train strike news and note it down|web,notes
+lower the brightness and switch off mobile data|display_sound,toggle
+how's my battery, and mute the media|device_info,display_sound
+hello there|
+thanks, that was helpful|
+why is the sky blue|
+what's 18 times 24|
+write me a short poem about rain|
+i had a rough day today|

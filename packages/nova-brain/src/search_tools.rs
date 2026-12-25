@@ -106,25 +106,45 @@ const KEYWORDS: &[(&str, &[&str])] = &[
             "webpage",
         ],
     ),
+    ("flashlight", &["torch", "light", "lamp"]),
     (
-        "phone_settings",
+        "display_sound",
+        &["brightness", "bright", "dim", "volume", "mute", "louder"],
+    ),
+    (
+        "toggle",
         &[
-            "flashlight",
-            "torch",
-            "brightness",
-            "bright",
-            "dim",
-            "volume",
-            "dark",
-            "disturb",
-            "mute",
             "wifi",
             "bluetooth",
+            "dark",
+            "disturb",
             "mobile",
             "dnd",
-            "battery",
-            "storage",
+            "silent",
+            "vibrate",
+            "rotation",
+        ],
+    ),
+    (
+        "open_settings",
+        &[
             "settings",
+            "page",
+            "airplane",
+            "hotspot",
+            "nfc",
+            "developer",
+        ],
+    ),
+    (
+        "device_info",
+        &[
+            "battery",
+            "charging",
+            "temperature",
+            "storage",
+            "android",
+            "version",
         ],
     ),
     (
@@ -426,6 +446,28 @@ fn score_bm25f(entries: &[IndexedEntry], q_tokens: &[String]) -> Vec<f64> {
 
 fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Formats tool specs as the lines returned by `search_tools` (prefixing the first line with
+/// `"Best match: "` when there are two or more tools).
+pub(crate) fn format_tool_lines(specs: &[&ToolSpec], callable_only: bool) -> String {
+    let prefix_first = specs.len() >= 2;
+    specs
+        .iter()
+        .enumerate()
+        .map(|(i, spec)| {
+            let mut line = if callable_only {
+                format_tool_line(spec)
+            } else {
+                format!("Call {}: {}", spec.name, one_line(&spec.description))
+            };
+            if prefix_first && i == 0 {
+                line.insert_str(0, "Best match: ");
+            }
+            line
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Formats a tool result line with its argument signature and descriptions for callable-only mode.
@@ -844,7 +886,7 @@ mod tests {
         let flash = search("flashlight", &specs, &skills, &[]);
         let flash_names: Vec<&str> = flash.hits.iter().map(|h| h.name.as_str()).collect();
         assert!(flash.hits.len() <= MAX_HITS);
-        assert!(flash_names.contains(&"phone_settings"), "{flash_names:?}");
+        assert!(flash_names.contains(&"flashlight"), "{flash_names:?}");
 
         let wa = search("send a whatsapp message", &specs, &skills, &[]);
         let wa_names: Vec<&str> = wa.hits.iter().map(|h| h.name.as_str()).collect();
@@ -1024,9 +1066,11 @@ mod tests {
             "KEYWORDS must cover every model tool except search_tools"
         );
         for (name, words) in KEYWORDS {
-            // A merged tool stands for several older tools, so it gets their keywords.
+            // A merged tool stands for several older tools; toggle covers 9 setting names.
             let max = if crate::merged_tools::MERGED_TOOLS.contains(name) {
                 16
+            } else if *name == "toggle" {
+                10
             } else {
                 6
             };
@@ -1053,13 +1097,13 @@ mod tests {
             ("timer", "clock"),
             ("wake me up at 7", "clock"),
             ("remind me later", "clock"),
-            ("turn on wifi", "phone_settings"),
-            ("bluetooth", "phone_settings"),
-            ("turn on the torch", "phone_settings"),
-            ("volume", "phone_settings"),
-            ("brightness", "phone_settings"),
-            ("battery", "phone_settings"),
-            ("settings", "phone_settings"),
+            ("turn on wifi", "toggle"),
+            ("bluetooth", "toggle"),
+            ("turn on the torch", "flashlight"),
+            ("volume", "display_sound"),
+            ("brightness", "display_sound"),
+            ("battery", "device_info"),
+            ("settings", "open_settings"),
             ("find my resume pdf", "files"),
             ("files", "files"),
             ("screenshot", "files"),
@@ -1112,7 +1156,7 @@ mod tests {
         let specs = model_specs();
         let cases = [
             ("wake me up at 7", "clock"),
-            ("turn on the torch", "phone_settings"),
+            ("turn on the torch", "flashlight"),
             ("what's on my schedule today", "calendar"),
             ("text my brother", "message"),
             ("ring mom", "phone_call"),
@@ -1482,18 +1526,18 @@ mod tests {
         ("set an alarm", "clock"),
         ("wake me up at 7", "clock"),
         ("remind me to call mom later", "clock"),
-        ("turn on the torch", "phone_settings"),
-        ("flashlight", "phone_settings"),
-        ("make the screen brighter", "phone_settings"),
-        ("turn the volume up", "phone_settings"),
-        ("turn off bluetooth", "phone_settings"),
-        ("how much battery is left", "phone_settings"),
-        ("do not disturb", "phone_settings"),
-        ("turn on dnd", "phone_settings"),
-        ("dark mode", "phone_settings"),
-        ("turn off mobile data", "phone_settings"),
-        ("turn on silent mode", "phone_settings"),
-        ("how much storage is free", "phone_settings"),
+        ("turn on the torch", "flashlight"),
+        ("flashlight", "flashlight"),
+        ("make the screen brighter", "display_sound"),
+        ("turn the volume up", "display_sound"),
+        ("turn off bluetooth", "toggle"),
+        ("how much battery is left", "device_info"),
+        ("do not disturb", "toggle"),
+        ("turn on dnd", "toggle"),
+        ("dark mode", "toggle"),
+        ("turn off mobile data", "toggle"),
+        ("turn on silent mode", "toggle"),
+        ("how much storage is free", "device_info"),
         ("what time is it", "get_time"),
         ("what is the date today", "get_time"),
         ("what day is it", "get_time"),
@@ -1540,14 +1584,14 @@ mod tests {
     ];
 
     const MODEL_STYLE_CASES: &[(&str, &str)] = &[
-        ("screen brightness", "phone_settings"),
-        ("brightness", "phone_settings"),
-        ("torch", "phone_settings"),
+        ("screen brightness", "display_sound"),
+        ("brightness", "display_sound"),
+        ("torch", "flashlight"),
         ("save note", "notes"),
         ("downloads", "files"),
         ("calendar", "calendar"),
         ("calendar today", "calendar"),
-        ("volume", "phone_settings"),
+        ("volume", "display_sound"),
         ("screen", "read_screen"),
         ("send message", "message"),
         ("whatsapp message", "whatsapp"),
@@ -1560,8 +1604,8 @@ mod tests {
         ("missed notifications", "notifications"),
         ("play music", "media"),
         ("directions", "maps"),
-        ("brightness_up", "phone_settings"),
-        ("flashlight on", "phone_settings"),
+        ("brightness_up", "display_sound"),
+        ("flashlight on", "flashlight"),
         ("read screen", "read_screen"),
         ("youtube video", "youtube"),
         ("reply", "notifications"),
@@ -1799,8 +1843,8 @@ mod tests {
         // Single clear winners return one tool with no "Best match: " prefix.
         for (q, expected) in [
             ("read unread notifications", "notifications"),
-            ("torch", "phone_settings"),
-            ("screen brightness", "phone_settings"),
+            ("torch", "flashlight"),
+            ("screen brightness", "display_sound"),
             ("text mom", "message"),
             ("play music", "media"),
         ] {
@@ -1858,11 +1902,11 @@ mod tests {
         assert!(bright.why.named.is_none());
         assert!(bright.why.app.is_none());
         assert!(bright.why.ranked.len() <= 4);
-        assert_eq!(bright.why.ranked[0].0, "phone_settings");
+        assert_eq!(bright.why.ranked[0].0, "display_sound");
         assert_eq!(bright.why.ranked[1].0, "read_screen");
         let bright_trace = bright.why.format_trace();
         assert!(
-            bright_trace.starts_with("rule=best_match ranked=phone_settings:"),
+            bright_trace.starts_with("rule=best_match ranked=display_sound:"),
             "{bright_trace}"
         );
         assert!(bright_trace.contains(" ratio="), "{bright_trace}");

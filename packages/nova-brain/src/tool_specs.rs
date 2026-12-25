@@ -580,13 +580,6 @@ pub fn all_specs() -> Vec<ToolSpec> {
 /// host has. Each action runs as an older tool (`merged_tools::ROUTES`).
 pub fn merged_specs() -> Vec<ToolSpec> {
     let action = |values: &[&str]| enum_p("action", "What to do", values, true);
-    let mut phone_actions = vec!["flashlight_on", "flashlight_off"];
-    phone_actions.extend_from_slice(DISPLAY_SOUND_ACTIONS);
-    phone_actions.extend_from_slice(&["turn_on", "turn_off", "open_page", "info"]);
-    // `flashlight` is not a host toggle: `merged_tools::accept_shapes` turns it into
-    // `flashlight_on/off` before the call is checked against the host's `toggle`.
-    let mut merged_settings = TOGGLE_SETTINGS.to_vec();
-    merged_settings.push("flashlight");
     vec![
         spec(
             "clock",
@@ -675,19 +668,6 @@ pub fn merged_specs() -> Vec<ToolSpec> {
                 action(&["search", "read_page"]),
                 str_p("query", "Search words, e.g. weather Pune", false),
                 str_p("url", "Full http(s) URL", false),
-            ],
-            false,
-            false,
-        ),
-        spec(
-            "phone_settings",
-            "Phone: flashlight, brightness, volume, turn a setting on or off, settings page, battery info.",
-            vec![
-                action(&phone_actions),
-                int_p("level", "0-100, for brightness_set or volume_set", false),
-                enum_p("stream", "Volume stream, default media", &["media", "alarm"], false),
-                enum_p("setting", "For turn_on and turn_off", &merged_settings, false),
-                enum_p("page", "For open_page", SETTINGS_PAGES, false),
             ],
             false,
             false,

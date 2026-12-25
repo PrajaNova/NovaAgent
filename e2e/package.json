@@ -7,6 +7,7 @@
     "fetch-model": "bash scripts/fetch-model.sh",
     "prepare:android": "bash scripts/prepare-android.sh",
     "test:android": "wdio run config/wdio.android.conf.ts",
+    "test:owner": "wdio run config/wdio.android.owner.conf.ts",
     "appium:setup": "APPIUM_HOME=./node_modules/.appium appium driver install uiautomator2@4.2.9"
   },
   "devDependencies": {

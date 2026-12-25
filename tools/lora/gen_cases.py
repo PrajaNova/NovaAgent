@@ -42,7 +42,7 @@ def a_flash():
     on = R.random() < 0.7
     w = R.choice(["torch", "flashlight"])
     return (R.choice([f"turn {'on' if on else 'off'} the {w}", f"switch {'on' if on else 'off'} the {w}", f"{w} {'on' if on else 'off'}"]),
-            call("phone_settings", "flashlight", action="flashlight_on" if on else "flashlight_off"),
+            call("flashlight", "flashlight", state="on" if on else "off"),
             "flashlight", f"the {w} is {'on' if on else 'off'}")
 
 
@@ -69,8 +69,8 @@ def a_toggle():
                         ("dark_mode", "dark mode"), ("mobile_data", "mobile data"), ("rotation", "auto rotate")])
     on = R.random() < 0.5
     return (R.choice([f"turn {'on' if on else 'off'} {word}", f"switch {word} {'on' if on else 'off'}", f"{'enable' if on else 'disable'} {word}"]),
-            call("phone_settings", KW[s], own="settings" if s == "rotation" else None,
-                 action="turn_on" if on else "turn_off", setting=s),
+            call("toggle", KW[s], own="settings" if s == "rotation" else None,
+                 setting=s, on="true" if on else "false"),
             KW[s], f"{word} is {'on' if on else 'off'}")
 
 
@@ -79,14 +79,14 @@ def a_bright():
     if k < 0.45:
         n = R.choice([10, 30, 40, 60, 70, 80, 90])
         return (R.choice([f"set the brightness to {n} percent", f"make the screen {n}% bright", f"brightness {n}%"]),
-                call("phone_settings", "brightness", action="brightness_set", level=n),
+                call("display_sound", "brightness", action="brightness_set", level=n),
                 "brightness", f"brightness is at {n}%")
     if k < 0.75:
         return (R.choice(["dim the screen", "make the screen darker", "lower the brightness", "turn the brightness down"]),
-                call("phone_settings", "brightness", action="brightness_down"),
+                call("display_sound", "brightness", action="brightness_down"),
                 "brightness", "the screen is dimmer")
     return (R.choice(["make the screen brighter", "turn the brightness up", "brighten the screen"]),
-            call("phone_settings", "brightness", action="brightness_up"),
+            call("display_sound", "brightness", action="brightness_up"),
             "brightness", "the screen is brighter")
 
 
@@ -95,13 +95,13 @@ def a_volume():
     if k < 0.5:
         n = R.choice([10, 30, 40, 60, 70, 80])
         return (R.choice([f"set the volume to {n} percent", f"volume {n}%", f"put the media volume at {n}%"]),
-                call("phone_settings", "volume", action="volume_set", level=n),
+                call("display_sound", "volume", action="volume_set", level=n),
                 "volume", f"volume is at {n}%")
     if k < 0.75:
         return (R.choice(["mute the phone", "mute the sound"]),
-                call("phone_settings", "volume", action="mute"), "volume", "the phone is muted")
+                call("display_sound", "volume", action="mute"), "volume", "the phone is muted")
     return (R.choice(["turn the volume up", "make it louder"]),
-            call("phone_settings", "volume", action="volume_up"), "volume", "the volume is up")
+            call("display_sound", "volume", action="volume_up"), "volume", "the volume is up")
 
 
 def a_media():
@@ -267,7 +267,7 @@ def battery_then():
     p2 = R.choice(SIMPLE[3:6])()
     return {"request": f"How much battery do I have? Also {p2[0]}",
             "results": {"device_info": f"Battery {pct}%, charging no, storage 31 GB free"},
-            "plan": [dict(call("phone_settings", "battery " + p2[2], action="info")), p2[1],
+            "plan": [dict(call("device_info", "battery " + p2[2])), p2[1],
                      ans(f"Battery is at {pct}%, and {p2[3]}.")]}
 
 
@@ -318,7 +318,7 @@ PAGES = [("bluetooth", "Bluetooth"), ("display", "display"), ("battery", "batter
 def settings_page():
     page, word = R.choice(PAGES)
     return {"request": R.choice([f"Open the {word} settings", f"Take me to {word} settings", f"Show the {word} settings page"]),
-            "plan": [call("phone_settings", "settings " + page, action="open_page", page=page),
+            "plan": [call("open_settings", "settings " + page, page=page),
                      ans(f"Opened the {word} settings.")]}
 
 

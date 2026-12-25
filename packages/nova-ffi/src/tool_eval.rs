@@ -430,3 +430,44 @@ fn tool_eval() {
         std::fs::write(p, out).unwrap();
     }
 }
+
+#[test]
+fn router_eval_report() {
+    let mut covered = 0usize;
+    let mut total = 0usize;
+    let mut fp = 0usize;
+    let mut none_total = 0usize;
+    println!("=== tool_eval router report ===");
+    for (req, want, _) in CASES {
+        let picks = nova_brain::router::predict(req);
+        if *want == ["NONE"] {
+            none_total += 1;
+            let ok = picks.is_empty();
+            if !ok {
+                fp += 1;
+            }
+            println!(
+                "[{}] {req} | gold=NONE | picks={picks:?}",
+                if ok { "OK  " } else { "FP  " }
+            );
+        } else {
+            total += 1;
+            let gold: Vec<&str> = want
+                .iter()
+                .map(|t| nova_brain::merged_tools::merged_name_of(t).unwrap_or(t))
+                .collect();
+            let ok = gold.iter().any(|g| picks.contains(g));
+            if ok {
+                covered += 1;
+            }
+            println!(
+                "[{}] {req} | gold={gold:?} | picks={picks:?}",
+                if ok { "OK  " } else { "MISS" }
+            );
+        }
+    }
+    println!(
+        "tool_eval: covered={covered}/{total} ({:.1}%), no_tool_fp={fp}/{none_total}",
+        covered as f64 * 100.0 / total.max(1) as f64
+    );
+}
