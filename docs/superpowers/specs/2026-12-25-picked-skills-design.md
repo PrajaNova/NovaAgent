@@ -1,80 +1,372 @@
-# Picked skills: "Plan my day" first
+# Picked skills
 
-## Why
-The user picks a skill from the + menu and NovaAgent follows that skill's
-instructions for the rest of the chat, the way Gemini Gems or ChatGPT modes
-work, so nobody has to type a long instruction every time. The first skill is
-**Plan my day**. More skills (Rewrite, Draft a reply, Summarize, Explain simply,
-Brainstorm, Quiz me, Decide) follow once this one works.
+Status: design, 2026-12-25. Replaces the short "Plan my day first" draft.
 
-## Tools vs skills
-- **A tool** is something the phone *does*: `calendar`, `notes`, `set_alarm`.
-  It runs Kotlin/Swift code and returns a result. `nova-policy` decides whether
-  it runs, asks first, or is refused.
-- **A skill** is *instructions* for the model: a short Markdown recipe saying
+## 1. What this is and why
+
+The user taps **+ → Skills**, picks a skill (say "Rewrite"), and NovaAgent
+follows that skill's instructions for the rest of the chat. This is what the
+Claude, ChatGPT and Gemini phone apps offer as Skills, GPTs or Gems: one tap
+instead of typing a long instruction every time.
+
+NovaAgent ships 8 picked skills, the ones those apps share:
+
+| id | Name | What it does | Tools |
+|---|---|---|---|
+| `plan_my_day` | Plan my day | A time-ordered plan from now to the evening, from the calendar and notes | calendar, notes, get_time, clock |
+| `rewrite` | Rewrite | Fixes and rewrites text: clearer, shorter, more formal or friendlier | none |
+| `draft_reply` | Draft a reply | Writes a reply to a message or email in the user's voice; sending asks first | message, whatsapp, send_email, notifications |
+| `summarize` | Summarize | Short points from pasted text, a file, a web page or notifications | files, web, notifications |
+| `explain_simply` | Explain simply | Explains a topic in plain words with one example | web |
+| `brainstorm` | Brainstorm | 5 to 10 distinct ideas, one line each | none |
+| `quiz_me` | Quiz me | One question at a time on a topic, checks answers, keeps score | none |
+| `decide` | Decide | Pros and cons of the options, then a clear recommendation | none |
+
+Translate is left out because of the owner's English-only decision (2026-12-21).
+
+## 2. Tools and skills
+
+- **A tool** is something the phone does (`calendar`, `notes`, `clock`). Kotlin
+  or Swift code runs and returns a result. `nova-policy` decides whether it
+  runs, asks first, or is refused.
+- **A skill** is instructions for the model: a short Markdown recipe that says
   which tools to call, in what order, and how to shape the answer. It runs no
-  code and can't grant any permission.
-- **Found skills** (the 21 we have) are picked by the model through
-  `search_tools` + `skill_read`. **Picked skills** (new) are chosen by the user
-  in the + menu and stay on for the chat.
+  code and grants no permission.
+- **Found skills** (the 21 in `packages/skills/` today) are tool recipes the
+  model finds by itself through `search_tools` and reads with `skill_read`.
+- **Picked skills** (new) are chosen by the user and stay on for the chat. Some
+  use tools (Plan my day); most only shape the answer (Rewrite).
 
-## Goals
-- + menu → Skills → a skill's sheet has **Use in this chat**.
-- A chip `✦ Plan my day ✕` sits above the composer. It stays on for that chat
-  (saved with the chat) until the user taps ✕ or starts a new chat.
-- Every turn sent with the chip on starts with that skill already active: its
-  steps go into the prompt and its tools are offered, with no search needed.
-- Ships one picked skill: `plan_my_day`.
+The two kinds use the same file format and loader. One front-matter line,
+`pickable: true`, marks a picked skill.
 
-## Non-goals
-- No user-written skills yet.
-- No picking skills in the voice bubble.
-- No change to any rule in `nova-policy`. A picked skill can't skip a question.
-- No Translate skill (owner decision: English only).
+## 3. What the user sees
 
-## Anti-goals
-- A picked skill must never make a send, delete or toggle run without asking.
-- It must not make ordinary chat (with no chip) slower or different.
+1. In the composer, **+** opens the Add menu (canvas board PlusMenu).
+   **Skills** opens the Skills screen.
+2. The Skills screen has a new top section, **Use in a chat**, with the 8
+   picked skills as rows: icon, name, one-line description. The found skills
+   stay below under their filter chips as they are now.
+3. Tapping a picked skill opens its sheet: name, description, the tools it
+   may use ("Uses: Calendar, Notes"), and a primary button **Use in this chat**.
+4. Tapping the button goes back to the chat. A chip sits above the text box:
+   `✦ Plan my day ✕`. The placeholder text changes to the skill's hint (for
+   Plan my day: "Anything fixed today? Gym at 6…").
+5. The chip stays for that chat: through app restarts, and when the chat is
+   reopened from Recent. ✕ removes it. **New chat** starts with no chip.
+6. Picking another skill replaces the chip. There is only one picked skill
+   per chat.
+7. In the chat history, each reply made with a skill on shows a small label
+   under it: `✦ Plan my day`.
 
-## Approaches
-1. **Preload the picked skill as the turn's active skill (chosen).** Host sends
-   `picked_skill` in `TurnConfig`. `nova-brain` puts it in `active_skills`
-   before round 1, just as if `skill_read` had run. This reuses the existing
-   scoping of tools, round limits and the prompt text.
-2. Add the skill text to the user's message. Rejected: owner decision
-   "nothing is added to the user's message", and it would pollute history.
-3. A separate system-prompt block for picked skills. Rejected: a second way to
-   do what `active_skills` already does.
+Text sketch (phone):
 
-## Design
-- **Skill file:** `packages/skills/plan_my_day/SKILL.md`, with a new front-matter
-  line `pickable: true`. `nova_types::Skill` gets `pickable: bool` (default
-  false), and `parse_skill` reads it. Body ≤ 1,200 characters. Tools: `calendar`,
-  `notes`, `get_time`, plus `alarms_timers` style reminders only if the user asks
-  for them. Draft steps: read today's calendar; list today's notes; get the
-  time; output a time-ordered plan from now to the evening, with fixed events
-  as anchors and free slots filled from the notes; end with one question
-  ("Want me to set reminders for any of these?"). It doesn't set anything
-  without being asked.
-- **Core:** `TurnConfig.picked_skill: Option<String>` (UniFFI default `None`).
-  In `loop_.rs`, when it names a known skill, start with
-  `active_skills = vec![that skill]` and leave `skill_read` out of round 1. An
-  unknown id is ignored. Tests in `nova-brain`: a picked skill is active from
-  round 1, its tools are offered, and confirm rules are unchanged (a send still
-  asks).
-- **skills.list:** each entry also has `pickable`.
-- **Host channel:** `chat.setSkill {skillId | null}`, like `chat.setBrain`. The
-  host saves the skill id on the current chat, includes it in the `chat.state`
-  topic as `skill: {id, name} | null`, and passes it to `run_turn`.
-  `chat.new` clears it. Android (Kotlin) and Apple (Swift) both implement it.
-- **Flutter:** the Skills screen's detail sheet shows **Use in this chat** for a
-  pickable skill. The composer shows the chip from `chat.state.skill`; ✕ calls
-  `chat.setSkill(null)`. `FakeHost` supports both.
-- **Canvas:** the canvas has no screen yet for the chip or the "Use in this
-  chat" button. Add them to the Skills and PlusMenu boards (desktop + phone)
-  before building the Flutter part.
+```
+┌───────────────────────────────┐
+│  …chat…                        │
+│                                │
+│ ┌ ✦ Plan my day  ✕ ┐            │
+│ ┌────────────────────────────┐ │
+│ │ Anything fixed today? Gym…  │ │
+│ │ +  Tools            🎤  ▮▮▮ │ │
+│ └────────────────────────────┘ │
+└───────────────────────────────┘
+```
 
-## Left to the builder
-- The exact wording of the skill's steps (tune it on the S22 with LFM3).
-- Where in Kotlin/Swift the per-chat skill id is stored (next to the chat's
-  brain choice is the obvious place).
+## 4. How it works
+
+### 4.1 Skill files
+- They live in `packages/skills/<id>/SKILL.md`, like the found skills, and are
+  copied into the APK and the Apple bundle in the same way.
+- New front-matter keys:
+  - `pickable: true`. Missing or anything else means false.
+  - `hint: <text>`: the composer placeholder while the chip is on. Optional;
+    the default is "Ask NovaAgent".
+- `tools:` may be empty for skills that use no tools.
+- The body has the same 1,200-character limit as now (`MAX_BODY_CHARS`). These
+  skills target LFM3-1.7B, so keep sentences short and number the steps.
+
+### 4.2 Types and loader (`nova-types`, `nova-brain/src/skills.rs`)
+- `Skill` gets `pickable: bool` and `hint: Option<String>`.
+- `parse_skill` reads both.
+- `skills::index()` and `search_tools` leave pickable skills out. Picked skills
+  are never found by the model by themselves, so they can't clash with found
+  skills (`summarize` vs `summarize_content`), and the system prompt for a
+  chat with no chip stays exactly as it is today.
+- `skill_read` refuses a pickable id (it isn't in the found list).
+
+### 4.3 The turn (`nova-brain/src/turn/`)
+- `TurnConfig` gets `picked_skill: Option<String>`. The FFI `TurnConfig` gets
+  the same with `#[uniffi(default)]`.
+- At turn start (`loop_.rs`, where `active_skills` starts empty): if
+  `picked_skill` names a loaded pickable skill, then
+  `active_skills = vec![skill]`. An unknown id is ignored and logged in the
+  trace; the turn runs as if no skill was picked.
+- Prompt: the skill's steps go into the system prompt under a heading
+  `Skill in use: <name>`, in every call mode. This differs from found skills,
+  whose steps stay in the `skill_read` result in callable modes. A picked
+  skill is fixed for the whole turn, so it doesn't change the prompt mid-turn,
+  and it only changes between turns when the user changes the chip.
+- Tools offered: the skill's own tools, plus the router's suggestions, plus
+  `search_tools`. A picked skill adds tools and never takes any away, so "set
+  an alarm" still works while Rewrite is on. (A found skill that is read
+  during the turn still narrows its own tools as it does now.)
+- Rounds: the turn uses `MAX_SKILL_ROUNDS` (6) while a picked skill with tools
+  is on, as found skills do.
+- History: only the user's text and the replies are saved, as now. The skill
+  text is never written into the history or into the user's message (owner
+  rule: nothing is added to the user's message).
+- Trace: the turn trace records `picked_skill`.
+
+### 4.4 Host side (Android Kotlin and Apple Swift)
+- New channel method **`chat.setSkill {skillId: string | null}`**, beside
+  `chat.setBrain`. It saves the id on the current chat in the chat store. If
+  no chat exists yet, it is kept and used when the first message creates one.
+- The **`chat.state`** topic gets `skill: {id, name, hint} | null`.
+- `chat.new` clears it. `chat.open` loads the chat's saved skill.
+- When the host builds the `TurnConfig` for a typed chat turn, it sets
+  `picked_skill` from the current chat.
+- Each saved assistant reply stores `skillId` so the history can show the label.
+- **`skills.list`** entries get `pickable` and `hint`.
+- Voice bubble turns, scheduled rules and wake-word turns send
+  `picked_skill: None` (see 5).
+
+### 4.5 Flutter (`nova_ui`)
+- `Skill` model: `pickable`, `hint`. `ChatState`: `skill`. `NovaHost`:
+  `chatSetSkill(String? id)`. `FakeHost` implements all three.
+- Skills screen: a **Use in a chat** section on top with the pickable skills;
+  the detail sheet shows **Use in this chat** for them.
+- Composer: the chip from `chat.state.skill`, ✕ calls `chatSetSkill(null)`,
+  and the placeholder comes from `skill.hint`.
+- Icons by id, from `NovaIcons`: plan_my_day → calendar, rewrite → pen,
+  draft_reply → message, summarize → list, explain_simply → lightbulb,
+  brainstorm → sparkle, quiz_me → question, decide → scale. If an icon is
+  missing from `NovaIcons`, use `star`.
+
+## 5. Rules
+
+1. **A skill is only instructions.** It never changes what `nova-policy`
+   decides. Every send, delete, toggle or action in another app asks first, as
+   in `TOOL_TABLE`. Taint works as now: after a read (calendar, notes,
+   notifications, web, files), any later action in the turn asks.
+2. **✓✓ always allow** works as now. A picked skill neither adds nor removes
+   saved permissions.
+3. **One skill per chat.** Picking another replaces it.
+4. **Sticky per chat.** It's saved with the chat. ✕ or New chat removes it.
+5. **Typed chat only in v1.** The voice bubble, wake word, Talk screen and
+   scheduled rules ignore it. (The bubble is voice-only and shares history
+   with chat; a hidden skill on voice turns would surprise the user.)
+6. **Hosted model:** a picked skill works the same with the optional hosted
+   model, because it's only prompt text and the same tool loop.
+7. **Never found by the model.** Pickable skills are out of `search_tools`,
+   the skills index and `skill_read`.
+8. **Plan, don't act.** Skills that read data (Plan my day, Summarize) don't
+   set alarms, create events or send anything unless the user asks in that
+   chat. They may offer once at the end of the reply.
+9. **Say when nothing is found.** If a tool returns nothing, the reply says so
+   plainly and never invents events, notes or messages.
+10. **English only**, as everywhere else.
+11. **Limits:** body ≤ 1,200 characters; tools only from the existing tool
+    list; unknown tool names are dropped by the loader, as now.
+
+## 6. The 8 skill files
+
+Each block is the whole `SKILL.md`.
+
+### plan_my_day
+```
+---
+name: Plan my day
+description: A time-ordered plan from now to the evening, from your calendar and notes.
+tools: calendar, notes, get_time, clock
+pickable: true
+hint: Anything fixed today? Gym at 6…
+---
+1. Call get_time for the current time.
+2. Call calendar with action read and range today.
+3. Call notes with action list. Pick the notes that are tasks for today.
+4. Add anything the user named in their message.
+5. Make a plan from now until the evening. Fixed events stay at their times. Put tasks in the free gaps, the most important first. Leave a short break between long blocks.
+6. Reply as a list, one line each: "10:00–11:00 Team call". Times before now are left out.
+7. If the calendar or notes found nothing, say so in one sentence.
+8. End with one question: "Want reminders for any of these?" Set nothing unless the user says yes; then call clock with action reminder, text and time for each one they chose.
+```
+
+### rewrite
+```
+---
+name: Rewrite
+description: Fix and rewrite your text: clearer, shorter, more formal or friendlier.
+tools:
+pickable: true
+hint: Paste text, and say how: shorter, formal, friendly…
+---
+1. The user's message has text to rewrite and maybe how to rewrite it.
+2. If they gave no style, fix grammar and spelling and make it clearer. Keep their meaning and their voice.
+3. If they asked for a style (shorter, formal, friendly, simpler), follow it.
+4. Keep names, numbers, dates and links exactly as written.
+5. Reply with the rewritten text only, no preface. Then one short line saying what you changed.
+6. If there is no text to rewrite, ask for it in one sentence.
+```
+
+### draft_reply
+```
+---
+name: Draft a reply
+description: Write a reply to a message or email in your voice. Sending always asks first.
+tools: message, whatsapp, send_email, notifications
+pickable: true
+hint: Paste the message, or say who to reply to…
+---
+1. Find the message to answer: the text the user pasted, or, if they named a person, read it with notifications or whatsapp.
+2. Work out what the reply should say from the user's words. If the point is unclear, ask once.
+3. Write a short reply in the user's tone: plain, friendly, no emojis unless the message had them.
+4. Show the draft first. Say who it is for.
+5. Send only if the user asks to send it. Use the same app the message came from: whatsapp, message, or send_email. The send always shows a confirm card.
+```
+
+### summarize
+```
+---
+name: Summarize
+description: Short points from pasted text, a file, a web page or your notifications.
+tools: files, web, notifications
+pickable: true
+hint: Paste text, a link, or name a file…
+---
+1. Find what to summarize: pasted text, an attached file, a link, or "my notifications".
+2. For a link, call web with action read_page and url. For a file name, call files to find and read it. For notifications, call notifications with action summary.
+3. Reply with 3 to 6 short bullet points, most important first.
+4. Keep names, numbers and dates exact. Do not add facts that are not in the source.
+5. If the source is long, end with one line: "Want more detail on any point?"
+6. If there is nothing to summarize, ask for it in one sentence.
+```
+
+### explain_simply
+```
+---
+name: Explain simply
+description: Explain any topic in plain words, with one everyday example.
+tools: web
+pickable: true
+hint: What should I explain?
+---
+1. Explain the topic as if to a smart 12-year-old. Use short sentences and everyday words.
+2. Start with one sentence that says what it is.
+3. Give one everyday example or comparison.
+4. Add at most three short points on how it works or why it matters.
+5. Explain any technical word you must use.
+6. If the topic is recent news or a fact you are not sure of, call web with action search first and say where it is from.
+7. End with: "Want me to go deeper?"
+```
+
+### brainstorm
+```
+---
+name: Brainstorm
+description: 5 to 10 different ideas for anything, one line each.
+tools:
+pickable: true
+hint: Ideas for what?
+---
+1. Give 5 to 10 ideas for what the user asked. If they gave a number, give that many.
+2. Make each idea different from the others, not small changes of one idea. Mix safe ideas with one or two bold ones.
+3. One line per idea, as a numbered list. No long explanations.
+4. Use what the user said about their situation (budget, time, people).
+5. End with: "Want me to expand any of these?"
+6. If the user picks one, give 3 to 5 concrete next steps for it.
+```
+
+### quiz_me
+```
+---
+name: Quiz me
+description: Quiz yourself on any topic, one question at a time, with a running score.
+tools:
+pickable: true
+hint: What topic? Easy, medium or hard?
+---
+1. If the user has not named a topic, ask for it. Default to medium difficulty.
+2. Ask one question at a time. Mix short-answer and multiple-choice (A to D). Do not give the answer with the question.
+3. When the user answers, say right or wrong in one line, give the correct answer and one sentence why.
+4. Keep score from the chat so far: "Score: 3 of 4". Then ask the next question.
+5. Make each question a little harder after two right answers, easier after two wrong.
+6. If the user says stop, give the final score and the topics to review.
+```
+
+### decide
+```
+---
+name: Decide
+description: Weigh your options with pros and cons, then get a clear recommendation.
+tools:
+pickable: true
+hint: What are you deciding between?
+---
+1. Find the options and what matters to the user. If there is only one option, compare it with not doing it.
+2. If something that would change the answer is missing (budget, deadline, who it is for), ask once, one question.
+3. For each option give 2 to 3 pros and 2 to 3 cons, one line each.
+4. Then give a recommendation in one or two sentences: which option and the main reason.
+5. Say what would change your recommendation.
+6. Be direct. Do not say "it depends" without saying on what.
+```
+
+## 7. Approaches considered
+
+1. **Preload the picked skill as the turn's active skill (chosen).** The host
+   sends `picked_skill`, and `nova-brain` starts the turn with it active. This
+   reuses the existing skill prompt text, tool offering and round limits. The
+   change stays small and inside the core, so Android and Apple behave alike.
+2. **Put the skill text in front of the user's message.** Rejected: it breaks
+   the owner rule that nothing is added to the user's message, and it would
+   fill the history with skill text.
+3. **A separate system-prompt block that each host builds.** Rejected: it
+   duplicates what `active_skills` already does, and the two hosts would drift.
+
+## 8. Tests
+
+- `nova-brain` unit tests:
+  - `parse_skill` reads `pickable`, `hint` and an empty `tools:` line.
+  - Pickable skills are absent from `index()`, from `search_tools` results and
+    from `skill_read`.
+  - With `picked_skill`, round 1's system prompt holds `Skill in use: <name>`
+    and the skill's steps, and the offered tools include the skill's tools
+    plus `search_tools`.
+  - An unknown `picked_skill` gives the same prompt as none.
+  - With `draft_reply` picked, a `whatsapp` send still returns a confirm card
+    (policy unchanged).
+- The shipped-skills tests (`shipped_skills_all_parse`, the count in
+  `turn/mod.rs`) are updated from 21 to 29.
+- `cargo fmt`, `clippy -D warnings`, `cargo test --workspace` and
+  `cargo test -p nova-layers` all pass.
+- On the phone (S22, LFM3, silent requests only at night):
+  - Plan my day with real calendar events.
+  - Rewrite a paragraph.
+  - Quiz me for 3 rounds; the score is right.
+  - Draft a reply: the send shows a card. Tap **Cancel**, never Allow.
+  - The chip survives an app restart and goes away on New chat.
+
+## 9. Canvas
+
+The canvas doesn't yet show the **Use in a chat** section, the skill sheet's
+**Use in this chat** button, the chip in the composer, or the reply label. Add
+them to the Skills, PlusMenu and Chat boards (desktop and `-m`) before the
+Flutter work.
+
+## 10. Build order
+
+1. Core: types, loader, turn, FFI, tests. Add the 8 skill files.
+2. Android host: `chat.setSkill`, `chat.state.skill`, chat store, `skills.list`
+   fields, `TurnConfig.picked_skill`.
+3. Apple host: the same.
+4. Canvas: the screens in section 9.
+5. Flutter: model, FakeHost, Skills screen section and sheet, chip.
+6. Phone test.
+
+## 11. Left to the builder
+
+- Wording tweaks to the skill bodies after testing on LFM3 (keep the rules in
+  section 5).
+- Where the per-chat skill id lives in each host's chat store (next to the
+  chat's brain choice is the obvious place).
+- The exact `NovaIcons` for each skill, if the named ones don't exist.
