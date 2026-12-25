@@ -40,26 +40,80 @@ class _NoContactsPermHost extends FakeHost {
 void main() {
   testWidgets('Scheduled lists rules, flips one and opens its history', (tester) async {
     final h = await _pump(tester, 'Scheduled');
+    expect(find.text('Coming up'), findsOneWidget);
+    expect(find.text('Paused'), findsOneWidget);
     expect(find.text('Morning briefing'), findsOneWidget);
     expect(find.text('Weekdays at 07:00'), findsOneWidget);
-    expect(find.text('Last ran today, 07:00'), findsOneWidget);
+    expect(find.text('Next: Tomorrow at 07:00'), findsOneWidget);
+    expect(find.text('Next: Today at 22:00'), findsOneWidget);
+    expect(find.text('Paused. Turn it on to run again.'), findsOneWidget);
+    expect(find.text('Or just ask in chat'), findsOneWidget);
 
     await _tap(tester, find.bySemanticsLabel('Morning briefing'));
     expect(_args(h, 'rules.setEnabled'), {'id': 1, 'enabled': false});
 
     await _tap(tester, find.text('Goodnight text to Mom'));
-    expect(find.text('Total runs'), findsOneWidget);
+    expect(find.text('All rules'), findsOneWidget);
+    expect(find.text('Runs'), findsOneWidget);
+    expect(find.text('Told you'), findsOneWidget);
+    expect(find.text('Problems'), findsOneWidget);
     expect(find.text('Sent'), findsNWidgets(2));
     expect(find.text('Not sent'), findsOneWidget);
   });
 
-  testWidgets('Scheduled shows suggestions when there are no rules', (tester) async {
+  testWidgets('Scheduled shows exact-alarm banner and Waiting card', (tester) async {
+    final waitingAt = DateTime(2026, 12, 24, 18, 0).millisecondsSinceEpoch;
+    final h = await _pump(tester, 'Scheduled', setup: (h) {
+      h.exactAlarmsAllowed = false;
+      h.setRules([
+        {
+          'id': 2,
+          'name': 'Goodnight text to Mom',
+          'request': '',
+          'time': '22:00',
+          'days': 'daily',
+          'enabled': true,
+          'trigger': 'time',
+          'contact': 'Mom',
+          'app': 'whatsapp',
+          'action': 'send_text',
+          'text': 'Goodnight Mom',
+          'deliver': 'notify',
+          'mode': 'ask_me',
+          'nextRunMs': DateTime(2026, 12, 24, 22, 0).millisecondsSinceEpoch,
+        },
+      ]);
+      h.setRuleRuns(2, [
+        {'atMs': waitingAt, 'status': 'Waiting', 'label': 'Waiting for your tap', 'text': 'Goodnight Mom', 'canSend': true},
+      ]);
+    });
+    expect(find.text('Rules may run a few minutes late'), findsOneWidget);
+    await _tap(tester, find.text('Allow'));
+    expect(_methods(h), contains('rules.openExactAlarms'));
+
+    expect(find.text('Waiting for you'), findsOneWidget);
+    expect(find.text('Send Mom this on WhatsApp?'), findsOneWidget);
+    await _tap(tester, find.text('Send once'));
+    expect(_args(h, 'rules.sendWaiting'), {'id': 2, 'atMs': waitingAt, 'text': 'Goodnight Mom'});
+    await tester.pump(const Duration(seconds: 5));
+    expect(find.text('Waiting for you'), findsNothing);
+  });
+
+  testWidgets('Scheduled shows suggestions when there are no rules and adds one', (tester) async {
     final h = await _pump(tester, 'Scheduled', setup: (h) => h.setRules([]));
     expect(find.text('No rules yet'), findsOneWidget);
     expect(_methods(h), contains('rules.suggested'));
-    await _tap(tester, find.text('News digest'));
-    expect(find.text('New rule'), findsWidgets);
-    expect(find.text('Search the web for the top world news'), findsOneWidget);
+    expect(find.text('Ready-made rules'), findsOneWidget);
+    expect(find.text('These only read and tell you. None of them sends anything.'), findsOneWidget);
+    await _tap(tester, find.bySemanticsLabel('Add Evening catch-up'));
+    final added = _args(h, 'rules.add');
+    expect(added['name'], 'Evening catch-up');
+    expect(added['request'], 'Sum up the messages I missed today');
+    expect(added['time'], '21:00');
+    expect(added['days'], 'daily');
+    expect(added['action'], 'agent');
+    expect(added['deliver'], 'notify');
+    expect(find.bySemanticsLabel('Add Evening catch-up'), findsNothing);
   });
 
   testWidgets('RuleEditor sends the optional name; the list shows it', (tester) async {
@@ -149,13 +203,19 @@ void main() {
     expect(find.text('Allow contacts in Settings to pick from your list.'), findsOneWidget);
   });
 
-  testWidgets('RuleHistory runs now, filters, and sends a waiting run', (tester) async {
+  testWidgets('RuleHistory runs now, filters, expands and sends a waiting run', (tester) async {
     final waitingAt = DateTime(2026, 12, 24, 7).millisecondsSinceEpoch;
     final h = await _pump(tester, 'RuleHistory', setup: (h) {
       h.setRuleRuns(2, [
         {'atMs': waitingAt, 'status': 'Waiting', 'label': 'Waiting for your tap', 'text': 'Goodnight Mom', 'canSend': true},
       ]);
     });
+    expect(find.text('Each time it'), findsOneWidget);
+    expect(find.text('Tells you'), findsOneWidget);
+    expect(find.text('Answer goes to'), findsOneWidget);
+    expect(find.text('On its own it can'), findsOneWidget);
+    expect(find.text('Next run: Today at 22:00'), findsOneWidget);
+
     await _tap(tester, find.text('Run now'));
     expect(_args(h, 'rules.runNow'), {'id': 2});
     await tester.pump(const Duration(seconds: 5)); // the snackbar goes
@@ -164,9 +224,21 @@ void main() {
     expect(find.text('No runs yesterday.'), findsOneWidget);
     await _tap(tester, find.text('All'));
 
-    await _tap(tester, find.text('Send'));
+    await _tap(tester, find.text('Goodnight Mom'));
+    await _tap(tester, find.text('Send once'));
     expect(_args(h, 'rules.sendWaiting'), {'id': 2, 'atMs': waitingAt, 'text': 'Goodnight Mom'});
     await tester.pump(const Duration(seconds: 5));
+  });
+
+  testWidgets('RuleHistory Delete rule confirms inline', (tester) async {
+    final h = await _pump(tester, 'RuleHistory');
+    await _tap(tester, find.text('Delete rule'));
+    expect(find.text('Delete “Goodnight text to Mom”? Its history goes too.'), findsOneWidget);
+    await _tap(tester, find.text('Keep it'));
+    expect(_methods(h), isNot(contains('rules.delete')));
+    await _tap(tester, find.text('Delete rule'));
+    await _tap(tester, find.text('Delete'));
+    expect(_args(h, 'rules.delete'), {'id': 2});
   });
 
   testWidgets('RuleHistory Edit schedule saves days and time', (tester) async {
@@ -194,7 +266,8 @@ void main() {
         {'atMs': at, 'status': 'Failed', 'label': 'Failed', 'text': 'No network', 'canSend': false},
       ]);
     });
-    expect(find.text('Failed'), findsNWidgets(2)); // stat label + row tag
+    expect(find.text('Problems'), findsOneWidget);
+    expect(find.text('Failed'), findsOneWidget);
     expect(find.text('Not sent'), findsNothing);
   });
 }

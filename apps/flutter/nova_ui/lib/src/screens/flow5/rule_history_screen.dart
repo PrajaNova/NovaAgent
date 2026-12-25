@@ -35,9 +35,9 @@ int? ruleIdArgument(BuildContext context) {
 
 enum _RunTab { today, yesterday, all }
 
-/// One rule's history (canvas board "RuleHistory"): its switch, Edit
-/// schedule, Run now, run counts and the `rules.runs` list with Today /
-/// Yesterday / All. A waiting run can be sent from here (`rules.sendWaiting`).
+/// One rule's page (canvas board "RuleHistory"): summary, next run,
+/// Edit schedule / Run now / Change what it does, stats, filtered expandable
+/// runs (`rules.runs`), and inline delete.
 class RuleHistoryScreen extends StatefulWidget {
   const RuleHistoryScreen({super.key, this.ruleId});
 
@@ -57,8 +57,12 @@ class _RuleHistoryScreenState extends State<RuleHistoryScreen> {
   List<RuleRun>? _runs;
   Object? _error;
   _RunTab _tab = _RunTab.all;
+  int? _expandedAtMs;
+  final Set<int> _dismissedWaiting = {};
   bool _running = false;
   final Set<int> _sending = {};
+  bool _confirmDelete = false;
+  bool _deleting = false;
 
   @override
   void didChangeDependencies() {
@@ -107,6 +111,13 @@ class _RuleHistoryScreenState extends State<RuleHistoryScreen> {
     super.dispose();
   }
 
+  Future<void> _back() async {
+    final nav = Navigator.of(context);
+    if (!await nav.maybePop()) {
+      if (mounted) context.novaGo(Flow5Routes.scheduled);
+    }
+  }
+
   Future<void> _toggle(bool on) async {
     try {
       await context.host.rulesSetEnabled(_rule!.id, on);
@@ -147,11 +158,6 @@ class _RuleHistoryScreenState extends State<RuleHistoryScreen> {
     return i < 0 ? '' : result.substring(i + 1).trim();
   }
 
-  void _copy(RuleRun r) {
-    Clipboard.setData(ClipboardData(text: r.text));
-    showNovaSnackbar(context, 'Copied');
-  }
-
   Future<void> _editSchedule() async {
     final rule = _rule!;
     final changes = await showNovaSheet<JsonMap>(
@@ -167,6 +173,18 @@ class _RuleHistoryScreenState extends State<RuleHistoryScreen> {
       if (mounted) showNovaSnackbar(context, e.message ?? "Couldn't save the schedule.");
     } catch (_) {
       if (mounted) showNovaSnackbar(context, "Couldn't save the schedule. Try again.");
+    }
+  }
+
+  Future<void> _delete() async {
+    setState(() => _deleting = true);
+    try {
+      await context.host.rulesDelete(_rule!.id);
+      if (mounted) await _back();
+    } catch (_) {
+      if (mounted) showNovaSnackbar(context, "Couldn't delete the rule. Try again.");
+    } finally {
+      if (mounted) setState(() => _deleting = false);
     }
   }
 
@@ -212,13 +230,14 @@ class _RuleHistoryScreenState extends State<RuleHistoryScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        NovaTopBar(
-          leading: const NovaBackButton(),
-          actions: [if (rule != null) NovaIconButton(icon: NovaIcons.edit, semanticLabel: 'Edit rule', iconSize: 22, onPressed: _editRule)],
-        ),
+        const NovaTopBar(),
         Expanded(
           child: SingleChildScrollView(
-            child: NovaColumn(maxWidth: NovaSpace.columnNarrow, padding: EdgeInsets.fromLTRB(20, 4, 20, 32 + MediaQuery.viewPaddingOf(context).bottom), child: body),
+            child: NovaColumn(
+              maxWidth: NovaSpace.columnNarrow,
+              padding: EdgeInsets.fromLTRB(20, 4, 20, 32 + MediaQuery.viewPaddingOf(context).bottom),
+              child: body,
+            ),
           ),
         ),
       ],
@@ -237,39 +256,54 @@ class _RuleHistoryScreenState extends State<RuleHistoryScreen> {
         })
           r,
     ];
-    final good = all.where((r) => r.status == 'Done').length;
+    final told = all.where((r) => r.status == 'Done').length;
     final bad = all.where((r) => r.status == 'Failed').length;
     final name = ruleName(rule);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        Align(
+          alignment: Alignment.centerLeft,
+          child: NovaButton.outlined(label: 'All rules', icon: NovaIcons.chevronLeft, onPressed: _back),
+        ),
+        const SizedBox(height: 12),
         RulePageTitle(
           name,
           subtitle: ruleWhen(rule),
           trailing: NovaSwitch(value: rule.enabled, onChanged: _toggle, semanticLabel: name),
         ),
         const SizedBox(height: 12),
+        _SummaryCard(rule: rule),
+        const SizedBox(height: 12),
+        LiteCard(
+          radius: NovaRadii.rMd,
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+          child: Text(ruleNextText(rule, now), style: novaSans(14, 20, 400, color: NovaColors.ink2)),
+        ),
+        const SizedBox(height: 12),
         Wrap(
           spacing: 8,
           runSpacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             NovaButton.filled(label: 'Edit schedule', icon: NovaIcons.edit, onPressed: _editSchedule),
             NovaButton.outlined(label: 'Run now', loading: _running, loadingLabel: 'Running…', onPressed: _runNow),
+            NovaButton.text(label: 'Change what it does', onPressed: _editRule),
           ],
         ),
         const SizedBox(height: 20),
         Row(
           children: [
             Expanded(
-              child: _Stat(value: _runs == null ? '–' : '${all.length}', label: 'Total runs'),
+              child: _Stat(value: _runs == null ? '–' : '${all.length}', label: 'Runs'),
             ),
             const SizedBox(width: 8),
             Expanded(
-              child: _Stat(value: _runs == null ? '–' : '$good', label: 'Succeeded'),
+              child: _Stat(value: _runs == null ? '–' : '$told', label: 'Told you'),
             ),
             const SizedBox(width: 8),
             Expanded(
-              child: _Stat(value: _runs == null ? '–' : '$bad', label: 'Failed'),
+              child: _Stat(value: _runs == null ? '–' : '$bad', label: 'Problems'),
             ),
           ],
         ),
@@ -298,7 +332,7 @@ class _RuleHistoryScreenState extends State<RuleHistoryScreen> {
             child: Text(switch (_tab) {
               _RunTab.today => 'No runs today.',
               _RunTab.yesterday => 'No runs yesterday.',
-              _RunTab.all => 'No runs yet.',
+              _RunTab.all => 'No runs yet. It runs for the first time at its next time.',
             }, style: novaSans(14, 20, 400, color: NovaColors.muted)),
           )
         else
@@ -313,14 +347,104 @@ class _RuleHistoryScreenState extends State<RuleHistoryScreen> {
                     time: runTime(shown[i], now),
                     sends: ruleSends(rule.action, rule.deliver),
                     last: i == shown.length - 1,
+                    expanded: _expandedAtMs == shown[i].atMs,
+                    dismissed: _dismissedWaiting.contains(shown[i].atMs),
                     sending: _sending.contains(shown[i].atMs),
-                    onCopy: () => _copy(shown[i]),
+                    onToggle: () => setState(() => _expandedAtMs = _expandedAtMs == shown[i].atMs ? null : shown[i].atMs),
+                    onNotNow: () => setState(() => _dismissedWaiting.add(shown[i].atMs)),
                     onSend: () => _send(shown[i]),
                   ),
               ],
             ),
           ),
+        const SizedBox(height: 20),
+        if (!_confirmDelete)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: NovaButton.text(
+              label: 'Delete rule',
+              textColor: NovaColors.danger,
+              onPressed: () => setState(() => _confirmDelete = true),
+            ),
+          )
+        else
+          Semantics(
+            liveRegion: true,
+            label: 'Delete rule',
+            container: true,
+            child: LiteCard(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text('Delete “$name”? Its history goes too.', style: NovaText.body),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: NovaButton.outlined(
+                          label: 'Keep it',
+                          expand: true,
+                          onPressed: _deleting ? null : () => setState(() => _confirmDelete = false),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: NovaButton.danger(
+                          label: 'Delete',
+                          expand: true,
+                          loading: _deleting,
+                          loadingLabel: 'Deleting…',
+                          onPressed: _delete,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
       ],
+    );
+  }
+}
+
+class _SummaryCard extends StatelessWidget {
+  const _SummaryCard({required this.rule});
+  final NovaTask rule;
+
+  @override
+  Widget build(BuildContext context) {
+    final rows = [
+      ('Each time it', ruleEachTime(rule)),
+      ('Tells you', ruleTellsYou(rule)),
+      ('Answer goes to', ruleAnswerTo(rule)),
+      ('On its own it can', ruleCanDo(rule)),
+    ];
+    return LiteCard(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (var i = 0; i < rows.length; i++)
+            DecoratedBox(
+              decoration: BoxDecoration(
+                border: i == rows.length - 1 ? null : const Border(bottom: BorderSide(color: NovaColors.line)),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 10),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(rows[i].$1, style: NovaText.caption.copyWith(color: NovaColors.muted)),
+                    const SizedBox(height: 2),
+                    Text(rows[i].$2, style: novaSans(15, 22, 400)),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      ),
     );
   }
 }
@@ -359,9 +483,9 @@ class _TabChip extends StatelessWidget {
     excludeChildSemantics: true,
     builder: (context, s) => AnimatedContainer(
       duration: NovaMotion.of(context),
-      height: 44,
+      height: NovaSpace.target,
       padding: const EdgeInsets.symmetric(horizontal: 18),
-      decoration: BoxDecoration(color: on ? const Color(0xFFDBE4FF) : const Color.fromRGBO(255, 255, 255, 0.6), borderRadius: NovaRadii.rPill),
+      decoration: BoxDecoration(color: on ? NovaColors.selected : const Color.fromRGBO(255, 255, 255, 0.6), borderRadius: NovaRadii.rPill),
       child: Center(widthFactor: 1, child: Text(label, style: novaSans(13, 18, 600))),
     ),
   );
@@ -373,62 +497,96 @@ class _RunRow extends StatelessWidget {
     required this.time,
     required this.sends,
     required this.last,
+    required this.expanded,
+    required this.dismissed,
     required this.sending,
-    required this.onCopy,
+    required this.onToggle,
+    required this.onNotNow,
     required this.onSend,
   });
   final RuleRun run;
   final String time;
-  final bool sends, last, sending;
-  final VoidCallback onCopy, onSend;
+  final bool sends, last, expanded, dismissed, sending;
+  final VoidCallback onToggle, onNotNow, onSend;
 
   @override
   Widget build(BuildContext context) {
     final tag = switch (run.status) {
-      'Waiting' => const NovaTag.waiting(),
+      'Waiting' => const NovaTag.waiting(label: 'Waiting'),
       'Failed' => NovaTag(sends || run.canSend || run.label == 'Not sent' ? 'Not sent' : 'Failed', kind: NovaTagKind.stopped),
-      _ => NovaTag.done(label: run.label == 'Sent' ? 'Sent' : 'Done'),
+      _ => NovaTag.done(label: run.label == 'Sent' ? 'Sent' : 'Told you'),
     };
-    return Container(
-      padding: const EdgeInsets.fromLTRB(18, 10, 4, 10),
+    return DecoratedBox(
       decoration: BoxDecoration(
         border: last ? null : const Border(bottom: BorderSide(color: NovaColors.line)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: Padding(
-                  padding: const EdgeInsets.only(top: 4),
-                  child: MergeSemantics(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(time, style: NovaText.rowTitle),
-                        if (run.text.isNotEmpty) ...[const SizedBox(height: 2), Text(run.text, style: NovaText.caption.copyWith(color: NovaColors.muted))],
-                      ],
+          Semantics(
+            expanded: expanded,
+            child: Pressable(
+              onTap: onToggle,
+              radius: BorderRadius.zero,
+              builder: (context, s) => Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(time, style: NovaText.rowTitle),
+                          if (!expanded && run.text.isNotEmpty) ...[
+                            const SizedBox(height: 2),
+                            Text(
+                              run.text,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: NovaText.caption.copyWith(color: NovaColors.muted),
+                            ),
+                          ],
+                        ],
+                      ),
                     ),
-                  ),
+                    const SizedBox(width: 12),
+                    tag,
+                  ],
                 ),
               ),
-              const SizedBox(width: 12),
-              Padding(padding: const EdgeInsets.only(top: 4), child: tag),
-              if (run.text.isNotEmpty)
-                NovaIconButton(icon: NovaIcons.copy, semanticLabel: 'Copy', iconSize: 18, color: NovaColors.muted, onPressed: onCopy)
-              else
-                const SizedBox(width: 12),
-            ],
-          ),
-          if (run.canSend) ...[
-            const SizedBox(height: 10),
-            Align(
-              alignment: Alignment.centerLeft,
-              child: NovaButton.filled(label: 'Send', icon: NovaIcons.send, loading: sending, loadingLabel: 'Sending…', onPressed: onSend),
             ),
-          ],
+          ),
+          if (expanded)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(18, 0, 18, 16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (run.text.isNotEmpty) Text(run.text, style: NovaText.body),
+                  if (run.canSend && !dismissed) ...[
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: NovaButton.outlined(label: 'Not now', expand: true, onPressed: sending ? null : onNotNow),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: NovaButton.tonal(
+                            label: 'Send once',
+                            expand: true,
+                            loading: sending,
+                            loadingLabel: 'Sending…',
+                            onPressed: onSend,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            ),
         ],
       ),
     );

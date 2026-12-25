@@ -1,6 +1,10 @@
 package com.prajanova.agent.app.flutter
 
 import android.Manifest
+import android.app.AlarmManager
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import com.prajanova.agent.app.AppGraph
 import com.prajanova.agent.core.ScheduledTask
 import com.prajanova.agent.host.phone.ScheduleTask
@@ -10,6 +14,7 @@ import com.prajanova.agent.settings.RuleForm
 import com.prajanova.agent.settings.SUGGESTED_RULES
 import com.prajanova.agent.settings.hasShowNotificationsPermission
 import com.prajanova.agent.settings.historyEntries
+import com.prajanova.agent.settings.safeStartActivity
 import java.time.LocalDateTime
 import java.time.ZoneId
 import kotlinx.coroutines.flow.combine
@@ -55,6 +60,20 @@ internal class RulesBridge(private val env: HostEnv) : HostBridge {
             SUGGESTED_RULES.map {
                 mapOf("title" to it.title, "description" to it.description, "request" to it.request, "time" to it.time, "days" to it.days)
             }
+        },
+        "rules.exactAlarms" to { _ ->
+            val alarms = env.app.getSystemService(AlarmManager::class.java)
+            mapOf("allowed" to alarms.canScheduleExactAlarms())
+        },
+        "rules.openExactAlarms" to { _ ->
+            val ctx = env.activity?.activity ?: env.app
+            ctx.safeStartActivity(
+                Intent(
+                    Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                    Uri.fromParts("package", ctx.packageName, null),
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+            null
         },
     )
 

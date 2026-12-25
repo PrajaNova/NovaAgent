@@ -199,6 +199,8 @@ abstract class NovaHost {
   Future<String> rulesSendWaiting(int id, {required int atMs, required String text}) async =>
       str(await _map('rules.sendWaiting', {'id': id, 'atMs': atMs, 'text': text}), 'result');
   Future<List<SuggestedRule>> rulesSuggested() async => listOf(await invoke('rules.suggested'), SuggestedRule.fromMap);
+  Future<bool> rulesExactAlarms() async => boolean(await _map('rules.exactAlarms'), 'allowed', true);
+  Future<void> rulesOpenExactAlarms() => _void('rules.openExactAlarms');
 
   Future<PermStatus> permStatus() async => PermStatus.fromMap(await _map('perm.status'));
   /// [permission] is a `perm.status` key (contacts, calendar, microphone,

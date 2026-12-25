@@ -711,6 +711,7 @@ final class RulesBridge: HostBridge {
                 return unsupported
             },
             "rules.suggested": sync { _ in RulesScheduler.suggestedRules },
+            "rules.exactAlarms": sync { _ in ["allowed": true] },
         ]
     }
 
