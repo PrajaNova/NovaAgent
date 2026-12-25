@@ -142,4 +142,5 @@ Run Rust and `pnpm` commands from the repo root, which is the Cargo workspace ro
 - **In the voice bubble** (2026-12-17), the spoken command is the permission for ordinary taps, typing and scrolling in the app in front. Risky taps (send, pay, post, delete) get a confirm card.
 - **Scheduled rules use the same turn loop as chat** (2026-12-24):
   - "Do a task" rules let the model find and run tools itself. For now, every tool the model calls runs with no `nova-policy` check, so nothing ever asks. Web searches stay locked to the rule's own request text.
+  - One exception (2026-12-25): a scheduled run can never create, change or delete rules. `schedule_task`, `change_rule` and `delete_rule` are refused there (`decide_task_rule_step` in `nova-policy`), so a web page or a model mistake can't edit the user's rules. In chat they still work, with a confirm card.
   - "Write a reply" rules use a reply-writer prompt with up to the last 10 messages of the chat, and code sends the reply to the saved contact.

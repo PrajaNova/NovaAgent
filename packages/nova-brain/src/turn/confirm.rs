@@ -45,10 +45,14 @@ pub(super) fn cancelled_tool_reply(
     description: Option<&str>,
     tool: Option<&str>,
 ) -> String {
-    let action = description
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(lower_first);
+    let action = match tool.map(str::trim) {
+        Some("change_rule") => Some("change the rule".to_string()),
+        Some("delete_rule") => Some("delete the rule".to_string()),
+        _ => description
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(lower_first),
+    };
     match outcome {
         ToolOutcome::Declined => match action {
             Some(a) => format!("I didn't {a}: you didn't approve it."),
@@ -94,6 +98,58 @@ mod tests {
         assert_eq!(
             cancelled_tool_reply(ToolOutcome::Declined, None, None),
             "I didn't do that: you didn't approve it."
+        );
+    }
+
+    #[test]
+    fn rule_tools_use_plain_verb_phrase() {
+        assert_eq!(
+            cancelled_tool_reply(
+                ToolOutcome::Declined,
+                Some("Umbrella check · Time 08:00 -> 06:30. Nothing else changes."),
+                Some("change_rule"),
+            ),
+            "I didn't change the rule: you didn't approve it."
+        );
+        assert_eq!(
+            cancelled_tool_reply(
+                ToolOutcome::TimedOut,
+                Some("Umbrella check · Time 08:00 -> 06:30. Nothing else changes."),
+                Some("change_rule"),
+            ),
+            "I didn't change the rule: you didn't answer in time."
+        );
+        assert_eq!(
+            cancelled_tool_reply(
+                ToolOutcome::Refused,
+                Some("Umbrella check · Time 08:00 -> 06:30. Nothing else changes."),
+                Some("change_rule"),
+            ),
+            "I didn't change the rule: it's not allowed."
+        );
+        assert_eq!(
+            cancelled_tool_reply(
+                ToolOutcome::Declined,
+                Some("Delete Umbrella check? Its history goes too."),
+                Some("delete_rule"),
+            ),
+            "I didn't delete the rule: you didn't approve it."
+        );
+        assert_eq!(
+            cancelled_tool_reply(
+                ToolOutcome::TimedOut,
+                Some("Delete Umbrella check? Its history goes too."),
+                Some("delete_rule"),
+            ),
+            "I didn't delete the rule: you didn't answer in time."
+        );
+        assert_eq!(
+            cancelled_tool_reply(
+                ToolOutcome::Refused,
+                Some("Delete Umbrella check? Its history goes too."),
+                Some("delete_rule"),
+            ),
+            "I didn't delete the rule: it's not allowed."
         );
     }
 }

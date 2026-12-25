@@ -225,6 +225,21 @@ const CASES: &[(&str, &[&str], &str)] = &[
         &["schedule_task"],
         "",
     ),
+    ("What rules do I have?", &["list_rules"], ""),
+    ("Move my umbrella check to 6:30", &["change_rule"], "06:30"),
+    ("Pause the news digest", &["change_rule"], "false"),
+    (
+        "Turn the goodnight message back on",
+        &["change_rule"],
+        "true",
+    ),
+    ("Only on weekdays", &["change_rule"], "weekdays"),
+    (
+        "Change the goodnight text to 'Sleep well Mom'",
+        &["change_rule"],
+        "sleep well mom",
+    ),
+    ("Delete the price watch", &["delete_rule"], ""),
     ("Find my screenshots", &["find_files"], ""),
     (
         "Read the file report.txt in Downloads",

@@ -7,7 +7,9 @@ import uniffi.nova_ffi.AppSearchItem
 import uniffi.nova_ffi.Core
 import uniffi.nova_ffi.Decision
 import uniffi.nova_ffi.NoticeItem
+import uniffi.nova_ffi.RuleChangeResult
 import uniffi.nova_ffi.RuleCheck
+import uniffi.nova_ffi.RuleMatchResult
 import uniffi.nova_ffi.TaskRecord
 import uniffi.nova_ffi.TapRisk
 import uniffi.nova_ffi.TurnContext
@@ -78,6 +80,9 @@ object CoreHolder {
     /** A fired rule's tool call: its own saved action and reads run, everything else is refused (`nova-policy`). */
     fun decideRuleStep(toolKey: String, savedActionKey: String?): Decision = core.decideRuleStep(toolKey, savedActionKey)
 
+    /** A scheduled "Do a task" rule's tool call: rule-making tools are refused, everything else runs (`nova-policy`). */
+    fun decideTaskRuleStep(toolKey: String): Decision = core.decideTaskRuleStep(toolKey)
+
     fun decideAskMeTap(toolKey: String, savedActionKey: String): Decision = core.decideAskMeTap(toolKey, savedActionKey)
 
     fun ruleFromArgs(args: Map<String, String>): RuleCheck = core.ruleFromArgs(args)
@@ -87,6 +92,16 @@ object CoreHolder {
     fun ruleInWindow(from: String, to: String, hhmm: String): Boolean = core.ruleInWindow(from, to, hhmm)
 
     fun ruleActionKey(record: TaskRecord): String? = core.ruleActionKey(record)
+
+    fun findRule(records: List<TaskRecord>, query: String): RuleMatchResult = core.findRule(records, query)
+
+    fun changeRule(existing: TaskRecord, args: Map<String, String>): RuleChangeResult = core.changeRule(existing, args)
+
+    fun ruleLabel(record: TaskRecord): String = core.ruleLabel(record)
+
+    fun formatRuleLine(record: TaskRecord, nextRun: String): String = core.formatRuleLine(record, nextRun)
+
+    fun deleteRuleDesc(record: TaskRecord): String = core.deleteRuleDesc(record)
 
     fun tapRisk(label: String): TapRisk = core.tapRisk(label)
 

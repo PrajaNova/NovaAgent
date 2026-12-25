@@ -71,6 +71,18 @@ const KEYWORDS: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "list_rules",
+        &["rules", "scheduled", "routines", "list", "show", "saved"],
+    ),
+    (
+        "change_rule",
+        &["rules", "scheduled", "pause", "resume", "move", "change"],
+    ),
+    (
+        "delete_rule",
+        &["rules", "scheduled", "delete", "remove", "cancel", "stop"],
+    ),
+    (
         "files",
         &[
             "file",
@@ -1968,6 +1980,22 @@ mod tests {
                 names.contains(&"schedule_task") || names.contains(&"schedule"),
                 "{q:?}: {names:?}"
             );
+        }
+    }
+
+    #[test]
+    fn rule_management_requests_find_new_tools() {
+        let specs = model_specs();
+        let skills = shipped_skills();
+        for (q, want) in [
+            ("what rules do I have", "list_rules"),
+            ("pause the news digest rule", "change_rule"),
+            ("move my scheduled rule to 6:30", "change_rule"),
+            ("delete the scheduled price watch rule", "delete_rule"),
+        ] {
+            let res = search(q, &specs, &skills, &[]);
+            let names: Vec<&str> = res.hits.iter().map(|h| h.name.as_str()).collect();
+            assert!(names.contains(&want), "{q:?}: want {want}, got {names:?}");
         }
     }
 }

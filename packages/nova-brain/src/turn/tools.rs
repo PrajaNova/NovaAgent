@@ -609,12 +609,23 @@ fn put_recalled_first(ctx: &TurnCtx<'_>, res: &mut search_tools::SearchResult) {
     let Some(name) = ctx.recall_tool else {
         return;
     };
-    if res
+    if let Some(pos) = res
         .hits
         .iter()
-        .any(|h| !h.is_skill && h.tools.iter().any(|t| t == name))
+        .position(|h| !h.is_skill && h.tools.iter().any(|t| t == name))
     {
-        return;
+        if pos == 0 {
+            return;
+        }
+        res.hits.remove(pos);
+        let prefixes = [format!("Call {name}("), format!("Call {name}:")];
+        res.text = res
+            .text
+            .lines()
+            .map(|l| l.strip_prefix("Best match: ").unwrap_or(l))
+            .filter(|l| !prefixes.iter().any(|p| l.starts_with(p.as_str())))
+            .collect::<Vec<_>>()
+            .join("\n");
     }
     let Some(spec) = ctx.config.specs.iter().find(|s| s.name == name) else {
         return;

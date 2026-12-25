@@ -146,6 +146,28 @@ class ScheduledTaskTest {
         assertEquals(false, seen?.isError)
     }
 
+    @Test fun ruleMakingToolsAreRefusedInsideTaskRule() = runBlocking {
+        for (tool in listOf("schedule_task", "change_rule", "delete_rule")) {
+            val tools = FakeTools()
+            var seen: ToolResult? = null
+            runTask(
+                brain = PhoneTurns { _, _, _ ->
+                    flow {
+                        val reply = CompletableDeferred<ToolResult>()
+                        emit(TurnEvent.ToolRequest(0, ToolCall(tool, emptyMap()), reply))
+                        seen = reply.await()
+                        emit(TurnEvent.Done)
+                    }
+                },
+                tools = tools,
+                request = "make a rule",
+                now = wed,
+            )
+            assertTrue("$tool must not run", tools.ran.isEmpty())
+            assertEquals(tool, ToolResult(TaskWorker.RULE_NOT_ALLOWED, isError = true), seen)
+        }
+    }
+
     @Test fun webSearchQueryIsReplacedWithRuleRequest() = runBlocking {
         val tools = FakeTools()
         var seen: ToolResult? = null
