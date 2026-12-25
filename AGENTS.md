@@ -38,7 +38,7 @@ Run Rust and `pnpm` commands from the repo root, which is the Cargo workspace ro
 | Android unit tests | `cd apps/flutter/nova_app/android && ./gradlew :app:testDebugUnitTest` |
 | One Android test class | `./gradlew :app:testDebugUnitTest --tests 'com.prajanova.agent.app.WakeRouterTest'` |
 | Android Rust libraries (arm64) | `scripts/build-core-android.sh` (cargo-ndk into `apps/flutter/nova_app/android/app/src/main/jniLibs`) |
-| Mac app | `scripts/build-mac-app.sh` (`flutter build macos` in `apps/flutter/nova_app`), then `open apps/flutter/nova_app/build/macos/Build/Products/Release/nova_app.app` |
+| Mac app | `scripts/build-mac-app.sh` (`flutter build macos` in `apps/flutter/nova_app`), then `open apps/flutter/nova_app/build/macos/Build/Products/Release/NovaAgent.app` |
 | iOS app (compile check) | `cd apps/flutter/nova_app && flutter build ios --simulator` (or `--no-codesign` for a device build) |
 | Apple Rust core alone | `scripts/build-core-flutter-apple.sh [macos\|ios\|ios-sim\|all]` (Xcode's "Build Rust core" phase runs it on every build) |
 | End-to-end tests (Appium) | `cd e2e && npm run test:android`. One spec: `npm run test:android -- --spec specs/android/smoke.spec.ts`. Setup is in `e2e/README.md` |

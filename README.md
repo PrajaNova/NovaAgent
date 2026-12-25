@@ -124,7 +124,7 @@ The same Flutter app runs on macOS (and iOS): its Swift host in `apps/flutter/no
 
 ```sh
 ./scripts/build-mac-app.sh            # flutter build macos; Xcode builds the Rust core first
-open apps/flutter/nova_app/build/macos/Build/Products/Release/nova_app.app
+open apps/flutter/nova_app/build/macos/Build/Products/Release/NovaAgent.app
 cd apps/flutter/nova_app && flutter build ios --simulator   # iOS compile check
 ```
 
