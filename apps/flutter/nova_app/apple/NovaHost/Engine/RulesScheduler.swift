@@ -129,6 +129,18 @@ final class RulesScheduler {
         arm(task: task)
     }
 
+    func scheduleUpdated(_ task: TaskRecord, resetBaseline: Bool) {
+        if resetBaseline {
+            setBaseline(task.id, atMs: nowMs())
+        }
+        arm(task: task)
+    }
+
+    func scheduleDeleted(_ id: Int64) {
+        removeBaseline(id)
+        disarm(id: id)
+    }
+
     // MARK: - Scheduling
 
     func armAll() {
@@ -238,7 +250,9 @@ final class RulesScheduler {
             skills: engine.chat.skills,
             braveToken: { Keychain.get(Keychain.braveTokenKey) ?? "" },
             onDataChanged: { kind in Task { @MainActor in engineRef.dataChanged(kind) } },
-            onTaskScheduled: { saved in Task { @MainActor in engineRef.rules.scheduleCreated(saved) } }
+            onTaskScheduled: { saved in Task { @MainActor in engineRef.rules.scheduleCreated(saved) } },
+            onTaskUpdated: { saved, resetBaseline in Task { @MainActor in engineRef.rules.scheduleUpdated(saved, resetBaseline: resetBaseline) } },
+            onTaskDeleted: { id in Task { @MainActor in engineRef.rules.scheduleDeleted(id) } }
         )
 
         let state = RuleRunState()
@@ -537,7 +551,7 @@ final class RulesScheduler {
     }
 
     /// Parses `"daily"`, `"weekdays"`, `"weekends"`, or comma-separated day names into Calendar weekday ints (1=Sun..7=Sat).
-    static func parseDays(_ days: String) -> Set<Int> {
+    nonisolated static func parseDays(_ days: String) -> Set<Int> {
         switch days.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "daily": return [1, 2, 3, 4, 5, 6, 7]
         case "weekdays": return [2, 3, 4, 5, 6]
@@ -560,7 +574,7 @@ final class RulesScheduler {
         }
     }
 
-    static func nextRun(for task: TaskRecord, after now: Date, calendar cal: Calendar = .current) -> Date? {
+    nonisolated static func nextRun(for task: TaskRecord, after now: Date, calendar cal: Calendar = .current) -> Date? {
         guard let (hour, minute) = parseHHMM(task.time) else { return nil }
         let selected = parseDays(task.days)
         guard !selected.isEmpty else { return nil }
@@ -590,7 +604,7 @@ final class RulesScheduler {
         return nil
     }
 
-    private static func dateOn(day: Date, hour: Int, minute: Int, calendar cal: Calendar) -> Date? {
+    private nonisolated static func dateOn(day: Date, hour: Int, minute: Int, calendar cal: Calendar) -> Date? {
         var comps = cal.dateComponents([.year, .month, .day], from: day)
         comps.hour = hour
         comps.minute = minute
@@ -598,7 +612,7 @@ final class RulesScheduler {
         return cal.date(from: comps)
     }
 
-    private static func parseHHMM(_ text: String) -> (Int, Int)? {
+    private nonisolated static func parseHHMM(_ text: String) -> (Int, Int)? {
         let parts = text.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: ":")
         guard parts.count == 2,
               let h = Int(parts[0]), let m = Int(parts[1]),
@@ -669,10 +683,11 @@ final class RulesScheduler {
     }
 }
 
-/// Thin wrapper around `MacHost` for unattended rule runs: no confirmation cards (`requireConfirm: false`), and
-/// `web_search` stays locked to the rule's own request text (AGENTS.md, Android `TaskWorker.kt`).
+/// Thin wrapper around `MacHost` for unattended rule runs: no confirmation cards (`requireConfirm: false`),
+/// rule-making tools are refused (`nova-policy`), and `web_search` stays locked to the rule's own request text.
 private final class RuleMacHost: PhoneHost, @unchecked Sendable {
     private let inner: MacHost
+    private let core: Core
     private let request: String
 
     init(
@@ -682,6 +697,7 @@ private final class RuleMacHost: PhoneHost, @unchecked Sendable {
         modelId: String,
         isCancelled: @escaping @Sendable () -> Bool
     ) {
+        self.core = env.core
         self.request = request
         self.inner = MacHost(
             env: env,
@@ -701,6 +717,14 @@ private final class RuleMacHost: PhoneHost, @unchecked Sendable {
         inner.knownContext(input: input, history: history, maxFactsChars: maxFactsChars)
     }
     func runStep(turnId: Int64, call: ToolCall, requireConfirm: Bool) -> ToolResult {
+        if core.decideTaskRuleStep(toolKey: core.policyKey(tool: call.tool, action: call.args["action"])) != .run {
+            return ToolResult(
+                text: "Not allowed in a scheduled rule.",
+                isError: true,
+                outcome: .completed,
+                description: call.tool
+            )
+        }
         let locked = call.tool == "web_search"
             ? ToolCall(tool: call.tool, args: ["query": request])
             : call

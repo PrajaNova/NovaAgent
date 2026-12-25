@@ -500,6 +500,10 @@ impl Core {
         nova_policy::decide_rule_step(&tool_key, saved_action_key.as_deref()).into()
     }
 
+    pub fn decide_task_rule_step(&self, tool_key: String) -> Decision {
+        nova_policy::decide_task_rule_step(&tool_key).into()
+    }
+
     pub fn decide_ask_me_tap(&self, tool_key: String, saved_action_key: String) -> Decision {
         nova_policy::decide_ask_me_tap(&tool_key, &saved_action_key).into()
     }
@@ -528,6 +532,75 @@ impl Core {
 
     pub fn rule_action_key(&self, record: TaskRecord) -> Option<String> {
         nova_brain::rules::saved_action_key(&record_to_draft(&record))
+    }
+
+    pub fn find_rule(&self, records: Vec<TaskRecord>, query: String) -> RuleMatchResult {
+        let entries: Vec<nova_brain::rules::RuleEntry> = records
+            .iter()
+            .map(|r| nova_brain::rules::RuleEntry {
+                name: r.name.clone(),
+                draft: record_to_draft(r),
+            })
+            .collect();
+        match nova_brain::rules::find_rule(&entries, &query) {
+            Ok(idx) => RuleMatchResult {
+                record: Some(records[idx].clone()),
+                error: None,
+            },
+            Err(e) => RuleMatchResult {
+                record: None,
+                error: Some(e),
+            },
+        }
+    }
+
+    pub fn change_rule(
+        &self,
+        existing: TaskRecord,
+        args: HashMap<String, String>,
+    ) -> RuleChangeResult {
+        match nova_brain::rules::change_rule(
+            &existing.name,
+            &record_to_draft(&existing),
+            existing.enabled,
+            &args.into_iter().collect(),
+        ) {
+            Ok(c) => {
+                let mut record = draft_to_record(c.draft);
+                record.id = existing.id;
+                record.name = existing.name;
+                record.enabled = c.enabled;
+                record.last_run_ms = existing.last_run_ms;
+                record.last_result = existing.last_result;
+                RuleChangeResult {
+                    record: Some(record),
+                    description: Some(c.description),
+                    error: None,
+                }
+            }
+            Err(e) => RuleChangeResult {
+                record: None,
+                description: None,
+                error: Some(e),
+            },
+        }
+    }
+
+    pub fn rule_label(&self, record: TaskRecord) -> String {
+        nova_brain::rules::rule_label(&record.name, &record_to_draft(&record))
+    }
+
+    pub fn format_rule_line(&self, record: TaskRecord, next_run: String) -> String {
+        nova_brain::rules::format_rule_line(
+            &record.name,
+            &record_to_draft(&record),
+            record.enabled,
+            &next_run,
+        )
+    }
+
+    pub fn delete_rule_desc(&self, record: TaskRecord) -> String {
+        nova_brain::rules::delete_rule_desc(&record.name, &record_to_draft(&record))
     }
 
     /// True when ✓✓ "always allow" may be offered for this (pending card's) tool call.
@@ -2013,6 +2086,19 @@ pub struct RunRecord {
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct RuleCheck {
     pub record: Option<TaskRecord>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct RuleMatchResult {
+    pub record: Option<TaskRecord>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct RuleChangeResult {
+    pub record: Option<TaskRecord>,
+    pub description: Option<String>,
     pub error: Option<String>,
 }
 

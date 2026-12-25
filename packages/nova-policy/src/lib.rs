@@ -76,6 +76,7 @@ pub const TOOL_TABLE: &[(&str, ToolClass)] = &[
     ("search_tools", ToolClass::ReadOnly),
     ("get_time", ToolClass::ReadOnly),
     ("device_info", ToolClass::ReadOnly),
+    ("list_rules", ToolClass::ReadOnly),
     // ReadsUserData
     ("find_files", ToolClass::ReadsUserData),
     ("read_file", ToolClass::ReadsUserData),
@@ -106,6 +107,8 @@ pub const TOOL_TABLE: &[(&str, ToolClass)] = &[
     ("delete_files", ToolClass::Outward),
     ("forget", ToolClass::Outward),
     ("schedule_task", ToolClass::Outward),
+    ("change_rule", ToolClass::Outward),
+    ("delete_rule", ToolClass::Outward),
     ("screen_confirm", ToolClass::Outward),
     ("whatsapp", ToolClass::Outward),
     ("whatsapp.send", ToolClass::Outward),
@@ -207,6 +210,22 @@ pub fn decide_rule_step(tool_key: &str, saved_action_key: Option<&str>) -> Decis
     match classify_tool(tool_key) {
         Some(ToolClass::ReadOnly | ToolClass::ReadsUserData | ToolClass::Web) => Decision::Run,
         _ => Decision::Refuse,
+    }
+}
+
+/// Rule-making tools refused inside a scheduled "Do a task" rule (`action = agent`).
+pub const TASK_RULE_BLOCKED: &[&str] = &["schedule_task", "change_rule", "delete_rule"];
+
+/// Decides a tool call inside a scheduled "Do a task" rule (`action = agent`, nobody watching).
+///
+/// Owner decision 2026-12-25: a scheduled task rule must never create, change or delete rules by
+/// itself. Tools in `TASK_RULE_BLOCKED` are refused; every other tool keeps running with no check,
+/// as before.
+pub fn decide_task_rule_step(tool: &str) -> Decision {
+    if TASK_RULE_BLOCKED.contains(&tool) {
+        Decision::Refuse
+    } else {
+        Decision::Run
     }
 }
 
@@ -404,6 +423,8 @@ mod tests {
             "delete_files",
             "forget",
             "schedule_task",
+            "change_rule",
+            "delete_rule",
             "screen_confirm",
             "whatsapp",
             "youtube",
@@ -819,11 +840,24 @@ mod tests {
             "phone_call",
             "whatsapp.send",
             "schedule",
+            "change_rule",
+            "delete_rule",
         ] {
             assert_eq!(decide_rule_step(tool, None), Decision::Refuse, "{tool}");
         }
         assert_eq!(decide_rule_step("set_alarm", None), Decision::Refuse);
         assert_eq!(decide_rule_step("no_such_tool", None), Decision::Refuse);
+    }
+
+    #[test]
+    fn list_rules_is_readonly_and_allowed_in_rules() {
+        assert_eq!(classify_tool("list_rules"), Some(ToolClass::ReadOnly));
+        assert!(!taints_turn("list_rules"));
+        assert_eq!(decide_rule_step("list_rules", None), Decision::Run);
+        assert_eq!(
+            decide("list_rules", ctx(true, false, TurnSource::Brain)),
+            Decision::Run
+        );
     }
 
     #[test]
@@ -848,6 +882,25 @@ mod tests {
             for saved in [None, Some("whatsapp.send"), Some("notifications.reply")] {
                 assert_ne!(decide_rule_step(tool, saved), Decision::AskFirst, "{tool}");
             }
+        }
+    }
+
+    #[test]
+    fn task_rule_step_blocks_only_rule_making_tools() {
+        for tool in TASK_RULE_BLOCKED {
+            assert_eq!(decide_task_rule_step(tool), Decision::Refuse, "{tool}");
+        }
+        for tool in [
+            "list_rules",
+            "web_search",
+            "fetch_page",
+            "list_notes",
+            "read_file",
+            "get_time",
+            "set_alarm",
+            "no_such_tool",
+        ] {
+            assert_eq!(decide_task_rule_step(tool), Decision::Run, "{tool}");
         }
     }
 

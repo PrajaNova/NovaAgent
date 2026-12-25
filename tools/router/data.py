@@ -26,13 +26,16 @@ lora_gen.PEOPLE = [p for p in lora_gen.PEOPLE if p not in HELD_OUT_NAMES]
 
 LABELS = sorted([
     "calendar",
+    "change_rule",
     "clock",
+    "delete_rule",
     "device_info",
     "display_sound",
     "files",
     "flashlight",
     "forget",
     "get_time",
+    "list_rules",
     "maps",
     "media",
     "message",
@@ -603,6 +606,75 @@ def ex_schedule_task(r):
     ])
 
 
+RULE_NAMES = [
+    "morning brief", "evening summary", "weather alert", "water plants",
+    "stock tracker", "bus check", "daily quote", "stretch reminder",
+    "sleep reply", "night auto reply", "birthday ping", "meal plan",
+    "commute report", "flight tracker", "medicine ping", "journal prompt",
+    "lunch check", "reading list", "standup notes", "work summary",
+]
+
+
+def ex_list_rules(r):
+    return r.choice([
+        "list my scheduled rules",
+        "show my rules",
+        "what scheduled rules are saved",
+        "show all active rules",
+        "which routines are scheduled",
+        "list my automated routines",
+        "see my saved rules",
+        "show me my scheduled tasks",
+        "what routines do I have set up",
+        "show which rules are paused",
+        "display my saved schedules",
+        "which rules are turned on right now",
+    ])
+
+
+def ex_change_rule(r):
+    name = r.choice(RULE_NAMES)
+    t = r.choice(["6:15", "6:45", "7:30", "8:15", "9:00", "18:30", "20:00", "21:30", "22:30"])
+    day = r.choice(["weekdays", "weekends", "daily", "Mondays", "Fridays"])
+    who = r.choice(PEOPLE[:20])
+    msg = r.choice(["Sweet dreams", "Heading home now", "I am asleep", "Talk tomorrow", "On my way"])
+    return r.choice([
+        f"pause my {name} rule",
+        f"pause the {name}",
+        f"resume my {name} rule",
+        f"turn the {name} back on",
+        f"enable my {name} rule",
+        f"disable the {name} routine",
+        f"move my {name} to {t}",
+        f"change the {name} time to {t}",
+        f"shift the {name} rule to {t}",
+        f"update the {name} to run on {day}",
+        f"make the {name} run only on {day}",
+        f"change my {name} to {day} only",
+        f"only on {day}",
+        f"change the {name} text to '{msg}'",
+        f"update the {name} message to '{msg}'",
+        f"send the {name} to {who} instead",
+        f"edit the {name} rule to ask me first",
+        f"switch the {name} off for now",
+    ])
+
+
+def ex_delete_rule(r):
+    name = r.choice(RULE_NAMES)
+    return r.choice([
+        f"delete my {name} rule",
+        f"delete the {name}",
+        f"remove my {name} rule",
+        f"remove the {name} routine",
+        f"cancel the {name} scheduled rule",
+        f"get rid of the {name} rule",
+        f"delete the scheduled {name}",
+        f"drop my {name} automation",
+        f"erase the {name} rule",
+    ])
+
+
 def ex_youtube(r):
     q = r.choice(YT_QUERIES)
     return r.choice([
@@ -626,13 +698,16 @@ def ex_get_time(r):
 
 GENERATORS = {
     "calendar": ex_calendar,
+    "change_rule": ex_change_rule,
     "clock": ex_clock,
+    "delete_rule": ex_delete_rule,
     "device_info": ex_device_info,
     "display_sound": ex_display_sound,
     "files": ex_files,
     "flashlight": ex_flashlight,
     "forget": ex_forget,
     "get_time": ex_get_time,
+    "list_rules": ex_list_rules,
     "maps": ex_maps,
     "media": ex_media,
     "message": ex_message,

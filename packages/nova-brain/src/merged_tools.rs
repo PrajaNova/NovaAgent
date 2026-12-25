@@ -1015,6 +1015,6 @@ mod tests {
         });
         let model = model_specs(&host);
         assert!(model.iter().any(|s| s.name == "mcp_weather"));
-        assert_eq!(model.len(), 28);
+        assert_eq!(model.len(), 31);
     }
 }

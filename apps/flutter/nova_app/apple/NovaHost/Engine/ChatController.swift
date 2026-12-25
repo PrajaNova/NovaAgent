@@ -437,7 +437,9 @@ final class ChatController {
             skills: skills,
             braveToken: { Keychain.get(Keychain.braveTokenKey) ?? "" },
             onDataChanged: { kind in Task { @MainActor in engineRef.dataChanged(kind) } },
-            onTaskScheduled: { task in Task { @MainActor in engineRef.armTimer(for: task) } }
+            onTaskScheduled: { task in Task { @MainActor in engineRef.armTimer(for: task) } },
+            onTaskUpdated: { task, resetBaseline in Task { @MainActor in engineRef.rules.scheduleUpdated(task, resetBaseline: resetBaseline) } },
+            onTaskDeleted: { id in Task { @MainActor in engineRef.rules.scheduleDeleted(id) } }
         )
 
         let host = MacHost(
@@ -713,7 +715,7 @@ final class ChatController {
         ]
     }
 
-    private static let targetKeys = ["who", "to", "contact", "name", "app", "button", "number", "destination", "setting", "title", "path", "query"]
+    private static let targetKeys = ["who", "to", "contact", "name", "rule", "app", "button", "number", "destination", "setting", "title", "path", "query"]
 
     /// Android `HostCodec.confirmLabel`: the verb, target and danger of the action a confirm card approves.
     static func confirmLabel(_ call: ToolCall) -> (verb: String, target: String?, danger: Bool) {
@@ -728,6 +730,7 @@ final class ChatController {
         else if call.tool == "phone_call" { verb = "Call" }
         else if call.tool == "toggle" { verb = "Switch" }
         else if call.tool == "schedule_task" { verb = "Save rule" }
+        else if call.tool == "change_rule" { verb = "Change rule" }
         else if call.tool == "youtube" { verb = "Play" }
         else if call.tool == "message" || call.tool == "send_email" || call.tool == "notifications"
             || key.hasPrefix("whatsapp") || key == "notifications.reply" { verb = "Send" }

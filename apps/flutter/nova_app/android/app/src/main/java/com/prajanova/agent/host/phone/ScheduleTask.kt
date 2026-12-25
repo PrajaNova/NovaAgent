@@ -9,6 +9,9 @@ import com.prajanova.agent.core.ToolCall
 import com.prajanova.agent.core.ScheduledTask
 import com.prajanova.agent.host.apptools.notifications.NOTIFICATION_ACCESS_PERMISSION
 import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import kotlinx.coroutines.flow.first
 
 /** Repeats a request at a set time; see [com.prajanova.agent.platform.schedule.TaskWorker] for what a run may do. */
 object ScheduleTask : AgentTool {
@@ -61,6 +64,78 @@ object ScheduleTask : AgentTool {
         return PreparedStep.Ready(ToolTexts.scheduleDesc(task)) {
             tasks.add(task)
             ToolTexts.scheduled(task)
+        }
+    }
+}
+
+private val RULE_NEXT_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("EEE HH:mm", Locale.ENGLISH)
+private val RULE_TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.ENGLISH)
+
+private fun formatNextRun(next: LocalDateTime, now: LocalDateTime): String = when (next.toLocalDate()) {
+    now.toLocalDate() -> "today ${next.format(RULE_TIME_FMT)}"
+    now.toLocalDate().plusDays(1) -> "tomorrow ${next.format(RULE_TIME_FMT)}"
+    else -> next.format(RULE_NEXT_FMT)
+}
+
+/** Lists saved scheduled rules with when they run, status, and next run time. */
+object ListRules : AgentTool {
+    override val spec = CoreHolder.spec("list_rules")
+
+    override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
+        val tasks = env.tasks ?: return PreparedStep.Unavailable(ToolTexts.FAILED)
+        return PreparedStep.Ready("List saved rules") {
+            val list = tasks.tasks.first()
+            if (list.isEmpty()) return@Ready "You don't have any saved rules yet."
+            list.joinToString("\n") { t ->
+                val next = if (t.enabled && t.isTimed && t.time.isNotEmpty()) {
+                    runCatching { formatNextRun(t.nextRun(now), now) }.getOrDefault("")
+                } else {
+                    ""
+                }
+                CoreHolder.formatRuleLine(t.toRecord(), next)
+            }
+        }
+    }
+}
+
+/** Updates, pauses, or resumes one existing scheduled rule after asking the user. */
+object ChangeRule : AgentTool {
+    override val spec = CoreHolder.spec("change_rule")
+
+    override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
+        val tasks = env.tasks ?: return PreparedStep.Unavailable(ToolTexts.FAILED)
+        val records = tasks.tasks.first().map(ScheduledTask::toRecord)
+        val found = CoreHolder.findRule(records, call.args["rule"].orEmpty())
+        val existing = found.record ?: return PreparedStep.Unavailable(found.error ?: ToolTexts.FAILED)
+        val changed = CoreHolder.changeRule(existing, call.args)
+        val nextRecord = changed.record ?: return PreparedStep.Unavailable(changed.error ?: ToolTexts.FAILED)
+        val nextTask = ScheduledTask.from(nextRecord)
+        if (nextTask.enabled) {
+            ScheduleTask.missingAccess(nextTask, notices = env.notices.enabled(), screen = env.screen.enabled())?.let { return it }
+        }
+        val desc = changed.description ?: nextTask.describe
+        val onlyEnabled = nextRecord == existing.copy(enabled = nextRecord.enabled)
+        return PreparedStep.Ready(desc) {
+            if (onlyEnabled) tasks.setEnabled(nextTask.id, nextTask.enabled) else tasks.update(nextTask)
+            "Updated: $desc"
+        }
+    }
+}
+
+/** Deletes one existing scheduled rule and its run history after asking the user. */
+object DeleteRule : AgentTool {
+    override val spec = CoreHolder.spec("delete_rule")
+
+    override suspend fun prepare(call: ToolCall, env: ToolEnv, now: LocalDateTime): PreparedStep {
+        val tasks = env.tasks ?: return PreparedStep.Unavailable(ToolTexts.FAILED)
+        val records = tasks.tasks.first().map(ScheduledTask::toRecord)
+        val found = CoreHolder.findRule(records, call.args["rule"].orEmpty())
+        val matched = found.record ?: return PreparedStep.Unavailable(found.error ?: ToolTexts.FAILED)
+        val desc = CoreHolder.deleteRuleDesc(matched)
+        val label = CoreHolder.ruleLabel(matched)
+        return PreparedStep.Ready(desc) {
+            tasks.delete(matched.id)
+            "Deleted $label."
         }
     }
 }

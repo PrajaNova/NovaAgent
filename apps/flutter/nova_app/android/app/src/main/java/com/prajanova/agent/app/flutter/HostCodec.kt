@@ -200,6 +200,7 @@ internal object HostCodec {
             call.tool == "phone_call" -> "Call"
             call.tool == "toggle" -> "Switch"
             call.tool == "schedule_task" -> "Save rule"
+            call.tool == "change_rule" -> "Change rule"
             call.tool == "youtube" -> "Play"
             call.tool == "message" || call.tool == "send_email" || call.tool == "notifications" ||
                 key.startsWith("whatsapp") || key == "notifications.reply" -> "Send"
@@ -209,7 +210,7 @@ internal object HostCodec {
         return ConfirmLabel(verb, target, danger)
     }
 
-    private val TARGET_KEYS = listOf("who", "to", "contact", "name", "app", "button", "number", "destination", "setting", "title", "path", "query")
+    private val TARGET_KEYS = listOf("who", "to", "contact", "name", "rule", "app", "button", "number", "destination", "setting", "title", "path", "query")
 
     /** `snippet` only on search results that matched a message. */
     fun chatEntry(c: ChatEntity): HostMap = buildMap {

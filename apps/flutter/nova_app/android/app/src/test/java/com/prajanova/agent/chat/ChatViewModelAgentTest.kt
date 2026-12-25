@@ -490,7 +490,7 @@ class ChatViewModelAgentTest {
         assertNull(vm.state.value.actionableTurnId)
     }
 
-    @Test fun whatsappSendRunsWithoutConfirmCard() = runTest(dispatcher) {
+    @Test fun whatsappSendAsksFirst() = runTest(dispatcher) {
         val script = engine.script("whatsapp test friend hi")
         val vm = vm()
         val turn = send(vm, "whatsapp test friend hi")
@@ -502,8 +502,18 @@ class ChatViewModelAgentTest {
         val reply = CompletableDeferred<ToolResult>()
         script.send(TurnEvent.ToolRequest(turn, call, reply)); runCurrent()
 
-        assertEquals(listOf("Sent to Test Friend: \"hi\"."), executor.ran)
-        assertEquals(ToolResult("Sent to Test Friend: \"hi\".", isError = false), reply.await())
+        val stream = vm.cardOf(turn) as AgentCard.Stream
+        assertTrue(stream.toolCard is AgentCard.Confirm)
+        assertEquals(turn, vm.state.value.actionableTurnId)
+        assertTrue(vm.state.value.toolCardPending)
+        assertTrue(executor.ran.isEmpty())
+        assertFalse(reply.isCompleted)
+
+        cancelTool(vm, turn); runCurrent()
+        assertTrue(executor.ran.isEmpty())
+        assertEquals(ToolResult("User cancelled", isError = true), reply.await())
+        val after = vm.cardOf(turn) as AgentCard.Stream
+        assertNull(after.toolCard)
         assertFalse(vm.state.value.toolCardPending)
         assertNull(vm.state.value.actionableTurnId)
     }

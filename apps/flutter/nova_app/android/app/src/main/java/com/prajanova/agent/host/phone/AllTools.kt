@@ -10,7 +10,7 @@ import com.prajanova.agent.host.apptools.youtube.YouTubeTool
  */
 val ALL_TOOLS: List<AgentTool> = listOf(
     OpenApp, UseApp, Call, Message, SendEmail, SetAlarm, SetTimer, AddEvent, ReadCalendar, WebSearch, Navigate, OpenLink, Media, OpenSettings,
-    Flashlight, DisplaySound, Note, ListNotes, DeleteNote, Forget, Remind, ScheduleTask, FindFilesTool, DeleteFilesTool, CreateFile, OpenFile, ReadFileTool, DeviceInfoTool, ToggleTool,
+    Flashlight, DisplaySound, Note, ListNotes, DeleteNote, Forget, Remind, ScheduleTask, ListRules, ChangeRule, DeleteRule, FindFilesTool, DeleteFilesTool, CreateFile, OpenFile, ReadFileTool, DeviceInfoTool, ToggleTool,
     NotificationsTool, CompareRoutes, FetchPage, ReadScreen, ScreenConfirm, YouTubeTool, WhatsAppTool,
     SearchTools, GetTime, SkillRead,
 )

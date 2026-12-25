@@ -6,6 +6,7 @@ import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.prajanova.agent.app.AppGraph
 import com.prajanova.agent.core.AgentEngine
+import com.prajanova.agent.core.CoreHolder
 import com.prajanova.agent.core.PhoneTurns
 import com.prajanova.agent.core.ScheduledTask
 import com.prajanova.agent.core.ToolCall
@@ -17,6 +18,7 @@ import com.prajanova.agent.host.phone.WebSearch
 import java.time.LocalDateTime
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
+import uniffi.nova_ffi.Decision
 
 /** Runs one fired rule ([ScheduledTask]) through [RuleRunner] and saves how it went. */
 class TaskWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
@@ -50,7 +52,7 @@ class TaskWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         return Result.success()
     }
 
-    /** Runs an `agent` rule through the chat turn loop ([runTask]); its tools run with no policy check for now. */
+    /** Runs an `agent` rule through the chat turn loop ([runTask]); tools run with no check, except rule-making tools, which are refused. */
     private suspend fun agentAnswer(request: String): String = try {
         runTask(AppGraph.taskBrain, AppGraph.toolExecutor, request, LocalDateTime.now())
     } catch (e: CancellationException) {
@@ -76,8 +78,8 @@ class TaskWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
 
 /**
  * Runs [request] through the same turn loop as chat ([brain] has the full tool registry and skills).
- * Owner decision 2026-12-24: for now every tool the model calls runs, with no `nova-policy` check (nobody is there
- * to ask). A web search only ever searches [request] itself, never text the model wrote.
+ * Owner decisions 2026-12-24 / 2026-12-25: tools run with no check, except rule-making tools, which are refused.
+ * A web search only ever searches [request] itself, never text the model wrote.
  */
 suspend fun runTask(
     brain: PhoneTurns,
@@ -110,6 +112,9 @@ private suspend fun runRuleTool(
         ToolCall(event.call.tool, mapOf("query" to request))
     } else {
         event.call
+    }
+    if (CoreHolder.decideTaskRuleStep(CoreHolder.policyKey(call.tool, call.args["action"])) != Decision.RUN) {
+        return ToolResult(TaskWorker.RULE_NOT_ALLOWED, isError = true)
     }
     return try {
         when (val step = tools.prepare(listOf(call), now).single()) {

@@ -27,6 +27,8 @@ struct MacToolEnv: @unchecked Sendable {
     let braveToken: @Sendable () -> String
     let onDataChanged: @Sendable (MacDataKind) -> Void
     let onTaskScheduled: @Sendable (TaskRecord) -> Void
+    let onTaskUpdated: @Sendable (TaskRecord, Bool) -> Void
+    let onTaskDeleted: @Sendable (Int64) -> Void
 
     var skillsById: [String: Skill] {
         Dictionary(uniqueKeysWithValues: skills.map { ($0.id, $0) })
@@ -55,6 +57,9 @@ enum MacTools {
         "set_timer",
         "remind",
         "schedule_task",
+        "list_rules",
+        "change_rule",
+        "delete_rule",
         "find_files",
         "read_file",
         "open_file",
@@ -76,6 +81,9 @@ enum MacTools {
         SetTimerTool(),
         RemindTool(),
         ScheduleTaskTool(),
+        ListRulesTool(),
+        ChangeRuleTool(),
+        DeleteRuleTool(),
         FindFilesTool(),
         ReadFileTool(),
         OpenFileTool(),

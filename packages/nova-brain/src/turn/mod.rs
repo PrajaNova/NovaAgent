@@ -6481,7 +6481,7 @@ mod tests {
         assert!(line.starts_with(expected_prefix), "{line}");
         assert_eq!(
             line,
-            "turn=5 search_tools=\"screen brightness\" tools=search_tools,get_time callable=display_sound rule=best_match ranked=display_sound:6.62,read_screen:2.82,youtube:1.71,files:1.46 ratio=2.35"
+            "turn=5 search_tools=\"screen brightness\" tools=search_tools,get_time callable=display_sound rule=best_match ranked=display_sound:6.89,read_screen:2.98,youtube:1.80,files:1.53 ratio=2.31"
         );
     }
 

@@ -20,8 +20,8 @@
 //! | `screen_confirm`      | `app`, `button`      | Tap Send in WhatsApp         |
 //!
 //! A required target arg that is missing or blank makes the call not savable. Everything else can
-//! never be always-allowed: deletes (`delete_note`, `delete_files`, `forget`), `schedule_task` (a
-//! rule later runs with no checks), action tools with no or an unknown action (`whatsapp`,
+//! never be always-allowed: deletes (`delete_note`, `delete_files`, `forget`, `delete_rule`),
+//! `schedule_task` / `change_rule` (a rule later runs with no checks), action tools with no or an
 //! `notifications`, `youtube`), MCP server tools (they always ask), unknown tools, and tools that never
 //! ask in a clean turn anyway (harmless, read-only, user-data reads, web, and the WhatsApp send/reply
 //! that run without asking for now).
@@ -44,8 +44,15 @@ pub struct AllowEntry {
     pub label: String,
 }
 
-/// Tools that delete or forget: never savable, whatever the target.
-pub const NEVER_ALWAYS_ALLOW: &[&str] = &["delete_note", "delete_files", "forget", "schedule_task"];
+/// Tools that delete, forget or manage rules: never savable, whatever the target.
+pub const NEVER_ALWAYS_ALLOW: &[&str] = &[
+    "delete_note",
+    "delete_files",
+    "forget",
+    "schedule_task",
+    "change_rule",
+    "delete_rule",
+];
 
 /// True for MCP server tools (owner decision 2026-12-19: they always ask first). Their names start
 /// with `mcp_`, `mcp.` or `mcp:`.
@@ -299,6 +306,8 @@ mod tests {
             call("delete_files", &[("query", "x")]),
             call("forget", &[("what", "my address")]),
             call("schedule_task", &[("contact", "Mom")]),
+            call("change_rule", &[("rule", "umbrella")]),
+            call("delete_rule", &[("rule", "price watch")]),
         ] {
             assert!(!can_always_allow(&c), "{}", c.tool);
             assert_eq!(
