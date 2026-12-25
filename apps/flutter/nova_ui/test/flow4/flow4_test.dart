@@ -204,7 +204,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('Set a timer'), findsNothing);
     expect(find.text('Goodnight text to Mom'), findsOneWidget);
-    expect(find.text('Total runs'), findsOneWidget);
+    expect(find.text('Runs'), findsOneWidget);
   });
 
   testWidgets('Activity pages with before', (tester) async {

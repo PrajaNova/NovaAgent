@@ -324,6 +324,9 @@ class FakeHost extends NovaHost {
   /// `contacts.names` throws `needsPermission` until `perm.request contacts`.
   bool contactsNeedPermission = false;
 
+  /// What `rules.exactAlarms` returns.
+  bool exactAlarmsAllowed = true;
+
   /// Replaces the rules (e.g. `[]` for the empty Scheduled screen).
   void setRules(List<JsonMap> rules) {
     _rules = rules;
@@ -942,10 +945,33 @@ class FakeHost extends NovaHost {
         return {'result': 'sent'};
       case 'rules.suggested':
         return [
-          {'title': 'Goodnight message', 'description': 'Example: send the same words to someone every night'},
-          {'title': 'Auto reply at night', 'description': 'Example: answer a contact while you sleep'},
-          {'title': 'News digest', 'description': 'Example: a daily summary on topics you follow', 'request': 'Search the web for the top world news', 'time': '08:00', 'days': 'daily'},
+          {
+            'title': 'Morning briefing',
+            'description': 'Weekdays at 07:00 · your calendar, the weather and news',
+            'request': 'Give me my calendar for today, the weather and the top news',
+            'time': '07:00',
+            'days': 'weekdays',
+          },
+          {
+            'title': 'Evening catch-up',
+            'description': 'Every day at 21:00 · a summary of messages you missed',
+            'request': 'Sum up the messages I missed today',
+            'time': '21:00',
+            'days': 'daily',
+          },
+          {
+            'title': 'Weekly note review',
+            'description': 'Sundays at 18:00 · the notes you saved this week',
+            'request': 'List the notes I saved this week',
+            'time': '18:00',
+            'days': 'sunday',
+          },
         ];
+      case 'rules.exactAlarms':
+        return {'allowed': exactAlarmsAllowed};
+      case 'rules.openExactAlarms':
+        exactAlarmsAllowed = true;
+        return null;
       case 'perm.status':
         return _perm;
       case 'perm.request':

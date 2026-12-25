@@ -5,6 +5,7 @@ import '../../host/models.dart';
 
 /// Monday first, as `DateTime.weekday` 1..7.
 const kDayShort = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const _dayTitle = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 const _dayLong = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
 
 /// The days a `days` string names, as indexes 0 (Mon) .. 6 (Sun).
@@ -74,18 +75,81 @@ String ruleWhen(NovaTask t) {
   return t.mode == 'ask_me' ? '$start · Ask me first' : start;
 }
 
-/// "Last ran today, 07:00", or what the rule does before its first run.
-String ruleLast(NovaTask t, DateTime now) {
-  if (t.lastRunMs > 0) {
-    final at = DateTime.fromMillisecondsSinceEpoch(t.lastRunMs);
-    final failed = t.lastResult.startsWith('failed');
-    return '${failed ? 'Last run failed' : 'Last ran'} ${runDay(at, now, lower: true)}, ${hhmm(at)}';
-  }
-  return switch (t.action) {
-    'send_text' => 'Sends the same words',
-    'write_reply' => 'Writes a short reply from the chat',
-    _ => t.deliver == 'notify' ? 'Sends you a notification' : 'Finds and runs the tools itself',
+/// "Today at 22:00", "Tomorrow at 07:00", "Monday at 07:00" (or weekday + date beyond a week).
+String nextRunTime(NovaTask t, DateTime now) {
+  final ms = t.nextRunMs;
+  if (ms == null || ms <= 0) return '';
+  final at = DateTime.fromMillisecondsSinceEpoch(ms);
+  final d = DateTime(at.year, at.month, at.day).difference(DateTime(now.year, now.month, now.day)).inDays;
+  final day = switch (d) {
+    0 => 'Today',
+    1 => 'Tomorrow',
+    _ when d > 1 && d < 7 => _dayTitle[at.weekday - 1],
+    _ => '${_dayTitle[at.weekday - 1]}, ${at.day} ${_months[at.month - 1]}',
   };
+  return '$day at ${hhmm(at)}';
+}
+
+/// Third line on a list card: "Next: Tomorrow at 07:00", "Waits for Mom's next message", or paused.
+String ruleMeta(NovaTask t, DateTime now) {
+  if (!t.enabled) return 'Paused. Turn it on to run again.';
+  if (!t.isTimed) return t.contact.isEmpty ? 'Waits for the next message' : "Waits for ${t.contact}'s next message";
+  final next = nextRunTime(t, now);
+  return next.isNotEmpty ? 'Next: $next' : '';
+}
+
+/// The "Next run: ..." row on a rule's page.
+String ruleNextText(NovaTask t, DateTime now) {
+  if (!t.enabled) return 'Paused';
+  if (!t.isTimed) {
+    return t.windowFrom.isEmpty ? 'Runs when ${t.contact} messages' : 'Runs when ${t.contact} messages, ${t.windowFrom} to ${t.windowTo}';
+  }
+  final next = nextRunTime(t, now);
+  return next.isNotEmpty ? 'Next run: $next' : 'Next run: ${daysText(t.days)} at ${t.time}';
+}
+
+/// Sorts enabled rules by `nextRunMs`, with message rules (null) after timed ones.
+int compareNextRun(NovaTask a, NovaTask b) {
+  final an = a.nextRunMs;
+  final bn = b.nextRunMs;
+  if (an != null && bn != null) {
+    final c = an.compareTo(bn);
+    if (c != 0) return c;
+  } else if (an != null) {
+    return -1;
+  } else if (bn != null) {
+    return 1;
+  }
+  return a.id.compareTo(b.id);
+}
+
+/// Summary row: "Each time it".
+String ruleEachTime(NovaTask t) => switch (t.action) {
+  'send_text' => 'Sends “${t.text}”',
+  'write_reply' => 'Writes a reply: ${t.note}',
+  _ => t.request,
+};
+
+/// Summary row: "Tells you".
+String ruleTellsYou(NovaTask t) {
+  final base = t.isTimed ? 'Every time' : 'When ${t.contact} messages on WhatsApp';
+  return t.mode == 'ask_me' ? '$base, after your tap' : base;
+}
+
+/// Summary row: "Answer goes to".
+String ruleAnswerTo(NovaTask t) {
+  if (t.action == 'agent') {
+    return t.deliver == 'notify' || t.deliver.isEmpty ? 'Notification' : '${t.deliver} on WhatsApp';
+  }
+  return t.contact.isEmpty ? 'Notification' : '${t.contact} on WhatsApp';
+}
+
+/// Summary row: "On its own it can".
+String ruleCanDo(NovaTask t) {
+  if (!ruleSends(t.action, t.deliver)) return 'Read what it needs. It never sends anything.';
+  if (t.action == 'write_reply') return 'Write and send one reply to ${t.contact}, at most once every 15 minutes.';
+  final target = t.action == 'agent' ? t.deliver : t.contact;
+  return 'Send this one message to $target${t.mode == 'ask_me' ? ', only after you tap Send' : ''}.';
 }
 
 String hhmm(DateTime t) => '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
