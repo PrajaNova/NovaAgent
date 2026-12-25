@@ -49,13 +49,13 @@ fn arg_as_i64(args: &Value, key: &str) -> Option<i64> {
 }
 
 fn check_arg(case_id: &str, tool_name: &str, args: &Value) -> bool {
-    // Merged tools (clock, phone_settings, notes, ...) also need the right action.
+    // Merged tools (clock, notes, ...) also need the right action.
     let action = arg_as_lower(args, "action");
     let is = |a: &str| action.as_deref() == Some(a);
     match case_id {
         "timer" => is("timer") && arg_as_i64(args, "seconds") == Some(120),
         "alarm" => is("alarm") && arg_as_lower(args, "time").is_some_and(|t| t.contains('7')),
-        "flashlight" => is("flashlight_on"),
+        "flashlight" => arg_as_lower(args, "state").as_deref() == Some("on"),
         "remind" => is("reminder") && arg_as_lower(args, "text").is_some_and(|t| t.contains("mom")),
         "volume" => match action.as_deref() {
             Some("volume_down") => true,
@@ -88,7 +88,7 @@ fn check_arg(case_id: &str, tool_name: &str, args: &Value) -> bool {
             _ => false,
         },
         "h_volume" => is("mute"),
-        "h_flashlight" => is("flashlight_off"),
+        "h_flashlight" => arg_as_lower(args, "state").as_deref() == Some("off"),
         "h_open_app" => arg_as_lower(args, "name").is_some_and(|n| n.contains("youtube")),
         "h_phone_call" => arg_as_lower(args, "who").is_some_and(|w| w.contains("mom")),
         "h_message" => arg_as_lower(args, "text").is_some_and(|t| t.contains("hi")),
@@ -104,24 +104,22 @@ fn check_arg(case_id: &str, tool_name: &str, args: &Value) -> bool {
         }
         // Task 7 held-out set 2 cases.
         "h2_bluetooth" => {
-            is("turn_off") && arg_as_lower(args, "setting").is_some_and(|s| s.contains("bluetooth"))
+            arg_as_lower(args, "on").as_deref() == Some("false")
+                && arg_as_lower(args, "setting").is_some_and(|s| s.contains("bluetooth"))
         }
         "h2_music" => is("play"),
         "h2_navigate" => {
             is("show") && arg_as_lower(args, "destination").is_some_and(|d| d.contains("airport"))
         }
         "h2_notifications" => true,
-        "h2_battery" => is("info"),
+        "h2_battery" => tool_name == "device_info",
         // `notes` delete only takes `id: integer` (no text/query param).
         "h2_delete_note" => is("delete") && arg_as_i64(args, "id").is_some(),
         "h2_add_event" => {
             is("add") && arg_as_lower(args, "title").is_some_and(|t| t.contains("sam"))
         }
         "h2_list_notes" => is("list"),
-        // `phone_settings` open_page names the param `page`.
-        "h2_settings" => {
-            is("open_page") && arg_as_lower(args, "page").is_some_and(|p| p.contains("wifi"))
-        }
+        "h2_settings" => arg_as_lower(args, "page").is_some_and(|p| p.contains("wifi")),
         // Real spec for youtube takes `action: search` with `query`, or `action: play` with `index: integer`.
         "h2_youtube" => {
             if tool_name != "youtube" {

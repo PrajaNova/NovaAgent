@@ -1,4 +1,4 @@
-//! The model sees 23 tools. Seven of them take an `action` and stand for older tools
+//! The model sees 27 tools. Six of them take an `action` and stand for older tools
 //! (`clock` alarm is `set_alarm`, and so on). Hosts and `nova-policy` only know the older tools,
 //! so every call is turned back with [`to_exec`] before policy, time parsing or the host see it.
 
@@ -28,15 +28,7 @@ static WORD_DURATION: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// Merged tool names the model sees.
-pub const MERGED_TOOLS: &[&str] = &[
-    "clock",
-    "calendar",
-    "notes",
-    "files",
-    "maps",
-    "web",
-    "phone_settings",
-];
+pub const MERGED_TOOLS: &[&str] = &["clock", "calendar", "notes", "files", "maps", "web"];
 
 /// Host tools the model is never offered: `screen_confirm` is only called by the host's screen
 /// task (`PhoneBrain` asks it to approve a risky tap), never by the model.
@@ -86,7 +78,6 @@ const DELETE_FILES_ARGS: &[(&str, &str)] = &[
     ("date", "date"),
 ];
 const ROUTE_ARGS: &[(&str, &str)] = &[("destination", "destination"), ("mode", "mode")];
-const LEVEL_ARGS: &[(&str, &str)] = &[("level", "level"), ("stream", "stream")];
 
 /// Every merged action, in the order of each tool's `action` enum.
 pub(crate) const ROUTES: &[Route] = &[
@@ -148,91 +139,6 @@ pub(crate) const ROUTES: &[Route] = &[
     r("maps", "routes", "compare_routes", ROUTE_ARGS, &[]),
     r("web", "search", "web_search", &[("query", "query")], &[]),
     r("web", "read_page", "fetch_page", &[("url", "url")], &[]),
-    r(
-        "phone_settings",
-        "flashlight_on",
-        "flashlight",
-        &[],
-        &[("state", "on")],
-    ),
-    r(
-        "phone_settings",
-        "flashlight_off",
-        "flashlight",
-        &[],
-        &[("state", "off")],
-    ),
-    r(
-        "phone_settings",
-        "brightness_up",
-        "display_sound",
-        LEVEL_ARGS,
-        &[("action", "brightness_up")],
-    ),
-    r(
-        "phone_settings",
-        "brightness_down",
-        "display_sound",
-        LEVEL_ARGS,
-        &[("action", "brightness_down")],
-    ),
-    r(
-        "phone_settings",
-        "brightness_set",
-        "display_sound",
-        LEVEL_ARGS,
-        &[("action", "brightness_set")],
-    ),
-    r(
-        "phone_settings",
-        "volume_up",
-        "display_sound",
-        LEVEL_ARGS,
-        &[("action", "volume_up")],
-    ),
-    r(
-        "phone_settings",
-        "volume_down",
-        "display_sound",
-        LEVEL_ARGS,
-        &[("action", "volume_down")],
-    ),
-    r(
-        "phone_settings",
-        "volume_set",
-        "display_sound",
-        LEVEL_ARGS,
-        &[("action", "volume_set")],
-    ),
-    r(
-        "phone_settings",
-        "mute",
-        "display_sound",
-        LEVEL_ARGS,
-        &[("action", "mute")],
-    ),
-    r(
-        "phone_settings",
-        "turn_on",
-        "toggle",
-        &[("setting", "setting")],
-        &[("on", "true")],
-    ),
-    r(
-        "phone_settings",
-        "turn_off",
-        "toggle",
-        &[("setting", "setting")],
-        &[("on", "false")],
-    ),
-    r(
-        "phone_settings",
-        "open_page",
-        "open_settings",
-        &[("page", "page")],
-        &[],
-    ),
-    r("phone_settings", "info", "device_info", &[], &[]),
 ];
 
 fn route_of(call: &ToolCall) -> Option<&'static Route> {
@@ -323,7 +229,6 @@ fn alnum_words(s: &str) -> impl Iterator<Item = String> + '_ {
 }
 
 /// Turns the shapes small models often write into the merged call they mean, before validation:
-/// `phone_settings turn_on/turn_off` with `setting` flashlight or torch is `flashlight_on/off`,
 /// a `clock timer` with a `time` duration ("90s", "1h30m"; a bare number in the unit `input`
 /// names, else minutes) gets `seconds`, and `files find/delete` takes `name` as `query`. An alias
 /// only fills a key the model left out. For `notifications` `summary`/`read`/`suggest`, drops a
@@ -357,32 +262,11 @@ pub fn accept_shapes(call: &ToolCall, input: &str) -> ToolCall {
     let Some(route) = route_of(call) else {
         return call.clone();
     };
-    let mut route = route;
     let mut args = call.args.clone();
     let missing = |args: &HashMap<String, String>, key: &str| {
         args.get(key).is_none_or(|v| v.trim().is_empty())
     };
     match (route.tool, route.action) {
-        ("phone_settings", "turn_on" | "turn_off") => {
-            let setting = args
-                .get("setting")
-                .map(|v| v.trim().to_ascii_lowercase())
-                .unwrap_or_default();
-            if matches!(setting.as_str(), "flashlight" | "torch") {
-                let action = if route.action == "turn_on" {
-                    "flashlight_on"
-                } else {
-                    "flashlight_off"
-                };
-                if let Some(r) = ROUTES
-                    .iter()
-                    .find(|r| r.tool == "phone_settings" && r.action == action)
-                {
-                    route = r;
-                    args.insert("action".to_string(), action.to_string());
-                }
-            }
-        }
         ("clock", "timer") if missing(&args, "seconds") => {
             if let Some(secs) = args.get("time").and_then(|t| timer_secs(t, input)) {
                 args.insert("seconds".to_string(), secs.to_string());
@@ -731,85 +615,6 @@ mod tests {
     }
 
     #[test]
-    fn phone_settings_flashlight() {
-        assert_eq!(
-            exec("phone_settings", "flashlight_on", &[]),
-            call("flashlight", &[("state", "on")])
-        );
-        assert_eq!(
-            exec("phone_settings", "flashlight_off", &[]),
-            call("flashlight", &[("state", "off")])
-        );
-    }
-
-    #[test]
-    fn phone_settings_display_sound() {
-        for action in [
-            "brightness_up",
-            "brightness_down",
-            "volume_up",
-            "volume_down",
-            "mute",
-        ] {
-            assert_eq!(
-                exec("phone_settings", action, &[]),
-                call("display_sound", &[("action", action)]),
-                "{action}"
-            );
-        }
-        assert_eq!(
-            exec("phone_settings", "brightness_set", &[("level", "40")]),
-            call(
-                "display_sound",
-                &[("action", "brightness_set"), ("level", "40")]
-            )
-        );
-        assert_eq!(
-            exec(
-                "phone_settings",
-                "volume_set",
-                &[("level", "20"), ("stream", "alarm")]
-            ),
-            call(
-                "display_sound",
-                &[
-                    ("action", "volume_set"),
-                    ("level", "20"),
-                    ("stream", "alarm")
-                ]
-            )
-        );
-    }
-
-    #[test]
-    fn phone_settings_toggle() {
-        assert_eq!(
-            exec("phone_settings", "turn_on", &[("setting", "wifi")]),
-            call("toggle", &[("setting", "wifi"), ("on", "true")])
-        );
-        assert_eq!(
-            exec("phone_settings", "turn_off", &[("setting", "bluetooth")]),
-            call("toggle", &[("setting", "bluetooth"), ("on", "false")])
-        );
-    }
-
-    #[test]
-    fn phone_settings_open_page() {
-        assert_eq!(
-            exec("phone_settings", "open_page", &[("page", "battery")]),
-            call("open_settings", &[("page", "battery")])
-        );
-    }
-
-    #[test]
-    fn phone_settings_info() {
-        assert_eq!(
-            exec("phone_settings", "info", &[]),
-            call("device_info", &[])
-        );
-    }
-
-    #[test]
     fn action_is_trimmed_and_case_insensitive() {
         assert_eq!(
             exec("clock", " Timer ", &[("seconds", "60")]),
@@ -844,77 +649,6 @@ mod tests {
 
     fn shaped(tool: &str, pairs: &[(&str, &str)]) -> ToolCall {
         to_exec(&accept_shapes(&call(tool, pairs), ""))
-    }
-
-    #[test]
-    fn turn_on_flashlight_setting_is_flashlight_on() {
-        for setting in ["flashlight", "torch", " Torch "] {
-            assert_eq!(
-                shaped(
-                    "phone_settings",
-                    &[("action", "turn_on"), ("setting", setting)]
-                ),
-                call("flashlight", &[("state", "on")]),
-                "{setting}"
-            );
-        }
-    }
-
-    #[test]
-    fn flashlight_is_a_merged_setting_but_never_a_host_toggle() {
-        let enum_of = |specs: &[ToolSpec], tool: &str| {
-            specs
-                .iter()
-                .find(|s| s.name == tool)
-                .and_then(|s| s.params.iter().find(|p| p.name == "setting"))
-                .unwrap()
-                .enum_values
-                .clone()
-        };
-        let merged = enum_of(&crate::tool_specs::model_specs(), "phone_settings");
-        assert!(merged.iter().any(|v| v == "flashlight"), "{merged:?}");
-        assert!(!merged.iter().any(|v| v == "torch"), "{merged:?}");
-        let host = crate::tool_specs::all_specs();
-        assert!(!enum_of(&host, "toggle").iter().any(|v| v == "flashlight"));
-        let specs = crate::tool_specs::model_specs();
-        for action in ["turn_on", "turn_off"] {
-            let c = accept_shapes(
-                &call(
-                    "phone_settings",
-                    &[("action", action), ("setting", "flashlight")],
-                ),
-                "",
-            );
-            assert_eq!(crate::tool_registry::validate(&specs, &c), None);
-            let exec = to_exec(&c);
-            assert_eq!(exec.tool, "flashlight", "{action}");
-            assert_eq!(crate::tool_registry::validate(&host, &exec), None);
-        }
-    }
-
-    #[test]
-    fn turn_off_torch_setting_is_flashlight_off() {
-        for setting in ["torch", "flashlight"] {
-            assert_eq!(
-                shaped(
-                    "phone_settings",
-                    &[("action", "turn_off"), ("setting", setting)]
-                ),
-                call("flashlight", &[("state", "off")]),
-                "{setting}"
-            );
-        }
-    }
-
-    #[test]
-    fn turn_on_other_settings_stays_a_toggle() {
-        assert_eq!(
-            shaped(
-                "phone_settings",
-                &[("action", "turn_on"), ("setting", "wifi")]
-            ),
-            call("toggle", &[("setting", "wifi"), ("on", "true")])
-        );
     }
 
     #[test]
@@ -1095,10 +829,6 @@ mod tests {
     fn extra_keys_do_not_fail_validation_of_a_complete_merged_call() {
         let specs = crate::tool_specs::model_specs();
         for c in [
-            call(
-                "phone_settings",
-                &[("action", "turn_on"), ("setting", "wifi"), ("level", "50")],
-            ),
             call(
                 "files",
                 &[("action", "find"), ("query", "resume"), ("format", "docx")],
@@ -1285,6 +1015,6 @@ mod tests {
         });
         let model = model_specs(&host);
         assert!(model.iter().any(|s| s.name == "mcp_weather"));
-        assert_eq!(model.len(), 24);
+        assert_eq!(model.len(), 28);
     }
 }

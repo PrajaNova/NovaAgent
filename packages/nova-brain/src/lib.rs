@@ -6,6 +6,7 @@ pub mod native_tools;
 pub mod notices;
 pub mod prompts;
 pub mod reply_stats;
+pub mod router;
 pub mod rules;
 pub mod search_tools;
 pub mod skills;

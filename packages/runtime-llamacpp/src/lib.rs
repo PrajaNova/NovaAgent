@@ -234,6 +234,28 @@ impl LlamaRuntime {
         tokens
     }
 
+    /// Experiment (LoRA data): the exact prompt text the runtime feeds for `req`.
+    #[doc(hidden)]
+    pub fn render_prompt_text(&self, req: &LlmRequest) -> Result<String, LlmError> {
+        let mut backend = self.backend.lock().unwrap_or_else(|e| e.into_inner());
+        let request_json = request_json::to_chat_json(req).to_string();
+        let sampler = SamplerConfig {
+            temperature: 0.0,
+            top_k: 1,
+            top_p: 1.0,
+        };
+        let start = backend.begin_turn(&request_json, &sampler)?;
+        backend.end_turn();
+        Ok(start.prompt)
+    }
+
+    /// Experiment (LoRA data): tokenizes `text` with the loaded model's vocab.
+    #[doc(hidden)]
+    pub fn tokenize_text(&self, text: &str) -> Result<Vec<i32>, LlmError> {
+        let backend = self.backend.lock().unwrap_or_else(|e| e.into_inner());
+        backend.tokenize(text)
+    }
+
     #[cfg(test)]
     fn corrupt_prompt_cache(&self) {
         let mut backend = self.backend.lock().unwrap_or_else(|e| e.into_inner());
@@ -479,7 +501,7 @@ impl ModelRuntime for LlamaRuntime {
                 }
                 let (emit, stopped) = stop_filter.push(&decoded);
                 feed_and_emit(&emit, &mut backend, &mut reply_stream)?;
-                if stopped {
+                if stopped || sink.wants_stop() {
                     hit_stop = true;
                     break;
                 }

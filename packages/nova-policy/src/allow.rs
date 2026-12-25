@@ -28,7 +28,7 @@
 
 use nova_types::{Decision, ToolCall, TurnContext};
 
-use crate::{decide, policy_key, ToolClass, RUN_WITHOUT_ASKING_FOR_NOW, TOOL_TABLE};
+use crate::{decide, policy_key, ToolClass, TOOL_TABLE};
 
 /// One saved ✓✓ entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,7 +85,6 @@ pub fn allow_entry(call: &ToolCall) -> Option<AllowEntry> {
     }
     let key_tool = policy_key(&call.tool, arg(call, "action"));
     if NEVER_ALWAYS_ALLOW.contains(&key_tool.as_str())
-        || RUN_WITHOUT_ASKING_FOR_NOW.contains(&key_tool.as_str())
         // Exact row only: an unknown action falls back to its base tool's row, which is not savable.
         || !matches!(
             TOOL_TABLE.iter().find(|(n, _)| *n == key_tool),
@@ -102,6 +101,8 @@ pub fn allow_entry(call: &ToolCall) -> Option<AllowEntry> {
         "phone_call" => one("who", &|t| format!("Call {t}"))?,
         "send_email" => one("to", &|t| format!("Email to {t}"))?,
         "notifications.reply" => one("who", &|t| format!("Reply to {t}"))?,
+        "whatsapp.send" => one("contact", &|t| format!("WhatsApp to {t}"))?,
+        "whatsapp.reply" => one("contact", &|t| format!("WhatsApp reply to {t}"))?,
         "navigate" => one("destination", &|t| format!("Directions to {t}"))?,
         "compare_routes" => one("destination", &|t| format!("Routes to {t}"))?,
         "use_app" => one("app", &|t| format!("Act in {t}"))?,
@@ -327,8 +328,7 @@ mod tests {
             call("note", &[("text", "x")]),
             call("read_file", &[("path", "/x")]),
             call("web_search", &[("query", "x")]),
-            call("whatsapp", &[("action", "send"), ("contact", "Mom")]),
-            call("whatsapp", &[("action", "reply"), ("contact", "Mom")]),
+            call("whatsapp", &[("action", "send")]),
             call("whatsapp", &[("contact", "Mom")]),
             call("notifications", &[("who", "Mom")]),
             call("youtube", &[("action", "dance")]),
@@ -370,6 +370,25 @@ mod tests {
             Decision::Refuse
         );
         let wa = call("whatsapp", &[("action", "send"), ("contact", "Mom")]);
-        assert_eq!(decide_call(&wa, ctx(true), &[]), Decision::Run);
+        assert_eq!(decide_call(&wa, ctx(true), &[]), Decision::AskFirst);
+    }
+
+    #[test]
+    fn whatsapp_send_entry_runs_only_for_same_contact_in_untainted_turn() {
+        for action in ["send", "reply"] {
+            let c = call(
+                "whatsapp",
+                &[("action", action), ("contact", "Mom"), ("text", "hi")],
+            );
+            let list = vec![allow_key(&c).unwrap()];
+            assert_eq!(decide_call(&c, ctx(false), &[]), Decision::AskFirst);
+            assert_eq!(decide_call(&c, ctx(false), &list), Decision::Run);
+            assert_eq!(decide_call(&c, ctx(true), &list), Decision::AskFirst);
+            let other = call(
+                "whatsapp",
+                &[("action", action), ("contact", "Dad"), ("text", "hi")],
+            );
+            assert_eq!(decide_call(&other, ctx(false), &list), Decision::AskFirst);
+        }
     }
 }
