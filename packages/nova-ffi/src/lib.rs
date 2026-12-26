@@ -726,7 +726,7 @@ impl Core {
         let t: Vec<nova_types::ToolSpec> = tools.into_iter().map(Into::into).collect();
         let s: Vec<nova_types::Skill> = skills.into_iter().map(Into::into).collect();
         let a: Vec<nova_types::Skill> = active.into_iter().map(Into::into).collect();
-        nova_brain::prompts::system(&now_iso, &t, &s, &a, &facts, &summary, false)
+        nova_brain::prompts::system(&now_iso, &t, &s, &a, None, &facts, &summary, false)
     }
 
     pub fn prompts_summary(&self) -> String {
@@ -1279,6 +1279,9 @@ pub struct TurnConfig {
     /// an untainted turn.
     #[uniffi(default)]
     pub allow_list: Vec<String>,
+    /// Picked skill id chosen by the user for this chat (typed chat turns only).
+    #[uniffi(default)]
+    pub picked_skill: Option<String>,
 }
 
 impl From<TurnConfig> for nova_brain::turn::TurnConfig {
@@ -1293,6 +1296,7 @@ impl From<TurnConfig> for nova_brain::turn::TurnConfig {
             source: nova_types::TurnSource::Brain,
             front_app: v.front_app,
             allow_list: v.allow_list,
+            picked_skill: v.picked_skill,
         }
     }
 }

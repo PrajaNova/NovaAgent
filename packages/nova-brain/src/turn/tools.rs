@@ -55,7 +55,7 @@ pub(crate) fn found_tools_callable_only() -> bool {
 
 /// Skills whose steps go into the system prompt. In callable modes the steps stay only in the
 /// `skill_read` result, so the system prompt never changes within a turn.
-pub(super) fn prompt_skills(active: &[Skill]) -> &[Skill] {
+pub(crate) fn prompt_skills(active: &[Skill]) -> &[Skill] {
     if found_tools_callable_only() {
         &[]
     } else {
@@ -130,7 +130,11 @@ pub(super) fn handle_tool_call(
             }
         }
     }
-    let max_rounds = if !state.active_skills.is_empty() {
+    let max_rounds = if state
+        .active_skills
+        .iter()
+        .any(|s| !s.pickable || !s.tools.is_empty())
+    {
         MAX_SKILL_ROUNDS
     } else {
         MAX_TOOL_ROUNDS
@@ -550,7 +554,8 @@ fn execute_validated_call(
     if call.tool == "skill_read" && !r.is_error {
         let id = call.args.get("id").map(|s| s.trim()).unwrap_or("");
         if let Some(skill) = skills::found(&ctx.config.skills).find(|s| s.id == id) {
-            state.active_skills = vec![skill.clone()];
+            state.active_skills.retain(|s| s.pickable);
+            state.active_skills.push(skill.clone());
             let skill_tools = with_skill_tools(
                 &state.active_skills,
                 ctx.now,
@@ -886,6 +891,7 @@ pub(super) fn fits_with(
             offered,
             &config.skills,
             prompt_skills(active),
+            active.iter().find(|s| s.pickable),
             &known.facts,
             &known.summary,
             matches!(config.source, TurnSource::Voice | TurnSource::Bubble),

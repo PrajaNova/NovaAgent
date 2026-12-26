@@ -4,8 +4,8 @@ use std::sync::{Arc, Mutex};
 use nova_policy::{classify_tool, policy_key, taints_turn, ToolClass};
 use nova_ports::{LlmEngine, PhoneHost, TokenSink, TurnListener};
 use nova_types::{
-    ChatTurn, GenStats, LlmError, LlmRequest, LlmRole, LlmTurn, ReplyStats, ToolCall, ToolSpec,
-    TurnAction, TurnEvent, TurnSource,
+    ChatTurn, GenStats, LlmError, LlmRequest, LlmRole, LlmTurn, ReplyStats, Skill, ToolCall,
+    ToolSpec, TurnAction, TurnEvent, TurnSource,
 };
 
 use crate::prompts;
@@ -28,7 +28,7 @@ use super::recall::{
 use super::taint::{is_history_tainted, sanitize_markup};
 use super::tools::{
     add_offered_tools, fallback_tools, fits_with, found_tools_callable_only, handle_tool_call,
-    join_tool_names, parse_and_trace_call, result_limit, with_front_app_hint,
+    join_tool_names, parse_and_trace_call, result_limit, with_front_app_hint, with_skill_tools,
 };
 use super::{
     found_tool_retry_hint, refusal_retry_hint, GenOutput, Known, TurnBrain, TurnConfig, TurnCtx,
@@ -174,12 +174,54 @@ impl TurnBrain {
             return;
         }
 
-        let active_skills = Vec::new();
-        let offered = fallback_tools(&now, window, &known, &config);
+        let active_skills: Vec<Skill> = match config.picked_skill.as_deref() {
+            Some(id) => match config.skills.iter().find(|s| s.id == id && s.pickable) {
+                Some(skill) => vec![skill.clone()],
+                None => {
+                    host.trace(format!("turn={turn_id} picked_skill_unknown={id}"));
+                    Vec::new()
+                }
+            },
+            None => Vec::new(),
+        };
+        let offered = match active_skills.first() {
+            None => fallback_tools(&now, window, &known, &config),
+            Some(picked) => {
+                let fallback = fallback_tools(&now, window, &known, &config);
+                let skill_specs = if picked.tools.is_empty() {
+                    Vec::new()
+                } else {
+                    with_skill_tools(&active_skills, &now, window, &known, &config)
+                };
+                let mut tools = Vec::new();
+                for spec in skill_specs.into_iter().chain(fallback) {
+                    if tools.iter().any(|s: &ToolSpec| s.name == spec.name) {
+                        continue;
+                    }
+                    let mut candidate = tools.clone();
+                    candidate.push(spec);
+                    if fits_with(
+                        &now,
+                        &candidate,
+                        &[],
+                        &active_skills,
+                        window,
+                        &known,
+                        &config,
+                    ) {
+                        tools = candidate;
+                    }
+                }
+                tools
+            }
+        };
 
         let model_id = host.model_id();
         if cancel.load(Ordering::Acquire) {
             return;
+        }
+        if let Some(picked) = active_skills.first() {
+            host.trace(format!("turn={turn_id} picked_skill={}", picked.id));
         }
         host.trace(format!(
             "turn={turn_id} model={model_id} tools={}",
@@ -573,6 +615,7 @@ pub(super) fn build_request(
         &state.offered,
         &ctx.config.skills,
         super::tools::prompt_skills(&state.active_skills),
+        state.active_skills.iter().find(|s| s.pickable),
         &ctx.known.facts,
         &ctx.known.summary,
         matches!(ctx.config.source, TurnSource::Voice | TurnSource::Bubble),

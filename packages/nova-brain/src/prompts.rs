@@ -203,11 +203,13 @@ pub(crate) fn day_of_week(y: i32, m: u32, d: u32) -> usize {
 
 /// Chat system prompt. Today's date is included so this stays stable within a day;
 /// facts stay here so the model doesn't mistake them for the user telling it new facts.
+#[allow(clippy::too_many_arguments)]
 pub fn system(
     now_iso: &str,
     tools: &[ToolSpec],
     _skills: &[Skill],
     active: &[Skill],
+    picked: Option<&Skill>,
     facts: &str,
     summary: &str,
     voice: bool,
@@ -249,6 +251,9 @@ Don't make anything up. If you don't know, say you don't have that information."
         chat.push_str("\nNotes on the older part of this chat, before the messages below (not what the user just said): ");
         chat.push_str(summary);
     }
+    if let Some(p) = picked {
+        chat.push_str(&format!("\nSkill in use: {}\n{}", p.name, p.body));
+    }
     if tools.is_empty() {
         return chat;
     }
@@ -263,6 +268,9 @@ Don't make anything up. If you don't know, say you don't have that information."
         chat.push_str(UNTRUSTED_HINT);
     }
     for s in active {
+        if picked.is_some_and(|p| p.id == s.id) {
+            continue;
+        }
         chat.push_str(&format!(
             "\nFollow these steps for this request (skill {}):\n{}",
             s.id, s.body
@@ -302,7 +310,7 @@ mod tests {
     #[test]
     fn tool_rules_tell_the_model_to_act_not_ask() {
         let offered = vec![spec("clock")];
-        let p = system(NOW, &offered, &[], &[], "", "", false);
+        let p = system(NOW, &offered, &[], &[], None, "", "", false);
         assert!(p.contains("call it right away"), "{p}");
         assert!(p.contains("Don't ask"), "{p}");
         assert!(!p.contains("Now:"), "{p}");
@@ -310,13 +318,13 @@ mod tests {
 
     #[test]
     fn untrusted_hint_when_search_only_or_web_or_calendar_is_offered() {
-        let with_web = system(NOW, &[spec("web")], &[], &[], "", "", false);
+        let with_web = system(NOW, &[spec("web")], &[], &[], None, "", "", false);
         assert!(with_web.contains(UNTRUSTED_HINT), "{with_web}");
 
-        let with_calendar = system(NOW, &[spec("calendar")], &[], &[], "", "", false);
+        let with_calendar = system(NOW, &[spec("calendar")], &[], &[], None, "", "", false);
         assert!(with_calendar.contains(UNTRUSTED_HINT), "{with_calendar}");
 
-        let without_web = system(NOW, &[spec("clock")], &[], &[], "", "", false);
+        let without_web = system(NOW, &[spec("clock")], &[], &[], None, "", "", false);
         assert!(!without_web.contains(UNTRUSTED_HINT), "{without_web}");
 
         let search_only = system(
@@ -324,19 +332,20 @@ mod tests {
             &[spec("search_tools"), spec("get_time")],
             &[],
             &[],
+            None,
             "",
             "",
             false,
         );
         assert!(search_only.contains(UNTRUSTED_HINT), "{search_only}");
 
-        let no_tools = system(NOW, &[], &[], &[], "", "", false);
+        let no_tools = system(NOW, &[], &[], &[], None, "", "", false);
         assert!(!no_tools.contains(UNTRUSTED_HINT), "{no_tools}");
     }
 
     #[test]
     fn search_only_prompt_has_search_hint_and_no_contradictions() {
-        let p = system(NOW, &[spec("search_tools")], &[], &[], "", "", false);
+        let p = system(NOW, &[spec("search_tools")], &[], &[], None, "", "", false);
         assert!(p.contains("call search_tools first"), "{p}");
         assert!(p.contains("Reply in English."), "{p}");
         assert!(p.contains("say you'll remember it"), "{p}");
@@ -349,7 +358,7 @@ mod tests {
     fn index_never_appears_in_system_prompt() {
         let catalog = sample_catalog();
         let tools = vec![spec("open_app"), spec("web"), spec("skill_read")];
-        let p = system(NOW, &tools, &catalog, &[], "", "", false);
+        let p = system(NOW, &tools, &catalog, &[], None, "", "", false);
         assert!(!p.contains("Skills:"), "{p}");
     }
 
@@ -357,16 +366,16 @@ mod tests {
     fn no_index_when_no_skills() {
         let catalog = sample_catalog();
         let tools = vec![spec("open_app"), spec("web")];
-        assert!(!system(NOW, &tools, &[], &[], "", "", false).contains("Skills:"));
-        assert!(!system(NOW, &tools, &catalog, &[], "", "", false).contains("Skills:"));
+        assert!(!system(NOW, &tools, &[], &[], None, "", "", false).contains("Skills:"));
+        assert!(!system(NOW, &tools, &catalog, &[], None, "", "", false).contains("Skills:"));
     }
 
     #[test]
     fn system_contains_phone_line_once_with_and_without_tools() {
-        let without_tools = system(NOW, &[], &[], &[], "", "", false);
+        let without_tools = system(NOW, &[], &[], &[], None, "", "", false);
         assert_eq!(without_tools.matches(PHONE_LINE).count(), 1);
 
-        let with_tools = system(NOW, &[spec("open_app")], &[], &[], "", "", false);
+        let with_tools = system(NOW, &[spec("open_app")], &[], &[], None, "", "", false);
         assert_eq!(with_tools.matches(PHONE_LINE).count(), 1);
     }
 
@@ -374,7 +383,7 @@ mod tests {
     fn active_skill_suppresses_skills_index() {
         let catalog = sample_catalog();
         let tools = vec![spec("files"), spec("use_app")];
-        let p = system(NOW, &tools, &catalog, &catalog, "", "", false);
+        let p = system(NOW, &tools, &catalog, &catalog, None, "", "", false);
         assert!(!p.contains("Skills:"), "{p}");
         assert!(
             p.contains("Follow these steps for this request (skill find_my_file):"),
@@ -384,15 +393,24 @@ mod tests {
 
     #[test]
     fn system_has_voice_line_only_for_voice() {
-        let v = system("2026-12-21T10:00:00", &[], &[], &[], "", "", true);
-        let t = system("2026-12-21T10:00:00", &[], &[], &[], "", "", false);
+        let v = system("2026-12-21T10:00:00", &[], &[], &[], None, "", "", true);
+        let t = system("2026-12-21T10:00:00", &[], &[], &[], None, "", "", false);
         assert!(v.contains(VOICE_LINE));
         assert!(!t.contains(VOICE_LINE));
     }
 
     #[test]
     fn system_has_facts_but_no_time() {
-        let p = system(NOW, &[spec("clock")], &[], &[], "- likes tea", "", false);
+        let p = system(
+            NOW,
+            &[spec("clock")],
+            &[],
+            &[],
+            None,
+            "- likes tea",
+            "",
+            false,
+        );
         assert!(p.contains("likes tea"), "{p}");
         assert!(!p.contains("Now:"), "{p}");
         assert!(!p.contains("10:00"), "{p}");
@@ -400,21 +418,21 @@ mod tests {
 
     #[test]
     fn system_has_today_date() {
-        let p = system(NOW, &[], &[], &[], "", "", false);
+        let p = system(NOW, &[], &[], &[], None, "", "", false);
         assert!(p.contains("Today is Tuesday 15 December 2026."), "{p}");
     }
 
     #[test]
     fn system_prompt_same_within_a_day() {
-        let morning = system("2026-12-15T10:00:00", &[], &[], &[], "", "", false);
-        let night = system("2026-12-15T23:59:00", &[], &[], &[], "", "", false);
+        let morning = system("2026-12-15T10:00:00", &[], &[], &[], None, "", "", false);
+        let night = system("2026-12-15T23:59:00", &[], &[], &[], None, "", "", false);
         assert_eq!(morning, night);
     }
 
     #[test]
     fn system_prompt_changes_next_day() {
-        let late = system("2026-12-15T23:59", &[], &[], &[], "", "", false);
-        let next = system("2026-12-16T00:00", &[], &[], &[], "", "", false);
+        let late = system("2026-12-15T23:59", &[], &[], &[], None, "", "", false);
+        let next = system("2026-12-16T00:00", &[], &[], &[], None, "", "", false);
         assert_ne!(late, next);
     }
 
@@ -425,6 +443,7 @@ mod tests {
             &[spec("search_tools"), spec("get_time")],
             &[],
             &[],
+            None,
             "",
             "",
             false,
@@ -435,7 +454,7 @@ mod tests {
 
     #[test]
     fn bad_now_gives_no_date_line() {
-        let p = system("garbage", &[], &[], &[], "", "", false);
+        let p = system("garbage", &[], &[], &[], None, "", "", false);
         assert!(!p.contains("Today is"), "{p}");
     }
 
@@ -474,11 +493,52 @@ mod tests {
             &[spec("search_tools"), spec("get_time")],
             &[],
             &[],
+            None,
             "",
             "",
             false,
         );
         assert!(p.lines().count() <= 8, "{p}");
         assert!(p.len() < 700, "{} chars: {p}", p.len());
+    }
+
+    #[test]
+    fn picked_block_in_every_call_mode() {
+        use crate::turn::{set_found_tools_call_mode_for_test, FoundToolsMode};
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                set_found_tools_call_mode_for_test(None);
+            }
+        }
+        let _reset = Reset;
+        let skill = Skill {
+            id: "rewrite".to_string(),
+            name: "Rewrite".to_string(),
+            description: "Rewrite text.".to_string(),
+            tools: vec![],
+            body: "1. Fix grammar.".to_string(),
+            pickable: true,
+            hint: Some("Paste text".to_string()),
+        };
+        for mode in [
+            FoundToolsMode::Shown,
+            FoundToolsMode::CallableLazy,
+            FoundToolsMode::CallableRequired,
+        ] {
+            set_found_tools_call_mode_for_test(Some(mode));
+            let p = system(
+                NOW,
+                &[spec("search_tools")],
+                &[],
+                crate::turn::tools::prompt_skills(std::slice::from_ref(&skill)),
+                Some(&skill),
+                "",
+                "",
+                false,
+            );
+            assert!(p.contains("Skill in use: Rewrite\n1. Fix grammar."), "{p}");
+            assert!(!p.contains("Follow these steps"), "{p}");
+        }
     }
 }
