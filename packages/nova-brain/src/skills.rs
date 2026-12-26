@@ -56,6 +56,16 @@ pub fn parse_skill(id: &str, text: &str, known_tools: &HashSet<String>) -> Optio
         .map(str::to_string)
         .collect();
 
+    let search = front
+        .get("search")
+        .copied()
+        .unwrap_or("")
+        .split('|')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+
     let name = front
         .get("name")
         .copied()
@@ -69,6 +79,7 @@ pub fn parse_skill(id: &str, text: &str, known_tools: &HashSet<String>) -> Optio
         description: description.to_string(),
         tools,
         examples,
+        search,
         body,
     })
 }
@@ -193,6 +204,20 @@ mod tests {
             s.examples,
             vec!["find a doc", "open my invoice", "check downloads"]
         );
+        assert!(s.search.is_empty());
+    }
+
+    #[test]
+    fn parses_search_frontmatter_and_ignores_when_missing() {
+        let raw = md_default().replace(
+            "tools: ",
+            "search: invoice pdf | scan receipt | | file lookup\ntools: ",
+        );
+        let s = parse_skill("find_my_file", &raw, &known()).expect("valid skill");
+        assert_eq!(s.search, vec!["invoice pdf", "scan receipt", "file lookup"]);
+
+        let missing = parse_skill("find_my_file", &md_default(), &known()).expect("valid skill");
+        assert!(missing.search.is_empty());
     }
 
     #[test]

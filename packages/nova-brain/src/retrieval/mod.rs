@@ -35,6 +35,7 @@ pub struct CatalogEntry {
     pub kind: EntryKind,
     pub text: String,
     pub examples: Vec<String>,
+    pub search: Vec<String>,
     pub tools: Vec<String>,
 }
 
@@ -52,6 +53,7 @@ pub struct RetrievalConfig {
     pub context_threshold: f32,
     pub split: bool,
     pub use_context: bool,
+    pub use_search_text: bool,
 }
 
 impl Default for RetrievalConfig {
@@ -68,6 +70,7 @@ impl Default for RetrievalConfig {
             context_threshold: 0.55,
             split: true,
             use_context: true,
+            use_search_text: false,
         }
     }
 }
@@ -300,10 +303,10 @@ pub struct CatalogIndex {
     entries: Vec<CatalogEntry>,
     specs: Vec<ToolSpec>,
     skills: Vec<Skill>,
-    /// Flat embedding storage; `ranges[i]` indexes the vectors for `entries[i]`
-    /// (first is `text`, followed by each entry in `examples`).
+    /// Flat embedding storage; `ranges[i]` is `(start, base_end, full_end)` indexing
+    /// `text` + `examples` in `start..base_end` and search-only lines in `base_end..full_end`.
     vectors: Vec<Vec<f32>>,
-    ranges: Vec<(usize, usize)>,
+    ranges: Vec<(usize, usize, usize)>,
 }
 
 /// Short chit-chat requests anchored to `EntryKind::None` (greetings, thanks, general knowledge,
@@ -355,7 +358,7 @@ const TOOL_EXAMPLES: &[(&str, &[&str])] = &[
             "open netflix pls",
             "yo fire up instagram",
             "bring up the clock app",
-            "launch telegram for me",
+            "pull up telegram app",
             "opn the gallery app",
             "can u open whatsapp",
             "hop into uber app",
@@ -436,7 +439,7 @@ const TOOL_EXAMPLES: &[(&str, &[&str])] = &[
             "buzz me awake at six forty five",
             "countdown ten minutes for pasta",
             "nudge me to take vitamins at noon",
-            "set a kitchen timer for four minutes",
+            "run a four minute baking countdown",
             "wake me up at 6 30 am",
             "set alram for 7am tmr",
             "put a 20 min timr on",
@@ -519,7 +522,7 @@ const TOOL_EXAMPLES: &[(&str, &[&str])] = &[
         "media",
         &[
             "play the following tune",
-            "pause the music playback",
+            "hold audio playing right now",
             "restart the earlier song in queue",
             "resume audio playing",
             "yo stop the tune",
@@ -553,7 +556,7 @@ const TOOL_EXAMPLES: &[(&str, &[&str])] = &[
         "flashlight",
         &[
             "switch on the rear torch",
-            "kill the flashlight lamp",
+            "extinguish the pocket beam",
             "turn the phone torch off",
             "light up the flashlight",
             "yo turn on flaslight",
@@ -591,7 +594,7 @@ const TOOL_EXAMPLES: &[(&str, &[&str])] = &[
             "remove note id three",
             "save a quick note about gift ideas",
             "write down wifi code as a note",
-            "lemme see my notes list",
+            "open up every saved memo",
             "delte note number two",
             "take a note buy oat milk",
             "read out my saved ntes",
@@ -637,7 +640,7 @@ const TOOL_EXAMPLES: &[(&str, &[&str])] = &[
     (
         "list_rules",
         &[
-            "show my saved scheduled rules",
+            "show my saved routine inventory",
             "what automated routines are active",
             "list every repeating rule I set up",
             "show the times my routines fire",
@@ -654,7 +657,7 @@ const TOOL_EXAMPLES: &[(&str, &[&str])] = &[
     (
         "change_rule",
         &[
-            "pause my evening text rule",
+            "hold off on the nightly sms routine",
             "resume the weekday briefing routine",
             "move the morning summary rule to nine",
             "update the wording on my bedtime rule",
@@ -696,7 +699,7 @@ const TOOL_EXAMPLES: &[(&str, &[&str])] = &[
             "open that documnt from yesterday",
             "wheres my last screnshot",
             "create a markdown file with these notes",
-            "find the invoice pdf in downloads",
+            "locate that tax statement document saved locally",
             "read my saved reciept file",
             "remove blurry pictures from gallery",
             "look up audio recordings from monday",
@@ -705,7 +708,7 @@ const TOOL_EXAMPLES: &[(&str, &[&str])] = &[
     (
         "device_info",
         &[
-            "check remaining battery percentage",
+            "check charge left on battery",
             "check remaining disk capacity on device",
             "is the phone running warm",
             "what android version am I on",
@@ -748,7 +751,7 @@ const TOOL_EXAMPLES: &[(&str, &[&str])] = &[
             "check unread alerts from gmail",
             "draft a quick reply to that notification",
             "read out my newest phone alerts",
-            "show notifications from whatsapp",
+            "gather unread alerts sent by messaging apps",
             "who pinged me just now",
             "reply to the alert from dev",
         ],
@@ -760,7 +763,7 @@ const TOOL_EXAMPLES: &[(&str, &[&str])] = &[
             "read the buttons visible right now",
             "describe the current app screen",
             "list text currently on display",
-            "whats on my scren right now",
+            "read text visible on display",
             "inspect the open app window text",
             "tell me what this screen says",
             "check the items visible on display",
@@ -774,13 +777,13 @@ const TOOL_EXAMPLES: &[(&str, &[&str])] = &[
         "youtube",
         &[
             "search youtube for rain sounds",
-            "list videos currently showing on screen",
+            "read out visible youtube titles",
             "play the third video result",
             "pause youtube playback",
             "find cooking tutorials on youtub",
             "play the first video clip",
             "what yt videos are listed right now",
-            "resume the youtube video",
+            "unpause that clip playing",
             "return to the previous youtube page",
             "look up piano covers on youtube",
             "hit pause on the clip",
@@ -791,7 +794,7 @@ const TOOL_EXAMPLES: &[(&str, &[&str])] = &[
         "whatsapp",
         &[
             "read my newest whatsapp messages",
-            "summarize the whatsapp chat with dev",
+            "give a brief recap of dev texts on wa",
             "send a whatsapp message to aunt saying arrived",
             "reply on whatsapp to kiran",
             "check watsapp from priya",
@@ -817,7 +820,7 @@ const TOOL_EXAMPLES: &[(&str, &[&str])] = &[
             "check current time locally",
             "is it afternoon already",
             "tell me the time and date",
-            "what hour is it now",
+            "read me the clock minute and hour",
             "check the date for me",
         ],
     ),
@@ -840,6 +843,534 @@ const TOOL_EXAMPLES: &[(&str, &[&str])] = &[
     ),
 ];
 
+/// Search-only synonym, slang, and typo lines for each model-facing tool (excluding `search_tools`).
+/// Never shown to the main model; used solely to build retrieval embedding vectors.
+const TOOL_SEARCH_TEXT: &[(&str, &[&str])] = &[
+    (
+        "open_app",
+        &[
+            "launch app",
+            "start app",
+            "open application",
+            "switch to app",
+            "pull up app",
+            "bring app to front",
+            "fire up app",
+            "open installed app",
+            "boot app",
+            "launch software",
+            "open camera",
+            "open calculator",
+            "open browser",
+            "opn app",
+        ],
+    ),
+    (
+        "use_app",
+        &[
+            "tap button inside app",
+            "click icon in app",
+            "press tab inside app",
+            "scroll down feed",
+            "scroll up list",
+            "swipe inside app",
+            "like photo in app",
+            "heart icon track",
+            "search inside app",
+            "type inside app box",
+            "select item on screen",
+            "operate app ui",
+            "press compose icon",
+            "navigate inside app",
+        ],
+    ),
+    (
+        "phone_call",
+        &[
+            "phone call",
+            "voice call",
+            "dial number",
+            "ring contact",
+            "buzz phone",
+            "call mobile",
+            "return missed call",
+            "callback",
+            "telephone",
+            "place call",
+            "cval",
+            "dialer",
+        ],
+    ),
+    (
+        "message",
+        &[
+            "sms",
+            "carrier text",
+            "regular text message",
+            "txt",
+            "send sms",
+            "shoot text",
+            "texting",
+            "drop text",
+            "mobile sms alert",
+            "messge",
+            "short text",
+            "sms number",
+        ],
+    ),
+    (
+        "send_email",
+        &[
+            "compose email",
+            "draft mail",
+            "send email",
+            "work email",
+            "email subject line",
+            "email address",
+            "at symbol mail",
+            "gmail draft",
+            "emial",
+            "gamil",
+            "mail recipient",
+            "email attachment note",
+            "formal mail",
+            "reply by email",
+        ],
+    ),
+    (
+        "clock",
+        &[
+            "alarm",
+            "wake up alarm",
+            "countdown timer",
+            "kitchen timer",
+            "focus timer",
+            "stopwatch",
+            "one time reminder",
+            "nudge later",
+            "alram",
+            "alrm",
+            "timr",
+            "remidner",
+            "remnd",
+            "buzz awake",
+        ],
+    ),
+    (
+        "calendar",
+        &[
+            "calendar event",
+            "agenda overview",
+            "meeting slot",
+            "appointment booking",
+            "doctor dentist visit",
+            "lunch dinner invite",
+            "free busy check",
+            "weekly schedule events",
+            "add event date",
+            "book meetup",
+            "upcoming appointments",
+            "calender",
+        ],
+    ),
+    (
+        "web",
+        &[
+            "live news",
+            "breaking headlines",
+            "current weather",
+            "rain forecast",
+            "stock price",
+            "crypto exchange rate",
+            "sports score",
+            "match standings",
+            "google lookup",
+            "internet search",
+            "fetch article text",
+            "read webpage content",
+            "summarize url article",
+            "online research",
+        ],
+    ),
+    (
+        "maps",
+        &[
+            "nearby place",
+            "closest shop",
+            "directions route",
+            "navigation eta",
+            "driving time",
+            "walking path",
+            "cycling route",
+            "bus transit route",
+            "train commute",
+            "petrol station",
+            "pharmacy atm cafe",
+            "find location pin",
+            "turn by turn",
+            "traffic commute",
+        ],
+    ),
+    (
+        "open_link",
+        &[
+            "https url",
+            "http link",
+            "open webpage link",
+            "launch browser url",
+            "visit hyperlink",
+            "follow web address",
+            "open pasted link",
+            "open maps url",
+            "open youtube url",
+            "open whatsapp invite link",
+            "load external url",
+            "browse hyperlink",
+            "open domain link",
+            "tap url",
+        ],
+    ),
+    (
+        "media",
+        &[
+            "music playback",
+            "audio player",
+            "pause track",
+            "resume song",
+            "skip track",
+            "advance music track",
+            "previous song",
+            "replay track",
+            "unpause podcast",
+            "stop audio",
+            "musci",
+            "paus",
+            "playbak",
+            "spotify controls",
+        ],
+    ),
+    (
+        "open_settings",
+        &[
+            "settings page",
+            "preferences menu",
+            "system config",
+            "airplane settings",
+            "hotspot config",
+            "nfc page",
+            "developer options",
+            "battery settings page",
+            "storage settings page",
+            "display settings page",
+            "wifi settings page",
+            "keyboard preferences",
+            "privacy permissions",
+            "setings",
+        ],
+    ),
+    (
+        "flashlight",
+        &[
+            "torch",
+            "phone lamp",
+            "back light",
+            "rear flash",
+            "camera led",
+            "too dark",
+            "bright beam",
+            "pocket torch",
+            "flashlite",
+            "flahlight",
+            "flaslight",
+            "shine light",
+            "dark hallway light",
+            "torchlight",
+        ],
+    ),
+    (
+        "display_sound",
+        &[
+            "screen brightness",
+            "dim display",
+            "brighter screen",
+            "backlight level",
+            "media volume",
+            "alarm volume",
+            "louder sound",
+            "quieter audio",
+            "mute audio",
+            "lower volume",
+            "raise volume",
+            "brigtness",
+            "brightnes",
+            "volum",
+        ],
+    ),
+    (
+        "notes",
+        &[
+            "quick note",
+            "saved memo",
+            "jot down",
+            "scratchpad",
+            "notepad",
+            "note list",
+            "remove note",
+            "remove memo entry",
+            "sticky note",
+            "memo pad",
+            "sveh note",
+            "ntes",
+            "saved thoughts",
+            "write memo",
+        ],
+    ),
+    (
+        "forget",
+        &[
+            "forget personal fact",
+            "erase memory",
+            "wipe saved preference",
+            "clear remembered detail",
+            "stop remembering",
+            "unremember",
+            "drop fact from memory",
+            "memory cleanup",
+            "remove remembered info",
+            "delete memory entry",
+            "forgt",
+            "erase user preference",
+        ],
+    ),
+    (
+        "schedule_task",
+        &[
+            "create scheduled rule",
+            "new automation",
+            "add repeating task",
+            "every morning automation",
+            "every weekday routine",
+            "each night trigger",
+            "whenever contact messages",
+            "auto reply trigger",
+            "recurring cron task",
+            "automatic daily digest",
+            "scheduled whatsapp reply",
+            "set up rule",
+            "every day repeat",
+            "make recurring task",
+        ],
+    ),
+    (
+        "list_rules",
+        &[
+            "display active automations",
+            "list automations",
+            "view repeating tasks",
+            "active rules overview",
+            "saved schedules list",
+            "check paused rules",
+            "next rule fire time",
+            "all routines summary",
+            "display auto replies",
+            "which rules enabled",
+            "recurring rules inventory",
+            "scheduld ruls",
+        ],
+    ),
+    (
+        "change_rule",
+        &[
+            "pause rule",
+            "resume rule",
+            "unpause automation",
+            "disable routine temporarily",
+            "enable paused rule",
+            "move rule time",
+            "reschedule rule",
+            "edit rule text",
+            "modify rule days",
+            "update rule schedule",
+            "weekdays only rule",
+            "ask first rule mode",
+            "switch rule timing",
+            "paus rule",
+        ],
+    ),
+    (
+        "delete_rule",
+        &[
+            "delete rule",
+            "remove automation",
+            "erase scheduled rule",
+            "trash routine",
+            "scrap repeating task",
+            "cancel rule permanently",
+            "kill auto reply rule",
+            "wipe scheduled task",
+            "get rid of automation",
+            "drop saved rule",
+            "delte ruel",
+            "remove recurring schedule",
+        ],
+    ),
+    (
+        "files",
+        &[
+            "find file",
+            "pdf document",
+            "screenshot gallery",
+            "downloads folder",
+            "dcim photo",
+            "video movies",
+            "audio music file",
+            "create txt file",
+            "export markdown",
+            "generate pdf",
+            "trash old files",
+            "read doc text",
+            "screensht",
+            "reciept",
+        ],
+    ),
+    (
+        "device_info",
+        &[
+            "battery percent",
+            "charging status",
+            "free storage space",
+            "disk capacity",
+            "phone temperature",
+            "overheating check",
+            "android version",
+            "os build",
+            "system specs",
+            "device health",
+            "batry",
+            "storag",
+        ],
+    ),
+    (
+        "toggle",
+        &[
+            "wifi switch",
+            "bluetooth toggle",
+            "dark appearance",
+            "night mode",
+            "do not disturb",
+            "dnd switch",
+            "auto rotation",
+            "screen rotate lock",
+            "mobile data",
+            "cellular data",
+            "silent mode",
+            "vibrate mode",
+            "ringer switch",
+            "blutooth",
+        ],
+    ),
+    (
+        "notifications",
+        &[
+            "unread alerts",
+            "new pings",
+            "missed notifications",
+            "notification summary",
+            "reply suggestion",
+            "send reply option",
+            "gmail alert",
+            "whatsapp ping alert",
+            "inbox alerts",
+            "notifactions",
+            "notificaitons",
+            "status bar alerts",
+        ],
+    ),
+    (
+        "read_screen",
+        &[
+            "read screen text",
+            "visible buttons",
+            "current display items",
+            "inspect screen",
+            "describe open window",
+            "list screen options",
+            "page contents",
+            "scan current screen",
+            "ui text readout",
+            "whats displayed",
+            "scren",
+            "screen reader",
+        ],
+    ),
+    (
+        "youtube",
+        &[
+            "youtube search",
+            "yt video clip",
+            "watch tutorial video",
+            "play video result",
+            "youtube results list",
+            "pause video clip",
+            "resume video playback",
+            "youtube back page",
+            "music video search",
+            "channel playlist",
+            "video number",
+            "youtub",
+        ],
+    ),
+    (
+        "whatsapp",
+        &[
+            "whatsapp chat",
+            "wa message",
+            "whatsapp reply",
+            "whatsapp summary",
+            "watsapp",
+            "wa dm",
+            "whatsapp group thread",
+            "recent whatsapp msgs",
+            "answer on whatsapp",
+            "catch up whatsapp",
+            "whatsapp ping",
+            "whatsapp thread recap",
+        ],
+    ),
+    (
+        "get_time",
+        &[
+            "current time",
+            "local clock",
+            "exact hour",
+            "today date",
+            "day of week",
+            "past noon",
+            "what day",
+            "time check",
+            "whgat time",
+            "todays date",
+            "local hour",
+            "clock readout",
+        ],
+    ),
+    (
+        "skill_read",
+        &[
+            "skill playbook",
+            "step by step guide",
+            "how to instructions",
+            "workflow steps",
+            "routine guide",
+            "procedure doc",
+            "skill manual",
+            "read playbook",
+            "fetch guide",
+            "load instructions",
+        ],
+    ),
+];
+
 /// Returns the chit-chat anchor catalog entry.
 pub fn none_entry() -> CatalogEntry {
     CatalogEntry {
@@ -847,6 +1378,7 @@ pub fn none_entry() -> CatalogEntry {
         kind: EntryKind::None,
         text: "chit-chat, greetings, thanks, general knowledge, writing help, opinions".to_string(),
         examples: NONE_EXAMPLES.iter().map(|s| (*s).to_string()).collect(),
+        search: Vec::new(),
         tools: Vec::new(),
     }
 }
@@ -938,6 +1470,15 @@ pub fn tool_examples(tool_name: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Search-only text lines registered for `tool_name`, if any.
+pub fn tool_search_text(tool_name: &str) -> Vec<String> {
+    TOOL_SEARCH_TEXT
+        .iter()
+        .find(|(name, _)| *name == tool_name)
+        .map(|(_, list)| list.iter().map(|s| (*s).to_string()).collect())
+        .unwrap_or_default()
+}
+
 /// Builds the retrieval catalog from model-facing tool specs and parsed skills.
 /// Skips `search_tools`, matching `search_tools::rank_entries`.
 pub fn build_catalog(specs: &[ToolSpec], skills: &[Skill]) -> Vec<CatalogEntry> {
@@ -956,6 +1497,7 @@ pub fn build_catalog(specs: &[ToolSpec], skills: &[Skill]) -> Vec<CatalogEntry> 
             kind,
             text: format!("{}: {}", spec.name, spec.description),
             examples: tool_examples(&spec.name),
+            search: tool_search_text(&spec.name),
             tools: vec![spec.name.clone()],
         });
     }
@@ -965,6 +1507,7 @@ pub fn build_catalog(specs: &[ToolSpec], skills: &[Skill]) -> Vec<CatalogEntry> 
             kind: EntryKind::Skill,
             text: format!("{}: {}", skill.name, skill.description),
             examples: skill.examples.clone(),
+            search: skill.search.clone(),
             tools: skill.tools.clone(),
         });
     }
@@ -985,19 +1528,32 @@ impl CatalogIndex {
         Self::build_with_none(embedder, specs, skills, false)
     }
 
-    /// Embeds every catalog entry's `text` and `examples` once, optionally adding the chit-chat
-    /// `None` anchor entry.
+    /// Embeds every catalog entry's `text`, `examples`, and search-only lines once, optionally
+    /// adding the chit-chat `None` anchor entry.
     pub fn build_with_none(
         embedder: &dyn Embedder,
         specs: &[ToolSpec],
         skills: &[Skill],
         include_none: bool,
     ) -> Result<Self, LlmError> {
-        Self::build_with_cache(
+        Self::build_with_none_and_search(embedder, specs, skills, include_none, true)
+    }
+
+    /// Embeds every catalog entry's `text` and `examples` once, optionally adding the chit-chat
+    /// `None` anchor entry and search-only text lines.
+    pub fn build_with_none_and_search(
+        embedder: &dyn Embedder,
+        specs: &[ToolSpec],
+        skills: &[Skill],
+        include_none: bool,
+        include_search: bool,
+    ) -> Result<Self, LlmError> {
+        Self::build_with_cache_inner(
             embedder,
             specs,
             skills,
             include_none,
+            include_search,
             |_model_id, texts| vec![None; texts.len()],
             |_model_id, _items| {},
         )
@@ -1011,6 +1567,26 @@ impl CatalogIndex {
         specs: &[ToolSpec],
         skills: &[Skill],
         include_none: bool,
+        load_cached: impl FnMut(&str, &[String]) -> Vec<Option<Vec<f32>>>,
+        save_cached: impl FnMut(&str, &[(&str, &[f32])]),
+    ) -> Result<(Self, usize, usize), LlmError> {
+        Self::build_with_cache_inner(
+            embedder,
+            specs,
+            skills,
+            include_none,
+            true,
+            load_cached,
+            save_cached,
+        )
+    }
+
+    fn build_with_cache_inner(
+        embedder: &dyn Embedder,
+        specs: &[ToolSpec],
+        skills: &[Skill],
+        include_none: bool,
+        include_search: bool,
         mut load_cached: impl FnMut(&str, &[String]) -> Vec<Option<Vec<f32>>>,
         mut save_cached: impl FnMut(&str, &[(&str, &[f32])]),
     ) -> Result<(Self, usize, usize), LlmError> {
@@ -1024,7 +1600,11 @@ impl CatalogIndex {
             let start = texts.len();
             texts.push(entry.text.clone());
             texts.extend(entry.examples.iter().cloned());
-            ranges.push((start, texts.len()));
+            let base_end = texts.len();
+            if include_search {
+                texts.extend(entry.search.iter().cloned());
+            }
+            ranges.push((start, base_end, texts.len()));
         }
         let model_id = embedder.model_id();
         let mut cached = load_cached(&model_id, &texts);
@@ -1097,7 +1677,12 @@ impl CatalogIndex {
             .entries
             .iter()
             .zip(&self.ranges)
-            .map(|(entry, &(start, end))| {
+            .map(|(entry, &(start, base_end, full_end))| {
+                let end = if cfg.use_search_text {
+                    full_end
+                } else {
+                    base_end
+                };
                 let cosine = self.vectors[start..end]
                     .iter()
                     .map(|v| dot(query_vec, v))
@@ -1412,6 +1997,7 @@ mod tests {
             description: desc.to_string(),
             tools: tools.iter().map(|s| (*s).to_string()).collect(),
             examples: examples.iter().map(|s| (*s).to_string()).collect(),
+            search: Vec::new(),
             body: "1. Do it.".to_string(),
         }
     }
@@ -1537,6 +2123,7 @@ mod tests {
             kind,
             text: String::new(),
             examples: Vec::new(),
+            search: Vec::new(),
             tools: Vec::new(),
         };
         let a = mk_entry("a", EntryKind::Tool);
@@ -1637,6 +2224,7 @@ mod tests {
             kind: EntryKind::Tool,
             text: String::new(),
             examples: Vec::new(),
+            search: Vec::new(),
             tools: vec!["a".into()],
         };
         let e_tool_b = CatalogEntry {
@@ -1644,6 +2232,7 @@ mod tests {
             kind: EntryKind::Tool,
             text: String::new(),
             examples: Vec::new(),
+            search: Vec::new(),
             tools: vec!["b".into()],
         };
         let e_tool_c = CatalogEntry {
@@ -1651,6 +2240,7 @@ mod tests {
             kind: EntryKind::Tool,
             text: String::new(),
             examples: Vec::new(),
+            search: Vec::new(),
             tools: vec!["c".into()],
         };
         let e_tool_d = CatalogEntry {
@@ -1658,6 +2248,7 @@ mod tests {
             kind: EntryKind::Tool,
             text: String::new(),
             examples: Vec::new(),
+            search: Vec::new(),
             tools: vec!["d".into()],
         };
         let e_skill = CatalogEntry {
@@ -1665,6 +2256,7 @@ mod tests {
             kind: EntryKind::Skill,
             text: String::new(),
             examples: Vec::new(),
+            search: Vec::new(),
             tools: vec!["a".into()],
         };
         let mk = |entry, score| ScoredEntry {
@@ -1713,6 +2305,7 @@ mod tests {
         assert!((cfg.context_threshold - 0.55).abs() < 1e-6);
         assert!(cfg.split);
         assert!(cfg.use_context);
+        assert!(!cfg.use_search_text);
 
         let specs = vec![test_spec("flashlight", "Turn the torch on or off.")];
         let store: std::cell::RefCell<HashMap<(String, String), Vec<f32>>> =
@@ -1774,6 +2367,7 @@ mod tests {
             kind,
             text: String::new(),
             examples: Vec::new(),
+            search: Vec::new(),
             tools: tools.iter().map(|s| (*s).to_string()).collect(),
         };
         let skill = mk_entry(
@@ -1884,7 +2478,7 @@ mod tests {
         let vectors: Vec<Vec<f32>> = embedder
             .embed(&entries.iter().map(|e| e.text.clone()).collect::<Vec<_>>())
             .unwrap();
-        let ranges = (0..entries.len()).map(|i| (i, i + 1)).collect();
+        let ranges = (0..entries.len()).map(|i| (i, i + 1, i + 1)).collect();
         let index = Arc::new(CatalogIndex {
             entries,
             specs,
@@ -1949,7 +2543,7 @@ mod tests {
                 entries.push(none);
                 let texts: Vec<String> = entries.iter().map(|e| e.text.clone()).collect();
                 let vectors = embedder.embed(&texts).unwrap();
-                let ranges = (0..entries.len()).map(|i| (i, i + 1)).collect();
+                let ranges = (0..entries.len()).map(|i| (i, i + 1, i + 1)).collect();
                 let index = Arc::new(CatalogIndex {
                     entries,
                     specs,
@@ -2067,5 +2661,177 @@ mod tests {
             tool_picks(&gapped, &res.ranked, 3),
             vec!["flashlight", "toggle"]
         );
+    }
+
+    #[test]
+    fn every_model_tool_and_shipped_skill_has_8_to_20_short_search_lines() {
+        let specs = crate::tool_specs::model_specs();
+        for spec in &specs {
+            if spec.name == "search_tools" {
+                continue;
+            }
+            let lines = tool_search_text(&spec.name);
+            assert!(
+                (8..=20).contains(&lines.len()),
+                "tool {} has {} search lines (expected 8..=20)",
+                spec.name,
+                lines.len()
+            );
+            for line in &lines {
+                let words = line.split_whitespace().count();
+                assert!(
+                    (1..=6).contains(&words),
+                    "tool {} search line word count {words} out of 1..=6: {line:?}",
+                    spec.name
+                );
+            }
+        }
+
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../skills");
+        let known: std::collections::HashSet<String> = crate::tool_specs::all_specs()
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
+        for dir in fs::read_dir(&root).expect("skills dir").flatten() {
+            if !dir.path().is_dir() {
+                continue;
+            }
+            let id = dir.file_name().to_str().unwrap().to_string();
+            let text = fs::read_to_string(dir.path().join("SKILL.md")).unwrap();
+            let skill = crate::skills::parse_skill(&id, &text, &known).unwrap();
+            assert!(
+                (8..=20).contains(&skill.search.len()),
+                "skill {id} has {} search lines (expected 8..=20)",
+                skill.search.len()
+            );
+            for line in &skill.search {
+                let words = line.split_whitespace().count();
+                assert!(
+                    (1..=6).contains(&words),
+                    "skill {id} search line word count {words} out of 1..=6: {line:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn use_search_text_switch_controls_search_vector_scoring() {
+        let specs = vec![test_spec("flashlight", "Turn the torch on or off.")];
+        let mut skill = test_skill("phone_settings", "Adjust phone.", &["flashlight"], &[]);
+        skill.search = vec!["unique_search_marker".to_string()];
+        let skills = vec![skill];
+
+        let embedder = FakeEmbedder::new(&[
+            ("unique_search_marker", [1.0, 0.0, 0.0]),
+            ("marker query", [1.0, 0.0, 0.0]),
+        ]);
+        let index = CatalogIndex::build(&embedder, &specs, &skills).unwrap();
+
+        let off_cfg = RetrievalConfig {
+            w_emb: 1.0,
+            w_bm25: 0.0,
+            use_search_text: false,
+            ..RetrievalConfig::default()
+        };
+        let ranked_off = index.score(&embedder, "marker query", &off_cfg).unwrap();
+        let sk_off = ranked_off
+            .iter()
+            .find(|e| e.entry.id == "phone_settings")
+            .unwrap();
+        assert!(sk_off.cosine.abs() < 1e-5, "got {}", sk_off.cosine);
+
+        let on_cfg = RetrievalConfig {
+            use_search_text: true,
+            ..off_cfg
+        };
+        let ranked_on = index.score(&embedder, "marker query", &on_cfg).unwrap();
+        let sk_on = ranked_on
+            .iter()
+            .find(|e| e.entry.id == "phone_settings")
+            .unwrap();
+        assert!((sk_on.cosine - 1.0).abs() < 1e-5, "got {}", sk_on.cosine);
+    }
+
+    #[test]
+    fn search_text_never_appears_in_system_prompt_or_skill_read_output() {
+        let marker = "ZZZ_UNIQUE_SEARCH_ONLY_PHRASE_987";
+        let raw = format!(
+            "---\nname: Demo\ndescription: Demo skill.\ntools: flashlight\nexamples: demo ex\nsearch: {marker} | other search phrase\n---\n\n1. Turn on the light.\n"
+        );
+        let known: std::collections::HashSet<String> = crate::tool_specs::all_specs()
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
+        let skill = crate::skills::parse_skill("demo", &raw, &known).expect("valid skill");
+        assert_eq!(skill.search, vec![marker, "other search phrase"]);
+
+        let tools = crate::tool_specs::model_specs();
+        let sys_inactive = crate::prompts::system(
+            "2026-12-26T10:00",
+            &tools,
+            std::slice::from_ref(&skill),
+            &[],
+            "",
+            "",
+            false,
+        );
+        let sys_active = crate::prompts::system(
+            "2026-12-26T10:00",
+            &tools,
+            std::slice::from_ref(&skill),
+            std::slice::from_ref(&skill),
+            "",
+            "",
+            false,
+        );
+        assert!(!sys_inactive.contains(marker), "{sys_inactive}");
+        assert!(!sys_active.contains(marker), "{sys_active}");
+        assert!(!crate::skills::index(std::slice::from_ref(&skill)).contains(marker));
+        assert!(!skill.body.contains(marker));
+
+        let search_res = search_tools::search("demo", &tools, std::slice::from_ref(&skill), &[]);
+        assert!(!search_res.text.contains(marker), "{}", search_res.text);
+
+        // Also check all shipped skills' search lines never leak into system prompt, index, or body.
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../skills");
+        let mut shipped = Vec::new();
+        for dir in fs::read_dir(&root).expect("skills dir").flatten() {
+            if !dir.path().is_dir() {
+                continue;
+            }
+            let id = dir.file_name().to_str().unwrap().to_string();
+            let text = fs::read_to_string(dir.path().join("SKILL.md")).unwrap();
+            shipped.push(crate::skills::parse_skill(&id, &text, &known).unwrap());
+        }
+        let sys_all = crate::prompts::system(
+            "2026-12-26T10:00",
+            &tools,
+            &shipped,
+            &shipped,
+            "",
+            "",
+            false,
+        );
+        let idx_all = crate::skills::index(&shipped);
+        assert!(!sys_all
+            .lines()
+            .any(|l| l.trim_start().starts_with("search:")));
+        assert!(!idx_all
+            .lines()
+            .any(|l| l.trim_start().starts_with("search:")));
+        for sk in &shipped {
+            let joined = sk.search.join(" | ");
+            assert!(!sk.search.is_empty(), "{} missing search lines", sk.id);
+            assert!(!sys_all.contains(&joined), "{}", sk.id);
+            assert!(!idx_all.contains(&joined), "{}", sk.id);
+            assert!(!sk.body.contains(&joined), "{}", sk.id);
+            assert!(
+                !sk.body
+                    .lines()
+                    .any(|l| l.trim_start().starts_with("search:")),
+                "{}",
+                sk.id
+            );
+        }
     }
 }

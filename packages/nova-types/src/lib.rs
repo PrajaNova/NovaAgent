@@ -124,6 +124,8 @@ pub struct Skill {
     pub tools: Vec<String>,
     #[serde(default)]
     pub examples: Vec<String>,
+    #[serde(default)]
+    pub search: Vec<String>,
     pub body: String,
 }
 

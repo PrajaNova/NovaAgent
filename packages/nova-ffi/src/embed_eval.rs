@@ -285,223 +285,287 @@ fn retrieval_embed_report() {
     };
 
     let embedder = LlamaEmbedder::load(&model_path).expect("load embedding model");
-    let cat_start = Instant::now();
-    let index =
-        CatalogIndex::build_with_none(&embedder, &specs, &skills, true).expect("embed catalog");
-    let catalog_embed_ms = cat_start.elapsed().as_secs_f64() * 1000.0;
+    let cat_off_start = Instant::now();
+    let index_off =
+        CatalogIndex::build_with_none_and_search(&embedder, &specs, &skills, true, false)
+            .expect("embed catalog (search text off)");
+    let catalog_embed_ms_off = cat_off_start.elapsed().as_secs_f64() * 1000.0;
 
-    let mut req_vecs: Vec<Vec<f32>> = Vec::with_capacity(rows.len());
-    let mut ctx_vecs: Vec<Option<Vec<f32>>> = Vec::with_capacity(rows.len());
-    let mut part_vecs: Vec<Vec<(String, Vec<f32>)>> = Vec::with_capacity(rows.len());
-    let mut req_times_ms: Vec<f64> = Vec::with_capacity(rows.len());
+    let cat_on_start = Instant::now();
+    let index_on = CatalogIndex::build_with_none_and_search(&embedder, &specs, &skills, true, true)
+        .expect("embed catalog (search text on)");
+    let catalog_embed_ms_on = cat_on_start.elapsed().as_secs_f64() * 1000.0;
 
-    for row in &rows {
-        let t0 = Instant::now();
-        let mut vecs = embedder
-            .embed(&[row.req.to_string()])
-            .expect("embed request");
-        req_times_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
-        req_vecs.push(vecs.pop().expect("one vector"));
+    let embed_pass = |label: &str| {
+        let mut req_vecs: Vec<Vec<f32>> = Vec::with_capacity(rows.len());
+        let mut ctx_vecs: Vec<Option<Vec<f32>>> = Vec::with_capacity(rows.len());
+        let mut part_vecs: Vec<Vec<(String, Vec<f32>)>> = Vec::with_capacity(rows.len());
+        let mut req_times_ms: Vec<f64> = Vec::with_capacity(rows.len());
 
-        if let Some(ctx) = &row.ctx_req {
-            let mut cv = embedder
-                .embed(std::slice::from_ref(ctx))
-                .expect("embed ctx request");
-            ctx_vecs.push(cv.pop());
-        } else {
-            ctx_vecs.push(None);
+        for row in &rows {
+            let t0 = Instant::now();
+            let mut vecs = embedder
+                .embed(&[row.req.to_string()])
+                .expect("embed request");
+            req_times_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+            req_vecs.push(vecs.pop().expect("one vector"));
+
+            if let Some(ctx) = &row.ctx_req {
+                let mut cv = embedder
+                    .embed(std::slice::from_ref(ctx))
+                    .expect("embed ctx request");
+                ctx_vecs.push(cv.pop());
+            } else {
+                ctx_vecs.push(None);
+            }
+
+            let q = row.ctx_req.as_deref().unwrap_or(row.req);
+            let parts = split_request(q);
+            if parts.len() > 1 {
+                let texts: Vec<String> = parts.iter().map(|s| (*s).to_string()).collect();
+                let vecs = embedder.embed(&texts).expect("embed split parts");
+                part_vecs.push(texts.into_iter().zip(vecs).collect());
+            } else {
+                part_vecs.push(Vec::new());
+            }
         }
 
-        let q = row.ctx_req.as_deref().unwrap_or(row.req);
-        let parts = split_request(q);
-        if parts.len() > 1 {
-            let texts: Vec<String> = parts.iter().map(|s| (*s).to_string()).collect();
-            let vecs = embedder.embed(&texts).expect("embed split parts");
-            part_vecs.push(texts.into_iter().zip(vecs).collect());
+        let mean_ms = if req_times_ms.is_empty() {
+            0.0
         } else {
-            part_vecs.push(Vec::new());
-        }
-    }
+            req_times_ms.iter().sum::<f64>() / req_times_ms.len() as f64
+        };
+        let mut sorted_times = req_times_ms.clone();
+        sorted_times.sort_by(f64::total_cmp);
+        let p95_ms = if sorted_times.is_empty() {
+            0.0
+        } else {
+            let idx = ((sorted_times.len() as f64) * 0.95).ceil() as usize;
+            sorted_times[idx.saturating_sub(1).min(sorted_times.len() - 1)]
+        };
+        let cat_ms = if label == "on" {
+            catalog_embed_ms_on
+        } else {
+            catalog_embed_ms_off
+        };
+        println!(
+            "TIMING search_text={label} model={} catalog_embed_ms={cat_ms:.1} request_embed_mean_ms={mean_ms:.2} request_embed_p95_ms={p95_ms:.2} requests={}",
+            embedder.model_id(),
+            rows.len()
+        );
+        (req_vecs, ctx_vecs, part_vecs)
+    };
 
-    let mean_ms = if req_times_ms.is_empty() {
-        0.0
-    } else {
-        req_times_ms.iter().sum::<f64>() / req_times_ms.len() as f64
+    let (req_vecs_off, ctx_vecs_off, part_vecs_off) = embed_pass("off");
+    let (req_vecs_on, ctx_vecs_on, part_vecs_on) = embed_pass("on");
+
+    let run_report = |tag: &str,
+                      index: &CatalogIndex,
+                      req_vecs: &[Vec<f32>],
+                      ctx_vecs: &[Option<Vec<f32>>],
+                      part_vecs: &[Vec<(String, Vec<f32>)>],
+                      use_search_text: bool| {
+        let default_cfg = RetrievalConfig {
+            use_search_text,
+            ..RetrievalConfig::default()
+        };
+        let emb_only_cfg = RetrievalConfig {
+            w_emb: 1.0,
+            w_bm25: 0.0,
+            ..default_cfg
+        };
+
+        let mut pickers = vec!["embed", "embed+bm25", "embed+bm25+cut"];
+        if is_heldout {
+            pickers.push("embed+bm25 ctx");
+        }
+        pickers.extend([
+            "embed+bm25 v2",
+            "embed+bm25 v2 none",
+            "embed+bm25 v2 relfloor",
+            "router+embed",
+        ]);
+
+        let score_row_v2 = |i: usize, row: &EvalRow<'_>, cfg: &RetrievalConfig| {
+            let (q, v) = match (&row.ctx_req, &ctx_vecs[i]) {
+                (Some(cq), Some(cv)) => (cq.as_str(), cv.as_slice()),
+                _ => (row.req, req_vecs[i].as_slice()),
+            };
+            let part_refs: Vec<(&str, &[f32])> = part_vecs[i]
+                .iter()
+                .map(|(pq, pv)| (pq.as_str(), pv.as_slice()))
+                .collect();
+            index.score_merged((q, v), &part_refs, cfg)
+        };
+
+        println!("=== search_text={tag} ===");
+        let mut pickers_json = serde_json::Map::new();
+        for picker in pickers {
+            let mut total = Stats::default();
+            let mut total_at3 = Stats::default();
+            let mut by_group: BTreeMap<String, Stats> = BTreeMap::new();
+
+            for (i, row) in rows.iter().enumerate() {
+                let picks = match picker {
+                    "embed" => {
+                        let ranked =
+                            index.score_with_embedding(row.req, &req_vecs[i], &emb_only_cfg);
+                        picks_from_scored(&ranked, MAX_HITS)
+                    }
+                    "embed+bm25" => {
+                        let ranked =
+                            index.score_with_embedding(row.req, &req_vecs[i], &default_cfg);
+                        picks_from_scored(&ranked, MAX_HITS)
+                    }
+                    "embed+bm25+cut" => {
+                        let ranked =
+                            index.score_with_embedding(row.req, &req_vecs[i], &default_cfg);
+                        let cut = select_results(&ranked, &default_cfg);
+                        picks_from_scored(&cut, cut.len())
+                    }
+                    "embed+bm25 ctx" => {
+                        let (q, v) = match (&row.ctx_req, &ctx_vecs[i]) {
+                            (Some(cq), Some(cv)) => (cq.as_str(), cv.as_slice()),
+                            _ => (row.req, req_vecs[i].as_slice()),
+                        };
+                        let ranked = index.score_with_embedding(q, v, &default_cfg);
+                        picks_from_scored(&ranked, MAX_HITS)
+                    }
+                    "embed+bm25 v2" => {
+                        let split = score_row_v2(i, row, &default_cfg);
+                        let top = pick_top(&split, MAX_HITS, None);
+                        picks_from_scored(&top, MAX_HITS)
+                    }
+                    "embed+bm25 v2 none" => {
+                        let split = score_row_v2(i, row, &default_cfg);
+                        let top = pick_top(&split, MAX_HITS, Some(default_cfg.m_none));
+                        picks_from_scored(&top, MAX_HITS)
+                    }
+                    "embed+bm25 v2 relfloor" => {
+                        let split = score_row_v2(i, row, &default_cfg);
+                        let cut = select_results_relative(&split.ranked, &default_cfg);
+                        picks_from_scored(&cut, cut.len())
+                    }
+                    "router+embed" => {
+                        let q = row.ctx_req.as_deref().unwrap_or(row.req);
+                        let split = score_row_v2(i, row, &default_cfg);
+                        let mut out: Vec<String> = Vec::with_capacity(MAX_HITS);
+                        for tool in nova_brain::router::predict(q) {
+                            if !out.iter().any(|p| p == tool) {
+                                out.push(tool.to_string());
+                            }
+                        }
+                        let emb = pick_top(&split, MAX_HITS, Some(default_cfg.m_none));
+                        for s in emb {
+                            if out.len() >= MAX_HITS {
+                                break;
+                            }
+                            if !out.iter().any(|p| p == &s.entry.id) {
+                                out.push(s.entry.id.clone());
+                            }
+                        }
+                        out
+                    }
+                    _ => unreachable!(),
+                };
+
+                total.record(row, &picks);
+                total_at3.record(row, &picks[..picks.len().min(3)]);
+                if let Some(g) = row.group {
+                    by_group
+                        .entry(g.to_string())
+                        .or_default()
+                        .record(row, &picks);
+                }
+            }
+
+            println!(
+                "{}",
+                format_summary_line(&format!("{picker} [{tag}]"), &total, is_heldout)
+            );
+            println!(
+                "{}",
+                format_summary_line(&format!("{picker} [{tag}] @3"), &total_at3, is_heldout)
+            );
+            if is_heldout {
+                let mut groups_json = serde_json::Map::new();
+                for (g, st) in &by_group {
+                    let gr1 = Stats::ratio(st.hit1, st.want);
+                    let gr3 = Stats::ratio(st.hit3, st.want);
+                    let gsr3 = Stats::ratio(st.skill_hit3, st.skill_lines);
+                    println!(
+                        "  GROUP {picker} [{tag}]/{g}: recall@1={:.1}% ({}/{}) recall@3={:.1}% ({}/{}) skill@3={:.1}% ({}/{}) full={}/{} chitchat_wrong={} extra_picks={}",
+                        gr1 * 100.0,
+                        st.hit1,
+                        st.want,
+                        gr3 * 100.0,
+                        st.hit3,
+                        st.want,
+                        gsr3 * 100.0,
+                        st.skill_hit3,
+                        st.skill_lines,
+                        st.full,
+                        st.lines,
+                        st.chitchat_wrong,
+                        st.extra,
+                    );
+                    groups_json.insert(g.clone(), st.to_json(true));
+                }
+                let mut entry = total.to_json(true);
+                entry
+                    .as_object_mut()
+                    .expect("object")
+                    .insert("groups".to_string(), serde_json::Value::Object(groups_json));
+                pickers_json.insert(picker.to_string(), entry);
+            } else {
+                pickers_json.insert(picker.to_string(), total.to_json(false));
+            }
+        }
+        pickers_json
     };
-    let mut sorted_times = req_times_ms.clone();
-    sorted_times.sort_by(f64::total_cmp);
-    let p95_ms = if sorted_times.is_empty() {
-        0.0
-    } else {
-        let idx = ((sorted_times.len() as f64) * 0.95).ceil() as usize;
-        sorted_times[idx.saturating_sub(1).min(sorted_times.len() - 1)]
-    };
-    println!(
-        "TIMING model={} catalog_embed_ms={catalog_embed_ms:.1} request_embed_mean_ms={mean_ms:.2} request_embed_p95_ms={p95_ms:.2} requests={}",
-        embedder.model_id(),
-        rows.len()
+
+    let _off_json = run_report(
+        "off",
+        &index_off,
+        &req_vecs_off,
+        &ctx_vecs_off,
+        &part_vecs_off,
+        false,
+    );
+    let pickers_json = run_report(
+        "on",
+        &index_on,
+        &req_vecs_on,
+        &ctx_vecs_on,
+        &part_vecs_on,
+        true,
     );
 
-    let default_cfg = RetrievalConfig::default();
-    let emb_only_cfg = RetrievalConfig {
-        w_emb: 1.0,
-        w_bm25: 0.0,
-        ..default_cfg
-    };
-
-    let mut pickers = vec!["embed", "embed+bm25", "embed+bm25+cut"];
-    if is_heldout {
-        pickers.push("embed+bm25 ctx");
-    }
-    pickers.extend([
-        "embed+bm25 v2",
-        "embed+bm25 v2 none",
-        "embed+bm25 v2 relfloor",
-        "router+embed",
-    ]);
-
-    let score_row_v2 = |i: usize, row: &EvalRow<'_>, cfg: &RetrievalConfig| {
-        let (q, v) = match (&row.ctx_req, &ctx_vecs[i]) {
-            (Some(cq), Some(cv)) => (cq.as_str(), cv.as_slice()),
-            _ => (row.req, req_vecs[i].as_slice()),
+    if std::env::var("EMBED_GRID").as_deref() != Ok("0") {
+        let on_cfg = RetrievalConfig {
+            use_search_text: true,
+            ..RetrievalConfig::default()
         };
-        let part_refs: Vec<(&str, &[f32])> = part_vecs[i]
-            .iter()
-            .map(|(pq, pv)| (pq.as_str(), pv.as_slice()))
-            .collect();
-        index.score_merged((q, v), &part_refs, cfg)
-    };
-
-    let mut pickers_json = serde_json::Map::new();
-    for picker in pickers {
-        let mut total = Stats::default();
-        let mut total_at3 = Stats::default();
-        let mut by_group: BTreeMap<String, Stats> = BTreeMap::new();
-
-        for (i, row) in rows.iter().enumerate() {
-            let picks = match picker {
-                "embed" => {
-                    let ranked = index.score_with_embedding(row.req, &req_vecs[i], &emb_only_cfg);
-                    picks_from_scored(&ranked, MAX_HITS)
-                }
-                "embed+bm25" => {
-                    let ranked = index.score_with_embedding(row.req, &req_vecs[i], &default_cfg);
-                    picks_from_scored(&ranked, MAX_HITS)
-                }
-                "embed+bm25+cut" => {
-                    let ranked = index.score_with_embedding(row.req, &req_vecs[i], &default_cfg);
-                    let cut = select_results(&ranked, &default_cfg);
-                    picks_from_scored(&cut, cut.len())
-                }
-                "embed+bm25 ctx" => {
-                    let (q, v) = match (&row.ctx_req, &ctx_vecs[i]) {
-                        (Some(cq), Some(cv)) => (cq.as_str(), cv.as_slice()),
-                        _ => (row.req, req_vecs[i].as_slice()),
-                    };
-                    let ranked = index.score_with_embedding(q, v, &default_cfg);
-                    picks_from_scored(&ranked, MAX_HITS)
-                }
-                "embed+bm25 v2" => {
-                    let split = score_row_v2(i, row, &default_cfg);
-                    let top = pick_top(&split, MAX_HITS, None);
-                    picks_from_scored(&top, MAX_HITS)
-                }
-                "embed+bm25 v2 none" => {
-                    let split = score_row_v2(i, row, &default_cfg);
-                    let top = pick_top(&split, MAX_HITS, Some(default_cfg.m_none));
-                    picks_from_scored(&top, MAX_HITS)
-                }
-                "embed+bm25 v2 relfloor" => {
-                    let split = score_row_v2(i, row, &default_cfg);
-                    let cut = select_results_relative(&split.ranked, &default_cfg);
-                    picks_from_scored(&cut, cut.len())
-                }
-                "router+embed" => {
-                    let q = row.ctx_req.as_deref().unwrap_or(row.req);
-                    let split = score_row_v2(i, row, &default_cfg);
-                    let mut out: Vec<String> = Vec::with_capacity(MAX_HITS);
-                    for tool in nova_brain::router::predict(q) {
-                        if !out.iter().any(|p| p == tool) {
-                            out.push(tool.to_string());
-                        }
-                    }
-                    let emb = pick_top(&split, MAX_HITS, Some(default_cfg.m_none));
-                    for s in emb {
-                        if out.len() >= MAX_HITS {
-                            break;
-                        }
-                        if !out.iter().any(|p| p == &s.entry.id) {
-                            out.push(s.entry.id.clone());
-                        }
-                    }
-                    out
-                }
-                _ => unreachable!(),
-            };
-
-            total.record(row, &picks);
-            total_at3.record(row, &picks[..picks.len().min(3)]);
-            if let Some(g) = row.group {
-                by_group
-                    .entry(g.to_string())
-                    .or_default()
-                    .record(row, &picks);
-            }
-        }
-
-        println!("{}", format_summary_line(picker, &total, is_heldout));
-        println!(
-            "{}",
-            format_summary_line(&format!("{picker} @3"), &total_at3, is_heldout)
-        );
-        if is_heldout {
-            let mut groups_json = serde_json::Map::new();
-            for (g, st) in &by_group {
-                let gr1 = Stats::ratio(st.hit1, st.want);
-                let gr3 = Stats::ratio(st.hit3, st.want);
-                let gsr3 = Stats::ratio(st.skill_hit3, st.skill_lines);
-                println!(
-                    "  GROUP {picker}/{g}: recall@1={:.1}% ({}/{}) recall@3={:.1}% ({}/{}) skill@3={:.1}% ({}/{}) full={}/{} chitchat_wrong={} extra_picks={}",
-                    gr1 * 100.0,
-                    st.hit1,
-                    st.want,
-                    gr3 * 100.0,
-                    st.hit3,
-                    st.want,
-                    gsr3 * 100.0,
-                    st.skill_hit3,
-                    st.skill_lines,
-                    st.full,
-                    st.lines,
-                    st.chitchat_wrong,
-                    st.extra,
-                );
-                groups_json.insert(g.clone(), st.to_json(true));
-            }
-            let mut entry = total.to_json(true);
-            entry
-                .as_object_mut()
-                .expect("object")
-                .insert("groups".to_string(), serde_json::Value::Object(groups_json));
-            pickers_json.insert(picker.to_string(), entry);
-        } else {
-            pickers_json.insert(picker.to_string(), total.to_json(false));
-        }
-    }
-
-    if std::env::var("EMBED_GRID").as_deref() == Ok("1") {
-        for w_emb in [0.6_f32, 0.7, 0.8, 0.9] {
-            for m_none in [0.0_f32, 0.02, 0.05, 0.08] {
+        for w_emb in [0.8_f32, 0.9, 1.0] {
+            for m_none in [0.05_f32, 0.08, 0.11] {
                 let cfg = RetrievalConfig {
                     w_emb,
                     w_bm25: 1.0 - w_emb,
                     m_none,
-                    ..default_cfg
+                    ..on_cfg
                 };
                 let mut total = Stats::default();
                 let mut total_at3 = Stats::default();
                 for (i, row) in rows.iter().enumerate() {
-                    let split = score_row_v2(i, row, &cfg);
+                    let (q, v) = match (&row.ctx_req, &ctx_vecs_on[i]) {
+                        (Some(cq), Some(cv)) => (cq.as_str(), cv.as_slice()),
+                        _ => (row.req, req_vecs_on[i].as_slice()),
+                    };
+                    let part_refs: Vec<(&str, &[f32])> = part_vecs_on[i]
+                        .iter()
+                        .map(|(pq, pv)| (pq.as_str(), pv.as_slice()))
+                        .collect();
+                    let split = index_on.score_merged((q, v), &part_refs, &cfg);
                     let top = pick_top(&split, MAX_HITS, Some(cfg.m_none));
                     let picks = picks_from_scored(&top, MAX_HITS);
                     total.record(row, &picks);
@@ -509,7 +573,7 @@ fn retrieval_embed_report() {
                 }
                 let r3 = Stats::ratio(total.hit3, total.want);
                 println!(
-                    "GRID w_emb={w_emb:.2} M={m_none:.2}: recall@3={:.1}% ({}/{}) chitchat_wrong={} chitchat_wrong@3={}",
+                    "GRID [on] w_emb={w_emb:.2} M={m_none:.2}: recall@3={:.1}% ({}/{}) chitchat_wrong={} chitchat_wrong@3={}",
                     r3 * 100.0,
                     total.hit3,
                     total.want,

@@ -3,6 +3,7 @@ name: WhatsApp
 description: Read, summarise, reply to and send WhatsApp messages.
 tools: whatsapp, notifications, open_app
 examples: summarize my whatsapp chat with arjun | send a whatsapp saying running ten minutes late | read the newest whatsapp messages | reply on whatsapp to rhea | check watsapp alerts from mom | sumarize the family whatsapp group | text vikram on whatsapp saying ok | answer dev on watsapp | open whatsapp app pls | what did tara send on whatsapp | send wa message to nina | suggest reply to latest whatsapp ping
+search: whatsapp chat | wa message | whatsapp reply | whatsapp summary | whatsapp notifications | group thread recap | recent whatsapp msgs | answer on whatsapp | watsapp | wa dm | whatsapp ping | open whatsapp app
 ---
 1. Call `whatsapp` with `action`: `send`, `read`, `summarize`, or `reply`.
 2. Leave `contact` empty for the chat open on screen or the last chat used. Pass a name or phone number for a specific chat.

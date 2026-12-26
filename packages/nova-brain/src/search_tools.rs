@@ -1084,6 +1084,7 @@ mod tests {
             description: "Zebra steps.".into(),
             tools: vec!["clock".into()],
             examples: Vec::new(),
+            search: Vec::new(),
             body: "1. Do zebra.".into(),
         });
         for mode in [
@@ -1386,6 +1387,7 @@ mod tests {
             description: "Widget guide description.".into(),
             tools: vec!["alpha".into()],
             examples: Vec::new(),
+            search: Vec::new(),
             body: "1. Do widget.".into(),
         }];
         // Skill scores higher (matches id + name + description), tool only matches description.
@@ -1948,6 +1950,7 @@ mod tests {
             description: "Guide for whatsapp steps.".into(),
             tools: vec!["whatsapp".into()],
             examples: Vec::new(),
+            search: Vec::new(),
             body: "1. Use whatsapp.".into(),
         });
         let res = search("WhatsApp send message", &specs, &with_skill, &[]);

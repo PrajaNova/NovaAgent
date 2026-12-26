@@ -1241,6 +1241,7 @@ mod tests {
             description: "Read or add events.".into(),
             tools: vec!["calendar".into()],
             examples: Vec::new(),
+            search: Vec::new(),
             body: "1. Call calendar with action read.".into(),
         };
         let mut config = test_config();
@@ -1299,6 +1300,7 @@ mod tests {
             description: "Find a zebra.".into(),
             tools: vec!["files".into()],
             examples: Vec::new(),
+            search: Vec::new(),
             body: "1. Find it.".into(),
         };
         let mut config = test_config();
@@ -2059,6 +2061,7 @@ mod tests {
             description: "Save a note".into(),
             tools: vec!["note".into()],
             examples: Vec::new(),
+            search: Vec::new(),
             body: "Use note.".into(),
         }];
 
@@ -2088,6 +2091,7 @@ mod tests {
             description: "Read and send WhatsApp messages".into(),
             tools: vec!["whatsapp".into()],
             examples: Vec::new(),
+            search: Vec::new(),
             body: "Use whatsapp.".into(),
         }
     }
@@ -2236,6 +2240,7 @@ mod tests {
             description: "Demo skill.".into(),
             tools: vec!["big_tool".into(), "small_tool".into()],
             examples: Vec::new(),
+            search: Vec::new(),
             body: "Use a tool.".into(),
         };
         let cfg = TurnConfig {
@@ -2289,6 +2294,7 @@ mod tests {
             description: "Set an alarm, start a countdown timer, or set a reminder.".into(),
             tools: vec!["clock".into()],
             examples: Vec::new(),
+            search: Vec::new(),
             body: "Call clock with action timer for a countdown.".into(),
         }
     }
@@ -2669,6 +2675,7 @@ mod tests {
             description: "Handle zebra tasks.".into(),
             tools: vec!["clock".into()],
             examples: Vec::new(),
+            search: Vec::new(),
             body: "1. Do alpha.".into(),
         };
         let s2 = Skill {
@@ -2677,6 +2684,7 @@ mod tests {
             description: "Handle zebra labels.".into(),
             tools: vec!["clock".into()],
             examples: Vec::new(),
+            search: Vec::new(),
             body: "1. Do beta.".into(),
         };
         let mut cfg = test_config();
@@ -2818,6 +2826,7 @@ mod tests {
             description: "Handle zebra steps.".into(),
             tools: vec!["clock".into()],
             examples: Vec::new(),
+            search: Vec::new(),
             body: "1. Do zebra.".into(),
         };
         for mode in ALL_FOUND_TOOLS_MODES {
@@ -2910,6 +2919,7 @@ mod tests {
             description: "Flashlight, torch, lamp helper.".into(),
             tools: vec!["flashlight".into(), "clock".into(), "notes".into()],
             examples: Vec::new(),
+            search: Vec::new(),
             body: "1. Call flashlight.".into(),
         };
         let mut cfg = test_config();
@@ -2968,6 +2978,7 @@ mod tests {
             description: "Zebra steps.".into(),
             tools: vec!["device_info".into(), "clock".into(), "notes".into()],
             examples: Vec::new(),
+            search: Vec::new(),
             body: "1. Call device_info or clock.".into(),
         };
         let mut cfg = test_config();
@@ -3029,6 +3040,7 @@ mod tests {
             description: "Handle volume steps.".into(),
             tools: vec!["clock".into(), "display_sound".into()],
             examples: Vec::new(),
+            search: Vec::new(),
             body: "1. Use clock or display_sound.".into(),
         };
         let mut cfg = test_config();
@@ -6302,6 +6314,7 @@ mod tests {
             description: "Zebra steps.".into(),
             tools: vec!["device_info".into(), "clock".into()],
             examples: Vec::new(),
+            search: Vec::new(),
             body: "1. Call device_info.".into(),
         };
         let mut cfg = test_config();
@@ -6981,6 +6994,7 @@ mod tests {
             description: "Demo instructions".into(),
             tools: vec!["flashlight".into()],
             examples: vec!["special demo phrase".into()],
+            search: Vec::new(),
             body: "UNIQUE_SKILL_BODY_SHOULD_NOT_BE_INJECTED".into(),
         }];
         let embedder = Arc::new(MapEmbedder::new(
@@ -7218,6 +7232,7 @@ mod tests {
                 "delete_rule".into(),
             ],
             examples: vec!["delete my morning rule".into()],
+            search: Vec::new(),
             body: "1. Do it.".into(),
         }];
         let embedder = Arc::new(MapEmbedder::new(
@@ -7280,6 +7295,7 @@ mod tests {
                 "delete_rule".into(),
             ],
             examples: vec!["delete rule guide".into()],
+            search: Vec::new(),
             body: "1. Do it.".into(),
         }];
         let embedder = Arc::new(MapEmbedder::new(

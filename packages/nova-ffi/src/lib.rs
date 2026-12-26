@@ -321,6 +321,8 @@ pub struct Skill {
     pub body: String,
     #[uniffi(default)]
     pub examples: Vec<String>,
+    #[uniffi(default)]
+    pub search: Vec<String>,
 }
 
 impl From<Skill> for nova_types::Skill {
@@ -331,6 +333,7 @@ impl From<Skill> for nova_types::Skill {
             description: v.description,
             tools: v.tools,
             examples: v.examples,
+            search: v.search,
             body: v.body,
         }
     }
@@ -345,6 +348,7 @@ impl From<nova_types::Skill> for Skill {
             tools: v.tools,
             body: v.body,
             examples: v.examples,
+            search: v.search,
         }
     }
 }
