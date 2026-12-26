@@ -29,6 +29,7 @@ class FakeHost extends NovaHost {
   final Map<String, List<JsonMap>> _chatItems = {};
   final List<JsonMap> _chats = [];
   JsonMap _chat = {};
+  String? _chatSkillId;
   int _seq = 100;
   int get _now => DateTime(2026, 12, 24, 18, 30).millisecondsSinceEpoch;
 
@@ -282,9 +283,109 @@ class FakeHost extends NovaHost {
         _ => null,
       };
 
+  static const List<JsonMap> _allSkills = [
+    // Picked skills (spec sections 1 and 6).
+    {
+      'id': 'plan_my_day',
+      'name': 'Plan my day',
+      'description': 'A time-ordered plan from now to the evening, from your calendar and notes.',
+      'tools': ['calendar', 'notes', 'get_time', 'clock'],
+      'pickable': true,
+      'hint': 'Anything fixed today? Gym at 6…',
+    },
+    {
+      'id': 'rewrite',
+      'name': 'Rewrite',
+      'description': 'Fix and rewrite your text: clearer, shorter, more formal or friendlier.',
+      'tools': <String>[],
+      'pickable': true,
+      'hint': 'Paste text, and say how: shorter, formal, friendly…',
+    },
+    {
+      'id': 'draft_reply',
+      'name': 'Draft a reply',
+      'description': 'Write a reply to a message or email in your voice. Sending always asks first.',
+      'tools': ['message', 'whatsapp', 'send_email', 'notifications'],
+      'pickable': true,
+      'hint': 'Paste the message, or say who to reply to…',
+    },
+    {
+      'id': 'summarize',
+      'name': 'Summarize',
+      'description': 'Short points from pasted text, a file, a web page or your notifications.',
+      'tools': ['files', 'web', 'notifications'],
+      'pickable': true,
+      'hint': 'Paste text, a link, or name a file…',
+    },
+    {
+      'id': 'explain_simply',
+      'name': 'Explain simply',
+      'description': 'Explain any topic in plain words, with one everyday example.',
+      'tools': ['web'],
+      'pickable': true,
+      'hint': 'What should I explain?',
+    },
+    {
+      'id': 'brainstorm',
+      'name': 'Brainstorm',
+      'description': '5 to 10 different ideas for anything, one line each.',
+      'tools': <String>[],
+      'pickable': true,
+      'hint': 'Ideas for what?',
+    },
+    {
+      'id': 'quiz_me',
+      'name': 'Quiz me',
+      'description': 'Quiz yourself on any topic, one question at a time, with a score.',
+      'tools': <String>[],
+      'pickable': true,
+      'hint': 'What topic? Easy, medium or hard?',
+    },
+    {
+      'id': 'decide',
+      'name': 'Decide',
+      'description': 'Weigh your options with pros and cons, then get a clear recommendation.',
+      'tools': <String>[],
+      'pickable': true,
+      'hint': 'What are you deciding between?',
+    },
+    // Example found skills; the first five follow the canvas.
+    {'id': 'morning', 'name': 'Morning briefing', 'description': 'Weather, calendar and what you missed', 'tools': ['weather.get', 'calendar.read', 'notifications.read']},
+    {'id': 'bedtime', 'name': 'Bedtime', 'description': 'Alarm, quiet volume and a goodnight message', 'tools': ['alarm.set', 'volume.set', 'sms.send']},
+    {'id': 'find_file', 'name': 'Find my file', 'description': "Search files by what's in them", 'tools': ['files.search', 'files.read']},
+    {'id': 'summarize_content', 'name': 'Summarize content', 'description': 'Pages, files and long messages', 'tools': ['files.read', 'web.fetch']},
+    {'id': 'whatsapp', 'name': 'WhatsApp', 'description': 'Read, summarize and reply', 'tools': ['whatsapp.read', 'whatsapp.reply']},
+    {'id': 'timer', 'name': 'Timers', 'description': 'Example: start, check and stop timers', 'tools': ['timer.set', 'timer.cancel']},
+    {'id': 'alarms', 'name': 'Alarms', 'description': 'Example: set and list alarms', 'tools': ['alarm.set', 'alarm.list']},
+    {'id': 'reminders', 'name': 'Reminders', 'description': 'Example: remind me later today', 'tools': ['reminder.add', 'calendar.add']},
+    {'id': 'calendar', 'name': 'My day', 'description': "Example: what's on my calendar", 'tools': ['calendar.read']},
+    {'id': 'texts', 'name': 'Texts', 'description': 'Example: read and send SMS', 'tools': ['sms.read', 'sms.send']},
+    {'id': 'contacts', 'name': 'Call someone', 'description': 'Example: find a contact and call', 'tools': ['contacts.find', 'call.start']},
+    {'id': 'missed', 'name': 'What did I miss', 'description': 'Example: recent notifications in one list', 'tools': ['notifications.read']},
+    {'id': 'notes', 'name': 'Notes', 'description': 'Example: save, find and delete notes', 'tools': ['notes.add', 'notes.search', 'notes.delete']},
+    {'id': 'pdf', 'name': 'Make a PDF', 'description': 'Example: turn text into a PDF file', 'tools': ['files.write', 'pdf.make']},
+    {'id': 'torch', 'name': 'Torch', 'description': 'Example: turn the torch on or off', 'tools': ['torch.set']},
+    {'id': 'brightness', 'name': 'Brightness', 'description': 'Example: brighter or dimmer screen', 'tools': ['brightness.set']},
+    {'id': 'volume', 'name': 'Volume', 'description': 'Example: media and alarm volume', 'tools': ['volume.set']},
+    {'id': 'dnd', 'name': 'Do not disturb', 'description': 'Example: quiet the phone for a while', 'tools': ['dnd.set']},
+    {'id': 'open_app', 'name': 'Open an app', 'description': 'Example: open any installed app', 'tools': ['app.open']},
+    {'id': 'screen', 'name': 'Use another app', 'description': 'Example: tap and type in the app in front', 'tools': ['screen.read', 'screen.tap', 'screen.type']},
+  ];
+
+  JsonMap? _skillPayload(String? id) {
+    if (id == null) return null;
+    for (final s in _allSkills) {
+      if (s['id'] == id && s['pickable'] == true) {
+        return {'id': s['id'], 'name': s['name'], 'hint': s['hint']};
+      }
+    }
+    return null;
+  }
+
   void _openChat(String id) {
     final entry = _chats.firstWhere((c) => c['id'] == id, orElse: () => const {});
     final items = _chatItems[id] ?? [];
+    _chatSkillId = strOrNull(entry, 'skill');
     String? actionable;
     var pending = false;
     for (final it in items) {
@@ -297,6 +398,7 @@ class FakeHost extends NovaHost {
     _chat = {
       'chatId': entry.isEmpty ? null : id,
       'chatBrain': entry['brain'] ?? 'phone',
+      'skill': _skillPayload(_chatSkillId),
       'actionableTurnId': actionable,
       'toolCardPending': pending,
       'phoneBrainNudge': false,
@@ -453,7 +555,8 @@ class FakeHost extends NovaHost {
 
   /// Opens an empty new chat.
   void clearChat() {
-    _chat = {'chatId': null, 'chatBrain': 'phone', 'query': '', 'items': const <JsonMap>[]};
+    _chatSkillId = null;
+    _chat = {'chatId': null, 'chatBrain': 'phone', 'skill': null, 'query': '', 'items': const <JsonMap>[]};
     _set('chat.state', _chat);
   }
 
@@ -751,6 +854,18 @@ class FakeHost extends NovaHost {
         _chat = {..._chat, 'chatBrain': str(args, 'brain', 'phone')};
         _set('chat.state', _chat);
         return null;
+      case 'chat.setSkill':
+        final raw = strOrNull(args, 'skillId')?.trim();
+        _chatSkillId = (raw == null || raw.isEmpty) ? null : raw;
+        final cid = strOrNull(_chat, 'chatId');
+        if (cid != null) {
+          for (var i = 0; i < _chats.length; i++) {
+            if (_chats[i]['id'] == cid) _chats[i] = {..._chats[i], 'skill': _chatSkillId};
+          }
+        }
+        _chat = {..._chat, 'skill': _skillPayload(_chatSkillId)};
+        _set('chat.state', _chat);
+        return null;
       case 'allowList.list':
         return _allow;
       case 'allowList.remove':
@@ -882,29 +997,7 @@ class FakeHost extends NovaHost {
         _set('memory.list', _memories);
         return null;
       case 'skills.list':
-        // Example skills; the first five follow the canvas.
-        return const [
-          {'id': 'morning', 'name': 'Morning briefing', 'description': 'Weather, calendar and what you missed', 'tools': ['weather.get', 'calendar.read', 'notifications.read']},
-          {'id': 'bedtime', 'name': 'Bedtime', 'description': 'Alarm, quiet volume and a goodnight message', 'tools': ['alarm.set', 'volume.set', 'sms.send']},
-          {'id': 'find_file', 'name': 'Find my file', 'description': "Search files by what's in them", 'tools': ['files.search', 'files.read']},
-          {'id': 'summarize', 'name': 'Summarize content', 'description': 'Pages, files and long messages', 'tools': ['files.read', 'web.fetch']},
-          {'id': 'whatsapp', 'name': 'WhatsApp', 'description': 'Read, summarize and reply', 'tools': ['whatsapp.read', 'whatsapp.reply']},
-          {'id': 'timer', 'name': 'Timers', 'description': 'Example: start, check and stop timers', 'tools': ['timer.set', 'timer.cancel']},
-          {'id': 'alarms', 'name': 'Alarms', 'description': 'Example: set and list alarms', 'tools': ['alarm.set', 'alarm.list']},
-          {'id': 'reminders', 'name': 'Reminders', 'description': 'Example: remind me later today', 'tools': ['reminder.add', 'calendar.add']},
-          {'id': 'calendar', 'name': 'My day', 'description': "Example: what's on my calendar", 'tools': ['calendar.read']},
-          {'id': 'texts', 'name': 'Texts', 'description': 'Example: read and send SMS', 'tools': ['sms.read', 'sms.send']},
-          {'id': 'contacts', 'name': 'Call someone', 'description': 'Example: find a contact and call', 'tools': ['contacts.find', 'call.start']},
-          {'id': 'missed', 'name': 'What did I miss', 'description': 'Example: recent notifications in one list', 'tools': ['notifications.read']},
-          {'id': 'notes', 'name': 'Notes', 'description': 'Example: save, find and delete notes', 'tools': ['notes.add', 'notes.search', 'notes.delete']},
-          {'id': 'pdf', 'name': 'Make a PDF', 'description': 'Example: turn text into a PDF file', 'tools': ['files.write', 'pdf.make']},
-          {'id': 'torch', 'name': 'Torch', 'description': 'Example: turn the torch on or off', 'tools': ['torch.set']},
-          {'id': 'brightness', 'name': 'Brightness', 'description': 'Example: brighter or dimmer screen', 'tools': ['brightness.set']},
-          {'id': 'volume', 'name': 'Volume', 'description': 'Example: media and alarm volume', 'tools': ['volume.set']},
-          {'id': 'dnd', 'name': 'Do not disturb', 'description': 'Example: quiet the phone for a while', 'tools': ['dnd.set']},
-          {'id': 'open_app', 'name': 'Open an app', 'description': 'Example: open any installed app', 'tools': ['app.open']},
-          {'id': 'screen', 'name': 'Use another app', 'description': 'Example: tap and type in the app in front', 'tools': ['screen.read', 'screen.tap', 'screen.type']},
-        ];
+        return _allSkills;
       case 'contacts.names':
         if (contactsNeedPermission) throw PlatformException(code: 'needsPermission', message: 'Allow contacts');
         return ['Mom', 'Sam', 'Priya', 'Alex'];
@@ -1206,11 +1299,12 @@ class FakeHost extends NovaHost {
 
   String _submit(String text) {
     final turnId = 't${_seq++}';
+    final skillId = _skillPayload(_chatSkillId)?['id'] as String?;
     var id = strOrNull(_chat, 'chatId');
     if (id == null) {
       id = 'c${_seq++}';
       final title = text.length > 32 ? '${text.substring(0, 32)}…' : text;
-      _chats.insert(0, {'id': id, 'title': title, 'updatedAt': _now, 'brain': 'phone'});
+      _chats.insert(0, {'id': id, 'title': title, 'updatedAt': _now, 'brain': 'phone', 'skill': _chatSkillId});
       _chatItems[id] = [];
       _chat = {..._chat, 'chatId': id};
       _set('chat.list', List.of(_chats));
@@ -1222,6 +1316,7 @@ class FakeHost extends NovaHost {
         'input': text,
         'text': '',
         'running': true,
+        'skillId': skillId,
         'steps': [
           {'label': 'Reading your request', 'state': 'running'},
         ],

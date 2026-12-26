@@ -71,6 +71,9 @@ abstract class NovaHost {
 
   /// "phone" or "hosted".
   Future<void> chatSetBrain(String brain) => _void('chat.setBrain', {'brain': brain});
+
+  /// Sets the picked skill for this chat, or clears it when [id] is null.
+  Future<void> chatSetSkill(String? id) => _void('chat.setSkill', {'skillId': id});
   Future<void> chatNew() => _void('chat.new');
   Future<void> chatOpen(String chatId) => _void('chat.open', {'chatId': chatId});
   Future<void> chatDelete([String? chatId]) => _void('chat.delete', {'chatId': ?chatId});

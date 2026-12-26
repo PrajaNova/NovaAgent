@@ -232,4 +232,29 @@ void main() {
     expect(_args(h, 'chat.retry').single, {'turnId': 't6'});
     await _settle(tester);
   });
+
+  testWidgets('picked skill: chip, hint, reply label, and ✕ calls chatSetSkill(null)', (tester) async {
+    final h = await _open(tester, 'Missed');
+    await h.chatSetSkill('plan_my_day');
+    await h.chatSubmit('Help me organize today');
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.byType(SkillChip), findsOneWidget);
+    expect(find.text('Anything fixed today? Gym at 6…'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.textContaining('This is an example reply'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pump();
+    // Chip label + assistant reply label both show the skill name.
+    expect(find.text('Plan my day'), findsNWidgets(2));
+    await tester.tap(find.bySemanticsLabel('Stop using Plan my day'));
+    await tester.pump();
+    expect(_args(h, 'chat.setSkill').last, {'skillId': null});
+    expect(find.byType(SkillChip), findsNothing);
+    expect(find.text('Anything fixed today? Gym at 6…'), findsNothing);
+    await _settle(tester);
+  });
 }

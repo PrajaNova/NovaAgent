@@ -200,6 +200,35 @@ abstract final class NovaIcons {
   static final cloud = NovaIconData('cloud',
       const ['M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z']);
   static final message = NovaIconData('message', const ['M7.9 20A9 9 0 1 0 4 16.1L2 22Z']);
+  static final lightbulb = NovaIconData('lightbulb', const [
+    'M9 18h6M10 22h4',
+    'M12 2a7 7 0 0 0-4 12.7V16h8v-1.3A7 7 0 0 0 12 2z',
+  ]);
+  static final sparkle = NovaIconData('sparkle', const [
+    'M12 3v4M12 17v4M3 12h4M17 12h4M5.6 5.6l2.8 2.8M15.6 15.6l2.8 2.8M5.6 18.4l2.8-2.8M15.6 8.4l2.8-2.8',
+  ]);
+  static final question = NovaIconData('question', [
+    _circle(12, 12, 10),
+    'M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3',
+    'M12 17h.01',
+  ]);
+  static final scale = NovaIconData('scale', const [
+    'M12 3v18M5 21h14M6 7h12',
+    'm6 7-3 7a3 3 0 0 0 6 0zM18 7l-3 7a3 3 0 0 0 6 0z',
+  ]);
+
+  /// Icon for a picked skill id; falls back to [star].
+  static NovaIconData forSkill(String id) => switch (id) {
+        'plan_my_day' => calendar,
+        'rewrite' => edit,
+        'draft_reply' => message,
+        'summarize' => activity,
+        'explain_simply' => lightbulb,
+        'brainstorm' => sparkle,
+        'quiz_me' => question,
+        'decide' => scale,
+        _ => star,
+      };
 
   /// Every icon, for the gallery.
   static List<NovaIconData> get all => [
@@ -208,7 +237,7 @@ abstract final class NovaIcons {
         memory, calendar, activity, file, image, camera, trash, copy, share,
         download, model, lock, shield, eye, phone, bell, globe, skills, star, more,
         edit, info, warning, clock, link, speaker, retry, person, cloud,
-        message,
+        message, lightbulb, sparkle, question, scale,
       ];
 }
 

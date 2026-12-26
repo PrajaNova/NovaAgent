@@ -167,6 +167,7 @@ class SettingsItem extends StatelessWidget {
     super.key,
     required this.title,
     this.description,
+    this.leading,
     this.trailing,
     this.onTap,
     this.semanticLabel,
@@ -174,6 +175,7 @@ class SettingsItem extends StatelessWidget {
 
   final String title;
   final String? description;
+  final Widget? leading;
   final Widget? trailing;
   final VoidCallback? onTap;
   final String? semanticLabel;
@@ -186,6 +188,7 @@ class SettingsItem extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
           color: (s.hovered || s.pressed) ? const Color.fromRGBO(255, 255, 255, 0.5) : const Color(0x00FFFFFF),
           child: Row(children: [
+            if (leading != null) ...[leading!, const SizedBox(width: 14)],
             Expanded(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
                 Text(title, style: NovaText.rowTitle),

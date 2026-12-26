@@ -224,10 +224,21 @@ class ChatAttachment {
   JsonMap toMap() => {'name': name, 'kind': kind, 'pages': pages, 'label': label};
 }
 
+/// The picked skill currently active on a chat (`chat.state.skill`).
+class ChatSkill {
+  const ChatSkill({required this.id, required this.name, this.hint});
+  final String id, name;
+  final String? hint;
+  factory ChatSkill.fromMap(JsonMap m) =>
+      ChatSkill(id: str(m, 'id'), name: str(m, 'name'), hint: strOrNull(m, 'hint'));
+  JsonMap toMap() => {'id': id, 'name': name, 'hint': hint};
+}
+
 class ChatState {
   const ChatState({
     this.chatId,
     this.chatBrain = 'phone',
+    this.skill,
     this.actionableTurnId,
     this.toolCardPending = false,
     this.phoneBrainNudge = false,
@@ -243,6 +254,7 @@ class ChatState {
 
   /// "phone" or "hosted".
   final String chatBrain;
+  final ChatSkill? skill;
   final String? actionableTurnId;
   final bool toolCardPending, phoneBrainNudge;
   final String query;
@@ -268,6 +280,7 @@ class ChatState {
   factory ChatState.fromMap(JsonMap m, {List<ChatItem>? items}) => ChatState(
         chatId: strOrNull(m, 'chatId'),
         chatBrain: str(m, 'chatBrain', 'phone'),
+        skill: m['skill'] is Map ? ChatSkill.fromMap(asMap(m['skill'])) : null,
         actionableTurnId: strOrNull(m, 'actionableTurnId'),
         toolCardPending: boolean(m, 'toolCardPending'),
         phoneBrainNudge: boolean(m, 'phoneBrainNudge'),
@@ -547,6 +560,7 @@ class StreamCard extends ChatCard {
     this.failed,
     this.media = const [],
     this.stats,
+    this.skillId,
     this.digest = const [],
   });
 
@@ -563,6 +577,7 @@ class StreamCard extends ChatCard {
   final TurnFailure? failed;
   final List<MediaFile> media;
   final ReplyStats? stats;
+  final String? skillId;
 
   /// "What did I miss": grouped items (messages, calendar, …) shown as
   /// cards under the reply. Empty for every other reply.
@@ -583,6 +598,7 @@ class StreamCard extends ChatCard {
         failed: m['failed'] == null ? null : TurnFailure.fromMap(asMap(m['failed'])),
         media: listOf(m['media'], MediaFile.fromMap),
         stats: m['stats'] == null ? null : ReplyStats.fromMap(asMap(m['stats'])),
+        skillId: strOrNull(m, 'skillId'),
         digest: listOf(m['digest'], DigestSection.fromMap),
       );
 }
@@ -970,12 +986,34 @@ class MemoryItem {
 }
 
 class Skill {
-  const Skill({required this.id, required this.name, this.description = '', this.tools = const []});
+  const Skill({
+    required this.id,
+    required this.name,
+    this.description = '',
+    this.tools = const [],
+    this.pickable = false,
+    this.hint,
+  });
   final String id, name, description;
   final List<String> tools;
-  factory Skill.fromMap(JsonMap m) =>
-      Skill(id: str(m, 'id'), name: str(m, 'name'), description: str(m, 'description'), tools: strings(m, 'tools'));
-  JsonMap toMap() => {'id': id, 'name': name, 'description': description, 'tools': tools};
+  final bool pickable;
+  final String? hint;
+  factory Skill.fromMap(JsonMap m) => Skill(
+        id: str(m, 'id'),
+        name: str(m, 'name'),
+        description: str(m, 'description'),
+        tools: strings(m, 'tools'),
+        pickable: boolean(m, 'pickable'),
+        hint: strOrNull(m, 'hint'),
+      );
+  JsonMap toMap() => {
+        'id': id,
+        'name': name,
+        'description': description,
+        'tools': tools,
+        'pickable': pickable,
+        'hint': hint,
+      };
 }
 
 /// A scheduled rule (`ScheduledTask` plus describe, whenText, actionKey,

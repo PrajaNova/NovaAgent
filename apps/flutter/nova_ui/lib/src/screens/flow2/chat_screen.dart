@@ -50,6 +50,8 @@ class _ChatScreenState extends State<ChatScreen> {
   int _lastCount = -1;
   String _title = 'New chat';
   String? _chatId;
+  bool _skillsLoaded = false;
+  Map<String, String> _skillNames = const {};
 
   @override
   void initState() {
@@ -70,6 +72,13 @@ class _ChatScreenState extends State<ChatScreen> {
       _appliedQuery = '';
       _text.clear();
     }, onError: (Object _) {});
+    if (!_skillsLoaded) {
+      _skillsLoaded = true;
+      context.host.skillsList().then((skills) {
+        if (!mounted) return;
+        setState(() => _skillNames = {for (final s in skills) s.id: s.name});
+      }, onError: (Object _) {});
+    }
   }
 
   @override
@@ -270,7 +279,7 @@ class _ChatScreenState extends State<ChatScreen> {
       itemBuilder: (context, i) => NovaColumn(
         key: ValueKey(items[i].key),
         padding: EdgeInsets.fromLTRB(20, i == 0 ? 0 : NovaSpace.message, 20, 0),
-        child: ChatItemView(item: items[i], state: state, onPrefill: _prefill),
+        child: ChatItemView(item: items[i], state: state, skillNames: _skillNames, onPrefill: _prefill),
       ),
     );
   }
@@ -338,17 +347,22 @@ class _ChatScreenState extends State<ChatScreen> {
       initial: const VoiceState(),
       builder: (context, voice) {
         final listening = voice.phase == 'Listening' && !voice.talkMode;
+        final skill = state.skill;
+        final hint = skill?.hint;
         return ComposerDock(
           child: Composer(
             mode: working ? ComposerMode.working : ComposerMode.chat,
             controller: _text,
-            placeholder: listening ? (voice.partial.isEmpty ? 'Listening…' : voice.partial) : null,
+            placeholder: listening
+                ? (voice.partial.isEmpty ? 'Listening…' : voice.partial)
+                : (hint != null && hint.isNotEmpty ? hint : null),
             onChanged: _onChanged,
             onSubmit: _submit,
             onDictate: _dictate,
             onTalk: () => context.novaPush(NovaRoutes.talk),
             onStop: turn == null ? null : () => host.chatStop(turn),
             attachment: attachment,
+            above: skill == null ? null : SkillChip(skill: skill, onRemove: () => host.chatSetSkill(null)),
           ),
         );
       },
