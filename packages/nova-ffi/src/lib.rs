@@ -319,6 +319,8 @@ pub struct Skill {
     pub description: String,
     pub tools: Vec<String>,
     pub body: String,
+    #[uniffi(default)]
+    pub examples: Vec<String>,
 }
 
 impl From<Skill> for nova_types::Skill {
@@ -328,7 +330,7 @@ impl From<Skill> for nova_types::Skill {
             name: v.name,
             description: v.description,
             tools: v.tools,
-            examples: Vec::new(),
+            examples: v.examples,
             body: v.body,
         }
     }
@@ -342,6 +344,7 @@ impl From<nova_types::Skill> for Skill {
             description: v.description,
             tools: v.tools,
             body: v.body,
+            examples: v.examples,
         }
     }
 }
@@ -1286,6 +1289,7 @@ impl From<TurnConfig> for nova_brain::turn::TurnConfig {
             source: nova_types::TurnSource::Brain,
             front_app: v.front_app,
             allow_list: v.allow_list,
+            retriever: None,
         }
     }
 }
@@ -1574,9 +1578,32 @@ impl TurnHandle {
     }
 }
 
+#[derive(Default)]
+struct EmbedderState {
+    generation: u64,
+    loading: bool,
+    retriever: Option<nova_brain::retrieval::Retriever>,
+    pending_traces: Vec<String>,
+}
+
+struct EmbedderSlot {
+    state: Mutex<EmbedderState>,
+    done: std::sync::Condvar,
+}
+
+impl EmbedderSlot {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(EmbedderState::default()),
+            done: std::sync::Condvar::new(),
+        })
+    }
+}
+
 #[derive(uniffi::Object)]
 pub struct TurnBrain {
     inner: nova_brain::turn::TurnBrain,
+    embedder: Arc<EmbedderSlot>,
 }
 
 #[uniffi::export]
@@ -1585,7 +1612,120 @@ impl TurnBrain {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
             inner: nova_brain::turn::TurnBrain::new(),
+            embedder: EmbedderSlot::new(),
         })
+    }
+
+    /// Loads or unloads the embedding model off the turn thread. Turns before loading finishes
+    /// keep using the trained router and keyword `search_tools`. Passing `None` unloads it.
+    pub fn set_embedder_model(
+        &self,
+        path: Option<String>,
+        cache_path: Option<String>,
+        specs: Vec<ToolSpec>,
+        skills: Vec<Skill>,
+    ) {
+        let mut st = self
+            .embedder
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        st.generation += 1;
+        let gen = st.generation;
+        st.retriever = None;
+
+        let Some(model_path) = path.filter(|s| !s.trim().is_empty()) else {
+            st.loading = false;
+            st.pending_traces.push("embedder unloaded".to_string());
+            self.embedder.done.notify_all();
+            return;
+        };
+
+        st.loading = true;
+        drop(st);
+
+        let slot = Arc::clone(&self.embedder);
+        let host_specs: Vec<nova_types::ToolSpec> = specs.into_iter().map(Into::into).collect();
+        let brain_skills: Vec<nova_types::Skill> = skills.into_iter().map(Into::into).collect();
+        std::thread::spawn(move || {
+            let t_load = std::time::Instant::now();
+            let loaded = compose::build_embedder(&model_path);
+            let load_ms = t_load.elapsed().as_secs_f64() * 1000.0;
+            let embedder = match loaded {
+                Ok(e) => e,
+                Err(err) => {
+                    let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+                    if st.generation == gen {
+                        st.loading = false;
+                        st.pending_traces.push(format!(
+                            "embedder load_failed path={model_path} load_ms={load_ms:.1} err={err:?}"
+                        ));
+                        slot.done.notify_all();
+                    }
+                    return;
+                }
+            };
+
+            let mut cache_err = None;
+            let cache = cache_path.and_then(|cp| match nova_store::EmbedCacheStore::open(cp) {
+                Ok(store) => Some(store),
+                Err(e) => {
+                    cache_err = Some(e.to_string());
+                    None
+                }
+            });
+            let model_specs = nova_brain::merged_tools::model_specs(&host_specs);
+            let t_cat = std::time::Instant::now();
+            let built = nova_brain::retrieval::CatalogIndex::build_with_cache(
+                embedder.as_ref(),
+                &model_specs,
+                &brain_skills,
+                true,
+                |model_id, texts| match &cache {
+                    Some(store) => store
+                        .get_many(model_id, texts)
+                        .unwrap_or_else(|_| vec![None; texts.len()]),
+                    None => vec![None; texts.len()],
+                },
+                |model_id, items| {
+                    if let Some(store) = &cache {
+                        let _ = store.put_many(model_id, items);
+                    }
+                },
+            );
+            let cat_ms = t_cat.elapsed().as_secs_f64() * 1000.0;
+
+            let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+            if st.generation != gen {
+                return;
+            }
+            st.loading = false;
+            match built {
+                Ok((index, hits, embedded)) => {
+                    let mut trace = format!(
+                        "embedder loaded model={} load_ms={load_ms:.1} catalog_embed_ms={cat_ms:.1} cache_hits={hits} embedded={embedded} entries={}",
+                        embedder.model_id(),
+                        index.entries().len()
+                    );
+                    if let Some(err) = cache_err {
+                        trace.push_str(&format!(" cache_err={err}"));
+                    }
+                    st.retriever = Some(nova_brain::retrieval::Retriever {
+                        embedder,
+                        index: Arc::new(index),
+                        config: nova_brain::retrieval::RetrievalConfig::default(),
+                    });
+                    st.pending_traces.push(trace);
+                }
+                Err(err) => {
+                    st.pending_traces.push(format!(
+                        "embedder catalog_failed model={} load_ms={load_ms:.1} catalog_embed_ms={cat_ms:.1} err={err:?}",
+                        embedder.model_id()
+                    ));
+                }
+            }
+            slot.done.notify_all();
+        });
     }
 
     pub fn should_skip_summary(&self, turn: ChatTurn) -> bool {
@@ -1611,10 +1751,22 @@ impl TurnBrain {
         use nova_ports::PhoneHost as _;
 
         let host_adapter = HostAdapter(host);
+        let (retriever, pending_traces) = {
+            let mut st = self
+                .embedder
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            (st.retriever.clone(), std::mem::take(&mut st.pending_traces))
+        };
+        for msg in pending_traces {
+            host_adapter.trace(msg);
+        }
         let listener_adapter: Arc<dyn nova_ports::TurnListener> =
             Arc::new(ListenerAdapter(listener));
         let mut brain_config: nova_brain::turn::TurnConfig = config.into();
         brain_config.source = source.into();
+        brain_config.retriever = retriever;
         let hosted_cfg = hosted.filter(|_| nova_policy::may_use_hosted(source.into()));
         let history_turns: Vec<nova_types::ChatTurn> =
             history.into_iter().map(Into::into).collect();
@@ -1720,6 +1872,29 @@ impl TurnBrain {
             store.inner.insert(t, s)
         });
         rec.emit_turn_end(&record, trace_id);
+    }
+}
+
+#[cfg(test)]
+impl TurnBrain {
+    pub(crate) fn clear_state(&self) {
+        self.inner.clear_state();
+    }
+
+    pub(crate) fn wait_for_embedder(&self) -> Vec<String> {
+        let mut st = self
+            .embedder
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        while st.loading {
+            st = self
+                .embedder
+                .done
+                .wait(st)
+                .unwrap_or_else(|e| e.into_inner());
+        }
+        st.pending_traces.clone()
     }
 }
 

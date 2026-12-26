@@ -57,8 +57,10 @@ EVAL_MODEL=/Users/dracorunner/bench-llamacpp/models/LFM3-1.7B-QAD-Q4_0.gguf EVAL
 ```
 
 Optional env vars for `heldout_turn_eval`:
+- `EMBED_MODEL`: path to an embedding GGUF model; when set, loads the embedder on `TurnBrain` before running so whole turns use embedding retrieval instead of the trained router and `MAX_TOOL_HITS`.
 - `EVAL_LIMIT`: run only the first N lines of each group.
 - `EVAL_CPU=1`: force CPU-only inference.
+- `EVAL_CHAINED=1`: chain `single`, `lookalike`, `typo`, and `chitchat` as one chat per group, keeping each earlier user request paired with a fixed neutral reply (`"OK."`) while resetting taint and per-chat brain state (recall, exchange log, reply suggestions) before each line; confirms stay denied.
 - `EVAL_OUT`: write detailed JSON results to this path.
 
 ## Rule for adding a tool or skill

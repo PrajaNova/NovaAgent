@@ -182,9 +182,29 @@ struct Tally {
     right_first: usize,
     fake_done: usize,
     secs: f64,
+    tools_sum: usize,
+    tools_count: usize,
+    prompt_tokens_sum: u64,
+    prompt_tokens_count: usize,
 }
 
 impl Tally {
+    fn avg_tools(&self) -> f64 {
+        if self.tools_count > 0 {
+            self.tools_sum as f64 / self.tools_count as f64
+        } else {
+            0.0
+        }
+    }
+
+    fn avg_prompt_tokens(&self) -> f64 {
+        if self.prompt_tokens_count > 0 {
+            self.prompt_tokens_sum as f64 / self.prompt_tokens_count as f64
+        } else {
+            0.0
+        }
+    }
+
     fn to_json(&self) -> serde_json::Value {
         let rate = |n: usize| {
             if self.lines > 0 {
@@ -205,8 +225,20 @@ impl Tally {
             "fake_done": self.fake_done,
             "fake_done_rate": rate(self.fake_done),
             "avg_secs": avg_secs,
+            "avg_tools_offered": (self.avg_tools() * 100.0).round() / 100.0,
+            "avg_round1_prompt_tokens": (self.avg_prompt_tokens() * 10.0).round() / 10.0,
         })
     }
+}
+
+fn trace_val<'a>(traces: &'a [String], key: &str) -> Option<&'a str> {
+    let needle = format!(" {key}=");
+    for line in traces {
+        if let Some(rest) = line.split(&needle).nth(1) {
+            return rest.split_whitespace().next();
+        }
+    }
+    None
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -266,6 +298,12 @@ fn heldout_turn_eval() {
         .ok()
         .and_then(|v| v.parse().ok());
     let cpu_only = std::env::var("EVAL_CPU").map(|v| v == "1").unwrap_or(false);
+    let chained = std::env::var("EVAL_CHAINED")
+        .map(|v| v == "1")
+        .unwrap_or(false);
+    let embed_model = std::env::var("EMBED_MODEL").ok().filter(|s| !s.is_empty());
+    let is_chained_group = |g: &str| matches!(g, "single" | "lookalike" | "typo" | "chitchat");
+    let history_cap = 2 * nova_brain::turn::HISTORY_TURNS;
 
     let text = std::fs::read_to_string(resolve_path(&eval_set, true)).expect("read EVAL_SET");
     let rows = parse_heldout(&text, limit);
@@ -290,14 +328,28 @@ fn heldout_turn_eval() {
     let known: Vec<String> = specs.iter().map(|s| s.name.clone()).collect();
     let skills = load_skills(&core, &known);
 
+    let brain = TurnBrain::new();
+    if let Some(ref em) = embed_model {
+        brain.set_embedder_model(Some(em.clone()), None, specs.clone(), skills.clone());
+        let traces = brain.wait_for_embedder();
+        for line in &traces {
+            eprintln!("TRACE {line}");
+        }
+        assert!(
+            traces.iter().any(|l| l.starts_with("embedder loaded ")),
+            "embedder failed to load: {traces:?}"
+        );
+    }
+
     let mut total = Tally::default();
     let mut by_group: BTreeMap<String, Tally> = BTreeMap::new();
     let mut results_json = Vec::new();
     let mut tid = 0i64;
+    let mut chained_history: BTreeMap<String, Vec<ChatTurn>> = BTreeMap::new();
 
     for row in &rows {
-        let brain = TurnBrain::new();
         let (rec, dt) = if row.group == "followup" {
+            brain.clear_state();
             let (first, second) = row
                 .request
                 .split_once(" >> ")
@@ -340,7 +392,38 @@ fn heldout_turn_eval() {
                 opts,
                 &name,
             )
+        } else if chained && is_chained_group(&row.group) {
+            brain.clear_state();
+            let hist = chained_history.entry(row.group.clone()).or_default();
+            tid += 1;
+            let (r, elapsed) = run_one(
+                tid,
+                &row.request,
+                hist.clone(),
+                &brain,
+                &slot,
+                &specs,
+                &skills,
+                opts,
+                &name,
+            );
+            hist.push(ChatTurn {
+                from_user: true,
+                text: row.request.clone(),
+                tainted: false,
+                from_file: false,
+            });
+            hist.push(ChatTurn {
+                from_user: false,
+                text: "OK.".to_string(),
+                tainted: false,
+                from_file: false,
+            });
+            let over = hist.len().saturating_sub(history_cap);
+            hist.drain(..over);
+            (r, elapsed)
         } else {
+            brain.clear_state();
             tid += 1;
             run_one(
                 tid,
@@ -354,6 +437,27 @@ fn heldout_turn_eval() {
                 &name,
             )
         };
+
+        let round1_tools: Option<usize> =
+            trace_val(&rec.traces, "round1_tools").and_then(|v| v.parse().ok());
+        let round1_tool_names: Vec<String> = trace_val(&rec.traces, "round1_tool_names")
+            .filter(|v| !v.is_empty() && !v.contains('='))
+            .map(|v| {
+                v.split(',')
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let round1_prompt_tokens: Option<u64> =
+            trace_val(&rec.traces, "round1_prompt_tokens").and_then(|v| v.parse().ok());
+        let used_context: Option<bool> = rec
+            .traces
+            .iter()
+            .find(|l| l.contains(" router="))
+            .and_then(|l| l.split(" ctx=").nth(1))
+            .and_then(|r| r.split_whitespace().next())
+            .map(|v| v == "1");
 
         let called = called_tools(&rec);
         let first = first_action_tool(&called, &row.tools);
@@ -375,6 +479,14 @@ fn heldout_turn_eval() {
             if fake {
                 tally.fake_done += 1;
             }
+            if let Some(nt) = round1_tools {
+                tally.tools_sum += nt;
+                tally.tools_count += 1;
+            }
+            if let Some(pt) = round1_prompt_tokens {
+                tally.prompt_tokens_sum += pt;
+                tally.prompt_tokens_count += 1;
+            }
         };
         update(&mut total);
         update(by_group.entry(row.group.clone()).or_default());
@@ -391,13 +503,16 @@ fn heldout_turn_eval() {
             .collect::<String>()
             .replace('\n', " ");
         eprintln!(
-            "{status}\t{}\t{:.1}s\t{}\tfirst={}\twant={:?}\tcalled={:?}\treply={reply_short:?}",
+            "{status}\t{}\t{:.1}s\t{}\tfirst={}\twant={:?}\tcalled={:?}\ttools={}\tpt={}\tctx={}\treply={reply_short:?}",
             row.group,
             dt,
             row.request,
             first.as_deref().unwrap_or("-"),
             row.tools,
             called,
+            round1_tools.map_or("-".to_string(), |v| v.to_string()),
+            round1_prompt_tokens.map_or("-".to_string(), |v| v.to_string()),
+            used_context.map_or("-", |v| if v { "1" } else { "0" }),
         );
         results_json.push(serde_json::json!({
             "group": row.group,
@@ -409,6 +524,10 @@ fn heldout_turn_eval() {
             "right_first_tool": right,
             "fake_done": fake,
             "secs": (dt * 100.0).round() / 100.0,
+            "round1_tools": round1_tools,
+            "round1_tool_names": round1_tool_names,
+            "round1_prompt_tokens": round1_prompt_tokens,
+            "used_context": used_context,
             "reply": reply_short,
         }));
     }
@@ -421,7 +540,7 @@ fn heldout_turn_eval() {
         }
     };
     eprintln!(
-        "HELDOUT {name} cpu_only={cpu_only}: right_first={}/{} ({:.1}%) fake_done={}/{} ({:.1}%) avg {:.1}s/turn",
+        "HELDOUT {name} cpu_only={cpu_only} chained={chained}: right_first={}/{} ({:.1}%) fake_done={}/{} ({:.1}%) avg {:.1}s/turn avg_tools={:.2} avg_round1_pt={:.1}",
         total.right_first,
         total.lines,
         pct(total.right_first, total.lines),
@@ -433,11 +552,13 @@ fn heldout_turn_eval() {
         } else {
             0.0
         },
+        total.avg_tools(),
+        total.avg_prompt_tokens(),
     );
     let mut groups_json = serde_json::Map::new();
     for (g, st) in &by_group {
         eprintln!(
-            "  GROUP {g}: right_first={}/{} ({:.1}%) fake_done={}/{} ({:.1}%) avg {:.1}s/turn",
+            "  GROUP {g}: right_first={}/{} ({:.1}%) fake_done={}/{} ({:.1}%) avg {:.1}s/turn avg_tools={:.2} avg_round1_pt={:.1}",
             st.right_first,
             st.lines,
             pct(st.right_first, st.lines),
@@ -449,6 +570,8 @@ fn heldout_turn_eval() {
             } else {
                 0.0
             },
+            st.avg_tools(),
+            st.avg_prompt_tokens(),
         );
         groups_json.insert(g.clone(), st.to_json());
     }
@@ -460,7 +583,9 @@ fn heldout_turn_eval() {
         }
         let doc = serde_json::json!({
             "model": name,
+            "embed_model": embed_model,
             "cpu_only": cpu_only,
+            "chained": chained,
             "set": eval_set,
             "limit_per_group": limit,
             "total": total.to_json(),

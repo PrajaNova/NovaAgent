@@ -1,3 +1,6 @@
+use std::fmt;
+use std::sync::Arc;
+
 use nova_ports::Embedder;
 use nova_types::{LlmError, Skill, ToolSpec};
 
@@ -45,6 +48,10 @@ pub struct RetrievalConfig {
     pub w_emb: f32,
     pub w_bm25: f32,
     pub m_none: f32,
+    pub pick_gap: f32,
+    pub context_threshold: f32,
+    pub split: bool,
+    pub use_context: bool,
 }
 
 impl Default for RetrievalConfig {
@@ -54,10 +61,228 @@ impl Default for RetrievalConfig {
             r: 1.3,
             d: 0.1,
             t_lo: 0.35,
-            w_emb: 0.7,
-            w_bm25: 0.3,
-            m_none: 0.02,
+            w_emb: 0.9,
+            w_bm25: 0.1,
+            m_none: 0.08,
+            pick_gap: 0.03,
+            context_threshold: 0.55,
+            split: true,
+            use_context: true,
         }
+    }
+}
+
+/// Output of [`Retriever::retrieve`].
+#[derive(Debug, Clone)]
+pub struct RetrievalResult<'a> {
+    pub picked: Vec<ScoredEntry<'a>>,
+    pub ranked: Vec<ScoredEntry<'a>>,
+    pub used_context: bool,
+}
+
+/// Resolves the tools a `Skill` hit should contribute given the request's retrieved entries
+/// (`picked`) and full ranking (`ranked`). Keeps only those of `skill.tools` that also rank
+/// among `picked` (as `Tool` or `ToolGroup` entries, in `picked`'s rank order); if none do,
+/// returns only the single highest-scoring tool of that skill in `ranked`.
+pub fn skill_tools(
+    skill: &CatalogEntry,
+    picked: &[ScoredEntry<'_>],
+    ranked: &[ScoredEntry<'_>],
+) -> Vec<String> {
+    let is_skill_tool = |s: &ScoredEntry<'_>| {
+        matches!(s.entry.kind, EntryKind::Tool | EntryKind::ToolGroup)
+            && s.entry.id != "search_tools"
+            && s.entry.id != "skill_read"
+            && skill.tools.contains(&s.entry.id)
+    };
+    let in_picked: Vec<String> = picked
+        .iter()
+        .filter(|s| is_skill_tool(s))
+        .map(|s| s.entry.id.clone())
+        .collect();
+    if !in_picked.is_empty() {
+        return in_picked;
+    }
+    ranked
+        .iter()
+        .find(|s| is_skill_tool(s))
+        .map(|s| vec![s.entry.id.clone()])
+        .unwrap_or_default()
+}
+
+/// Filters `picked` for router selection using `pick_gap` relative to `best`, the highest
+/// `Tool`/`ToolGroup` score in `ranked` (falling back to `picked`). Always keeps the top entry
+/// when `picked` is non-empty, then adds further entries whose score is at least
+/// `best - pick_gap` up to `max_tools`.
+pub fn pick_by_gap<'a>(
+    picked: &[ScoredEntry<'a>],
+    ranked: &[ScoredEntry<'a>],
+    pick_gap: f32,
+    max_tools: usize,
+) -> Vec<ScoredEntry<'a>> {
+    if max_tools == 0 {
+        return Vec::new();
+    }
+    let Some(first) = picked.first() else {
+        return Vec::new();
+    };
+    let best = ranked
+        .iter()
+        .chain(picked.iter())
+        .filter(|e| matches!(e.entry.kind, EntryKind::Tool | EntryKind::ToolGroup))
+        .map(|e| e.score)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let mut out = Vec::with_capacity(max_tools.min(picked.len()));
+    out.push(first.clone());
+    if !best.is_finite() {
+        return out;
+    }
+    let cutoff = best - pick_gap;
+    for entry in &picked[1..] {
+        if out.len() >= max_tools {
+            break;
+        }
+        if entry.score >= cutoff {
+            out.push(entry.clone());
+        }
+    }
+    out
+}
+
+/// Builds up to `max_tools` deduplicated tool names from `picked` in rank order.
+/// `Tool` and `ToolGroup` entries contribute their tool name directly; a `Skill` hit
+/// contributes only [`skill_tools`].
+pub fn tool_picks(
+    picked: &[ScoredEntry<'_>],
+    ranked: &[ScoredEntry<'_>],
+    max_tools: usize,
+) -> Vec<String> {
+    let mut names = Vec::with_capacity(max_tools);
+    for hit in picked {
+        if names.len() >= max_tools {
+            break;
+        }
+        let candidates = match hit.entry.kind {
+            EntryKind::Tool | EntryKind::ToolGroup => hit.entry.tools.clone(),
+            EntryKind::Skill => skill_tools(hit.entry, picked, ranked),
+            EntryKind::None => continue,
+        };
+        for tool in candidates {
+            if names.len() >= max_tools {
+                break;
+            }
+            if !names.contains(&tool) {
+                names.push(tool);
+            }
+        }
+    }
+    names
+}
+
+/// Embedding-based catalog retriever passed into turns when an embedder model is loaded.
+#[derive(Clone)]
+pub struct Retriever {
+    pub embedder: Arc<dyn Embedder>,
+    pub index: Arc<CatalogIndex>,
+    pub config: RetrievalConfig,
+}
+
+impl fmt::Debug for Retriever {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Retriever")
+            .field("model_id", &self.embedder.model_id())
+            .field("entries", &self.index.entries().len())
+            .field("config", &self.config)
+            .finish()
+    }
+}
+
+impl Retriever {
+    fn score_query(&self, query: &str) -> Result<SplitScore<'_>, LlmError> {
+        let parts = if self.config.split {
+            split_request(query)
+        } else {
+            Vec::new()
+        };
+        let has_parts = parts.len() > 1;
+        let mut texts = Vec::with_capacity(1 + if has_parts { parts.len() } else { 0 });
+        texts.push(query.to_string());
+        if has_parts {
+            texts.extend(parts.iter().map(|s| (*s).to_string()));
+        }
+        let vecs = self.embedder.embed(&texts)?;
+        if vecs.len() != texts.len() {
+            return Err(LlmError::GenerationFailed {
+                evicted_switch: false,
+                evicted_delete: false,
+                message: format!(
+                    "embedder returned {} vectors for {} texts",
+                    vecs.len(),
+                    texts.len()
+                ),
+            });
+        }
+        let part_refs: Vec<(&str, &[f32])> = if has_parts {
+            parts
+                .iter()
+                .zip(&vecs[1..])
+                .map(|(p, v)| (*p, v.as_slice()))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Ok(self
+            .index
+            .score_merged((query, &vecs[0]), &part_refs, &self.config))
+    }
+
+    /// Scores `query` alone first. Uses `"<prev_user> <query>"` only when `use_context` is on,
+    /// `prev_user` is non-empty, and the single-message result is empty (the `None` anchor wins)
+    /// or its best non-`None` score is below `context_threshold`. When context is used, keeps
+    /// only entries that the context query ranks in its top 3.
+    pub fn retrieve(
+        &self,
+        query: &str,
+        prev_user: Option<&str>,
+        limit: usize,
+    ) -> Result<RetrievalResult<'_>, LlmError> {
+        let single_split = self.score_query(query)?;
+        let single_picked = pick_top(&single_split, limit, Some(self.config.m_none));
+        let single_best = single_split
+            .ranked
+            .iter()
+            .find(|e| !e.entry.kind.is_none())
+            .map(|e| e.score);
+        let needs_context = single_picked.is_empty()
+            || single_best.is_none_or(|s| s < self.config.context_threshold);
+        let prev = prev_user
+            .map(str::trim)
+            .filter(|s| self.config.use_context && needs_context && !s.is_empty());
+        let Some(prev) = prev else {
+            return Ok(RetrievalResult {
+                picked: single_picked,
+                ranked: single_split.ranked,
+                used_context: false,
+            });
+        };
+        let full_query = format!("{prev} {query}");
+        let ctx_split = self.score_query(&full_query)?;
+        let ctx_top3: Vec<&str> = ctx_split
+            .ranked
+            .iter()
+            .filter(|e| !e.entry.kind.is_none())
+            .take(3)
+            .map(|e| e.entry.id.as_str())
+            .collect();
+        let picked = pick_top(&ctx_split, limit, Some(self.config.m_none))
+            .into_iter()
+            .filter(|e| ctx_top3.contains(&e.entry.id.as_str()))
+            .collect();
+        Ok(RetrievalResult {
+            picked,
+            ranked: ctx_split.ranked,
+            used_context: true,
+        })
     }
 }
 
@@ -768,6 +993,27 @@ impl CatalogIndex {
         skills: &[Skill],
         include_none: bool,
     ) -> Result<Self, LlmError> {
+        Self::build_with_cache(
+            embedder,
+            specs,
+            skills,
+            include_none,
+            |_model_id, texts| vec![None; texts.len()],
+            |_model_id, _items| {},
+        )
+        .map(|(index, _, _)| index)
+    }
+
+    /// Builds the catalog index using `load_cached` to reuse stored vectors and `save_cached` to
+    /// persist newly embedded texts. Returns `(index, cache_hits, embedded_count)`.
+    pub fn build_with_cache(
+        embedder: &dyn Embedder,
+        specs: &[ToolSpec],
+        skills: &[Skill],
+        include_none: bool,
+        mut load_cached: impl FnMut(&str, &[String]) -> Vec<Option<Vec<f32>>>,
+        mut save_cached: impl FnMut(&str, &[(&str, &[f32])]),
+    ) -> Result<(Self, usize, usize), LlmError> {
         let mut entries = build_catalog(specs, skills);
         if include_none {
             entries.push(none_entry());
@@ -780,29 +1026,57 @@ impl CatalogIndex {
             texts.extend(entry.examples.iter().cloned());
             ranges.push((start, texts.len()));
         }
-        let vectors = if texts.is_empty() {
-            Vec::new()
-        } else {
-            embedder.embed(&texts)?
-        };
-        if vectors.len() != texts.len() {
-            return Err(LlmError::GenerationFailed {
-                evicted_switch: false,
-                evicted_delete: false,
-                message: format!(
-                    "embedder returned {} vectors for {} texts",
-                    vectors.len(),
-                    texts.len()
-                ),
-            });
+        let model_id = embedder.model_id();
+        let mut cached = load_cached(&model_id, &texts);
+        if cached.len() != texts.len() {
+            cached.resize(texts.len(), None);
         }
-        Ok(Self {
-            entries,
-            specs: specs.to_vec(),
-            skills: skills.to_vec(),
-            vectors,
-            ranges,
-        })
+        let mut missing_indices = Vec::new();
+        let mut missing_texts = Vec::new();
+        for (i, slot) in cached.iter().enumerate() {
+            if slot.is_none() {
+                missing_indices.push(i);
+                missing_texts.push(texts[i].clone());
+            }
+        }
+        let embedded_count = missing_texts.len();
+        let cache_hits = texts.len() - embedded_count;
+        if !missing_texts.is_empty() {
+            let new_vecs = embedder.embed(&missing_texts)?;
+            if new_vecs.len() != missing_texts.len() {
+                return Err(LlmError::GenerationFailed {
+                    evicted_switch: false,
+                    evicted_delete: false,
+                    message: format!(
+                        "embedder returned {} vectors for {} texts",
+                        new_vecs.len(),
+                        missing_texts.len()
+                    ),
+                });
+            }
+            let mut to_save = Vec::with_capacity(missing_indices.len());
+            for (idx, vec) in missing_indices.into_iter().zip(new_vecs) {
+                cached[idx] = Some(vec);
+                to_save.push((idx, texts[idx].as_str()));
+            }
+            let save_refs: Vec<(&str, &[f32])> = to_save
+                .into_iter()
+                .map(|(idx, text)| (text, cached[idx].as_deref().unwrap_or(&[])))
+                .collect();
+            save_cached(&model_id, &save_refs);
+        }
+        let vectors: Vec<Vec<f32>> = cached.into_iter().map(|v| v.unwrap_or_default()).collect();
+        Ok((
+            Self {
+                entries,
+                specs: specs.to_vec(),
+                skills: skills.to_vec(),
+                vectors,
+                ranges,
+            },
+            cache_hits,
+            embedded_count,
+        ))
     }
 
     pub fn entries(&self) -> &[CatalogEntry] {
@@ -1427,5 +1701,371 @@ mod tests {
         assert_eq!(both.len(), 2);
         assert_eq!(both[0].entry.id, "s");
         assert_eq!(both[1].entry.id, "a");
+    }
+
+    #[test]
+    fn retrieval_config_defaults_and_cache_skips_known_texts() {
+        let cfg = RetrievalConfig::default();
+        assert!((cfg.w_emb - 0.9).abs() < 1e-6);
+        assert!((cfg.w_bm25 - 0.1).abs() < 1e-6);
+        assert!((cfg.m_none - 0.08).abs() < 1e-6);
+        assert!((cfg.pick_gap - 0.03).abs() < 1e-6);
+        assert!((cfg.context_threshold - 0.55).abs() < 1e-6);
+        assert!(cfg.split);
+        assert!(cfg.use_context);
+
+        let specs = vec![test_spec("flashlight", "Turn the torch on or off.")];
+        let store: std::cell::RefCell<HashMap<(String, String), Vec<f32>>> =
+            std::cell::RefCell::new(HashMap::new());
+        let embedder =
+            FakeEmbedder::new(&[("flashlight: Turn the torch on or off.", [1.0, 0.0, 0.0])]);
+
+        let (_idx1, hits1, miss1) = CatalogIndex::build_with_cache(
+            &embedder,
+            &specs,
+            &[],
+            false,
+            |m, texts| {
+                let s = store.borrow();
+                texts
+                    .iter()
+                    .map(|t| s.get(&(m.to_string(), t.clone())).cloned())
+                    .collect()
+            },
+            |m, items| {
+                let mut s = store.borrow_mut();
+                for &(t, v) in items {
+                    s.insert((m.to_string(), t.to_string()), v.to_vec());
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(hits1, 0);
+        assert!(miss1 > 0);
+
+        let (_idx2, hits2, miss2) = CatalogIndex::build_with_cache(
+            &embedder,
+            &specs,
+            &[],
+            false,
+            |m, texts| {
+                let s = store.borrow();
+                texts
+                    .iter()
+                    .map(|t| s.get(&(m.to_string(), t.clone())).cloned())
+                    .collect()
+            },
+            |m, items| {
+                let mut s = store.borrow_mut();
+                for &(t, v) in items {
+                    s.insert((m.to_string(), t.to_string()), v.to_vec());
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(hits2, miss1);
+        assert_eq!(miss2, 0);
+    }
+
+    #[test]
+    fn tool_picks_limits_skill_hits_and_caps_at_three() {
+        let mk_entry = |id: &str, kind: EntryKind, tools: &[&str]| CatalogEntry {
+            id: id.into(),
+            kind,
+            text: String::new(),
+            examples: Vec::new(),
+            tools: tools.iter().map(|s| (*s).to_string()).collect(),
+        };
+        let skill = mk_entry(
+            "schedule",
+            EntryKind::Skill,
+            &["schedule_task", "list_rules", "change_rule", "delete_rule"],
+        );
+        let t_sched = mk_entry("schedule_task", EntryKind::Tool, &["schedule_task"]);
+        let t_list = mk_entry("list_rules", EntryKind::Tool, &["list_rules"]);
+        let t_change = mk_entry("change_rule", EntryKind::Tool, &["change_rule"]);
+        let t_delete = mk_entry("delete_rule", EntryKind::Tool, &["delete_rule"]);
+        let t_clock = mk_entry("clock", EntryKind::Tool, &["clock"]);
+        let t_notes = mk_entry("notes", EntryKind::ToolGroup, &["notes"]);
+        let t_maps = mk_entry("maps", EntryKind::ToolGroup, &["maps"]);
+        let mk = |entry, score| ScoredEntry {
+            entry,
+            score,
+            cosine: score,
+            bm25: 0.0,
+        };
+
+        // Case 1: Skill + one of its tools ranked in picked -> only that tool, not list_rules/etc.
+        let picked = vec![mk(&skill, 0.85), mk(&t_delete, 0.80)];
+        let ranked = vec![
+            mk(&skill, 0.85),
+            mk(&t_delete, 0.80),
+            mk(&t_list, 0.70),
+            mk(&t_change, 0.65),
+            mk(&t_sched, 0.60),
+        ];
+        assert_eq!(skill_tools(&skill, &picked, &ranked), vec!["delete_rule"]);
+        assert_eq!(tool_picks(&picked, &ranked, 3), vec!["delete_rule"]);
+
+        // Case 2: Skill alone (none of its tools in picked) -> only highest-scoring tool in ranked.
+        let picked_only_skill = vec![mk(&skill, 0.85)];
+        let ranked_change_top = vec![
+            mk(&skill, 0.85),
+            mk(&t_change, 0.72),
+            mk(&t_list, 0.60),
+            mk(&t_delete, 0.55),
+            mk(&t_sched, 0.50),
+        ];
+        assert_eq!(
+            skill_tools(&skill, &picked_only_skill, &ranked_change_top),
+            vec!["change_rule"]
+        );
+        assert_eq!(
+            tool_picks(&picked_only_skill, &ranked_change_top, 3),
+            vec!["change_rule"]
+        );
+
+        // Case 3: Cap at 3 tools in rank order.
+        let many = vec![
+            mk(&t_clock, 0.9),
+            mk(&skill, 0.85),
+            mk(&t_notes, 0.8),
+            mk(&t_maps, 0.75),
+        ];
+        let ranked_many = vec![
+            mk(&t_clock, 0.9),
+            mk(&skill, 0.85),
+            mk(&t_notes, 0.8),
+            mk(&t_maps, 0.75),
+            mk(&t_sched, 0.7),
+            mk(&t_list, 0.6),
+        ];
+        assert_eq!(
+            tool_picks(&many, &ranked_many, 3),
+            vec!["clock", "schedule_task", "notes"]
+        );
+    }
+
+    #[test]
+    fn context_used_only_when_current_empty_or_weak_and_kept_to_ctx_top3() {
+        let specs = vec![
+            test_spec("flashlight", "Turn the torch on or off."),
+            test_spec("toggle", "Turn a phone setting on or off."),
+            test_spec("clock", "Alarm, timer, reminder."),
+            test_spec("notes", "Save or list notes."),
+        ];
+        let embedder = Arc::new(FakeEmbedder::new(&[
+            // Catalog vectors
+            ("flashlight: Turn the torch on or off.", [1.0, 0.0, 0.0]),
+            ("toggle: Turn a phone setting on or off.", [0.0, 1.0, 0.0]),
+            ("clock: Alarm, timer, reminder.", [0.0, 0.0, 1.0]),
+            ("notes: Save or list notes.", [-1.0, 0.0, 0.0]),
+            (
+                "chit-chat, greetings, thanks, general knowledge, writing help, opinions",
+                [0.6, 0.8, 0.0],
+            ),
+            // Strong current query (score >= 0.55): must NOT use context.
+            ("strong torch", [1.0, 0.0, 0.0]),
+            // Weak current query (cosine ~0.48 with clock, None orthogonal/negative -> non-empty but < 0.55).
+            ("weak hint", [0.45, -0.75, 0.48]),
+            ("unrelated prev weak hint", [0.0, 1.0, 0.0]),
+            // Empty current query (None anchor wins): must use context.
+            ("empty chitchat", [0.6, 0.8, 0.0]),
+            ("turn on torch empty chitchat", [1.0, 0.0, 0.0]),
+        ]));
+        // Note: use a clean index with no extra default examples colliding on [0, 0, 1].
+        let mut entries = build_catalog(&specs, &[]);
+        for e in &mut entries {
+            e.examples.clear();
+        }
+        let mut none = none_entry();
+        none.examples.clear();
+        entries.push(none);
+        let vectors: Vec<Vec<f32>> = embedder
+            .embed(&entries.iter().map(|e| e.text.clone()).collect::<Vec<_>>())
+            .unwrap();
+        let ranges = (0..entries.len()).map(|i| (i, i + 1)).collect();
+        let index = Arc::new(CatalogIndex {
+            entries,
+            specs,
+            skills: Vec::new(),
+            vectors,
+            ranges,
+        });
+        let retriever = Retriever {
+            embedder,
+            index,
+            config: RetrievalConfig {
+                w_emb: 1.0,
+                w_bm25: 0.0,
+                m_none: 0.08,
+                context_threshold: 0.55,
+                split: true,
+                use_context: true,
+                ..RetrievalConfig::default()
+            },
+        };
+
+        // 1. Strong current query ignores previous user message.
+        let r_strong = retriever
+            .retrieve("strong torch", Some("unrelated prev"), 3)
+            .unwrap();
+        assert!(!r_strong.used_context);
+        assert_eq!(r_strong.picked[0].entry.id, "flashlight");
+
+        // 2. Weak current query (< 0.55) uses context.
+        let r_weak = retriever
+            .retrieve("weak hint", Some("unrelated prev"), 3)
+            .unwrap();
+        assert!(r_weak.used_context);
+        assert_eq!(r_weak.picked[0].entry.id, "toggle");
+
+        // 3. Empty current query (None anchor wins) uses context.
+        let r_empty = retriever
+            .retrieve("empty chitchat", Some("turn on torch"), 3)
+            .unwrap();
+        assert!(r_empty.used_context);
+        assert_eq!(r_empty.picked[0].entry.id, "flashlight");
+
+        // 4. Context query keeps only entries ranked in its top 3 even if limit > 3.
+        let r_cap = retriever
+            .retrieve("empty chitchat", Some("turn on torch"), 5)
+            .unwrap();
+        assert!(r_cap.used_context);
+        assert!(r_cap.picked.len() <= 3);
+    }
+
+    #[test]
+    fn pick_by_gap_selects_winner_pair_or_at_most_three() {
+        let mk_retriever =
+            |specs: Vec<ToolSpec>, skills: Vec<Skill>, pairs: &[(&str, [f32; 3])]| {
+                let embedder = Arc::new(FakeEmbedder::new(pairs));
+                let mut entries = build_catalog(&specs, &skills);
+                for e in &mut entries {
+                    e.examples.clear();
+                }
+                let mut none = none_entry();
+                none.examples.clear();
+                entries.push(none);
+                let texts: Vec<String> = entries.iter().map(|e| e.text.clone()).collect();
+                let vectors = embedder.embed(&texts).unwrap();
+                let ranges = (0..entries.len()).map(|i| (i, i + 1)).collect();
+                let index = Arc::new(CatalogIndex {
+                    entries,
+                    specs,
+                    skills,
+                    vectors,
+                    ranges,
+                });
+                Retriever {
+                    embedder,
+                    index,
+                    config: RetrievalConfig {
+                        w_emb: 1.0,
+                        w_bm25: 0.0,
+                        m_none: 0.08,
+                        pick_gap: 0.03,
+                        split: false,
+                        use_context: false,
+                        ..RetrievalConfig::default()
+                    },
+                }
+            };
+        let specs = || {
+            vec![
+                test_spec("flashlight", "Turn the torch on or off."),
+                test_spec("toggle", "Turn a phone setting on or off."),
+                test_spec("clock", "Alarm, timer, reminder."),
+                test_spec("notes", "Save or list notes."),
+            ]
+        };
+        let none_text = "chit-chat, greetings, thanks, general knowledge, writing help, opinions";
+
+        // 1. One clear winner gives 1 tool.
+        let r_one = mk_retriever(
+            specs(),
+            Vec::new(),
+            &[
+                ("flashlight: Turn the torch on or off.", [1.0, 0.0, 0.0]),
+                ("toggle: Turn a phone setting on or off.", [0.8, 0.6, 0.0]),
+                ("clock: Alarm, timer, reminder.", [0.6, 0.8, 0.0]),
+                ("notes: Save or list notes.", [0.0, 0.0, 1.0]),
+                (none_text, [0.0, 1.0, 0.0]),
+                ("query", [1.0, 0.0, 0.0]),
+            ],
+        );
+        let res = r_one.retrieve("query", None, 3).unwrap();
+        let gapped = pick_by_gap(&res.picked, &res.ranked, r_one.config.pick_gap, 3);
+        assert_eq!(tool_picks(&gapped, &res.ranked, 3), vec!["flashlight"]);
+
+        // 2. Two within the gap give 2 tools.
+        let r_two = mk_retriever(
+            specs(),
+            Vec::new(),
+            &[
+                ("flashlight: Turn the torch on or off.", [1.0, 0.0, 0.0]),
+                ("toggle: Turn a phone setting on or off.", [0.99, 0.14, 0.0]),
+                ("clock: Alarm, timer, reminder.", [0.8, 0.6, 0.0]),
+                ("notes: Save or list notes.", [0.6, 0.8, 0.0]),
+                (none_text, [0.0, 1.0, 0.0]),
+                ("query", [1.0, 0.0, 0.0]),
+            ],
+        );
+        let res = r_two.retrieve("query", None, 3).unwrap();
+        let gapped = pick_by_gap(&res.picked, &res.ranked, r_two.config.pick_gap, 3);
+        assert_eq!(
+            tool_picks(&gapped, &res.ranked, 3),
+            vec!["flashlight", "toggle"]
+        );
+
+        // 3. Four within the gap still give at most 3 router picks, while retrieve(..., 5) keeps 4.
+        let r_many = mk_retriever(
+            specs(),
+            Vec::new(),
+            &[
+                ("flashlight: Turn the torch on or off.", [1.0, 0.0, 0.0]),
+                ("toggle: Turn a phone setting on or off.", [0.99, 0.14, 0.0]),
+                ("clock: Alarm, timer, reminder.", [0.98, 0.20, 0.0]),
+                ("notes: Save or list notes.", [0.975, 0.22, 0.0]),
+                (none_text, [0.0, 1.0, 0.0]),
+                ("query", [1.0, 0.0, 0.0]),
+            ],
+        );
+        let res5 = r_many.retrieve("query", None, 5).unwrap();
+        assert_eq!(res5.picked.len(), 4);
+        let gapped = pick_by_gap(&res5.picked, &res5.ranked, r_many.config.pick_gap, 3);
+        assert_eq!(
+            tool_picks(&gapped, &res5.ranked, 3),
+            vec!["flashlight", "toggle", "clock"]
+        );
+
+        // 4. When a Skill is #1, best is the top Tool/ToolGroup score (not the Skill score).
+        let r_skill = mk_retriever(
+            vec![
+                test_spec("flashlight", "Turn the torch on or off."),
+                test_spec("toggle", "Turn a phone setting on or off."),
+                test_spec("clock", "Alarm, timer, reminder."),
+            ],
+            vec![test_skill(
+                "demo",
+                "Demo skill.",
+                &["flashlight", "toggle"],
+                &[],
+            )],
+            &[
+                ("demo: Demo skill.", [1.0, 0.0, 0.0]),
+                ("flashlight: Turn the torch on or off.", [0.95, 0.31, 0.0]),
+                ("toggle: Turn a phone setting on or off.", [0.94, 0.34, 0.0]),
+                ("clock: Alarm, timer, reminder.", [0.8, 0.6, 0.0]),
+                (none_text, [0.0, 1.0, 0.0]),
+                ("query", [1.0, 0.0, 0.0]),
+            ],
+        );
+        let res = r_skill.retrieve("query", None, 3).unwrap();
+        let gapped = pick_by_gap(&res.picked, &res.ranked, r_skill.config.pick_gap, 3);
+        assert_eq!(
+            tool_picks(&gapped, &res.ranked, 3),
+            vec!["flashlight", "toggle"]
+        );
     }
 }

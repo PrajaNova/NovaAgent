@@ -46,6 +46,16 @@ impl TurnBrain {
         }
     }
 
+    /// Clears per-chat recall, exchange log, and reply suggestions.
+    pub fn clear_state(&self) {
+        *self.recall.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.exchanges
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        *self.suggested.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
     pub fn should_skip_summary(&self, turn: &ChatTurn) -> bool {
         turn.tainted || turn.from_file || NOT_MODEL_OUTPUT.contains(&turn.text.trim())
     }
@@ -187,6 +197,11 @@ impl TurnBrain {
         ));
 
         let holds_attachment = history.iter().any(|t| !t.from_user && t.from_file);
+        let prev_user = history
+            .iter()
+            .rev()
+            .find(|t| t.from_user)
+            .map(|t| t.text.as_str());
         let mut state = TurnState {
             trimmed: false,
             reloading: false,
@@ -195,6 +210,7 @@ impl TurnBrain {
             repair_retry: false,
             emitted: false,
             rounds: 0,
+            gen_rounds: 0,
             refused: false,
             ran_tool: false,
             tainted,
@@ -205,6 +221,7 @@ impl TurnBrain {
             searches: 0,
             result_shown: false,
             repeats: 0,
+            embed_failed: false,
             offered,
             callable: Vec::new(),
             searched_tools: Vec::new(),
@@ -219,6 +236,7 @@ impl TurnBrain {
         let ctx = TurnCtx {
             turn_id,
             input: &input,
+            prev_user,
             now: &now,
             opts: &opts,
             window,
@@ -462,20 +480,75 @@ fn apply_router(ctx: &TurnCtx<'_>, state: &mut TurnState) -> bool {
     if mode == RouterMode::Off || !state.offered.iter().any(|s| s.name == "search_tools") {
         return false;
     }
-    let picked: Vec<&str> = crate::router::predict(ctx.input)
-        .into_iter()
+    let (raw_picked, used_context): (Vec<String>, Option<bool>) = match &ctx.config.retriever {
+        Some(retriever) => match retriever.retrieve(ctx.input, ctx.prev_user, 3) {
+            Ok(res) => {
+                let gapped = crate::retrieval::pick_by_gap(
+                    &res.picked,
+                    &res.ranked,
+                    retriever.config.pick_gap,
+                    3,
+                );
+                (
+                    crate::retrieval::tool_picks(&gapped, &res.ranked, 3),
+                    Some(res.used_context),
+                )
+            }
+            Err(err) => {
+                state.embed_failed = true;
+                ctx.host.trace(format!(
+                    "turn={} embed_fallback=router err={err:?}",
+                    ctx.turn_id
+                ));
+                (
+                    crate::router::predict(ctx.input)
+                        .into_iter()
+                        .map(str::to_string)
+                        .collect(),
+                    None,
+                )
+            }
+        },
+        None => (
+            crate::router::predict(ctx.input)
+                .into_iter()
+                .map(str::to_string)
+                .collect(),
+            None,
+        ),
+    };
+    let picked: Vec<&str> = raw_picked
+        .iter()
+        .map(String::as_str)
         .filter(|name| {
             *name != "search_tools"
                 && *name != "skill_read"
                 && ctx.config.specs.iter().any(|s| s.name == *name)
                 && !state.offered.iter().any(|s| s.name == *name)
         })
+        .take(3)
         .collect();
     if picked.is_empty() {
+        if let Some(used) = used_context {
+            ctx.host.trace(format!(
+                "turn={} router= ctx={}",
+                ctx.turn_id,
+                u8::from(used)
+            ));
+        }
         return false;
     }
-    ctx.host
-        .trace(format!("turn={} router={}", ctx.turn_id, picked.join(",")));
+    if let Some(used) = used_context {
+        ctx.host.trace(format!(
+            "turn={} router={} ctx={}",
+            ctx.turn_id,
+            picked.join(","),
+            u8::from(used)
+        ));
+    } else {
+        ctx.host
+            .trace(format!("turn={} router={}", ctx.turn_id, picked.join(",")));
+    }
     match mode {
         RouterMode::Off => false,
         RouterMode::Prompt => {
@@ -730,13 +803,34 @@ fn run_generation(ctx: &TurnCtx<'_>, state: &mut TurnState) -> Option<GenOutput>
         listener: Arc::clone(ctx.listener),
     }));
 
+    let round_prompt = Arc::new(Mutex::new(None));
     let sink = Arc::new(StreamSink {
         state: Arc::clone(&stream_state),
         stats: Arc::clone(&state.stats),
+        round_prompt: Arc::clone(&round_prompt),
         cancel: Arc::clone(ctx.cancel),
     });
+    let is_round1 = state.gen_rounds == 0;
+    state.gen_rounds += 1;
     let req = build_request(ctx, state, &state.turns);
+    let round1_tools = req.tools.len();
+    let round1_tool_names = is_round1.then(|| join_tool_names(&req.tools));
     let gen_result = ctx.llm.generate(req, sink);
+    if is_round1 {
+        let names = round1_tool_names.as_deref().unwrap_or("");
+        let pt = *round_prompt.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(tokens) = pt {
+            ctx.host.trace(format!(
+                "turn={} round1_tools={round1_tools} round1_prompt_tokens={tokens} round1_tool_names={names}",
+                ctx.turn_id
+            ));
+        } else {
+            ctx.host.trace(format!(
+                "turn={} round1_tools={round1_tools} round1_tool_names={names}",
+                ctx.turn_id
+            ));
+        }
+    }
 
     if ctx.cancel.load(Ordering::Acquire) {
         return None;
@@ -1041,6 +1135,7 @@ impl StreamState {
 struct StreamSink {
     state: Arc<Mutex<StreamState>>,
     stats: Arc<Mutex<ReplyStats>>,
+    round_prompt: Arc<Mutex<Option<u32>>>,
     cancel: Arc<AtomicBool>,
 }
 
@@ -1071,6 +1166,7 @@ impl TokenSink for StreamSink {
         if self.cancel.load(Ordering::Acquire) {
             return;
         }
+        *self.round_prompt.lock().unwrap_or_else(|e| e.into_inner()) = Some(stats.prompt_tokens);
         let mut guard = match self.stats.lock() {
             Ok(g) => g,
             Err(e) => e.into_inner(),
