@@ -2,6 +2,7 @@
 name: Schedule
 description: Create, list, change, pause, resume or delete scheduled rules that NovaAgent runs by itself every day, every night, at a set time, or whenever someone messages.
 tools: schedule_task, list_rules, change_rule, delete_rule
+examples: list my automated rules | pause the weekday morning routine | every night at ten text sam goodnight | remove the rule that sends weather summaries
 ---
 1. To see saved rules ("what rules do I have?"), call list_rules.
 2. To create a new rule: a time ("every night at 10", "weekdays at 7") is trigger time with time (24h HH:mm) and days. "When/whenever Mom messages" is trigger message with contact.

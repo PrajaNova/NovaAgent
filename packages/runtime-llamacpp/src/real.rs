@@ -19,7 +19,7 @@ const PROMPT_CACHE_MAX_BYTES: usize = 192 * 1024 * 1024;
 
 static BACKEND_INIT: Once = Once::new();
 
-fn ensure_backend_init() {
+pub(crate) fn ensure_backend_init() {
     BACKEND_INIT.call_once(|| unsafe {
         #[cfg(target_os = "android")]
         if std::env::var_os("GGML_OPENCL_OPFILTER").is_none() {
@@ -31,6 +31,48 @@ fn ensure_backend_init() {
         }
         ffi::llama_backend_init();
     });
+}
+
+pub(crate) fn tokenize_vocab(
+    vocab: *const ffi::llama_vocab,
+    text: &str,
+) -> Result<Vec<TokenId>, LlmError> {
+    if vocab.is_null() {
+        return Err(gen_err("model is not loaded"));
+    }
+    let n_max = text.len() as i32 + 32;
+    let mut tokens = vec![0 as ffi::llama_token; n_max as usize];
+    unsafe {
+        let n = ffi::llama_tokenize(
+            vocab,
+            text.as_ptr().cast(),
+            text.len() as i32,
+            tokens.as_mut_ptr(),
+            n_max,
+            true,
+            true,
+        );
+        if n < 0 {
+            let needed = (-n) as usize;
+            tokens.resize(needed, 0);
+            let n2 = ffi::llama_tokenize(
+                vocab,
+                text.as_ptr().cast(),
+                text.len() as i32,
+                tokens.as_mut_ptr(),
+                needed as i32,
+                true,
+                true,
+            );
+            if n2 < 0 {
+                return Err(gen_err(format!("llama_tokenize failed with code {n2}")));
+            }
+            tokens.truncate(n2 as usize);
+        } else {
+            tokens.truncate(n as usize);
+        }
+    }
+    Ok(tokens)
 }
 
 fn gen_err(message: impl Into<String>) -> LlmError {
@@ -383,42 +425,7 @@ impl Backend for RealBackend {
     }
 
     fn tokenize(&self, text: &str) -> Result<Vec<TokenId>, LlmError> {
-        if self.vocab.is_null() {
-            return Err(gen_err("model is not loaded"));
-        }
-        let n_max = text.len() as i32 + 32;
-        let mut tokens = vec![0 as ffi::llama_token; n_max as usize];
-        unsafe {
-            let n = ffi::llama_tokenize(
-                self.vocab,
-                text.as_ptr().cast(),
-                text.len() as i32,
-                tokens.as_mut_ptr(),
-                n_max,
-                true,
-                true,
-            );
-            if n < 0 {
-                let needed = (-n) as usize;
-                tokens.resize(needed, 0);
-                let n2 = ffi::llama_tokenize(
-                    self.vocab,
-                    text.as_ptr().cast(),
-                    text.len() as i32,
-                    tokens.as_mut_ptr(),
-                    needed as i32,
-                    true,
-                    true,
-                );
-                if n2 < 0 {
-                    return Err(gen_err(format!("llama_tokenize failed with code {n2}")));
-                }
-                tokens.truncate(n2 as usize);
-            } else {
-                tokens.truncate(n as usize);
-            }
-        }
-        Ok(tokens)
+        tokenize_vocab(self.vocab, text)
     }
 
     fn prefill(&mut self, tokens: &[TokenId], keep_prompt: bool) -> Result<usize, LlmError> {

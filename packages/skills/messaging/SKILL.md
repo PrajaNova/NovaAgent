@@ -2,6 +2,7 @@
 name: Messaging
 description: Read messages and mail, find the right person, draft a reply and send it after a tap.
 tools: message, send_email, notifications, read_screen, whatsapp
+examples: suggest a reply to that unread text | draft a quick message to ben | check who messaged me lately | answer the latest chat from neha
 ---
 1. Work out what the user wants: read, draft, or send.
 2. To send a new message and the user named no app, ask: WhatsApp or text message? Do not ask when reading or replying to a notification.

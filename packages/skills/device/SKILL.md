@@ -2,6 +2,7 @@
 name: Device
 description: Read only: battery, storage, device info, current screen, or notifications. Changes nothing.
 tools: device_info, read_screen, notifications
+examples: how much free space is left on my phone | is the battery charging right now | what alerts came in recently | tell me what is currently on screen
 ---
 1. For battery level, charging, temperature, free storage or Android version, call device_info.
 2. To read what is on screen, call read_screen.

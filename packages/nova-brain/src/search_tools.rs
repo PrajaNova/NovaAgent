@@ -685,6 +685,16 @@ fn rank_entries<'a>(
     (ranked, named_tools)
 }
 
+/// Raw BM25F scores from `search_tools` for every matching tool spec and skill.
+pub(crate) fn bm25_scores(query: &str, specs: &[ToolSpec], skills: &[Skill]) -> Vec<(String, f64)> {
+    let q_tokens = unique_tokens(query);
+    if q_tokens.is_empty() {
+        return Vec::new();
+    }
+    let (ranked, _) = rank_entries(&q_tokens, specs, skills, None);
+    ranked.into_iter().map(|r| (r.hit.name, r.score)).collect()
+}
+
 /// Deterministic keyword search over tool specs, skills, and installed apps (registry order breaks ties).
 pub fn search(
     query: &str,
@@ -961,6 +971,7 @@ mod tests {
             name: "Zebra guide".into(),
             description: "Zebra steps.".into(),
             tools: vec!["clock".into()],
+            examples: Vec::new(),
             body: "1. Do zebra.".into(),
         });
         for mode in [
@@ -1262,6 +1273,7 @@ mod tests {
             name: "Widget guide".into(),
             description: "Widget guide description.".into(),
             tools: vec!["alpha".into()],
+            examples: Vec::new(),
             body: "1. Do widget.".into(),
         }];
         // Skill scores higher (matches id + name + description), tool only matches description.
@@ -1823,6 +1835,7 @@ mod tests {
             name: "WhatsApp guide".into(),
             description: "Guide for whatsapp steps.".into(),
             tools: vec!["whatsapp".into()],
+            examples: Vec::new(),
             body: "1. Use whatsapp.".into(),
         });
         let res = search("WhatsApp send message", &specs, &with_skill, &[]);

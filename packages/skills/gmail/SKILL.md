@@ -2,6 +2,7 @@
 name: Gmail
 description: Read new Gmail mail notifications, draft and send an email, reply to one.
 tools: send_email, notifications, open_app
+examples: any new gmail alerts today | draft an email to the landlord about repairs | compose a mail with subject project update | launch my gmail inbox
 ---
 1. Work out what the user wants: read, draft, or send.
 2. To read, call notifications (action read, who Gmail) and give who wrote, the subject and the gist. This only covers new mail notifications, not the whole inbox. Say so if the user wants older mail.

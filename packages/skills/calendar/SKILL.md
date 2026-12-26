@@ -2,6 +2,7 @@
 name: Calendar
 description: Read calendar events, add a new event, or schedule a repeating task.
 tools: calendar, schedule_task
+examples: put dentist visit on next monday morning | check my agenda for this week | book lunch with priya on friday | what appointments do I have coming up
 ---
 1. To check upcoming events, call calendar with action read and range (today, tomorrow, or week).
 2. To add an event, call calendar with action add, title, start (in the user's words, e.g. "tomorrow 9am"), and optional end and location.

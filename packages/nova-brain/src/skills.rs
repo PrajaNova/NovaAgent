@@ -46,6 +46,16 @@ pub fn parse_skill(id: &str, text: &str, known_tools: &HashSet<String>) -> Optio
         .map(str::to_string)
         .collect();
 
+    let examples = front
+        .get("examples")
+        .copied()
+        .unwrap_or("")
+        .split('|')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+
     let name = front
         .get("name")
         .copied()
@@ -58,6 +68,7 @@ pub fn parse_skill(id: &str, text: &str, known_tools: &HashSet<String>) -> Optio
         name,
         description: description.to_string(),
         tools,
+        examples,
         body,
     })
 }
@@ -168,6 +179,20 @@ mod tests {
         let s = parse_skill("youtube", &raw, &known()).expect("stray key is ignored");
         assert_eq!(s.id, "youtube");
         assert_eq!(s.tools, vec!["find_files", "open_file"]);
+        assert!(s.examples.is_empty());
+    }
+
+    #[test]
+    fn parses_examples_frontmatter() {
+        let raw = md_default().replace(
+            "tools: ",
+            "examples: find a doc | open my invoice | | check downloads\ntools: ",
+        );
+        let s = parse_skill("find_my_file", &raw, &known()).expect("valid skill");
+        assert_eq!(
+            s.examples,
+            vec!["find a doc", "open my invoice", "check downloads"]
+        );
     }
 
     #[test]

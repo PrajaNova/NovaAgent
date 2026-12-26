@@ -2,6 +2,7 @@
 name: YouTube
 description: Search YouTube, list what's on screen, play, pause, resume or go back, or open a YouTube link.
 tools: youtube, open_link
+examples: search youtube for lofi study beats | play the second video on screen | list the youtube clips showing right now | pause the video and go back
 ---
 1. For "search X", "find X" or "play X" (a song or video name), call youtube with action search, 2 to 5 search words in query, and index 1. Never use list for a search. Leave out "play" and "on YouTube".
 2. Only for "what's on screen", "read the list" or "what videos are there", call youtube with action list, query "", and index 1.

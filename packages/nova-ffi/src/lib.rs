@@ -328,6 +328,7 @@ impl From<Skill> for nova_types::Skill {
             name: v.name,
             description: v.description,
             tools: v.tools,
+            examples: Vec::new(),
             body: v.body,
         }
     }
@@ -2483,6 +2484,8 @@ fn turn_steps(spans: &[nova_store::SpanRecord]) -> Vec<String> {
 pub mod compose;
 #[cfg(test)]
 mod conversation_eval;
+#[cfg(all(test, feature = "runtime-llamacpp"))]
+mod embed_eval;
 #[cfg(test)]
 mod heldout_eval;
 mod live;

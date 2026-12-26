@@ -1232,6 +1232,7 @@ mod tests {
             name: "Calendar".into(),
             description: "Read or add events.".into(),
             tools: vec!["calendar".into()],
+            examples: Vec::new(),
             body: "1. Call calendar with action read.".into(),
         };
         let mut config = test_config();
@@ -1289,6 +1290,7 @@ mod tests {
             name: "Find my file".into(),
             description: "Find a zebra.".into(),
             tools: vec!["files".into()],
+            examples: Vec::new(),
             body: "1. Find it.".into(),
         };
         let mut config = test_config();
@@ -2048,6 +2050,7 @@ mod tests {
             name: "Notes".into(),
             description: "Save a note".into(),
             tools: vec!["note".into()],
+            examples: Vec::new(),
             body: "Use note.".into(),
         }];
 
@@ -2076,6 +2079,7 @@ mod tests {
             name: "WhatsApp".into(),
             description: "Read and send WhatsApp messages".into(),
             tools: vec!["whatsapp".into()],
+            examples: Vec::new(),
             body: "Use whatsapp.".into(),
         }
     }
@@ -2223,6 +2227,7 @@ mod tests {
             name: "Demo".into(),
             description: "Demo skill.".into(),
             tools: vec!["big_tool".into(), "small_tool".into()],
+            examples: Vec::new(),
             body: "Use a tool.".into(),
         };
         let cfg = TurnConfig {
@@ -2275,6 +2280,7 @@ mod tests {
             name: "Alarms and timers".into(),
             description: "Set an alarm, start a countdown timer, or set a reminder.".into(),
             tools: vec!["clock".into()],
+            examples: Vec::new(),
             body: "Call clock with action timer for a countdown.".into(),
         }
     }
@@ -2654,6 +2660,7 @@ mod tests {
             name: "Alpha guide".into(),
             description: "Handle zebra tasks.".into(),
             tools: vec!["clock".into()],
+            examples: Vec::new(),
             body: "1. Do alpha.".into(),
         };
         let s2 = Skill {
@@ -2661,6 +2668,7 @@ mod tests {
             name: "Beta guide".into(),
             description: "Handle zebra labels.".into(),
             tools: vec!["clock".into()],
+            examples: Vec::new(),
             body: "1. Do beta.".into(),
         };
         let mut cfg = test_config();
@@ -2801,6 +2809,7 @@ mod tests {
             name: "Zebra guide".into(),
             description: "Handle zebra steps.".into(),
             tools: vec!["clock".into()],
+            examples: Vec::new(),
             body: "1. Do zebra.".into(),
         };
         for mode in ALL_FOUND_TOOLS_MODES {
@@ -2892,6 +2901,7 @@ mod tests {
             name: "Flashlight helper".into(),
             description: "Flashlight, torch, lamp helper.".into(),
             tools: vec!["flashlight".into(), "clock".into(), "notes".into()],
+            examples: Vec::new(),
             body: "1. Call flashlight.".into(),
         };
         let mut cfg = test_config();
@@ -2949,6 +2959,7 @@ mod tests {
             name: "Zebra guide".into(),
             description: "Zebra steps.".into(),
             tools: vec!["device_info".into(), "clock".into(), "notes".into()],
+            examples: Vec::new(),
             body: "1. Call device_info or clock.".into(),
         };
         let mut cfg = test_config();
@@ -3009,6 +3020,7 @@ mod tests {
             name: "Volume guide".into(),
             description: "Handle volume steps.".into(),
             tools: vec!["clock".into(), "display_sound".into()],
+            examples: Vec::new(),
             body: "1. Use clock or display_sound.".into(),
         };
         let mut cfg = test_config();
@@ -6278,6 +6290,7 @@ mod tests {
             name: "Zebra guide".into(),
             description: "Zebra steps.".into(),
             tools: vec!["device_info".into(), "clock".into()],
+            examples: Vec::new(),
             body: "1. Call device_info.".into(),
         };
         let mut cfg = test_config();

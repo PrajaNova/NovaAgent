@@ -2,6 +2,7 @@
 name: Web
 description: Quick live facts (news, weather, prices, scores) or reading a web page by URL.
 tools: web
+examples: look up the latest cricket score | read the article at https://example.com/story | check live forecast for tokyo | search current gold price online
 ---
 1. For live or recent info (news, weather, prices, scores) or "search", call web with action search and query (2 to 4 keywords).
 2. To read a specific article or URL the user gave, call web with action read_page and url (full http or https URL).

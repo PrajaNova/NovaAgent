@@ -2,6 +2,7 @@
 name: Calls
 description: Start a phone call or send a text message to a contact or number.
 tools: phone_call, message
+examples: ring dad on the phone | send an sms to alex saying on my way | dial +1 555 0199 | drop a quick text message to maya
 ---
 1. To call someone, call phone_call with who (contact name or phone number).
 2. To text someone, call message with who and text.

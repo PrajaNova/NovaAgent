@@ -40,6 +40,16 @@ EVAL_SET=tools/eval/heldout.txt EVAL_BASELINE_OUT=tools/eval/heldout_baseline.js
 EVAL_SET=tools/router/fresh.txt cargo test -p nova-brain retrieval_baseline_report -- --ignored --nocapture
 ```
 
+### Embedding search (`retrieval_embed_report`)
+
+```sh
+EMBED_MODEL=/path/to/embed.gguf EVAL_SET=tools/eval/heldout.txt EMBED_GRID=1 EVAL_BASELINE_OUT=tools/eval/embed_out.json cargo test -p nova-ffi --features runtime-llamacpp --release retrieval_embed_report -- --ignored --nocapture
+```
+
+Optional env vars for `retrieval_embed_report`:
+- `EMBED_GRID=1`: also print `recall@3` and `chitchat_wrong` of `embed+bm25+cut` across `w_emb` (0.5–0.8) and `t_lo` (0.30–0.45).
+- `EVAL_BASELINE_OUT`: write JSON results in the same shape as `heldout_baseline.json`.
+
 ### Whole-turn level
 
 ```sh
