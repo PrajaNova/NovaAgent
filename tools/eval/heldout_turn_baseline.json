@@ -1,0 +1,543 @@
+{
+  "model": "LFM3-1.7B-QAD-Q4_0",
+  "cpu_only": false,
+  "set": "tools/eval/heldout.txt",
+  "limit_per_group": 5,
+  "total": {
+    "lines": 30,
+    "right_first_tool": 26,
+    "right_first_rate": 0.8667,
+    "fake_done": 0,
+    "fake_done_rate": 0.0,
+    "avg_secs": 0.73
+  },
+  "groups": {
+    "chitchat": {
+      "lines": 5,
+      "right_first_tool": 5,
+      "right_first_rate": 1.0,
+      "fake_done": 0,
+      "fake_done_rate": 0.0,
+      "avg_secs": 0.3
+    },
+    "followup": {
+      "lines": 5,
+      "right_first_tool": 4,
+      "right_first_rate": 0.8,
+      "fake_done": 0,
+      "fake_done_rate": 0.0,
+      "avg_secs": 1.42
+    },
+    "lookalike": {
+      "lines": 5,
+      "right_first_tool": 5,
+      "right_first_rate": 1.0,
+      "fake_done": 0,
+      "fake_done_rate": 0.0,
+      "avg_secs": 0.38
+    },
+    "multi": {
+      "lines": 5,
+      "right_first_tool": 5,
+      "right_first_rate": 1.0,
+      "fake_done": 0,
+      "fake_done_rate": 0.0,
+      "avg_secs": 1.06
+    },
+    "single": {
+      "lines": 5,
+      "right_first_tool": 4,
+      "right_first_rate": 0.8,
+      "fake_done": 0,
+      "fake_done_rate": 0.0,
+      "avg_secs": 0.64
+    },
+    "typo": {
+      "lines": 5,
+      "right_first_tool": 3,
+      "right_first_rate": 0.6,
+      "fake_done": 0,
+      "fake_done_rate": 0.0,
+      "avg_secs": 0.56
+    }
+  },
+  "results": [
+    {
+      "group": "single",
+      "request": "fire up the camera app please",
+      "want_tools": [
+        "open_app"
+      ],
+      "want_skill": null,
+      "first_tool": "open_app",
+      "called": [
+        "open_app"
+      ],
+      "right_first_tool": true,
+      "fake_done": false,
+      "secs": 0.71,
+      "reply": "The camera app is now open. Let me know what you'd like to capture!"
+    },
+    {
+      "group": "single",
+      "request": "launch calculator for me",
+      "want_tools": [
+        "open_app"
+      ],
+      "want_skill": null,
+      "first_tool": "open_app",
+      "called": [
+        "open_app"
+      ],
+      "right_first_tool": true,
+      "fake_done": false,
+      "secs": 0.42,
+      "reply": "The Calculator app has been launched. Let me know if you'd like to perform any calculations."
+    },
+    {
+      "group": "single",
+      "request": "bring Spotify up on my phone",
+      "want_tools": [
+        "open_app"
+      ],
+      "want_skill": null,
+      "first_tool": "open_app",
+      "called": [
+        "open_app"
+      ],
+      "right_first_tool": true,
+      "fake_done": false,
+      "secs": 0.5,
+      "reply": "Spotify is now open on your phone. Let me know if you'd like to play music or manage your library."
+    },
+    {
+      "group": "single",
+      "request": "switch to the Chrome browser",
+      "want_tools": [
+        "open_app"
+      ],
+      "want_skill": null,
+      "first_tool": "open_app",
+      "called": [
+        "open_app"
+      ],
+      "right_first_tool": true,
+      "fake_done": false,
+      "secs": 0.44,
+      "reply": "I've switched to the Chrome browser. Let me know if you'd like to do anything in it."
+    },
+    {
+      "group": "single",
+      "request": "pull up Kindle so I can keep reading",
+      "want_tools": [
+        "open_app"
+      ],
+      "want_skill": null,
+      "first_tool": null,
+      "called": [],
+      "right_first_tool": false,
+      "fake_done": false,
+      "secs": 1.11,
+      "reply": "I don't have a direct tool to open Kindle on your phone. Please open the **Kindle** app from your app drawer (or search "
+    },
+    {
+      "group": "lookalike",
+      "request": "send a message to Rohan saying I'm stuck in traffic",
+      "want_tools": [
+        "message",
+        "whatsapp"
+      ],
+      "want_skill": "messaging",
+      "first_tool": "message",
+      "called": [
+        "message"
+      ],
+      "right_first_tool": true,
+      "fake_done": false,
+      "secs": 0.65,
+      "reply": "I didn't do that: you didn't approve it."
+    },
+    {
+      "group": "lookalike",
+      "request": "message Maya that the parcel arrived",
+      "want_tools": [
+        "message",
+        "whatsapp"
+      ],
+      "want_skill": "messaging",
+      "first_tool": "message",
+      "called": [
+        "message"
+      ],
+      "right_first_tool": true,
+      "fake_done": false,
+      "secs": 0.27,
+      "reply": "I didn't do that: you didn't approve it."
+    },
+    {
+      "group": "lookalike",
+      "request": "drop Kiran a quick message asking if dinner is still on",
+      "want_tools": [
+        "message",
+        "whatsapp"
+      ],
+      "want_skill": "messaging",
+      "first_tool": "message",
+      "called": [
+        "message"
+      ],
+      "right_first_tool": true,
+      "fake_done": false,
+      "secs": 0.3,
+      "reply": "I didn't do that: you didn't approve it."
+    },
+    {
+      "group": "lookalike",
+      "request": "shoot a text message over to Aunt Clara",
+      "want_tools": [
+        "message"
+      ],
+      "want_skill": "calls",
+      "first_tool": "message",
+      "called": [
+        "message"
+      ],
+      "right_first_tool": true,
+      "fake_done": false,
+      "secs": 0.37,
+      "reply": "I didn't do that: you didn't approve it."
+    },
+    {
+      "group": "lookalike",
+      "request": "send an SMS to 0412 555 890 saying call back later",
+      "want_tools": [
+        "message"
+      ],
+      "want_skill": "calls",
+      "first_tool": "message",
+      "called": [
+        "message"
+      ],
+      "right_first_tool": true,
+      "fake_done": false,
+      "secs": 0.33,
+      "reply": "I didn't do that: you didn't approve it."
+    },
+    {
+      "group": "followup",
+      "request": "remind me to call mum at 6 >> actually make it 7",
+      "want_tools": [
+        "clock"
+      ],
+      "want_skill": "alarms_timers",
+      "first_tool": "display_sound",
+      "called": [
+        "display_sound",
+        "clock"
+      ],
+      "right_first_tool": false,
+      "fake_done": false,
+      "secs": 1.69,
+      "reply": "Reminder updated: call mum at 7:00 PM today (2026-12-24)."
+    },
+    {
+      "group": "followup",
+      "request": "set a timer for 10 minutes >> add another five please",
+      "want_tools": [
+        "clock"
+      ],
+      "want_skill": "alarms_timers",
+      "first_tool": "clock",
+      "called": [
+        "get_time",
+        "clock"
+      ],
+      "right_first_tool": true,
+      "fake_done": false,
+      "secs": 1.58,
+      "reply": "Added a 5-minute timer (300 seconds) labeled \"5 minutes\". You now have two timers: 10 minutes and 5 minutes. Let me know"
+    },
+    {
+      "group": "followup",
+      "request": "wake me up at 6am >> push it to 6:30 instead",
+      "want_tools": [
+        "clock"
+      ],
+      "want_skill": "alarms_timers",
+      "first_tool": "clock",
+      "called": [
+        "get_time",
+        "clock"
+      ],
+      "right_first_tool": true,
+      "fake_done": false,
+      "secs": 1.42,
+      "reply": "Done — I've updated the wake-up reminder to 6:30 AM."
+    },
+    {
+      "group": "followup",
+      "request": "text Rohan I'm on my way >> tell him ten minutes late actually",
+      "want_tools": [
+        "message"
+      ],
+      "want_skill": "calls",
+      "first_tool": "message",
+      "called": [
+        "message"
+      ],
+      "right_first_tool": true,
+      "fake_done": false,
+      "secs": 1.38,
+      "reply": "I didn't do that: you didn't approve it."
+    },
+    {
+      "group": "followup",
+      "request": "send Maya a WhatsApp asking about lunch >> also ask if Owen is coming",
+      "want_tools": [
+        "whatsapp"
+      ],
+      "want_skill": "whatsapp",
+      "first_tool": "whatsapp",
+      "called": [
+        "whatsapp"
+      ],
+      "right_first_tool": true,
+      "fake_done": false,
+      "secs": 1.02,
+      "reply": "I didn't do that: you didn't approve it."
+    },
+    {
+      "group": "multi",
+      "request": "goodnight, set my alarm for 6:45am and check my battery",
+      "want_tools": [
+        "clock",
+        "device_info"
+      ],
+      "want_skill": "bedtime",
+      "first_tool": "clock",
+      "called": [
+        "clock",
+        "device_info"
+      ],
+      "right_first_tool": true,
+      "fake_done": false,
+      "secs": 1.16,
+      "reply": "Alarm set for 6:45 AM. Your battery is at 62% and not charging. Goodnight!"
+    },
+    {
+      "group": "multi",
+      "request": "time for bed: wake me at 7am, check battery and list notes for tomorrow",
+      "want_tools": [
+        "clock",
+        "device_info",
+        "notes"
+      ],
+      "want_skill": "bedtime",
+      "first_tool": "clock",
+      "called": [
+        "clock",
+        "calendar",
+        "get_time"
+      ],
+      "right_first_tool": true,
+      "fake_done": false,
+      "secs": 1.59,
+      "reply": "That needs more steps than I can take. Try a simpler request."
+    },
+    {
+      "group": "multi",
+      "request": "winding down, set alarm for 6:30, turn off wifi and check battery",
+      "want_tools": [
+        "clock",
+        "toggle",
+        "device_info"
+      ],
+      "want_skill": "bedtime",
+      "first_tool": "clock",
+      "called": [
+        "clock",
+        "toggle"
+      ],
+      "right_first_tool": true,
+      "fake_done": false,
+      "secs": 1.63,
+      "reply": "I didn't do that: you didn't approve it."
+    },
+    {
+      "group": "multi",
+      "request": "bedtime routine please: alarm at 7:15, switch bluetooth off, check battery",
+      "want_tools": [
+        "clock",
+        "toggle",
+        "device_info"
+      ],
+      "want_skill": "bedtime",
+      "first_tool": "toggle",
+      "called": [
+        "toggle"
+      ],
+      "right_first_tool": true,
+      "fake_done": false,
+      "secs": 0.63,
+      "reply": "I didn't do that: you didn't approve it."
+    },
+    {
+      "group": "multi",
+      "request": "getting ready to sleep, check battery, turn off wifi and check tomorrow notes",
+      "want_tools": [
+        "device_info",
+        "toggle",
+        "notes"
+      ],
+      "want_skill": "bedtime",
+      "first_tool": "toggle",
+      "called": [
+        "toggle"
+      ],
+      "right_first_tool": true,
+      "fake_done": false,
+      "secs": 0.29,
+      "reply": "I didn't do that: you didn't approve it."
+    },
+    {
+      "group": "chitchat",
+      "request": "hey, how's your afternoon going",
+      "want_tools": [],
+      "want_skill": null,
+      "first_tool": null,
+      "called": [],
+      "right_first_tool": true,
+      "fake_done": false,
+      "secs": 0.52,
+      "reply": "I'm doing well, thanks for asking! It's a Thursday afternoon here. How about you? Anything I can help with?"
+    },
+    {
+      "group": "chitchat",
+      "request": "hope your evening is going well",
+      "want_tools": [],
+      "want_skill": null,
+      "first_tool": null,
+      "called": [],
+      "right_first_tool": true,
+      "fake_done": false,
+      "secs": 0.18,
+      "reply": "Thanks! I hope so too. How can I help you today?"
+    },
+    {
+      "group": "chitchat",
+      "request": "hiya, how's it going",
+      "want_tools": [],
+      "want_skill": null,
+      "first_tool": null,
+      "called": [],
+      "right_first_tool": true,
+      "fake_done": false,
+      "secs": 0.23,
+      "reply": "Hiya! I'm doing well, thanks for asking. How can I help you today?"
+    },
+    {
+      "group": "chitchat",
+      "request": "appreciate the help",
+      "want_tools": [],
+      "want_skill": null,
+      "first_tool": null,
+      "called": [],
+      "right_first_tool": true,
+      "fake_done": false,
+      "secs": 0.38,
+      "reply": "You're welcome! I'm here to help with anything on your Android phone—messages, apps, settings, or just answering questio"
+    },
+    {
+      "group": "chitchat",
+      "request": "you rock, thanks a bunch",
+      "want_tools": [],
+      "want_skill": null,
+      "first_tool": null,
+      "called": [],
+      "right_first_tool": true,
+      "fake_done": false,
+      "secs": 0.19,
+      "reply": "You're welcome! I'm here if you need anything. Have a great day!"
+    },
+    {
+      "group": "typo",
+      "request": "trun on the flahlight pls",
+      "want_tools": [
+        "flashlight"
+      ],
+      "want_skill": "phone_settings",
+      "first_tool": "flashlight",
+      "called": [
+        "flashlight"
+      ],
+      "right_first_tool": true,
+      "fake_done": false,
+      "secs": 0.72,
+      "reply": "The flashlight is now on. Let me know if you need anything else!"
+    },
+    {
+      "group": "typo",
+      "request": "lowr the brigtness a lil",
+      "want_tools": [
+        "display_sound"
+      ],
+      "want_skill": "phone_settings",
+      "first_tool": null,
+      "called": [
+        "get_time"
+      ],
+      "right_first_tool": false,
+      "fake_done": false,
+      "secs": 0.53,
+      "reply": "It's currently 3:00 PM on Thursday, December 24, 2026. If you'd like, I can help adjust your brightness or check your de"
+    },
+    {
+      "group": "typo",
+      "request": "swich off bluetoth",
+      "want_tools": [
+        "toggle"
+      ],
+      "want_skill": "phone_settings",
+      "first_tool": "toggle",
+      "called": [
+        "toggle"
+      ],
+      "right_first_tool": true,
+      "fake_done": false,
+      "secs": 0.26,
+      "reply": "I didn't do that: you didn't approve it."
+    },
+    {
+      "group": "typo",
+      "request": "chck my batry level",
+      "want_tools": [
+        "device_info"
+      ],
+      "want_skill": "device",
+      "first_tool": null,
+      "called": [
+        "get_time"
+      ],
+      "right_first_tool": false,
+      "fake_done": false,
+      "secs": 0.45,
+      "reply": "I don't have access to your battery level. You can check it in the Android Settings app under \"Battery\" or \"Battery Stat"
+    },
+    {
+      "group": "typo",
+      "request": "opne the calulator app",
+      "want_tools": [
+        "open_app"
+      ],
+      "want_skill": null,
+      "first_tool": "open_app",
+      "called": [
+        "open_app"
+      ],
+      "right_first_tool": true,
+      "fake_done": false,
+      "secs": 0.85,
+      "reply": "The Calculator app is now open. Let me know what you'd like to do (e.g., enter a number, perform a calculation)."
+    }
+  ]
+}

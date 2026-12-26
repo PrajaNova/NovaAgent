@@ -22,7 +22,7 @@ python3 tools/router/train.py
 
 ## Evaluation switches
 
-- Default: router injects a synthetic `search_tools` call and result into the turn's exchange and makes the picked tools callable without changing the system prompt or counting as a round/search/completed tool.
+- Default: router adds the picked tools to the offered tools in the system prompt (does not count as a round/search/completed tool).
+- `NOVA_ROUTER=found`: injects a synthetic `search_tools` call and result into the turn's exchange and makes the picked tools callable without changing the system prompt or counting as a round/search/completed tool.
 - `NOVA_ROUTER=0`: disables the router.
-- `NOVA_ROUTER=prompt`: adds the picked tools to the offered tools in the system prompt instead of the exchange.
 - `NOVA_TOOL_REF=1`: in `runtime-llamacpp`, formats `search_tools` matches as `tool_reference` content parts.

@@ -162,6 +162,9 @@ pub struct TurnConfig {
     /// Saved ✓✓ "always allow" keys (`nova_policy::allow_key`); they skip the confirm card only in an
     /// untainted turn.
     pub allow_list: Vec<String>,
+    /// Optional embedding-based retriever; when `Some`, replaces `router::predict` and
+    /// `search_tools`'s `MAX_TOOL_HITS` cap for this turn.
+    pub retriever: Option<crate::retrieval::Retriever>,
 }
 
 impl Default for TurnConfig {
@@ -176,6 +179,7 @@ impl Default for TurnConfig {
             source: TurnSource::Brain,
             front_app: None,
             allow_list: Vec::new(),
+            retriever: None,
         }
     }
 }
@@ -204,6 +208,7 @@ pub(super) struct TurnState {
     pub(super) repair_retry: bool,
     pub(super) emitted: bool,
     pub(super) rounds: usize,
+    pub(super) gen_rounds: usize,
     pub(super) refused: bool,
     pub(super) ran_tool: bool,
     pub(super) tainted: bool,
@@ -216,6 +221,8 @@ pub(super) struct TurnState {
     pub(super) result_shown: bool,
     /// Repeated identical calls skipped this turn; the first one gives its round back.
     pub(super) repeats: usize,
+    /// Set when embedding fails during this turn so both router and `search_tools` fall back.
+    pub(super) embed_failed: bool,
     pub(super) offered: Vec<ToolSpec>,
     pub(super) callable: Vec<ToolSpec>,
     pub(super) searched_tools: Vec<String>,
@@ -248,6 +255,7 @@ impl TurnState {
 pub(super) struct TurnCtx<'a> {
     pub(super) turn_id: i64,
     pub(super) input: &'a str,
+    pub(super) prev_user: Option<&'a str>,
     pub(super) now: &'a str,
     pub(super) opts: &'a LlmOptions,
     pub(super) window: i32,
@@ -1232,6 +1240,8 @@ mod tests {
             name: "Calendar".into(),
             description: "Read or add events.".into(),
             tools: vec!["calendar".into()],
+            examples: Vec::new(),
+            search: Vec::new(),
             body: "1. Call calendar with action read.".into(),
         };
         let mut config = test_config();
@@ -1289,6 +1299,8 @@ mod tests {
             name: "Find my file".into(),
             description: "Find a zebra.".into(),
             tools: vec!["files".into()],
+            examples: Vec::new(),
+            search: Vec::new(),
             body: "1. Find it.".into(),
         };
         let mut config = test_config();
@@ -2048,6 +2060,8 @@ mod tests {
             name: "Notes".into(),
             description: "Save a note".into(),
             tools: vec!["note".into()],
+            examples: Vec::new(),
+            search: Vec::new(),
             body: "Use note.".into(),
         }];
 
@@ -2076,6 +2090,8 @@ mod tests {
             name: "WhatsApp".into(),
             description: "Read and send WhatsApp messages".into(),
             tools: vec!["whatsapp".into()],
+            examples: Vec::new(),
+            search: Vec::new(),
             body: "Use whatsapp.".into(),
         }
     }
@@ -2223,6 +2239,8 @@ mod tests {
             name: "Demo".into(),
             description: "Demo skill.".into(),
             tools: vec!["big_tool".into(), "small_tool".into()],
+            examples: Vec::new(),
+            search: Vec::new(),
             body: "Use a tool.".into(),
         };
         let cfg = TurnConfig {
@@ -2275,6 +2293,8 @@ mod tests {
             name: "Alarms and timers".into(),
             description: "Set an alarm, start a countdown timer, or set a reminder.".into(),
             tools: vec!["clock".into()],
+            examples: Vec::new(),
+            search: Vec::new(),
             body: "Call clock with action timer for a countdown.".into(),
         }
     }
@@ -2654,6 +2674,8 @@ mod tests {
             name: "Alpha guide".into(),
             description: "Handle zebra tasks.".into(),
             tools: vec!["clock".into()],
+            examples: Vec::new(),
+            search: Vec::new(),
             body: "1. Do alpha.".into(),
         };
         let s2 = Skill {
@@ -2661,6 +2683,8 @@ mod tests {
             name: "Beta guide".into(),
             description: "Handle zebra labels.".into(),
             tools: vec!["clock".into()],
+            examples: Vec::new(),
+            search: Vec::new(),
             body: "1. Do beta.".into(),
         };
         let mut cfg = test_config();
@@ -2801,6 +2825,8 @@ mod tests {
             name: "Zebra guide".into(),
             description: "Handle zebra steps.".into(),
             tools: vec!["clock".into()],
+            examples: Vec::new(),
+            search: Vec::new(),
             body: "1. Do zebra.".into(),
         };
         for mode in ALL_FOUND_TOOLS_MODES {
@@ -2892,6 +2918,8 @@ mod tests {
             name: "Flashlight helper".into(),
             description: "Flashlight, torch, lamp helper.".into(),
             tools: vec!["flashlight".into(), "clock".into(), "notes".into()],
+            examples: Vec::new(),
+            search: Vec::new(),
             body: "1. Call flashlight.".into(),
         };
         let mut cfg = test_config();
@@ -2949,6 +2977,8 @@ mod tests {
             name: "Zebra guide".into(),
             description: "Zebra steps.".into(),
             tools: vec!["device_info".into(), "clock".into(), "notes".into()],
+            examples: Vec::new(),
+            search: Vec::new(),
             body: "1. Call device_info or clock.".into(),
         };
         let mut cfg = test_config();
@@ -3009,6 +3039,8 @@ mod tests {
             name: "Volume guide".into(),
             description: "Handle volume steps.".into(),
             tools: vec!["clock".into(), "display_sound".into()],
+            examples: Vec::new(),
+            search: Vec::new(),
             body: "1. Use clock or display_sound.".into(),
         };
         let mut cfg = test_config();
@@ -3394,6 +3426,7 @@ mod tests {
         let ctx = TurnCtx {
             turn_id: 1,
             input: "widget",
+            prev_user: None,
             now,
             opts: &opts,
             window: tight_window,
@@ -3417,6 +3450,7 @@ mod tests {
             repair_retry: false,
             emitted: false,
             rounds: 0,
+            gen_rounds: 0,
             refused: false,
             ran_tool: false,
             tainted: false,
@@ -3427,6 +3461,7 @@ mod tests {
             searches: 0,
             result_shown: false,
             repeats: 0,
+            embed_failed: false,
             offered: vec![search_spec],
             callable: Vec::new(),
             searched_tools: Vec::new(),
@@ -6278,6 +6313,8 @@ mod tests {
             name: "Zebra guide".into(),
             description: "Zebra steps.".into(),
             tools: vec!["device_info".into(), "clock".into()],
+            examples: Vec::new(),
+            search: Vec::new(),
             body: "1. Call device_info.".into(),
         };
         let mut cfg = test_config();
@@ -6871,5 +6908,430 @@ mod tests {
         assert!(past.iter().any(|t| t.text.contains("\"flashlight\"")));
         assert_eq!(reqs2[0].history[4].text, "turn off the torch");
         assert_eq!(reqs2[0].user_tool.as_deref(), Some("search_tools"));
+    }
+
+    struct MapEmbedder {
+        map: std::collections::HashMap<String, Vec<f32>>,
+        fallback: Vec<f32>,
+        fail: AtomicBool,
+        seen: Mutex<Vec<Vec<String>>>,
+    }
+
+    impl MapEmbedder {
+        fn new(pairs: &[(&str, [f32; 3])], fallback: [f32; 3]) -> Self {
+            let norm = |v: [f32; 3]| {
+                let n = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+                if n > 0.0 {
+                    vec![v[0] / n, v[1] / n, v[2] / n]
+                } else {
+                    vec![0.0, 0.0, 0.0]
+                }
+            };
+            Self {
+                map: pairs
+                    .iter()
+                    .map(|(k, v)| ((*k).to_string(), norm(*v)))
+                    .collect(),
+                fallback: norm(fallback),
+                fail: AtomicBool::new(false),
+                seen: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl nova_ports::Embedder for MapEmbedder {
+        fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, LlmError> {
+            self.seen.lock().unwrap().push(texts.to_vec());
+            if self.fail.load(Ordering::Acquire) {
+                return Err(LlmError::GenerationFailed {
+                    evicted_switch: false,
+                    evicted_delete: false,
+                    message: "embed boom".into(),
+                });
+            }
+            Ok(texts
+                .iter()
+                .map(|t| {
+                    self.map
+                        .get(t)
+                        .cloned()
+                        .unwrap_or_else(|| self.fallback.clone())
+                })
+                .collect())
+        }
+
+        fn model_id(&self) -> String {
+            "fake-embed".into()
+        }
+    }
+
+    fn make_retriever(
+        embedder: Arc<MapEmbedder>,
+        host_specs: &[ToolSpec],
+        skills: &[Skill],
+    ) -> crate::retrieval::Retriever {
+        let model_specs = crate::merged_tools::model_specs(host_specs);
+        let index = crate::retrieval::CatalogIndex::build_with_none(
+            embedder.as_ref(),
+            &model_specs,
+            skills,
+            true,
+        )
+        .unwrap();
+        crate::retrieval::Retriever {
+            embedder,
+            index: Arc::new(index),
+            config: crate::retrieval::RetrievalConfig::default(),
+        }
+    }
+
+    #[test]
+    fn retriever_picks_replace_router_picks_and_uses_followup_context_without_skill_body() {
+        let specs = tool_specs::all_specs();
+        let skills = vec![Skill {
+            id: "demo_skill".into(),
+            name: "demo_skill".into(),
+            description: "Demo instructions".into(),
+            tools: vec!["flashlight".into()],
+            examples: vec!["special demo phrase".into()],
+            search: Vec::new(),
+            body: "UNIQUE_SKILL_BODY_SHOULD_NOT_BE_INJECTED".into(),
+        }];
+        let embedder = Arc::new(MapEmbedder::new(
+            &[
+                ("special demo phrase", [1.0, 0.0, 0.0]),
+                ("turn on the torch make it brighter", [1.0, 0.0, 0.0]),
+            ],
+            [0.0, 0.0, 1.0],
+        ));
+        let retriever = make_retriever(Arc::clone(&embedder), &specs, &skills);
+        let brain = TurnBrain::new();
+        let host = FakeHost::new(vec![]);
+        let llm = ScriptedLlm::new(vec![Ok(vec!["Done.".into()])]);
+        let _mode = RouterModeGuard::set(super::loop_::RouterMode::Prompt);
+        brain.run_turn(
+            1,
+            "make it brighter".into(),
+            vec![
+                chat_turn(true, "turn on the torch"),
+                chat_turn(false, "Torch is on."),
+            ],
+            TurnConfig {
+                specs,
+                skills,
+                retriever: Some(retriever),
+                ..Default::default()
+            },
+            &host,
+            &llm,
+            Arc::new(CollectListener::default()),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let reqs = llm.requests.lock().unwrap();
+        let names = tool_names(&reqs[0]);
+        assert!(names.contains(&"flashlight"), "tools={names:?}");
+        assert!(
+            !reqs[0]
+                .system
+                .as_deref()
+                .unwrap_or("")
+                .contains("UNIQUE_SKILL_BODY_SHOULD_NOT_BE_INJECTED"),
+            "skill body must not be auto-injected"
+        );
+        assert!(
+            embedder
+                .seen
+                .lock()
+                .unwrap()
+                .iter()
+                .flatten()
+                .any(|t| t == "turn on the torch make it brighter"),
+            "expected previous user context to be embedded: {:?}",
+            embedder.seen.lock().unwrap()
+        );
+        assert!(
+            host.traces
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|t| t.starts_with("turn=1 router=") && t.contains("flashlight")),
+            "traces={:?}",
+            host.traces.lock().unwrap()
+        );
+    }
+
+    #[test]
+    fn retriever_none_anchor_gives_no_picks_for_chitchat() {
+        let specs = tool_specs::all_specs();
+        // Give the None anchor vector [1, 0, 0] and every tool/skill [0, 0, 1].
+        let embedder = Arc::new(MapEmbedder::new(
+            &[
+                ("hey there buddy", [1.0, 0.0, 0.0]),
+                ("turn on bluetooth", [1.0, 0.0, 0.0]),
+            ],
+            [0.0, 0.0, 1.0],
+        ));
+        let retriever = make_retriever(embedder, &specs, &[]);
+        let brain = TurnBrain::new();
+        let host = FakeHost::new(vec![]);
+        let llm = ScriptedLlm::new(vec![Ok(vec!["Sure.".into()])]);
+        let _mode = RouterModeGuard::set(super::loop_::RouterMode::Prompt);
+        brain.run_turn(
+            1,
+            "turn on bluetooth".into(),
+            vec![],
+            TurnConfig {
+                specs,
+                retriever: Some(retriever),
+                ..Default::default()
+            },
+            &host,
+            &llm,
+            Arc::new(CollectListener::default()),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let reqs = llm.requests.lock().unwrap();
+        assert_eq!(tool_names(&reqs[0]), vec!["search_tools", "get_time"]);
+    }
+
+    #[test]
+    fn retriever_error_falls_back_to_router_and_search_tools() {
+        let specs = tool_specs::all_specs();
+        let embedder = Arc::new(MapEmbedder::new(&[], [0.0, 0.0, 1.0]));
+        let retriever = make_retriever(Arc::clone(&embedder), &specs, &[]);
+        embedder.fail.store(true, Ordering::Release);
+        let brain = TurnBrain::new();
+        let host = FakeHost::new(vec![]);
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc("search_tools", r#"{"query":"flashlight"}"#)]),
+            Ok(vec!["Done.".into()]),
+        ]);
+        let _mode = RouterModeGuard::set(super::loop_::RouterMode::Prompt);
+        brain.run_turn(
+            3,
+            "turn on bluetooth".into(),
+            vec![],
+            TurnConfig {
+                specs,
+                retriever: Some(retriever),
+                ..Default::default()
+            },
+            &host,
+            &llm,
+            Arc::new(CollectListener::default()),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let reqs = llm.requests.lock().unwrap();
+        assert!(
+            tool_names(&reqs[0]).contains(&"toggle"),
+            "expected router fallback for turn on bluetooth: {:?}",
+            tool_names(&reqs[0])
+        );
+        assert!(
+            reqs[1].user.contains("Call flashlight("),
+            "expected search_tools fallback: {}",
+            reqs[1].user
+        );
+        let traces = host.traces.lock().unwrap();
+        assert!(
+            traces
+                .iter()
+                .any(|t| t.starts_with("turn=3 embed_fallback=router")),
+            "traces={traces:?}"
+        );
+        assert!(
+            traces
+                .iter()
+                .any(|t| t.starts_with("turn=3 embed_fallback=search_tools")),
+            "traces={traces:?}"
+        );
+    }
+
+    #[test]
+    fn search_tools_with_retriever_follows_score_rule_and_none_anchor() {
+        let specs = tool_specs::all_specs();
+        // 5 tools match query "five hits"; None anchor is orthogonal so all 5 return (over MAX_TOOL_HITS=2).
+        let embedder_five = Arc::new(MapEmbedder::new(
+            &[
+                ("launch the camera", [1.0, 0.0, 0.0]),
+                ("switch on the rear torch", [0.99, 0.14, 0.0]),
+                ("pause the music playback", [0.98, 0.2, 0.0]),
+                ("dim the screen brightness", [0.97, 0.24, 0.0]),
+                ("check remaining battery percentage", [0.96, 0.28, 0.0]),
+                ("five hits", [1.0, 0.0, 0.0]),
+                ("chitchat query", [0.0, 1.0, 0.0]),
+                ("hey there buddy", [0.0, 1.0, 0.0]),
+            ],
+            [0.0, 0.0, 1.0],
+        ));
+        let retriever = make_retriever(embedder_five, &specs, &[]);
+        let _mode = RouterModeGuard::set(super::loop_::RouterMode::Off);
+
+        // Case 1: 5 hits returned (more than MAX_TOOL_HITS = 2).
+        let brain = TurnBrain::new();
+        let host = FakeHost::new(vec![]);
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc("search_tools", r#"{"query":"five hits"}"#)]),
+            Ok(vec!["Found them.".into()]),
+        ]);
+        brain.run_turn(
+            1,
+            "help".into(),
+            vec![],
+            TurnConfig {
+                specs: specs.clone(),
+                retriever: Some(retriever.clone()),
+                ..Default::default()
+            },
+            &host,
+            &llm,
+            Arc::new(CollectListener::default()),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let reqs = llm.requests.lock().unwrap();
+        let lines: Vec<&str> = reqs[1].user.lines().collect();
+        assert_eq!(lines.len(), 5, "expected 5 search hits: {:?}", reqs[1].user);
+        assert!(lines[0].starts_with("Best match: Call "), "{lines:?}");
+
+        // Case 2: None anchor wins -> NO_MATCH.
+        let brain2 = TurnBrain::new();
+        let host2 = FakeHost::new(vec![]);
+        let llm2 = ScriptedLlm::new(vec![
+            Ok(vec![tc("search_tools", r#"{"query":"chitchat query"}"#)]),
+            Ok(vec!["No tool needed.".into()]),
+        ]);
+        brain2.run_turn(
+            2,
+            "chat".into(),
+            vec![],
+            TurnConfig {
+                specs,
+                retriever: Some(retriever),
+                ..Default::default()
+            },
+            &host2,
+            &llm2,
+            Arc::new(CollectListener::default()),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let reqs2 = llm2.requests.lock().unwrap();
+        assert_eq!(reqs2[1].user, crate::search_tools::NO_MATCH);
+    }
+
+    #[test]
+    fn retriever_skill_hit_offers_only_ranked_tools_and_traces_context() {
+        let specs = tool_specs::all_specs();
+        let skills = vec![Skill {
+            id: "schedule".into(),
+            name: "Schedule".into(),
+            description: "Manage rules.".into(),
+            tools: vec![
+                "schedule_task".into(),
+                "list_rules".into(),
+                "change_rule".into(),
+                "delete_rule".into(),
+            ],
+            examples: vec!["delete my morning rule".into()],
+            search: Vec::new(),
+            body: "1. Do it.".into(),
+        }];
+        let embedder = Arc::new(MapEmbedder::new(
+            &[
+                ("delete my morning rule", [1.0, 0.0, 0.0]),
+                ("delete my daily weather rule", [0.98, 0.2, 0.0]),
+                ("erase the daily rule", [1.0, 0.0, 0.0]),
+            ],
+            [0.0, 0.0, 1.0],
+        ));
+        let retriever = make_retriever(embedder, &specs, &skills);
+        let brain = TurnBrain::new();
+        let host = FakeHost::new(vec![]);
+        let llm = ScriptedLlm::new(vec![Ok(vec!["Done.".into()])]);
+        let _mode = RouterModeGuard::set(super::loop_::RouterMode::Prompt);
+        brain.run_turn(
+            1,
+            "erase the daily rule".into(),
+            vec![
+                chat_turn(true, "turn on the torch"),
+                chat_turn(false, "Torch is on."),
+            ],
+            TurnConfig {
+                specs,
+                skills,
+                retriever: Some(retriever),
+                ..Default::default()
+            },
+            &host,
+            &llm,
+            Arc::new(CollectListener::default()),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let reqs = llm.requests.lock().unwrap();
+        let names = tool_names(&reqs[0]);
+        assert!(names.contains(&"delete_rule"), "tools={names:?}");
+        assert!(!names.contains(&"list_rules"), "tools={names:?}");
+        assert!(!names.contains(&"schedule_task"), "tools={names:?}");
+        assert!(!names.contains(&"change_rule"), "tools={names:?}");
+        let traces = host.traces.lock().unwrap();
+        assert!(
+            traces
+                .iter()
+                .any(|t| t.starts_with("turn=1 router=") && t.ends_with(" ctx=0")),
+            "expected ctx=0 trace, got {traces:?}"
+        );
+    }
+
+    #[test]
+    fn search_tools_with_retriever_limits_skill_hit_tools() {
+        let specs = tool_specs::all_specs();
+        let skills = vec![Skill {
+            id: "schedule".into(),
+            name: "Schedule".into(),
+            description: "Manage rules.".into(),
+            tools: vec![
+                "schedule_task".into(),
+                "list_rules".into(),
+                "change_rule".into(),
+                "delete_rule".into(),
+            ],
+            examples: vec!["delete rule guide".into()],
+            search: Vec::new(),
+            body: "1. Do it.".into(),
+        }];
+        let embedder = Arc::new(MapEmbedder::new(
+            &[
+                ("delete rule guide", [1.0, 0.0, 0.0]),
+                ("erase the morning rule", [1.0, 0.0, 0.0]),
+                ("delete my daily weather rule", [0.95, 0.31, 0.0]),
+            ],
+            [0.0, 0.0, 1.0],
+        ));
+        let retriever = make_retriever(embedder, &specs, &skills);
+        let model_specs = crate::merged_tools::model_specs(&specs);
+        let res = retriever
+            .retrieve("erase the morning rule", None, 2)
+            .unwrap();
+        let sr = crate::search_tools::from_retrieval(
+            "erase the morning rule",
+            &res.picked,
+            &res.ranked,
+            &model_specs,
+            &skills,
+            &[],
+        );
+        let skill_hit = sr.hits.iter().find(|h| h.is_skill).expect("skill hit");
+        assert_eq!(skill_hit.tools, vec!["delete_rule"]);
+        // Also when only the skill is picked (no tool hits), the skill stays listed as a skill
+        // with only its single highest-scoring tool in `.tools`.
+        let sr_only_skill = crate::search_tools::from_retrieval(
+            "erase the morning rule",
+            &res.picked[..1],
+            &res.ranked,
+            &model_specs,
+            &skills,
+            &[],
+        );
+        assert!(sr_only_skill.text.starts_with("Skill schedule "));
+        assert_eq!(sr_only_skill.hits[0].tools, vec!["delete_rule"]);
     }
 }

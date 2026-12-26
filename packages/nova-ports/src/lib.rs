@@ -114,6 +114,12 @@ pub trait ModelRuntime: Send + Sync {
     fn unload(&self);
 }
 
+/// Text embedding runtime returning one L2-normalized vector per input text.
+pub trait Embedder: Send + Sync {
+    fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, LlmError>;
+    fn model_id(&self) -> String;
+}
+
 /// Source for probing and installing LLM model files.
 pub trait ModelSource: Send + Sync {
     /// Returns the file's size from a HEAD request (redirects followed), or `None` if unavailable.

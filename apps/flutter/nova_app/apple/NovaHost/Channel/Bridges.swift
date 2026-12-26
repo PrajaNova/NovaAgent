@@ -34,7 +34,26 @@ final class AppBridge: HostBridge {
             "app.startupCheck": sync { _ in ["missingRuntime": [String](), "showScreenControlPrompt": false] },
             "app.requestStartupPermissions": sync { _ in ["granted": [String: Any]()] },
             "app.dismissScreenControlPrompt": sync { _ in nil },
-            "app.licenses": sync { _ in [Any]() },
+            "app.licenses": sync { _ in
+                [
+                    [
+                        "name": "bge-small-en-v1.5 (BAAI)",
+                        "license": "MIT",
+                        "text": """
+                        On-device embedding model for tool search.
+                        Source: https://huggingface.co/BAAI/bge-small-en-v1.5 (GGUF: https://huggingface.co/ggml-org/bge-small-en-v1.5-Q8_0-GGUF)
+
+                        MIT License — Copyright (c) BAAI
+
+                        Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+                        The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+                        THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+                        """,
+                    ],
+                ]
+            },
             "settings.get": sync { _ in e.settings.snapshot() },
             "settings.set": sync { a in try e.settings.set(try a.str("key"), a["value"]); return nil },
             "settings.dismissTalkHint": sync { _ in try e.settings.set("talkHintShown", true); return nil },

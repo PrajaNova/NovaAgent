@@ -390,7 +390,36 @@ fn execute_validated_call(
         check_permission(ctx, state, call)?;
         let query = call.args.get("query").map(String::as_str).unwrap_or("");
         let apps = ctx.host.apps();
-        let mut res = search_tools::search(query, &ctx.config.specs, &ctx.config.skills, &apps);
+        let mut res = match (&ctx.config.retriever, state.embed_failed) {
+            (Some(retriever), false) => {
+                match retriever.retrieve(query, None, search_tools::MAX_HITS) {
+                    Ok(found) => search_tools::from_retrieval(
+                        query,
+                        &found.picked,
+                        &found.ranked,
+                        &ctx.config.specs,
+                        &ctx.config.skills,
+                        &apps,
+                    ),
+                    Err(err) => {
+                        state.embed_failed = true;
+                        ctx.host.trace(format!(
+                            "turn={} embed_fallback=search_tools err={err:?}",
+                            ctx.turn_id
+                        ));
+                        search_tools::search(query, &ctx.config.specs, &ctx.config.skills, &apps)
+                    }
+                }
+            }
+            (Some(_), true) => {
+                ctx.host.trace(format!(
+                    "turn={} embed_fallback=search_tools err=prior_failure",
+                    ctx.turn_id
+                ));
+                search_tools::search(query, &ctx.config.specs, &ctx.config.skills, &apps)
+            }
+            (None, _) => search_tools::search(query, &ctx.config.specs, &ctx.config.skills, &apps),
+        };
         put_recalled_first(ctx, &mut res);
         state.ran_tool = true;
         let callable_only = found_tools_callable_only();

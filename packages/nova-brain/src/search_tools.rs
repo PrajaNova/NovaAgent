@@ -685,6 +685,171 @@ fn rank_entries<'a>(
     (ranked, named_tools)
 }
 
+/// Raw BM25F scores from `search_tools` for every matching tool spec and skill.
+pub(crate) fn bm25_scores(query: &str, specs: &[ToolSpec], skills: &[Skill]) -> Vec<(String, f64)> {
+    let q_tokens = unique_tokens(query);
+    if q_tokens.is_empty() {
+        return Vec::new();
+    }
+    let (ranked, _) = rank_entries(&q_tokens, specs, skills, None);
+    ranked.into_iter().map(|r| (r.hit.name, r.score)).collect()
+}
+
+fn format_search_text(
+    hits: &[SearchHit],
+    specs: &[ToolSpec],
+    matched_apps: &[String],
+    callable_only: bool,
+) -> String {
+    if hits.is_empty() {
+        return NO_MATCH.to_string();
+    }
+    let app_suffix = if !matched_apps.is_empty() {
+        format!(
+            " Installed app matching your search: {}.",
+            matched_apps.join(", ")
+        )
+    } else {
+        String::new()
+    };
+    // After a tool hit skill_read is not offered next round (turn/tools.rs), so the text does
+    // not point at skills or skill_read then; the hits stay for callers that list them.
+    let tool_hit = hits.iter().any(|h| !h.is_skill && h.name != "skill_read");
+    let shown = |h: &&SearchHit| !tool_hit || (!h.is_skill && h.name != "skill_read");
+    let shown_hits: Vec<&SearchHit> = hits
+        .iter()
+        .filter(|h| !h.is_skill)
+        .chain(hits.iter().filter(|h| h.is_skill))
+        .filter(shown)
+        .collect();
+    let prefix_first = shown_hits.iter().filter(|h| !h.is_skill).count() >= 2;
+    shown_hits
+        .into_iter()
+        .enumerate()
+        .map(|(i, h)| {
+            if h.is_skill {
+                format!(
+                    "Skill {} (read with skill_read, only for tasks with several steps): {}",
+                    h.name, h.description
+                )
+            } else {
+                let mut line = if callable_only {
+                    match specs.iter().find(|s| s.name == h.name) {
+                        Some(spec) => format_tool_line(spec),
+                        None => format!("Call {}: {}", h.name, h.description),
+                    }
+                } else {
+                    format!("Call {}: {}", h.name, h.description)
+                };
+                if h.name == "open_app" && !app_suffix.is_empty() {
+                    line.push_str(&app_suffix);
+                }
+                if prefix_first && i == 0 {
+                    line.insert_str(0, "Best match: ");
+                }
+                line
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Converts hybrid retrieval picks into the same `SearchResult` shape and hit text format as `search`.
+pub(crate) fn from_retrieval(
+    query: &str,
+    picked: &[crate::retrieval::ScoredEntry<'_>],
+    ranked: &[crate::retrieval::ScoredEntry<'_>],
+    specs: &[ToolSpec],
+    skills: &[Skill],
+    apps: &[AppSearchItem],
+) -> SearchResult {
+    let matched_apps = matching_apps(query, apps);
+    let open_app_spec = if matched_apps.is_empty() {
+        None
+    } else {
+        specs.iter().find(|s| s.name == "open_app")
+    };
+    let mut hits: Vec<SearchHit> = Vec::with_capacity(MAX_HITS);
+    if let Some(spec) = open_app_spec {
+        hits.push(SearchHit {
+            name: spec.name.clone(),
+            description: one_line(&spec.description),
+            tools: vec![spec.name.clone()],
+            is_skill: false,
+        });
+    }
+    for s in picked {
+        if hits.len() >= MAX_HITS {
+            break;
+        }
+        if s.entry.kind.is_none() || (open_app_spec.is_some() && s.entry.id == "open_app") {
+            continue;
+        }
+        let is_skill = s.entry.kind.is_skill();
+        let (description, tools) = if is_skill {
+            let desc = skills
+                .iter()
+                .find(|sk| sk.id == s.entry.id)
+                .map(|sk| one_line(&sk.description))
+                .unwrap_or_else(|| one_line(&s.entry.text));
+            let tools = crate::retrieval::skill_tools(s.entry, picked, ranked);
+            (desc, tools)
+        } else {
+            let desc = specs
+                .iter()
+                .find(|sp| sp.name == s.entry.id)
+                .map(|sp| one_line(&sp.description))
+                .unwrap_or_else(|| one_line(&s.entry.text));
+            (desc, s.entry.tools.clone())
+        };
+        hits.push(SearchHit {
+            name: s.entry.id.clone(),
+            description,
+            tools,
+            is_skill,
+        });
+    }
+    let ranked_tools: Vec<(String, f64)> = picked
+        .iter()
+        .take(4)
+        .map(|s| (s.entry.id.clone(), f64::from(s.score)))
+        .collect();
+    let ratio = match (ranked_tools.first(), ranked_tools.get(1)) {
+        (Some((_, top)), Some((_, second))) if *second > 0.0 => Some(top / second),
+        (Some(_), None) => Some(f64::INFINITY),
+        _ => None,
+    };
+    let (rule, app) = if open_app_spec.is_some() {
+        (SearchRule::OpenApp, Some(matched_apps.join(",")))
+    } else if hits.iter().any(|h| !h.is_skill) {
+        (SearchRule::Ranked, None)
+    } else {
+        (SearchRule::NoMatch, None)
+    };
+    let text = format_search_text(
+        &hits,
+        specs,
+        if open_app_spec.is_some() {
+            &matched_apps
+        } else {
+            &[]
+        },
+        crate::turn::tools::found_tools_callable_only(),
+    );
+    SearchResult {
+        hits,
+        text,
+        why: SearchWhy {
+            rule,
+            recalled: false,
+            ranked: ranked_tools,
+            ratio,
+            named: None,
+            app,
+        },
+    }
+}
+
 /// Deterministic keyword search over tool specs, skills, and installed apps (registry order breaks ties).
 pub fn search(
     query: &str,
@@ -762,59 +927,16 @@ pub fn search(
         }
         hits.push(r.hit);
     }
-    let callable_only = crate::turn::tools::found_tools_callable_only();
-    let app_suffix = if open_app_spec.is_some() {
-        format!(
-            " Installed app matching your search: {}.",
-            matched_apps.join(", ")
-        )
-    } else {
-        String::new()
-    };
-    // After a tool hit skill_read is not offered next round (turn/tools.rs), so the text does
-    // not point at skills or skill_read then; the hits stay for callers that list them.
-    let tool_hit = hits.iter().any(|h| !h.is_skill && h.name != "skill_read");
-    let shown = |h: &&SearchHit| !tool_hit || (!h.is_skill && h.name != "skill_read");
-    let text = if hits.is_empty() {
-        NO_MATCH.to_string()
-    } else {
-        let shown_hits: Vec<&SearchHit> = hits
-            .iter()
-            .filter(|h| !h.is_skill)
-            .chain(hits.iter().filter(|h| h.is_skill))
-            .filter(shown)
-            .collect();
-        let prefix_first = shown_hits.iter().filter(|h| !h.is_skill).count() >= 2;
-        shown_hits
-            .into_iter()
-            .enumerate()
-            .map(|(i, h)| {
-                if h.is_skill {
-                    format!(
-                        "Skill {} (read with skill_read, only for tasks with several steps): {}",
-                        h.name, h.description
-                    )
-                } else {
-                    let mut line = if callable_only {
-                        match specs.iter().find(|s| s.name == h.name) {
-                            Some(spec) => format_tool_line(spec),
-                            None => format!("Call {}: {}", h.name, h.description),
-                        }
-                    } else {
-                        format!("Call {}: {}", h.name, h.description)
-                    };
-                    if h.name == "open_app" && !app_suffix.is_empty() {
-                        line.push_str(&app_suffix);
-                    }
-                    if prefix_first && i == 0 {
-                        line.insert_str(0, "Best match: ");
-                    }
-                    line
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
-    };
+    let text = format_search_text(
+        &hits,
+        specs,
+        if open_app_spec.is_some() {
+            &matched_apps
+        } else {
+            &[]
+        },
+        crate::turn::tools::found_tools_callable_only(),
+    );
     let (rule, named, app) = if open_app_spec.is_some() {
         (SearchRule::OpenApp, None, Some(matched_apps.join(",")))
     } else if let Some(name) = standalone_tool {
@@ -961,6 +1083,8 @@ mod tests {
             name: "Zebra guide".into(),
             description: "Zebra steps.".into(),
             tools: vec!["clock".into()],
+            examples: Vec::new(),
+            search: Vec::new(),
             body: "1. Do zebra.".into(),
         });
         for mode in [
@@ -1262,6 +1386,8 @@ mod tests {
             name: "Widget guide".into(),
             description: "Widget guide description.".into(),
             tools: vec!["alpha".into()],
+            examples: Vec::new(),
+            search: Vec::new(),
             body: "1. Do widget.".into(),
         }];
         // Skill scores higher (matches id + name + description), tool only matches description.
@@ -1823,6 +1949,8 @@ mod tests {
             name: "WhatsApp guide".into(),
             description: "Guide for whatsapp steps.".into(),
             tools: vec!["whatsapp".into()],
+            examples: Vec::new(),
+            search: Vec::new(),
             body: "1. Use whatsapp.".into(),
         });
         let res = search("WhatsApp send message", &specs, &with_skill, &[]);

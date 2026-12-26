@@ -1,0 +1,421 @@
+# Held-out tool and skill eval set (Phase 1)
+# Format: group|request|tools|skill
+# groups: single, lookalike, followup, multi, chitchat, typo
+# For followup lines, "earlier message >> follow-up" runs as two turns in the whole-turn eval,
+# and only the part after " >> " is scored in the single-message retrieval eval.
+# All names, places, and URLs are plain sample data.
+
+# --- single ---
+single|fire up the camera app please|open_app|
+single|launch calculator for me|open_app|
+single|bring Spotify up on my phone|open_app|
+single|switch to the Chrome browser|open_app|
+single|pull up Kindle so I can keep reading|open_app|
+single|pop open the Gmail app|open_app|gmail
+single|open WhatsApp so I can browse my chats|open_app|whatsapp
+single|open Google Maps|open_app|maps
+single|scroll down in Reddit and open the top post|use_app|
+single|like the latest photo from Tessa on Instagram|use_app|
+single|in Spotify search for acoustic mornings playlist|use_app|
+single|tap the compose button in Gmail|use_app|
+single|in Wikipedia look up tectonic plates|use_app|
+single|switch to the saved tab in Pocket|use_app|
+single|in Strava open my last Sunday run|use_app|
+single|scroll up in Kindle to the chapter list|use_app|
+single|tap the heart icon on the current track in Deezer|use_app|
+single|open this link https://example.org/handbook|open_link|
+single|go to https://youtu.be/dQw4w9WgXcQ|open_link|youtube
+single|open https://www.youtube.com/watch?v=abc123xyz|open_link|youtube
+single|open https://maps.google.com/?q=Sydney+Opera+House|open_link|maps
+single|visit https://chat.whatsapp.com/SampleInviteCode|open_link|
+single|load https://en.wikipedia.org/wiki/Blue_whale|open_link|
+single|pull up https://docs.example.net/release-notes|open_link|
+single|open https://www.bbc.com/weather/2643743|open_link|
+single|open https://youtu.be/9bZkp7q19f0|open_link|youtube
+single|follow this link https://example.com/menu.html|open_link|
+single|give me the current time|get_time|
+single|is it past noon yet|get_time|
+single|what date is it today|get_time|
+single|which day of the week is it|get_time|
+single|check the clock right now|get_time|
+single|am I late, what's the time|get_time|
+single|tell me today's day and date|get_time|
+single|what hour is it locally|get_time|
+single|check what time it is before I leave|get_time|
+single|flip the flashlight on|flashlight|phone_settings
+single|cut the torch light off|flashlight|phone_settings
+single|beam the torch so I can find my keys|flashlight|phone_settings
+single|I don't need the flashlight anymore|flashlight|phone_settings
+single|kill the phone lamp|flashlight|phone_settings
+single|shine the back light for me|flashlight|phone_settings
+single|power off my flashlight now|flashlight|phone_settings
+single|turn brightness all the way down to 15 percent|display_sound|phone_settings
+single|crank the screen brightness up|display_sound|phone_settings
+single|bump media volume to 65|display_sound|phone_settings
+single|make the alarm volume louder|display_sound|phone_settings
+single|mute the media sound|display_sound|phone_settings
+single|dim the screen a bit|display_sound|phone_settings
+single|bring volume down two notches|display_sound|phone_settings
+single|enable dark theme|toggle|phone_settings
+single|turn off auto rotation|toggle|phone_settings
+single|flip bluetooth off|toggle|phone_settings
+single|switch on silent mode|toggle|phone_settings
+single|open the battery settings screen|open_settings|phone_settings
+single|jump to airplane mode settings|open_settings|phone_settings
+single|show me NFC settings|open_settings|phone_settings
+single|take me into the phone storage page in settings|open_settings|phone_settings
+single|take me to developer options|open_settings|phone_settings
+single|show me the settings page for app notifications|open_settings|phone_settings
+single|head to the keyboard preferences screen|open_settings|phone_settings
+single|open security settings|open_settings|phone_settings
+single|check my battery percentage|device_info|device
+single|how much free storage is left|device_info|device
+single|which Android build am I running|device_info|device
+single|read what's currently visible on my screen|read_screen|device
+single|list the buttons showing right now|read_screen|device
+single|tell me what app text is on screen|read_screen|device
+single|scan the page I have open|read_screen|device
+single|what options are displayed on screen|read_screen|device
+single|describe what I'm seeing on this screen|read_screen|device
+single|what new alerts came in|notifications|device
+single|give me a rundown of unread notifications|notifications|device
+single|any unread email alerts from Gmail|notifications|gmail
+single|read the latest mail notification from Dr. Patel|notifications|gmail
+single|show new WhatsApp notifications|notifications|whatsapp
+single|forget that I hate cilantro|forget|notes
+single|erase the fact that I work in Austin|forget|notes
+single|stop remembering my old locker combo|forget|notes
+single|drop what you saved about my vegetarian diet|forget|notes
+single|remove the memory that I drive a hatchback|forget|notes
+single|wipe my preferred coffee order from memory|forget|notes
+single|forget my spare office address|forget|notes
+single|erase what you know about my morning gym habit|forget|notes
+single|show all my scheduled rules|list_rules|schedule
+single|what automations are active right now|list_rules|schedule
+single|list every repeating task I've set up|list_rules|schedule
+single|when does my next rule run|list_rules|schedule
+single|read back my saved schedules|list_rules|schedule
+single|check my automated routines|list_rules|schedule
+single|are any rules paused right now|list_rules|schedule
+single|pause my evening stretch rule|change_rule|schedule
+single|resume the weekend weather rule|change_rule|schedule
+single|move the plant watering rule to 08:30|change_rule|schedule
+single|switch my commute check rule to weekdays only|change_rule|schedule
+single|change the text of my Sunday check-in rule to Hey everyone|change_rule|schedule
+single|turn off the nightly news routine for now|change_rule|schedule
+single|make my hydration rule ask me first|change_rule|schedule
+single|update the study reminder rule to run at 19:00|change_rule|schedule
+single|set up a rule to check headlines every Saturday at 8:30|schedule_task|schedule
+single|every Tuesday at 18:00 remind me on my phone to put the bins out|schedule_task|schedule
+single|each weekday evening at 20:00 run a transit delay check for me|schedule_task|schedule
+single|when Aunt Clara messages me on WhatsApp reply I'll call after dinner|schedule_task|schedule
+single|every morning at 07:15 send Leo a WhatsApp saying good morning|schedule_task|schedule
+single|delete the ferry alert rule|delete_rule|schedule
+single|remove my old bedtime text routine|delete_rule|schedule
+single|trash the lunch ping automation|delete_rule|schedule
+single|get rid of the crypto watch rule|delete_rule|schedule
+single|cancel and delete the Tuesday garbage routine|delete_rule|schedule
+single|delete my rain alert schedule|delete_rule|schedule
+single|remove the automated Monday recap rule|delete_rule|schedule
+single|erase the morning quote rule|delete_rule|schedule
+single|what's on my calendar this week|calendar|calendar
+single|any appointments scheduled tomorrow|calendar|calendar
+single|put dental cleaning on my calendar next Monday at 10am|calendar|calendar
+single|add book club on Thursday 7pm at the library|calendar|calendar
+single|check my agenda for today|calendar|calendar
+single|do I have meetings on Tuesday|calendar|calendar
+single|book lunch with Owen tomorrow 12:30pm|calendar|calendar
+single|schedule a vet checkup for Saturday at 9:15am|calendar|calendar
+single|where is the nearest pharmacy|maps|maps
+single|find an ATM close by|maps|maps
+single|show Central Library on the map|maps|maps
+single|navigate walking to Riverfront Park|maps|maps
+single|how long does it take to drive to Heathrow|maps|maps
+single|which bus goes to Greenmarket Square|maps|maps
+single|compare cycling and transit routes to the university|maps|maps
+single|give me the fastest route to Harbor View Hotel|maps|maps
+single|what's the forecast in Lisbon today|web|web
+single|check the latest Formula 1 standings|web|web
+single|what is gold trading at right now|web|web
+single|look up recent news about battery recycling|web|web
+single|read this article https://example.org/urban-trees|web|web
+single|pull up the text of https://example.net/bridge-report|web|web
+single|what's the score of the Arsenal match|web|web
+single|check live updates on the Dublin transit delay|web|web
+single|research how induction stoves compare to gas with sources|web|research
+single|dig into heat pump grants in Canada and cite official pages|web|research
+single|compare e-ink tablets for reading PDFs with sources|web|research
+single|explain the new EU charger rules using primary sources|web|research
+single|look up peer-reviewed studies on walking speed and cite them|web|research
+single|research the differences between OLED and mini-LED panels|web|research
+single|find official specs comparing USB4 and Thunderbolt 4|web|research
+single|investigate the safest bike helmet ratings with references|web|research
+single|research whether sourdough slows blood sugar spikes with sources|web|research
+single|compare top commuter rail passes in Berlin from official sites|web|research
+single|research solar balcony plug-in rules and name your sources|web|research
+single|show me the photo I took yesterday|files|find_my_file
+single|dig up the parking ticket screenshot from last week|files|find_my_file
+single|locate the picture showing a train timetable|files|find_my_file
+single|find the lease pdf in Downloads and show it|files|find_my_file
+single|look for screenshots from Signal in the last 7 days|files|find_my_file
+single|find that image of a receipt from June|files|find_my_file
+single|show the newest video in Movies|files|find_my_file
+single|find the warranty card photo in DCIM|files|find_my_file
+single|pull up the latest pdf saved in Documents|files|find_my_file
+single|find the contract pdf and tell me what clause 4 says|files|documents
+single|look up the insurance policy doc and quote the deductible|files|documents
+single|open the lease agreement pdf and check the notice period|files|documents
+single|read the syllabus pdf and list the exam dates with page numbers|files|documents
+single|find the lab report doc and quote the cholesterol line|files|documents
+single|check the manual pdf for the filter reset steps|files|documents
+single|read my tax receipt pdf and confirm the total amount|files|documents
+single|find the bylaws document and cite the pet policy page|files|documents
+single|open the clinic discharge sheet and quote follow-up care|files|documents
+single|summarize my meeting transcript txt in bullet points|files|summarize_content
+single|give me a short summary of the keynote notes file|files|summarize_content
+single|break the interview transcript markdown into chapters|files|summarize_content
+single|pull the key quotes from my thesis draft doc|files|summarize_content
+single|summarize the board minutes pdf in five sentences|files|summarize_content
+single|list the main takeaways from the workshop notes file|files|summarize_content
+single|make a concise overview of the podcast transcript file|files|summarize_content
+single|extract numbers and names from the quarterly review pdf|files|summarize_content
+single|turn the lecture notes markdown into a brief recap|files|summarize_content
+single|create a markdown file called camping_checklist with tent and stove|files|files
+single|export a pdf named recipe_cards with my pancake steps|files|files
+single|make a txt file called garden_log with tomato sprout date|files|files
+single|delete old screenshots in Download from last month|files|files
+single|trash the duplicate audio file called draft_take2|files|files
+single|remove the temp csv file from Documents|files|files
+single|check what audio recordings I have in Music|files|files
+single|save a quick note: wifi password at Aunt Clara's is Cedar48|notes|notes
+single|delete note id 4|notes|notes
+single|jot down: gift ideas for Leo are chess set or wool scarf|notes|notes
+single|draft a polite reply to Nadia's notification|notifications|messaging
+single|suggest a quick reply to the latest notification from Samira|notifications|messaging
+single|what notifications are waiting from any messaging app|notifications|messaging
+single|open the screen and tell me who's chatting in this window|read_screen|messaging
+single|I need to reply to Grace's notification saying on my way|notifications|messaging
+
+# --- lookalike ---
+# message vs whatsapp vs email vs SMS
+lookalike|send a message to Rohan saying I'm stuck in traffic|message,whatsapp|messaging
+lookalike|message Maya that the parcel arrived|message,whatsapp|messaging
+lookalike|drop Kiran a quick message asking if dinner is still on|message,whatsapp|messaging
+lookalike|shoot a text message over to Aunt Clara|message|calls
+lookalike|send an SMS to 0412 555 890 saying call back later|message|calls
+lookalike|text Grace that the porch light is on|message|calls
+lookalike|SMS Uncle Ben our flight landed|message|calls
+lookalike|text Samira the gate number is 14|message|calls
+lookalike|ping Arun on WhatsApp that I'm downstairs|whatsapp|whatsapp
+lookalike|read my last 5 WhatsApp messages from Tessa|whatsapp|whatsapp
+lookalike|summarize the WhatsApp chat with the hiking group|whatsapp|whatsapp
+lookalike|reply on WhatsApp to Owen saying sounds great|whatsapp|whatsapp
+lookalike|email ben.cole@example.com with subject Invoice 42|send_email|gmail
+lookalike|send an email to Dr. Patel asking to reschedule|send_email|gmail
+lookalike|draft a mail to hr@example.org about Friday leave|send_email|gmail
+lookalike|write an email to Nadia summarizing the site visit|send_email|gmail
+lookalike|mail kiran.nair@example.net the updated address|send_email|gmail
+lookalike|compose an email to landlord@example.com about the heater|send_email|gmail
+lookalike|reply to the newest email notification about rent|send_email,notifications|gmail
+lookalike|email Arun: please check the attached figures|send_email|gmail
+lookalike|drop a WhatsApp note to Priya saying thanks for lunch|whatsapp|whatsapp
+# notes vs files
+lookalike|save a note with my passport renewal number|notes|notes
+lookalike|create a txt file with my passport renewal details|files|files
+lookalike|write down in my notes to return the library book|notes|notes
+lookalike|make a markdown file listing books to return|files|files
+lookalike|pull up every note I've written|notes|notes
+lookalike|read the file notes.txt in Documents|files|documents
+lookalike|find the note I took about paint colors|notes|notes
+lookalike|find the pdf about paint colors in Download|files|find_my_file
+lookalike|delete my note about the dentist|notes|notes
+lookalike|delete the screenshot of the dentist card|files|files
+lookalike|save a recipe note for chickpea curry|notes|notes
+lookalike|save chickpea curry recipe as a pdf file|files|files
+lookalike|open my draft doc file named proposal.md|files|files
+# alarm vs timer vs reminder vs schedule
+lookalike|wake me up at 6:15 tomorrow morning|clock|alarms_timers
+lookalike|buzz an alarm at quarter past eight|clock|alarms_timers
+lookalike|put on a 25 minute timer for focus time|clock|alarms_timers
+lookalike|time the roast for 45 minutes|clock|alarms_timers
+lookalike|remind me to take the laundry out at 8pm|clock|alarms_timers
+lookalike|nudge me tomorrow at 11am to call the clinic|clock|alarms_timers
+lookalike|every weekday at 7am tell me my calendar and weather|schedule_task|schedule
+lookalike|every night at 21:30 send Maya goodnight on WhatsApp|schedule_task|schedule
+lookalike|whenever Rohan messages me on WhatsApp reply I'm driving|schedule_task|schedule
+lookalike|every Friday at 5pm remind me to submit timesheets|schedule_task|schedule
+lookalike|on weekends at 9am run a news roundup for me|schedule_task|schedule
+lookalike|add a repeating rule to check ferry delays every morning at 6:45|schedule_task|schedule
+# calls vs messages
+lookalike|give Uncle Ben a ring|phone_call|calls
+lookalike|dial 020 7946 0958|phone_call|calls
+lookalike|call Dr. Patel's office|phone_call|calls
+lookalike|phone Grace right now|phone_call|calls
+lookalike|ring Leo on his mobile|phone_call|calls
+lookalike|start a voice call with Maya|phone_call|calls
+lookalike|call Tessa back|phone_call|calls
+lookalike|place a call to Owen|phone_call|calls
+lookalike|drop Arun a text saying call me when free|message|calls
+lookalike|text Uncle Ben to ring me tonight|message|calls
+lookalike|send a text to Dr. Patel confirming 3pm|message|calls
+lookalike|leave Grace a quick SMS: running five minutes behind|message|calls
+# media vs youtube
+lookalike|pause whatever is playing|media|media
+lookalike|skip forward to the next song|media|media
+lookalike|go back to the previous track|media|media
+lookalike|start playing the music track again|media|media
+lookalike|hit play on my audio|media|media
+lookalike|jump to the track before this|media|media
+lookalike|next song please|media|media
+lookalike|search YouTube for sourdough shaping tutorials|youtube|youtube
+lookalike|list the videos currently showing on YouTube|youtube|youtube
+lookalike|play video number 2 on YouTube|youtube|youtube
+lookalike|pause the YouTube video|youtube|youtube
+lookalike|resume watching on YouTube|youtube|youtube
+lookalike|go back in YouTube|youtube|youtube
+lookalike|play the first result on YouTube|youtube|youtube
+lookalike|search YouTube for rain on tin roof|youtube|youtube
+lookalike|unpause my music player|media|media
+
+# --- followup ---
+followup|remind me to call mum at 6 >> actually make it 7|clock|alarms_timers
+followup|set a timer for 10 minutes >> add another five please|clock|alarms_timers
+followup|wake me up at 6am >> push it to 6:30 instead|clock|alarms_timers
+followup|text Rohan I'm on my way >> tell him ten minutes late actually|message|calls
+followup|send Maya a WhatsApp asking about lunch >> also ask if Owen is coming|whatsapp|whatsapp
+followup|check my WhatsApp from Tessa >> summarize the whole thread instead|whatsapp|whatsapp
+followup|read my latest notifications >> suggest a reply to the first one|notifications|messaging
+followup|suggest replies for Kiran >> send 2|notifications|messaging
+followup|search YouTube for blender basics >> play the third one|youtube|youtube
+followup|search YouTube for cello covers >> pause it|youtube|youtube
+followup|show me coffee shops nearby >> compare transit times to the closest one|maps|maps
+followup|navigate to King's Cross >> switch to walking|maps|maps
+followup|find my lease pdf >> open the first one|files|find_my_file
+followup|find the report pdf in Downloads >> quote the conclusion page|files|documents
+followup|find my meeting transcript >> summarize it in three bullets|files|summarize_content
+followup|create a txt file named errands >> actually make it markdown|files|files
+followup|save a note to buy basil >> also add olive oil|notes|notes
+followup|list my notes >> delete number 3|notes|notes
+followup|what rules do I have >> pause the second one|change_rule|schedule
+followup|every weekday at 8 send me weather >> change it to 8:15|change_rule|schedule
+followup|pause the news watch rule >> actually delete it|delete_rule|schedule
+followup|delete my bedtime alert rule >> show me what's left|list_rules|schedule
+followup|what's on my calendar today >> how about tomorrow|calendar|calendar
+followup|add team sync Friday 2pm >> move it to 3pm|calendar|calendar
+followup|turn on the torch >> shut it off now|flashlight|phone_settings
+followup|set brightness to 80 percent >> too bright, drop it to 40|display_sound|phone_settings
+followup|turn on Bluetooth >> switch off Wi-Fi too|toggle|phone_settings
+followup|open Wi-Fi settings >> go to Bluetooth instead|open_settings|phone_settings
+followup|email ben.cole@example.com hi >> change the subject to Catch-up|send_email|gmail
+followup|call Arun >> never mind send him a text instead|message|calls
+followup|check the weather in Rome >> what about Milan|web|web
+followup|what time is it right now >> and what's the date|get_time|
+followup|read what's on my screen >> tap the next button|use_app|
+followup|pause the music >> skip to the next one|media|media
+followup|research solar inverters >> compare top two with sources|web|research
+followup|how much battery is left >> is it charging|device_info|device
+followup|delete note 2 >> show my remaining notes|notes|notes
+followup|remember I prefer aisle seats >> actually forget that|forget|notes
+
+# --- multi ---
+multi|goodnight, set my alarm for 6:45am and check my battery|clock,device_info|bedtime
+multi|time for bed: wake me at 7am, check battery and list notes for tomorrow|clock,device_info,notes|bedtime
+multi|winding down, set alarm for 6:30, turn off wifi and check battery|clock,toggle,device_info|bedtime
+multi|bedtime routine please: alarm at 7:15, switch bluetooth off, check battery|clock,toggle,device_info|bedtime
+multi|getting ready to sleep, check battery, turn off wifi and check tomorrow notes|device_info,toggle,notes|bedtime
+multi|set my wake alarm for 6am and see if I have any notes for tomorrow|clock,notes|bedtime
+multi|turn off bluetooth, check battery level and set a 6:50 alarm|toggle,device_info,clock|bedtime
+multi|bedtime check: battery status and show my notes|device_info,notes|bedtime
+multi|shut off wifi for the night and set an alarm for 7:30|toggle,clock|bedtime
+multi|good night! turn off bluetooth, check if I need to charge, wake me at 8|toggle,device_info,clock|bedtime
+multi|give me my morning briefing: calendar, battery, notes and new notifications|calendar,device_info,notes,notifications|morning_briefing
+multi|start my day: check today's events, battery and unread alerts|calendar,device_info,notifications|morning_briefing
+multi|morning update please with today's schedule, notes, battery and commute to Midtown|calendar,notes,device_info,maps|morning_briefing
+multi|brief me for the morning: agenda today, battery percent and saved notes|calendar,device_info,notes|morning_briefing
+multi|what's my morning looking like, check calendar, notifications and traffic to the station|calendar,notifications,maps|morning_briefing
+multi|morning summary: events today, battery, notes and message counts|calendar,device_info,notes,notifications|morning_briefing
+multi|run a quick morning briefing including commute time to Central Tech Park|calendar,device_info,notes,notifications,maps|morning_briefing
+multi|prep my morning: calendar for today, phone battery and unread notifications|calendar,device_info,notifications|morning_briefing
+multi|check my agenda today, see what notes I have and tell me the battery|calendar,notes,device_info|morning_briefing
+multi|morning brief: check notifications, notes, battery and route to City Hall|notifications,notes,device_info,maps|morning_briefing
+multi|turn on the torch and drop volume to 20|flashlight,display_sound|phone_settings
+multi|pause my music and turn off bluetooth|media,toggle|
+multi|check the weather in Zurich and save it as a note|web,notes|
+multi|find my passport pdf and email it to grace@example.com|files,send_email|
+multi|see what time it is and set a 20 minute timer|get_time,clock|
+multi|check tomorrow's calendar and WhatsApp Rohan if I'm free|calendar,whatsapp|
+multi|list my scheduled rules and open battery settings|list_rules,open_settings|
+multi|read what's on screen and save the confirmation number as a note|read_screen,notes|
+multi|compare bus routes to the airport and set an alarm for 5am|maps,clock|
+multi|check Gmail notifications and open the Gmail app|notifications,open_app|gmail
+multi|forget my old gym address and save a note with the new one|forget,notes|notes
+multi|search YouTube for stretching routines and start a 15 minute timer|youtube,clock|
+multi|delete my morning quote rule and list remaining rules|delete_rule,list_rules|schedule
+multi|read my notifications and call Maya if she pinged me|notifications,phone_call|
+multi|open https://example.com/agenda and add the kickoff event tomorrow at 9am|open_link,calendar|
+multi|pause my YouTube video and send Arun a text saying call in 5|youtube,message|
+multi|scroll to the bottom in Reddit and read what's on screen|use_app,read_screen|
+
+# --- chitchat ---
+chitchat|hey, how's your afternoon going||
+chitchat|hope your evening is going well||
+chitchat|hiya, how's it going||
+chitchat|appreciate the help||
+chitchat|you rock, thanks a bunch||
+chitchat|catch you later||
+chitchat|what makes bread rise in the oven||
+chitchat|explain compound interest in plain words||
+chitchat|is a tomato a fruit or a vegetable||
+chitchat|convert 12 miles to kilometers||
+chitchat|what is 37 plus 89 minus 14||
+chitchat|how do planes stay in the air||
+chitchat|give me three easy weeknight pasta ideas||
+chitchat|brainstorm names for a golden retriever puppy||
+chitchat|write a two-line birthday wish for my brother||
+chitchat|tell me an obscure animal fact||
+chitchat|do you prefer coffee or tea||
+chitchat|what's a good way to stay awake on a long drive||
+chitchat|rephrase this politely: I can't make it tonight||
+chitchat|how many days are in a leap year||
+chitchat|what's the difference between weather and climate||
+chitchat|help me draft a thank you toast in four lines||
+chitchat|who painted the Starry Night||
+chitchat|why do onions make people cry||
+chitchat|give me a quick tongue twister||
+chitchat|I finally finished packing and I'm exhausted||
+chitchat|what does the word ephemeral mean||
+chitchat|give me a riddle to stump my kids||
+chitchat|how do I fold a fitted sheet without losing my mind||
+chitchat|spell necessary for me||
+chitchat|translate thank you into Japanese||
+chitchat|which planet is known for its rings||
+
+# --- typo ---
+typo|trun on the flahlight pls|flashlight|phone_settings
+typo|lowr the brigtness a lil|display_sound|phone_settings
+typo|swich off bluetoth|toggle|phone_settings
+typo|chck my batry level|device_info|device
+typo|opne the calulator app|open_app|
+typo|set an alrm for 7am tomorow|clock|alarms_timers
+typo|remnd me to feed the cat at 6|clock|alarms_timers
+typo|start a 5 minuet timr|clock|alarms_timers
+typo|whats on my calender today|calendar|calendar
+typo|sveh a note: buy coffie beans|notes|notes
+typo|find my latst screensht|files|find_my_file
+typo|delte the old ruel about gym|delete_rule|schedule
+typo|paus the musci|media|media
+typo|serach youtbe for piano lesons|youtube|youtube
+typo|whaatsapp rohan im runnig late|whatsapp|whatsapp
+typo|emial grace about the documnt|send_email|gmail
+typo|txt maya im outside|message|calls
+typo|cval uncle ben pls|phone_call|calls
+typo|direcions to the airprt|maps|maps
+typo|wether in tokyo today|web|web
+typo|opn wifi setings|open_settings|phone_settings
+typo|any new notifactions|notifications|device
+typo|read whats on my scren|read_screen|device
+typo|whgat time is it|get_time|
+typo|forgt my old phoen number|forget|notes
+typo|list my scheduld ruls|list_rules|schedule
+typo|paus my mornng rule|change_rule|schedule
+typo|sumarize the meetng pdf|files|summarize_content

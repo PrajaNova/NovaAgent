@@ -8,6 +8,10 @@ mod backend;
 #[cfg(feature = "native")]
 mod chat;
 #[cfg(feature = "native")]
+mod embed;
+#[cfg(feature = "native")]
+pub use embed::LlamaEmbedder;
+#[cfg(feature = "native")]
 #[allow(
     dead_code,
     non_camel_case_types,

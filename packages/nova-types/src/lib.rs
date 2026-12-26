@@ -122,6 +122,10 @@ pub struct Skill {
     pub name: String,
     pub description: String,
     pub tools: Vec<String>,
+    #[serde(default)]
+    pub examples: Vec<String>,
+    #[serde(default)]
+    pub search: Vec<String>,
     pub body: String,
 }
 

@@ -68,8 +68,8 @@ class PhoneBrain(
     /** The saved ✓✓ always-allow keys, read once per turn (`TurnConfig.allowList`) and for screen taps. */
     private val allowListKeys: () -> List<String> = { emptyList() },
     private val zone: () -> ZoneId = { ZoneId.systemDefault() },
+    private val rustBrain: RustTurnBrain = RustTurnBrain(),
 ) : PhoneTurns {
-    private val rustBrain = RustTurnBrain()
 
     override fun run(turnId: Long, input: String, history: List<ChatTurn>): Flow<TurnEvent> =
         run(turnId, input, history, hosted = false, source = null)
@@ -355,3 +355,40 @@ internal fun capLines(text: String, max: Int): String {
 /** ISO local datetime with the phone's UTC offset (e.g. `2026-12-24T18:00:00+08:00` or `...Z`). */
 internal fun formatNowLocal(now: LocalDateTime, zone: ZoneId = ZoneId.systemDefault()): String =
     now.atZone(zone).format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
+
+internal const val EMBED_ASSET = "embed/bge-small-en-v1.5-q8_0.gguf"
+internal const val EMBED_FILE = "bge-small-en-v1.5-q8_0.gguf"
+internal const val EMBED_CACHE_FILE = "embed_cache.db"
+
+/**
+ * Copies [assetPath] from [assets] into [dest] when [dest] is missing or its size differs from the asset.
+ * Writes to a sibling `.part` file first so a failed copy never leaves a truncated file behind.
+ */
+internal fun copyAssetIfChanged(
+    assets: android.content.res.AssetManager,
+    assetPath: String,
+    dest: java.io.File,
+    assetSize: () -> Long = {
+        try {
+            assets.openFd(assetPath).use { it.length }
+        } catch (_: Exception) {
+            -1L
+        }
+    },
+): java.io.File {
+    val expectedSize = assetSize()
+    if (dest.isFile && expectedSize > 0L && dest.length() == expectedSize) return dest
+    dest.parentFile?.mkdirs()
+    val tmp = java.io.File(dest.parentFile, "${dest.name}.part")
+    try {
+        assets.open(assetPath).use { input ->
+            tmp.outputStream().use { output -> input.copyTo(output) }
+        }
+        if (!tmp.renameTo(dest)) {
+            throw java.io.IOException("Could not move ${tmp.name} to ${dest.name}")
+        }
+    } finally {
+        tmp.delete()
+    }
+    return dest
+}

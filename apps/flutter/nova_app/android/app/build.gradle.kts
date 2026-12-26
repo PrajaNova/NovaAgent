@@ -81,6 +81,10 @@ android {
         buildConfig = true
     }
 
+    androidResources {
+        noCompress += "gguf"
+    }
+
     packaging {
         jniLibs {
             // llama.cpp dlopens libadreno-opencl-kernels.so by name from nativeLibraryDir.
@@ -103,6 +107,7 @@ android {
         getByName("main") {
             kotlin.srcDir(layout.buildDirectory.dir("generated/uniffi").get().asFile)
             assets.srcDir(files(layout.buildDirectory.dir("generated/skillAssets")).builtBy("syncSkillsAssets"))
+            assets.srcDir(files(layout.buildDirectory.dir("generated/embedAssets")).builtBy("syncEmbedAssets"))
         }
     }
 }
@@ -159,6 +164,21 @@ val syncSkillsAssets = tasks.register<Sync>("syncSkillsAssets") {
     into(layout.buildDirectory.dir("generated/skillAssets/skills"))
 }
 tasks.named("preBuild") { dependsOn(syncSkillsAssets) }
+
+val fetchEmbedModel = tasks.register<Exec>("fetchEmbedModel") {
+    description = "Ensures models/embed/bge-small-en-v1.5-q8_0.gguf is present with the pinned SHA-256."
+    workingDir = repoRoot
+    commandLine("bash", "scripts/fetch-embed-model.sh")
+    outputs.file(File(repoRoot, "models/embed/bge-small-en-v1.5-q8_0.gguf"))
+}
+
+val syncEmbedAssets = tasks.register<Sync>("syncEmbedAssets") {
+    description = "Copies the embedding model into APK assets/embed."
+    dependsOn(fetchEmbedModel)
+    from(File(repoRoot, "models/embed/bge-small-en-v1.5-q8_0.gguf"))
+    into(layout.buildDirectory.dir("generated/embedAssets/embed"))
+}
+tasks.named("preBuild") { dependsOn(syncEmbedAssets) }
 
 val buildRustCore = tasks.register<Exec>("buildRustCore") {
     description = "Builds the Rust core for arm64-v8a."

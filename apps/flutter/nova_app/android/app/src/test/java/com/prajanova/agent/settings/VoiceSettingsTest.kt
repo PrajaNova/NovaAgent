@@ -126,6 +126,7 @@ class VoiceSettingsTest {
         assertFalse(licenses.any { it.name.contains("MediaPipe", ignoreCase = true) })
         assertFalse(licenses.any { it.name.contains("Piper", ignoreCase = true) })
         assertTrue(licenses.any { it.name.contains("Qwen3", ignoreCase = true) && it.license == "Apache-2.0" })
+        assertTrue(licenses.any { it.name.contains("bge-small", ignoreCase = true) && it.license == "MIT" })
     }
 
     @Test

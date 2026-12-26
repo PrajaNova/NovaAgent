@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use super::*;
 
-struct Slot(String);
+pub(super) struct Slot(pub(super) String);
 impl SlotHost for Slot {
     fn model_file(&self) -> Result<Option<String>, FfiLlmError> {
         Ok(Some(self.0.clone()))
@@ -26,17 +26,19 @@ impl SlotHost for Slot {
 }
 
 #[derive(Default)]
-struct Rec {
-    model_calls: Vec<String>,
-    host_calls: Vec<(String, HashMap<String, String>)>,
-    traces: Vec<String>,
-    reply: String,
+pub(super) struct Rec {
+    pub(super) model_calls: Vec<String>,
+    pub(super) host_calls: Vec<(String, HashMap<String, String>)>,
+    pub(super) traces: Vec<String>,
+    pub(super) reply: String,
+    pub(super) tainted: bool,
 }
 
-struct Host {
-    rec: Arc<Mutex<Rec>>,
-    opts: LlmOptions,
-    model: String,
+pub(super) struct Host {
+    pub(super) rec: Arc<Mutex<Rec>>,
+    pub(super) opts: LlmOptions,
+    pub(super) model: String,
+    pub(super) deny_confirm: bool,
 }
 
 fn fake_result(tool: &str) -> String {
@@ -97,13 +99,21 @@ impl PhoneHost for Host {
             front_app: String::new(),
         }
     }
-    fn run_step(&self, _t: i64, call: ToolCall, _c: bool) -> ToolResult {
-        let text = fake_result(&call.tool);
+    fn run_step(&self, _t: i64, call: ToolCall, require_confirm: bool) -> ToolResult {
         self.rec
             .lock()
             .unwrap()
             .host_calls
-            .push((call.tool, call.args));
+            .push((call.tool.clone(), call.args));
+        if self.deny_confirm && require_confirm {
+            return ToolResult {
+                text: "User cancelled".into(),
+                is_error: true,
+                outcome: ToolOutcome::Declined,
+                description: None,
+            };
+        }
+        let text = fake_result(&call.tool);
         ToolResult {
             text,
             is_error: false,
@@ -140,13 +150,31 @@ impl PhoneHost for Host {
     }
 }
 
-struct Listen(Arc<Mutex<Rec>>);
+pub(super) struct Listen(pub(super) Arc<Mutex<Rec>>);
 impl TurnListener for Listen {
     fn on_event(&self, e: TurnEvent) {
-        if let TurnEvent::TextDelta { text } = e {
-            self.0.lock().unwrap().reply.push_str(&text);
+        match e {
+            TurnEvent::TextDelta { text } => self.0.lock().unwrap().reply.push_str(&text),
+            TurnEvent::ReplyTainted => self.0.lock().unwrap().tainted = true,
+            _ => {}
         }
     }
+}
+
+pub(super) fn load_skills(core: &Core, known: &[String]) -> Vec<Skill> {
+    let skills_dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../skills");
+    let mut skills = Vec::new();
+    let mut ids: Vec<_> = std::fs::read_dir(skills_dir).unwrap().flatten().collect();
+    ids.sort_by_key(|e| e.file_name());
+    for e in ids {
+        let id = e.file_name().to_string_lossy().to_string();
+        if let Ok(t) = std::fs::read_to_string(e.path().join("SKILL.md")) {
+            if let Some(s) = core.parse_skill(id, t, known.to_vec()) {
+                skills.push(s);
+            }
+        }
+    }
+    skills
 }
 
 /// (request, accepted first action tools (exec names), required arg substring or "")
@@ -318,18 +346,7 @@ fn tool_eval() {
     let core = Core::new();
     let specs = core.all_tool_specs();
     let known: Vec<String> = specs.iter().map(|s| s.name.clone()).collect();
-    let skills_dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../skills");
-    let mut skills = Vec::new();
-    let mut ids: Vec<_> = std::fs::read_dir(skills_dir).unwrap().flatten().collect();
-    ids.sort_by_key(|e| e.file_name());
-    for e in ids {
-        let id = e.file_name().to_string_lossy().to_string();
-        if let Ok(t) = std::fs::read_to_string(e.path().join("SKILL.md")) {
-            if let Some(s) = core.parse_skill(id, t, known.clone()) {
-                skills.push(s);
-            }
-        }
-    }
+    let skills = load_skills(&core, &known);
 
     let brain = TurnBrain::new();
     let mut pass = 0;
@@ -351,6 +368,7 @@ fn tool_eval() {
                 rec: rec.clone(),
                 opts,
                 model: name.clone(),
+                deny_confirm: false,
             });
             let cfg = TurnConfig {
                 max_tokens: 256,

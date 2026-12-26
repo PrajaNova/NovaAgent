@@ -291,6 +291,8 @@ mod tests {
             name: "Find my file".to_string(),
             description: "Find a file.".to_string(),
             tools: vec!["files".to_string()],
+            examples: Vec::new(),
+            search: Vec::new(),
             body: "1. Go.".to_string(),
         }]
     }
