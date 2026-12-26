@@ -462,6 +462,16 @@ fn execute_validated_call(
         return Some(text);
     }
 
+    if call.tool == "skill_read" {
+        let id = call.args.get("id").map(|s| s.trim()).unwrap_or("");
+        if ctx.config.skills.iter().any(|s| s.id == id && s.pickable) {
+            let ids: Vec<&str> = skills::found(&ctx.config.skills)
+                .map(|s| s.id.as_str())
+                .collect();
+            return Some(format!("No skill '{id}'. Skills: {}", ids.join(", ")));
+        }
+    }
+
     let confirm = check_permission(ctx, state, exec)?;
     let r = ctx.host.run_step(ctx.turn_id, exec.clone(), confirm);
     if ctx.cancel.load(Ordering::Acquire) {
@@ -539,7 +549,7 @@ fn execute_validated_call(
     }
     if call.tool == "skill_read" && !r.is_error {
         let id = call.args.get("id").map(|s| s.trim()).unwrap_or("");
-        if let Some(skill) = ctx.config.skills.iter().find(|s| s.id == id) {
+        if let Some(skill) = skills::found(&ctx.config.skills).find(|s| s.id == id) {
             state.active_skills = vec![skill.clone()];
             let skill_tools = with_skill_tools(
                 &state.active_skills,
@@ -727,7 +737,7 @@ fn normalize_model_call(mut call: ToolCall, input: &str, config: &TurnConfig) ->
     // arguments still means the skill, as it did before the merge.
     let bare_merged =
         merged_tools::MERGED_TOOLS.contains(&call.tool.as_str()) && call.args.is_empty();
-    if (!known_tool || bare_merged) && config.skills.iter().any(|s| s.id == call.tool) {
+    if (!known_tool || bare_merged) && skills::found(&config.skills).any(|s| s.id == call.tool) {
         let mut args = HashMap::new();
         args.insert("id".to_string(), call.tool);
         return ToolCall {

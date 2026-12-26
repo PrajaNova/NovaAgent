@@ -6898,4 +6898,46 @@ mod tests {
         assert_eq!(reqs2[0].history[4].text, "turn off the torch");
         assert_eq!(reqs2[0].user_tool.as_deref(), Some("search_tools"));
     }
+
+    #[test]
+    fn skill_read_refuses_pickable() {
+        let mut cfg = test_config();
+        cfg.skills = all_shipped_skills();
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc("skill_read", r#"{"id":"rewrite"}"#)]),
+            Ok(vec!["Done.".into()]),
+        ]);
+        let host = FakeHost::new(vec![ToolResult {
+            text: "1. Should not activate.".into(),
+            is_error: false,
+            ..Default::default()
+        }]);
+        brain.run_turn(
+            1,
+            "rewrite".into(),
+            vec![],
+            cfg,
+            &host,
+            &llm,
+            Arc::new(CollectListener::default()),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let reqs = llm.requests.lock().unwrap();
+        assert_eq!(reqs.len(), 2);
+        assert!(
+            reqs[1].user.starts_with("No skill 'rewrite'."),
+            "got: {}",
+            reqs[1].user
+        );
+        assert!(
+            !reqs[1].user.contains("Should not activate."),
+            "got: {}",
+            reqs[1].user
+        );
+        assert!(host.step_calls.lock().unwrap().is_empty());
+        let sys = reqs[1].system.as_deref().unwrap_or("");
+        assert!(!sys.contains("Follow these steps"), "{sys}");
+        assert!(!sys.contains("Skill in use:"), "{sys}");
+    }
 }

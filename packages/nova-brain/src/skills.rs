@@ -80,10 +80,14 @@ fn is_known_tool(name: &str, known_tools: &HashSet<String>) -> bool {
             .any(|r| r.tool == name && known_tools.contains(r.exec))
 }
 
-/// Formats one line per skill, `- <id>: <description>`; empty when there are no skills.
+/// Non-pickable skills that the model may discover through `search_tools` and `skill_read`.
+pub fn found(skills: &[Skill]) -> impl Iterator<Item = &Skill> {
+    skills.iter().filter(|s| !s.pickable)
+}
+
+/// Formats one line per found skill, `- <id>: <description>`; empty when there are none.
 pub fn index(skills: &[Skill]) -> String {
-    skills
-        .iter()
+    found(skills)
         .map(|s| format!("- {}: {}", s.id, s.description))
         .collect::<Vec<_>>()
         .join("\n")
@@ -321,5 +325,18 @@ mod tests {
                 "summarize",
             ]
         );
+    }
+
+    #[test]
+    fn index_skips_pickable() {
+        let found_skill = parse_skill("find_my_file", &md_default(), &known()).unwrap();
+        let pickable_skill = parse_skill(
+            "rewrite",
+            "---\nname: Rewrite\ndescription: Rewrite text.\ntools:\npickable: true\nhint: Paste text\n---\n\n1. Rewrite.\n",
+            &known(),
+        )
+        .unwrap();
+        let out = index(&[found_skill, pickable_skill]);
+        assert_eq!(out, "- find_my_file: Find a file.");
     }
 }

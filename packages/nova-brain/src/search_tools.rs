@@ -651,7 +651,7 @@ fn rank_entries<'a>(
         });
     }
 
-    for skill in skills {
+    for skill in crate::skills::found(skills) {
         let mut name_toks = tokenize(&skill.id);
         name_toks.extend(tokenize(&skill.name));
         let name_toks = dedupe(name_toks);
@@ -865,6 +865,34 @@ mod tests {
                 parse_skill(id, &text, &names)
             })
             .collect()
+    }
+
+    #[test]
+    fn search_never_returns_pickable() {
+        let specs = model_specs();
+        let skills = shipped_skills();
+        let picked: HashSet<&str> = [
+            "plan_my_day",
+            "rewrite",
+            "draft_reply",
+            "summarize",
+            "explain_simply",
+            "brainstorm",
+            "quiz_me",
+            "decide",
+        ]
+        .into_iter()
+        .collect();
+        for query in ["plan my day", "summarize this", "rewrite"] {
+            let res = search(query, &specs, &skills, &[]);
+            for hit in &res.hits {
+                assert!(
+                    !(hit.is_skill && picked.contains(hit.name.as_str())),
+                    "query={query:?} returned pickable skill {}",
+                    hit.name
+                );
+            }
+        }
     }
 
     #[test]
