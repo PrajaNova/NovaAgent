@@ -1233,6 +1233,8 @@ mod tests {
             description: "Read or add events.".into(),
             tools: vec!["calendar".into()],
             body: "1. Call calendar with action read.".into(),
+            pickable: false,
+            hint: None,
         };
         let mut config = test_config();
         config.skills = vec![skill];
@@ -1290,6 +1292,8 @@ mod tests {
             description: "Find a zebra.".into(),
             tools: vec!["files".into()],
             body: "1. Find it.".into(),
+            pickable: false,
+            hint: None,
         };
         let mut config = test_config();
         config.skills = vec![s1];
@@ -2049,6 +2053,8 @@ mod tests {
             description: "Save a note".into(),
             tools: vec!["note".into()],
             body: "Use note.".into(),
+            pickable: false,
+            hint: None,
         }];
 
         brain.run_turn(
@@ -2077,6 +2083,8 @@ mod tests {
             description: "Read and send WhatsApp messages".into(),
             tools: vec!["whatsapp".into()],
             body: "Use whatsapp.".into(),
+            pickable: false,
+            hint: None,
         }
     }
 
@@ -2224,6 +2232,8 @@ mod tests {
             description: "Demo skill.".into(),
             tools: vec!["big_tool".into(), "small_tool".into()],
             body: "Use a tool.".into(),
+            pickable: false,
+            hint: None,
         };
         let cfg = TurnConfig {
             specs: vec![big, small.clone()],
@@ -2276,6 +2286,8 @@ mod tests {
             description: "Set an alarm, start a countdown timer, or set a reminder.".into(),
             tools: vec!["clock".into()],
             body: "Call clock with action timer for a countdown.".into(),
+            pickable: false,
+            hint: None,
         }
     }
 
@@ -2310,7 +2322,7 @@ mod tests {
         let listener = Arc::new(CollectListener::default());
         let mut cfg = test_config();
         cfg.skills = all_shipped_skills();
-        assert_eq!(cfg.skills.len(), 21);
+        assert_eq!(cfg.skills.len(), 29);
 
         brain.run_turn(
             1,
@@ -2655,6 +2667,8 @@ mod tests {
             description: "Handle zebra tasks.".into(),
             tools: vec!["clock".into()],
             body: "1. Do alpha.".into(),
+            pickable: false,
+            hint: None,
         };
         let s2 = Skill {
             id: "beta_guide".into(),
@@ -2662,6 +2676,8 @@ mod tests {
             description: "Handle zebra labels.".into(),
             tools: vec!["clock".into()],
             body: "1. Do beta.".into(),
+            pickable: false,
+            hint: None,
         };
         let mut cfg = test_config();
         cfg.skills = vec![s1, s2];
@@ -2802,6 +2818,8 @@ mod tests {
             description: "Handle zebra steps.".into(),
             tools: vec!["clock".into()],
             body: "1. Do zebra.".into(),
+            pickable: false,
+            hint: None,
         };
         for mode in ALL_FOUND_TOOLS_MODES {
             let req = round_two_after_search(
@@ -2893,6 +2911,8 @@ mod tests {
             description: "Flashlight, torch, lamp helper.".into(),
             tools: vec!["flashlight".into(), "clock".into(), "notes".into()],
             body: "1. Call flashlight.".into(),
+            pickable: false,
+            hint: None,
         };
         let mut cfg = test_config();
         cfg.skills = vec![flashlight_skill];
@@ -2950,6 +2970,8 @@ mod tests {
             description: "Zebra steps.".into(),
             tools: vec!["device_info".into(), "clock".into(), "notes".into()],
             body: "1. Call device_info or clock.".into(),
+            pickable: false,
+            hint: None,
         };
         let mut cfg = test_config();
         cfg.skills = vec![zebra_skill];
@@ -3010,6 +3032,8 @@ mod tests {
             description: "Handle volume steps.".into(),
             tools: vec!["clock".into(), "display_sound".into()],
             body: "1. Use clock or display_sound.".into(),
+            pickable: false,
+            hint: None,
         };
         let mut cfg = test_config();
         cfg.skills = vec![skill];
@@ -6279,6 +6303,8 @@ mod tests {
             description: "Zebra steps.".into(),
             tools: vec!["device_info".into(), "clock".into()],
             body: "1. Call device_info.".into(),
+            pickable: false,
+            hint: None,
         };
         let mut cfg = test_config();
         cfg.skills = vec![alarms_timers_skill(), zebra];

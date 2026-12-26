@@ -319,6 +319,10 @@ pub struct Skill {
     pub description: String,
     pub tools: Vec<String>,
     pub body: String,
+    #[uniffi(default)]
+    pub pickable: bool,
+    #[uniffi(default)]
+    pub hint: Option<String>,
 }
 
 impl From<Skill> for nova_types::Skill {
@@ -329,6 +333,8 @@ impl From<Skill> for nova_types::Skill {
             description: v.description,
             tools: v.tools,
             body: v.body,
+            pickable: v.pickable,
+            hint: v.hint,
         }
     }
 }
@@ -341,6 +347,8 @@ impl From<nova_types::Skill> for Skill {
             description: v.description,
             tools: v.tools,
             body: v.body,
+            pickable: v.pickable,
+            hint: v.hint,
         }
     }
 }

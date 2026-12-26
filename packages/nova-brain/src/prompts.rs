@@ -292,6 +292,8 @@ mod tests {
             description: "Find a file.".to_string(),
             tools: vec!["files".to_string()],
             body: "1. Go.".to_string(),
+            pickable: false,
+            hint: None,
         }]
     }
 

@@ -53,12 +53,21 @@ pub fn parse_skill(id: &str, text: &str, known_tools: &HashSet<String>) -> Optio
         .unwrap_or(id)
         .to_string();
 
+    let pickable = front.get("pickable").copied() == Some("true");
+    let hint = front
+        .get("hint")
+        .copied()
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
     Some(Skill {
         id: id.to_string(),
         name,
         description: description.to_string(),
         tools,
         body,
+        pickable,
+        hint,
     })
 }
 
@@ -211,10 +220,10 @@ mod tests {
             .filter(|p| p.is_dir())
             .collect();
         folders.sort();
-        assert_eq!(folders.len(), 21);
+        assert_eq!(folders.len(), 29);
 
         let names: HashSet<String> = all_specs().into_iter().map(|s| s.name).collect();
-        let tools_re = Regex::new(r"(?m)^tools:\s*(.*)$").unwrap();
+        let tools_re = Regex::new(r"(?m)^tools:[ \t]*(.*)$").unwrap();
 
         for dir in folders {
             let id = dir.file_name().unwrap().to_str().unwrap();
@@ -259,5 +268,58 @@ mod tests {
             .filter(|n| !covered.contains(n.as_str()))
             .collect();
         assert!(uncovered.is_empty(), "uncovered tools: {uncovered:?}");
+    }
+
+    #[test]
+    fn parses_pickable_and_hint() {
+        let raw = "---\nname: Brainstorm\ndescription: Ideas.\ntools:\npickable: true\nhint: Ideas for what?\n---\n\n1. Give ideas.\n";
+        let s = parse_skill("brainstorm", raw, &known()).expect("valid skill");
+        assert!(s.pickable);
+        assert_eq!(s.hint.as_deref(), Some("Ideas for what?"));
+    }
+
+    #[test]
+    fn pickable_defaults_false() {
+        let s = parse_skill("find_my_file", &md_default(), &known()).expect("valid skill");
+        assert!(!s.pickable);
+        assert_eq!(s.hint, None);
+    }
+
+    #[test]
+    fn empty_tools_line_is_allowed() {
+        let raw = md("Ideas.", "", "1. Give ideas.");
+        let s = parse_skill("ideas", &raw, &known()).expect("valid skill");
+        assert!(s.tools.is_empty());
+    }
+
+    #[test]
+    fn shipped_pickable_skills() {
+        let skills = load_shipped_skills();
+        let mut pickable: Vec<String> = skills
+            .iter()
+            .filter(|s| s.pickable)
+            .map(|s| {
+                assert!(
+                    s.hint.as_deref().is_some_and(|h| !h.is_empty()),
+                    "{}: missing hint",
+                    s.id
+                );
+                s.id.clone()
+            })
+            .collect();
+        pickable.sort();
+        assert_eq!(
+            pickable,
+            vec![
+                "brainstorm",
+                "decide",
+                "draft_reply",
+                "explain_simply",
+                "plan_my_day",
+                "quiz_me",
+                "rewrite",
+                "summarize",
+            ]
+        );
     }
 }
