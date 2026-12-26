@@ -184,6 +184,35 @@ class ChatViewModelSkillTest {
     }
 
     @Test
+    fun rerunOfTypedTurn_keepsSkill_otherRerunsDoNot() = runTest(dispatcher) {
+        val db = ChatsStore.openInMemory()
+        val vmStore = ViewModelStore()
+        try {
+            val store = ChatStore(db, clock = { 1_000L })
+            val vm = ViewModelProvider(vmStore, factory(store))[ChatViewModel::class.java]
+            runCurrent()
+
+            vm.setChatSkill("rewrite")
+            vm.submitText("fix this")
+            runCurrent()
+            val typedTurn = (vm.state.value.thread.last() as ThreadItem.AgentItem).turnId
+
+            // A retry or a re-run after a permission calls runTurn with no source.
+            vm.runTurn(typedTurn, "fix this", emptyList())
+            runCurrent()
+            assertEquals(RecordedRun("fix this", null, "rewrite"), recorded.last())
+
+            vm.runTurn(typedTurn + 1_000, "not typed", emptyList())
+            runCurrent()
+            assertEquals(RecordedRun("not typed", null, null), recorded.last())
+        } finally {
+            vmStore.clear()
+            runCurrent()
+            db.close()
+        }
+    }
+
+    @Test
     fun newChat_clearsSkill() = runTest(dispatcher) {
         val db = ChatsStore.openInMemory()
         val vmStore = ViewModelStore()

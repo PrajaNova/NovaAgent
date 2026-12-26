@@ -111,6 +111,9 @@ class ChatViewModel(
     private val taintedTurns = mutableSetOf<Long>()
     private val statsTurns = mutableMapOf<Long, ReplyStats>()
     private val skillTurns = mutableMapOf<Long, String>()
+
+    /** Typed chat turns of this chat; a retry or a re-run after a permission keeps the chat's skill. */
+    private val typedTurns = mutableSetOf<Long>()
     private val markdown = ReplyMarkdown(chat, viewModelScope, compute, uptimeMs, parseMarkdown)
     private val cards = ToolCardQueue(this, chat, toolExecutor, clock, io, uptimeMs, viewModelScope, alwaysLabelFor)
 
@@ -318,6 +321,7 @@ class ChatViewModel(
         taintedTurns.clear()
         statsTurns.clear()
         skillTurns.clear()
+        typedTurns.clear()
         local.update {
             it.copy(
                 chatId = null,
@@ -345,6 +349,7 @@ class ChatViewModel(
             taintedTurns.clear()
             statsTurns.clear()
             skillTurns.clear()
+            typedTurns.clear()
             local.update {
                 it.copy(
                     chatId = id,
@@ -423,7 +428,9 @@ class ChatViewModel(
         markdown.clearMarkdownState(turnId)
         engineTurns += turnId
         val hosted = state.value.chatBrain == ChatStore.BRAIN_HOSTED
-        val pickedSkill = if (source == TurnSource.BRAIN) resolvePickedSkill(local.value.chatSkillId)?.id else null
+        if (source == TurnSource.BRAIN) typedTurns += turnId
+        val typed = source == TurnSource.BRAIN || (source == null && turnId in typedTurns)
+        val pickedSkill = if (typed) resolvePickedSkill(local.value.chatSkillId)?.id else null
         if (pickedSkill != null) skillTurns[turnId] = pickedSkill else skillTurns.remove(turnId)
         launchTurnJob(turnId) {
             try {
