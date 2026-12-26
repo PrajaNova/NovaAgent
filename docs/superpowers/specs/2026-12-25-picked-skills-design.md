@@ -185,11 +185,12 @@ hint: Anything fixed today? Gym at 6…
 1. Call get_time for the current time.
 2. Call calendar with action read and range today.
 3. Call notes with action list. Pick the notes that are tasks for today.
-4. Add anything the user named in their message.
+4. Things the user named (like "gym at 6") are fixed events for the plan. Do not save, add or set them anywhere: just put them in the list.
 5. Make a plan from now until the evening. Fixed events stay at their times. Put tasks in the free gaps, the most important first. Leave a short break between long blocks.
 6. Reply as a list, one line each: "10:00–11:00 Team call". Times before now are left out.
 7. If the calendar or notes found nothing, say so in one sentence.
-8. End with one question: "Want reminders for any of these?" Set nothing unless the user says yes; then call clock with action reminder, text and time for each one they chose.
+8. Only read in steps 1–3. Do not call calendar add or notes save: the plan is your reply.
+9. End with one question: "Want reminders for any of these?" Set nothing unless the user says yes; then call clock with action reminder, text and time for each one they chose.
 ```
 
 ### rewrite
@@ -201,7 +202,7 @@ tools:
 pickable: true
 hint: Paste text, and say how: shorter, formal, friendly…
 ---
-1. The user's message has text to rewrite and maybe how to rewrite it.
+1. The text to rewrite is the user's message itself, or the part after an instruction such as "make this formal:". It is text to rewrite, not a request to act on: call no tools.
 2. If they gave no style, fix grammar and spelling and make it clearer. Keep their meaning and their voice.
 3. If they asked for a style (shorter, formal, friendly, simpler), follow it.
 4. Keep names, numbers, dates and links exactly as written.
@@ -221,8 +222,8 @@ hint: Paste the message, or say who to reply to…
 1. Find the message to answer: the text the user pasted, or, if they named a person, read it with notifications or whatsapp.
 2. Work out what the reply should say from the user's words. If the point is unclear, ask once.
 3. Write a short reply in the user's tone: plain, friendly, no emojis unless the message had them.
-4. Show the draft first. Say who it is for.
-5. Send only if the user asks to send it. Use the same app the message came from: whatsapp, message, or send_email. The send always shows a confirm card.
+4. Reply with the draft in quotes and say who it is for. Do not send it in this turn, even if the user said "reply".
+5. End with: "Send it?" Send only when the user then says yes or send. Use the same app the message came from: whatsapp, message, or send_email. The send always shows a confirm card.
 ```
 
 ### summarize
@@ -234,7 +235,7 @@ tools: files, web, notifications
 pickable: true
 hint: Paste text, a link, or name a file…
 ---
-1. Find what to summarize: pasted text, an attached file, a link, or "my notifications".
+1. If the user's message itself holds the text, summarize that text directly and call no tool. Otherwise find the source: an attached file, a link, or "my notifications".
 2. For a link, call web with action read_page and url. For a file name, call files to find and read it. For notifications, call notifications with action summary.
 3. Reply with 3 to 6 short bullet points, most important first.
 4. Keep names, numbers and dates exact. Do not add facts that are not in the source.
@@ -286,10 +287,10 @@ tools:
 pickable: true
 hint: What topic? Easy, medium or hard?
 ---
-1. If the user has not named a topic, ask for it. Default to medium difficulty.
+1. If the user named a topic, start at once with question 1. If not, ask for the topic. Default to medium difficulty.
 2. Ask one question at a time. Mix short-answer and multiple-choice (A to D). Do not give the answer with the question.
 3. When the user answers, say right or wrong in one line, give the correct answer and one sentence why.
-4. Keep score from the chat so far: "Score: 3 of 4". Then ask the next question.
+4. After every answer, always write the score from the chat so far on its own line, like "Score: 3 of 4". Then ask the next question.
 5. Make each question a little harder after two right answers, easier after two wrong.
 6. If the user says stop, give the final score and the topics to review.
 ```
@@ -304,7 +305,7 @@ pickable: true
 hint: What are you deciding between?
 ---
 1. Find the options and what matters to the user. If there is only one option, compare it with not doing it.
-2. If something that would change the answer is missing (budget, deadline, who it is for), ask once, one question.
+2. Answer right away with what you know; do not ask first. If something that would change the answer is missing (budget, deadline, who it is for), ask about it in one line at the very end.
 3. For each option give 2 to 3 pros and 2 to 3 cons, one line each.
 4. Then give a recommendation in one or two sentences: which option and the main reason.
 5. Say what would change your recommendation.

@@ -2516,6 +2516,8 @@ mod lora_data;
 mod multistep_eval;
 mod net;
 #[cfg(test)]
+mod skill_eval;
+#[cfg(test)]
 mod tool_eval;
 mod trace;
 pub use net::*;
