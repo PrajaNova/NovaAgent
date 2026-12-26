@@ -616,7 +616,7 @@ final class VoiceController {
         }
 
         enterThinking()
-        guard let turnId = engine.chat.submit(text) else {
+        guard let turnId = engine.chat.submit(text, fromVoice: true) else {
             message = Self.sayAgainMessage
             finishNonSpeakingTurn(isTalk: isTalk)
             return

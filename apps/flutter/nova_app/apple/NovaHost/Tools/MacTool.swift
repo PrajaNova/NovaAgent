@@ -120,7 +120,7 @@ enum MacTools {
                 let file = folder.appendingPathComponent("SKILL.md")
                 guard let text = try? String(contentsOf: file, encoding: .utf8),
                       let skill = core.parseSkill(id: id, text: text, knownTools: Array(knownTools)),
-                      !skill.tools.isEmpty
+                      skill.pickable || !skill.tools.isEmpty
                 else {
                     return nil
                 }
