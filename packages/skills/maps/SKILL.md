@@ -2,7 +2,7 @@
 name: Maps
 description: Show a place, find places nearby, start directions or compare routes in Google Maps.
 tools: maps, open_link, open_app
-examples: point me to the closest pharmacy | guide me to central station on foot | compare bus and driving time to the airport | show the nearest bakery on the map
+examples: point me to the closest pharmacy | guide me to central station on foot | compare bus and driving time to the airport | show the nearest bakery on the map | dirctions to the nearest hospital | navigat me to downtown by car | where is the closest gas station | how long to walk to the mall | fastest route home right now | transit options to city center | find an atm near me | open google maps for the museum
 ---
 1. Place or address ("show me X"): call maps with action show and destination X.
 2. Nearby ("petrol pump near me", "ATM"): call maps with action show and that word as the destination.

@@ -2,7 +2,7 @@
 name: Documents
 description: Find a PDF or document, read its text and quote it with the page.
 tools: files
-examples: quote the total from my utility pdf | find my lease document and read page one | look up a clause in my contract pdf | read my tax receipt document
+examples: quote the total from my utility pdf | find my lease document and read page one | look up a clause in my contract pdf | read my tax receipt document | open my insurance documnt pdf | check page three of the manual pdf | read the invoice pdf from downloads | pull a quote from my offer letter | find my reciept pdf and read it | what does my rental agreement say | scan my passport copy pdf | look inside the warranty doc
 ---
 1. Call files with action find and kind doc or pdf. Use query for words from the name.
 2. Call files with action read and the path. It returns the first part of the text, with page markers for PDFs.

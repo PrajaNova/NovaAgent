@@ -2,7 +2,7 @@
 name: Summarize content
 description: Summarize a saved text, transcript or document: summary, chapters or quotes.
 tools: files
-examples: summarize my meeting transcript file | give me key quotes from that saved text | break this long document into chapters | condense the notes file in downloads
+examples: summarize my meeting transcript file | give me key quotes from that saved text | break this long document into chapters | condense the notes file in downloads | sumarize the pdf report I saved | tl dr of that transcript doc | pull main points from my lecture notes | list chapters in the ebook file | recap the saved text document | give me highlights from that documnt | shorten the project notes file | summarize my saved txt file
 ---
 1. If it is unclear what output the user wants (summary, chapters or quotes), ask once. Default to a summary of 5 to 10 sentences.
 2. Call files with action find if you need the path, then action read.

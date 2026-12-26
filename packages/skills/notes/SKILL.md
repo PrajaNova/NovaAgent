@@ -2,7 +2,7 @@
 name: Notes
 description: Save, list or delete notes, or forget a saved fact about the user.
 tools: notes, forget
-examples: jot down pick up dog food | list all my saved memos | remove note number four | forget my old home address
+examples: jot down pick up dog food | list all my saved memos | remove note number four | forget my old home address | save a quick note garage code | lemme see my notes | delte memo number two | take a nte buy batteries | forget what I said about my pet | erase my old job from memory | show saved notes list | pin down this reminder as a note
 ---
 1. To save a note, call notes with action save and text.
 2. To view saved notes, call notes with action list.

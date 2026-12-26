@@ -2,7 +2,7 @@
 name: Bedtime
 description: Wind down for the night: alarm, quiet settings, battery check.
 tools: clock, device_info, toggle, notes
-examples: help me wind down before sleep | bedtime routine for tonight | get the phone ready for overnight | night prep with alarm and battery
+examples: help me wind down before sleep | bedtime routine for tonight | get the phone ready for overnight | night prep with alarm and battery | time for bed set me up | prep my phone for sleep pls | bedtime check alarm battery and notes | winding down for the nite | set up night routine with wifi off | check if battery will last overnight | ready to sleep alarm and tomorrow notes | bedtim checklist for tonight
 ---
 1. Ask for the wake-up time only if the user did not say it. Then call clock with action alarm.
 2. Call device_info. If the battery is under 30% and not charging, tell the user to plug in.

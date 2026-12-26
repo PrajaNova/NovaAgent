@@ -8,7 +8,10 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::time::Instant;
 
-use nova_brain::retrieval::{select_results, CatalogIndex, RetrievalConfig, ScoredEntry};
+use nova_brain::retrieval::{
+    pick_top, select_results, select_results_relative, split_request, CatalogIndex,
+    RetrievalConfig, ScoredEntry,
+};
 use nova_brain::search_tools::MAX_HITS;
 use nova_ports::Embedder;
 use runtime_llamacpp::LlamaEmbedder;
@@ -161,9 +164,48 @@ impl Stats {
 fn picks_from_scored(scored: &[ScoredEntry<'_>], limit: usize) -> Vec<String> {
     scored
         .iter()
+        .filter(|s| !s.entry.kind.is_none())
         .take(limit)
         .map(|s| s.entry.id.clone())
         .collect()
+}
+
+fn format_summary_line(label: &str, st: &Stats, is_heldout: bool) -> String {
+    let r1 = Stats::ratio(st.hit1, st.want);
+    let r3 = Stats::ratio(st.hit3, st.want);
+    if is_heldout {
+        let sr3 = Stats::ratio(st.skill_hit3, st.skill_lines);
+        format!(
+            "BASELINE {label}: recall@1={:.1}% ({}/{}) recall@3={:.1}% ({}/{}) skill@3={:.1}% ({}/{}) full={}/{} chitchat_wrong={} extra_picks={}",
+            r1 * 100.0,
+            st.hit1,
+            st.want,
+            r3 * 100.0,
+            st.hit3,
+            st.want,
+            sr3 * 100.0,
+            st.skill_hit3,
+            st.skill_lines,
+            st.full,
+            st.lines,
+            st.chitchat_wrong,
+            st.extra,
+        )
+    } else {
+        format!(
+            "BASELINE {label}: recall@1={:.1}% ({}/{}) recall@3={:.1}% ({}/{}) full={}/{} chitchat_wrong={} extra_picks={}",
+            r1 * 100.0,
+            st.hit1,
+            st.want,
+            r3 * 100.0,
+            st.hit3,
+            st.want,
+            st.full,
+            st.lines,
+            st.chitchat_wrong,
+            st.extra,
+        )
+    }
 }
 
 #[test]
@@ -244,11 +286,13 @@ fn retrieval_embed_report() {
 
     let embedder = LlamaEmbedder::load(&model_path).expect("load embedding model");
     let cat_start = Instant::now();
-    let index = CatalogIndex::build(&embedder, &specs, &skills).expect("embed catalog");
+    let index =
+        CatalogIndex::build_with_none(&embedder, &specs, &skills, true).expect("embed catalog");
     let catalog_embed_ms = cat_start.elapsed().as_secs_f64() * 1000.0;
 
     let mut req_vecs: Vec<Vec<f32>> = Vec::with_capacity(rows.len());
     let mut ctx_vecs: Vec<Option<Vec<f32>>> = Vec::with_capacity(rows.len());
+    let mut part_vecs: Vec<Vec<(String, Vec<f32>)>> = Vec::with_capacity(rows.len());
     let mut req_times_ms: Vec<f64> = Vec::with_capacity(rows.len());
 
     for row in &rows {
@@ -266,6 +310,16 @@ fn retrieval_embed_report() {
             ctx_vecs.push(cv.pop());
         } else {
             ctx_vecs.push(None);
+        }
+
+        let q = row.ctx_req.as_deref().unwrap_or(row.req);
+        let parts = split_request(q);
+        if parts.len() > 1 {
+            let texts: Vec<String> = parts.iter().map(|s| (*s).to_string()).collect();
+            let vecs = embedder.embed(&texts).expect("embed split parts");
+            part_vecs.push(texts.into_iter().zip(vecs).collect());
+        } else {
+            part_vecs.push(Vec::new());
         }
     }
 
@@ -299,10 +353,29 @@ fn retrieval_embed_report() {
     if is_heldout {
         pickers.push("embed+bm25 ctx");
     }
+    pickers.extend([
+        "embed+bm25 v2",
+        "embed+bm25 v2 none",
+        "embed+bm25 v2 relfloor",
+        "router+embed",
+    ]);
+
+    let score_row_v2 = |i: usize, row: &EvalRow<'_>, cfg: &RetrievalConfig| {
+        let (q, v) = match (&row.ctx_req, &ctx_vecs[i]) {
+            (Some(cq), Some(cv)) => (cq.as_str(), cv.as_slice()),
+            _ => (row.req, req_vecs[i].as_slice()),
+        };
+        let part_refs: Vec<(&str, &[f32])> = part_vecs[i]
+            .iter()
+            .map(|(pq, pv)| (pq.as_str(), pv.as_slice()))
+            .collect();
+        index.score_merged((q, v), &part_refs, cfg)
+    };
 
     let mut pickers_json = serde_json::Map::new();
     for picker in pickers {
         let mut total = Stats::default();
+        let mut total_at3 = Stats::default();
         let mut by_group: BTreeMap<String, Stats> = BTreeMap::new();
 
         for (i, row) in rows.iter().enumerate() {
@@ -328,10 +401,46 @@ fn retrieval_embed_report() {
                     let ranked = index.score_with_embedding(q, v, &default_cfg);
                     picks_from_scored(&ranked, MAX_HITS)
                 }
+                "embed+bm25 v2" => {
+                    let split = score_row_v2(i, row, &default_cfg);
+                    let top = pick_top(&split, MAX_HITS, None);
+                    picks_from_scored(&top, MAX_HITS)
+                }
+                "embed+bm25 v2 none" => {
+                    let split = score_row_v2(i, row, &default_cfg);
+                    let top = pick_top(&split, MAX_HITS, Some(default_cfg.m_none));
+                    picks_from_scored(&top, MAX_HITS)
+                }
+                "embed+bm25 v2 relfloor" => {
+                    let split = score_row_v2(i, row, &default_cfg);
+                    let cut = select_results_relative(&split.ranked, &default_cfg);
+                    picks_from_scored(&cut, cut.len())
+                }
+                "router+embed" => {
+                    let q = row.ctx_req.as_deref().unwrap_or(row.req);
+                    let split = score_row_v2(i, row, &default_cfg);
+                    let mut out: Vec<String> = Vec::with_capacity(MAX_HITS);
+                    for tool in nova_brain::router::predict(q) {
+                        if !out.iter().any(|p| p == tool) {
+                            out.push(tool.to_string());
+                        }
+                    }
+                    let emb = pick_top(&split, MAX_HITS, Some(default_cfg.m_none));
+                    for s in emb {
+                        if out.len() >= MAX_HITS {
+                            break;
+                        }
+                        if !out.iter().any(|p| p == &s.entry.id) {
+                            out.push(s.entry.id.clone());
+                        }
+                    }
+                    out
+                }
                 _ => unreachable!(),
             };
 
             total.record(row, &picks);
+            total_at3.record(row, &picks[..picks.len().min(3)]);
             if let Some(g) = row.group {
                 by_group
                     .entry(g.to_string())
@@ -340,26 +449,12 @@ fn retrieval_embed_report() {
             }
         }
 
-        let r1 = Stats::ratio(total.hit1, total.want);
-        let r3 = Stats::ratio(total.hit3, total.want);
+        println!("{}", format_summary_line(picker, &total, is_heldout));
+        println!(
+            "{}",
+            format_summary_line(&format!("{picker} @3"), &total_at3, is_heldout)
+        );
         if is_heldout {
-            let sr3 = Stats::ratio(total.skill_hit3, total.skill_lines);
-            println!(
-                "BASELINE {picker}: recall@1={:.1}% ({}/{}) recall@3={:.1}% ({}/{}) skill@3={:.1}% ({}/{}) full={}/{} chitchat_wrong={} extra_picks={}",
-                r1 * 100.0,
-                total.hit1,
-                total.want,
-                r3 * 100.0,
-                total.hit3,
-                total.want,
-                sr3 * 100.0,
-                total.skill_hit3,
-                total.skill_lines,
-                total.full,
-                total.lines,
-                total.chitchat_wrong,
-                total.extra,
-            );
             let mut groups_json = serde_json::Map::new();
             for (g, st) in &by_group {
                 let gr1 = Stats::ratio(st.hit1, st.want);
@@ -390,46 +485,36 @@ fn retrieval_embed_report() {
                 .insert("groups".to_string(), serde_json::Value::Object(groups_json));
             pickers_json.insert(picker.to_string(), entry);
         } else {
-            println!(
-                "BASELINE {picker}: recall@1={:.1}% ({}/{}) recall@3={:.1}% ({}/{}) full={}/{} chitchat_wrong={} extra_picks={}",
-                r1 * 100.0,
-                total.hit1,
-                total.want,
-                r3 * 100.0,
-                total.hit3,
-                total.want,
-                total.full,
-                total.lines,
-                total.chitchat_wrong,
-                total.extra,
-            );
             pickers_json.insert(picker.to_string(), total.to_json(false));
         }
     }
 
     if std::env::var("EMBED_GRID").as_deref() == Ok("1") {
-        for w_emb in [0.5_f32, 0.6, 0.7, 0.8] {
-            for t_lo in [0.3_f32, 0.35, 0.4, 0.45] {
+        for w_emb in [0.6_f32, 0.7, 0.8, 0.9] {
+            for m_none in [0.0_f32, 0.02, 0.05, 0.08] {
                 let cfg = RetrievalConfig {
                     w_emb,
                     w_bm25: 1.0 - w_emb,
-                    t_lo,
+                    m_none,
                     ..default_cfg
                 };
                 let mut total = Stats::default();
+                let mut total_at3 = Stats::default();
                 for (i, row) in rows.iter().enumerate() {
-                    let ranked = index.score_with_embedding(row.req, &req_vecs[i], &cfg);
-                    let cut = select_results(&ranked, &cfg);
-                    let picks = picks_from_scored(&cut, cut.len());
+                    let split = score_row_v2(i, row, &cfg);
+                    let top = pick_top(&split, MAX_HITS, Some(cfg.m_none));
+                    let picks = picks_from_scored(&top, MAX_HITS);
                     total.record(row, &picks);
+                    total_at3.record(row, &picks[..picks.len().min(3)]);
                 }
                 let r3 = Stats::ratio(total.hit3, total.want);
                 println!(
-                    "GRID w_emb={w_emb:.2} t_lo={t_lo:.2}: recall@3={:.1}% ({}/{}) chitchat_wrong={}",
+                    "GRID w_emb={w_emb:.2} M={m_none:.2}: recall@3={:.1}% ({}/{}) chitchat_wrong={} chitchat_wrong@3={}",
                     r3 * 100.0,
                     total.hit3,
                     total.want,
                     total.chitchat_wrong,
+                    total_at3.chitchat_wrong,
                 );
             }
         }
