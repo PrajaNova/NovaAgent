@@ -156,10 +156,10 @@ void main() {
     final host = await _pump(tester, 'Skills');
     expect(find.text('Use in a chat'), findsOneWidget);
     expect(find.text('Pick one and it stays on for that chat.'), findsOneWidget);
-    final pickedCard = find.ancestor(of: find.text('Plan a day'), matching: find.byType(SettingsCard)).first;
+    final pickedCard = find.ancestor(of: find.text('Plan a trip'), matching: find.byType(SettingsCard)).first;
     expect(find.descendant(of: pickedCard, matching: find.byType(SettingsItem)), findsNWidgets(8));
 
-    await tester.tap(find.text('Plan a day'));
+    await tester.tap(find.text('Plan a trip'));
     await tester.pumpAndSettle();
     final sheet = find.byType(NovaSheetSurface);
     expect(find.descendant(of: sheet, matching: find.text('Uses')), findsOneWidget);
@@ -170,8 +170,8 @@ void main() {
 
     await tester.tap(find.text('Use in this chat'));
     await tester.pumpAndSettle();
-    expect(_calls(host, 'chat.setSkill').single.$2, {'skillId': 'plan_a_day'});
-    expect(find.bySemanticsLabel('Stop using Plan a day'), findsOneWidget);
+    expect(_calls(host, 'chat.setSkill').single.$2, {'skillId': 'plan_a_trip'});
+    expect(find.bySemanticsLabel('Stop using Plan a trip'), findsOneWidget);
   });
 
   testWidgets('Voice: preview, speed and Hey Nova (needs download)', (tester) async {

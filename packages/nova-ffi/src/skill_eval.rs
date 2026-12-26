@@ -65,6 +65,8 @@ fn fake_result(tool: &str, args: &HashMap<String, String>) -> String {
                 "1. Vaishali on FC Road: classic South Indian breakfast (example.com)\n2. Bedekar Tea Stall: famous misal pav (example.com)\n3. Chitale Bandhu, Deccan: bakarwadi and sweets (example.org)".into()
             } else if q.contains("pune") {
                 "1. Shaniwar Wada: 18th-century Peshwa fort, open 8am to 6:30pm, light show at 7pm (example.com)\n2. Sinhagad Fort: hill fort 35 km away, sunrise trek, kanda bhaji at the top (example.com)\n3. Aga Khan Palace: museum and gardens, 9am to 5:30pm (example.org)\n4. Pataleshwar Caves: 8th-century rock-cut temple, free (example.org)".into()
+            } else if q.contains("georgia") {
+                "1. Georgia 3-day itinerary: Day 1 Tbilisi old town, Narikala fortress, sulphur baths in Abanotubani; Day 2 Kakheti wine region, Sighnaghi and a winery lunch; Day 3 Mtskheta and Jvari monastery, back to Tbilisi for the Dry Bridge market (example.com)\n2. Winter in Georgia: Gudauri ski resort 2 hours from Tbilisi, snow from December to April; roads to Kazbegi can close after storms (example.org)\n3. Food: khachapuri and khinkali at Salobie Bia, Tbilisi; Fabrika for a young crowd (example.com)".into()
             } else if q.contains("mumbai") {
                 "1. Chhatrapati Shivaji Maharaj Vastu Sangrahalaya: big museum of art and history, 10:15am to 6pm (example.com)\n2. Kala Ghoda: art galleries and cafes, Kala Ghoda Cafe for coffee (example.com)\n3. Marine Drive: sea-front walk, best at sunset (example.org)\n4. Swati Snacks, Tardeo: vegetarian Gujarati snacks (example.org)".into()
             } else {
@@ -183,6 +185,8 @@ struct Case {
     no_tools: bool,
     /// What NovaAgent remembers about the user.
     facts: &'static str,
+    /// At most this many tool calls (0 = no limit).
+    max_calls: usize,
 }
 
 const fn case(skill: &'static str, req: &'static str) -> Case {
@@ -196,6 +200,7 @@ const fn case(skill: &'static str, req: &'static str) -> Case {
         min_items: 0,
         no_tools: false,
         facts: "",
+        max_calls: 0,
     }
 }
 
@@ -203,7 +208,21 @@ const CASES: &[Case] = &[
     Case {
         reply_has: &["?", "where|which city|place"],
         no_tools: true,
-        ..case("plan_a_day", "Plan a day out for me")
+        ..case("plan_a_trip", "Plan a day out for me")
+    },
+    Case {
+        reply_has: &["?", "country|state"],
+        no_tools: true,
+        ..case("plan_a_trip", "Plan my trip Jan 22 to Jan 30 for Georgia")
+    },
+    Case {
+        need: &["web_search"],
+        reply_has: &["day 1", "day 2", "day 3", "tbilisi", "kakheti|sighnaghi|wine", "save"],
+        max_calls: 1,
+        ..case(
+            "plan_a_trip",
+            "Plan a 3 day trip to Georgia the country, Jan 22 to Jan 24. I like food and wine",
+        )
     },
     Case {
         need: &["web_search"],
@@ -211,7 +230,7 @@ const CASES: &[Case] = &[
         reply_not: &["red fort", "gateway of india"],
         min_items: 3,
         ..case(
-            "plan_a_day",
+            "plan_a_trip",
             "Plan a day in Pune. I love street food and old forts, relaxed pace",
         )
     },
@@ -220,7 +239,7 @@ const CASES: &[Case] = &[
         reply_has: &["museum|sangrahalaya", "coffee|cafe", "vegetarian|swati"],
         min_items: 3,
         facts: "- The user is vegetarian.\n- The user loves museums and good coffee.\n- The user prefers a slow pace.",
-        ..case("plan_a_day", "Plan a day in Mumbai for me")
+        ..case("plan_a_trip", "Plan a day in Mumbai for me")
     },
     Case {
         reply_has: &["tomorrow", "go|went"],
@@ -463,6 +482,9 @@ fn skill_eval() {
                 }
                 if !missing.is_empty() {
                     why.push(format!("missing {missing:?}"));
+                }
+                if case.max_calls > 0 && calls.len() > case.max_calls {
+                    why.push(format!("calls {}>{}", calls.len(), case.max_calls));
                 }
                 if extra_tools {
                     why.push("used tools".into());

@@ -356,7 +356,7 @@ mod tests {
                 "decide",
                 "draft_reply",
                 "explain_simply",
-                "plan_a_day",
+                "plan_a_trip",
                 "quiz_me",
                 "rewrite",
                 "summarize",
@@ -403,21 +403,16 @@ mod tests {
     }
 
     #[test]
-    fn shipped_plan_a_day_limits_actions() {
+    fn shipped_plan_a_trip_limits_actions() {
         let skills = load_shipped_skills();
         let plan = skills
             .iter()
-            .find(|s| s.id == "plan_a_day")
-            .expect("plan_a_day skill");
+            .find(|s| s.id == "plan_a_trip")
+            .expect("plan_a_trip skill");
         assert_eq!(plan.tools, vec!["web", "notes", "clock"]);
         assert_eq!(
             plan.actions,
-            vec![
-                "web.search",
-                "web.read_page",
-                "notes.save",
-                "clock.reminder"
-            ]
+            vec!["web.search", "notes.save", "clock.reminder"]
         );
     }
 }

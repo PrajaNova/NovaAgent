@@ -235,13 +235,13 @@ void main() {
 
   testWidgets('picked skill: chip, hint, reply label, and ✕ calls chatSetSkill(null)', (tester) async {
     final h = await _open(tester, 'Missed');
-    await h.chatSetSkill('plan_a_day');
+    await h.chatSetSkill('plan_a_trip');
     await h.chatSubmit('Help me organize today');
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.byType(SkillChip), findsOneWidget);
-    expect(find.text('Where are you going, and what do you enjoy?'), findsOneWidget);
+    expect(find.text('Where to, which dates, and what do you enjoy?'), findsOneWidget);
     await tester.scrollUntilVisible(
       find.textContaining('This is an example reply'),
       200,
@@ -249,12 +249,12 @@ void main() {
     );
     await tester.pump();
     // Chip label + assistant reply label both show the skill name.
-    expect(find.text('Plan a day'), findsNWidgets(2));
-    await tester.tap(find.bySemanticsLabel('Stop using Plan a day'));
+    expect(find.text('Plan a trip'), findsNWidgets(2));
+    await tester.tap(find.bySemanticsLabel('Stop using Plan a trip'));
     await tester.pump();
     expect(_args(h, 'chat.setSkill').last, {'skillId': null});
     expect(find.byType(SkillChip), findsNothing);
-    expect(find.text('Where are you going, and what do you enjoy?'), findsNothing);
+    expect(find.text('Where to, which dates, and what do you enjoy?'), findsNothing);
     await _settle(tester);
   });
 }

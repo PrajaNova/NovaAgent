@@ -262,5 +262,5 @@ private fun FfiParamSpec.toKt() = ParamSpec(name, paramType.toKt(), description,
 internal fun ToolSpec.toFfi() = FfiToolSpec(name, description, params.map { it.toFfi() }, directReply, directText)
 internal fun FfiToolSpec.toKt() = ToolSpec(name, description, params.map { it.toKt() }, directReply, directText)
 
-internal fun Skill.toFfi() = FfiSkill(id, name, description, tools, body, pickable, hint)
-internal fun FfiSkill.toKt() = Skill(id, name, description, tools, body, pickable, hint)
+internal fun Skill.toFfi() = FfiSkill(id, name, description, tools, body, pickable, hint, actions)
+internal fun FfiSkill.toKt() = Skill(id, name, description, tools, body, pickable, hint, actions)

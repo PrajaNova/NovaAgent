@@ -1,6 +1,6 @@
 # Picked skills
 
-Status: design, 2026-12-25. Replaces the short "Plan my day first" draft. 2026-12-26: Plan my day (calendar and notes) is replaced by Plan a day, a trip-style day planner (owner).
+Status: design, 2026-12-25. Replaces the short "Plan my day first" draft. 2026-12-26: Plan my day (calendar and notes) is replaced by Plan a trip, a day or multi-day trip planner (owner).
 
 ## 1. What this is and why
 
@@ -13,7 +13,7 @@ NovaAgent ships 8 picked skills, the ones those apps share:
 
 | id | Name | What it does | Tools |
 |---|---|---|---|
-| `plan_a_day` | Plan a day | A day out planned around what you like: places to see, eat and do, researched on the web, using what NovaAgent remembers | web.search, web.read_page, notes.save, clock.reminder |
+| `plan_a_trip` | Plan a trip | A day out or a whole trip, planned day by day around what you like, from one web search and what NovaAgent remembers | web.search, notes.save, clock.reminder |
 | `rewrite` | Rewrite | Fixes and rewrites text: clearer, shorter, more formal or friendlier | none |
 | `draft_reply` | Draft a reply | Writes a reply to a message or email in the user's voice; sending asks first | message, whatsapp, send_email, notifications |
 | `summarize` | Summarize | Short points from pasted text, a file, a web page or notifications | files, web, notifications |
@@ -35,7 +35,7 @@ Translate is left out because of the owner's English-only decision (2026-12-21).
 - **Found skills** (the 21 in `packages/skills/` today) are tool recipes the
   model finds by itself through `search_tools` and reads with `skill_read`.
 - **Picked skills** (new) are chosen by the user and stay on for the chat. Some
-  use tools (Plan a day); most only shape the answer (Rewrite).
+  use tools (Plan a trip); most only shape the answer (Rewrite).
 
 The two kinds use the same file format and loader. One front-matter line,
 `pickable: true`, marks a picked skill.
@@ -50,14 +50,14 @@ The two kinds use the same file format and loader. One front-matter line,
 3. Tapping a picked skill opens its sheet: name, description, the tools it
    may use ("Uses: Calendar, Notes"), and a primary button **Use in this chat**.
 4. Tapping the button goes back to the chat. A chip sits above the text box:
-   `✦ Plan a day ✕`. The placeholder text changes to the skill's hint (for
-   Plan a day: "Where are you going, and what do you enjoy?").
+   `✦ Plan a trip ✕`. The placeholder text changes to the skill's hint (for
+   Plan a trip: "Where to, which dates, and what do you enjoy?").
 5. The chip stays for that chat: through app restarts, and when the chat is
    reopened from Recent. ✕ removes it. **New chat** starts with no chip.
 6. Picking another skill replaces the chip. There is only one picked skill
    per chat.
 7. In the chat history, each reply made with a skill on shows a small label
-   under it: `✦ Plan a day`.
+   under it: `✦ Plan a trip`.
 
 Text sketch (phone):
 
@@ -65,7 +65,7 @@ Text sketch (phone):
 ┌───────────────────────────────┐
 │  …chat…                        │
 │                                │
-│ ┌ ✦ Plan a day  ✕ ┐            │
+│ ┌ ✦ Plan a trip  ✕ ┐            │
 │ ┌────────────────────────────┐ │
 │ │ Anything fixed today? Gym…  │ │
 │ │ +  Tools            🎤  ▮▮▮ │ │
@@ -138,7 +138,7 @@ Text sketch (phone):
   the detail sheet shows **Use in this chat** for them.
 - Composer: the chip from `chat.state.skill`, ✕ calls `chatSetSkill(null)`,
   and the placeholder comes from `skill.hint`.
-- Icons by id, from `NovaIcons`: plan_a_day → globe, rewrite → pen,
+- Icons by id, from `NovaIcons`: plan_a_trip → globe, rewrite → pen,
   draft_reply → message, summarize → list, explain_simply → lightbulb,
   brainstorm → sparkle, quiz_me → question, decide → scale. If an icon is
   missing from `NovaIcons`, use `star`.
@@ -160,7 +160,7 @@ Text sketch (phone):
    model, because it's only prompt text and the same tool loop.
 7. **Never found by the model.** Pickable skills are out of `search_tools`,
    the skills index and `skill_read`.
-8. **Plan, don't act.** Skills that read data (Plan a day, Summarize) don't
+8. **Plan, don't act.** Skills that read data (Plan a trip, Summarize) don't
    set alarms, create events or send anything unless the user asks in that
    chat. They may offer once at the end of the reply.
 9. **Say when nothing is found.** If a tool returns nothing, the reply says so
@@ -184,22 +184,22 @@ Text sketch (phone):
 
 Each block is the whole `SKILL.md`.
 
-### plan_a_day
+### plan_a_trip
 ```
 ---
-name: Plan a day
-description: A day out planned around what you like: places to see, eat and do, researched for you.
-tools: web.search, web.read_page, notes.save, clock.reminder
+name: Plan a trip
+description: A day out or a whole trip, planned day by day around what you like, researched for you.
+tools: web.search, notes.save, clock.reminder
 pickable: true
-hint: Where are you going, and what do you enjoy?
+hint: Where to, which dates, and what do you enjoy?
 ---
-1. Use what you remember about the user (likes, food, budget, who they go with) and what they said. Do not ask again for what you already know.
-2. If the place or what they want from the day is missing, ask once, at most three short questions together. If no place was given, always ask where. Then ask what they enjoy (food, nature, history, shopping, relaxing) and pace or budget, skipping what you already know. Then wait for the answer.
-3. When you know the place, call web with action search two or three times: top things to do in <place>, best food in <place>, and one search for their interest. Use only places found in the results.
-4. Plan the day: morning, lunch, afternoon, evening. Two or three stops per part, close to each other, matched to their likes. Give each stop one line: the name, what to do there, and why it fits them.
-5. Add one practical tip (timing, tickets, getting around). Say where the facts came from.
-6. End with: "Want changes, or should I save this as a note?" Save only if they say yes; set a reminder only if they ask for one.
-7. Do not add calendar events.
+1. Use what you remember about the user (likes, food, budget, who they travel with). Do not ask again for what you know.
+2. Before searching, know the place and what they enjoy. If the place could mean two places (Georgia the country or the US state) or something is missing, ask once, up to three short questions, and wait.
+3. Search the web once with one specific query: place, length, season and main interest, e.g. "Georgia country 9 day itinerary winter food wine". Search again only if the results were empty. Use only places from the results or ones you are sure of.
+4. One day: morning, lunch, afternoon, evening, two or three nearby stops each. Several days: one short block per day, "Day 1 (Jan 22): Tbilisi old town", with two to four stops and where to sleep. Group nearby places; keep travel days light.
+5. One line per stop: name, what to do, why it fits them. Add one or two tips for the season.
+6. End with: "Want changes, or should I save this as a note?" Save only if they say yes.
+7. Never add calendar events. If a step is not allowed, answer from what you have.
 ```
 
 ### rewrite
@@ -350,7 +350,7 @@ hint: What are you deciding between?
 - `cargo fmt`, `clippy -D warnings`, `cargo test --workspace` and
   `cargo test -p nova-layers` all pass.
 - On the phone (S22, LFM3, silent requests only at night):
-  - Plan a day: asks where and what you enjoy, then searches the web and plans morning to evening.
+  - Plan a trip: asks which place if unclear and what you enjoy, searches the web once, and plans one day or day by day.
   - Rewrite a paragraph.
   - Quiz me for 3 rounds; the score is right.
   - Draft a reply: the send shows a card. Tap **Cancel**, never Allow.

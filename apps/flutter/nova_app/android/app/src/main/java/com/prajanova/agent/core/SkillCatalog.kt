@@ -12,6 +12,8 @@ data class Skill(
     val body: String,
     val pickable: Boolean = false,
     val hint: String? = null,
+    /** `tool.action` entries: while this skill is picked, only these actions of those tools run. */
+    val actions: List<String> = emptyList(),
 )
 
 /** The skills the app ships, in order. The model sees [index] and reads a body with `skill_read`. */

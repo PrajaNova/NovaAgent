@@ -254,6 +254,7 @@ impl TurnBrain {
             searched_tools: Vec::new(),
             call_only_callable: false,
             final_answer_round: false,
+            declined_tools: Vec::new(),
             exchange: Vec::new(),
             turns: Vec::new(),
             reply: String::new(),
@@ -668,10 +669,15 @@ pub(super) fn build_request(
         });
         full_history.extend_from_slice(&state.exchange[..state.exchange.len() - 1]);
         let last = &state.exchange[state.exchange.len() - 1];
+        let user = if state.final_answer_round {
+            format!("{}\n\n{FINAL_ANSWER_NUDGE}", last.text)
+        } else {
+            last.text.clone()
+        };
         LlmRequest {
             system: Some(system),
             history: full_history,
-            user: last.text.clone(),
+            user,
             max_tokens: ctx.config.max_tokens,
             stop: Vec::new(),
             temperature,
@@ -686,6 +692,10 @@ pub(super) fn build_request(
         }
     }
 }
+
+/// Added to the last tool result in a picked-skill turn's final round, which offers no tools.
+pub(super) const FINAL_ANSWER_NUDGE: &str =
+    "Tools are off now. Write your answer from the results above, as plain text.";
 
 fn is_helper(tool: &str) -> bool {
     matches!(

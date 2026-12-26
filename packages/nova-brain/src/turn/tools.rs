@@ -512,6 +512,10 @@ fn execute_validated_call(
         }
     }
 
+    if let Some((_, msg)) = state.declined_tools.iter().find(|(t, _)| t == &exec.tool) {
+        return Some(msg.clone());
+    }
+
     let confirm = check_permission(ctx, state, exec)?;
     let r = ctx.host.run_step(ctx.turn_id, exec.clone(), confirm);
     if ctx.cancel.load(Ordering::Acquire) {
@@ -519,6 +523,30 @@ fn execute_validated_call(
     }
     state.ran_tool = true;
     if r.outcome != ToolOutcome::Completed {
+        let outcome_label = match r.outcome {
+            ToolOutcome::Declined => Some("declined"),
+            ToolOutcome::TimedOut => Some("timed_out"),
+            _ => None,
+        };
+        if picked_skill(&state.active_skills).is_some() {
+            if let Some(outcome) = outcome_label {
+                let what = r
+                    .description
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&exec.tool);
+                let msg = format!(
+                    "The user did not allow this ({what}). Do not try it again. Answer from what you already have."
+                );
+                ctx.host.trace(format!(
+                    "turn={} skill_declined={} outcome={outcome}",
+                    ctx.turn_id, exec.tool
+                ));
+                state.declined_tools.push((exec.tool.clone(), msg.clone()));
+                return Some(msg);
+            }
+        }
         let reply = cancelled_tool_reply(r.outcome, r.description.as_deref(), Some(&exec.tool));
         state.say(ctx, &reply);
         state.final_event = Some(TurnEvent::Done);
