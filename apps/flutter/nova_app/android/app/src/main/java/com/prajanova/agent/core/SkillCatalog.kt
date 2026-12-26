@@ -10,6 +10,9 @@ data class Skill(
     val description: String,
     val tools: List<String>,
     val body: String,
+    /** Search-only lines (`examples:` / `search:` front matter); the model never sees them. */
+    val examples: List<String> = emptyList(),
+    val search: List<String> = emptyList(),
 )
 
 /** The skills the app ships, in order. The model sees [index] and reads a body with `skill_read`. */
