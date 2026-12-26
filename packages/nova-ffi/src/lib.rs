@@ -2235,6 +2235,8 @@ pub struct ChatRecord {
     pub title: String,
     pub updated_at: i64,
     pub brain: String,
+    #[uniffi(default)]
+    pub skill: Option<String>,
 }
 
 /// A chat that matches a search, with its newest matching message.
@@ -2260,6 +2262,7 @@ impl From<nova_store::ChatRecord> for ChatRecord {
             title: v.title,
             updated_at: v.updated_at,
             brain: v.brain,
+            skill: v.skill,
         }
     }
 }
@@ -2271,6 +2274,7 @@ impl From<&ChatRecord> for nova_store::ChatRecord {
             title: v.title.clone(),
             updated_at: v.updated_at,
             brain: v.brain.clone(),
+            skill: v.skill.clone(),
         }
     }
 }
@@ -2286,6 +2290,8 @@ pub struct MessageRecord {
     pub tainted: bool,
     pub thinking: Option<String>,
     pub stats: Option<ReplyStats>,
+    #[uniffi(default)]
+    pub skill_id: Option<String>,
 }
 
 impl From<nova_store::MessageRecord> for MessageRecord {
@@ -2300,6 +2306,7 @@ impl From<nova_store::MessageRecord> for MessageRecord {
             tainted: v.tainted,
             thinking: v.thinking,
             stats: v.stats.map(Into::into),
+            skill_id: v.skill_id,
         }
     }
 }
@@ -2316,6 +2323,7 @@ impl From<&MessageRecord> for nova_store::MessageRecord {
             tainted: v.tainted,
             thinking: v.thinking.clone(),
             stats: v.stats.map(Into::into),
+            skill_id: v.skill_id.clone(),
         }
     }
 }
@@ -2377,6 +2385,12 @@ impl ChatsStore {
 
     pub fn set_chat_brain(&self, id: String, brain: String) -> Result<(), FfiStoreError> {
         self.inner.set_chat_brain(&id, &brain).map_err(Into::into)
+    }
+
+    pub fn set_chat_skill(&self, id: String, skill: Option<String>) -> Result<(), FfiStoreError> {
+        self.inner
+            .set_chat_skill(&id, skill.as_deref())
+            .map_err(Into::into)
     }
 
     pub fn reset_hosted_chats(&self) -> Result<(), FfiStoreError> {

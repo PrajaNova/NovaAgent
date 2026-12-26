@@ -275,13 +275,13 @@ fn fresh_databases_match_room_fixture_schemas_byte_for_byte() {
                 (
                     t,
                     n,
-                    "CREATE TABLE `chats` (`id` TEXT NOT NULL, `title` TEXT NOT NULL, `updatedAt` INTEGER NOT NULL, `brain` TEXT NOT NULL DEFAULT 'phone', `customTitle` INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(`id`))".to_string(),
+                    "CREATE TABLE `chats` (`id` TEXT NOT NULL, `title` TEXT NOT NULL, `updatedAt` INTEGER NOT NULL, `brain` TEXT NOT NULL DEFAULT 'phone', `customTitle` INTEGER NOT NULL DEFAULT 0, `skill` TEXT, PRIMARY KEY(`id`))".to_string(),
                 )
             } else if n == "messages" {
                 (
                     t,
                     n,
-                    "CREATE TABLE `messages` (`chatId` TEXT NOT NULL, `position` INTEGER NOT NULL, `fromUser` INTEGER NOT NULL, `text` TEXT NOT NULL, `attachment` TEXT, `fromFile` INTEGER NOT NULL, `tainted` INTEGER NOT NULL DEFAULT 0, `thinking` TEXT, `stats` TEXT, PRIMARY KEY(`chatId`, `position`), FOREIGN KEY(`chatId`) REFERENCES `chats`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )".to_string(),
+                    "CREATE TABLE `messages` (`chatId` TEXT NOT NULL, `position` INTEGER NOT NULL, `fromUser` INTEGER NOT NULL, `text` TEXT NOT NULL, `attachment` TEXT, `fromFile` INTEGER NOT NULL, `tainted` INTEGER NOT NULL DEFAULT 0, `thinking` TEXT, `stats` TEXT, `skillId` TEXT, PRIMARY KEY(`chatId`, `position`), FOREIGN KEY(`chatId`) REFERENCES `chats`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )".to_string(),
                 )
             } else {
                 (t, n, sql)
@@ -461,12 +461,14 @@ fn chats_fixture_reads_writes_cascades_and_searches() {
                 title: "Weather tomorrow".to_string(),
                 updated_at: 1_700_000_100_000,
                 brain: "phone".to_string(),
+                skill: None,
             },
             ChatRecord {
                 id: "chat-1".to_string(),
                 title: "Grocery list".to_string(),
                 updated_at: 1_700_000_000_000,
                 brain: "phone".to_string(),
+                skill: None,
             },
         ]
     );
@@ -485,6 +487,7 @@ fn chats_fixture_reads_writes_cascades_and_searches() {
                 tainted: false,
                 thinking: None,
                 stats: None,
+                skill_id: None,
             },
             MessageRecord {
                 chat_id: "chat-1".to_string(),
@@ -496,6 +499,7 @@ fn chats_fixture_reads_writes_cascades_and_searches() {
                 tainted: true,
                 thinking: None,
                 stats: None,
+                skill_id: None,
             },
         ]
     );
@@ -512,6 +516,7 @@ fn chats_fixture_reads_writes_cascades_and_searches() {
                 title: "Updated list".to_string(),
                 updated_at: 1_700_000_200_000,
                 brain: "phone".to_string(),
+                skill: None,
             },
             &[MessageRecord {
                 chat_id: "chat-1".to_string(),
@@ -523,6 +528,7 @@ fn chats_fixture_reads_writes_cascades_and_searches() {
                 tainted: false,
                 thinking: None,
                 stats: None,
+                skill_id: None,
             }],
         )
         .expect("save chat");
@@ -568,6 +574,7 @@ fn chats_wal_fixture_reads_uncheckpointed_rows_and_writes() {
                 title: "After WAL".to_string(),
                 updated_at: 1_700_000_300_000,
                 brain: "phone".to_string(),
+                skill: None,
             },
             &[],
         )
@@ -645,6 +652,7 @@ fn chats_v1_to_v2_migration_and_brain_updates() {
                 title: "Renamed".to_string(),
                 updated_at: 300,
                 brain: "phone".to_string(),
+                skill: None,
             },
             &[],
         )
@@ -704,6 +712,7 @@ fn chats_v2_to_v3_migration_and_tainted_round_trip() {
                 tainted: false,
                 thinking: None,
                 stats: None,
+                skill_id: None,
             },
             MessageRecord {
                 chat_id: "c1".to_string(),
@@ -715,6 +724,7 @@ fn chats_v2_to_v3_migration_and_tainted_round_trip() {
                 tainted: true,
                 thinking: None,
                 stats: None,
+                skill_id: None,
             },
             MessageRecord {
                 chat_id: "c1".to_string(),
@@ -726,6 +736,7 @@ fn chats_v2_to_v3_migration_and_tainted_round_trip() {
                 tainted: false,
                 thinking: None,
                 stats: None,
+                skill_id: None,
             },
             MessageRecord {
                 chat_id: "c1".to_string(),
@@ -737,6 +748,7 @@ fn chats_v2_to_v3_migration_and_tainted_round_trip() {
                 tainted: true,
                 thinking: None,
                 stats: None,
+                skill_id: None,
             },
         ]
     );
@@ -749,6 +761,7 @@ fn chats_v2_to_v3_migration_and_tainted_round_trip() {
                 title: "New chat".to_string(),
                 updated_at: 200,
                 brain: "phone".to_string(),
+                skill: None,
             },
             &[
                 MessageRecord {
@@ -761,6 +774,7 @@ fn chats_v2_to_v3_migration_and_tainted_round_trip() {
                     tainted: false,
                     thinking: None,
                     stats: None,
+                    skill_id: None,
                 },
                 MessageRecord {
                     chat_id: "c2".to_string(),
@@ -772,6 +786,7 @@ fn chats_v2_to_v3_migration_and_tainted_round_trip() {
                     tainted: false,
                     thinking: None,
                     stats: None,
+                    skill_id: None,
                 },
                 MessageRecord {
                     chat_id: "c2".to_string(),
@@ -783,6 +798,7 @@ fn chats_v2_to_v3_migration_and_tainted_round_trip() {
                     tainted: false,
                     thinking: None,
                     stats: None,
+                    skill_id: None,
                 },
                 MessageRecord {
                     chat_id: "c2".to_string(),
@@ -794,6 +810,7 @@ fn chats_v2_to_v3_migration_and_tainted_round_trip() {
                     tainted: true,
                     thinking: None,
                     stats: None,
+                    skill_id: None,
                 },
             ],
         )
@@ -804,7 +821,7 @@ fn chats_v2_to_v3_migration_and_tainted_round_trip() {
     let user_version: i32 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .expect("user_version");
-    assert_eq!(user_version, 6);
+    assert_eq!(user_version, 7);
     let rows: Vec<(i32, i32)> = {
         let mut stmt = conn
             .prepare("SELECT fromUser, tainted FROM messages WHERE chatId = 'c1' ORDER BY position")
@@ -834,6 +851,7 @@ fn thinking_round_trips() {
                 title: "Web search".to_string(),
                 updated_at: 100,
                 brain: "phone".to_string(),
+                skill: None,
             },
             &[MessageRecord {
                 chat_id: "c1".to_string(),
@@ -845,6 +863,7 @@ fn thinking_round_trips() {
                 tainted: false,
                 thinking: Some("route: web".to_string()),
                 stats: None,
+                skill_id: None,
             }],
         )
         .expect("save");
@@ -885,6 +904,7 @@ fn migrates_v3_to_v4_keeps_rows() {
             tainted: false,
             thinking: None,
             stats: None,
+            skill_id: None,
         }]
     );
     drop(store);
@@ -893,7 +913,7 @@ fn migrates_v3_to_v4_keeps_rows() {
     let user_version: i32 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .expect("user_version");
-    assert_eq!(user_version, 6);
+    assert_eq!(user_version, 7);
 }
 
 #[test]
@@ -924,7 +944,7 @@ fn migration_adds_stats_column() {
     let user_version: i32 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .expect("user_version");
-    assert_eq!(user_version, 6);
+    assert_eq!(user_version, 7);
 }
 
 #[test]
@@ -945,6 +965,7 @@ fn stats_round_trip() {
                 title: "Stats".to_string(),
                 updated_at: 100,
                 brain: "phone".to_string(),
+                skill: None,
             },
             &[MessageRecord {
                 chat_id: "c1".to_string(),
@@ -956,6 +977,7 @@ fn stats_round_trip() {
                 tainted: false,
                 thinking: None,
                 stats: Some(stats),
+                skill_id: None,
             }],
         )
         .expect("save");
@@ -976,6 +998,7 @@ fn bad_stats_json_reads_as_none() {
                 title: "Bad".to_string(),
                 updated_at: 100,
                 brain: "phone".to_string(),
+                skill: None,
             },
             &[MessageRecord {
                 chat_id: "c1".to_string(),
@@ -987,6 +1010,7 @@ fn bad_stats_json_reads_as_none() {
                 tainted: false,
                 thinking: None,
                 stats: None,
+                skill_id: None,
             }],
         )
         .expect("save");
@@ -1128,6 +1152,7 @@ fn msg(chat: &str, position: i32, from_user: bool, text: &str) -> MessageRecord 
         tainted: false,
         thinking: None,
         stats: None,
+        skill_id: None,
     }
 }
 
@@ -1137,6 +1162,7 @@ fn chat(id: &str, title: &str, at: i64) -> ChatRecord {
         title: title.to_string(),
         updated_at: at,
         brain: "phone".to_string(),
+        skill: None,
     }
 }
 
@@ -1211,5 +1237,76 @@ fn chats_v5_migrates_to_v6_with_custom_title() {
     let v: i32 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .expect("user_version");
-    assert_eq!(v, 6);
+    assert_eq!(v, 7);
+}
+
+#[test]
+fn set_and_clear_chat_skill() {
+    let store = ChatsStore::open_in_memory().expect("open");
+    store
+        .save_chat(&chat("c1", "Writing", 10), &[msg("c1", 0, true, "hi")])
+        .expect("save");
+    assert_eq!(store.all_chats().expect("all")[0].skill, None);
+
+    store
+        .set_chat_skill("c1", Some("rewrite"))
+        .expect("set skill");
+    assert_eq!(
+        store.all_chats().expect("all")[0].skill.as_deref(),
+        Some("rewrite")
+    );
+
+    // Updating messages preserves the saved skill.
+    store
+        .save_chat(&chat("c1", "Writing", 20), &[msg("c1", 0, true, "hi2")])
+        .expect("save again");
+    assert_eq!(
+        store.all_chats().expect("all")[0].skill.as_deref(),
+        Some("rewrite")
+    );
+
+    store.set_chat_skill("c1", None).expect("clear skill");
+    assert_eq!(store.all_chats().expect("all")[0].skill, None);
+}
+
+#[test]
+fn migrates_v6_to_v7() {
+    let dir = TempDir::new("chats_v6_to_v7");
+    let db_path = dir.path("chats.db");
+    {
+        let conn = Connection::open(&db_path).expect("create");
+        conn.execute_batch(
+            "CREATE TABLE `chats` (`id` TEXT NOT NULL, `title` TEXT NOT NULL, `updatedAt` INTEGER NOT NULL, `brain` TEXT NOT NULL DEFAULT 'phone', `customTitle` INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(`id`));\
+             CREATE TABLE `messages` (`chatId` TEXT NOT NULL, `position` INTEGER NOT NULL, `fromUser` INTEGER NOT NULL, `text` TEXT NOT NULL, `attachment` TEXT, `fromFile` INTEGER NOT NULL, `tainted` INTEGER NOT NULL DEFAULT 0, `thinking` TEXT, `stats` TEXT, PRIMARY KEY(`chatId`, `position`), FOREIGN KEY(`chatId`) REFERENCES `chats`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE );\
+             INSERT INTO chats VALUES ('c1', 'Old', 5, 'phone', 0);\
+             INSERT INTO messages VALUES ('c1', 0, 0, 'Hi', NULL, 0, 0, NULL, NULL);\
+             PRAGMA user_version = 6;",
+        )
+        .expect("v6 schema");
+    }
+    let store = ChatsStore::open(&db_path).expect("migrate");
+    assert_eq!(store.all_chats().expect("all")[0].skill, None);
+    assert_eq!(store.messages("c1").expect("messages")[0].skill_id, None);
+    drop(store);
+    let conn = Connection::open(&db_path).expect("reopen");
+    let v: i32 = conn
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .expect("user_version");
+    assert_eq!(v, 7);
+}
+
+#[test]
+fn message_keeps_skill_id() {
+    let store = ChatsStore::open_in_memory().expect("open");
+    let mut reply = msg("c1", 1, false, "Question 1");
+    reply.skill_id = Some("quiz_me".to_string());
+    store
+        .save_chat(
+            &chat("c1", "Quiz", 10),
+            &[msg("c1", 0, true, "planets"), reply],
+        )
+        .expect("save");
+    let msgs = store.messages("c1").expect("messages");
+    assert_eq!(msgs[0].skill_id, None);
+    assert_eq!(msgs[1].skill_id.as_deref(), Some("quiz_me"));
 }

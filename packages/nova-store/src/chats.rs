@@ -14,6 +14,7 @@ pub struct ChatRecord {
     pub title: String,
     pub updated_at: i64,
     pub brain: String,
+    pub skill: Option<String>,
 }
 
 /// A chat that matches a search, with the newest message that matches (if any did; else only the title matched).
@@ -34,6 +35,7 @@ pub struct MessageRecord {
     pub tainted: bool,
     pub thinking: Option<String>,
     pub stats: Option<ReplyStats>,
+    pub skill_id: Option<String>,
 }
 
 const CHATS_V1_TABLE: TableSpec = TableSpec {
@@ -58,15 +60,29 @@ const CHATS_V5_TABLE: TableSpec = TableSpec {
 };
 
 /// v6 adds `customTitle`: 1 once the user renamed the chat, so saving its messages keeps their title.
-const CHATS_TABLE: TableSpec = TableSpec {
+const CHATS_V6_TABLE: TableSpec = TableSpec {
     name: "chats",
-    create_sql: "CREATE TABLE IF NOT EXISTS `chats` (`id` TEXT NOT NULL, `title` TEXT NOT NULL, `updatedAt` INTEGER NOT NULL, `brain` TEXT NOT NULL DEFAULT 'phone', `customTitle` INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(`id`))",
+    create_sql: "",
     expected_columns: &[
         ("id", "TEXT", 1, 1),
         ("title", "TEXT", 1, 0),
         ("updatedAt", "INTEGER", 1, 0),
         ("brain", "TEXT", 1, 0),
         ("customTitle", "INTEGER", 1, 0),
+    ],
+};
+
+/// v7 adds `skill`: the picked skill id for the chat (nullable).
+const CHATS_TABLE: TableSpec = TableSpec {
+    name: "chats",
+    create_sql: "CREATE TABLE IF NOT EXISTS `chats` (`id` TEXT NOT NULL, `title` TEXT NOT NULL, `updatedAt` INTEGER NOT NULL, `brain` TEXT NOT NULL DEFAULT 'phone', `customTitle` INTEGER NOT NULL DEFAULT 0, `skill` TEXT, PRIMARY KEY(`id`))",
+    expected_columns: &[
+        ("id", "TEXT", 1, 1),
+        ("title", "TEXT", 1, 0),
+        ("updatedAt", "INTEGER", 1, 0),
+        ("brain", "TEXT", 1, 0),
+        ("customTitle", "INTEGER", 1, 0),
+        ("skill", "TEXT", 0, 0),
     ],
 };
 
@@ -112,9 +128,9 @@ const MESSAGES_V4_TABLE: TableSpec = TableSpec {
     ],
 };
 
-const MESSAGES_TABLE: TableSpec = TableSpec {
+const MESSAGES_V6_TABLE: TableSpec = TableSpec {
     name: "messages",
-    create_sql: "CREATE TABLE IF NOT EXISTS `messages` (`chatId` TEXT NOT NULL, `position` INTEGER NOT NULL, `fromUser` INTEGER NOT NULL, `text` TEXT NOT NULL, `attachment` TEXT, `fromFile` INTEGER NOT NULL, `tainted` INTEGER NOT NULL DEFAULT 0, `thinking` TEXT, `stats` TEXT, PRIMARY KEY(`chatId`, `position`), FOREIGN KEY(`chatId`) REFERENCES `chats`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+    create_sql: "",
     expected_columns: &[
         ("chatId", "TEXT", 1, 1),
         ("position", "INTEGER", 1, 2),
@@ -128,21 +144,40 @@ const MESSAGES_TABLE: TableSpec = TableSpec {
     ],
 };
 
+const MESSAGES_TABLE: TableSpec = TableSpec {
+    name: "messages",
+    create_sql: "CREATE TABLE IF NOT EXISTS `messages` (`chatId` TEXT NOT NULL, `position` INTEGER NOT NULL, `fromUser` INTEGER NOT NULL, `text` TEXT NOT NULL, `attachment` TEXT, `fromFile` INTEGER NOT NULL, `tainted` INTEGER NOT NULL DEFAULT 0, `thinking` TEXT, `stats` TEXT, `skillId` TEXT, PRIMARY KEY(`chatId`, `position`), FOREIGN KEY(`chatId`) REFERENCES `chats`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+    expected_columns: &[
+        ("chatId", "TEXT", 1, 1),
+        ("position", "INTEGER", 1, 2),
+        ("fromUser", "INTEGER", 1, 0),
+        ("text", "TEXT", 1, 0),
+        ("attachment", "TEXT", 0, 0),
+        ("fromFile", "INTEGER", 1, 0),
+        ("tainted", "INTEGER", 1, 0),
+        ("thinking", "TEXT", 0, 0),
+        ("stats", "TEXT", 0, 0),
+        ("skillId", "TEXT", 0, 0),
+    ],
+};
+
 const CHATS_SCHEMA: SchemaSpec = SchemaSpec {
-    version: 6,
+    version: 7,
     identity_hash: "7a7bfa0731c666f4b0cda0bbc6447671",
     tables: &[CHATS_TABLE, MESSAGES_TABLE],
     migrate: Some(migrate_chats),
 };
 
 fn migrate_chats(conn: &Connection, from_version: i32) -> Result<bool, StoreError> {
-    if !matches!(from_version, 1..=5) {
+    if !matches!(from_version, 1..=6) {
         return Ok(false);
     }
     if from_version == 1 {
         verify_columns(conn, &CHATS_V1_TABLE)?;
-    } else {
+    } else if from_version < 6 {
         verify_columns(conn, &CHATS_V5_TABLE)?;
+    } else {
+        verify_columns(conn, &CHATS_V6_TABLE)?;
     }
     if from_version < 3 {
         verify_columns(conn, &MESSAGES_V2_TABLE)?;
@@ -151,7 +186,7 @@ fn migrate_chats(conn: &Connection, from_version: i32) -> Result<bool, StoreErro
     } else if from_version == 4 {
         verify_columns(conn, &MESSAGES_V4_TABLE)?;
     } else {
-        verify_columns(conn, &MESSAGES_TABLE)?;
+        verify_columns(conn, &MESSAGES_V6_TABLE)?;
     }
     let tx = conn.unchecked_transaction()?;
     if from_version == 1 {
@@ -169,8 +204,14 @@ fn migrate_chats(conn: &Connection, from_version: i32) -> Result<bool, StoreErro
     if from_version < 5 {
         tx.execute_batch("ALTER TABLE messages ADD COLUMN stats TEXT")?;
     }
-    tx.execute_batch("ALTER TABLE chats ADD COLUMN `customTitle` INTEGER NOT NULL DEFAULT 0")?;
-    tx.pragma_update(None, "user_version", 6)?;
+    if from_version < 6 {
+        tx.execute_batch("ALTER TABLE chats ADD COLUMN `customTitle` INTEGER NOT NULL DEFAULT 0")?;
+    }
+    tx.execute_batch(
+        "ALTER TABLE chats ADD COLUMN `skill` TEXT;\n\
+         ALTER TABLE messages ADD COLUMN `skillId` TEXT;",
+    )?;
+    tx.pragma_update(None, "user_version", 7)?;
     tx.commit()?;
     Ok(true)
 }
@@ -197,8 +238,9 @@ impl ChatsStore {
             .conn
             .lock()
             .map_err(|e| StoreError::Sqlite(e.to_string()))?;
-        let mut stmt = conn
-            .prepare("SELECT id, title, updatedAt, brain FROM chats ORDER BY updatedAt DESC, id")?;
+        let mut stmt = conn.prepare(
+            "SELECT id, title, updatedAt, brain, skill FROM chats ORDER BY updatedAt DESC, id",
+        )?;
         let rows = stmt.query_map([], row_to_chat)?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(StoreError::from)
@@ -210,7 +252,7 @@ impl ChatsStore {
             .lock()
             .map_err(|e| StoreError::Sqlite(e.to_string()))?;
         let mut stmt = conn.prepare(
-            "SELECT chatId, position, fromUser, text, attachment, fromFile, tainted, thinking, stats \
+            "SELECT chatId, position, fromUser, text, attachment, fromFile, tainted, thinking, stats, skillId \
              FROM messages WHERE chatId = ?1 ORDER BY position ASC",
         )?;
         let rows = stmt.query_map(params![chat_id], |row| {
@@ -226,6 +268,7 @@ impl ChatsStore {
                 tainted: row.get::<_, i32>(6)? != 0,
                 thinking: row.get(7)?,
                 stats,
+                skill_id: row.get(9)?,
             })
         })?;
         rows.collect::<Result<Vec<_>, _>>()
@@ -243,17 +286,17 @@ impl ChatsStore {
             .map_err(|e| StoreError::Sqlite(e.to_string()))?;
         let tx = conn.transaction()?;
         tx.execute(
-            "INSERT INTO chats (id, title, updatedAt, brain) VALUES (?1, ?2, ?3, ?4) \
+            "INSERT INTO chats (id, title, updatedAt, brain, skill) VALUES (?1, ?2, ?3, ?4, ?5) \
              ON CONFLICT(id) DO UPDATE SET \
              title = CASE WHEN chats.customTitle = 1 THEN chats.title ELSE excluded.title END, \
              updatedAt = excluded.updatedAt",
-            params![chat.id, chat.title, chat.updated_at, chat.brain],
+            params![chat.id, chat.title, chat.updated_at, chat.brain, chat.skill],
         )?;
         tx.execute("DELETE FROM messages WHERE chatId = ?1", params![chat.id])?;
         {
             let mut stmt = tx.prepare(
-                "INSERT INTO messages (chatId, position, fromUser, text, attachment, fromFile, tainted, thinking, stats) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                "INSERT INTO messages (chatId, position, fromUser, text, attachment, fromFile, tainted, thinking, stats, skillId) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             )?;
             for m in messages {
                 let stats_json = m.stats.as_ref().and_then(|s| serde_json::to_string(s).ok());
@@ -267,6 +310,7 @@ impl ChatsStore {
                     i32::from(m.tainted),
                     m.thinking,
                     stats_json,
+                    m.skill_id,
                 ])?;
             }
         }
@@ -291,6 +335,18 @@ impl ChatsStore {
         conn.execute(
             "UPDATE chats SET brain = ?1 WHERE id = ?2",
             params![brain, id],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_chat_skill(&self, id: &str, skill: Option<&str>) -> Result<(), StoreError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        conn.execute(
+            "UPDATE chats SET skill = ?1 WHERE id = ?2",
+            params![skill, id],
         )?;
         Ok(())
     }
@@ -323,7 +379,7 @@ impl ChatsStore {
             .lock()
             .map_err(|e| StoreError::Sqlite(e.to_string()))?;
         let mut stmt = conn.prepare(
-            "SELECT id, title, updatedAt, brain FROM chats \
+            "SELECT id, title, updatedAt, brain, skill FROM chats \
              WHERE instr(lower(title), lower(?1)) > 0 \
              OR EXISTS (SELECT 1 FROM messages WHERE messages.chatId = chats.id AND instr(lower(messages.text), lower(?1)) > 0) \
              ORDER BY updatedAt DESC, id",
@@ -340,7 +396,7 @@ impl ChatsStore {
             .lock()
             .map_err(|e| StoreError::Sqlite(e.to_string()))?;
         let mut stmt = conn.prepare(
-            "SELECT id, title, updatedAt, brain, \
+            "SELECT id, title, updatedAt, brain, skill, \
              (SELECT text FROM messages WHERE messages.chatId = chats.id AND instr(lower(messages.text), lower(?1)) > 0 \
               ORDER BY position DESC LIMIT 1) AS snippet \
              FROM chats \
@@ -351,7 +407,7 @@ impl ChatsStore {
         let rows = stmt.query_map(params![q], |row| {
             Ok(ChatHit {
                 chat: row_to_chat(row)?,
-                snippet: row.get(4)?,
+                snippet: row.get(5)?,
             })
         })?;
         rows.collect::<Result<Vec<_>, _>>()
@@ -365,5 +421,6 @@ fn row_to_chat(row: &rusqlite::Row<'_>) -> rusqlite::Result<ChatRecord> {
         title: row.get(1)?,
         updated_at: row.get(2)?,
         brain: row.get(3)?,
+        skill: row.get(4)?,
     })
 }
