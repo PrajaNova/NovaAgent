@@ -127,6 +127,8 @@ pub struct Skill {
     pub pickable: bool,
     #[serde(default)]
     pub hint: Option<String>,
+    #[serde(default)]
+    pub actions: Vec<String>,
 }
 
 /// Minimal app metadata needed for `app_search`.

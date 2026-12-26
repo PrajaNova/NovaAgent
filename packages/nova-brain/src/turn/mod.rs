@@ -223,6 +223,7 @@ pub(super) struct TurnState {
     pub(super) callable: Vec<ToolSpec>,
     pub(super) searched_tools: Vec<String>,
     pub(super) call_only_callable: bool,
+    pub(super) final_answer_round: bool,
     pub(super) exchange: Vec<LlmTurn>,
     pub(super) turns: Vec<LlmTurn>,
     pub(super) reply: String,
@@ -1238,6 +1239,7 @@ mod tests {
             body: "1. Call calendar with action read.".into(),
             pickable: false,
             hint: None,
+            actions: Vec::new(),
         };
         let mut config = test_config();
         config.skills = vec![skill];
@@ -1297,6 +1299,7 @@ mod tests {
             body: "1. Find it.".into(),
             pickable: false,
             hint: None,
+            actions: Vec::new(),
         };
         let mut config = test_config();
         config.skills = vec![s1];
@@ -2058,6 +2061,7 @@ mod tests {
             body: "Use note.".into(),
             pickable: false,
             hint: None,
+            actions: Vec::new(),
         }];
 
         brain.run_turn(
@@ -2088,6 +2092,7 @@ mod tests {
             body: "Use whatsapp.".into(),
             pickable: false,
             hint: None,
+            actions: Vec::new(),
         }
     }
 
@@ -2237,6 +2242,7 @@ mod tests {
             body: "Use a tool.".into(),
             pickable: false,
             hint: None,
+            actions: Vec::new(),
         };
         let cfg = TurnConfig {
             specs: vec![big, small.clone()],
@@ -2292,6 +2298,7 @@ mod tests {
             body: "Call clock with action timer for a countdown.".into(),
             pickable: false,
             hint: None,
+            actions: Vec::new(),
         }
     }
 
@@ -2673,6 +2680,7 @@ mod tests {
             body: "1. Do alpha.".into(),
             pickable: false,
             hint: None,
+            actions: Vec::new(),
         };
         let s2 = Skill {
             id: "beta_guide".into(),
@@ -2682,6 +2690,7 @@ mod tests {
             body: "1. Do beta.".into(),
             pickable: false,
             hint: None,
+            actions: Vec::new(),
         };
         let mut cfg = test_config();
         cfg.skills = vec![s1, s2];
@@ -2824,6 +2833,7 @@ mod tests {
             body: "1. Do zebra.".into(),
             pickable: false,
             hint: None,
+            actions: Vec::new(),
         };
         for mode in ALL_FOUND_TOOLS_MODES {
             let req = round_two_after_search(
@@ -2917,6 +2927,7 @@ mod tests {
             body: "1. Call flashlight.".into(),
             pickable: false,
             hint: None,
+            actions: Vec::new(),
         };
         let mut cfg = test_config();
         cfg.skills = vec![flashlight_skill];
@@ -2976,6 +2987,7 @@ mod tests {
             body: "1. Call device_info or clock.".into(),
             pickable: false,
             hint: None,
+            actions: Vec::new(),
         };
         let mut cfg = test_config();
         cfg.skills = vec![zebra_skill];
@@ -3038,6 +3050,7 @@ mod tests {
             body: "1. Use clock or display_sound.".into(),
             pickable: false,
             hint: None,
+            actions: Vec::new(),
         };
         let mut cfg = test_config();
         cfg.skills = vec![skill];
@@ -3460,6 +3473,7 @@ mod tests {
             callable: Vec::new(),
             searched_tools: Vec::new(),
             call_only_callable: false,
+            final_answer_round: false,
             exchange: Vec::new(),
             turns: Vec::new(),
             reply: String::new(),
@@ -6310,6 +6324,7 @@ mod tests {
             body: "1. Call device_info.".into(),
             pickable: false,
             hint: None,
+            actions: Vec::new(),
         };
         let mut cfg = test_config();
         cfg.skills = vec![alarms_timers_skill(), zebra];
@@ -7145,6 +7160,7 @@ mod tests {
             body: "Use a tool.".into(),
             pickable: true,
             hint: Some("Try it".into()),
+            actions: Vec::new(),
         };
         let cfg = TurnConfig {
             specs: vec![big, small.clone()],
@@ -7253,5 +7269,217 @@ mod tests {
         let events = listener.events.lock().unwrap();
         assert_eq!(text_of(&events), "OK.");
         assert_eq!(events.last(), Some(&TurnEvent::Done));
+    }
+
+    #[test]
+    fn picked_skill_narrows_offered_action_enum_and_description() {
+        let _no_router = RouterModeGuard::set(super::loop_::RouterMode::Off);
+        let mut cfg = test_config();
+        cfg.skills = all_shipped_skills();
+        cfg.picked_skill = Some("plan_my_day".into());
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![Ok(vec!["Plan ready.".into()])]);
+        let host = FakeHost::new(vec![]);
+        brain.run_turn(
+            1,
+            "plan my day".into(),
+            vec![],
+            cfg,
+            &host,
+            &llm,
+            Arc::new(CollectListener::default()),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let reqs = llm.requests.lock().unwrap();
+        let cal = reqs[0]
+            .tools
+            .iter()
+            .find(|t| t.name == "calendar")
+            .expect("calendar offered");
+        let action = cal
+            .params
+            .iter()
+            .find(|p| p.name == "action")
+            .expect("action param");
+        assert_eq!(action.enum_values, vec!["read"]);
+        assert!(
+            cal.description.ends_with("Only: read."),
+            "desc: {}",
+            cal.description
+        );
+    }
+
+    #[test]
+    fn picked_skill_refuses_disallowed_action_and_continues_turn() {
+        let _no_router = RouterModeGuard::set(super::loop_::RouterMode::Off);
+        let mut cfg = test_config();
+        cfg.skills = all_shipped_skills();
+        cfg.picked_skill = Some("plan_my_day".into());
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc(
+                "calendar",
+                r#"{"action":"add","title":"Gym","start":"2026-12-15T18:00"}"#,
+            )]),
+            Ok(vec!["18:00 Gym".into()]),
+        ]);
+        let host = FakeHost::new(vec![]);
+        let listener = Arc::new(CollectListener::default());
+        brain.run_turn(
+            9,
+            "Plan my day. I have gym at 6".into(),
+            vec![],
+            cfg,
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+        assert!(
+            host.step_calls.lock().unwrap().is_empty(),
+            "host must never receive add_event"
+        );
+        let reqs = llm.requests.lock().unwrap();
+        assert_eq!(reqs.len(), 2);
+        assert_eq!(
+            reqs[1].user,
+            "Plan my day can only read with calendar here. Answer without it."
+        );
+        assert_eq!(reqs[1].user_tool.as_deref(), Some("calendar"));
+        let traces = host.traces.lock().unwrap();
+        assert!(
+            traces
+                .iter()
+                .any(|t| t.contains("turn=9 skill_refused=calendar.add")),
+            "traces: {traces:?}"
+        );
+        let events = listener.events.lock().unwrap();
+        assert_eq!(text_of(&events), "18:00 Gym");
+        assert_eq!(events.last(), Some(&TurnEvent::Done));
+    }
+
+    fn plan_my_day_loop_script(final_reply: String) -> Vec<Result<Vec<String>, LlmError>> {
+        vec![
+            Ok(vec![tc("get_time", r#"{}"#)]),
+            Ok(vec![tc("calendar", r#"{"action":"read","range":"today"}"#)]),
+            Ok(vec![tc("calendar", r#"{"action":"read","range":"week"}"#)]),
+            Ok(vec![tc("notes", r#"{"action":"list"}"#)]),
+            Ok(vec![tc("open_app", r#"{"app":"Gym"}"#)]),
+            Ok(vec![tc(
+                "calendar",
+                r#"{"action":"read","range":"tomorrow"}"#,
+            )]),
+            Ok(vec![tc("calendar", r#"{"action":"read","range":"week"}"#)]),
+            Ok(vec![final_reply]),
+        ]
+    }
+
+    #[test]
+    fn picked_skill_answers_without_tools_at_round_limit() {
+        let _no_router = RouterModeGuard::set(super::loop_::RouterMode::Off);
+        let mut cfg = test_config();
+        cfg.skills = all_shipped_skills();
+        cfg.picked_skill = Some("plan_my_day".into());
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(plan_my_day_loop_script("Here is your plan.".into()));
+        let host = FakeHost::new(vec![]);
+        let listener = Arc::new(CollectListener::default());
+        brain.run_turn(
+            1,
+            "Plan my day. I have gym at 6".into(),
+            vec![],
+            cfg,
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+        let reqs = llm.requests.lock().unwrap();
+        assert_eq!(reqs.len(), MAX_SKILL_ROUNDS + 2);
+        assert!(reqs[..reqs.len() - 1].iter().all(|r| !r.tools.is_empty()));
+        let last = reqs.last().unwrap();
+        assert!(last.tools.is_empty());
+        assert!(last.callable_tools.is_empty());
+        assert!(!last.call_only_callable);
+        assert!(!last.require_callable_tool);
+        assert_eq!(last.system, reqs[reqs.len() - 2].system);
+        let events = listener.events.lock().unwrap();
+        let text = text_of(&events);
+        assert_eq!(text, "Here is your plan.");
+        assert!(!text.contains(TOO_MANY_STEPS), "got: {text:?}");
+        assert_eq!(events.last(), Some(&TurnEvent::Done));
+        let traces = host.traces.lock().unwrap();
+        assert!(
+            traces.iter().any(|t| t == "turn=1 final_answer_round"),
+            "traces: {traces:?}"
+        );
+    }
+
+    #[test]
+    fn no_picked_skill_returns_too_many_steps_at_round_limit() {
+        let _no_router = RouterModeGuard::set(super::loop_::RouterMode::Off);
+        let mut cfg = test_config();
+        cfg.skills = all_shipped_skills();
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(plan_my_day_loop_script("Here is your plan.".into()));
+        let host = FakeHost::new(vec![]);
+        let listener = Arc::new(CollectListener::default());
+        brain.run_turn(
+            1,
+            "Plan my day. I have gym at 6".into(),
+            vec![],
+            cfg,
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+        let reqs = llm.requests.lock().unwrap();
+        assert_eq!(reqs.len(), MAX_TOOL_ROUNDS + 1);
+        assert!(reqs.iter().all(|r| !r.tools.is_empty()));
+        let events = listener.events.lock().unwrap();
+        assert_eq!(text_of(&events), TOO_MANY_STEPS);
+        assert_eq!(events.last(), Some(&TurnEvent::Done));
+        let traces = host.traces.lock().unwrap();
+        assert!(
+            traces.iter().all(|t| !t.contains("final_answer_round")),
+            "traces: {traces:?}"
+        );
+    }
+
+    #[test]
+    fn picked_skill_tool_call_in_final_answer_round_returns_too_many_steps() {
+        let _no_router = RouterModeGuard::set(super::loop_::RouterMode::Off);
+        let mut cfg = test_config();
+        cfg.skills = all_shipped_skills();
+        cfg.picked_skill = Some("plan_my_day".into());
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(plan_my_day_loop_script(tc("notes", r#"{"action":"list"}"#)));
+        let host = FakeHost::new(vec![]);
+        let listener = Arc::new(CollectListener::default());
+        brain.run_turn(
+            1,
+            "Plan my day. I have gym at 6".into(),
+            vec![],
+            cfg,
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+        let reqs = llm.requests.lock().unwrap();
+        assert_eq!(reqs.len(), MAX_SKILL_ROUNDS + 2);
+        let last = reqs.last().unwrap();
+        assert!(last.tools.is_empty());
+        assert!(last.callable_tools.is_empty());
+        assert!(!last.require_callable_tool);
+        let events = listener.events.lock().unwrap();
+        assert_eq!(text_of(&events), TOO_MANY_STEPS);
+        assert_eq!(events.last(), Some(&TurnEvent::Done));
+        let traces = host.traces.lock().unwrap();
+        assert!(
+            traces.iter().any(|t| t == "turn=1 final_answer_round"),
+            "traces: {traces:?}"
+        );
     }
 }

@@ -302,6 +302,7 @@ mod tests {
             body: "1. Go.".to_string(),
             pickable: false,
             hint: None,
+            actions: Vec::new(),
         }]
     }
 
@@ -520,6 +521,7 @@ mod tests {
             body: "1. Fix grammar.".to_string(),
             pickable: true,
             hint: Some("Paste text".to_string()),
+            actions: Vec::new(),
         };
         for mode in [
             FoundToolsMode::Shown,

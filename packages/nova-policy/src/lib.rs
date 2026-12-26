@@ -229,6 +229,28 @@ pub fn decide_task_rule_step(tool: &str) -> Decision {
     }
 }
 
+/// Decides whether a tool call's action is allowed by a picked skill's `actions` list.
+///
+/// Owner decision 2026-12-26: a picked skill that names actions of a tool (e.g. `calendar.read`)
+/// allows only those actions of it while the skill is on. If no entry of `allowed` starts with
+/// `"{tool}."`, the tool is not limited and returns `Run`.
+pub fn decide_skill_action(allowed: &[String], tool: &str, action: Option<&str>) -> Decision {
+    let prefix = format!("{tool}.");
+    if !allowed.iter().any(|entry| entry.starts_with(&prefix)) {
+        return Decision::Run;
+    }
+    match action {
+        Some(a)
+            if allowed
+                .iter()
+                .any(|entry| entry.strip_prefix(&prefix) == Some(a)) =>
+        {
+            Decision::Run
+        }
+        _ => Decision::Refuse,
+    }
+}
+
 /// Decides the tap on an "ask me first" rule notification's button (owner decision 2026-12-24): the tap
 /// allows exactly the action the rule saved, once; anything else is refused.
 pub fn decide_ask_me_tap(tool_key: &str, saved_action_key: &str) -> Decision {
@@ -916,6 +938,35 @@ mod tests {
         );
         assert_eq!(
             decide_ask_me_tap("read_calendar", "whatsapp.send"),
+            Decision::Refuse
+        );
+    }
+
+    #[test]
+    fn skill_action_allows_only_listed_actions_of_limited_tools() {
+        let allowed = vec!["calendar.read".to_string(), "notes.list".to_string()];
+        // Unlimited tool runs regardless of action.
+        assert_eq!(
+            decide_skill_action(&allowed, "get_time", None),
+            Decision::Run
+        );
+        assert_eq!(
+            decide_skill_action(&allowed, "clock", Some("alarm")),
+            Decision::Run
+        );
+        // Allowed action runs.
+        assert_eq!(
+            decide_skill_action(&allowed, "calendar", Some("read")),
+            Decision::Run
+        );
+        // Other action refused.
+        assert_eq!(
+            decide_skill_action(&allowed, "calendar", Some("add")),
+            Decision::Refuse
+        );
+        // Missing action refused.
+        assert_eq!(
+            decide_skill_action(&allowed, "calendar", None),
             Decision::Refuse
         );
     }

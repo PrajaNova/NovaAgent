@@ -36,15 +36,33 @@ pub fn parse_skill(id: &str, text: &str, known_tools: &HashSet<String>) -> Optio
         return None;
     }
 
-    let tools = front
+    let mut tools: Vec<String> = Vec::new();
+    let mut actions: Vec<String> = Vec::new();
+    for entry in front
         .get("tools")
         .copied()
         .unwrap_or("")
         .split(',')
         .map(str::trim)
-        .filter(|t| is_known_tool(t, known_tools))
-        .map(str::to_string)
-        .collect();
+        .filter(|t| !t.is_empty())
+    {
+        let (tool, action) = match entry.split_once('.') {
+            Some((t, a)) => (t.trim(), Some(a.trim()).filter(|a| !a.is_empty())),
+            None => (entry, None),
+        };
+        if !is_known_tool(tool, known_tools) {
+            continue;
+        }
+        if !tools.iter().any(|t| t == tool) {
+            tools.push(tool.to_string());
+        }
+        if let Some(a) = action {
+            let key = format!("{tool}.{a}");
+            if !actions.iter().any(|x| x == &key) {
+                actions.push(key);
+            }
+        }
+    }
 
     let name = front
         .get("name")
@@ -68,6 +86,7 @@ pub fn parse_skill(id: &str, text: &str, known_tools: &HashSet<String>) -> Optio
         body,
         pickable,
         hint,
+        actions,
     })
 }
 
@@ -242,12 +261,30 @@ mod tests {
                 .filter(|s| !s.is_empty())
                 .map(str::to_string)
                 .collect();
-            assert_eq!(declared, skill.tools, "{id}: unknown tool names");
+            let mut declared_tools = Vec::new();
+            let mut declared_actions = Vec::new();
+            for entry in &declared {
+                let (tool, action) = match entry.split_once('.') {
+                    Some((t, a)) => (t.trim(), Some(a.trim()).filter(|a| !a.is_empty())),
+                    None => (entry.as_str(), None),
+                };
+                if !declared_tools.iter().any(|t| t == tool) {
+                    declared_tools.push(tool.to_string());
+                }
+                if let Some(a) = action {
+                    let key = format!("{tool}.{a}");
+                    if !declared_actions.iter().any(|x| x == &key) {
+                        declared_actions.push(key);
+                    }
+                }
+            }
+            assert_eq!(declared_tools, skill.tools, "{id}: unknown tool names");
+            assert_eq!(declared_actions, skill.actions, "{id}: action mismatch");
             let model: HashSet<String> = crate::tool_specs::model_specs()
                 .into_iter()
                 .map(|s| s.name)
                 .collect();
-            for t in &declared {
+            for t in &declared_tools {
                 assert!(model.contains(t), "{id}: {t} is not a tool the model sees");
             }
         }
@@ -338,5 +375,44 @@ mod tests {
         .unwrap();
         let out = index(&[found_skill, pickable_skill]);
         assert_eq!(out, "- find_my_file: Find a file.");
+    }
+
+    #[test]
+    fn parses_tool_actions_and_dedups_tools() {
+        let names: HashSet<String> = all_specs().into_iter().map(|s| s.name).collect();
+        let s = parse_skill(
+            "plan_my_day",
+            &md(
+                "Plan.",
+                "calendar.read, notes.list, get_time, clock.reminder",
+                "1. Plan.",
+            ),
+            &names,
+        )
+        .expect("valid skill");
+        assert_eq!(s.tools, vec!["calendar", "notes", "get_time", "clock"]);
+        assert_eq!(
+            s.actions,
+            vec!["calendar.read", "notes.list", "clock.reminder"]
+        );
+
+        let dup = parse_skill("x", &md("D.", "calendar, calendar.read", "1. Do."), &names)
+            .expect("valid skill");
+        assert_eq!(dup.tools, vec!["calendar"]);
+        assert_eq!(dup.actions, vec!["calendar.read"]);
+    }
+
+    #[test]
+    fn shipped_plan_my_day_limits_actions() {
+        let skills = load_shipped_skills();
+        let plan = skills
+            .iter()
+            .find(|s| s.id == "plan_my_day")
+            .expect("plan_my_day skill");
+        assert_eq!(plan.tools, vec!["calendar", "notes", "get_time", "clock"]);
+        assert_eq!(
+            plan.actions,
+            vec!["calendar.read", "notes.list", "clock.reminder"]
+        );
     }
 }

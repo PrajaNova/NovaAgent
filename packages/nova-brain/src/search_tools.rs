@@ -992,6 +992,7 @@ mod tests {
             body: "1. Do zebra.".into(),
             pickable: false,
             hint: None,
+            actions: Vec::new(),
         });
         for mode in [
             crate::turn::tools::FoundToolsMode::Shown,
@@ -1295,6 +1296,7 @@ mod tests {
             body: "1. Do widget.".into(),
             pickable: false,
             hint: None,
+            actions: Vec::new(),
         }];
         // Skill scores higher (matches id + name + description), tool only matches description.
         let res = search("widget guide", &specs, &skills, &[]);
@@ -1858,6 +1860,7 @@ mod tests {
             body: "1. Use whatsapp.".into(),
             pickable: false,
             hint: None,
+            actions: Vec::new(),
         });
         let res = search("WhatsApp send message", &specs, &with_skill, &[]);
         let tools: Vec<&str> = res

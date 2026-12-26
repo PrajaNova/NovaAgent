@@ -49,7 +49,11 @@ fn fake_result(tool: &str, args: &HashMap<String, String>) -> String {
     let action = args.get("action").map(String::as_str).unwrap_or("");
     match (tool, action) {
         ("list_notes", _) => "#2 buy milk and eggs\n#3 call the bank before 5 pm\n#4 finish slides for Monday".into(),
-        ("read_calendar", _) => "Today: 10:00–11:00 Standup; 15:00–16:00 Dentist (Dr Mehta)".into(),
+        ("read_calendar", _) => match args.get("range").map(String::as_str) {
+            Some("tomorrow") => "Tomorrow: 09:30–10:00 Team review".into(),
+            Some("week") => "Sat 26 Dec: 10:00–11:00 Standup; 15:00–16:00 Dentist (Dr Mehta)\nSun 27 Dec: 09:30–10:00 Team review".into(),
+            _ => "Today: 10:00–11:00 Standup; 15:00–16:00 Dentist (Dr Mehta)".into(),
+        },
         ("notifications", "summary" | "read" | "summarize" | "") | ("whatsapp", "read" | "summarize") => {
             "WhatsApp: Rahul: are you coming tonight? Party starts at 8\nGmail: Bank: your statement is ready".into()
         }
@@ -467,11 +471,7 @@ fn skill_eval() {
                 eprint!("{line}");
                 out.push_str(&line);
                 if !pass {
-                    for t in r
-                        .traces
-                        .iter()
-                        .filter(|t| t.contains("picked_skill") || t.contains("tools="))
-                    {
+                    for t in &r.traces {
                         out.push_str(&format!(
                             "    {}\n",
                             t.chars().take(300).collect::<String>()

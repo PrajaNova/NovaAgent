@@ -28,13 +28,15 @@ use super::recall::{
 use super::taint::{is_history_tainted, sanitize_markup};
 use super::tools::{
     add_offered_tools, fallback_tools, fits_with, found_tools_callable_only, handle_tool_call,
-    join_tool_names, parse_and_trace_call, result_limit, with_front_app_hint, with_skill_tools,
+    join_tool_names, narrow_spec_for_skill, parse_and_trace_call, result_limit,
+    with_front_app_hint, with_skill_tools,
 };
 use super::{
     found_tool_retry_hint, refusal_retry_hint, GenOutput, Known, TurnBrain, TurnConfig, TurnCtx,
     TurnState, COULDNT, CUT_SHORT, DOWNLOAD_MESSAGE, GENERATION_FAILED, HISTORY_TURNS, LOADING,
     LOAD_FAILED, MAX_FACTS_CHARS, NOT_MODEL_OUTPUT, NO_ANSWER, OUT_OF_MEMORY, QWEN_MODEL_ID,
     SMALL_CONTEXT, TOOL_CALL_MAX_TEMPERATURE, TOOL_PARSE_REPAIR_HINT, TOO_LONG, TOO_LONG_CHAT,
+    TOO_MANY_STEPS,
 };
 
 impl TurnBrain {
@@ -199,7 +201,7 @@ impl TurnBrain {
                         continue;
                     }
                     let mut candidate = tools.clone();
-                    candidate.push(spec);
+                    candidate.push(narrow_spec_for_skill(spec, &active_skills));
                     if fits_with(
                         &now,
                         &candidate,
@@ -251,6 +253,7 @@ impl TurnBrain {
             callable: Vec::new(),
             searched_tools: Vec::new(),
             call_only_callable: false,
+            final_answer_round: false,
             exchange: Vec::new(),
             turns: Vec::new(),
             reply: String::new(),
@@ -527,7 +530,7 @@ fn apply_router(ctx: &TurnCtx<'_>, state: &mut TurnState) -> bool {
                     continue;
                 };
                 let mut candidate = state.offered.clone();
-                candidate.push(spec.clone());
+                candidate.push(narrow_spec_for_skill(spec.clone(), &state.active_skills));
                 if fits_with(
                     ctx.now,
                     &candidate,
@@ -626,11 +629,17 @@ pub(super) fn build_request(
         ctx.opts.temperature
     };
     let mode = super::tools::found_tools_call_mode();
-    let call_only_callable = mode != super::tools::FoundToolsMode::Shown
+    let call_only_callable = !state.final_answer_round
+        && mode != super::tools::FoundToolsMode::Shown
         && state.call_only_callable
         && !state.callable.is_empty();
     let require_callable_tool =
         call_only_callable && mode == super::tools::FoundToolsMode::CallableRequired;
+    let (tools, callable_tools) = if state.final_answer_round {
+        (Vec::new(), Vec::new())
+    } else {
+        (state.offered.clone(), state.callable.clone())
+    };
     let user_msg = ctx.input.to_string();
     if state.exchange.is_empty() {
         LlmRequest {
@@ -640,8 +649,8 @@ pub(super) fn build_request(
             max_tokens: ctx.config.max_tokens,
             stop: Vec::new(),
             temperature,
-            tools: state.offered.clone(),
-            callable_tools: state.callable.clone(),
+            tools,
+            callable_tools,
             call_only_callable,
             require_callable_tool,
             keep_prompt: true,
@@ -666,8 +675,8 @@ pub(super) fn build_request(
             max_tokens: ctx.config.max_tokens,
             stop: Vec::new(),
             temperature,
-            tools: state.offered.clone(),
-            callable_tools: state.callable.clone(),
+            tools,
+            callable_tools,
             call_only_callable,
             require_callable_tool,
             keep_prompt: false,
@@ -731,7 +740,8 @@ fn wants_tool_reply(ctx: &TurnCtx<'_>) -> bool {
 }
 
 fn can_retry_reply(ctx: &TurnCtx<'_>, state: &TurnState) -> bool {
-    !state.retried_refusal
+    !state.final_answer_round
+        && !state.retried_refusal
         && !state.repair_retry
         && if !state.ran_tool {
             state.offered.iter().any(|t| t.name == "search_tools") && wants_tool_reply(ctx)
@@ -856,6 +866,14 @@ fn finish_no_call(
     malformed_call: bool,
 ) -> bool {
     if ctx.cancel.load(Ordering::Acquire) {
+        return false;
+    }
+    if state.final_answer_round && !shown {
+        held.clear();
+        if !state.emitted {
+            state.say(ctx, TOO_MANY_STEPS);
+        }
+        state.final_event = Some(TurnEvent::Done);
         return false;
     }
     // A read result is already on screen and the model chose not to act: that is the answer.

@@ -168,6 +168,17 @@ Text sketch (phone):
 10. **English only**, as everywhere else.
 11. **Limits:** body ≤ 1,200 characters; tools only from the existing tool
     list; unknown tool names are dropped by the loader, as now.
+12. **Action limits:** a picked skill may list single actions such as
+    `calendar.read` in its `tools:` line. The loader keeps the plain tool name
+    in `tools` (once, in first-seen order) and stores the `tool.action` entries
+    in `actions`. While the skill is on, every offered copy of a limited tool
+    (at turn start, from `search_tools`, from the router, or from `skill_read`)
+    narrows its `action` enum to the allowed actions and appends
+    ` Only: <a>, <b>.` to its description. If the model still calls a different
+    action of that tool, `nova-policy` refuses it before `check_permission` or
+    host mapping, shows no confirm card, returns an error message telling the
+    model what actions are allowed, logs `skill_refused=<tool>.<action>`, and
+    keeps the turn going so the model can finish its reply.
 
 ## 6. The 8 skill files
 
@@ -178,14 +189,14 @@ Each block is the whole `SKILL.md`.
 ---
 name: Plan my day
 description: A time-ordered plan from now to the evening, from your calendar and notes.
-tools: calendar, notes, get_time, clock
+tools: calendar.read, notes.list, get_time, clock.reminder
 pickable: true
 hint: Anything fixed today? Gym at 6…
 ---
 1. Call get_time for the current time.
 2. Call calendar with action read and range today.
 3. Call notes with action list. Pick the notes that are tasks for today.
-4. Things the user named (like "gym at 6") are fixed events for the plan. Do not save, add or set them anywhere: just put them in the list.
+4. Things the user named (like "gym at 6") are fixed events for the plan. A bare hour means its next time today: "6" at 11:00 is 18:00. Do not save, add or set them anywhere: just put them in the list.
 5. Make a plan from now until the evening. Fixed events stay at their times. Put tasks in the free gaps, the most important first. Leave a short break between long blocks.
 6. Reply as a list, one line each: "10:00–11:00 Team call". Times before now are left out.
 7. If the calendar or notes found nothing, say so in one sentence.
