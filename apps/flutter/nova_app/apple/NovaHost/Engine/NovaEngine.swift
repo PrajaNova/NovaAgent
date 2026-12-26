@@ -99,6 +99,22 @@ final class NovaEngine {
         self.chat = ChatController(engine: self)
         self.rules = RulesScheduler(engine: self)
         self.rules.armAll()
+
+        let brain = self.brain
+        let cachePath = dir.appendingPathComponent("embed_cache.db").path
+        let specs = self.chat.specs
+        let skills = self.chat.skills
+        DispatchQueue.global(qos: .utility).async {
+            guard let url = Bundle.main.resourceURL?
+                .appendingPathComponent("embed", isDirectory: true)
+                .appendingPathComponent("bge-small-en-v1.5-q8_0.gguf"),
+                FileManager.default.fileExists(atPath: url.path)
+            else {
+                NSLog("NovaEmbed: embedding model not found in app bundle")
+                return
+            }
+            brain.setEmbedderModel(path: url.path, cachePath: cachePath, specs: specs, skills: skills)
+        }
     }
 
     func dataChanged(_ kind: MacDataKind) {

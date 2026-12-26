@@ -72,6 +72,7 @@ import kotlinx.coroutines.flow.toList
 import com.prajanova.agent.core.MemoryGate
 import com.prajanova.agent.core.HfCatalogRepository
 import com.prajanova.agent.core.ModelSlot
+import com.prajanova.agent.core.toFfi
 import com.prajanova.agent.core.toFfiOptions
 import java.io.File
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -163,6 +164,9 @@ object AppGraph {
         )
     }
 
+    /** Separate from [modelSlot] so startup can load the embedder without creating the LLM slot. */
+    private val chatRustBrain: uniffi.nova_ffi.TurnBrain by lazy { uniffi.nova_ffi.TurnBrain() }
+
     /** The only brain: local parser → the active phone-brain model (or hosted model when active). */
     val phoneBrain: PhoneBrain by lazy {
         PhoneBrain(
@@ -183,6 +187,7 @@ object AppGraph {
             traces = traces,
             isLocked = { isKeyguardLocked(appContext) },
             allowListKeys = { alwaysAllow.keys() },
+            rustBrain = chatRustBrain,
         )
     }
 
@@ -778,5 +783,30 @@ object AppGraph {
                 }
             },
         )
+        startEmbedder(app)
+    }
+
+    private fun startEmbedder(app: Application) {
+        agentScope.launch(Dispatchers.IO) {
+            try {
+                val model = com.prajanova.agent.core.copyAssetIfChanged(
+                    app.assets,
+                    com.prajanova.agent.core.EMBED_ASSET,
+                    File(File(app.filesDir, "embed"), com.prajanova.agent.core.EMBED_FILE),
+                )
+                val cache = app.getDatabasePath(com.prajanova.agent.core.EMBED_CACHE_FILE)
+                cache.parentFile?.mkdirs()
+                chatRustBrain.setEmbedderModel(
+                    path = model.absolutePath,
+                    cachePath = cache.absolutePath,
+                    specs = toolRegistry.specs.map { it.toFfi() },
+                    skills = skills.skills.map { it.toFfi() },
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Log.w("NovaEmbed", "Embedding search unavailable", e)
+            }
+        }
     }
 }

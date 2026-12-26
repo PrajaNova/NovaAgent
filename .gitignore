@@ -37,3 +37,6 @@ apps/flutter/nova_app/android/app/src/main/jniLibs/**/*.so
 /tools/lora/out/
 /tools/lora/venv/
 /tools/lora/data/
+
+# Bundled embedding model (scripts/fetch-embed-model.sh)
+models/

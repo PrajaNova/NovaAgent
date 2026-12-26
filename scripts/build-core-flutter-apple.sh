@@ -119,6 +119,14 @@ if [[ -n "${TARGET_BUILD_DIR:-}" && -n "${UNLOCALIZED_RESOURCES_FOLDER_PATH:-}" 
     rsync -a --delete "$ROOT_DIR/packages/skills/" "$dest/"
 fi
 
+# In Xcode: put the embedding model into the app bundle (NovaEngine reads Resources/embed).
+if [[ -n "${TARGET_BUILD_DIR:-}" && -n "${UNLOCALIZED_RESOURCES_FOLDER_PATH:-}" ]]; then
+    "$ROOT_DIR/scripts/fetch-embed-model.sh"
+    embed_dest="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/embed"
+    mkdir -p "$embed_dest"
+    copy_if_changed "$ROOT_DIR/models/embed/bge-small-en-v1.5-q8_0.gguf" "$embed_dest/bge-small-en-v1.5-q8_0.gguf"
+fi
+
 # In Xcode: embed and sign sherpa-onnx into the app bundle's Frameworks folder.
 if [[ -n "${TARGET_BUILD_DIR:-}" && -n "${FRAMEWORKS_FOLDER_PATH:-}" ]]; then
     fw_dest="$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH"
