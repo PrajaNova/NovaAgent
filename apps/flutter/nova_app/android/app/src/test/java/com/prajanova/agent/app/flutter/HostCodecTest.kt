@@ -41,6 +41,8 @@ class HostCodecTest {
         val m = HostCodec.chatState(s)
         assertEquals("c1", m["chatId"])
         assertEquals("phone", m["chatBrain"])
+        assertTrue(m.containsKey("skill"))
+        assertNull(m["skill"])
         assertEquals(3L, m["actionableTurnId"])
         assertEquals(true, m["phoneBrainNudge"])
         assertEquals("hi", m["query"])
@@ -108,10 +110,12 @@ class HostCodecTest {
             media = listOf(ChatMedia.File(FileCardModel("a.png", "1 KB", "image/png", "/sdcard/a.png"))),
             failed = AgentCard.Stream.Failure("Out of memory", retryable = false, action = TurnAction.USE_DEFAULT_MODEL),
             stats = ReplyStats(2u, 100u, 40u, 20u, 300uL, 900uL),
+            skillId = "rewrite",
         )
         val steps = listOf(StepUi("Reading", "done"), StepUi("Finding Mom", "running"), StepUi("1 more action", "todo"))
         val m = HostCodec.card(9L, stream, steps)
         assertEquals("stream", m["type"])
+        assertEquals("rewrite", m["skillId"])
         assertEquals(1L, m["queuedTools"])
         assertEquals(true, m["tainted"])
         assertEquals(900L, m["toolCardShownAtMs"])
@@ -201,8 +205,13 @@ class HostCodecTest {
         val stream = AgentCard.Stream(input = "hi", text = "Hello", running = false, stats = ReplyStats(1u, 10u, 0u, 5u, 1uL, 2uL))
         assertTrue(HostCodec.card(1L, stream)["stats"] is Map<*, *>)
         assertNull(HostCodec.card(1L, stream, showStats = false)["stats"])
-        val s = HomeUiState(thread = listOf(ThreadItem.AgentItem(1L, stream)))
-        val item = (HostCodec.chatState(s, showStats = false)["items"] as List<*>).single() as Map<*, *>
+        val s = HomeUiState(
+            chatSkill = com.prajanova.agent.core.Skill("rewrite", "Rewrite", "Fix text.", emptyList(), "1. Fix.", pickable = true, hint = "Paste text"),
+            thread = listOf(ThreadItem.AgentItem(1L, stream)),
+        )
+        val encoded = HostCodec.chatState(s, showStats = false)
+        assertEquals(mapOf("id" to "rewrite", "name" to "Rewrite", "hint" to "Paste text"), encoded["skill"])
+        val item = (encoded["items"] as List<*>).single() as Map<*, *>
         assertNull((item["card"] as Map<*, *>)["stats"])
     }
 

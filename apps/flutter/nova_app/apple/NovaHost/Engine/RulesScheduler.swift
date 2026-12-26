@@ -270,7 +270,8 @@ final class RulesScheduler {
             skills: engine.chat.skills,
             learns: false,
             frontApp: nil,
-            allowList: []
+            allowList: [],
+            pickedSkill: nil
         )
         let brainRef = engine.brain
         let slotRef = engine.modelSlot

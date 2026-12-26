@@ -162,6 +162,8 @@ pub struct TurnConfig {
     /// Saved ✓✓ "always allow" keys (`nova_policy::allow_key`); they skip the confirm card only in an
     /// untainted turn.
     pub allow_list: Vec<String>,
+    /// Picked skill id chosen by the user for this chat (typed chat turns only).
+    pub picked_skill: Option<String>,
 }
 
 impl Default for TurnConfig {
@@ -176,6 +178,7 @@ impl Default for TurnConfig {
             source: TurnSource::Brain,
             front_app: None,
             allow_list: Vec::new(),
+            picked_skill: None,
         }
     }
 }
@@ -220,6 +223,8 @@ pub(super) struct TurnState {
     pub(super) callable: Vec<ToolSpec>,
     pub(super) searched_tools: Vec<String>,
     pub(super) call_only_callable: bool,
+    pub(super) final_answer_round: bool,
+    pub(super) declined_tools: Vec<(String, String)>,
     pub(super) exchange: Vec<LlmTurn>,
     pub(super) turns: Vec<LlmTurn>,
     pub(super) reply: String,
@@ -1233,6 +1238,9 @@ mod tests {
             description: "Read or add events.".into(),
             tools: vec!["calendar".into()],
             body: "1. Call calendar with action read.".into(),
+            pickable: false,
+            hint: None,
+            actions: Vec::new(),
         };
         let mut config = test_config();
         config.skills = vec![skill];
@@ -1290,6 +1298,9 @@ mod tests {
             description: "Find a zebra.".into(),
             tools: vec!["files".into()],
             body: "1. Find it.".into(),
+            pickable: false,
+            hint: None,
+            actions: Vec::new(),
         };
         let mut config = test_config();
         config.skills = vec![s1];
@@ -2049,6 +2060,9 @@ mod tests {
             description: "Save a note".into(),
             tools: vec!["note".into()],
             body: "Use note.".into(),
+            pickable: false,
+            hint: None,
+            actions: Vec::new(),
         }];
 
         brain.run_turn(
@@ -2077,6 +2091,9 @@ mod tests {
             description: "Read and send WhatsApp messages".into(),
             tools: vec!["whatsapp".into()],
             body: "Use whatsapp.".into(),
+            pickable: false,
+            hint: None,
+            actions: Vec::new(),
         }
     }
 
@@ -2224,6 +2241,9 @@ mod tests {
             description: "Demo skill.".into(),
             tools: vec!["big_tool".into(), "small_tool".into()],
             body: "Use a tool.".into(),
+            pickable: false,
+            hint: None,
+            actions: Vec::new(),
         };
         let cfg = TurnConfig {
             specs: vec![big, small.clone()],
@@ -2245,6 +2265,7 @@ mod tests {
                 std::slice::from_ref(&small),
                 &cfg.skills,
                 &active,
+                None,
                 &known.facts,
                 &known.summary,
                 matches!(cfg.source, TurnSource::Voice | TurnSource::Bubble),
@@ -2276,6 +2297,9 @@ mod tests {
             description: "Set an alarm, start a countdown timer, or set a reminder.".into(),
             tools: vec!["clock".into()],
             body: "Call clock with action timer for a countdown.".into(),
+            pickable: false,
+            hint: None,
+            actions: Vec::new(),
         }
     }
 
@@ -2310,7 +2334,7 @@ mod tests {
         let listener = Arc::new(CollectListener::default());
         let mut cfg = test_config();
         cfg.skills = all_shipped_skills();
-        assert_eq!(cfg.skills.len(), 21);
+        assert_eq!(cfg.skills.len(), 29);
 
         brain.run_turn(
             1,
@@ -2655,6 +2679,9 @@ mod tests {
             description: "Handle zebra tasks.".into(),
             tools: vec!["clock".into()],
             body: "1. Do alpha.".into(),
+            pickable: false,
+            hint: None,
+            actions: Vec::new(),
         };
         let s2 = Skill {
             id: "beta_guide".into(),
@@ -2662,6 +2689,9 @@ mod tests {
             description: "Handle zebra labels.".into(),
             tools: vec!["clock".into()],
             body: "1. Do beta.".into(),
+            pickable: false,
+            hint: None,
+            actions: Vec::new(),
         };
         let mut cfg = test_config();
         cfg.skills = vec![s1, s2];
@@ -2802,6 +2832,9 @@ mod tests {
             description: "Handle zebra steps.".into(),
             tools: vec!["clock".into()],
             body: "1. Do zebra.".into(),
+            pickable: false,
+            hint: None,
+            actions: Vec::new(),
         };
         for mode in ALL_FOUND_TOOLS_MODES {
             let req = round_two_after_search(
@@ -2893,6 +2926,9 @@ mod tests {
             description: "Flashlight, torch, lamp helper.".into(),
             tools: vec!["flashlight".into(), "clock".into(), "notes".into()],
             body: "1. Call flashlight.".into(),
+            pickable: false,
+            hint: None,
+            actions: Vec::new(),
         };
         let mut cfg = test_config();
         cfg.skills = vec![flashlight_skill];
@@ -2950,6 +2986,9 @@ mod tests {
             description: "Zebra steps.".into(),
             tools: vec!["device_info".into(), "clock".into(), "notes".into()],
             body: "1. Call device_info or clock.".into(),
+            pickable: false,
+            hint: None,
+            actions: Vec::new(),
         };
         let mut cfg = test_config();
         cfg.skills = vec![zebra_skill];
@@ -3010,6 +3049,9 @@ mod tests {
             description: "Handle volume steps.".into(),
             tools: vec!["clock".into(), "display_sound".into()],
             body: "1. Use clock or display_sound.".into(),
+            pickable: false,
+            hint: None,
+            actions: Vec::new(),
         };
         let mut cfg = test_config();
         cfg.skills = vec![skill];
@@ -3363,6 +3405,7 @@ mod tests {
                 &with_small,
                 &cfg.skills,
                 &[],
+                None,
                 &known.facts,
                 &known.summary,
                 false,
@@ -3431,6 +3474,8 @@ mod tests {
             callable: Vec::new(),
             searched_tools: Vec::new(),
             call_only_callable: false,
+            final_answer_round: false,
+            declined_tools: Vec::new(),
             exchange: Vec::new(),
             turns: Vec::new(),
             reply: String::new(),
@@ -6279,6 +6324,9 @@ mod tests {
             description: "Zebra steps.".into(),
             tools: vec!["device_info".into(), "clock".into()],
             body: "1. Call device_info.".into(),
+            pickable: false,
+            hint: None,
+            actions: Vec::new(),
         };
         let mut cfg = test_config();
         cfg.skills = vec![alarms_timers_skill(), zebra];
@@ -6871,5 +6919,741 @@ mod tests {
         assert!(past.iter().any(|t| t.text.contains("\"flashlight\"")));
         assert_eq!(reqs2[0].history[4].text, "turn off the torch");
         assert_eq!(reqs2[0].user_tool.as_deref(), Some("search_tools"));
+    }
+
+    #[test]
+    fn skill_read_refuses_pickable() {
+        let mut cfg = test_config();
+        cfg.skills = all_shipped_skills();
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc("skill_read", r#"{"id":"rewrite"}"#)]),
+            Ok(vec!["Done.".into()]),
+        ]);
+        let host = FakeHost::new(vec![ToolResult {
+            text: "1. Should not activate.".into(),
+            is_error: false,
+            ..Default::default()
+        }]);
+        brain.run_turn(
+            1,
+            "rewrite".into(),
+            vec![],
+            cfg,
+            &host,
+            &llm,
+            Arc::new(CollectListener::default()),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let reqs = llm.requests.lock().unwrap();
+        assert_eq!(reqs.len(), 2);
+        assert!(
+            reqs[1].user.starts_with("No skill 'rewrite'."),
+            "got: {}",
+            reqs[1].user
+        );
+        assert!(
+            !reqs[1].user.contains("Should not activate."),
+            "got: {}",
+            reqs[1].user
+        );
+        assert!(host.step_calls.lock().unwrap().is_empty());
+        let sys = reqs[1].system.as_deref().unwrap_or("");
+        assert!(!sys.contains("Follow these steps"), "{sys}");
+        assert!(!sys.contains("Skill in use:"), "{sys}");
+    }
+
+    #[test]
+    fn picked_skill_in_round_one_prompt() {
+        let _no_router = RouterModeGuard::set(super::loop_::RouterMode::Off);
+        let mut cfg = test_config();
+        cfg.skills = all_shipped_skills();
+        cfg.picked_skill = Some("plan_a_trip".into());
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![Ok(vec!["Plan ready.".into()])]);
+        let host = FakeHost::new(vec![]);
+        brain.run_turn(
+            7,
+            "plan my day".into(),
+            vec![],
+            cfg,
+            &host,
+            &llm,
+            Arc::new(CollectListener::default()),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let reqs = llm.requests.lock().unwrap();
+        assert_eq!(reqs.len(), 1);
+        let sys = reqs[0].system.as_deref().unwrap_or("");
+        assert!(sys.contains("Skill in use: Plan a trip"), "{sys}");
+        assert!(sys.contains("1. Use what you remember"), "{sys}");
+        assert!(!sys.contains("Follow these steps"), "{sys}");
+        let names: Vec<&str> = reqs[0].tools.iter().map(|t| t.name.as_str()).collect();
+        for tool in ["web", "notes", "clock", "search_tools"] {
+            assert!(names.contains(&tool), "missing {tool}: {names:?}");
+        }
+        let traces = host.traces.lock().unwrap();
+        assert!(
+            traces
+                .iter()
+                .any(|t| t.contains("picked_skill=plan_a_trip")),
+            "traces: {traces:?}"
+        );
+    }
+
+    #[test]
+    fn picked_skill_without_tools_keeps_search() {
+        let _no_router = RouterModeGuard::set(super::loop_::RouterMode::Off);
+        let mut cfg = test_config();
+        cfg.skills = all_shipped_skills();
+        cfg.picked_skill = Some("rewrite".into());
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![Ok(vec!["Fixed text.".into()])]);
+        let host = FakeHost::new(vec![]);
+        brain.run_turn(
+            1,
+            "me goes".into(),
+            vec![],
+            cfg,
+            &host,
+            &llm,
+            Arc::new(CollectListener::default()),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let reqs = llm.requests.lock().unwrap();
+        let sys = reqs[0].system.as_deref().unwrap_or("");
+        assert!(sys.contains("Skill in use: Rewrite"), "{sys}");
+        let names: Vec<&str> = reqs[0].tools.iter().map(|t| t.name.as_str()).collect();
+        assert!(names.contains(&"search_tools"), "names: {names:?}");
+    }
+
+    #[test]
+    fn unknown_picked_skill_is_ignored() {
+        let _no_router = RouterModeGuard::set(super::loop_::RouterMode::Off);
+        let prompt_for = |picked: Option<&str>| {
+            let mut cfg = test_config();
+            cfg.skills = all_shipped_skills();
+            cfg.picked_skill = picked.map(str::to_string);
+            let brain = TurnBrain::new();
+            let llm = ScriptedLlm::new(vec![Ok(vec!["Hi.".into()])]);
+            let host = FakeHost::new(vec![]);
+            brain.run_turn(
+                1,
+                "hello".into(),
+                vec![],
+                cfg,
+                &host,
+                &llm,
+                Arc::new(CollectListener::default()),
+                Arc::new(AtomicBool::new(false)),
+            );
+            let reqs = llm.requests.lock().unwrap();
+            let traces = host.traces.lock().unwrap().clone();
+            (
+                reqs[0].system.clone().unwrap_or_default(),
+                reqs[0].tools.clone(),
+                traces,
+            )
+        };
+        let (base_sys, base_tools, _) = prompt_for(None);
+        let (gone_sys, gone_tools, gone_traces) = prompt_for(Some("gone"));
+        assert_eq!(gone_sys, base_sys);
+        assert_eq!(gone_tools, base_tools);
+        assert!(
+            gone_traces
+                .iter()
+                .any(|t| t.contains("picked_skill_unknown=gone")),
+            "traces: {gone_traces:?}"
+        );
+    }
+
+    #[test]
+    fn found_skill_id_cannot_be_picked() {
+        let _no_router = RouterModeGuard::set(super::loop_::RouterMode::Off);
+        let prompt_for = |picked: Option<&str>| {
+            let mut cfg = test_config();
+            cfg.skills = all_shipped_skills();
+            cfg.picked_skill = picked.map(str::to_string);
+            let brain = TurnBrain::new();
+            let llm = ScriptedLlm::new(vec![Ok(vec!["Hi.".into()])]);
+            let host = FakeHost::new(vec![]);
+            brain.run_turn(
+                1,
+                "hello".into(),
+                vec![],
+                cfg,
+                &host,
+                &llm,
+                Arc::new(CollectListener::default()),
+                Arc::new(AtomicBool::new(false)),
+            );
+            let reqs = llm.requests.lock().unwrap();
+            (
+                reqs[0].system.clone().unwrap_or_default(),
+                reqs[0].tools.clone(),
+            )
+        };
+        let (base_sys, base_tools) = prompt_for(None);
+        let (found_sys, found_tools) = prompt_for(Some("alarms_timers"));
+        assert_eq!(found_sys, base_sys);
+        assert_eq!(found_tools, base_tools);
+    }
+
+    #[test]
+    fn picked_skill_does_not_skip_confirm() {
+        let _no_router = RouterModeGuard::set(super::loop_::RouterMode::Off);
+        let mut cfg = test_config();
+        cfg.skills = all_shipped_skills();
+        cfg.picked_skill = Some("draft_reply".into());
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc(
+                "whatsapp",
+                r#"{"action":"send","contact":"Rahul","text":"On my way"}"#,
+            )]),
+            Ok(vec!["Sent.".into()]),
+        ]);
+        let host = FakeHost::new(vec![ToolResult {
+            text: "Sent to Rahul.".into(),
+            is_error: false,
+            ..Default::default()
+        }]);
+        brain.run_turn(
+            1,
+            "send On my way to Rahul on WhatsApp".into(),
+            vec![],
+            cfg,
+            &host,
+            &llm,
+            Arc::new(CollectListener::default()),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let steps = host.step_calls.lock().unwrap();
+        assert_eq!(steps.len(), 1);
+        assert_eq!(steps[0].0.tool, "whatsapp");
+        assert!(steps[0].1, "picked skill must not skip confirm card");
+    }
+
+    #[test]
+    fn picked_skill_tight_window_still_runs() {
+        let _no_router = RouterModeGuard::set(super::loop_::RouterMode::Off);
+        let big = ToolSpec {
+            name: "big_tool".into(),
+            description: "A very large tool description ".repeat(40),
+            params: Vec::new(),
+            direct_reply: false,
+            direct_text: false,
+        };
+        let small = ToolSpec {
+            name: "small_tool".into(),
+            description: "Small.".into(),
+            params: Vec::new(),
+            direct_reply: false,
+            direct_text: false,
+        };
+        let skill = Skill {
+            id: "demo".into(),
+            name: "Demo".into(),
+            description: "Demo skill.".into(),
+            tools: vec!["big_tool".into(), "small_tool".into()],
+            body: "Use a tool.".into(),
+            pickable: true,
+            hint: Some("Try it".into()),
+            actions: Vec::new(),
+        };
+        let cfg = TurnConfig {
+            specs: vec![big, small.clone()],
+            skills: vec![skill.clone()],
+            picked_skill: Some("demo".into()),
+            max_tokens: 64,
+            min_free_tokens: 64,
+            ..Default::default()
+        };
+        let now = "2026-12-15T09:30";
+        let small_only_tokens = estimated_prompt_tokens(&LlmRequest {
+            system: Some(prompts::system(
+                now,
+                std::slice::from_ref(&small),
+                &cfg.skills,
+                &[],
+                Some(&skill),
+                "",
+                "",
+                false,
+            )),
+            history: Vec::new(),
+            user: String::new(),
+            max_tokens: cfg.max_tokens,
+            stop: Vec::new(),
+            temperature: 0.7,
+            tools: vec![small],
+            callable_tools: Vec::new(),
+            call_only_callable: false,
+            require_callable_tool: false,
+            keep_prompt: false,
+            user_tool: None,
+            images: Vec::new(),
+            thinking_tokens: 0,
+        });
+        let tight_window = small_only_tokens + cfg.max_tokens + cfg.min_free_tokens + 10;
+        struct TightHost {
+            inner: FakeHost,
+            opts: LlmOptions,
+        }
+        impl PhoneHost for TightHost {
+            fn now_local(&self) -> String {
+                self.inner.now_local()
+            }
+            fn apps(&self) -> Vec<AppSearchItem> {
+                self.inner.apps()
+            }
+            fn options(&self) -> LlmOptions {
+                self.opts
+            }
+            fn model_id(&self) -> String {
+                self.inner.model_id()
+            }
+            fn known_context(
+                &self,
+                input: String,
+                history: Vec<ChatTurn>,
+                max_facts_chars: i32,
+            ) -> KnownContext {
+                self.inner.known_context(input, history, max_facts_chars)
+            }
+            fn run_step(&self, turn_id: i64, call: ToolCall, require_confirm: bool) -> ToolResult {
+                self.inner.run_step(turn_id, call, require_confirm)
+            }
+            fn run_screen_task(
+                &self,
+                turn_id: i64,
+                app: String,
+                goal: String,
+            ) -> Option<ToolResult> {
+                self.inner.run_screen_task(turn_id, app, goal)
+            }
+            fn after_turn(&self, input: String, history: Vec<ChatTurn>, max_turns: i32) {
+                self.inner.after_turn(input, history, max_turns)
+            }
+            fn trace(&self, message: String) {
+                self.inner.trace(message)
+            }
+        }
+        let host = TightHost {
+            inner: FakeHost::new(vec![]),
+            opts: LlmOptions {
+                context_tokens: tight_window,
+                thinking_tokens: 0,
+                ..LlmOptions::default()
+            },
+        };
+        let llm = ScriptedLlm::new(vec![Ok(vec!["OK.".into()])]);
+        let listener = Arc::new(CollectListener::default());
+        let brain = TurnBrain::new();
+        brain.run_turn(
+            1,
+            "hi".into(),
+            vec![],
+            cfg,
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+        let reqs = llm.requests.lock().unwrap();
+        assert_eq!(reqs.len(), 1);
+        let names: Vec<&str> = reqs[0].tools.iter().map(|t| t.name.as_str()).collect();
+        assert!(names.contains(&"small_tool"), "names: {names:?}");
+        assert!(!names.contains(&"big_tool"), "names: {names:?}");
+        let events = listener.events.lock().unwrap();
+        assert_eq!(text_of(&events), "OK.");
+        assert_eq!(events.last(), Some(&TurnEvent::Done));
+    }
+
+    #[test]
+    fn picked_skill_narrows_offered_action_enum_and_description() {
+        let _no_router = RouterModeGuard::set(super::loop_::RouterMode::Off);
+        let mut cfg = test_config();
+        cfg.skills = all_shipped_skills();
+        cfg.picked_skill = Some("plan_a_trip".into());
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![Ok(vec!["Plan ready.".into()])]);
+        let host = FakeHost::new(vec![]);
+        brain.run_turn(
+            1,
+            "plan my day".into(),
+            vec![],
+            cfg,
+            &host,
+            &llm,
+            Arc::new(CollectListener::default()),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let reqs = llm.requests.lock().unwrap();
+        let enum_of = |name: &str| {
+            let spec = reqs[0]
+                .tools
+                .iter()
+                .find(|t| t.name == name)
+                .unwrap_or_else(|| panic!("{name} offered"));
+            let action = spec
+                .params
+                .iter()
+                .find(|p| p.name == "action")
+                .expect("action param");
+            (action.enum_values.clone(), spec.description.clone())
+        };
+        let (web, web_desc) = enum_of("web");
+        assert_eq!(web, vec!["search"]);
+        assert!(web_desc.ends_with("Only: search."), "desc: {web_desc}");
+        let (notes, notes_desc) = enum_of("notes");
+        assert_eq!(notes, vec!["save"]);
+        assert!(notes_desc.ends_with("Only: save."), "desc: {notes_desc}");
+    }
+
+    #[test]
+    fn picked_skill_refuses_disallowed_action_and_continues_turn() {
+        let _no_router = RouterModeGuard::set(super::loop_::RouterMode::Off);
+        let mut cfg = test_config();
+        cfg.skills = all_shipped_skills();
+        cfg.picked_skill = Some("plan_a_trip".into());
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc("notes", r#"{"action":"delete","id":"3"}"#)]),
+            Ok(vec!["Morning: Shaniwar Wada".into()]),
+        ]);
+        let host = FakeHost::new(vec![]);
+        let listener = Arc::new(CollectListener::default());
+        brain.run_turn(
+            9,
+            "Plan a trip in Pune".into(),
+            vec![],
+            cfg,
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+        assert!(
+            host.step_calls.lock().unwrap().is_empty(),
+            "host must never receive delete_note"
+        );
+        let reqs = llm.requests.lock().unwrap();
+        assert_eq!(reqs.len(), 2);
+        assert_eq!(
+            reqs[1].user,
+            "Plan a trip can only save with notes here. Answer without it."
+        );
+        assert_eq!(reqs[1].user_tool.as_deref(), Some("notes"));
+        let traces = host.traces.lock().unwrap();
+        assert!(
+            traces
+                .iter()
+                .any(|t| t.contains("turn=9 skill_refused=notes.delete")),
+            "traces: {traces:?}"
+        );
+        let events = listener.events.lock().unwrap();
+        assert_eq!(text_of(&events), "Morning: Shaniwar Wada");
+        assert_eq!(events.last(), Some(&TurnEvent::Done));
+    }
+
+    fn plan_a_trip_loop_script(final_reply: String) -> Vec<Result<Vec<String>, LlmError>> {
+        let search = |q: &str| tc("web", &format!(r#"{{"action":"search","query":"{q}"}}"#));
+        vec![
+            Ok(vec![tc("get_time", r#"{}"#)]),
+            Ok(vec![search("things to do in pune")]),
+            Ok(vec![search("best food in pune")]),
+            Ok(vec![search("old forts pune")]),
+            Ok(vec![tc("open_app", r#"{"app":"Maps"}"#)]),
+            Ok(vec![search("pune evening")]),
+            Ok(vec![search("pune markets")]),
+            Ok(vec![final_reply]),
+        ]
+    }
+
+    #[test]
+    fn picked_skill_answers_without_tools_at_round_limit() {
+        let _no_router = RouterModeGuard::set(super::loop_::RouterMode::Off);
+        let mut cfg = test_config();
+        cfg.skills = all_shipped_skills();
+        cfg.picked_skill = Some("plan_a_trip".into());
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(plan_a_trip_loop_script("Here is your plan.".into()));
+        let host = FakeHost::new(vec![]);
+        let listener = Arc::new(CollectListener::default());
+        brain.run_turn(
+            1,
+            "Plan a trip in Pune".into(),
+            vec![],
+            cfg,
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+        let reqs = llm.requests.lock().unwrap();
+        assert_eq!(reqs.len(), MAX_SKILL_ROUNDS + 2);
+        assert!(reqs[..reqs.len() - 1].iter().all(|r| !r.tools.is_empty()));
+        let last = reqs.last().unwrap();
+        assert!(last.tools.is_empty());
+        assert!(last.callable_tools.is_empty());
+        assert!(!last.call_only_callable);
+        assert!(!last.require_callable_tool);
+        assert_eq!(last.system, reqs[reqs.len() - 2].system);
+        assert!(
+            last.user.ends_with(super::loop_::FINAL_ANSWER_NUDGE),
+            "user: {}",
+            last.user
+        );
+        let events = listener.events.lock().unwrap();
+        let text = text_of(&events);
+        assert_eq!(text, "Here is your plan.");
+        assert!(!text.contains(TOO_MANY_STEPS), "got: {text:?}");
+        assert_eq!(events.last(), Some(&TurnEvent::Done));
+        let traces = host.traces.lock().unwrap();
+        assert!(
+            traces.iter().any(|t| t == "turn=1 final_answer_round"),
+            "traces: {traces:?}"
+        );
+    }
+
+    #[test]
+    fn no_picked_skill_returns_too_many_steps_at_round_limit() {
+        let _no_router = RouterModeGuard::set(super::loop_::RouterMode::Off);
+        let mut cfg = test_config();
+        cfg.skills = all_shipped_skills();
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(plan_a_trip_loop_script("Here is your plan.".into()));
+        let host = FakeHost::new(vec![]);
+        let listener = Arc::new(CollectListener::default());
+        brain.run_turn(
+            1,
+            "Plan a trip in Pune".into(),
+            vec![],
+            cfg,
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+        let reqs = llm.requests.lock().unwrap();
+        assert_eq!(reqs.len(), MAX_TOOL_ROUNDS + 1);
+        assert!(reqs.iter().all(|r| !r.tools.is_empty()));
+        let events = listener.events.lock().unwrap();
+        assert_eq!(text_of(&events), TOO_MANY_STEPS);
+        assert_eq!(events.last(), Some(&TurnEvent::Done));
+        let traces = host.traces.lock().unwrap();
+        assert!(
+            traces.iter().all(|t| !t.contains("final_answer_round")),
+            "traces: {traces:?}"
+        );
+    }
+
+    #[test]
+    fn picked_skill_tool_call_in_final_answer_round_returns_too_many_steps() {
+        let _no_router = RouterModeGuard::set(super::loop_::RouterMode::Off);
+        let mut cfg = test_config();
+        cfg.skills = all_shipped_skills();
+        cfg.picked_skill = Some("plan_a_trip".into());
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(plan_a_trip_loop_script(tc(
+            "web",
+            r#"{"action":"search","query":"pune"}"#,
+        )));
+        let host = FakeHost::new(vec![]);
+        let listener = Arc::new(CollectListener::default());
+        brain.run_turn(
+            1,
+            "Plan a trip in Pune".into(),
+            vec![],
+            cfg,
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+        let reqs = llm.requests.lock().unwrap();
+        assert_eq!(reqs.len(), MAX_SKILL_ROUNDS + 2);
+        let last = reqs.last().unwrap();
+        assert!(last.tools.is_empty());
+        assert!(last.callable_tools.is_empty());
+        assert!(!last.require_callable_tool);
+        let events = listener.events.lock().unwrap();
+        assert_eq!(text_of(&events), TOO_MANY_STEPS);
+        assert_eq!(events.last(), Some(&TurnEvent::Done));
+        let traces = host.traces.lock().unwrap();
+        assert!(
+            traces.iter().any(|t| t == "turn=1 final_answer_round"),
+            "traces: {traces:?}"
+        );
+    }
+
+    #[test]
+    fn picked_skill_timed_out_step_continues_turn() {
+        let _no_router = RouterModeGuard::set(super::loop_::RouterMode::Off);
+        let mut cfg = test_config();
+        cfg.skills = all_shipped_skills();
+        cfg.picked_skill = Some("plan_a_trip".into());
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc(
+                "web",
+                r#"{"action":"search","query":"Tbilisi itinerary"}"#,
+            )]),
+            Ok(vec![tc("notes", r#"{"action":"save","text":"Trip"}"#)]),
+            Ok(vec!["Day 1: Tbilisi".into()]),
+        ]);
+        let host = FakeHost::new(vec![
+            ToolResult {
+                text: "Old town, sulfur baths".into(),
+                is_error: false,
+                ..Default::default()
+            },
+            ToolResult {
+                text: "Timed out".into(),
+                is_error: true,
+                outcome: ToolOutcome::TimedOut,
+                description: Some("Save note: Trip".into()),
+            },
+        ]);
+        let listener = Arc::new(CollectListener::default());
+        brain.run_turn(
+            1,
+            "Plan a trip to Tbilisi".into(),
+            vec![],
+            cfg,
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+        let events = listener.events.lock().unwrap();
+        let text = text_of(&events);
+        assert_eq!(text, "Day 1: Tbilisi");
+        assert!(!text.contains("didn't answer in time"), "got: {text:?}");
+        assert_eq!(events.last(), Some(&TurnEvent::Done));
+        let reqs = llm.requests.lock().unwrap();
+        assert_eq!(reqs.len(), 3);
+        assert_eq!(
+            reqs[2].user,
+            "The user did not allow this (Save note: Trip). Do not try it again. Answer from what you already have."
+        );
+        assert_eq!(reqs[2].user_tool.as_deref(), Some("notes"));
+        let traces = host.traces.lock().unwrap();
+        assert!(
+            traces
+                .iter()
+                .any(|t| t == "turn=1 skill_declined=note outcome=timed_out"),
+            "traces: {traces:?}"
+        );
+    }
+
+    #[test]
+    fn picked_skill_declined_step_not_retried_and_continues_turn() {
+        let _no_router = RouterModeGuard::set(super::loop_::RouterMode::Off);
+        let mut cfg = test_config();
+        cfg.skills = all_shipped_skills();
+        cfg.picked_skill = Some("plan_a_trip".into());
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc(
+                "web",
+                r#"{"action":"search","query":"Tbilisi itinerary"}"#,
+            )]),
+            Ok(vec![tc("notes", r#"{"action":"save","text":"Trip"}"#)]),
+            Ok(vec![tc("notes", r#"{"action":"save","text":"Trip 2"}"#)]),
+            Ok(vec!["Day 1: Tbilisi".into()]),
+        ]);
+        let host = FakeHost::new(vec![
+            ToolResult {
+                text: "Old town, sulfur baths".into(),
+                is_error: false,
+                ..Default::default()
+            },
+            ToolResult {
+                text: "Declined".into(),
+                is_error: true,
+                outcome: ToolOutcome::Declined,
+                description: None,
+            },
+        ]);
+        let listener = Arc::new(CollectListener::default());
+        brain.run_turn(
+            2,
+            "Plan a trip to Tbilisi".into(),
+            vec![],
+            cfg,
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+        let steps = host.step_calls.lock().unwrap();
+        assert_eq!(
+            steps.len(),
+            2,
+            "declined tool must not call host again: {steps:?}"
+        );
+        assert_eq!(steps[0].0.tool, "web_search");
+        assert_eq!(steps[1].0.tool, "note");
+        let events = listener.events.lock().unwrap();
+        assert_eq!(text_of(&events), "Day 1: Tbilisi");
+        assert_eq!(events.last(), Some(&TurnEvent::Done));
+        let reqs = llm.requests.lock().unwrap();
+        assert_eq!(reqs.len(), 4);
+        let expected =
+            "The user did not allow this (note). Do not try it again. Answer from what you already have.";
+        assert_eq!(reqs[2].user, expected);
+        assert_eq!(reqs[3].user, expected);
+        let traces = host.traces.lock().unwrap();
+        assert_eq!(
+            traces
+                .iter()
+                .filter(|t| t.as_str() == "turn=2 skill_declined=note outcome=declined")
+                .count(),
+            1,
+            "traces: {traces:?}"
+        );
+    }
+
+    #[test]
+    fn no_picked_skill_declined_step_ends_turn() {
+        let _no_router = RouterModeGuard::set(super::loop_::RouterMode::Off);
+        let mut cfg = test_config();
+        cfg.skills = all_shipped_skills();
+        let brain = TurnBrain::new();
+        let llm = ScriptedLlm::new(vec![
+            Ok(vec![tc("send_email", r#"{"to":"Mom","body":"hi"}"#)]),
+            Ok(vec!["Should not run.".into()]),
+        ]);
+        let host = FakeHost::new(vec![ToolResult {
+            text: "User cancelled".into(),
+            is_error: true,
+            outcome: ToolOutcome::Declined,
+            description: Some("Email Mom: hi".into()),
+        }]);
+        let listener = Arc::new(CollectListener::default());
+        brain.run_turn(
+            3,
+            "email Mom hi".into(),
+            vec![],
+            cfg,
+            &host,
+            &llm,
+            Arc::clone(&listener) as Arc<dyn TurnListener>,
+            Arc::new(AtomicBool::new(false)),
+        );
+        assert_eq!(llm.requests.lock().unwrap().len(), 1);
+        let events = listener.events.lock().unwrap();
+        assert_eq!(
+            text_of(&events),
+            "I didn't email Mom: hi: you didn't approve it."
+        );
+        assert_eq!(events.last(), Some(&TurnEvent::Done));
+        let traces = host.traces.lock().unwrap();
+        assert!(
+            traces.iter().all(|t| !t.contains("skill_declined")),
+            "traces: {traces:?}"
+        );
     }
 }

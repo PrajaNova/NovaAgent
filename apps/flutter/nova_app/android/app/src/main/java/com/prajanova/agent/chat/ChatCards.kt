@@ -1,6 +1,7 @@
 package com.prajanova.agent.chat
 
 import com.prajanova.agent.core.LauncherSettings
+import com.prajanova.agent.core.Skill
 import com.prajanova.agent.core.Source
 import com.prajanova.agent.core.ToolCall
 import com.prajanova.agent.core.TurnAction
@@ -80,6 +81,7 @@ sealed interface AgentCard {
         val tainted: Boolean = false,
         val fromFile: Boolean = false,
         val stats: ReplyStats? = null,
+        val skillId: String? = null,
         /** The Undo button for the turn's last action that has a safe inverse (nova-policy `undo_for`). */
         val undo: Undo? = null,
         /** "What did I miss": the notifications the turn read, grouped ([com.prajanova.agent.host.apptools.notifications.Digest]). */
@@ -115,6 +117,7 @@ data class HomeUiState(
     val composerOpen: Boolean = false,
     val chatId: String? = null,
     val chatBrain: String = com.prajanova.agent.core.ChatStore.BRAIN_PHONE,
+    val chatSkill: Skill? = null,
     val thread: List<ThreadItem> = emptyList(),
     /** The latest agent item in [thread], if any. */
     val card: AgentCard? = null,

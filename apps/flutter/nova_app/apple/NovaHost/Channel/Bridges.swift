@@ -48,7 +48,16 @@ final class AppBridge: HostBridge {
                 return nil
             },
             "skills.list": sync { _ in
-                e.chat.skills.map { ["id": $0.id, "name": $0.name, "description": $0.description, "tools": $0.tools] }
+                e.chat.skills.map {
+                    [
+                        "id": $0.id,
+                        "name": $0.name,
+                        "description": $0.description,
+                        "tools": $0.tools,
+                        "pickable": $0.pickable,
+                        "hint": $0.hint as Any? ?? NSNull(),
+                    ]
+                }
             },
             "contacts.names": async { _ in
                 try await AppleContacts.names()
@@ -349,6 +358,7 @@ final class ChatBridge: HostBridge {
             "chat.retry": sync { a in chat.retry(turnId: try a.int64("turnId")); return nil },
             "chat.failureAction": sync { a in try chat.failureAction(try a.str("action")); return nil },
             "chat.setBrain": sync { a in chat.setBrain(try a.str("brain")); return nil },
+            "chat.setSkill": sync { a in chat.setSkill(a.strOrNil("skillId")); return nil },
             "chat.new": sync { _ in
                 e.voiceInstance?.stop()
                 chat.newChat()

@@ -22,9 +22,12 @@ import 'sheets.dart';
 /// tool lines or steps, the reply text, cards, files and stats. Exposed for
 /// other screens (bubble previews) to reuse.
 class ChatItemView extends StatelessWidget {
-  const ChatItemView({super.key, required this.item, required this.state, this.onPrefill});
+  const ChatItemView({super.key, required this.item, required this.state, this.skillNames = const {}, this.onPrefill});
   final ChatItem item;
   final ChatState state;
+
+  /// Skill id → display name for the label under replies made with a skill.
+  final Map<String, String> skillNames;
 
   /// Puts text in the composer (Reply on a "What did I miss" item).
   final ValueChanged<String>? onPrefill;
@@ -37,15 +40,16 @@ class ChatItemView extends StatelessWidget {
         final a = it.attachment;
         return UserMessage(it.text, attachment: a == null ? null : AttachedFileChip(attachment: a));
       case AgentItem():
-        return _AgentReply(item: it, state: state, onPrefill: onPrefill);
+        return _AgentReply(item: it, state: state, skillNames: skillNames, onPrefill: onPrefill);
     }
   }
 }
 
 class _AgentReply extends StatelessWidget {
-  const _AgentReply({required this.item, required this.state, this.onPrefill});
+  const _AgentReply({required this.item, required this.state, required this.skillNames, this.onPrefill});
   final AgentItem item;
   final ChatState state;
+  final Map<String, String> skillNames;
   final ValueChanged<String>? onPrefill;
 
   @override
@@ -78,6 +82,17 @@ class _AgentReply extends StatelessWidget {
           parts.add(Text(taintedLine(card.steps), style: NovaText.overline.weight(400).copyWith(color: NovaColors.muted)));
         }
         if (!card.running && card.stats != null && card.failed == null) parts.add(ReplyStatsLine(card.stats!.label));
+        final skillName = card.skillId == null ? null : skillNames[card.skillId!];
+        if (skillName != null && skillName.isNotEmpty) {
+          parts.add(Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              NovaIcon(NovaIcons.forSkill(card.skillId!), size: 14, color: NovaColors.muted),
+              const SizedBox(width: 6),
+              Text(skillName, style: NovaText.overline.copyWith(color: NovaColors.muted)),
+            ],
+          ));
+        }
       case WorkingCard():
         parts.add(StepsView(steps: [TurnStep(card.label.isEmpty ? 'Working' : card.label, 'running')]));
       case AnswerCard():

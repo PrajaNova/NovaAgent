@@ -319,6 +319,12 @@ pub struct Skill {
     pub description: String,
     pub tools: Vec<String>,
     pub body: String,
+    #[uniffi(default)]
+    pub pickable: bool,
+    #[uniffi(default)]
+    pub hint: Option<String>,
+    #[uniffi(default = [])]
+    pub actions: Vec<String>,
 }
 
 impl From<Skill> for nova_types::Skill {
@@ -329,6 +335,9 @@ impl From<Skill> for nova_types::Skill {
             description: v.description,
             tools: v.tools,
             body: v.body,
+            pickable: v.pickable,
+            hint: v.hint,
+            actions: v.actions,
         }
     }
 }
@@ -341,6 +350,9 @@ impl From<nova_types::Skill> for Skill {
             description: v.description,
             tools: v.tools,
             body: v.body,
+            pickable: v.pickable,
+            hint: v.hint,
+            actions: v.actions,
         }
     }
 }
@@ -718,7 +730,7 @@ impl Core {
         let t: Vec<nova_types::ToolSpec> = tools.into_iter().map(Into::into).collect();
         let s: Vec<nova_types::Skill> = skills.into_iter().map(Into::into).collect();
         let a: Vec<nova_types::Skill> = active.into_iter().map(Into::into).collect();
-        nova_brain::prompts::system(&now_iso, &t, &s, &a, &facts, &summary, false)
+        nova_brain::prompts::system(&now_iso, &t, &s, &a, None, &facts, &summary, false)
     }
 
     pub fn prompts_summary(&self) -> String {
@@ -1271,6 +1283,9 @@ pub struct TurnConfig {
     /// an untainted turn.
     #[uniffi(default)]
     pub allow_list: Vec<String>,
+    /// Picked skill id chosen by the user for this chat (typed chat turns only).
+    #[uniffi(default)]
+    pub picked_skill: Option<String>,
 }
 
 impl From<TurnConfig> for nova_brain::turn::TurnConfig {
@@ -1285,6 +1300,7 @@ impl From<TurnConfig> for nova_brain::turn::TurnConfig {
             source: nova_types::TurnSource::Brain,
             front_app: v.front_app,
             allow_list: v.allow_list,
+            picked_skill: v.picked_skill,
         }
     }
 }
@@ -2223,6 +2239,8 @@ pub struct ChatRecord {
     pub title: String,
     pub updated_at: i64,
     pub brain: String,
+    #[uniffi(default)]
+    pub skill: Option<String>,
 }
 
 /// A chat that matches a search, with its newest matching message.
@@ -2248,6 +2266,7 @@ impl From<nova_store::ChatRecord> for ChatRecord {
             title: v.title,
             updated_at: v.updated_at,
             brain: v.brain,
+            skill: v.skill,
         }
     }
 }
@@ -2259,6 +2278,7 @@ impl From<&ChatRecord> for nova_store::ChatRecord {
             title: v.title.clone(),
             updated_at: v.updated_at,
             brain: v.brain.clone(),
+            skill: v.skill.clone(),
         }
     }
 }
@@ -2274,6 +2294,8 @@ pub struct MessageRecord {
     pub tainted: bool,
     pub thinking: Option<String>,
     pub stats: Option<ReplyStats>,
+    #[uniffi(default)]
+    pub skill_id: Option<String>,
 }
 
 impl From<nova_store::MessageRecord> for MessageRecord {
@@ -2288,6 +2310,7 @@ impl From<nova_store::MessageRecord> for MessageRecord {
             tainted: v.tainted,
             thinking: v.thinking,
             stats: v.stats.map(Into::into),
+            skill_id: v.skill_id,
         }
     }
 }
@@ -2304,6 +2327,7 @@ impl From<&MessageRecord> for nova_store::MessageRecord {
             tainted: v.tainted,
             thinking: v.thinking.clone(),
             stats: v.stats.map(Into::into),
+            skill_id: v.skill_id.clone(),
         }
     }
 }
@@ -2365,6 +2389,12 @@ impl ChatsStore {
 
     pub fn set_chat_brain(&self, id: String, brain: String) -> Result<(), FfiStoreError> {
         self.inner.set_chat_brain(&id, &brain).map_err(Into::into)
+    }
+
+    pub fn set_chat_skill(&self, id: String, skill: Option<String>) -> Result<(), FfiStoreError> {
+        self.inner
+            .set_chat_skill(&id, skill.as_deref())
+            .map_err(Into::into)
     }
 
     pub fn reset_hosted_chats(&self) -> Result<(), FfiStoreError> {
@@ -2489,6 +2519,8 @@ mod lora_data;
 #[cfg(test)]
 mod multistep_eval;
 mod net;
+#[cfg(test)]
+mod skill_eval;
 #[cfg(test)]
 mod tool_eval;
 mod trace;

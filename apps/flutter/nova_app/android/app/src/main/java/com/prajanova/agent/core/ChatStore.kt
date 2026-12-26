@@ -22,6 +22,7 @@ data class ChatEntity(
     val brain: String = ChatStore.BRAIN_PHONE,
     /** Search results only: the newest message that matches, or null when only the title matched. */
     val snippet: String? = null,
+    val skill: String? = null,
 )
 
 data class MessageEntity(
@@ -34,6 +35,7 @@ data class MessageEntity(
     val tainted: Boolean = false,
     val thinking: String? = null,
     val stats: ReplyStats? = null,
+    val skillId: String? = null,
 )
 
 /** One persisted message in a saved chat. */
@@ -45,6 +47,7 @@ data class ChatMessage(
     val tainted: Boolean = false,
     val thinking: String? = null,
     val stats: ReplyStats? = null,
+    val skillId: String? = null,
 )
 
 /**
@@ -70,6 +73,17 @@ class ChatStore(
             emit(emptyList())
         }
 
+    suspend fun chat(id: String): ChatEntity? = try {
+        withContext(Dispatchers.IO) {
+            store.allChats().find { it.id == id }?.toEntity()
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        log("read chat failed: $e")
+        null
+    }
+
     suspend fun messages(id: String): List<MessageEntity> = try {
         withContext(Dispatchers.IO) {
             store.messages(id).map { it.toEntity() }
@@ -92,7 +106,12 @@ class ChatStore(
         emptyList()
     }
 
-    suspend fun save(id: String, messages: List<ChatMessage>, brain: String = BRAIN_PHONE) {
+    suspend fun save(
+        id: String,
+        messages: List<ChatMessage>,
+        brain: String = BRAIN_PHONE,
+        skill: String? = null,
+    ) {
         if (messages.isEmpty()) return
         writeLock.withLock {
             if (id in deletedIds) return
@@ -107,7 +126,8 @@ class ChatStore(
                             m.fromFile == next.fromFile &&
                             m.tainted == next.tainted &&
                             m.thinking == next.thinking &&
-                            m.stats == next.stats
+                            m.stats == next.stats &&
+                            m.skillId == next.skillId
                     }
                 ) {
                     return
@@ -124,11 +144,12 @@ class ChatStore(
                         tainted = m.tainted,
                         thinking = m.thinking,
                         stats = m.stats,
+                        skillId = m.skillId,
                     )
                 }
                 withContext(Dispatchers.IO) {
                     store.saveChat(
-                        ChatRecord(id = id, title = title, updatedAt = clock(), brain = brain),
+                        ChatRecord(id = id, title = title, updatedAt = clock(), brain = brain, skill = skill),
                         records,
                     )
                 }
@@ -164,6 +185,19 @@ class ChatStore(
                 throw e
             } catch (e: Exception) {
                 log("set chat brain failed: $e")
+            }
+        }
+    }
+
+    suspend fun setSkill(id: String, skill: String?) {
+        writeLock.withLock {
+            try {
+                withContext(Dispatchers.IO) { store.setChatSkill(id, skill) }
+                changes.update { it + 1 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                log("set chat skill failed: $e")
             }
         }
     }
@@ -209,7 +243,7 @@ class ChatStore(
 }
 
 private fun ChatRecord.toEntity(): ChatEntity =
-    ChatEntity(id = id, title = title, updatedAt = updatedAt, brain = brain)
+    ChatEntity(id = id, title = title, updatedAt = updatedAt, brain = brain, skill = skill)
 
 private fun MessageRecord.toEntity(): MessageEntity =
     MessageEntity(
@@ -222,4 +256,5 @@ private fun MessageRecord.toEntity(): MessageEntity =
         tainted = tainted,
         thinking = thinking,
         stats = stats,
+        skillId = skillId,
     )

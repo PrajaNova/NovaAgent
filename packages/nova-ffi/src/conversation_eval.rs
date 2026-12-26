@@ -288,6 +288,7 @@ fn conversation_eval() {
                 learns: false,
                 front_app: None,
                 allow_list: vec![],
+                picked_skill: None,
             };
             let handle = TurnHandle::new(slot.clone());
             let t0 = Instant::now();

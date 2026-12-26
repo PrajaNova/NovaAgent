@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nova_ui/nova_ui.dart';
+import 'package:nova_ui/src/screens/flow7/settings_parts.dart' show SettingsCard, SettingsItem;
 
 import '../support/fonts.dart';
 
@@ -134,14 +135,43 @@ void main() {
   testWidgets('Skills: chips filter skills.list; a row shows its tools', (tester) async {
     final host = await _pump(tester, 'Skills');
     expect(_calls(host, 'skills.list'), hasLength(1));
+    expect(find.text('Use in a chat'), findsOneWidget);
+    expect(find.text('Found by NovaAgent'), findsOneWidget);
     expect(find.text('All 20'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('Files'), 200, scrollable: find.byType(Scrollable).first);
     await tester.tap(find.text('Files'));
     await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(find.text('Find my file'), 200, scrollable: find.byType(Scrollable).first);
     expect(find.text('Find my file'), findsOneWidget);
     expect(find.text('Bedtime'), findsNothing);
+    // Picked skill Summarize uses `files` tool, but must not appear under Found by NovaAgent.
+    final foundCard = find.ancestor(of: find.text('Find my file'), matching: find.byType(SettingsCard));
+    expect(find.descendant(of: foundCard, matching: find.text('Summarize')), findsNothing);
     await tester.tap(find.text('Find my file'));
     await tester.pumpAndSettle();
     expect(find.text('files.search'), findsOneWidget);
+  });
+
+  testWidgets('Skills: Use in a chat shows 8 rows and sheet calls chat.setSkill', (tester) async {
+    final host = await _pump(tester, 'Skills');
+    expect(find.text('Use in a chat'), findsOneWidget);
+    expect(find.text('Pick one and it stays on for that chat.'), findsOneWidget);
+    final pickedCard = find.ancestor(of: find.text('Plan a trip'), matching: find.byType(SettingsCard)).first;
+    expect(find.descendant(of: pickedCard, matching: find.byType(SettingsItem)), findsNWidgets(8));
+
+    await tester.tap(find.text('Plan a trip'));
+    await tester.pumpAndSettle();
+    final sheet = find.byType(NovaSheetSurface);
+    expect(find.descendant(of: sheet, matching: find.text('Uses')), findsOneWidget);
+    expect(find.descendant(of: sheet, matching: find.text('Web')), findsOneWidget);
+    expect(find.descendant(of: sheet, matching: find.text('Notes')), findsOneWidget);
+    expect(find.descendant(of: sheet, matching: find.text('Reminders')), findsOneWidget);
+    expect(find.descendant(of: sheet, matching: find.text('Stays on for this chat until you tap ✕ on it.')), findsOneWidget);
+
+    await tester.tap(find.text('Use in this chat'));
+    await tester.pumpAndSettle();
+    expect(_calls(host, 'chat.setSkill').single.$2, {'skillId': 'plan_a_trip'});
+    expect(find.bySemanticsLabel('Stop using Plan a trip'), findsOneWidget);
   });
 
   testWidgets('Voice: preview, speed and Hey Nova (needs download)', (tester) async {

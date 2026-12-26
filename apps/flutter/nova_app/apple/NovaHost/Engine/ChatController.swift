@@ -38,6 +38,7 @@ final class ChatController {
         var tainted = false
         var fromFile = false
         var stats: ReplyStats?
+        var skillId: String?
         var failed: Failure?
         var stepLabels: [String] = []
         var toolCard: ToolCard?
@@ -49,6 +50,7 @@ final class ChatController {
 
     private(set) var chatId: String?
     private(set) var chatBrain = "phone"
+    private(set) var chatSkillId: String?
     private(set) var query = ""
     private(set) var turns: [Turn] = []
     private(set) var attaching = false
@@ -70,6 +72,8 @@ final class ChatController {
     private var activeAttachmentCancel: CancelToken?
     private var attachTask: Task<Void, Never>?
     private var attachmentTurns: [Int64: Attachment] = [:]
+    /// Typed chat turns of this chat; a retry keeps the chat's skill.
+    private var typedTurns: Set<Int64> = []
 
     init(engine: NovaEngine) {
         self.engine = engine
@@ -170,8 +174,15 @@ final class ChatController {
         changed()
     }
 
+    private func resolvePickedSkill(_ id: String?) -> Skill? {
+        guard let id else { return nil }
+        return skills.first { $0.id == id && $0.pickable }
+    }
+
+    var chatSkill: Skill? { resolvePickedSkill(chatSkillId) }
+
     /// Starts a turn with `text` (or the query). Returns its id, or nil when there's nothing to send or a turn runs.
-    func submit(_ text: String?) -> Int64? {
+    func submit(_ text: String?, fromVoice: Bool = false) -> Int64? {
         guard !isRunning else { return nil }
         let raw = (text ?? query).trimmingCharacters(in: .whitespacesAndNewlines)
         let isNew = attachment != nil && attachmentIsNew
@@ -187,7 +198,8 @@ final class ChatController {
             input: input,
             history: history,
             attachment: attached,
-            attachmentName: isNew ? attached?.name : nil
+            attachmentName: isNew ? attached?.name : nil,
+            typed: !fromVoice
         )
     }
 
@@ -195,8 +207,10 @@ final class ChatController {
         cancelActive()
         removeAttachment()
         attachmentTurns.removeAll()
+        typedTurns.removeAll()
         chatId = nil
         chatBrain = "phone"
+        chatSkillId = nil
         turns = []
         changed()
     }
@@ -206,10 +220,13 @@ final class ChatController {
         cancelActive()
         removeAttachment()
         attachmentTurns.removeAll()
+        typedTurns.removeAll()
         chatId = id
         turns = []
         let records = (try? engine.chatsStore?.messages(chatId: id)) ?? []
-        chatBrain = ((try? engine.chatsStore?.allChats()) ?? []).first { $0.id == id }?.brain == "hosted" ? "hosted" : "phone"
+        let savedChat = ((try? engine.chatsStore?.allChats()) ?? []).first { $0.id == id }
+        chatBrain = savedChat?.brain == "hosted" ? "hosted" : "phone"
+        chatSkillId = savedChat?.skill
         var pendingUser: (text: String, attachment: String?)?
         for record in records {
             if record.fromUser {
@@ -231,6 +248,7 @@ final class ChatController {
         turn.tainted = reply?.tainted ?? false
         turn.fromFile = reply?.fromFile ?? false
         turn.stats = reply?.stats
+        turn.skillId = reply?.skillId
         turns.append(turn)
     }
 
@@ -240,7 +258,9 @@ final class ChatController {
             cancelActive()
             removeAttachment()
             attachmentTurns.removeAll()
+            typedTurns.removeAll()
             chatId = nil
+            chatSkillId = nil
             turns = []
             changed()
         }
@@ -251,6 +271,15 @@ final class ChatController {
     func setBrain(_ brain: String) {
         chatBrain = brain == "hosted" ? "hosted" : "phone"
         if let id = chatId { try? engine.chatsStore?.setChatBrain(id: id, brain: chatBrain) }
+        changed()
+        refreshChats()
+    }
+
+    func setSkill(_ id: String?) {
+        let trimmed = id?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = (trimmed?.isEmpty == false) ? trimmed : nil
+        chatSkillId = normalized
+        if let id = chatId { try? engine.chatsStore?.setChatSkill(id: id, skill: normalized) }
         changed()
         refreshChats()
     }
@@ -304,8 +333,16 @@ final class ChatController {
         let attached = attachmentTurns[turnId]
         let attachmentName = turns[idx].attachmentName
         let history = attached != nil ? historyAbout(attached!, before: idx) : historyTurns(before: idx)
+        let isTyped = typedTurns.contains(turnId)
         turns.remove(at: idx)
-        _ = startTurn(input: input, history: history, at: idx, attachment: attached, attachmentName: attachmentName)
+        _ = startTurn(
+            input: input,
+            history: history,
+            at: idx,
+            attachment: attached,
+            attachmentName: attachmentName,
+            typed: isTyped
+        )
     }
 
     func failureAction(_ action: String) throws {
@@ -347,14 +384,18 @@ final class ChatController {
         history: [ChatTurn],
         at index: Int? = nil,
         attachment attached: Attachment? = nil,
-        attachmentName: String? = nil
+        attachmentName: String? = nil,
+        typed: Bool = true
     ) -> Int64 {
         if chatId == nil { chatId = UUID().uuidString }
         turnCounter += 1
         let turnId = turnCounter
+        if typed { typedTurns.insert(turnId) }
+        let pickedSkill = (typed && attached == nil) ? resolvePickedSkill(chatSkillId)?.id : nil
         var turn = Turn(id: turnId, input: input, attachmentName: attachmentName)
         turn.running = true
         turn.fromFile = attached != nil
+        turn.skillId = pickedSkill
         if let attached { attachmentTurns[turnId] = attached }
         if let index { turns.insert(turn, at: min(index, turns.count)) } else { turns.append(turn) }
         activeTurnId = turnId
@@ -473,7 +514,8 @@ final class ChatController {
             skills: skills,
             learns: true,
             frontApp: nil,
-            allowList: (try? engine.allowListStore?.allowListKeys()) ?? []
+            allowList: (try? engine.allowListStore?.allowListKeys()) ?? [],
+            pickedSkill: pickedSkill
         )
         let brainRef = engine.brain
         let slotRef = engine.modelSlot
@@ -606,19 +648,19 @@ final class ChatController {
         for turn in turns where !turn.running && turn.failed == nil {
             records.append(MessageRecord(
                 chatId: chatId, position: Int32(records.count), fromUser: true, text: turn.input,
-                attachment: turn.attachmentName, fromFile: false, tainted: false, thinking: nil, stats: nil
+                attachment: turn.attachmentName, fromFile: false, tainted: false, thinking: nil, stats: nil, skillId: nil
             ))
             if !turn.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 records.append(MessageRecord(
                     chatId: chatId, position: Int32(records.count), fromUser: false, text: turn.text,
-                    attachment: nil, fromFile: turn.fromFile, tainted: turn.tainted, thinking: nil, stats: turn.stats
+                    attachment: nil, fromFile: turn.fromFile, tainted: turn.tainted, thinking: nil, stats: turn.stats, skillId: turn.skillId
                 ))
             }
         }
         guard !records.isEmpty else { return }
         let firstUser = turns.first?.input ?? "New chat"
         let title = String(firstUser.trimmingCharacters(in: .whitespacesAndNewlines).prefix(60))
-        let chat = ChatRecord(id: chatId, title: title.isEmpty ? "New chat" : title, updatedAt: nowMs(), brain: chatBrain)
+        let chat = ChatRecord(id: chatId, title: title.isEmpty ? "New chat" : title, updatedAt: nowMs(), brain: chatBrain, skill: chatSkillId)
         try? store.saveChat(chat: chat, messages: records)
         refreshChats()
     }
@@ -628,9 +670,13 @@ final class ChatController {
     var actionableTurnId: Int64? { activeTurnId }
 
     func header() -> [String: Any] {
-        [
+        let skill: Any = chatSkill.map {
+            ["id": $0.id, "name": $0.name, "hint": $0.hint as Any? ?? NSNull()] as [String: Any]
+        } ?? NSNull()
+        return [
             "chatId": chatId as Any? ?? NSNull(),
             "chatBrain": chatBrain,
+            "skill": skill,
             "actionableTurnId": activeTurnId.map { $0 as Any } ?? NSNull(),
             "toolCardPending": turns.contains { $0.toolCard != nil },
             "phoneBrainNudge": false,
@@ -671,6 +717,7 @@ final class ChatController {
             "failed": NSNull(),
             "media": [Any](),
             "stats": NSNull(),
+            "skillId": t.skillId as Any? ?? NSNull(),
         ]
         if let tc = t.toolCard { card["toolCard"] = confirmCard(tc) }
         if let f = t.failed {

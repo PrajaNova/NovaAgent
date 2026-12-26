@@ -31,16 +31,23 @@ internal class ChatPersistence(
     val chats: StateFlow<List<ChatEntity>> = (store?.chats ?: flowOf(emptyList()))
         .stateIn(scope, SharingStarted.Eagerly, emptyList())
 
+    private data class SaveKey(
+        val id: String?,
+        val messages: List<ChatMessage>,
+        val brain: String,
+        val skill: String?,
+    )
+
     init {
         if (store != null) {
             scope.launch {
                 chat.local
-                    .map { Triple(it.chatId, saveableMessages(it.thread), it.chatBrain) }
+                    .map { SaveKey(it.chatId, saveableMessages(it.thread), it.chatBrain, it.chatSkillId) }
                     .distinctUntilChanged()
                     .buffer(Channel.UNLIMITED)
-                    .collect { (id, messages, brain) ->
+                    .collect { (id, messages, brain, skill) ->
                         if (id != null && messages.isNotEmpty()) {
-                            store.save(id, messages, brain)
+                            store.save(id, messages, brain, skill)
                         }
                     }
             }
@@ -79,6 +86,7 @@ internal class ChatPersistence(
                         tainted = m.tainted,
                         fromFile = m.fromFile,
                         stats = m.stats,
+                        skillId = m.skillId,
                     ),
                 )
             }
@@ -113,6 +121,7 @@ internal class ChatPersistence(
                 val fromFile = (c as? AgentCard.Stream)?.fromFile == true || fromAttachment(item.turnId)
                 val tainted = (c as? AgentCard.Stream)?.tainted == true || fromFile
                 val stats = (c as? AgentCard.Stream)?.stats
+                val skillId = (c as? AgentCard.Stream)?.skillId
                 text?.let {
                     ChatMessage(
                         fromUser = false,
@@ -121,6 +130,7 @@ internal class ChatPersistence(
                         fromFile = fromFile,
                         tainted = tainted,
                         stats = stats,
+                        skillId = skillId,
                     )
                 }
             }

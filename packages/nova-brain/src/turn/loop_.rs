@@ -4,8 +4,8 @@ use std::sync::{Arc, Mutex};
 use nova_policy::{classify_tool, policy_key, taints_turn, ToolClass};
 use nova_ports::{LlmEngine, PhoneHost, TokenSink, TurnListener};
 use nova_types::{
-    ChatTurn, GenStats, LlmError, LlmRequest, LlmRole, LlmTurn, ReplyStats, ToolCall, ToolSpec,
-    TurnAction, TurnEvent, TurnSource,
+    ChatTurn, GenStats, LlmError, LlmRequest, LlmRole, LlmTurn, ReplyStats, Skill, ToolCall,
+    ToolSpec, TurnAction, TurnEvent, TurnSource,
 };
 
 use crate::prompts;
@@ -28,13 +28,15 @@ use super::recall::{
 use super::taint::{is_history_tainted, sanitize_markup};
 use super::tools::{
     add_offered_tools, fallback_tools, fits_with, found_tools_callable_only, handle_tool_call,
-    join_tool_names, parse_and_trace_call, result_limit, with_front_app_hint,
+    join_tool_names, narrow_spec_for_skill, parse_and_trace_call, result_limit,
+    with_front_app_hint, with_skill_tools,
 };
 use super::{
     found_tool_retry_hint, refusal_retry_hint, GenOutput, Known, TurnBrain, TurnConfig, TurnCtx,
     TurnState, COULDNT, CUT_SHORT, DOWNLOAD_MESSAGE, GENERATION_FAILED, HISTORY_TURNS, LOADING,
     LOAD_FAILED, MAX_FACTS_CHARS, NOT_MODEL_OUTPUT, NO_ANSWER, OUT_OF_MEMORY, QWEN_MODEL_ID,
     SMALL_CONTEXT, TOOL_CALL_MAX_TEMPERATURE, TOOL_PARSE_REPAIR_HINT, TOO_LONG, TOO_LONG_CHAT,
+    TOO_MANY_STEPS,
 };
 
 impl TurnBrain {
@@ -174,12 +176,54 @@ impl TurnBrain {
             return;
         }
 
-        let active_skills = Vec::new();
-        let offered = fallback_tools(&now, window, &known, &config);
+        let active_skills: Vec<Skill> = match config.picked_skill.as_deref() {
+            Some(id) => match config.skills.iter().find(|s| s.id == id && s.pickable) {
+                Some(skill) => vec![skill.clone()],
+                None => {
+                    host.trace(format!("turn={turn_id} picked_skill_unknown={id}"));
+                    Vec::new()
+                }
+            },
+            None => Vec::new(),
+        };
+        let offered = match active_skills.first() {
+            None => fallback_tools(&now, window, &known, &config),
+            Some(picked) => {
+                let fallback = fallback_tools(&now, window, &known, &config);
+                let skill_specs = if picked.tools.is_empty() {
+                    Vec::new()
+                } else {
+                    with_skill_tools(&active_skills, &now, window, &known, &config)
+                };
+                let mut tools = Vec::new();
+                for spec in skill_specs.into_iter().chain(fallback) {
+                    if tools.iter().any(|s: &ToolSpec| s.name == spec.name) {
+                        continue;
+                    }
+                    let mut candidate = tools.clone();
+                    candidate.push(narrow_spec_for_skill(spec, &active_skills));
+                    if fits_with(
+                        &now,
+                        &candidate,
+                        &[],
+                        &active_skills,
+                        window,
+                        &known,
+                        &config,
+                    ) {
+                        tools = candidate;
+                    }
+                }
+                tools
+            }
+        };
 
         let model_id = host.model_id();
         if cancel.load(Ordering::Acquire) {
             return;
+        }
+        if let Some(picked) = active_skills.first() {
+            host.trace(format!("turn={turn_id} picked_skill={}", picked.id));
         }
         host.trace(format!(
             "turn={turn_id} model={model_id} tools={}",
@@ -209,6 +253,8 @@ impl TurnBrain {
             callable: Vec::new(),
             searched_tools: Vec::new(),
             call_only_callable: false,
+            final_answer_round: false,
+            declined_tools: Vec::new(),
             exchange: Vec::new(),
             turns: Vec::new(),
             reply: String::new(),
@@ -485,7 +531,7 @@ fn apply_router(ctx: &TurnCtx<'_>, state: &mut TurnState) -> bool {
                     continue;
                 };
                 let mut candidate = state.offered.clone();
-                candidate.push(spec.clone());
+                candidate.push(narrow_spec_for_skill(spec.clone(), &state.active_skills));
                 if fits_with(
                     ctx.now,
                     &candidate,
@@ -573,6 +619,7 @@ pub(super) fn build_request(
         &state.offered,
         &ctx.config.skills,
         super::tools::prompt_skills(&state.active_skills),
+        state.active_skills.iter().find(|s| s.pickable),
         &ctx.known.facts,
         &ctx.known.summary,
         matches!(ctx.config.source, TurnSource::Voice | TurnSource::Bubble),
@@ -583,11 +630,17 @@ pub(super) fn build_request(
         ctx.opts.temperature
     };
     let mode = super::tools::found_tools_call_mode();
-    let call_only_callable = mode != super::tools::FoundToolsMode::Shown
+    let call_only_callable = !state.final_answer_round
+        && mode != super::tools::FoundToolsMode::Shown
         && state.call_only_callable
         && !state.callable.is_empty();
     let require_callable_tool =
         call_only_callable && mode == super::tools::FoundToolsMode::CallableRequired;
+    let (tools, callable_tools) = if state.final_answer_round {
+        (Vec::new(), Vec::new())
+    } else {
+        (state.offered.clone(), state.callable.clone())
+    };
     let user_msg = ctx.input.to_string();
     if state.exchange.is_empty() {
         LlmRequest {
@@ -597,8 +650,8 @@ pub(super) fn build_request(
             max_tokens: ctx.config.max_tokens,
             stop: Vec::new(),
             temperature,
-            tools: state.offered.clone(),
-            callable_tools: state.callable.clone(),
+            tools,
+            callable_tools,
             call_only_callable,
             require_callable_tool,
             keep_prompt: true,
@@ -616,15 +669,20 @@ pub(super) fn build_request(
         });
         full_history.extend_from_slice(&state.exchange[..state.exchange.len() - 1]);
         let last = &state.exchange[state.exchange.len() - 1];
+        let user = if state.final_answer_round {
+            format!("{}\n\n{FINAL_ANSWER_NUDGE}", last.text)
+        } else {
+            last.text.clone()
+        };
         LlmRequest {
             system: Some(system),
             history: full_history,
-            user: last.text.clone(),
+            user,
             max_tokens: ctx.config.max_tokens,
             stop: Vec::new(),
             temperature,
-            tools: state.offered.clone(),
-            callable_tools: state.callable.clone(),
+            tools,
+            callable_tools,
             call_only_callable,
             require_callable_tool,
             keep_prompt: false,
@@ -634,6 +692,10 @@ pub(super) fn build_request(
         }
     }
 }
+
+/// Added to the last tool result in a picked-skill turn's final round, which offers no tools.
+pub(super) const FINAL_ANSWER_NUDGE: &str =
+    "Tools are off now. Write your answer from the results above, as plain text.";
 
 fn is_helper(tool: &str) -> bool {
     matches!(
@@ -688,7 +750,8 @@ fn wants_tool_reply(ctx: &TurnCtx<'_>) -> bool {
 }
 
 fn can_retry_reply(ctx: &TurnCtx<'_>, state: &TurnState) -> bool {
-    !state.retried_refusal
+    !state.final_answer_round
+        && !state.retried_refusal
         && !state.repair_retry
         && if !state.ran_tool {
             state.offered.iter().any(|t| t.name == "search_tools") && wants_tool_reply(ctx)
@@ -813,6 +876,14 @@ fn finish_no_call(
     malformed_call: bool,
 ) -> bool {
     if ctx.cancel.load(Ordering::Acquire) {
+        return false;
+    }
+    if state.final_answer_round && !shown {
+        held.clear();
+        if !state.emitted {
+            state.say(ctx, TOO_MANY_STEPS);
+        }
+        state.final_event = Some(TurnEvent::Done);
         return false;
     }
     // A read result is already on screen and the model chose not to act: that is the answer.

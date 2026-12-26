@@ -95,6 +95,7 @@ class BubbleControllerTest {
             history: List<ChatTurn>,
             hosted: Boolean,
             source: TurnSource?,
+            pickedSkill: String?,
         ): Flow<TurnEvent> {
             sources += source
             return engineFlow(turnId, input)

@@ -2,9 +2,10 @@ use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::OnceLock;
 
-use nova_policy::{policy_key, taints_turn};
+use nova_policy::{decide_skill_action, policy_key, taints_turn};
 use nova_types::{
-    LlmRequest, LlmRole, LlmTurn, Skill, ToolCall, ToolOutcome, ToolSpec, TurnEvent, TurnSource,
+    Decision, LlmRequest, LlmRole, LlmTurn, Skill, ToolCall, ToolOutcome, ToolSpec, TurnEvent,
+    TurnSource,
 };
 use regex::Regex;
 
@@ -55,7 +56,7 @@ pub(crate) fn found_tools_callable_only() -> bool {
 
 /// Skills whose steps go into the system prompt. In callable modes the steps stay only in the
 /// `skill_read` result, so the system prompt never changes within a turn.
-pub(super) fn prompt_skills(active: &[Skill]) -> &[Skill] {
+pub(crate) fn prompt_skills(active: &[Skill]) -> &[Skill] {
     if found_tools_callable_only() {
         &[]
     } else {
@@ -130,7 +131,11 @@ pub(super) fn handle_tool_call(
             }
         }
     }
-    let max_rounds = if !state.active_skills.is_empty() {
+    let max_rounds = if state
+        .active_skills
+        .iter()
+        .any(|s| !s.pickable || !s.tools.is_empty())
+    {
         MAX_SKILL_ROUNDS
     } else {
         MAX_TOOL_ROUNDS
@@ -138,6 +143,17 @@ pub(super) fn handle_tool_call(
     if state.rounds == max_rounds {
         if ctx.cancel.load(Ordering::Acquire) {
             return false;
+        }
+        if picked_skill(&state.active_skills).is_some()
+            && !state.completed.is_empty()
+            && !state.final_answer_round
+        {
+            state.final_answer_round = true;
+            state.repair_retry = false;
+            state.retried_empty = false;
+            ctx.host
+                .trace(format!("turn={} final_answer_round", ctx.turn_id));
+            return true;
         }
         if !shown {
             state.say(ctx, TOO_MANY_STEPS);
@@ -160,11 +176,35 @@ pub(super) fn handle_tool_call(
     }
 
     let call = tool_registry::normalize(&ctx.config.specs, &call);
+    let skill_refusal = picked_skill(&state.active_skills).and_then(|picked| {
+        let action = call.args.get("action").map(String::as_str);
+        (decide_skill_action(&picked.actions, &call.tool, action) == Decision::Refuse).then(|| {
+            ctx.host.trace(format!(
+                "turn={} skill_refused={}.{}",
+                ctx.turn_id,
+                call.tool,
+                action.unwrap_or("")
+            ));
+            let allowed = allowed_actions_for_tool(picked, &ctx.config.specs, &call.tool);
+            format!(
+                "{} can only {} with {} here. Answer without it.",
+                picked.name,
+                allowed.join(", "),
+                call.tool
+            )
+        })
+    });
     // What policy and the host see: the older tool behind a merged call.
-    let exec = tool_registry::normalize(ctx.host_specs, &merged_tools::to_exec(&call));
+    let exec = if skill_refusal.is_some() {
+        call.clone()
+    } else {
+        tool_registry::normalize(ctx.host_specs, &merged_tools::to_exec(&call))
+    };
     // How to call the tools a skill_read made callable; added after the capped result, never cut.
     let mut call_lines: Vec<String> = Vec::new();
-    let repeated = state
+    let result = if let Some(msg) = skill_refusal {
+        msg
+    } else if let Some(msg) = state
         .completed
         .last()
         .filter(|(prev, _)| prev == &exec)
@@ -177,9 +217,8 @@ pub(super) fn handle_tool_call(
                 cap(prev_text, cap_len)
             };
             format!("{REPEAT_PREFIX}{prev}{REPEAT_SUFFIX}")
-        });
-
-    let result = if let Some(msg) = repeated {
+        })
+    {
         // The first repeat in a turn gives its round back, so a 3-step request still fits;
         // later repeats count, so a model stuck repeating still stops at the round limit.
         let took_round = match call.tool.as_str() {
@@ -390,8 +429,9 @@ fn execute_validated_call(
         check_permission(ctx, state, call)?;
         let query = call.args.get("query").map(String::as_str).unwrap_or("");
         let apps = ctx.host.apps();
-        let mut res = search_tools::search(query, &ctx.config.specs, &ctx.config.skills, &apps);
-        put_recalled_first(ctx, &mut res);
+        let narrowed_specs = narrow_specs_for_skill(&ctx.config.specs, &state.active_skills);
+        let mut res = search_tools::search(query, &narrowed_specs, &ctx.config.skills, &apps);
+        put_recalled_first(ctx, &narrowed_specs, &mut res);
         state.ran_tool = true;
         let callable_only = found_tools_callable_only();
         let mut found_names: Vec<&str> = Vec::new();
@@ -462,6 +502,20 @@ fn execute_validated_call(
         return Some(text);
     }
 
+    if call.tool == "skill_read" {
+        let id = call.args.get("id").map(|s| s.trim()).unwrap_or("");
+        if ctx.config.skills.iter().any(|s| s.id == id && s.pickable) {
+            let ids: Vec<&str> = skills::found(&ctx.config.skills)
+                .map(|s| s.id.as_str())
+                .collect();
+            return Some(format!("No skill '{id}'. Skills: {}", ids.join(", ")));
+        }
+    }
+
+    if let Some((_, msg)) = state.declined_tools.iter().find(|(t, _)| t == &exec.tool) {
+        return Some(msg.clone());
+    }
+
     let confirm = check_permission(ctx, state, exec)?;
     let r = ctx.host.run_step(ctx.turn_id, exec.clone(), confirm);
     if ctx.cancel.load(Ordering::Acquire) {
@@ -469,6 +523,30 @@ fn execute_validated_call(
     }
     state.ran_tool = true;
     if r.outcome != ToolOutcome::Completed {
+        let outcome_label = match r.outcome {
+            ToolOutcome::Declined => Some("declined"),
+            ToolOutcome::TimedOut => Some("timed_out"),
+            _ => None,
+        };
+        if picked_skill(&state.active_skills).is_some() {
+            if let Some(outcome) = outcome_label {
+                let what = r
+                    .description
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&exec.tool);
+                let msg = format!(
+                    "The user did not allow this ({what}). Do not try it again. Answer from what you already have."
+                );
+                ctx.host.trace(format!(
+                    "turn={} skill_declined={} outcome={outcome}",
+                    ctx.turn_id, exec.tool
+                ));
+                state.declined_tools.push((exec.tool.clone(), msg.clone()));
+                return Some(msg);
+            }
+        }
         let reply = cancelled_tool_reply(r.outcome, r.description.as_deref(), Some(&exec.tool));
         state.say(ctx, &reply);
         state.final_event = Some(TurnEvent::Done);
@@ -539,8 +617,9 @@ fn execute_validated_call(
     }
     if call.tool == "skill_read" && !r.is_error {
         let id = call.args.get("id").map(|s| s.trim()).unwrap_or("");
-        if let Some(skill) = ctx.config.skills.iter().find(|s| s.id == id) {
-            state.active_skills = vec![skill.clone()];
+        if let Some(skill) = skills::found(&ctx.config.skills).find(|s| s.id == id) {
+            state.active_skills.retain(|s| s.pickable);
+            state.active_skills.push(skill.clone());
             let skill_tools = with_skill_tools(
                 &state.active_skills,
                 ctx.now,
@@ -605,7 +684,7 @@ fn execute_validated_call(
 
 /// In a follow-up to a recalled exchange ("send 2", "play the second one") the recalled tool
 /// leads the search results, with its description, even when the words alone miss it.
-fn put_recalled_first(ctx: &TurnCtx<'_>, res: &mut search_tools::SearchResult) {
+fn put_recalled_first(ctx: &TurnCtx<'_>, specs: &[ToolSpec], res: &mut search_tools::SearchResult) {
     let Some(name) = ctx.recall_tool else {
         return;
     };
@@ -627,7 +706,7 @@ fn put_recalled_first(ctx: &TurnCtx<'_>, res: &mut search_tools::SearchResult) {
             .collect::<Vec<_>>()
             .join("\n");
     }
-    let Some(spec) = ctx.config.specs.iter().find(|s| s.name == name) else {
+    let Some(spec) = specs.iter().find(|s| s.name == name) else {
         return;
     };
     let description = spec
@@ -727,7 +806,7 @@ fn normalize_model_call(mut call: ToolCall, input: &str, config: &TurnConfig) ->
     // arguments still means the skill, as it did before the merge.
     let bare_merged =
         merged_tools::MERGED_TOOLS.contains(&call.tool.as_str()) && call.args.is_empty();
-    if (!known_tool || bare_merged) && config.skills.iter().any(|s| s.id == call.tool) {
+    if (!known_tool || bare_merged) && skills::found(&config.skills).any(|s| s.id == call.tool) {
         let mut args = HashMap::new();
         args.insert("id".to_string(), call.tool);
         return ToolCall {
@@ -876,6 +955,7 @@ pub(super) fn fits_with(
             offered,
             &config.skills,
             prompt_skills(active),
+            active.iter().find(|s| s.pickable),
             &known.facts,
             &known.summary,
             matches!(config.source, TurnSource::Voice | TurnSource::Bubble),
@@ -895,6 +975,77 @@ pub(super) fn fits_with(
         thinking_tokens: 0,
     };
     estimated_prompt_tokens(&req) + config.max_tokens + config.min_free_tokens <= window
+}
+
+fn picked_skill(active: &[Skill]) -> Option<&Skill> {
+    active.first().filter(|s| s.pickable)
+}
+
+fn allowed_actions_for_tool(picked: &Skill, specs: &[ToolSpec], tool: &str) -> Vec<String> {
+    if let Some(spec) = specs.iter().find(|s| s.name == tool) {
+        if let Some(param) = spec.params.iter().find(|p| p.name == "action") {
+            if !param.enum_values.is_empty() {
+                return param
+                    .enum_values
+                    .iter()
+                    .filter(|v| {
+                        decide_skill_action(&picked.actions, tool, Some(v)) == Decision::Run
+                    })
+                    .cloned()
+                    .collect();
+            }
+        }
+    }
+    let prefix = format!("{tool}.");
+    picked
+        .actions
+        .iter()
+        .filter_map(|a| a.strip_prefix(&prefix).map(str::to_string))
+        .collect()
+}
+
+/// Narrows a tool's `action` enum and description to the actions allowed by the active picked
+/// skill, preserving the original enum order.
+pub(super) fn narrow_spec_for_skill(mut spec: ToolSpec, active: &[Skill]) -> ToolSpec {
+    let Some(picked) = picked_skill(active) else {
+        return spec;
+    };
+    let prefix = format!("{}.", spec.name);
+    if !picked.actions.iter().any(|a| a.starts_with(&prefix)) {
+        return spec;
+    }
+    let mut kept = Vec::new();
+    for param in &mut spec.params {
+        if param.name == "action" {
+            param.enum_values.retain(|v| {
+                decide_skill_action(&picked.actions, &spec.name, Some(v)) == Decision::Run
+            });
+            kept = param.enum_values.clone();
+        }
+    }
+    if !kept.is_empty() {
+        let suffix = format!(" Only: {}.", kept.join(", "));
+        if !spec.description.ends_with(&suffix) {
+            spec.description.push_str(&suffix);
+        }
+    }
+    spec
+}
+
+fn narrow_specs_for_skill<'a>(
+    specs: &'a [ToolSpec],
+    active: &[Skill],
+) -> std::borrow::Cow<'a, [ToolSpec]> {
+    if picked_skill(active).is_none_or(|p| p.actions.is_empty()) {
+        return std::borrow::Cow::Borrowed(specs);
+    }
+    std::borrow::Cow::Owned(
+        specs
+            .iter()
+            .cloned()
+            .map(|s| narrow_spec_for_skill(s, active))
+            .collect(),
+    )
 }
 
 pub(super) fn with_skill_tools(
@@ -922,7 +1073,7 @@ pub(super) fn with_skill_tools(
             continue;
         };
         let mut candidate = specs.clone();
-        candidate.push(spec.clone());
+        candidate.push(narrow_spec_for_skill(spec.clone(), skills));
         let fits = if callable_only {
             fits_with(now, &[], &candidate, skills, window, known, config)
         } else {
@@ -947,9 +1098,10 @@ pub(super) fn add_offered_tools(ctx: &TurnCtx<'_>, state: &mut TurnState, names:
         let Some(spec) = ctx.config.specs.iter().find(|s| s.name == *name) else {
             continue;
         };
+        let narrowed = narrow_spec_for_skill(spec.clone(), &state.active_skills);
         if callable_only {
             let mut candidate = state.callable.clone();
-            candidate.push(spec.clone());
+            candidate.push(narrowed);
             if fits_with(
                 ctx.now,
                 &state.offered,
@@ -963,7 +1115,7 @@ pub(super) fn add_offered_tools(ctx: &TurnCtx<'_>, state: &mut TurnState, names:
             }
         } else {
             let mut candidate = state.offered.clone();
-            candidate.push(spec.clone());
+            candidate.push(narrowed);
             if fits_with(
                 ctx.now,
                 &candidate,

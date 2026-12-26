@@ -2,10 +2,12 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:material_ui/material_ui.dart' show TextField, InputDecoration, InputBorder;
 
+import '../host/models.dart' show ChatSkill;
 import '../icons/nova_icons.dart';
 import '../theme/tokens.dart';
 import 'buttons.dart';
 import 'controls.dart';
+import 'pressable.dart';
 import 'surfaces.dart';
 
 /// How the composer looks.
@@ -37,6 +39,7 @@ class Composer extends StatefulWidget {
     this.onTalk,
     this.onStop,
     this.attachment,
+    this.above,
     this.workingLabel = 'Working…',
     this.autofocus = false,
   });
@@ -56,6 +59,9 @@ class Composer extends StatefulWidget {
 
   /// A chip above the text (an attached file).
   final Widget? attachment;
+
+  /// A chip sitting above the glass panel (the picked skill for this chat).
+  final Widget? above;
   final String workingLabel;
   final bool autofocus;
 
@@ -139,9 +145,8 @@ class _ComposerState extends State<Composer> {
 
   @override
   Widget build(BuildContext context) {
-    switch (widget.mode) {
-      case ComposerMode.working:
-        return Glass(
+    final panel = switch (widget.mode) {
+      ComposerMode.working => Glass(
           padding: const EdgeInsets.fromLTRB(18, 6, 6, 6),
           child: Row(children: [
             Expanded(
@@ -152,9 +157,8 @@ class _ComposerState extends State<Composer> {
             ),
             NovaIconButton(icon: NovaIcons.stop, semanticLabel: 'Stop', dark: true, onPressed: widget.onStop),
           ]),
-        );
-      case ComposerMode.chat:
-        return Glass(
+        ),
+      ComposerMode.chat => Glass(
           padding: const EdgeInsets.fromLTRB(18, 6, 6, 6),
           child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             if (widget.attachment != null)
@@ -172,9 +176,8 @@ class _ComposerState extends State<Composer> {
               _talkOrSend(),
             ]),
           ]),
-        );
-      case ComposerMode.home:
-        return Glass(
+        ),
+      ComposerMode.home => Glass(
           padding: const EdgeInsets.fromLTRB(18, 14, 10, 10),
           child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             if (widget.attachment != null)
@@ -194,8 +197,20 @@ class _ComposerState extends State<Composer> {
               ]),
             ),
           ]),
-        );
-    }
+        ),
+    };
+    if (widget.above == null) return panel;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(left: 6, bottom: 8),
+          child: Align(alignment: Alignment.centerLeft, child: widget.above),
+        ),
+        panel,
+      ],
+    );
   }
 }
 
@@ -296,6 +311,57 @@ class AttachmentChip extends StatelessWidget {
             NovaIconButton(icon: NovaIcons.close, semanticLabel: 'Remove $name', iconSize: 18, onPressed: onRemove)
           else
             const SizedBox(width: 12, height: 40),
+        ]),
+      );
+}
+
+/// The picked skill chip shown above the composer (canvas SkillChat):
+/// icon, skill name, and a ✕ button labelled "Stop using `<skill name>`".
+class SkillChip extends StatelessWidget {
+  const SkillChip({super.key, required this.skill, required this.onRemove});
+
+  final ChatSkill skill;
+  final VoidCallback onRemove;
+
+  static const _ink = Color(0xFF1E3A8A);
+
+  @override
+  Widget build(BuildContext context) => Container(
+        constraints: const BoxConstraints(minHeight: 40),
+        padding: const EdgeInsets.only(left: 14, right: 4),
+        decoration: const BoxDecoration(
+          color: NovaColors.selected,
+          borderRadius: NovaRadii.rPill,
+        ),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          NovaIcon(NovaIcons.forSkill(skill.id), size: 16, color: NovaColors.indigo),
+          const SizedBox(width: 8),
+          Flexible(
+            child: Text(
+              skill.name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: NovaText.label.copyWith(color: _ink),
+            ),
+          ),
+          Pressable(
+            onTap: onRemove,
+            semanticLabel: 'Stop using ${skill.name}',
+            tooltip: 'Stop using ${skill.name}',
+            excludeChildSemantics: true,
+            minSize: const Size(32, 32),
+            builder: (context, s) => AnimatedContainer(
+              duration: NovaMotion.of(context),
+              width: 32,
+              height: 32,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: (s.hovered || s.pressed) ? NovaColors.hoverWash : const Color(0x00000000),
+                shape: BoxShape.circle,
+              ),
+              child: NovaIcon(NovaIcons.close, size: 16, color: _ink, strokeWidth: 2),
+            ),
+          ),
         ]),
       );
 }

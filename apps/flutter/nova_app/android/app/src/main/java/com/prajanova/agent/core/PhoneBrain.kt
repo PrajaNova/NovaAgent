@@ -80,6 +80,7 @@ class PhoneBrain(
         history: List<ChatTurn>,
         hosted: Boolean,
         source: FfiTurnSource?,
+        pickedSkill: String?,
     ): Flow<TurnEvent> = channelFlow {
 
         val events = Channel<TurnEvent>(Channel.UNLIMITED)
@@ -108,6 +109,7 @@ class PhoneBrain(
 
         val effectiveSource = source ?: this@PhoneBrain.source
         val activeHosted = if (hosted && effectiveSource == FfiTurnSource.BRAIN) hostedConfig() else null
+        val activePickedSkill = if (effectiveSource == FfiTurnSource.BRAIN) pickedSkill else null
         val frontLabel = if (effectiveSource == FfiTurnSource.BUBBLE) {
             frontPackage()?.let { p -> this@PhoneBrain.apps().firstOrNull { it.packageName == p }?.label }
         } else {
@@ -196,6 +198,7 @@ class PhoneBrain(
             learns = learns,
             frontApp = frontLabel,
             allowList = allowKeys,
+            pickedSkill = activePickedSkill,
         )
         val ffiHistory = history.map { it.toFfi() }
 

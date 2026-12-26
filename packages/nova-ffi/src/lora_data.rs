@@ -352,6 +352,7 @@ fn lora_data() {
             learns: false,
             front_app: None,
             allow_list: vec![],
+            picked_skill: None,
         };
         let mut bcfg: nova_brain::turn::TurnConfig = cfg.into();
         bcfg.source = TurnSource::Brain.into();

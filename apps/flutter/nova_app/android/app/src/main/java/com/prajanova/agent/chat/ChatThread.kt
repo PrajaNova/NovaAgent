@@ -26,6 +26,7 @@ internal class ChatThread(
         val composerOpen: Boolean = false,
         val chatId: String? = null,
         val chatBrain: String = com.prajanova.agent.core.ChatStore.BRAIN_PHONE,
+        val chatSkillId: String? = null,
         val thread: List<ThreadItem> = emptyList(),
         val actionableTurnId: Long? = null,
         val actionableShownAtMs: Long = 0L,
@@ -180,6 +181,7 @@ internal class ChatThread(
         alreadyParsed: String?,
         tainted: Boolean = false,
         fromFile: Boolean = false,
+        skillId: String? = null,
     ) {
         when (val c = agentCard(turnId)) {
             is AgentCard.Working -> {
@@ -199,6 +201,7 @@ internal class ChatThread(
                             status = ChatViewModel.STOPPED_TEXT,
                             tainted = tainted || fromFile,
                             fromFile = fromFile,
+                            skillId = skillId,
                         ),
                     )
                 }
@@ -218,6 +221,7 @@ internal class ChatThread(
                         queuedTools = 0,
                         tainted = c.tainted || tainted || fromFile,
                         fromFile = c.fromFile || fromFile,
+                        skillId = c.skillId ?: skillId,
                     ),
                 )
             }

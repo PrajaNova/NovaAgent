@@ -651,7 +651,7 @@ fn rank_entries<'a>(
         });
     }
 
-    for skill in skills {
+    for skill in crate::skills::found(skills) {
         let mut name_toks = tokenize(&skill.id);
         name_toks.extend(tokenize(&skill.name));
         let name_toks = dedupe(name_toks);
@@ -868,6 +868,34 @@ mod tests {
     }
 
     #[test]
+    fn search_never_returns_pickable() {
+        let specs = model_specs();
+        let skills = shipped_skills();
+        let picked: HashSet<&str> = [
+            "plan_a_trip",
+            "rewrite",
+            "draft_reply",
+            "summarize",
+            "explain_simply",
+            "brainstorm",
+            "quiz_me",
+            "decide",
+        ]
+        .into_iter()
+        .collect();
+        for query in ["plan my day", "summarize this", "rewrite"] {
+            let res = search(query, &specs, &skills, &[]);
+            for hit in &res.hits {
+                assert!(
+                    !(hit.is_skill && picked.contains(hit.name.as_str())),
+                    "query={query:?} returned pickable skill {}",
+                    hit.name
+                );
+            }
+        }
+    }
+
+    #[test]
     fn example_queries_rank_expected_tools_and_skills() {
         let specs = model_specs();
         let skills = shipped_skills();
@@ -962,6 +990,9 @@ mod tests {
             description: "Zebra steps.".into(),
             tools: vec!["clock".into()],
             body: "1. Do zebra.".into(),
+            pickable: false,
+            hint: None,
+            actions: Vec::new(),
         });
         for mode in [
             crate::turn::tools::FoundToolsMode::Shown,
@@ -1263,6 +1294,9 @@ mod tests {
             description: "Widget guide description.".into(),
             tools: vec!["alpha".into()],
             body: "1. Do widget.".into(),
+            pickable: false,
+            hint: None,
+            actions: Vec::new(),
         }];
         // Skill scores higher (matches id + name + description), tool only matches description.
         let res = search("widget guide", &specs, &skills, &[]);
@@ -1824,6 +1858,9 @@ mod tests {
             description: "Guide for whatsapp steps.".into(),
             tools: vec!["whatsapp".into()],
             body: "1. Use whatsapp.".into(),
+            pickable: false,
+            hint: None,
+            actions: Vec::new(),
         });
         let res = search("WhatsApp send message", &specs, &with_skill, &[]);
         let tools: Vec<&str> = res
