@@ -86,7 +86,16 @@ internal class AppBridge(private val env: HostEnv) : HostBridge {
         "memory.forget" to { a -> AppGraph.memory.forget(a.str("key")); null },
         "memory.add" to { a -> AppGraph.memory.add(a.str("text")); null },
         "skills.list" to { _ ->
-            AppGraph.skills.skills.map { mapOf("id" to it.id, "name" to it.name, "description" to it.description, "tools" to it.tools) }
+            AppGraph.skills.skills.map {
+                mapOf(
+                    "id" to it.id,
+                    "name" to it.name,
+                    "description" to it.description,
+                    "tools" to it.tools,
+                    "pickable" to it.pickable,
+                    "hint" to it.hint,
+                )
+            }
         },
         "contacts.names" to { _ ->
             if (!com.prajanova.agent.settings.hasPermission(env.app, android.Manifest.permission.READ_CONTACTS)) {

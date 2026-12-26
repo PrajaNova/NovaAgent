@@ -50,6 +50,9 @@ internal object HostCodec {
     fun chatHeader(s: HomeUiState): MutableMap<String, Any?> = mutableMapOf(
         "chatId" to s.chatId,
         "chatBrain" to s.chatBrain,
+        "skill" to s.chatSkill?.let {
+            mapOf("id" to it.id, "name" to it.name, "hint" to it.hint)
+        },
         "actionableTurnId" to s.actionableTurnId,
         "toolCardPending" to s.toolCardPending,
         "phoneBrainNudge" to s.phoneBrainNudge,
@@ -157,6 +160,7 @@ internal object HostCodec {
                 }
             },
             "stats" to if (showStats) c.stats?.let(::stats) else null,
+            "skillId" to c.skillId,
             "undo" to if (c.running) null else c.undo?.let { mapOf("label" to it.label) },
             "digest" to c.digest.map(::digestSection),
         )

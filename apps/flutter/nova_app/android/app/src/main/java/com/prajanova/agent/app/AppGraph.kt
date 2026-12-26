@@ -705,6 +705,7 @@ object AppGraph {
                     if (!notices.enabled()) emptyList()
                     else com.prajanova.agent.host.apptools.notifications.Digest.build(notices.recent(null, 50))
                 },
+                skills = skills,
             )
         }
         bubbleControllerFactory?.takeIf { it.isInitialized() }?.value?.detach()

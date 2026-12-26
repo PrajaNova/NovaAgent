@@ -10,6 +10,8 @@ data class Skill(
     val description: String,
     val tools: List<String>,
     val body: String,
+    val pickable: Boolean = false,
+    val hint: String? = null,
 )
 
 /** The skills the app ships, in order. The model sees [index] and reads a body with `skill_read`. */

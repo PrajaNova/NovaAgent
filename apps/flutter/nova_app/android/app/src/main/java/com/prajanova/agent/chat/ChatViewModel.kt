@@ -16,6 +16,8 @@ import com.prajanova.agent.platform.attach.Attachments
 import com.prajanova.agent.core.ChatStore
 import com.prajanova.agent.core.LauncherSettings
 import com.prajanova.agent.core.SettingsRepository
+import com.prajanova.agent.core.Skill
+import com.prajanova.agent.core.SkillCatalog
 import com.prajanova.agent.voice.Markdown
 import com.prajanova.agent.voice.MdBlock
 import com.prajanova.agent.voice.MdBlockList
@@ -71,6 +73,8 @@ class ChatViewModel(
     private val alwaysLabelFor: (com.prajanova.agent.core.ToolCall) -> String? = { null },
     /** The digest for a finished catch-up notifications call ("what did I miss"), else empty. Runs on [io]. */
     private val digestFor: (com.prajanova.agent.core.ToolCall) -> List<com.prajanova.agent.host.apptools.notifications.DigestSection> = { emptyList() },
+    /** The loaded skill catalog, used to resolve the chat's picked skill id. */
+    private val skills: SkillCatalog = SkillCatalog.EMPTY,
 ) : ViewModel(), VoiceChatHost {
 
     /** What a turn answers from; kept so a retry reads the same file. */
@@ -106,6 +110,7 @@ class ChatViewModel(
     private val engineTurns = mutableSetOf<Long>()
     private val taintedTurns = mutableSetOf<Long>()
     private val statsTurns = mutableMapOf<Long, ReplyStats>()
+    private val skillTurns = mutableMapOf<Long, String>()
     private val markdown = ReplyMarkdown(chat, viewModelScope, compute, uptimeMs, parseMarkdown)
     private val cards = ToolCardQueue(this, chat, toolExecutor, clock, io, uptimeMs, viewModelScope, alwaysLabelFor)
 
@@ -131,6 +136,9 @@ class ChatViewModel(
 
     suspend fun searchChats(q: String): List<ChatEntity> = persistence.search(q)
 
+    private fun resolvePickedSkill(id: String?): Skill? =
+        id?.let { skills.get(it)?.takeIf { s -> s.pickable } }
+
     private fun derive(settings: LauncherSettings, l: ChatThread.Local): HomeUiState {
         val hostedReady = settings.hostedUrl.isNotBlank() && settings.hostedModel.isNotBlank()
         val effectiveBrain = if (l.chatBrain == ChatStore.BRAIN_HOSTED && hostedReady) {
@@ -143,6 +151,7 @@ class ChatViewModel(
             composerOpen = l.composerOpen,
             chatId = l.chatId,
             chatBrain = effectiveBrain,
+            chatSkill = resolvePickedSkill(l.chatSkillId),
             thread = l.thread,
             card = (l.thread.lastOrNull() as? ThreadItem.AgentItem)?.card,
             toolCardPending = l.thread.any { ((it as? ThreadItem.AgentItem)?.card as? AgentCard.Stream)?.awaitingAnswer == true },
@@ -291,6 +300,15 @@ class ChatViewModel(
         }
     }
 
+    fun setChatSkill(id: String?) {
+        val normalized = id?.trim()?.ifEmpty { null }
+        local.update { it.copy(chatSkillId = normalized) }
+        val chatId = local.value.chatId
+        if (chatId != null && chatStore != null) {
+            viewModelScope.launch { chatStore.setSkill(chatId, normalized) }
+        }
+    }
+
     fun closeThread() {
         openChatJob?.cancel()
         openChatJob = null
@@ -299,10 +317,12 @@ class ChatViewModel(
         attachmentTurns.clear()
         taintedTurns.clear()
         statsTurns.clear()
+        skillTurns.clear()
         local.update {
             it.copy(
                 chatId = null,
                 chatBrain = ChatStore.BRAIN_PHONE,
+                chatSkillId = null,
                 thread = emptyList(),
                 actionableTurnId = null,
                 composerOpen = false,
@@ -316,16 +336,20 @@ class ChatViewModel(
         openChatJob?.cancel()
         val job = viewModelScope.launch {
             val items = persistence.load(id) { nextTurnId++ } ?: return@launch
-            val loadedBrain = persistence.chats.value.find { it.id == id }?.brain ?: ChatStore.BRAIN_PHONE
+            val savedChat = chatStore.chat(id) ?: persistence.chats.value.find { it.id == id }
+            val loadedBrain = savedChat?.brain ?: ChatStore.BRAIN_PHONE
+            val loadedSkillId = savedChat?.skill
             clearJobs()
             removeAttachment()
             attachmentTurns.clear()
             taintedTurns.clear()
             statsTurns.clear()
+            skillTurns.clear()
             local.update {
                 it.copy(
                     chatId = id,
                     chatBrain = loadedBrain,
+                    chatSkillId = loadedSkillId,
                     thread = items,
                     actionableTurnId = null,
                     composerOpen = false,
@@ -399,12 +423,17 @@ class ChatViewModel(
         markdown.clearMarkdownState(turnId)
         engineTurns += turnId
         val hosted = state.value.chatBrain == ChatStore.BRAIN_HOSTED
+        val pickedSkill = if (source == TurnSource.BRAIN) resolvePickedSkill(local.value.chatSkillId)?.id else null
+        if (pickedSkill != null) skillTurns[turnId] = pickedSkill else skillTurns.remove(turnId)
         launchTurnJob(turnId) {
             try {
                 switchJob?.join()
                 val from = attachmentTurns[turnId]
-                val events = if (from == null) engine.run(turnId, input, history, hosted = hosted, source = source)
-                else engine.runAttachment(turnId, input, historyAbout(from.attachment, turnId), from.attachment, from.isNew)
+                val events = if (from == null) {
+                    engine.run(turnId, input, history, hosted = hosted, source = source, pickedSkill = pickedSkill)
+                } else {
+                    engine.runAttachment(turnId, input, historyAbout(from.attachment, turnId), from.attachment, from.isNew)
+                }
                 events.collect { ev ->
                     onTurnEvent(turnId, input, ev)
                 }
@@ -415,6 +444,7 @@ class ChatViewModel(
                     engineTurns -= turnId
                     taintedTurns -= turnId
                     statsTurns.remove(turnId)
+                    skillTurns.remove(turnId)
                 }
             }
         }
@@ -486,6 +516,7 @@ class ChatViewModel(
                 if (card is AgentCard.Working && finalText.isEmpty()) {
                     markdown.dropBuffer(turnId)
                     statsTurns.remove(turnId)
+                    skillTurns.remove(turnId)
                     finishTurn(turnId, AgentCard.Status(NO_REPLY_TEXT))
                 } else {
                     val stream = card as? AgentCard.Stream
@@ -494,6 +525,7 @@ class ChatViewModel(
                     markdown.dropBuffer(turnId)
                     val tainted = taintedTurns.remove(turnId)
                     val stats = statsTurns.remove(turnId)
+                    val turnSkill = skillTurns.remove(turnId)
                     val fromFile = turnId in attachmentTurns
                     chat.updateStream(turnId, input) { s ->
                         if (!s.running) return@updateStream s
@@ -514,6 +546,7 @@ class ChatViewModel(
                             tainted = s.tainted || tainted || fromFile,
                             fromFile = s.fromFile || fromFile,
                             stats = stats ?: s.stats,
+                            skillId = s.skillId ?: turnSkill,
                         )
                     }
                     chat.clearActionable(turnId)
@@ -533,6 +566,7 @@ class ChatViewModel(
                 voice.close(turnId)
                 val tainted = taintedTurns.remove(turnId)
                 statsTurns.remove(turnId)
+                val turnSkill = skillTurns.remove(turnId)
                 val fromFile = turnId in attachmentTurns
                 chat.updateStream(turnId, input) {
                     if (!it.running) return@updateStream it
@@ -546,6 +580,7 @@ class ChatViewModel(
                         failed = AgentCard.Stream.Failure(ev.message, ev.retryable, ev.action),
                         tainted = it.tainted || tainted || fromFile,
                         fromFile = it.fromFile || fromFile,
+                        skillId = it.skillId ?: turnSkill,
                     )
                 }
                 chat.clearActionable(turnId)
@@ -601,6 +636,7 @@ class ChatViewModel(
             alreadyParsed,
             tainted = taintedTurns.remove(turnId),
             fromFile = turnId in attachmentTurns,
+            skillId = skillTurns.remove(turnId),
         )
     }
 

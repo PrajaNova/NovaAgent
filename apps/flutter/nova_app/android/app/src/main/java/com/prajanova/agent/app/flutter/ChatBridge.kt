@@ -59,6 +59,10 @@ internal class ChatBridge(
             vm().setChatBrain(if (a.str("brain") == "hosted") ChatStore.BRAIN_HOSTED else ChatStore.BRAIN_PHONE)
             null
         },
+        "chat.setSkill" to { a ->
+            vm().setChatSkill(a.strOrNull("skillId"))
+            null
+        },
         "chat.new" to { _ ->
             AppGraph.voiceControllerIfCreated()?.stop()
             vm().closeThread()
