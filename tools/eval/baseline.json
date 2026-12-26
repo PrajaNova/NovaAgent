@@ -1,0 +1,42 @@
+{
+  "lines": 45,
+  "pickers": {
+    "router": {
+      "chitchat_lines": 6,
+      "chitchat_wrong": 0,
+      "extra_picks": 5,
+      "full_match": 31,
+      "gold_total": 44,
+      "hit_at_1": 26,
+      "hit_at_3": 30,
+      "lines": 45,
+      "recall_at_1": 0.5909,
+      "recall_at_3": 0.6818
+    },
+    "router+search": {
+      "chitchat_lines": 6,
+      "chitchat_wrong": 9,
+      "extra_picks": 78,
+      "full_match": 31,
+      "gold_total": 44,
+      "hit_at_1": 28,
+      "hit_at_3": 33,
+      "lines": 45,
+      "recall_at_1": 0.6364,
+      "recall_at_3": 0.75
+    },
+    "search": {
+      "chitchat_lines": 6,
+      "chitchat_wrong": 9,
+      "extra_picks": 74,
+      "full_match": 21,
+      "gold_total": 44,
+      "hit_at_1": 18,
+      "hit_at_3": 22,
+      "lines": 45,
+      "recall_at_1": 0.4091,
+      "recall_at_3": 0.5
+    }
+  },
+  "set": "tools/router/fresh.txt"
+}

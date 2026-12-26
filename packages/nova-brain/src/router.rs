@@ -326,4 +326,368 @@ mod fresh {
         }
         println!("FRESH full={full}/{total} tools={got}/{want} extra_picks={extra}");
     }
+
+    fn resolve_path(raw: &str, must_exist: bool) -> std::path::PathBuf {
+        let p = std::path::PathBuf::from(raw);
+        if p.is_absolute() || (must_exist && p.exists()) {
+            return p;
+        }
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(p)
+    }
+
+    fn load_shipped_skills() -> Vec<nova_types::Skill> {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../skills");
+        let mut folders: Vec<std::path::PathBuf> = std::fs::read_dir(&root)
+            .expect("packages/skills exists")
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.is_dir())
+            .collect();
+        folders.sort();
+        let names: std::collections::HashSet<String> = crate::tool_specs::all_specs()
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
+        folders
+            .into_iter()
+            .filter_map(|dir| {
+                let id = dir.file_name()?.to_str()?;
+                let text = std::fs::read_to_string(dir.join("SKILL.md")).ok()?;
+                crate::skills::parse_skill(id, &text, &names)
+            })
+            .collect()
+    }
+
+    fn round4(x: f64) -> f64 {
+        (x * 10_000.0).round() / 10_000.0
+    }
+
+    /// Scores `router`, `search`, and `router+search` on `EVAL_SET`.
+    /// Supports both `request|tool,tool` and `group|request|tool,tool|skill` formats.
+    /// Optionally writes pretty JSON to `EVAL_BASELINE_OUT`.
+    #[test]
+    #[ignore]
+    fn retrieval_baseline_report() {
+        let Ok(eval_set) = std::env::var("EVAL_SET") else {
+            return;
+        };
+        let text = std::fs::read_to_string(resolve_path(&eval_set, true)).expect("read EVAL_SET");
+        let specs = crate::tool_specs::model_specs();
+        let skills = load_shipped_skills();
+
+        struct EvalRow<'a> {
+            group: Option<&'a str>,
+            req: &'a str,
+            gold: Vec<&'a str>,
+            skill: Option<&'a str>,
+        }
+
+        let is_heldout = eval_set.ends_with("heldout.txt")
+            || text
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty() && !l.starts_with('#') && l.contains('|'))
+                .is_some_and(|l| l.split('|').count() == 4);
+
+        let rows: Vec<EvalRow<'_>> = if is_heldout {
+            text.lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty() && !l.starts_with('#') && l.contains('|'))
+                .map(|line| {
+                    let mut parts = line.splitn(4, '|');
+                    let group = parts.next().expect("group").trim();
+                    let raw_req = parts.next().expect("request").trim();
+                    let req = if group == "followup" {
+                        raw_req
+                            .split_once(" >> ")
+                            .map_or(raw_req, |(_, follow)| follow.trim())
+                    } else {
+                        raw_req
+                    };
+                    let gold: Vec<&str> = parts
+                        .next()
+                        .expect("tools")
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|g| !g.is_empty())
+                        .collect();
+                    let skill = parts.next().map(str::trim).filter(|s| !s.is_empty());
+                    EvalRow {
+                        group: Some(group),
+                        req,
+                        gold,
+                        skill,
+                    }
+                })
+                .collect()
+        } else {
+            text.lines()
+                .filter(|l| l.contains('|'))
+                .map(|line| {
+                    let (req, gold) = line.split_once('|').expect("request|tools");
+                    let gold: Vec<&str> = gold
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|g| !g.is_empty())
+                        .collect();
+                    EvalRow {
+                        group: None,
+                        req: req.trim(),
+                        gold,
+                        skill: None,
+                    }
+                })
+                .collect()
+        };
+
+        #[derive(Default)]
+        struct Stats {
+            lines: usize,
+            want: usize,
+            hit1: usize,
+            hit3: usize,
+            full: usize,
+            chitchat_lines: usize,
+            chitchat_wrong: usize,
+            extra: usize,
+            skill_lines: usize,
+            skill_hit3: usize,
+        }
+
+        impl Stats {
+            fn to_json(&self, with_skill: bool) -> serde_json::Value {
+                let r1 = if self.want > 0 {
+                    self.hit1 as f64 / self.want as f64
+                } else {
+                    0.0
+                };
+                let r3 = if self.want > 0 {
+                    self.hit3 as f64 / self.want as f64
+                } else {
+                    0.0
+                };
+                let mut obj = serde_json::json!({
+                    "recall_at_1": round4(r1),
+                    "recall_at_3": round4(r3),
+                    "hit_at_1": self.hit1,
+                    "hit_at_3": self.hit3,
+                    "gold_total": self.want,
+                    "full_match": self.full,
+                    "lines": self.lines,
+                    "chitchat_lines": self.chitchat_lines,
+                    "chitchat_wrong": self.chitchat_wrong,
+                    "extra_picks": self.extra,
+                });
+                if with_skill {
+                    let sr3 = if self.skill_lines > 0 {
+                        self.skill_hit3 as f64 / self.skill_lines as f64
+                    } else {
+                        0.0
+                    };
+                    let map = obj.as_object_mut().expect("object");
+                    map.insert(
+                        "skill_recall_at_3".to_string(),
+                        serde_json::json!(round4(sr3)),
+                    );
+                    map.insert(
+                        "skill_hit_at_3".to_string(),
+                        serde_json::json!(self.skill_hit3),
+                    );
+                    map.insert(
+                        "skill_lines".to_string(),
+                        serde_json::json!(self.skill_lines),
+                    );
+                }
+                obj
+            }
+        }
+
+        let mut pickers_json = serde_json::Map::new();
+        for picker in ["router", "search", "router+search"] {
+            let mut total = Stats::default();
+            let mut by_group: std::collections::BTreeMap<String, Stats> =
+                std::collections::BTreeMap::new();
+
+            for row in &rows {
+                let mut picks: Vec<String> = Vec::new();
+                if picker != "search" {
+                    for name in super::predict(row.req) {
+                        if !picks.iter().any(|p| p == name) {
+                            picks.push(name.to_string());
+                        }
+                    }
+                }
+                if picker != "router" {
+                    for hit in crate::search_tools::search(row.req, &specs, &skills, &[]).hits {
+                        if !picks.contains(&hit.name) {
+                            picks.push(hit.name);
+                        }
+                    }
+                }
+
+                let top1 = &picks[..picks.len().min(1)];
+                let top3 = &picks[..picks.len().min(3)];
+                let h1 = row
+                    .gold
+                    .iter()
+                    .filter(|g| top1.iter().any(|p| p == *g))
+                    .count();
+                let h3 = row
+                    .gold
+                    .iter()
+                    .filter(|g| top3.iter().any(|p| p == *g))
+                    .count();
+                let wrong = picks
+                    .iter()
+                    .filter(|p| {
+                        !row.gold.contains(&p.as_str())
+                            && row.skill.is_none_or(|sk| p.as_str() != sk)
+                    })
+                    .count();
+                let s_hit = row.skill.is_some_and(|sk| top3.iter().any(|p| p == sk));
+
+                let is_full = if row.gold.is_empty() {
+                    picks.is_empty()
+                } else {
+                    h3 == row.gold.len()
+                };
+                if !is_full {
+                    println!(
+                        "MISS [{picker}] {} | want {:?} got {picks:?}",
+                        row.req, row.gold
+                    );
+                }
+
+                let record = |st: &mut Stats| {
+                    st.lines += 1;
+                    st.want += row.gold.len();
+                    st.hit1 += h1;
+                    st.hit3 += h3;
+                    st.extra += wrong;
+                    if row.gold.is_empty() {
+                        st.chitchat_lines += 1;
+                        st.chitchat_wrong += picks.len();
+                    }
+                    if is_full {
+                        st.full += 1;
+                    }
+                    if row.skill.is_some() {
+                        st.skill_lines += 1;
+                        if s_hit {
+                            st.skill_hit3 += 1;
+                        }
+                    }
+                };
+                record(&mut total);
+                if let Some(g) = row.group {
+                    record(by_group.entry(g.to_string()).or_default());
+                }
+            }
+
+            let r1 = if total.want > 0 {
+                total.hit1 as f64 / total.want as f64
+            } else {
+                0.0
+            };
+            let r3 = if total.want > 0 {
+                total.hit3 as f64 / total.want as f64
+            } else {
+                0.0
+            };
+            if is_heldout {
+                let sr3 = if total.skill_lines > 0 {
+                    total.skill_hit3 as f64 / total.skill_lines as f64
+                } else {
+                    0.0
+                };
+                println!(
+                    "BASELINE {picker}: recall@1={:.1}% ({}/{}) recall@3={:.1}% ({}/{}) skill@3={:.1}% ({}/{}) full={}/{} chitchat_wrong={} extra_picks={}",
+                    r1 * 100.0,
+                    total.hit1,
+                    total.want,
+                    r3 * 100.0,
+                    total.hit3,
+                    total.want,
+                    sr3 * 100.0,
+                    total.skill_hit3,
+                    total.skill_lines,
+                    total.full,
+                    total.lines,
+                    total.chitchat_wrong,
+                    total.extra,
+                );
+                let mut groups_json = serde_json::Map::new();
+                for (g, st) in &by_group {
+                    let gr1 = if st.want > 0 {
+                        st.hit1 as f64 / st.want as f64
+                    } else {
+                        0.0
+                    };
+                    let gr3 = if st.want > 0 {
+                        st.hit3 as f64 / st.want as f64
+                    } else {
+                        0.0
+                    };
+                    let gsr3 = if st.skill_lines > 0 {
+                        st.skill_hit3 as f64 / st.skill_lines as f64
+                    } else {
+                        0.0
+                    };
+                    println!(
+                        "  GROUP {picker}/{g}: recall@1={:.1}% ({}/{}) recall@3={:.1}% ({}/{}) skill@3={:.1}% ({}/{}) full={}/{} chitchat_wrong={} extra_picks={}",
+                        gr1 * 100.0,
+                        st.hit1,
+                        st.want,
+                        gr3 * 100.0,
+                        st.hit3,
+                        st.want,
+                        gsr3 * 100.0,
+                        st.skill_hit3,
+                        st.skill_lines,
+                        st.full,
+                        st.lines,
+                        st.chitchat_wrong,
+                        st.extra,
+                    );
+                    groups_json.insert(g.clone(), st.to_json(true));
+                }
+                let mut entry = total.to_json(true);
+                entry
+                    .as_object_mut()
+                    .expect("object")
+                    .insert("groups".to_string(), serde_json::Value::Object(groups_json));
+                pickers_json.insert(picker.to_string(), entry);
+            } else {
+                println!(
+                    "BASELINE {picker}: recall@1={:.1}% ({}/{}) recall@3={:.1}% ({}/{}) full={}/{} chitchat_wrong={} extra_picks={}",
+                    r1 * 100.0,
+                    total.hit1,
+                    total.want,
+                    r3 * 100.0,
+                    total.hit3,
+                    total.want,
+                    total.full,
+                    total.lines,
+                    total.chitchat_wrong,
+                    total.extra,
+                );
+                pickers_json.insert(picker.to_string(), total.to_json(false));
+            }
+        }
+
+        if let Ok(out_path) = std::env::var("EVAL_BASELINE_OUT") {
+            let dest = resolve_path(&out_path, false);
+            if let Some(parent) = dest.parent() {
+                std::fs::create_dir_all(parent).expect("create EVAL_BASELINE_OUT dir");
+            }
+            let doc = serde_json::json!({
+                "set": eval_set,
+                "lines": rows.len(),
+                "pickers": pickers_json,
+            });
+            let pretty = serde_json::to_string_pretty(&doc).expect("serialize baseline JSON");
+            std::fs::write(&dest, format!("{pretty}\n")).expect("write EVAL_BASELINE_OUT");
+        }
+    }
 }
