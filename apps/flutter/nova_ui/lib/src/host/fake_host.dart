@@ -286,12 +286,12 @@ class FakeHost extends NovaHost {
   static const List<JsonMap> _allSkills = [
     // Picked skills (spec sections 1 and 6).
     {
-      'id': 'plan_my_day',
-      'name': 'Plan my day',
-      'description': 'A time-ordered plan from now to the evening, from your calendar and notes.',
-      'tools': ['calendar', 'notes', 'get_time', 'clock'],
+      'id': 'plan_a_day',
+      'name': 'Plan a day',
+      'description': 'A day out planned around what you like: places to see, eat and do, researched for you.',
+      'tools': ['web', 'notes', 'clock'],
       'pickable': true,
-      'hint': 'Anything fixed today? Gym at 6…',
+      'hint': 'Where are you going, and what do you enjoy?',
     },
     {
       'id': 'rewrite',

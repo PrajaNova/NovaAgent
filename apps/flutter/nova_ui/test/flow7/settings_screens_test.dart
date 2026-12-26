@@ -156,23 +156,22 @@ void main() {
     final host = await _pump(tester, 'Skills');
     expect(find.text('Use in a chat'), findsOneWidget);
     expect(find.text('Pick one and it stays on for that chat.'), findsOneWidget);
-    final pickedCard = find.ancestor(of: find.text('Plan my day'), matching: find.byType(SettingsCard)).first;
+    final pickedCard = find.ancestor(of: find.text('Plan a day'), matching: find.byType(SettingsCard)).first;
     expect(find.descendant(of: pickedCard, matching: find.byType(SettingsItem)), findsNWidgets(8));
 
-    await tester.tap(find.text('Plan my day'));
+    await tester.tap(find.text('Plan a day'));
     await tester.pumpAndSettle();
     final sheet = find.byType(NovaSheetSurface);
     expect(find.descendant(of: sheet, matching: find.text('Uses')), findsOneWidget);
-    expect(find.descendant(of: sheet, matching: find.text('Calendar')), findsOneWidget);
+    expect(find.descendant(of: sheet, matching: find.text('Web')), findsOneWidget);
     expect(find.descendant(of: sheet, matching: find.text('Notes')), findsOneWidget);
-    expect(find.descendant(of: sheet, matching: find.text('Time')), findsOneWidget);
     expect(find.descendant(of: sheet, matching: find.text('Reminders')), findsOneWidget);
     expect(find.descendant(of: sheet, matching: find.text('Stays on for this chat until you tap ✕ on it.')), findsOneWidget);
 
     await tester.tap(find.text('Use in this chat'));
     await tester.pumpAndSettle();
-    expect(_calls(host, 'chat.setSkill').single.$2, {'skillId': 'plan_my_day'});
-    expect(find.bySemanticsLabel('Stop using Plan my day'), findsOneWidget);
+    expect(_calls(host, 'chat.setSkill').single.$2, {'skillId': 'plan_a_day'});
+    expect(find.bySemanticsLabel('Stop using Plan a day'), findsOneWidget);
   });
 
   testWidgets('Voice: preview, speed and Hey Nova (needs download)', (tester) async {

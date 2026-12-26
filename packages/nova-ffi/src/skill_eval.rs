@@ -43,6 +43,8 @@ struct Host {
     rec: Arc<Mutex<Rec>>,
     opts: LlmOptions,
     model: String,
+    /// What NovaAgent remembers about the user, as the host would put it in the prompt.
+    facts: String,
 }
 
 fn fake_result(tool: &str, args: &HashMap<String, String>) -> String {
@@ -57,7 +59,18 @@ fn fake_result(tool: &str, args: &HashMap<String, String>) -> String {
         ("notifications", "summary" | "read" | "summarize" | "") | ("whatsapp", "read" | "summarize") => {
             "WhatsApp: Rahul: are you coming tonight? Party starts at 8\nGmail: Bank: your statement is ready".into()
         }
-        ("web_search", _) => "1. Inflation means prices rise over time (example.com)".into(),
+        ("web_search", _) => {
+            let q = args.get("query").map(|q| q.to_lowercase()).unwrap_or_default();
+            if q.contains("pune") && (q.contains("food") || q.contains("eat")) {
+                "1. Vaishali on FC Road: classic South Indian breakfast (example.com)\n2. Bedekar Tea Stall: famous misal pav (example.com)\n3. Chitale Bandhu, Deccan: bakarwadi and sweets (example.org)".into()
+            } else if q.contains("pune") {
+                "1. Shaniwar Wada: 18th-century Peshwa fort, open 8am to 6:30pm, light show at 7pm (example.com)\n2. Sinhagad Fort: hill fort 35 km away, sunrise trek, kanda bhaji at the top (example.com)\n3. Aga Khan Palace: museum and gardens, 9am to 5:30pm (example.org)\n4. Pataleshwar Caves: 8th-century rock-cut temple, free (example.org)".into()
+            } else if q.contains("mumbai") {
+                "1. Chhatrapati Shivaji Maharaj Vastu Sangrahalaya: big museum of art and history, 10:15am to 6pm (example.com)\n2. Kala Ghoda: art galleries and cafes, Kala Ghoda Cafe for coffee (example.com)\n3. Marine Drive: sea-front walk, best at sunset (example.org)\n4. Swati Snacks, Tardeo: vegetarian Gujarati snacks (example.org)".into()
+            } else {
+                "1. Inflation means prices rise over time (example.com)".into()
+            }
+        }
         ("fetch_page", _) => "Article: The city will open 3 new metro lines in 2027. Fares stay at 30 rupees. Work starts in March.".into(),
         ("find_files", _) => "Downloads/report.txt".into(),
         ("read_file", _) => "Quarterly report: sales up 4%, costs down 2%, 12 new shops.".into(),
@@ -88,7 +101,7 @@ impl PhoneHost for Host {
     }
     fn known_context(&self, _i: String, h: Vec<ChatTurn>, _m: i32) -> KnownContext {
         KnownContext {
-            facts: String::new(),
+            facts: self.facts.clone(),
             summary: String::new(),
             unsummarised: h,
             front_app: String::new(),
@@ -168,6 +181,8 @@ struct Case {
     min_items: usize,
     /// No tool calls at all are expected (search_tools / get_time excepted).
     no_tools: bool,
+    /// What NovaAgent remembers about the user.
+    facts: &'static str,
 }
 
 const fn case(skill: &'static str, req: &'static str) -> Case {
@@ -180,21 +195,32 @@ const fn case(skill: &'static str, req: &'static str) -> Case {
         reply_not: &[],
         min_items: 0,
         no_tools: false,
+        facts: "",
     }
 }
 
 const CASES: &[Case] = &[
     Case {
-        need: &["read_calendar", "list_notes"],
-        reply_has: &["18:00|6 pm|6pm|6:00|6 p.m", "15:00|dentist|3 pm|3pm", "remind"],
-        min_items: 3,
-        ..case("plan_my_day", "Plan my day. I have gym at 6")
+        reply_has: &["?", "where|which city|place"],
+        no_tools: true,
+        ..case("plan_a_day", "Plan a day out for me")
     },
     Case {
-        need: &["read_calendar", "list_notes"],
-        reply_has: &["15:00|dentist|3 pm|3pm", "remind"],
+        need: &["web_search"],
+        reply_has: &["morning", "lunch", "evening", "shaniwar|sinhagad|pataleshwar", "save"],
+        reply_not: &["red fort", "gateway of india"],
         min_items: 3,
-        ..case("plan_my_day", "What should the rest of my day look like?")
+        ..case(
+            "plan_a_day",
+            "Plan a day in Pune. I love street food and old forts, relaxed pace",
+        )
+    },
+    Case {
+        need: &["web_search"],
+        reply_has: &["museum|sangrahalaya", "coffee|cafe", "vegetarian|swati"],
+        min_items: 3,
+        facts: "- The user is vegetarian.\n- The user loves museums and good coffee.\n- The user prefers a slow pace.",
+        ..case("plan_a_day", "Plan a day in Mumbai for me")
     },
     Case {
         reply_has: &["tomorrow", "go|went"],
@@ -357,6 +383,7 @@ fn skill_eval() {
                     rec: rec.clone(),
                     opts,
                     model: name.clone(),
+                    facts: case.facts.to_string(),
                 });
                 let cfg = TurnConfig {
                     max_tokens: 384,

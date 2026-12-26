@@ -872,7 +872,7 @@ mod tests {
         let specs = model_specs();
         let skills = shipped_skills();
         let picked: HashSet<&str> = [
-            "plan_my_day",
+            "plan_a_day",
             "rewrite",
             "draft_reply",
             "summarize",

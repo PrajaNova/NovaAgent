@@ -219,7 +219,7 @@ abstract final class NovaIcons {
 
   /// Icon for a picked skill id; falls back to [star].
   static NovaIconData forSkill(String id) => switch (id) {
-        'plan_my_day' => calendar,
+        'plan_a_day' => globe,
         'rewrite' => edit,
         'draft_reply' => message,
         'summarize' => activity,

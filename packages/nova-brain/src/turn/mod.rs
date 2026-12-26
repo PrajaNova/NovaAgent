@@ -6966,7 +6966,7 @@ mod tests {
         let _no_router = RouterModeGuard::set(super::loop_::RouterMode::Off);
         let mut cfg = test_config();
         cfg.skills = all_shipped_skills();
-        cfg.picked_skill = Some("plan_my_day".into());
+        cfg.picked_skill = Some("plan_a_day".into());
         let brain = TurnBrain::new();
         let llm = ScriptedLlm::new(vec![Ok(vec!["Plan ready.".into()])]);
         let host = FakeHost::new(vec![]);
@@ -6983,21 +6983,16 @@ mod tests {
         let reqs = llm.requests.lock().unwrap();
         assert_eq!(reqs.len(), 1);
         let sys = reqs[0].system.as_deref().unwrap_or("");
-        assert!(sys.contains("Skill in use: Plan my day"), "{sys}");
-        assert!(
-            sys.contains("1. Call get_time for the current time."),
-            "{sys}"
-        );
+        assert!(sys.contains("Skill in use: Plan a day"), "{sys}");
+        assert!(sys.contains("1. Use what you remember"), "{sys}");
         assert!(!sys.contains("Follow these steps"), "{sys}");
         let names: Vec<&str> = reqs[0].tools.iter().map(|t| t.name.as_str()).collect();
-        for tool in ["calendar", "notes", "clock", "search_tools"] {
+        for tool in ["web", "notes", "clock", "search_tools"] {
             assert!(names.contains(&tool), "missing {tool}: {names:?}");
         }
         let traces = host.traces.lock().unwrap();
         assert!(
-            traces
-                .iter()
-                .any(|t| t.contains("picked_skill=plan_my_day")),
+            traces.iter().any(|t| t.contains("picked_skill=plan_a_day")),
             "traces: {traces:?}"
         );
     }
@@ -7276,7 +7271,7 @@ mod tests {
         let _no_router = RouterModeGuard::set(super::loop_::RouterMode::Off);
         let mut cfg = test_config();
         cfg.skills = all_shipped_skills();
-        cfg.picked_skill = Some("plan_my_day".into());
+        cfg.picked_skill = Some("plan_a_day".into());
         let brain = TurnBrain::new();
         let llm = ScriptedLlm::new(vec![Ok(vec!["Plan ready.".into()])]);
         let host = FakeHost::new(vec![]);
@@ -7291,22 +7286,28 @@ mod tests {
             Arc::new(AtomicBool::new(false)),
         );
         let reqs = llm.requests.lock().unwrap();
-        let cal = reqs[0]
-            .tools
-            .iter()
-            .find(|t| t.name == "calendar")
-            .expect("calendar offered");
-        let action = cal
-            .params
-            .iter()
-            .find(|p| p.name == "action")
-            .expect("action param");
-        assert_eq!(action.enum_values, vec!["read"]);
+        let enum_of = |name: &str| {
+            let spec = reqs[0]
+                .tools
+                .iter()
+                .find(|t| t.name == name)
+                .unwrap_or_else(|| panic!("{name} offered"));
+            let action = spec
+                .params
+                .iter()
+                .find(|p| p.name == "action")
+                .expect("action param");
+            (action.enum_values.clone(), spec.description.clone())
+        };
+        let (web, web_desc) = enum_of("web");
+        assert_eq!(web, vec!["search", "read_page"]);
         assert!(
-            cal.description.ends_with("Only: read."),
-            "desc: {}",
-            cal.description
+            web_desc.ends_with("Only: search, read_page."),
+            "desc: {web_desc}"
         );
+        let (notes, notes_desc) = enum_of("notes");
+        assert_eq!(notes, vec!["save"]);
+        assert!(notes_desc.ends_with("Only: save."), "desc: {notes_desc}");
     }
 
     #[test]
@@ -7314,20 +7315,17 @@ mod tests {
         let _no_router = RouterModeGuard::set(super::loop_::RouterMode::Off);
         let mut cfg = test_config();
         cfg.skills = all_shipped_skills();
-        cfg.picked_skill = Some("plan_my_day".into());
+        cfg.picked_skill = Some("plan_a_day".into());
         let brain = TurnBrain::new();
         let llm = ScriptedLlm::new(vec![
-            Ok(vec![tc(
-                "calendar",
-                r#"{"action":"add","title":"Gym","start":"2026-12-15T18:00"}"#,
-            )]),
-            Ok(vec!["18:00 Gym".into()]),
+            Ok(vec![tc("notes", r#"{"action":"delete","id":"3"}"#)]),
+            Ok(vec!["Morning: Shaniwar Wada".into()]),
         ]);
         let host = FakeHost::new(vec![]);
         let listener = Arc::new(CollectListener::default());
         brain.run_turn(
             9,
-            "Plan my day. I have gym at 6".into(),
+            "Plan a day in Pune".into(),
             vec![],
             cfg,
             &host,
@@ -7337,39 +7335,37 @@ mod tests {
         );
         assert!(
             host.step_calls.lock().unwrap().is_empty(),
-            "host must never receive add_event"
+            "host must never receive delete_note"
         );
         let reqs = llm.requests.lock().unwrap();
         assert_eq!(reqs.len(), 2);
         assert_eq!(
             reqs[1].user,
-            "Plan my day can only read with calendar here. Answer without it."
+            "Plan a day can only save with notes here. Answer without it."
         );
-        assert_eq!(reqs[1].user_tool.as_deref(), Some("calendar"));
+        assert_eq!(reqs[1].user_tool.as_deref(), Some("notes"));
         let traces = host.traces.lock().unwrap();
         assert!(
             traces
                 .iter()
-                .any(|t| t.contains("turn=9 skill_refused=calendar.add")),
+                .any(|t| t.contains("turn=9 skill_refused=notes.delete")),
             "traces: {traces:?}"
         );
         let events = listener.events.lock().unwrap();
-        assert_eq!(text_of(&events), "18:00 Gym");
+        assert_eq!(text_of(&events), "Morning: Shaniwar Wada");
         assert_eq!(events.last(), Some(&TurnEvent::Done));
     }
 
-    fn plan_my_day_loop_script(final_reply: String) -> Vec<Result<Vec<String>, LlmError>> {
+    fn plan_a_day_loop_script(final_reply: String) -> Vec<Result<Vec<String>, LlmError>> {
+        let search = |q: &str| tc("web", &format!(r#"{{"action":"search","query":"{q}"}}"#));
         vec![
             Ok(vec![tc("get_time", r#"{}"#)]),
-            Ok(vec![tc("calendar", r#"{"action":"read","range":"today"}"#)]),
-            Ok(vec![tc("calendar", r#"{"action":"read","range":"week"}"#)]),
-            Ok(vec![tc("notes", r#"{"action":"list"}"#)]),
-            Ok(vec![tc("open_app", r#"{"app":"Gym"}"#)]),
-            Ok(vec![tc(
-                "calendar",
-                r#"{"action":"read","range":"tomorrow"}"#,
-            )]),
-            Ok(vec![tc("calendar", r#"{"action":"read","range":"week"}"#)]),
+            Ok(vec![search("things to do in pune")]),
+            Ok(vec![search("best food in pune")]),
+            Ok(vec![search("old forts pune")]),
+            Ok(vec![tc("open_app", r#"{"app":"Maps"}"#)]),
+            Ok(vec![search("pune evening")]),
+            Ok(vec![search("pune markets")]),
             Ok(vec![final_reply]),
         ]
     }
@@ -7379,14 +7375,14 @@ mod tests {
         let _no_router = RouterModeGuard::set(super::loop_::RouterMode::Off);
         let mut cfg = test_config();
         cfg.skills = all_shipped_skills();
-        cfg.picked_skill = Some("plan_my_day".into());
+        cfg.picked_skill = Some("plan_a_day".into());
         let brain = TurnBrain::new();
-        let llm = ScriptedLlm::new(plan_my_day_loop_script("Here is your plan.".into()));
+        let llm = ScriptedLlm::new(plan_a_day_loop_script("Here is your plan.".into()));
         let host = FakeHost::new(vec![]);
         let listener = Arc::new(CollectListener::default());
         brain.run_turn(
             1,
-            "Plan my day. I have gym at 6".into(),
+            "Plan a day in Pune".into(),
             vec![],
             cfg,
             &host,
@@ -7421,12 +7417,12 @@ mod tests {
         let mut cfg = test_config();
         cfg.skills = all_shipped_skills();
         let brain = TurnBrain::new();
-        let llm = ScriptedLlm::new(plan_my_day_loop_script("Here is your plan.".into()));
+        let llm = ScriptedLlm::new(plan_a_day_loop_script("Here is your plan.".into()));
         let host = FakeHost::new(vec![]);
         let listener = Arc::new(CollectListener::default());
         brain.run_turn(
             1,
-            "Plan my day. I have gym at 6".into(),
+            "Plan a day in Pune".into(),
             vec![],
             cfg,
             &host,
@@ -7452,14 +7448,17 @@ mod tests {
         let _no_router = RouterModeGuard::set(super::loop_::RouterMode::Off);
         let mut cfg = test_config();
         cfg.skills = all_shipped_skills();
-        cfg.picked_skill = Some("plan_my_day".into());
+        cfg.picked_skill = Some("plan_a_day".into());
         let brain = TurnBrain::new();
-        let llm = ScriptedLlm::new(plan_my_day_loop_script(tc("notes", r#"{"action":"list"}"#)));
+        let llm = ScriptedLlm::new(plan_a_day_loop_script(tc(
+            "web",
+            r#"{"action":"search","query":"pune"}"#,
+        )));
         let host = FakeHost::new(vec![]);
         let listener = Arc::new(CollectListener::default());
         brain.run_turn(
             1,
-            "Plan my day. I have gym at 6".into(),
+            "Plan a day in Pune".into(),
             vec![],
             cfg,
             &host,
